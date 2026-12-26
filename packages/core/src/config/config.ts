@@ -364,6 +364,7 @@ import {
   unregisterSessionProjectDir,
 } from '../utils/sessionIdContext.js';
 import { Storage } from './storage.js';
+import { addLegacyStorageLocationWarning } from './config-storage-warnings.js';
 import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
 import { SESSION_CWD_SIDECAR_SUFFIX } from '../services/session-cwd-sidecar.js';
 import { SESSION_BOOKMARKS_SIDECAR_SUFFIX } from '../services/session-bookmarks-sidecar.js';
@@ -1273,6 +1274,8 @@ export interface ConfigParameters {
   fileCheckpointingEnabled?: boolean;
   /** Directory where approved plan files are stored. Must resolve inside targetDir. */
   plansDirectory?: string;
+  /** Directory where todo session files are stored. Must resolve inside targetDir. */
+  todosDirectory?: string;
   proxy?: string;
   /**
    * Whether construction installs the process-global undici proxy
@@ -3219,7 +3222,10 @@ export class Config {
   private readonly jsonSchema: Record<string, unknown> | undefined;
   private readonly inputFile: string | undefined;
   private readonly plansDir: string;
+  private readonly todosDir: string;
+  private readonly todosAnchorTargetDir: string;
   private readonly plansDirectoryConfigured: boolean;
+  private readonly todosDirectoryConfigured: boolean;
   private readonly defaultFileEncoding: FileEncodingType | undefined;
   private readonly enableManagedAutoMemory: boolean;
   private automaticMemoryPolicy: SessionAutomaticMemoryPolicy;
@@ -3368,6 +3374,12 @@ export class Config {
       : this.targetDir;
     this.projectMemoryBaseDir = getMemoryBaseDir(this.sessionRuntimeBaseDir);
     this.plansDirectoryConfigured = Boolean(params.plansDirectory?.trim());
+    this.todosDirectoryConfigured = Boolean(params.todosDirectory?.trim());
+    this.todosAnchorTargetDir = workspaceAnchorDir;
+    this.todosDir = Storage.getTodosDir(
+      workspaceAnchorDir,
+      params.todosDirectory,
+    );
     this.plansDir = Storage.getPlansDir(
       workspaceAnchorDir,
       params.plansDirectory,
@@ -3705,7 +3717,23 @@ export class Config {
       );
     }
     this.warnings = params.warnings ?? [];
-    this.addLegacyPlanLocationWarning();
+    addLegacyStorageLocationWarning(this.warnings, this.debugLogger, {
+      configured: this.plansDirectoryConfigured,
+      legacyDir: Storage.getPlansDir(),
+      currentDir: this.plansDir,
+      extension: '.md',
+      settingName: 'plansDirectory',
+      noun: 'plan',
+    });
+
+    addLegacyStorageLocationWarning(this.warnings, this.debugLogger, {
+      configured: this.todosDirectoryConfigured,
+      legacyDir: Storage.getTodosDir(),
+      currentDir: this.todosDir,
+      extension: '.json',
+      settingName: 'todosDirectory',
+      noun: 'todo',
+    });
     this.allowedHttpHookUrls = params.allowedHttpHookUrls ?? [];
     this.allowPrivateNetworkHooks = params.allowPrivateNetworkHooks ?? false;
     this.onPersistPermissionRuleCallback = params.onPersistPermissionRule;
@@ -10596,6 +10624,30 @@ export class Config {
     return this.plansDir;
   }
 
+  getTodosDir(): string {
+    return this.todosDir;
+  }
+
+  /**
+   * The project root a configured `todosDirectory` must stay inside: the
+   * admission workspace, frozen at construction beside `todosDir`.
+   * It deliberately is not the live `getTargetDir()`, for two reasons:
+   * - `relocateWorkingDirectory()` (`/cd`, ACP `session/cd`) moves
+   *   `targetDir` but never recomputes `todosDir`, so a live anchor would
+   *   reject every later todo write.
+   * - Derived agent/worktree Configs (`Object.create(base)`) rebind
+   *   `getTargetDir()` to their own workspace but write to the base's todos
+   *   directory; they reach this field through the prototype chain and must
+   *   never own it.
+   */
+  getTodosAnchorTargetDir(): string {
+    return this.todosAnchorTargetDir;
+  }
+
+  isTodosDirectoryConfigured(): boolean {
+    return this.todosDirectoryConfigured;
+  }
+
   /**
    * The plans-directory state (`plansDirectoryConfigured` / `plansDir`) is
    * installed by the canonical Config constructor and inherited by derived
@@ -10655,61 +10707,6 @@ export class Config {
       this.getPlansAnchorTargetDir(),
       `plansDirectory must resolve within the project root.`,
     );
-  }
-
-  private addLegacyPlanLocationWarning(): void {
-    try {
-      if (!this.plansDirectoryConfigured) {
-        return;
-      }
-
-      const legacyPlansDir = Storage.getPlansDir();
-      const legacyPlanFiles = this.getPlanFileNames(legacyPlansDir);
-      if (legacyPlanFiles.length === 0) {
-        return;
-      }
-
-      const configuredPlanFiles = new Set(this.getPlanFileNames(this.plansDir));
-      const hiddenLegacyPlanFiles = legacyPlanFiles.filter(
-        (fileName) => !configuredPlanFiles.has(fileName),
-      );
-      if (hiddenLegacyPlanFiles.length === 0) {
-        return;
-      }
-
-      this.warnings.push(
-        `Warning: Saved plan files exist at ${legacyPlansDir}, but ` +
-          `plansDirectory is configured to use ${this.plansDir}. Move ` +
-          `existing plan files to ${this.plansDir} if you want to keep ` +
-          `using them.`,
-      );
-    } catch (err: unknown) {
-      const message = `Failed to check legacy plan directory migration warning: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
-      this.warnings.push(message);
-      this.debugLogger.warn(message, err);
-    }
-  }
-
-  private getPlanFileNames(plansDir: string): string[] {
-    try {
-      return fs.readdirSync(plansDir).filter((entry) => entry.endsWith('.md'));
-    } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT') {
-        return [];
-      }
-      if (code === 'EACCES' || code === 'EPERM') {
-        const message = `Failed to read plan directory ${plansDir}: ${
-          err instanceof Error ? err.message : String(err)
-        }`;
-        this.warnings.push(message);
-        this.debugLogger.warn(message, err);
-        return [];
-      }
-      throw err;
-    }
   }
 
   /**
