@@ -490,7 +490,9 @@ pub(crate) fn request_app_exit(app: AppHandle) {
             }
             ExitDecision::QuitAnyway => {
                 let state = app.state::<ApplicationState>();
-                state.exit_confirmed.store(true, Ordering::SeqCst);
+                if state.exit_confirmed.swap(true, Ordering::SeqCst) {
+                    return;
+                }
                 tray::shutdown(&app);
                 save_window_state(&app);
                 let _ = stop_runtime_gracefully(
@@ -514,10 +516,52 @@ fn restore_daemon_after_failed_update(
     state.exit_confirmed.store(false, Ordering::SeqCst);
     if had_daemon {
         if let Some((workspace, create_if_missing)) = recovery_workspace {
-            start_runtime_async(app.clone(), workspace, create_if_missing);
+            let _ = start_runtime_async(app.clone(), workspace, create_if_missing);
         }
     }
     tray::request_refresh(app);
+}
+
+async fn confirm_update_install(
+    app: &AppHandle,
+    version: &str,
+    active_work: Option<&ActiveWorkSummary>,
+    require_idle_confirmation: bool,
+) -> Result<bool, String> {
+    let has_active_work = active_work.is_some_and(|work| work.active_count > 0);
+    if !has_active_work && !require_idle_confirmation {
+        return Ok(true);
+    }
+    let message = format_update_confirm_message(version, active_work);
+    let (title, kind, confirm_button) = if has_active_work {
+        (
+            "Active tasks in progress",
+            MessageDialogKind::Warning,
+            "Install & Restart Anyway",
+        )
+    } else {
+        (
+            "Qwen Code update",
+            MessageDialogKind::Info,
+            "Install and restart",
+        )
+    };
+    let app = app.clone();
+    let title = title.to_string();
+    let confirm_button = confirm_button.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .message(message)
+            .title(title)
+            .kind(kind)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                confirm_button,
+                "Later".to_string(),
+            ))
+            .blocking_show()
+    })
+    .await
+    .map_err(|error| format!("Failed to show update confirmation: {error}"))
 }
 
 pub(crate) async fn confirm_and_install_update(
@@ -538,6 +582,9 @@ pub(crate) async fn confirm_and_install_update(
         return Ok(UpdateInstallOutcome::AlreadyInProgress);
     };
     let _lifecycle_guard = lifecycle_guard;
+    if state.exit_confirmed.load(Ordering::SeqCst) {
+        return Ok(UpdateInstallOutcome::Cancelled);
+    }
 
     let version = update.version.clone();
     let active_work = tauri::async_runtime::spawn_blocking({
@@ -550,42 +597,18 @@ pub(crate) async fn confirm_and_install_update(
     let has_active_work = active_work
         .as_ref()
         .is_some_and(|work| work.active_count > 0);
-    if has_active_work || require_idle_confirmation {
-        let message = format_update_confirm_message(&version, active_work.as_ref());
-        let (title, kind, confirm_button) = if has_active_work {
-            (
-                "Active tasks in progress",
-                MessageDialogKind::Warning,
-                "Install & Restart Anyway",
-            )
-        } else {
-            (
-                "Qwen Code update",
-                MessageDialogKind::Info,
-                "Install and restart",
-            )
-        };
-        let confirmed = tauri::async_runtime::spawn_blocking({
-            let app = app.clone();
-            let title = title.to_string();
-            let confirm_button = confirm_button.to_string();
-            move || {
-                app.dialog()
-                    .message(message)
-                    .title(title)
-                    .kind(kind)
-                    .buttons(MessageDialogButtons::OkCancelCustom(
-                        confirm_button,
-                        "Later".to_string(),
-                    ))
-                    .blocking_show()
-            }
-        })
-        .await
-        .map_err(|error| format!("Failed to show update confirmation: {error}"))?;
-        if !confirmed {
-            return Ok(UpdateInstallOutcome::Cancelled);
-        }
+    if !confirm_update_install(
+        app,
+        &version,
+        active_work.as_ref(),
+        require_idle_confirmation,
+    )
+    .await?
+    {
+        return Ok(UpdateInstallOutcome::Cancelled);
+    }
+    if state.exit_confirmed.load(Ordering::SeqCst) {
+        return Ok(UpdateInstallOutcome::Cancelled);
     }
 
     // Download and verify the signature while the local daemon keeps running;
@@ -595,11 +618,31 @@ pub(crate) async fn confirm_and_install_update(
         .await
         .map_err(|error| format!("Failed to download update: {error}"))?;
 
+    // Work may have started while the download ran. Re-probe before committing
+    // the restart unless the user already approved interrupting active work.
+    if !has_active_work {
+        let late_active_work = tauri::async_runtime::spawn_blocking({
+            let app = app.clone();
+            move || probe_app_active_work(&app)
+        })
+        .await
+        .map_err(|error| format!("Failed to re-check active daemon tasks: {error}"))?;
+        if late_active_work
+            .as_ref()
+            .is_some_and(|work| work.active_count > 0)
+            && !confirm_update_install(app, &version, late_active_work.as_ref(), false).await?
+        {
+            return Ok(UpdateInstallOutcome::Cancelled);
+        }
+    }
+
+    if state.exit_confirmed.swap(true, Ordering::SeqCst) {
+        return Ok(UpdateInstallOutcome::Cancelled);
+    }
     let had_daemon = runtime_credentials(app).is_some()
         || state.starting.load(Ordering::SeqCst) != 0
         || lock(&state.pending_runtime).is_some();
     let recovery_workspace = lock(&state.last_workspace).clone();
-    state.exit_confirmed.store(true, Ordering::SeqCst);
 
     // Gracefully stop the bundled daemon and poll for PID exit before running
     // the platform installer so binary/runtime file locks are released.

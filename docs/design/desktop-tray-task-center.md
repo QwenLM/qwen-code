@@ -50,7 +50,7 @@ Enable Tauri's `tray-icon` feature in `Cargo.toml` and initialize a native tray 
 #### Polling, De-duplication & Click Navigation
 
 - A background poller refreshes every 5 seconds and wakes immediately via a condition variable whenever daemon lifecycle events or update checks change state.
-- Rebuilt snapshots are compared for equality (`PartialEq`) before calling `set_menu` / `set_tooltip` / `set_title`, avoiding unnecessary native menu rebuilds or flicker.
+- Rebuilt snapshots are compared for equality (`PartialEq`) before calling `set_menu` / `set_tooltip` / `set_title`, avoiding unnecessary native menu rebuilds or flicker. The target map is committed only after `set_menu` succeeds, and session menu item IDs embed the session ID instead of the list index so an event from a stale menu cannot resolve to a different session after a refresh.
 - Clicking a session item focuses the main window. If the webview is already on the bundled daemon origin, Desktop dispatches `window.dispatchEvent(new CustomEvent('qwen:open-session', { detail: { sessionId, workspaceCwd } }))` (already handled by `packages/web-shell/client/App.tsx`). If the webview is still on the bootstrap page, Desktop navigates to `/session/<encodedId>?workspace=<encodedWorkspaceId>#token=<token>`.
 - Clicking `New Session` focuses the main window and dispatches `window.dispatchEvent(new CustomEvent('qwen:new-session'))` when on the daemon origin (handled by a minimal listener in `App.tsx` invoking `createNewSession({ kind: 'inherit', leaveLive: true })`), or navigates back to the authenticated Web Shell root.
 - Platform click defaults: macOS opens the menu on left click (`show_menu_on_left_click(true)`); Windows focuses the main window on left click/double-click and opens the menu on right click (`show_menu_on_left_click(false)`); Linux uses its native indicator menu.
@@ -74,9 +74,9 @@ Before interrupting the bundled daemon, Desktop runs a short-timeout (2s) live p
 All update paths (`install_update` command, `check_updates_silently`, and tray `Check for Updates…` / `Restart and Update…`) converge on one guarded flow protected by an atomic `update_in_progress` flag and a shared lifecycle-action lock that serializes updates against tray daemon start/restart/stop actions:
 
 1. Probe active daemon work. If active tasks exist, show a warning dialog listing the active count and up to 3 session titles (`Install & Restart Anyway` / `Later`).
-2. Download and verify the update signature first (`update.download(...)`) while the daemon remains untouched. Network or signature failures leave the running daemon unaffected.
-3. Immediately before `update.install(&bytes)`, mark `exit_confirmed = true`, gracefully stop the bundled daemon, and wait for PID exit verification to release file locks. If PID verification does not confirm exit, the update is cancelled and the daemon is restored instead of installing over a live process.
-4. If stopping or `update.install` fails (including a blocking-task join failure), clear `exit_confirmed`, report the error, and automatically restart the local daemon if it had been running or starting. On success, call `app.request_restart()`. While stop/install is committing, user-initiated window close and Cmd+Q/ExitRequested are ignored until the update finishes or is rolled back.
+2. Download and verify the update signature first (`update.download(...)`) while the daemon remains untouched. Network or signature failures leave the running daemon unaffected. After download, re-probe active work; if new work appeared and the user has not already approved interrupting active work, show the active-work warning before committing.
+3. Immediately before `update.install(&bytes)`, atomically claim `exit_confirmed` (losing the claim to a concurrent quit cancels the update), gracefully stop the bundled daemon, and wait for PID exit verification to release file locks. If PID verification does not confirm exit, the update is cancelled and the daemon is restored instead of installing over a live process. While `exit_confirmed` is set, bootstrap/Web Shell start/restart, Conversations-folder changes, and tray daemon actions are rejected, and user-initiated window close/Cmd+Q is ignored until the update finishes or is rolled back.
+4. If stopping or `update.install` fails (including a blocking-task join failure), clear `exit_confirmed`, report the error, and automatically restart the local daemon if it had been running or starting. On success, call `app.request_restart()`.
 
 #### Quit & Window-Close Protection Gate
 
@@ -84,7 +84,7 @@ Protected by `exit_confirmed` (bypass once confirmed or restarting for update) a
 
 - Triggered from `RunEvent::ExitRequested`, tray `Quit Qwen Code`, and non-macOS `WindowEvent::CloseRequested` (macOS window close retains its hide-window behavior).
 - Always executes off the main UI event loop (`spawn_blocking`) to avoid dialog deadlocks.
-- If no daemon is running or active task count is 0: sets `exit_confirmed = true`, saves window state, gracefully stops the daemon, and calls `app.exit(0)`.
+- If no daemon is running or active task count is 0: atomically claims `exit_confirmed` (a concurrent update commit wins and keeps the app alive), saves window state, gracefully stops the daemon, and calls `app.exit(0)`.
 - If active tasks exist: displays a 3-choice native warning dialog (`YesNoCancelCustom`):
   - **Keep Running in Tray** — hides the main window and leaves the daemon running in the tray.
   - **Quit Anyway** — sets `exit_confirmed = true`, gracefully stops the daemon, and exits.

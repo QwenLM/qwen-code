@@ -50,7 +50,7 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 #### 轮询、去重与点击跳转
 
 - 后台轮询线程每 5 秒刷新一次，并在 daemon 状态变更或更新检查完成后通过条件变量即时唤醒刷新。
-- 每次刷新构建不可变 `TraySnapshot` 并做 `PartialEq` 比较，仅在内容确实变化时调用 `set_menu` / `set_tooltip` / `set_title`，避免无谓菜单重建与界面闪烁。
+- 每次刷新构建不可变 `TraySnapshot` 并做 `PartialEq` 比较，仅在内容确实变化时调用 `set_menu` / `set_tooltip` / `set_title`，避免无谓菜单重建与界面闪烁。仅在 `set_menu` 成功后提交 target 映射；会话菜单项 ID 内嵌会话 ID 而非列表下标，避免旧菜单事件在刷新后解析到错误会话。
 - 点击任意会话项先聚焦主窗口：若主窗口已处于本地 daemon Web Shell 同源页面，则直接通过 `eval` 派发 `window.dispatchEvent(new CustomEvent('qwen:open-session', { detail: { sessionId, workspaceCwd } }))`（复用 `packages/web-shell/client/App.tsx` 既有监听器）实现无刷新跳转；若主窗口仍在 bootstrap 页面，则导航至 `/session/<encodedId>?workspace=<encodedWorkspaceId>#token=<token>`。
 - 点击 `New Session` 聚焦主窗口后，若已在 Web Shell 则派发 `window.dispatchEvent(new CustomEvent('qwen:new-session'))`（在 `App.tsx` 中新增最小监听调用 `createNewSession({ kind: 'inherit', leaveLive: true })`）；否则导航回 Web Shell 根路径。
 - 平台交互约定：macOS 左键直接展开菜单（`show_menu_on_left_click(true)`）；Windows 左键单击/双击拉起主窗口、右键展开菜单（`show_menu_on_left_click(false)`）；Linux 由系统托盘指示器托管菜单。
@@ -74,9 +74,9 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 将 `install_update` 命令、`check_updates_silently` 静默更新与托盘更新入口统一收口至受 `update_in_progress` 原子锁与共享生命周期动作锁保护的 `confirm_and_install_update`，并与托盘 daemon 启动/重启/停止操作互斥：
 
 1. 探测活跃任务；若存在活跃任务，弹出警告框展示任务数与前 3 个标题（`Install & Restart Anyway` / `Later`）。
-2. 用户确认后先执行 `update.download(...)` 完成下载与签名校验，期间保持 daemon 正常运行；网络或验签失败不打断工作。
-3. 进入 `update.install(&bytes)` 前置位 `exit_confirmed = true`，优雅停止 bundled daemon 并轮询确认 PID 退出释放文件锁；若 PID 退出校验未通过则取消更新并恢复 daemon，不在存活进程上继续安装。
-4. 若停止或 `update.install` 失败（含阻塞任务 join 失败），重置 `exit_confirmed = false`，向用户报错，并在此前 daemon 处于运行中或启动中时自动重启恢复；若成功则调用 `app.request_restart()`。停止/安装提交期间，用户主动关窗及 Cmd+Q/ExitRequested 会被阻止，直到更新完成或回滚。
+2. 用户确认后先执行 `update.download(...)` 完成下载与签名校验，期间保持 daemon 正常运行；网络或验签失败不打断工作。下载完成后再次探测活跃任务；若期间出现新任务且此前未获活跃任务确认，则在提交前再次弹出活跃任务警告。
+3. 进入 `update.install(&bytes)` 前原子抢占 `exit_confirmed`（若并发退出已抢占则取消更新），优雅停止 bundled daemon 并轮询确认 PID 退出释放文件锁；若 PID 退出校验未通过则取消更新并恢复 daemon，不在存活进程上继续安装。`exit_confirmed` 置位期间，bootstrap/Web Shell 的启动/重启、Conversations 目录变更及托盘 daemon 操作均被拒绝，用户主动关窗及 Cmd+Q/ExitRequested 会被阻止，直到更新完成或回滚。
+4. 若停止或 `update.install` 失败（含阻塞任务 join 失败），重置 `exit_confirmed = false`，向用户报错，并在此前 daemon 处于运行中或启动中时自动重启恢复；若成功则调用 `app.request_restart()`。
 
 #### 退出与关窗保护闸门
 
@@ -84,7 +84,7 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 
 - 覆盖 `RunEvent::ExitRequested`、托盘 `Quit Qwen Code` 以及非 macOS 平台的 `WindowEvent::CloseRequested`（macOS 点红叉仍保留隐藏窗口行为）。
 - 探测与原生对话框均在 `spawn_blocking` 中执行，避免阻塞主事件循环导致死锁。
-- 若 daemon 未运行或活跃任务数为 0：置位 `exit_confirmed = true`，保存窗口状态，优雅停止 daemon 后 `app.exit(0)`。
+- 若 daemon 未运行或活跃任务数为 0：原子抢占 `exit_confirmed`（若并发更新已抢占则更新提交胜出，应用不退出），保存窗口状态，优雅停止 daemon 后 `app.exit(0)`。
 - 若存在活跃任务：弹出三按钮原生警告对话框（`YesNoCancelCustom`）：
   - **Keep Running in Tray**：隐藏主窗口，保留 daemon 在托盘继续运行。
   - **Quit Anyway**：置位 `exit_confirmed = true`，优雅停止 daemon 并退出应用。

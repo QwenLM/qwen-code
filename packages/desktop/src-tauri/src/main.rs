@@ -207,6 +207,7 @@ pub(crate) struct ApplicationState {
     pub(crate) exit_prompt_open: AtomicBool,
     pub(crate) update_in_progress: AtomicBool,
     pub(crate) lifecycle_action: Arc<AtomicBool>,
+    pub(crate) graceful_stop_serial: Mutex<()>,
     pub(crate) tray: Mutex<Option<Arc<tray::TrayController>>>,
     is_rosetta: bool,
 }
@@ -433,6 +434,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         exit_prompt_open: AtomicBool::new(false),
         update_in_progress: AtomicBool::new(false),
         lifecycle_action: Arc::new(AtomicBool::new(false)),
+        graceful_stop_serial: Mutex::new(()),
         tray: Mutex::new(None),
         is_rosetta: is_running_under_rosetta(),
     });
@@ -448,7 +450,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     match initial_workspace(&handle) {
         Ok((workspace, create_if_missing)) => {
-            start_runtime_async(handle.clone(), workspace, create_if_missing)
+            let _ = start_runtime_async(handle.clone(), workspace, create_if_missing);
         }
         Err(error) => {
             let failure = RuntimeFailure {
@@ -535,6 +537,16 @@ async fn choose_workspace(
     app: AppHandle,
 ) -> Result<Option<String>, String> {
     require_bootstrap_origin(&webview)?;
+    if app
+        .state::<ApplicationState>()
+        .exit_confirmed
+        .load(Ordering::SeqCst)
+    {
+        return Err(
+            "Qwen Code is exiting or installing an update; the workspace could not start."
+                .to_string(),
+        );
+    }
     let folder = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         move || {
@@ -552,7 +564,12 @@ async fn choose_workspace(
     let workspace = folder
         .into_path()
         .map_err(|error| format!("Failed to read selected workspace: {error}"))?;
-    start_runtime_async(app, workspace.clone(), false);
+    if !start_runtime_async(app, workspace.clone(), false) {
+        return Err(
+            "Qwen Code is exiting or installing an update; the workspace could not start."
+                .to_string(),
+        );
+    }
     Ok(Some(workspace.to_string_lossy().into_owned()))
 }
 
@@ -632,6 +649,12 @@ fn set_web_preview_origin(
 // creates the root lazily on first use; the shell must not pre-create it.
 fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<bool, String> {
     let state = app.state::<ApplicationState>();
+    if state.exit_confirmed.load(Ordering::SeqCst) {
+        return Err(
+            "Qwen Code is exiting or installing an update; the Conversations folder cannot change right now."
+                .to_string(),
+        );
+    }
     if state.settings.conversations_dir() == dir {
         // Re-selecting the current folder (or resetting when already on the
         // default) must not restart the runtime and interrupt live sessions.
@@ -651,19 +674,39 @@ fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<bool
         Some(workspace) => workspace,
         None => initial_workspace(app)?,
     };
-    start_runtime_async(app.clone(), workspace, create_if_missing);
+    if !start_runtime_async(app.clone(), workspace, create_if_missing) {
+        return Err(
+            "Qwen Code is exiting or installing an update; the Conversations folder could not restart the local daemon."
+                .to_string(),
+        );
+    }
     Ok(true)
 }
 
 #[tauri::command]
 fn restart_runtime(webview: WebviewWindow, app: AppHandle) -> Result<(), String> {
     require_bootstrap_origin(&webview)?;
+    if app
+        .state::<ApplicationState>()
+        .exit_confirmed
+        .load(Ordering::SeqCst)
+    {
+        return Err(
+            "Qwen Code is exiting or installing an update; the local daemon cannot restart right now."
+                .to_string(),
+        );
+    }
     let last_workspace = lock(&app.state::<ApplicationState>().last_workspace).clone();
     let (workspace, create_if_missing) = match last_workspace {
         Some(workspace) => workspace,
         None => initial_workspace(&app)?,
     };
-    start_runtime_async(app, workspace, create_if_missing);
+    if !start_runtime_async(app, workspace, create_if_missing) {
+        return Err(
+            "Qwen Code is exiting or installing an update; the local daemon cannot restart right now."
+                .to_string(),
+        );
+    }
     Ok(())
 }
 
@@ -702,12 +745,35 @@ async fn install_update(webview: WebviewWindow, app: AppHandle) -> Result<(), St
         .await?
         .ok_or_else(|| "No desktop update is available.".to_string())?;
     tray::set_available_update(&app, Some(update.version.clone()));
-    let _ = lifecycle_gate::confirm_and_install_update(&app, update, true).await?;
-    Ok(())
+    match lifecycle_gate::confirm_and_install_update(&app, update, true).await? {
+        lifecycle_gate::UpdateInstallOutcome::Installed
+        | lifecycle_gate::UpdateInstallOutcome::Cancelled => Ok(()),
+        lifecycle_gate::UpdateInstallOutcome::AlreadyInProgress => Err(
+            "Another update or local daemon action is already in progress.".to_string(),
+        ),
+    }
 }
 
-pub(crate) fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bool) {
+pub(crate) fn start_runtime_async(
+    app: AppHandle,
+    workspace: PathBuf,
+    create_if_missing: bool,
+) -> bool {
+    if app
+        .state::<ApplicationState>()
+        .exit_confirmed
+        .load(Ordering::SeqCst)
+    {
+        return false;
+    }
     stop_runtime(&app);
+    if app
+        .state::<ApplicationState>()
+        .exit_confirmed
+        .load(Ordering::SeqCst)
+    {
+        return false;
+    }
     let generation = {
         let state = app.state::<ApplicationState>();
         state.manually_stopped.store(false, Ordering::SeqCst);
@@ -721,6 +787,13 @@ pub(crate) fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_
     tray::request_refresh(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<ApplicationState>();
+        if state.exit_confirmed.load(Ordering::SeqCst) {
+            let _ =
+                state
+                    .starting
+                    .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst);
+            return;
+        }
         // Read the persisted root inside the start task so a restart always
         // uses the latest choice, even when several restarts race.
         let conversations_dir = state.settings.conversations_dir();
@@ -742,6 +815,16 @@ pub(crate) fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_
         };
         if let Err(error) = state.settings.set_workspace(canonical.clone()) {
             emit_runtime_failure(&app, generation, error, false);
+            return;
+        }
+        if state.exit_confirmed.load(Ordering::SeqCst) {
+            let _ =
+                state
+                    .starting
+                    .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst);
+            return;
+        }
+        if state.start_generation.load(Ordering::SeqCst) != generation {
             return;
         }
         let registered = app.clone();
@@ -833,6 +916,7 @@ pub(crate) fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_
             }
         }
     });
+    true
 }
 
 fn classify_failure(is_rosetta: bool, is_runtime_failure: bool) -> ErrorKind {
@@ -896,6 +980,7 @@ pub(crate) fn stop_runtime_gracefully(
     exit_verify_timeout: Duration,
 ) -> bool {
     let state = app.state::<ApplicationState>();
+    let _serial = lock(&state.graceful_stop_serial);
     state.start_generation.fetch_add(1, Ordering::SeqCst);
     state.starting.store(0, Ordering::SeqCst);
     lock(&state.preview_origins).clear();

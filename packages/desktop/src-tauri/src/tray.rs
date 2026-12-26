@@ -275,8 +275,10 @@ fn refresh_once(app: &AppHandle, controller: &TrayController) {
     let Ok((menu, targets)) = build_tray_menu(app, &snapshot) else {
         return;
     };
+    if controller.tray.set_menu(Some(menu)).is_err() {
+        return;
+    }
     *lock(&controller.menu_targets) = targets;
-    let _ = controller.tray.set_menu(Some(menu));
     let _ = controller.tray.set_tooltip(Some(format_tooltip(&snapshot)));
     #[cfg(target_os = "macos")]
     {
@@ -589,8 +591,8 @@ fn build_tray_menu(
         .map_err(|error| format!("Failed to build active header: {error}"))?;
         builder = builder.item(&section);
 
-        for (index, item) in snapshot.active_sessions.iter().enumerate() {
-            let id = format!("{MENU_SESSION_ACTIVE_PREFIX}{index}");
+        for item in &snapshot.active_sessions {
+            let id = format!("{MENU_SESSION_ACTIVE_PREFIX}{}", item.session_id);
             targets.insert(
                 id.clone(),
                 TraySessionTarget {
@@ -629,8 +631,8 @@ fn build_tray_menu(
             .map_err(|error| format!("Failed to build recent header: {error}"))?;
         builder = builder.item(&section);
 
-        for (index, item) in snapshot.recent_sessions.iter().enumerate() {
-            let id = format!("{MENU_SESSION_RECENT_PREFIX}{index}");
+        for item in &snapshot.recent_sessions {
+            let id = format!("{MENU_SESSION_RECENT_PREFIX}{}", item.session_id);
             targets.insert(
                 id.clone(),
                 TraySessionTarget {
@@ -840,16 +842,15 @@ fn start_daemon_from_tray(app: AppHandle) {
     let Some(_guard) = try_begin_lifecycle_action(&app) else {
         return;
     };
-    if app
-        .state::<ApplicationState>()
-        .update_in_progress
-        .load(Ordering::SeqCst)
+    let state = app.state::<ApplicationState>();
+    if state.update_in_progress.load(Ordering::SeqCst)
+        || state.exit_confirmed.load(Ordering::SeqCst)
     {
         return;
     }
     match resolve_tray_workspace(&app) {
         Ok((workspace, create_if_missing)) => {
-            start_runtime_async(app.clone(), workspace, create_if_missing);
+            let _ = start_runtime_async(app.clone(), workspace, create_if_missing);
             request_refresh(&app);
         }
         Err(error) => {
@@ -868,15 +869,21 @@ fn restart_daemon_from_tray(app: AppHandle) {
     let Some(action_guard) = try_begin_lifecycle_action(&app) else {
         return;
     };
-    if app
-        .state::<ApplicationState>()
-        .update_in_progress
-        .load(Ordering::SeqCst)
+    let state = app.state::<ApplicationState>();
+    if state.update_in_progress.load(Ordering::SeqCst)
+        || state.exit_confirmed.load(Ordering::SeqCst)
     {
         return;
     }
     tauri::async_runtime::spawn_blocking(move || {
         let _action_guard = action_guard;
+        if app
+            .state::<ApplicationState>()
+            .exit_confirmed
+            .load(Ordering::SeqCst)
+        {
+            return;
+        }
         let confirmed = confirm_daemon_action(
             &app,
             "Restart local daemon?",
@@ -890,9 +897,12 @@ fn restart_daemon_from_tray(app: AppHandle) {
             stop_runtime_gracefully(&app, DAEMON_GRACEFUL_STOP_TIMEOUT, DAEMON_PID_EXIT_TIMEOUT);
         let state = app.state::<ApplicationState>();
         *lock(&state.origin) = None;
+        if state.exit_confirmed.load(Ordering::SeqCst) {
+            return;
+        }
         match resolve_tray_workspace(&app) {
             Ok((workspace, create_if_missing)) => {
-                start_runtime_async(app.clone(), workspace, create_if_missing);
+                let _ = start_runtime_async(app.clone(), workspace, create_if_missing);
             }
             Err(error) => {
                 let _ = navigate_to_bootstrap(&app);
@@ -911,15 +921,21 @@ fn stop_daemon_from_tray(app: AppHandle) {
     let Some(action_guard) = try_begin_lifecycle_action(&app) else {
         return;
     };
-    if app
-        .state::<ApplicationState>()
-        .update_in_progress
-        .load(Ordering::SeqCst)
+    let state = app.state::<ApplicationState>();
+    if state.update_in_progress.load(Ordering::SeqCst)
+        || state.exit_confirmed.load(Ordering::SeqCst)
     {
         return;
     }
     tauri::async_runtime::spawn_blocking(move || {
         let _action_guard = action_guard;
+        if app
+            .state::<ApplicationState>()
+            .exit_confirmed
+            .load(Ordering::SeqCst)
+        {
+            return;
+        }
         let confirmed = confirm_daemon_action(
             &app,
             "Stop local daemon?",
@@ -932,6 +948,9 @@ fn stop_daemon_from_tray(app: AppHandle) {
         let _ =
             stop_runtime_gracefully(&app, DAEMON_GRACEFUL_STOP_TIMEOUT, DAEMON_PID_EXIT_TIMEOUT);
         let state = app.state::<ApplicationState>();
+        if state.exit_confirmed.load(Ordering::SeqCst) {
+            return;
+        }
         *lock(&state.origin) = None;
         *lock(&state.last_error) = None;
         state.manually_stopped.store(true, Ordering::SeqCst);
@@ -947,6 +966,7 @@ fn check_or_install_update_from_tray(app: AppHandle, require_idle_confirmation: 
     let state = app.state::<ApplicationState>();
     if state.update_in_progress.load(Ordering::SeqCst)
         || state.lifecycle_action.load(Ordering::SeqCst)
+        || state.exit_confirmed.load(Ordering::SeqCst)
     {
         return;
     }
@@ -991,11 +1011,22 @@ fn check_or_install_update_from_tray(app: AppHandle, require_idle_confirmation: 
                 )
                 .await
                 {
-                    Ok(
-                        UpdateInstallOutcome::Installed
-                        | UpdateInstallOutcome::Cancelled
-                        | UpdateInstallOutcome::AlreadyInProgress,
-                    ) => {}
+                    Ok(UpdateInstallOutcome::Installed | UpdateInstallOutcome::Cancelled) => {}
+                    Ok(UpdateInstallOutcome::AlreadyInProgress) => {
+                        let _ = tauri::async_runtime::spawn_blocking({
+                            let app = app.clone();
+                            move || {
+                                app.dialog()
+                                    .message(
+                                        "Another update or local daemon action is already in progress.",
+                                    )
+                                    .title("Qwen Code update")
+                                    .kind(MessageDialogKind::Info)
+                                    .blocking_show();
+                            }
+                        })
+                        .await;
+                    }
                     Err(error) => {
                         let _ = tauri::async_runtime::spawn_blocking({
                             let app = app.clone();
