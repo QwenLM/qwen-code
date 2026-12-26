@@ -1594,10 +1594,9 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
-  // reacquireWriter clears the grant for the whole /writers:acquire round
-  // trip. A seal that starts inside that window must wait for the acquire
-  // and seal the grant handed back, instead of reading the gap as "never
-  // held a writer" and leaving the late lease live.
+  // While a /writers:acquire round trip is in flight, a seal that starts
+  // inside that window must wait for the acquire and seal the grant handed
+  // back, instead of sealing the expired grant and leaving the late lease live.
   it('holds a close open until the deferred acquire answers, then seals the late grant', async () => {
     vi.useFakeTimers();
     const rig = await bootWithHeldRenewalAnswer({ holdAcquires: true });
@@ -1609,8 +1608,8 @@ describe('HTTP Managed Session store', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(rig.reacquire).toHaveBeenCalledTimes(1);
       expect(rig.observed.acquiresAfterBoot).toBe(1);
-      // The parked acquire owns the grant-less window.
-      expect(rig.grant()).toBeUndefined();
+      // The expired boot grant stays installed while the acquire is parked.
+      expect(rig.grant()?.leaseUntil).toBe(rig.observed.bootLeaseUntil);
       let closed = false;
       closing = rig.stores.close().then(() => {
         closed = true;
@@ -2535,18 +2534,17 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
-  // reacquireWriter has dropped the grant for an acquire the Store holds,
-  // after the wait re-armed the timer at most 500 ms out. No renewal may be
-  // armed or fire until the acquire answers: renewWriter() would find no
-  // grant, and its requireGrant() would throw out of the timer callback as
-  // an uncaught exception. Once the acquire and the activation renewal have
-  // answered, a timer is armed again.
+  // reacquireWriter is holding an acquire after the wait re-armed the timer
+  // at most 500 ms out. Even though the expired grant stays installed (and a
+  // wall-clock step back makes its leaseUntil appear ahead of now), no renewal
+  // may be armed or fire until the acquire answers. Once the acquire and the
+  // activation renewal have answered, a timer is armed again.
   async function expectNoRenewalWhileAcquireHeld(
     rig: Awaited<ReturnType<typeof bootWithHeldRenewalAnswer>>,
     renewal: Promise<unknown>,
   ) {
     expect(rig.observed.acquiresAfterBoot).toBe(1);
-    expect(rig.grant()).toBeUndefined();
+    expect(rig.grant()).toBeDefined();
     expect(rig.renewTimer()).toBeUndefined();
     // A renewal asked for now must not arm either. One that the timer
     // joined after a lifecycle authority change can fail only after the
