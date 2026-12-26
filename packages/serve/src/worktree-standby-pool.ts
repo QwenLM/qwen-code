@@ -78,6 +78,10 @@ export interface ClaimStandbyWorktreeResult {
   carriedEntries?: CarriedEntry[];
 }
 
+export interface WarmStandbyWorktreeOptions {
+  baseCommit?: string;
+}
+
 function normalizeStandbyPoolSize(rawSize: number | undefined): number {
   const value = rawSize ?? DEFAULT_WORKTREE_STANDBY_POOL_SIZE;
   return Number.isInteger(value) && value > 0
@@ -167,6 +171,7 @@ export class WorktreeStandbyPool {
 
   private refillPromise: Promise<void> | null = null;
   private refillAbortController: AbortController | null = null;
+  private warmBaseCommit: string | undefined;
   private orphanSweepDone = false;
   private consecutiveFailures = 0;
   private nextAllowedWarmAt = 0;
@@ -198,7 +203,11 @@ export class WorktreeStandbyPool {
    * in failure backoff. Safe to call repeatedly; concurrent calls share the
    * in-flight refill promise.
    */
-  warm(): Promise<void> {
+  warm(options?: WarmStandbyWorktreeOptions): Promise<void> {
+    if (options?.baseCommit !== undefined) {
+      const normalized = options.baseCommit.trim();
+      this.warmBaseCommit = normalized.length > 0 ? normalized : undefined;
+    }
     if (this.disposed || this.size <= 0) {
       return Promise.resolve();
     }
@@ -396,17 +405,50 @@ export class WorktreeStandbyPool {
         break;
       }
 
-      let headCommit: string;
-      try {
-        headCommit = (
-          await execGit(this.workspaceCwd, ['rev-parse', '--verify', 'HEAD'], {
-            env: this.env,
-            signal,
-          })
-        ).trim();
-      } catch (error) {
-        this.recordWarmFailure(error);
-        return;
+      let headCommit: string | undefined;
+      const requestedBase = this.warmBaseCommit;
+      if (requestedBase) {
+        try {
+          headCommit = (
+            await execGit(
+              this.workspaceCwd,
+              [
+                'rev-parse',
+                '--verify',
+                '--end-of-options',
+                `${requestedBase}^{commit}`,
+              ],
+              {
+                env: this.env,
+                signal,
+              },
+            )
+          ).trim();
+        } catch (error) {
+          if (this.disposed || isAbortError(error)) {
+            return;
+          }
+          if (this.warmBaseCommit === requestedBase) {
+            this.warmBaseCommit = undefined;
+          }
+        }
+      }
+      if (!headCommit) {
+        try {
+          headCommit = (
+            await execGit(
+              this.workspaceCwd,
+              ['rev-parse', '--verify', 'HEAD'],
+              {
+                env: this.env,
+                signal,
+              },
+            )
+          ).trim();
+        } catch (error) {
+          this.recordWarmFailure(error);
+          return;
+        }
       }
       if (!headCommit || this.disposed || signal.aborted) {
         return;
@@ -729,7 +771,12 @@ export class WorktreeStandbyPool {
 
       this.resetWarmBackoff();
       if (!this.disposed) {
-        void this.warm();
+        if (options.baseCommit !== undefined) {
+          void this.warm({ baseCommit: targetCommit });
+        } else {
+          this.warmBaseCommit = undefined;
+          void this.warm();
+        }
       }
       return { worktree, carriedPaths, carriedEntries };
     } catch (error) {
@@ -973,6 +1020,7 @@ export class WorktreeStandbyPoolManager {
     options?: {
       worktreeRoot?: string;
       env?: Readonly<NodeJS.ProcessEnv>;
+      baseCommit?: string;
     },
   ): Promise<void> {
     const key = this.poolKey(workspaceCwd, options?.worktreeRoot);
@@ -1010,7 +1058,11 @@ export class WorktreeStandbyPoolManager {
     if (!pool) {
       return Promise.resolve();
     }
-    return pool.warm();
+    return pool.warm(
+      options?.baseCommit !== undefined
+        ? { baseCommit: options.baseCommit }
+        : undefined,
+    );
   }
 
   async disposeWorkspace(workspaceCwd: string): Promise<void> {
