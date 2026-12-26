@@ -4583,6 +4583,8 @@ export interface ReasoningSelectionOptions {
   persist?: boolean;
   /** Set an initial default for an explicit tier when no default exists. */
   persistIfUnset?: boolean;
+  /** Remember this selection as the active model's default preference (best-effort). */
+  persistModelPreference?: boolean;
 }
 
 export interface DaemonSessionConfigOptionResult {

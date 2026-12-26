@@ -670,6 +670,7 @@ export class ModelsConfig {
       this.currentAuthType === AuthType.QWEN_OAUTH &&
       newModel === DEFAULT_QWEN_MODEL
     ) {
+      const routeChanged = this._generationConfig.model !== newModel;
       this.strictModelProviderSelection = false;
       this.currentRegistryBaseUrl = undefined;
       this._generationConfig.model = newModel;
@@ -677,6 +678,7 @@ export class ModelsConfig {
         kind: 'programmatic',
         detail: metadata?.reason || 'setModel',
       };
+      if (routeChanged) this.clearRawModelReasoning();
       // Refresh model-derived defaults (modalities, context window) for the new
       // model — otherwise the previous model's modalities linger and the vision
       // bridge gate misreads whether the current model accepts images.
@@ -715,6 +717,7 @@ export class ModelsConfig {
 
     // Raw model override: update generation config in-place
     const rollbackSnapshot = this.createStateSnapshotForRollback();
+    const routeChanged = this._generationConfig.model !== newModel;
     try {
       this.strictModelProviderSelection = false;
       this.currentRegistryBaseUrl = undefined;
@@ -723,6 +726,7 @@ export class ModelsConfig {
         kind: 'programmatic',
         detail: metadata?.reason || 'setModel',
       };
+      if (routeChanged) this.clearRawModelReasoning();
       this.applyRawModelDerivedDefaults(newModel);
 
       if (this.onModelChange && this.currentAuthType) {
@@ -732,6 +736,11 @@ export class ModelsConfig {
       this.rollbackToStateSnapshot(rollbackSnapshot);
       throw error;
     }
+  }
+
+  private clearRawModelReasoning(): void {
+    delete this._generationConfig.reasoning;
+    delete this.generationConfigSources['reasoning'];
   }
 
   /**
@@ -1573,6 +1582,9 @@ export class ModelsConfig {
       this.currentRegistryBaseUrl = undefined;
       // Preserve existing credentials, just update authType and modelId if provided
       if (modelId) {
+        if (modelId !== this._generationConfig.model) {
+          this.clearRawModelReasoning();
+        }
         this._generationConfig.model = modelId;
         if (!this.generationConfigSources['model']) {
           this.generationConfigSources['model'] = {
@@ -1598,6 +1610,9 @@ export class ModelsConfig {
     // resolveContentGeneratorConfigWithSources will throw exceptions as expected
     if (modelId) {
       this.currentRegistryBaseUrl = undefined;
+      if (modelId !== this._generationConfig.model || isAuthTypeChange) {
+        this.clearRawModelReasoning();
+      }
       this._generationConfig.model = modelId;
       if (!this.generationConfigSources['model']) {
         this.generationConfigSources['model'] = {
@@ -1764,6 +1779,7 @@ export class ModelsConfig {
       }
 
       // Apply generation config
+      this.clearRawModelReasoning();
       if (runtimeModelSnapshot.generationConfig) {
         Object.assign(
           this._generationConfig,

@@ -12,43 +12,82 @@ import {
 import {
   getPersistScopeForModelSelection,
   getWritableScopes,
-} from './modelProvidersScope.js';
-import type { LoadedSettings } from './settings.js';
+} from '@qwen-code/settings/config/modelProvidersScope.js';
+import {
+  applyScopedWritesWithRollback,
+  getDefaultReasoningConfig,
+  isReasoningSelectionPolicyLocked,
+  planModelReasoningPreferenceWrites,
+} from '@qwen-code/settings/config/reasoning-preferences.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import { applyReasoningSelection } from '../acp-integration/model-configuration.js';
+
+export type SaveModelPreferenceResult = {
+  policyLocked: boolean;
+  applied: boolean;
+};
 
 export function saveModelPreference(
   config: Config,
   settings: LoadedSettings,
   modelKey: string,
   patch: { effort: ReasoningEffort } | { contextWindow: number | undefined },
-): void {
-  const isEffort = 'effort' in patch;
+): SaveModelPreferenceResult {
+  if ('effort' in patch) {
+    if (isReasoningSelectionPolicyLocked(settings, modelKey, patch.effort)) {
+      const systemReasoning =
+        settings.system?.settings?.model?.preferences?.[modelKey]?.reasoning;
+      if (systemReasoning?.enabled === false) {
+        const applied = applyReasoningEffort(config, patch.effort);
+        return { policyLocked: true, applied };
+      }
+      applyReasoningSelection(
+        config,
+        patch.effort,
+        getDefaultReasoningConfig(config, settings),
+      );
+      config.setReasoningEffort?.(patch.effort);
+      return {
+        policyLocked: true,
+        applied: config.getReasoningEffort() === patch.effort,
+      };
+    }
+    const { writes } = planModelReasoningPreferenceWrites(
+      settings,
+      modelKey,
+      patch.effort,
+      getDefaultReasoningConfig(config, settings),
+    );
+    applyScopedWritesWithRollback(settings, writes);
+    config.setModelPreferences(
+      settings.merged.model?.preferences ?? {},
+      'reasoning',
+    );
+    return {
+      policyLocked: false,
+      applied: config.getReasoningEffort() === patch.effort,
+    };
+  }
+
   const existingScope = getWritableScopes(settings).find((scope) => {
     const preference =
       settings.forScope(scope).settings.model?.preferences?.[modelKey];
-    const value = isEffort
-      ? preference?.reasoning?.effort
-      : preference?.contextWindow;
-    return value !== undefined;
+    return preference?.contextWindow !== undefined;
   });
-  const value = isEffort ? patch.effort : patch.contextWindow;
-  if (value !== undefined || existingScope !== undefined) {
+  if (patch.contextWindow !== undefined || existingScope !== undefined) {
     settings.setValue(
       existingScope ?? getPersistScopeForModelSelection(settings),
-      [
-        'model',
-        'preferences',
-        modelKey,
-        ...(isEffort ? ['reasoning', 'effort'] : ['contextWindow']),
-      ],
-      value,
+      ['model', 'preferences', modelKey, 'contextWindow'],
+      patch.contextWindow,
       undefined,
       { throwOnWriteFailure: true },
     );
   }
   config.setModelPreferences(
     settings.merged.model?.preferences ?? {},
-    isEffort ? 'reasoning' : 'contextWindow',
+    'contextWindow',
   );
+  return { policyLocked: false, applied: true };
 }
 
 export function applyModelReasoningEffort(
@@ -56,14 +95,14 @@ export function applyModelReasoningEffort(
   settings: LoadedSettings,
   effort: ReasoningEffort,
   persist = true,
-): void {
+): SaveModelPreferenceResult {
+  let applied = false;
   if (config) {
     const modelKey = persist ? config.getModelPreferenceKey() : undefined;
     if (modelKey) {
-      saveModelPreference(config, settings, modelKey, { effort });
-      return;
+      return saveModelPreference(config, settings, modelKey, { effort });
     }
-    applyReasoningEffort(config, effort);
+    applied = applyReasoningEffort(config, effort);
   }
   if (persist) {
     settings.setValue(
@@ -72,4 +111,5 @@ export function applyModelReasoningEffort(
       effort,
     );
   }
+  return { policyLocked: false, applied };
 }

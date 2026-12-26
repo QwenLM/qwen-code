@@ -160,7 +160,7 @@ test('toggles only session Workflow, remains usable while busy, and preserves ef
   expect(daemon.configOptionRequests()[1]?.body).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
   await editor.fill('DW04B busy fixture');
