@@ -6,6 +6,7 @@ import {
 import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { AutoRecapHint } from '../composer/AutoRecapHint';
+import { startsWithShellBang } from '../composer/shell-mode-input';
 import { managedSideQueryCommand } from './managed-side-query-command';
 import {
   useCallback,
@@ -2356,7 +2357,7 @@ function ManagedSessionsContent({
     metadata?: ComposerSubmitMetadata,
   ) {
     if (
-      submittedText.startsWith('!') &&
+      startsWithShellBang(submittedText) &&
       (metadata?.shellMode === true || !/[\r\n]/.test(submittedText))
     ) {
       await runUserShellCommand(
