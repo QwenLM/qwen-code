@@ -543,6 +543,47 @@ export function resolvePrimaryOutputSpeed(
   };
 }
 
+function trimSpeedSource(value: string): string {
+  return value.replace(/[\s:：·,،]+$/u, '');
+}
+
+export function formatOutputSpeedSource(
+  reading: OutputSpeedReading | undefined,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string | undefined {
+  if (!reading) return undefined;
+  if (!reading.isRecent && !reading.modelLabel) {
+    const source = t(
+      reading.legacy
+        ? 'tokenUsage.bar.speedSessionAvgGeneration'
+        : 'tokenUsage.bar.speedSessionAvg',
+      { speed: '' },
+    );
+    return trimSpeedSource(source) || undefined;
+  }
+  const source = reading.isRecent
+    ? t(
+        reading.legacy
+          ? 'tokenUsage.bar.speedRecentGeneration'
+          : 'tokenUsage.bar.speedRecentEffective',
+        {
+          model: reading.modelLabel ?? '',
+          count: reading.sampleCount ?? 0,
+          speed: '',
+        },
+      )
+    : t(
+        reading.legacy
+          ? 'tokenUsage.bar.speedModelGeneration'
+          : 'tokenUsage.bar.speedModelEffective',
+        {
+          model: reading.modelLabel ?? '',
+          speed: '',
+        },
+      );
+  return trimSpeedSource(source) || undefined;
+}
+
 export function formatOutputSpeedTooltip(
   reading: OutputSpeedReading | undefined,
   formatRate: (rate: number) => string,

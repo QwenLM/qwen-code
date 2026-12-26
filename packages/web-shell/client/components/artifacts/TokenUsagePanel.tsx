@@ -309,13 +309,15 @@ function TokenUsageBody({
       }
     />
   );
+  const turnsMeta =
+    status.promptCount > 0 ? (
+      <span className={styles.metaText}>
+        {t('tokenUsage.bar.turns', { count: status.promptCount })}
+      </span>
+    ) : null;
   const heroMeta = (
     <div className={styles.heroMeta}>
-      {status.promptCount > 0 && (
-        <span className={styles.metaText}>
-          {t('tokenUsage.bar.turns', { count: status.promptCount })}
-        </span>
-      )}
+      {turnsMeta}
       <button
         type="button"
         className={styles.refreshButton}
@@ -338,7 +340,7 @@ function TokenUsageBody({
     return (
       <div key="boards" className={styles.boardsSingle}>
         <div key="secondary" className={styles.secondaryColumn}>
-          {heroMeta}
+          {turnsMeta && <div className={styles.heroMeta}>{turnsMeta}</div>}
           {timeline}
         </div>
       </div>

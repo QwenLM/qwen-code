@@ -277,6 +277,7 @@ for (const language of ['ru', 'ar']) {
       [330, 18, false],
       [310, 18, true],
       [230, 12, false],
+      [217, 12, false],
       [200, 12, true],
     ] as const) {
       await bar.evaluate(

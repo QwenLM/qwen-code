@@ -203,6 +203,7 @@ describe('TokenUsagePanel', () => {
     expect(
       container.querySelector('[class*="heroMeta"]')?.textContent,
     ).toContain('3 turns');
+    expect(container.querySelector('[class*="heroMeta"] button')).toBeNull();
     expect(container.textContent).toContain('Execution timeline');
   });
 

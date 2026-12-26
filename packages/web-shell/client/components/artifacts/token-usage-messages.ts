@@ -213,6 +213,8 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
     `${v?.model ? `${v.model} · ` : ''}Model cumulative (generation only): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `Generation ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `Session avg ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvgGeneration': (v) =>
+    `Session avg (generation only) ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'Live history · 1 min',
   'tokenUsage.history.minutesSection': 'By minute',
   'tokenUsage.history.cache': 'Cache hit',
@@ -402,6 +404,8 @@ export const TOKEN_USAGE_MESSAGES_JA: Record<string, TokenUsageMessage> = {
     `${v?.model ? `${v.model} · ` : ''}モデル累計 (生成のみ): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `生成 ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `セッション平均 ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvgGeneration': (v) =>
+    `セッション平均（生成のみ） ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'ライブ履歴 · 1 分',
   'tokenUsage.history.minutesSection': '分別',
   'tokenUsage.history.cache': 'キャッシュヒット',
@@ -580,6 +584,8 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
     `${v?.model ? `${v.model} · ` : ''}该模型累计生成速度（不含首 token）：${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `纯生成 ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `会话均值 ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvgGeneration': (v) =>
+    `会话均值（纯生成） ${v?.speed ?? ''}`,
   'tokenUsage.history.title': '实时历史 · 分钟',
   'tokenUsage.history.minutesSection': '按分钟',
   'tokenUsage.history.cache': '缓存命中',
@@ -772,6 +778,8 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.speedGenDetail': (v) => `Генерация ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) =>
     `Среднее за сессию ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvgGeneration': (v) =>
+    `Среднее за сессию (только генерация) ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'История в реальном времени · 1 мин',
   'tokenUsage.history.minutesSection': 'По минутам',
   'tokenUsage.history.cache': 'Попадания в кэш',
@@ -970,6 +978,8 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
     `${v?.model ? `${v.model} · ` : ''}السرعة التراكمية للنموذج (التوليد فقط): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `التوليد ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `متوسط الجلسة ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvgGeneration': (v) =>
+    `متوسط الجلسة (التوليد فقط) ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'السجل المباشر · دقيقة',
   'tokenUsage.history.minutesSection': 'حسب الدقيقة',
   'tokenUsage.history.cache': 'إصابة التخزين المؤقت',

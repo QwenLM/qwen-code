@@ -168,8 +168,8 @@ describe('ComposerUsageStats', () => {
     await flush();
     const button = container.querySelector('button')!;
     // 140,000 tok over 5,380 s; 3,864,000 of 4,200,000 input tokens cached.
-    expect(button.getAttribute('aria-label')).toContain(
-      '2 turns · 4.36M tok total · 92% cached · Session avg 26 tok/s',
+    expect(button.getAttribute('aria-label')).toBe(
+      '2 turns · 4.36M tok total · 92% cached · 26 tok/s. Session avg. Session usage and time',
     );
     expect(button.getAttribute('aria-label')?.match(/26 tok\/s/g)).toHaveLength(
       1,
@@ -188,11 +188,17 @@ describe('ComposerUsageStats', () => {
   it('localizes the reading', async () => {
     const { container } = render({}, 'zh-CN');
     await flush();
-    expect(
-      container.querySelector('button')!.getAttribute('aria-label'),
-    ).toContain('2 轮 · 累计 4.36M tok · 缓存 92% · 会话均值 26 tok/s');
-    expect(container.querySelector('button')!.getAttribute('title')).toBe(
+    const button = container.querySelector('button')!;
+    expect(button.getAttribute('aria-label')).toBe(
+      '2 轮 · 累计 4.36M tok · 缓存 92% · 26 tok/s. 会话均值. 会话用量与耗时',
+    );
+    expect(button.getAttribute('title')).toBe(
       '2 轮 · 缓存 92%\n总计 4.36M · 输入 4.2M（缓存 3.86M） · 输出 160K\n会话均值 26 tok/s',
+    );
+    const describedBy = button.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
+      '输入 4.2M（缓存 3.86M） · 输出 160K',
     );
   });
 
@@ -217,8 +223,8 @@ describe('ComposerUsageStats', () => {
     await flush();
     expect(
       ja.container.querySelector('button')?.getAttribute('aria-label'),
-    ).toContain(
-      '2 ターン · 累計 4.36M tok · キャッシュ 92% · セッション平均 26tok/s',
+    ).toBe(
+      '2 ターン · 累計 4.36M tok · キャッシュ 92% · 26tok/s. セッション平均. セッションの使用量と時間',
     );
 
     const ar = render({}, 'ar');
@@ -689,11 +695,12 @@ describe('ComposerUsageStats', () => {
     expect(document.getElementById(describedBy!)?.textContent).toBe(
       'Input 4M · Output 150K',
     );
-    expect(button.getAttribute('aria-label')).toContain(
-      'qwen-plus · Recent 1 main request (incl. TTFT): 120 tok/s',
+    const ariaLabel = button.getAttribute('aria-label')!;
+    expect(ariaLabel).toContain('4.15M tok total · 120 tok/s');
+    expect(ariaLabel).toContain(
+      'qwen-plus · Recent 1 main request (incl. TTFT)',
     );
-    expect(
-      button.getAttribute('aria-label')?.match(/120 tok\/s/g),
-    ).toHaveLength(1);
+    expect(ariaLabel).toContain('Session usage and time');
+    expect(ariaLabel.match(/120 tok\/s/g)).toHaveLength(1);
   });
 });

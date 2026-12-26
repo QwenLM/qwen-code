@@ -8,6 +8,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import {
   formatCompact,
+  formatOutputSpeedSource,
   formatOutputSpeedTooltip,
   formatSpeed,
   resolvePrimaryOutputSpeed,
@@ -222,10 +223,20 @@ export function ComposerUsageStats({
 
   const speedLabel =
     formatOutputSpeedTooltip(speedReading, formatSpeed, t) ??
-    (speedText && t('tokenUsage.bar.speedSessionAvg', { speed: speedText }));
-  const reading = [turnsText, tokensText, cacheText, speedLabel]
+    (speedText &&
+      t(
+        speedReading?.legacy
+          ? 'tokenUsage.bar.speedSessionAvgGeneration'
+          : 'tokenUsage.bar.speedSessionAvg',
+        { speed: speedText },
+      ));
+  const reading = [turnsText, tokensText, cacheText, speedText]
     .filter(Boolean)
     .join(' · ');
+  const speedSource = formatOutputSpeedSource(speedReading, t);
+  const accessibleLabel = [reading, speedSource, t('tokenUsage.open')]
+    .filter(Boolean)
+    .join('. ');
   const detailVars = {
     total: formatCompact(totals.total),
     input: formatCompact(totals.prompt),
@@ -259,7 +270,7 @@ export function ComposerUsageStats({
         className={styles.reading}
         onClick={onOpen}
         disabled={!onOpen}
-        aria-label={`${reading}. ${t('tokenUsage.open')}`}
+        aria-label={accessibleLabel}
         aria-describedby={descriptionId}
         title={title}
       >
