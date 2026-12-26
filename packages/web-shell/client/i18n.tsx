@@ -3269,6 +3269,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.archiveCurrentDisabled': 'The current session cannot be archived',
   'sidebar.archiveRunningDisabled':
     'A running session cannot be archived; archiving would stop its work',
+  'sidebar.archiveBusy':
+    'This session is working again, so it was not archived; stop it first',
   'sidebar.deleteRunningDisabled':
     'A session with background work cannot be deleted; deleting would stop it',
   'sidebar.archivedTitle': 'Archived',
@@ -3310,6 +3312,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Open another chat first to delete the current no-workspace session',
   'sidebar.deleteConfirmDescription': (v) =>
     `Delete "${v?.['name'] ?? ''}"? This cannot be undone.`,
+  'sidebar.archiveConfirmDescription': (v) =>
+    `Archive "${v?.['name'] ?? ''}" and leave this conversation? You can restore it from Archived later.`,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {

@@ -734,6 +734,29 @@ interface GroupMenuState {
 
 type SessionWorkspaceScope = SessionPrWorkspaceScope;
 
+/**
+ * An archive sent with `requireIdle` is refused by the daemon when the
+ * session started or resumed work after the client's last poll. That refusal
+ * is the guarantee working as intended, so it gets a real message instead of
+ * the raw daemon string.
+ *
+ * The refusal surfaces as the `error` string of a `DaemonArchiveSessionsResult`
+ * entry, which for workspace and bulk paths is `SessionBusyError`'s message
+ * (`... has active or unconfirmed work`, or `... is busy (prompt running)`).
+ * We match the daemon's actual busy prose rather than the `session_busy` error
+ * code used on the message-deletion contract.
+ */
+function sessionBusyMessage(
+  error: unknown,
+  t: (key: 'sidebar.archiveBusy') => string,
+): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  const busy =
+    message.includes('has active or unconfirmed work') ||
+    message.includes('is busy');
+  return busy ? new Error(t('sidebar.archiveBusy')) : new Error(message);
+}
+
 export interface WebShellSidebarWorkspaceOverviewOptions {
   /**
    * Facet chips under an expanded workspace row. Defaults to every facet
@@ -839,9 +862,10 @@ interface WebShellSidebarProps {
   ) => void;
   /**
    * `attachedSessionId` is the session this client was attached to when the
-   * delete was confirmed. The daemon publishes the terminal `session_closed`
-   * frame before the delete request resolves, so the attachment is no longer
-   * readable off the connection by the time this callback runs (#12619).
+   * delete was confirmed or the archive started. The daemon publishes the
+   * terminal `session_closed` frame before either request resolves, so the
+   * attachment is no longer readable off the connection by the time this
+   * callback runs (#12619, #15480).
    */
   onSessionsDeleted?: (
     sessionIds: string[],
@@ -2088,6 +2112,8 @@ export function WebShellSidebar({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectionMode, bulkWorking, bulkDeleteCandidate, exitSelection]);
+  const [archiveCandidate, setArchiveCandidate] =
+    useState<DaemonSessionSummary | null>(null);
   const [actionSheetTarget, setActionSheetTarget] =
     useState<ActionSheetTarget | null>(null);
   const [detailsDialogTarget, setDetailsDialogTarget] = useState<Pick<
@@ -3389,12 +3415,21 @@ export function WebShellSidebar({
   );
   const canArchiveSession = useCallback(
     (session: DaemonSessionSummary) =>
+      // The current session is archivable too (issue #15480). These idle
+      // fields come from a polled catalog, so they only keep the button
+      // honest between polls; the archive request asks the daemon for the
+      // guarantee itself with `requireIdle`.
       session.sourceType !== 'qwen-live' &&
       sessionActionItems.has('archive') &&
-      !isCurrentSession(session) &&
+      (!isCurrentSession(session) || hasArchiveIdleGuard) &&
       !hasLiveWork(session) &&
       canMutateSessionArchive(session),
-    [canMutateSessionArchive, isCurrentSession, sessionActionItems],
+    [
+      canMutateSessionArchive,
+      hasArchiveIdleGuard,
+      isCurrentSession,
+      sessionActionItems,
+    ],
   );
   const isSessionSelectable = useCallback(
     (session: DaemonSessionSummary) =>
@@ -5406,35 +5441,74 @@ export function WebShellSidebar({
     ],
   );
 
-  const handleArchive = useCallback(
+  const runArchive = useCallback(
     (session: DaemonSessionSummary) => {
       const sessionId = session.sessionId;
       const sessionIdentity = getIdentityForSession(session);
-      // The daemon force-ends a live turn on archive; keep the current
-      // session off-limits, mirroring the delete guard.
+      // Mirrors the delete guard (issue #12619): an idle current session is
+      // archivable too, but the client-side idle fields above are a polled
+      // snapshot. The request therefore asks the daemon for the guarantee
+      // itself (`requireIdle`), so a session that starts or resumes work
+      // between two polls is refused with `session_busy` instead of being
+      // closed under it. The attachment is captured before the request
+      // because the daemon's terminal `session_closed` frame clears
+      // `connection.sessionId` before the archive resolves (issue #15480).
       if (!canArchiveSession(session)) return;
       if (busySessionIdsRef.current.has(sessionIdentity)) return;
+      const attachedSessionId = isCurrentSession(session)
+        ? sessionId
+        : undefined;
       const scope = resolveSessionWorkspaceScope(session);
       setSessionBusy(sessionId, true, session.workspaceCwd);
       void (async () => {
         try {
           if (scope.kind === 'locked' || scope.kind === 'restricted') {
+            const archiveOptions = hasArchiveIdleGuard
+              ? { requireIdle: true }
+              : undefined;
             const result = await workspace.client
               .workspaceByCwd(scope.cwd)
-              .archiveSessionsData([sessionId]);
+              .archiveSessionsData([sessionId], archiveOptions);
+            // A `notFound` result means the session was already gone, not that
+            // it was archived under this request. Land the attached tab first
+            // whenever the daemon actually archived (or already archived) the
+            // session, even if a post-archive step also reported an error.
+            const didArchive =
+              result.archived.includes(sessionId) ||
+              result.alreadyArchived.includes(sessionId);
+            if (didArchive && attachedSessionId !== undefined) {
+              onSessionsDeleted?.([sessionId], { attachedSessionId });
+            }
             const itemError = result.errors.find(
               (entry) => entry.sessionId === sessionId,
             );
             if (itemError) {
-              onError(new Error(itemError.error), t('sidebar.archiveFailed'));
+              onError(
+                sessionBusyMessage(itemError.error, t),
+                t('sidebar.archiveFailed'),
+              );
+              return;
             }
           } else if (scope.kind === 'primary') {
-            await archiveSession(sessionId);
+            // `archiveSession` resolves `true` only when the session was
+            // actually archived or already archived; it throws on a
+            // per-session error. Pre-flight `session_archive_idle_guard`
+            // before sending `requireIdle` (as required by the protocol).
+            const archiveOptions = hasArchiveIdleGuard
+              ? { requireIdle: true }
+              : undefined;
+            const didArchive = await archiveSession(sessionId, archiveOptions);
+            if (didArchive && attachedSessionId !== undefined) {
+              onSessionsDeleted?.([sessionId], { attachedSessionId });
+            } else if (!didArchive && attachedSessionId !== undefined) {
+              const message = t('sidebar.archiveFailed');
+              onError(new Error(message), message);
+            }
           } else {
             return;
           }
         } catch (err) {
-          onError(err, t('sidebar.archiveFailed'));
+          onError(sessionBusyMessage(err, t), t('sidebar.archiveFailed'));
         } finally {
           bumpWorkspaceReload();
           const workspaceCwd = session.workspaceCwd ?? primaryWorkspaceCwd;
@@ -5450,7 +5524,10 @@ export function WebShellSidebar({
       bumpWorkspaceReload,
       canArchiveSession,
       getIdentityForSession,
+      hasArchiveIdleGuard,
+      isCurrentSession,
       onError,
+      onSessionsDeleted,
       primaryWorkspaceCwd,
       sessionCatalogController,
       setSessionBusy,
@@ -5468,7 +5545,7 @@ export function WebShellSidebar({
         )
       )
         return false;
-      if (!canArchiveSession(session)) return false;
+      if (!canArchiveSession(session) || isCurrentSession(session)) return false;
       const identity = getIdentityForSession(session);
       if (busySessionIdsRef.current.has(identity)) return false;
       const scope = resolveSessionWorkspaceScope(session);
@@ -5490,7 +5567,7 @@ export function WebShellSidebar({
         const error = result.errors.find(
           (entry) => entry.sessionId === session.sessionId,
         );
-        if (error) throw new Error(error.error);
+        if (error) throw sessionBusyMessage(error.error, t);
         if (
           !result.archived.includes(session.sessionId) &&
           !result.alreadyArchived.includes(session.sessionId)
@@ -5498,7 +5575,7 @@ export function WebShellSidebar({
           throw new Error(t('sidebar.archiveFailed'));
         return true;
       } catch (error) {
-        onError(error, t('sidebar.archiveFailed'));
+        onError(sessionBusyMessage(error, t), t('sidebar.archiveFailed'));
         return false;
       } finally {
         bumpWorkspaceReload();
@@ -5509,6 +5586,7 @@ export function WebShellSidebar({
     [
       canArchiveSession,
       getIdentityForSession,
+      isCurrentSession,
       resolveSessionWorkspaceScope,
       connection.capabilities,
       setSessionBusy,
@@ -5550,6 +5628,7 @@ export function WebShellSidebar({
         ? [...selectedSessions.values()].filter(
             (session) =>
               canArchiveSession(session) &&
+              !isCurrentSession(session) &&
               !busySessionIds.has(getIdentityForSession(session)),
           )
         : [],
@@ -5558,6 +5637,7 @@ export function WebShellSidebar({
       canArchiveSession,
       getIdentityForSession,
       hasArchiveIdleGuard,
+      isCurrentSession,
       selectedSessions,
     ],
   );
@@ -5631,6 +5711,28 @@ export function WebShellSidebar({
     setSelectedSessions(remaining);
     if (remaining.size === 0) exitSelection();
   };
+  const handleArchive = useCallback(
+    (session: DaemonSessionSummary) => {
+      if (!canArchiveSession(session)) return;
+      // Archiving the session this tab is attached to leaves the current
+      // conversation, so confirm it first (mirroring the delete guard,
+      // issue #12619). A non-attached session archives immediately.
+      if (isCurrentSession(session)) {
+        setArchiveCandidate(session);
+        return;
+      }
+      runArchive(session);
+    },
+    [canArchiveSession, isCurrentSession, runArchive],
+  );
+
+  const confirmArchive = useCallback(() => {
+    if (!archiveCandidate) return;
+    const session = archiveCandidate;
+    setArchiveCandidate(null);
+    runArchive(session);
+  }, [archiveCandidate, runArchive]);
+
   const requestBulkDelete = useCallback(() => {
     if (bulkWorking || deletableSelected.length === 0) return;
     const snapshot = deletableSelected.map((session) =>
@@ -6322,6 +6424,9 @@ export function WebShellSidebar({
   const deleteCandidateLabel = deleteCandidate
     ? getCompactSessionLabel(deleteCandidate)
     : '';
+  const archiveCandidateLabel = archiveCandidate
+    ? getCompactSessionLabel(archiveCandidate)
+    : '';
   const groupMenuSelectedColor =
     groupMenu?.session.color &&
     SESSION_GROUP_COLORS.includes(groupMenu.session.color)
@@ -6828,20 +6933,24 @@ export function WebShellSidebar({
           ? standalone.onArchive
           : session.sourceType !== 'qwen-live' &&
             canMutateSessionArchive(session))
-      )
+      ) {
+        const archiveCurrentBlocked =
+          isCurrent && (Boolean(standalone) || !hasArchiveIdleGuard);
         items.push({
           id: 'archive',
           label: t('sidebar.archive'),
-          disabled: busy || isCurrent || running,
-          disabledTitle: isCurrent
+          disabled: busy || archiveCurrentBlocked || running,
+          disabledTitle: archiveCurrentBlocked
             ? t('sidebar.archiveCurrentDisabled')
             : running
               ? t('sidebar.archiveRunningDisabled')
               : undefined,
+          opensDialog: Boolean(!standalone && isCurrent),
           onSelect: standalone
             ? () => standalone.onArchive?.()
             : () => handleArchive(session),
         });
+      }
       if (
         standalone
           ? sessionActionItems.has('delete')
@@ -6914,6 +7023,7 @@ export function WebShellSidebar({
       exportingSessionIds,
       handleExportSession,
       canMutateSessionArchive,
+      hasArchiveIdleGuard,
       handleArchive,
       canShowDeleteSession,
       handleDeleteSession,
@@ -9747,6 +9857,37 @@ export function WebShellSidebar({
               if (!moveSubmitting) setMoveCandidate(null);
             }}
           />
+        )}
+        {archiveCandidate && (
+          <DialogShell
+            title={t('sidebar.archive')}
+            size="sm"
+            onClose={() => setArchiveCandidate(null)}
+          >
+            <div className={styles.confirmContent}>
+              <p className={styles.confirmDescription}>
+                {t('sidebar.archiveConfirmDescription', {
+                  name: archiveCandidateLabel,
+                })}
+              </p>
+              <div className={styles.confirmActions}>
+                <button
+                  className={styles.secondaryButton}
+                  type="button"
+                  onClick={() => setArchiveCandidate(null)}
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  className={styles.secondaryButton}
+                  type="button"
+                  onClick={confirmArchive}
+                >
+                  {t('sidebar.archive')}
+                </button>
+              </div>
+            </div>
+          </DialogShell>
         )}
         {bulkDeleteCandidate && (
           <DialogShell

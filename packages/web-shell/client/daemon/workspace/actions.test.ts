@@ -299,6 +299,39 @@ describe('workspace actions', () => {
     });
   });
 
+  it('forwards optional archive options to archiveSessionsData', async () => {
+    const archiveSessionsData = vi
+      .fn()
+      .mockResolvedValueOnce({
+        archived: ['session-1'],
+        alreadyArchived: [],
+        errors: [],
+      })
+      .mockResolvedValueOnce({
+        archived: [],
+        alreadyArchived: [],
+        errors: [],
+      });
+    const actions = createDaemonWorkspaceActions({
+      getClient: () => ({ archiveSessionsData }) as unknown as DaemonClient,
+      getWorkspaceCwd: () => '/ws',
+      baseUrl: '',
+    });
+
+    await expect(
+      actions.archiveSession('session-1', { requireIdle: true }),
+    ).resolves.toBe(true);
+    expect(archiveSessionsData).toHaveBeenLastCalledWith(['session-1'], {
+      requireIdle: true,
+    });
+
+    await expect(actions.archiveSession('session-2')).resolves.toBe(false);
+    expect(archiveSessionsData).toHaveBeenLastCalledWith(
+      ['session-2'],
+      undefined,
+    );
+  });
+
   it('preheats ACP with the requested timeout', async () => {
     const workspaceAcpPreheat = vi.fn().mockResolvedValue({
       ready: true,

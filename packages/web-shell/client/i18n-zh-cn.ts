@@ -3140,6 +3140,7 @@ export const ZH: Messages = {
   'sidebar.archiveCurrentDisabled': '不能归档当前会话',
   'sidebar.archiveRunningDisabled':
     '不能归档运行中的会话，归档会终止其正在执行的工作',
+  'sidebar.archiveBusy': '该会话又有任务在跑，已取消归档；请先停止',
   'sidebar.deleteRunningDisabled':
     '不能删除有后台工作的会话，删除会终止这份工作',
   'sidebar.archivedTitle': '已归档',
@@ -3178,6 +3179,8 @@ export const ZH: Messages = {
     '请先打开另一个对话，再删除当前无工作区会话',
   'sidebar.deleteConfirmDescription': (v) =>
     `确定删除“${v?.['name'] ?? ''}”吗？删除后不可恢复。`,
+  'sidebar.archiveConfirmDescription': (v) =>
+    `归档“${v?.['name'] ?? ''}”并离开当前对话？之后可从“已归档”中恢复。`,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
