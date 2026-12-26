@@ -10,8 +10,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  checkManagedCsiFileComposerBoundary,
+  checkManagedCsiWorkerBoundary,
   checkManagedRuntimeWorkerBoundary,
   checkManagedWorkerToolsetBoundary,
+  findManagedCsiFileComposerOffenders,
+  findManagedCsiWorkerOffenders,
   findManagedRuntimeWorkerOffenders,
   findManagedWorkerToolsetOffenders,
 } from '../check-serve-fast-path-bundle.js';
@@ -49,10 +53,19 @@ describe('Managed Runtime worker bundle closure check', () => {
       }),
       'dist/chunks/managed-runtime-toolset.js': output({
         inputs: [
-          'packages/serve/src/managed-runtime-toolset.ts',
-          'packages/core/src/tools/shell.ts',
-          'packages/core/src/tools/read-file.ts',
+          'packages/serve/src/managed-tool-set-cache.ts',
+          'packages/serve/src/managed-worker-tool-config.ts',
         ],
+        imports: [
+          dynamicImport('dist/chunks/tool-read-file.js'),
+          dynamicImport('dist/chunks/tool-shell.js'),
+        ],
+      }),
+      'dist/chunks/tool-read-file.js': output({
+        inputs: ['packages/core/src/tools/read-file.ts'],
+      }),
+      'dist/chunks/tool-shell.js': output({
+        inputs: ['packages/core/src/tools/shell.ts'],
       }),
       'dist/chunks/lazy-subsystems.js': output({
         inputs: [
@@ -72,6 +85,47 @@ describe('Managed Runtime worker bundle closure check', () => {
 
     expect(findManagedRuntimeWorkerOffenders(metafile)).toEqual([]);
     expect(findManagedWorkerToolsetOffenders(metafile)).toEqual([]);
+    expect(findManagedCsiWorkerOffenders(metafile)).toEqual([]);
+  });
+
+  it('checks the lazy CSI worker chunk for Express while ignoring dynamic tool chunks', () => {
+    const metafile = makeMetafile({
+      'dist/chunks/managed-runtime-attestation-worker.js': output({
+        inputs: ['packages/serve/src/managed-runtime-attestation-worker.ts'],
+        imports: [dynamicImport('dist/chunks/csi-worker.js')],
+      }),
+      'dist/chunks/csi-worker.js': output({
+        inputs: ['packages/serve/src/managed-csi-worker.ts'],
+        imports: [staticImport('dist/chunks/express.js')],
+      }),
+      'dist/chunks/express.js': output({
+        inputs: ['node_modules/express/index.js'],
+      }),
+      'dist/chunks/tool-shell.js': output({
+        inputs: ['packages/core/src/tools/shell.ts'],
+        imports: [staticImport('dist/chunks/yaml.js')],
+      }),
+      'dist/chunks/yaml.js': output({
+        inputs: ['node_modules/yaml/dist/index.js'],
+      }),
+    });
+    expect(findManagedRuntimeWorkerOffenders(metafile)).toEqual([]);
+    expect(findManagedCsiWorkerOffenders(metafile)).toEqual([
+      expect.objectContaining({
+        label: 'Express HTTP framework',
+        matchedInput: 'node_modules/express/index.js',
+      }),
+    ]);
+    const tempDir = mkdtempSync(join(tmpdir(), 'csi-worker-boundary-'));
+    try {
+      expect(
+        checkManagedCsiWorkerBoundary({
+          metafilePath: writeMetafile(tempDir, metafile),
+        }).ok,
+      ).toBe(false);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('catches indirect static imports of Config and optional subsystems in the worker closure', () => {
@@ -126,6 +180,15 @@ describe('Managed Runtime worker bundle closure check', () => {
     ['Core edit tool runtime', 'packages/core/src/tools/edit.ts'],
     ['Core glob tool runtime', 'packages/core/src/tools/glob.ts'],
     ['Core web-fetch tool runtime', 'packages/core/src/tools/web-fetch.ts'],
+    ['Core todoWrite tool runtime', 'packages/core/src/tools/todoWrite.ts'],
+    [
+      'Core record-artifact tool runtime',
+      'packages/core/src/tools/record-artifact.ts',
+    ],
+    [
+      'Managed automation-gate tool runtime',
+      'packages/serve/src/managed-automation-gate-tool.ts',
+    ],
     [
       'Managed CSI worker runtime',
       'packages/serve/src/managed-csi-file-worker.ts',
@@ -176,6 +239,10 @@ describe('Managed Runtime worker bundle closure check', () => {
     ],
     ['Ink TUI runtime', 'node_modules/ink/build/index.js'],
     ['React runtime', 'node_modules/react/index.js'],
+    ['Express HTTP framework', 'node_modules/express/index.js'],
+    ['iconv-lite encoding tables', 'node_modules/iconv-lite/lib/index.js'],
+    ['mime-db media-type tables', 'node_modules/mime-db/db.json'],
+    ['qs query-string parser', 'node_modules/qs/lib/index.js'],
     ['OpenAI SDK', 'node_modules/openai/index.mjs'],
     ['Google GenAI SDK', 'node_modules/@google/genai/dist/index.mjs'],
     [
@@ -201,16 +268,50 @@ describe('Managed Runtime worker bundle closure check', () => {
     },
   );
 
-  it('catches Core Config or heavy SDKs leaking into the lazy toolset closure', () => {
+  it.each([
+    ['managed-tool-set-cache', 'managed-worker-tool-config'],
+    ['managed-worker-tool-config', 'managed-tool-set-cache'],
+  ])('checks the split toolset chunk after %s', (first, second) => {
     const metafile = makeMetafile({
       'dist/chunks/managed-runtime-toolset.js': output({
-        inputs: ['packages/serve/src/managed-runtime-toolset.ts'],
+        inputs: [`packages/serve/src/${first}.ts`],
+      }),
+      'dist/chunks/other.js': output({
+        inputs: [`packages/serve/dist/${second}.js`],
+        imports: [staticImport('dist/chunks/shell.js')],
+      }),
+      'dist/chunks/shell.js': output({
+        inputs: ['packages/core/src/tools/shell.ts'],
+      }),
+    });
+    expect(findManagedWorkerToolsetOffenders(metafile)).toEqual([
+      expect.objectContaining({
+        label: 'Core shell tool runtime',
+        importPath: ['dist/chunks/other.js', 'dist/chunks/shell.js'],
+      }),
+    ]);
+  });
+
+  it('catches Core Config, eager tool classes, or heavy SDKs leaking into the lazy toolset or CSI composer closure', () => {
+    const metafile = makeMetafile({
+      'dist/chunks/managed-runtime-toolset.js': output({
+        inputs: ['packages/serve/src/managed-tool-set-cache.ts'],
         imports: [staticImport('dist/chunks/leaked-config.js')],
       }),
       'dist/chunks/leaked-config.js': output({
         inputs: [
           'packages/core/src/config/config.ts',
+          'packages/core/src/tools/shell.ts',
+          'packages/core/src/tools/todoWrite.ts',
+          'packages/core/src/tools/record-artifact.ts',
+          'packages/serve/src/managed-automation-gate-tool.ts',
           'node_modules/openai/index.mjs',
+        ],
+      }),
+      'dist/chunks/managed-csi-file-composer.js': output({
+        inputs: [
+          'packages/serve/src/managed-csi-file-composer.ts',
+          'packages/core/src/config/config.ts',
         ],
       }),
     });
@@ -222,8 +323,32 @@ describe('Managed Runtime worker bundle closure check', () => {
           matchedInput: 'packages/core/src/config/config.ts',
         }),
         expect.objectContaining({
+          label: 'Core shell tool runtime',
+          matchedInput: 'packages/core/src/tools/shell.ts',
+        }),
+        expect.objectContaining({
+          label: 'Core todoWrite tool runtime',
+          matchedInput: 'packages/core/src/tools/todoWrite.ts',
+        }),
+        expect.objectContaining({
+          label: 'Core record-artifact tool runtime',
+          matchedInput: 'packages/core/src/tools/record-artifact.ts',
+        }),
+        expect.objectContaining({
+          label: 'Managed automation-gate tool runtime',
+          matchedInput: 'packages/serve/src/managed-automation-gate-tool.ts',
+        }),
+        expect.objectContaining({
           label: 'OpenAI SDK',
           matchedInput: 'node_modules/openai/index.mjs',
+        }),
+      ]),
+    );
+    expect(findManagedCsiFileComposerOffenders(metafile)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: 'Core config runtime',
+          matchedInput: 'packages/core/src/config/config.ts',
         }),
       ]),
     );
@@ -257,6 +382,10 @@ describe('Managed Runtime worker bundle closure check', () => {
         ],
       });
       expect(checkManagedWorkerToolsetBoundary({ metafilePath })).toEqual({
+        ok: true,
+        offenders: [],
+      });
+      expect(checkManagedCsiFileComposerBoundary({ metafilePath })).toEqual({
         ok: true,
         offenders: [],
       });
