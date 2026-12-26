@@ -532,6 +532,38 @@ describe('runAutoMemoryExtractionByAgent', () => {
     },
   );
 
+  it('forwards abortSignal to runForkedAgent', async () => {
+    const controller = new AbortController();
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'completed',
+      filesTouched: [],
+      filesRead: [],
+      filesWritten: [],
+    });
+
+    await runAutoMemoryExtractionByAgent(
+      mockConfig,
+      '/tmp',
+      [],
+      controller.signal,
+    );
+
+    expect(runForkedAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ abortSignal: controller.signal }),
+    );
+  });
+
+  it('rejects before invoking runForkedAgent when abortSignal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('flush deadline expired'));
+
+    await expect(
+      runAutoMemoryExtractionByAgent(mockConfig, '/tmp', [], controller.signal),
+    ).rejects.toThrow('flush deadline expired');
+
+    expect(runForkedAgent).not.toHaveBeenCalled();
+  });
+
   it('preserves skipped history when the live captured tail no longer contains it', async () => {
     const skipped = {
       role: 'user',

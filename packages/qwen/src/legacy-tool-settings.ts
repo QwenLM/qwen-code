@@ -5,7 +5,7 @@
  */
 
 import { ALL_BUILTIN_TOOL_NAMES } from '@qwen-code/core';
-import { isRecord } from './legacy-settings-migration.js';
+import { isRecord } from './legacy-settings-keys.js';
 import {
   LEGACY_TOOL_ENTRIES,
   describeLegacyToolName,

@@ -60,12 +60,15 @@ import {
   NetworkIcon,
 } from 'lucide-react';
 import { Button } from '../ui/button';
+import { SessionSourceNavigation } from '../sources/session-source-navigation';
+import { sourceLocation } from '../sources/sourceEntries';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { RootErrorFallback } from '../RootErrorFallback';
 import {
   lazy,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -205,6 +208,12 @@ import {
   resolveArtifactWorkspaceOwner,
   type ArtifactWorkspaceActions,
 } from './useArtifactWorkspaceTarget';
+import {
+  daemonFilesPreviewInsertProps,
+  resolveDaemonFilesPreviewScope,
+  resolveDaemonFilesTabScope,
+  type DaemonFileScope,
+} from './daemon-workspace-files';
 import {
   MonitorTaskDetail,
   ShellTaskDetail,
@@ -541,6 +550,7 @@ interface ArtifactPanelProps {
   panelWidth?: number;
   workspaceCwd?: string;
   currentSessionId?: string;
+  fileScope?: DaemonFileScope;
   currentModel?: string;
   loading?: boolean;
   restoring?: boolean;
@@ -557,6 +567,7 @@ interface ArtifactPanelProps {
     change: TurnOutputFileChange | string,
     workspaceCwd?: string,
     workspaceId?: string,
+    filesTabId?: string,
   ) => void;
   /** Open a context-panel memory file in a read-only preview. */
   onOpenMemoryFile?: (
@@ -710,6 +721,7 @@ interface ArtifactPanelProps {
 
 function WorkspaceFilesPane({
   tab,
+  fileScope,
   workspaceCwd,
   onOpenFilePreview,
   onReferenceFile,
@@ -719,7 +731,7 @@ function WorkspaceFilesPane({
   tab: Extract<ArtifactPanelTab, { kind: 'files' }>;
 } & Pick<
   ArtifactPanelProps,
-  'workspaceCwd' | 'onOpenFilePreview' | 'onReferenceFile'
+  'workspaceCwd' | 'onOpenFilePreview' | 'onReferenceFile' | 'fileScope'
 >) {
   const { t, language } = useI18n();
   const daemonTarget = useDaemonTargetOptional();
@@ -728,7 +740,8 @@ function WorkspaceFilesPane({
     [],
   );
   const PierreFilePreview = useMemo(() => lazy(loadPierreFilePreview), []);
-  const target = useArtifactWorkspaceTarget(tab.workspaceCwd);
+  const { capabilities } = useWorkspace();
+  const target = useArtifactWorkspaceTarget(tab.workspaceCwd, fileScope);
   const actions =
     target?.workspaceId === tab.workspaceId ? target?.actions : undefined;
   if (!actions) {
@@ -781,11 +794,18 @@ function WorkspaceFilesPane({
         }
       >
         <WorkspaceFileBrowser
-          key={`${tab.workspaceCwd}:${tab.workspaceId ?? ''}`}
-          workspaceCwd={tab.workspaceCwd}
+          key={fileScope?.query ?? tab.id}
+          workspaceCwd={fileScope?.cwd ?? tab.workspaceCwd}
           actions={actions}
+          edit={target?.edit}
+          maxUploadBytes={capabilities?.limits?.maxWorkspaceFileUploadBytes}
           onOpenPreview={(path) =>
-            onOpenFilePreview(path, tab.workspaceCwd, tab.workspaceId)
+            onOpenFilePreview(
+              path,
+              tab.workspaceCwd,
+              tab.workspaceId,
+              fileScope?.id,
+            )
           }
           onReferenceFile={
             tab.workspaceCwd === workspaceCwd ? onReferenceFile : undefined
@@ -832,6 +852,7 @@ export function ArtifactPanel({
   panelWidth,
   workspaceCwd,
   currentSessionId,
+  fileScope,
   currentModel,
   loading,
   restoring = false,
@@ -1018,6 +1039,7 @@ export function ArtifactPanel({
     !tabs.some(
       (tab) =>
         tab.kind === 'files' &&
+        (!fileScope || tab.id === fileScope.id) &&
         tab.workspaceCwd === workspaceCwd &&
         tab.workspaceId === filesOwner?.id,
     );
@@ -1028,8 +1050,10 @@ export function ArtifactPanel({
           workspaceId: activeTab.workspaceId,
         }
       : undefined;
+  const activePreview = resolveDaemonFilesPreviewScope(activeTab, fileScope);
   const activeWorkspaceTarget = useArtifactWorkspaceTarget(
     activeWorkspaceIdentity?.workspaceCwd,
+    activePreview.targetScope,
   );
   const activeWorkspaceActions =
     activeWorkspaceTarget?.workspaceId ===
@@ -1508,8 +1532,11 @@ export function ArtifactPanel({
       onClose={onClose}
     >
       <PreviewInsertScope
-        tab={activeTab && 'workspaceCwd' in activeTab ? activeTab : undefined}
-        workspaceCwd={workspaceCwd}
+        {...daemonFilesPreviewInsertProps(
+          activeTab,
+          activePreview.matching,
+          workspaceCwd,
+        )}
         onInsertContext={onInsertPreviewContext}
       >
         {tabs
@@ -1529,32 +1556,38 @@ export function ArtifactPanel({
           ))}
         {tabs
           .filter((tab) => tab.kind === 'files')
-          .map((tab) => (
-            <div
-              key={tab.id}
-              className="h-full"
-              hidden={tab.id !== activeTab?.id}
-            >
-              <PreviewInsertScope
-                tab={tab}
-                workspaceCwd={workspaceCwd}
-                onInsertContext={onInsertPreviewContext}
+          .map((tab) => {
+            const boundScope = resolveDaemonFilesTabScope(fileScope, tab);
+            return (
+              <div
+                key={tab.id}
+                className="h-full"
+                hidden={tab.id !== activeTab?.id}
               >
-                <TableComposerProvider
-                  value={panelComposer}
-                  blocked={tab !== activeTab}
+                <PreviewInsertScope
+                  tab={
+                    boundScope ? { ...tab, workspaceCwd: boundScope.cwd } : tab
+                  }
+                  workspaceCwd={boundScope ? boundScope.cwd : workspaceCwd}
+                  onInsertContext={onInsertPreviewContext}
                 >
-                  <WorkspaceFilesPane
-                    onClose={() => onCloseTab(tab.id)}
-                    tab={tab}
-                    workspaceCwd={workspaceCwd}
-                    onOpenFilePreview={onOpenFilePreview}
-                    onReferenceFile={onReferenceFile}
-                  />
-                </TableComposerProvider>
-              </PreviewInsertScope>
-            </div>
-          ))}
+                  <TableComposerProvider
+                    value={panelComposer}
+                    blocked={tab !== activeTab}
+                  >
+                    <WorkspaceFilesPane
+                      fileScope={boundScope}
+                      onClose={() => onCloseTab(tab.id)}
+                      tab={tab}
+                      workspaceCwd={workspaceCwd}
+                      onOpenFilePreview={onOpenFilePreview}
+                      onReferenceFile={onReferenceFile}
+                    />
+                  </TableComposerProvider>
+                </PreviewInsertScope>
+              </div>
+            );
+          })}
         {tabs
           .filter((tab) => tab.kind === 'terminal')
           .map((tab) => (
@@ -4379,6 +4412,7 @@ function SourceDetail({
   const workspaceActions = target?.actions;
   const openExternal = useExternalLinkOpener();
   const [attempt, setAttempt] = useState(0);
+  const resolveSession = useContext(SessionSourceNavigation);
   const [data, setData] = useState<Blob>();
   const [error, setError] = useState<string>();
   const [downloadUrl, setDownloadUrl] = useState<string>();
@@ -4388,6 +4422,8 @@ function SourceDetail({
     tab.owner.isCurrent() &&
     connection.sessionId === tab.sourceSessionId &&
     connection.capabilities?.features.includes('session_sources') &&
+    (locator.type !== 'session' ||
+      connection.capabilities.features.includes('session_source_sessions')) &&
     target?.workspaceId === tab.workspaceId &&
     (Boolean(target) ||
       (tab.workspaceCwd === undefined && locator.type !== 'workspace_file')) &&
@@ -4447,6 +4483,26 @@ function SourceDetail({
       cancelled = true;
     };
   }, [attempt, valid, locator, owner, tab.sessionActions]);
+  if (valid && locator.type === 'session') {
+    const open = resolveSession(locator);
+    return (
+      <div className="flex flex-col items-start gap-3 break-all p-4">
+        <h3>{source.title}</h3>
+        <p className="text-sm text-muted-foreground">
+          {sourceLocation({ type: 'source', source })}
+        </p>
+        {open ? (
+          <Button type="button" onClick={open}>
+            {t('sources.openSession')}
+          </Button>
+        ) : (
+          <span className="text-muted-foreground">
+            {t('sources.displayOnly')}
+          </span>
+        )}
+      </div>
+    );
+  }
   if (valid && locator.type === 'url')
     return (
       <div className="flex flex-col gap-3 p-4">

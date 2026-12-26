@@ -666,7 +666,7 @@ public class ManagedSchemaSessionStoreTest {
         tx.executeWithoutResult(
                 status ->
                         store.retractContinuationOutput(
-                                tenant, session, turn, "owner", "boot", "old"));
+                                tenant, session, turn, "owner", "boot", "old", 0));
         materialize();
         assertThat(messages().items())
                 .extracting(StoreModels.ItemRecord::itemId)
@@ -774,7 +774,7 @@ public class ManagedSchemaSessionStoreTest {
         tx.executeWithoutResult(
                 status ->
                         store.retractContinuationOutput(
-                                tenant, session, turn, "owner", "boot", "old"));
+                                tenant, session, turn, "owner", "boot", "old", 0));
         materialize();
         assertThat(messages().items())
                 .filteredOn(item -> "same".equals(item.itemId()))

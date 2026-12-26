@@ -79,6 +79,7 @@ export interface OverviewPrSummary {
   kind: OverviewPrSignalKind;
   prNumber: number;
   prUrl?: string;
+  headSha?: string;
   count?: number;
   needsAction: boolean;
   mergedPendingCleanup: boolean;
@@ -279,11 +280,15 @@ export function deriveSessionPrSummary(
 
     hasOpenPr = true;
     const attention = derivePrAttention(sessionId, pr);
+    const prBase = {
+      prNumber: pr.number,
+      prUrl: pr.url,
+      ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+    };
     if (attention.hasConflict) {
       consider({
         kind: 'conflict',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -291,8 +296,7 @@ export function deriveSessionPrSummary(
     if (attention.hasFailingCi) {
       consider({
         kind: 'failingCi',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         count:
           attention.failingChecksCount > 0
             ? attention.failingChecksCount
@@ -304,8 +308,7 @@ export function deriveSessionPrSummary(
     if (attention.hasFailingVerification) {
       consider({
         kind: 'failingVerification',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -313,8 +316,7 @@ export function deriveSessionPrSummary(
     if (attention.reviewDecision === 'changes_requested') {
       consider({
         kind: 'changesRequested',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -322,8 +324,7 @@ export function deriveSessionPrSummary(
     if (attention.unresolvedReviewThreadsCount > 0) {
       consider({
         kind: 'unresolvedThreads',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         count: attention.unresolvedReviewThreadsCount,
         needsAction: true,
         mergedPendingCleanup: false,
@@ -332,8 +333,7 @@ export function deriveSessionPrSummary(
     if (attention.isBehind) {
       consider({
         kind: 'behind',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -341,8 +341,7 @@ export function deriveSessionPrSummary(
     if (attention.isMergeBlocked) {
       consider({
         kind: 'mergeBlocked',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: true,
         mergedPendingCleanup: false,
       });
@@ -350,8 +349,7 @@ export function deriveSessionPrSummary(
     if (attention.isMergeReady) {
       consider({
         kind: 'mergeReady',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: false,
         mergedPendingCleanup: false,
       });
@@ -359,8 +357,7 @@ export function deriveSessionPrSummary(
     if (attention.hasPendingCi) {
       consider({
         kind: 'pendingCi',
-        prNumber: pr.number,
-        prUrl: pr.url,
+        ...prBase,
         needsAction: false,
         mergedPendingCleanup: false,
       });
