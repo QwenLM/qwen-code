@@ -9,8 +9,8 @@
 ## 契约
 
 - 先停服务。导出持有启动锁，检查 H2 锁和回环监听（`javaPort`、`harnessPort` 以及存在时的 `internalPort`，流式传输前后各检查一次），拒绝中断的重置，并在完成前复核源文件身份及变化。这些检查不能排除任意外部写入者。
-- `exportManagedBackupStream` 仅输出来源为 `managed` 的 `managed/{database/managed.mv.db,state.json,storage-meta.json,backup-manifest.json}`。诊断模块复制私有便携快照，按 1 MiB 分块读取数据库，完成或取消后移除快照。总量上限为 1 TiB（内存接口为 256 MiB）。状态含密钥，须保护临时存储并使用加密引擎。
-- 将未经筛选的完整恢复流和已有的私有空目录传给 `importManagedBackupStream`：目标必须位于所有 Git 工作树之外，规范路径不得含 `;`。在启动锁内、写入任何暂存备份字节之前，恢复会执行启动器的 Git/H2 路径检查并将目录权限设为 `0700`。控制 JSON 以 fatal UTF-8 加 `ignoreBOM: true` 解码，使 BOM 与启动器一致地被 `JSON.parse` 拒绝。随后要求四个文件齐全且唯一、迭代器完整结束、长度与 SHA-256 匹配、状态和 H2 元数据有效，通过后才发布暂存备份并复用诊断模块的回滚逻辑。校验失败清除暂存；提交失败可能在 `backups` 下保留恢复副本。须为备份和恢复后的数据库同时预留磁盘空间。发布不保证崩溃原子性。
+- `exportManagedBackupStream` 仅输出来源为 `managed` 的 `managed/{database/managed.mv.db,state.json,storage-meta.json,backup-manifest.json}`。诊断模块复制私有便携快照，按 1 MiB 分块读取数据库，完成或取消后移除快照。在启动锁内，导出开始时还会清理被强杀进程遗留的 `portable-<YYYYMMDDTHHMMSSZ>-<hex>` 导出快照（与 UUID 命名的 `portable-<uuid>` 恢复备份区分）；流式传输中途崩溃仍可能临时占用一份副本，直到该目录下一次导出时被清除。总量上限为 1 TiB（内存接口为 256 MiB）。状态含密钥，须保护临时存储并使用加密引擎。
+- 将未经筛选的完整恢复流和已有的私有空目录传给 `importManagedBackupStream`：目标必须位于所有 Git 工作树之外，规范路径不得含 `;`。在 Git 祖先检查上，恢复刻意比启动器启动更严格：拒绝一切 Git 祖先（含 `HOME` 或 `~/.qwen` 等 ambient 根，因为启动器只对自有 ambient 豁免写 `.gitignore`，便携恢复没有该保护）。在启动锁内、写入暂存字节前，先执行 `validateGitAncestors` 与 H2 `;` 路径检查，全部通过后才把目录权限设为 `0700`，因此被拒目标保持原权限且为空目录。控制 JSON 以 fatal UTF-8 加 `ignoreBOM: true` 解码，使 BOM 与启动器一致地被 `JSON.parse` 拒绝。随后要求四个文件齐全且唯一、迭代器完整结束、长度与 SHA-256 匹配、状态和 H2 元数据有效；暂存阶段核对控制文件哈希，发布改名后由 `restoreUnderLock` 在改动活动数据库前做完整目录校验。能干净回滚到空活动目录的失败会清除本次 `backups/` 内容，使同一目录可直接重试；只有回滚残留或无法清除的恢复副本才会保留在 `backups` 下。须为备份和恢复后的数据库同时预留磁盘空间。发布不保证崩溃原子性。
 
 ## 验收与后续
 

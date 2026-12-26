@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -349,20 +355,24 @@ it('rejects unsafe restore target directories before writing and keeps compliant
   await mkdir(repo);
   execFileSync('git', ['init', '-q', repo]);
   const inGit = join(repo, 'managed');
-  await mkdir(inGit, { mode: 0o700 });
+  await mkdir(inGit, { mode: 0o755 });
+  await chmod(inGit, 0o755);
   await expect(importManagedBackup(inGit, files)).rejects.toThrow(
     /outside every Git worktree/,
   );
   expect(await readdir(inGit)).toEqual([]);
+  expect((await stat(inGit)).mode & 0o777).toBe(0o755);
   await expect(
     importManagedBackupStream(inGit, streamBuffered(files)),
   ).rejects.toThrow(/outside every Git worktree/);
   expect(await readdir(inGit)).toEqual([]);
 
   const semicolonDir = join(root, 'managed;db');
-  await mkdir(semicolonDir, { mode: 0o700 });
+  await mkdir(semicolonDir, { mode: 0o755 });
+  await chmod(semicolonDir, 0o755);
   await expect(importManagedBackup(semicolonDir, files)).rejects.toThrow(/;/);
   expect(await readdir(semicolonDir)).toEqual([]);
+  expect((await stat(semicolonDir)).mode & 0o777).toBe(0o755);
 
   await chmod(target, 0o777);
   await importManagedBackup(target, files);
@@ -477,11 +487,35 @@ async function* streamBuffered(
   }
 }
 
-it('rolls back the database and keys when the metadata commit fails', async () => {
+it('sweeps orphaned portable export snapshots without touching restore backups', async () => {
+  const backupsDir = join(source, 'backups');
+  const orphan = join(backupsDir, 'portable-20260101T000000Z-deadbeef');
+  const decoy = join(
+    backupsDir,
+    'portable-550e8400-e29b-41d4-a716-446655440000',
+  );
+  await mkdir(orphan, { recursive: true, mode: 0o700 });
+  await mkdir(decoy, { mode: 0o700 });
+  await writeFile(join(orphan, 'stale'), 'partial', { mode: 0o600 });
+  await writeFile(join(decoy, 'keep'), 'retained', { mode: 0o600 });
+
+  await exportManagedBackup(source);
+  expect(await readdir(backupsDir)).toEqual([
+    decoy.slice(backupsDir.length + 1),
+  ]);
+  expect(await readFile(join(decoy, 'keep'), 'utf8')).toBe('retained');
+});
+
+it('rolls back a failed commit to an empty retryable directory', async () => {
   const files = await exportManagedBackup(source);
   fault.target = join(target, 'storage-meta.json');
   await expect(importManagedBackup(target, files)).rejects.toThrow(
     /Injected metadata failure/,
   );
-  expect(await readdir(target)).toEqual(['backups']);
+  expect(await readdir(target)).toEqual([]);
+  fault.target = '';
+  await importManagedBackup(target, files);
+  expect(await readFile(join(target, db))).toEqual(
+    await readFile(join(source, db)),
+  );
 });

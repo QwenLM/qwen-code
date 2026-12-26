@@ -834,13 +834,14 @@ function assertValidH2DataPath(canonical: string): void {
 export async function validateManagedLocalH2RestoreTarget(
   canonical: string,
 ): Promise<void> {
-  await chmod(canonical, 0o700);
+  // Stricter than startup: ambient Git roots have no launcher-written .gitignore here.
   if ((await validateGitAncestors(canonical)).length > 0) {
     throw new Error(
       `Managed data directory "${canonical}" must be outside every Git worktree. Use a directory outside the project.`,
     );
   }
   assertValidH2DataPath(canonical);
+  await chmod(canonical, 0o700);
 }
 
 async function ensureManagedLocalGitignore(canonical: string): Promise<void> {

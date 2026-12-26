@@ -2201,6 +2201,15 @@ async function* portableSnapshot(
       checkPortableSize(name, info.size, total, limit);
       originals.set(name, info);
     }
+    const backupsDir = path.join(canonical, BACKUPS_DIR);
+    for (const name of await readdir(backupsDir).catch(() => [] as string[])) {
+      if (!/^portable-\d{8}T\d{6}Z-[0-9a-f]{8}$/.test(name)) continue;
+      const candidate = path.join(backupsDir, name);
+      const info = await lstat(candidate).catch(() => undefined);
+      if (info && !info.isSymbolicLink()) {
+        await rm(candidate, { recursive: true, force: true }).catch(() => {});
+      }
+    }
     const snapshot = await createAtomicSnapshot({
       dataDirectory: canonical,
       kind: 'portable',
@@ -2286,7 +2295,7 @@ async function* portableSnapshot(
       await assertNoLiveDatabaseUser(canonical);
       lock.assertHeld();
     } finally {
-      await rm(snapshot.path, { recursive: true, force: true });
+      await rm(snapshot.path, { recursive: true, force: true }).catch(() => {});
     }
   } finally {
     await lock.release();
@@ -2467,7 +2476,6 @@ export async function restorePortableManagedH2Stream(
         validatePortableControls(controls, received.get(PORTABLE_DB)!),
       );
       const target = path.join(backups, `portable-${randomUUID()}`);
-      await verifyBackupDirectoryIntegrity(staging);
       if (
         (await readdir(canonical)).some(
           (name) => name !== '.launcher.lock' && name !== BACKUPS_DIR,
@@ -2478,7 +2486,14 @@ export async function restorePortableManagedH2Stream(
       await rename(staging, target);
       await restoreUnderLock(canonical, target, lock);
     } catch (error) {
-      await rm(staging, { recursive: true, force: true });
+      await rm(staging, { recursive: true, force: true }).catch(() => {});
+      const entriesAfter = await readdir(canonical).catch(() => ['.unknown']);
+      const liveResidue = entriesAfter.some(
+        (name) => name !== '.launcher.lock' && name !== BACKUPS_DIR,
+      );
+      if (!liveResidue) {
+        await rm(backups, { recursive: true, force: true }).catch(() => {});
+      }
       await rmdir(backups).catch(() => {});
       throw error;
     }
