@@ -110,7 +110,7 @@ test('shows Qwen models after authentication in an existing conversation @smoke'
   await page.screenshot({ path: testInfo.outputPath('qwen-auth-models.png') });
 });
 
-test('keeps models usable during a background reload and replaces them on success @smoke', async ({
+test('keeps models usable during a background reload and replaces them on success', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -175,7 +175,7 @@ test('keeps models usable during a background reload and replaces them on succes
   expect(reloads).toBe(1);
 });
 
-test('refreshes the model picker without selecting or replaying a session @smoke', async ({
+test('refreshes the model picker without selecting or replaying a session', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();

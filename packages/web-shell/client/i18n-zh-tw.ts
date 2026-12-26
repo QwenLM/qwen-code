@@ -25,6 +25,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/ma
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_ZH_TW } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_ZH_TW } from './utils/reply-quote-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { SHELL_MODE_MESSAGES_ZH_TW } from './components/composer/shell-mode-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
@@ -49,6 +50,7 @@ import { WATCH_FIX_CHECK_MESSAGES_ZH_TW } from './components/watch-fix-check-mes
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
+import { SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH_TW } from './components/dialogs/scheduled-task-webhook-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_ZH_TW } from './components/new-session-policy-messages.js';
@@ -2661,7 +2663,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'files.toggleTree': '顯示或隱藏檔案樹',
   'files.closePreview': '關閉檔案預覽',
   'files.emptyDirectory': '空目錄',
-  'files.truncated': '僅顯示前 2,000 個條目',
+  'files.edit': '編輯檔案',
+  'files.incompleteDirectory': '目錄清單不完整',
+  'files.loadMore': '載入更多',
   'files.loadFailed': '無法載入檔案瀏覽器',
   'files.previewFailed': '預覽檔案失敗',
   'files.previewAttachmentFailed': '預覽附件失敗',
@@ -3160,8 +3164,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrStateMerged': '已合入',
   'sidebar.sessionPrStateClosed': '已關閉',
   'sidebar.sessionPrConflict': '存在衝突',
-  'sidebar.sessionPrCiFailed': 'CI 失敗',
-  'sidebar.sessionPrCiFailedCount': (v) => `CI 失敗（${v?.count ?? 0}）`,
+  'sidebar.sessionPrCiFailed': '檢查失敗',
+  'sidebar.sessionPrCiFailedCount': (v) => `檢查失敗（${v?.count ?? 0}）`,
   'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.count ?? 0} 項`,
   'sidebar.sessionPrCiPending': '檢查待完成',
   'sidebar.sessionPrRefresh': '重新整理',
@@ -3338,6 +3342,11 @@ export const ZH_TW: Record<string, MessageValue> = {
     `已選擇的 ${v?.count ?? 0} 個對話及其聊天記錄將被永久刪除，此操作無法復原。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '包含目前開啟的對話，刪除後將關閉該對話。',
+  'sidebar.deleteUnavailable': '無法刪除',
+  'sidebar.deleteSkipped': '將略過',
+  'sidebar.deleteNotDirect': '不直接刪除',
+  'sidebar.deleteCascadeNote':
+    '本組中的子對話若在確認時處於閒置狀態，仍可能隨父對話一同刪除。',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `另有 ${v?.count ?? 0} 個已選對話正在執行或無法刪除，將自動略過。`,
   'sidebar.unpin': '取消置頂',
@@ -6360,6 +6369,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcpApp.generatedUi.openElsewhere': '已在另一處開啟。',
   'mcpApp.generatedUi.reopenNotice':
     '重新開啟將從原始內容開始，此前互動不會恢復。請先檢查原會話：已傳送的分析不會撤銷，也不會自動重發。',
+  'mcpApp.generatedUi.modelUnavailable': '模型服務暫時無法使用，請稍後再試。',
+  'mcpApp.generatedUi.previousResult':
+    '模型服務暫時無法使用，目前顯示上次的結果。',
   'mcpApp.generatedUi.unavailable': '此會話未開啟互動檢視，僅顯示摘要。',
   'mcpApp.generatedUi.replaced': '此檢視已被新版本取代。',
   'mcpApp.generatedUi.goToNewer': '前往新版本',
@@ -7018,6 +7030,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.providerConfiguration': '供應商設定',
   'settings.models.providerWarningsTitle': '供應商設定警告',
   'settings.models.editConfiguration': '編輯設定',
+  'settings.models.modelId': '模型 ID',
+  'settings.models.modelIdRequired': '模型 ID 不能為空。',
+  'settings.models.modelIdTooLong': '模型 ID 不能超過 256 個字元。',
+  'settings.models.invalidModelId': '模型 ID 不能包含控制字元。',
+  'settings.models.modelIdNotBare':
+    '模型 ID 須為普通識別符（不能含逗號、保留字或供應方前綴）。',
+  'settings.models.modelIdSubscriptionLocked':
+    'Qwen 訂閱模型的模型 ID 不可修改。',
   'settings.models.displayName': '顯示名稱',
   'settings.models.wireApi': '介面協定',
   'settings.models.wireApi.chatCompletions': 'Chat Completions',
@@ -7689,6 +7709,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.install.editMcp': '編輯連線配置',
   'managed.install.files': '包檔案',
   'managed.install.truncated': '檔案清單已截斷。',
+  'managed.install.workflowsNotRun':
+    '擴充包中的工作流不會在 Managed Agent 中執行，其他元件不受影響。',
   'managed.install.review': '預覽包內容',
   'managed.install.reviewed':
     '已讀取當前選擇。請再次確認原安裝，以應用已儲存的包。',
@@ -7874,6 +7896,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...WORKING_FOLD_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
+  ...REPLY_QUOTE_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   'appearance.title': '外觀',
   'appearance.shared': 'CLI 明暗模式',
@@ -7910,6 +7933,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'appearance.sans': '系統',
   'appearance.serif': '襯線',
   'appearance.mono': '等寬',
+  'appearance.mobileBrandName': '行動版顯示品牌名稱',
+  'appearance.mobileBrandNameHint': '在側邊欄頂部的圖示旁顯示名稱。',
   'appearance.advanced': '進階',
   'appearance.reset': '還原目前主題',
   'appearance.inherit': '恢復跟隨系統',
@@ -7928,6 +7953,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
+  ...SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH_TW,
   ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
   ...NEW_SESSION_POLICY_MESSAGES_ZH_TW,

@@ -527,6 +527,10 @@ import {
 } from './components/messages/manual-recap';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import { CollapsedComposerBar } from './components/composer/CollapsedComposerBar';
+import {
+  isCommandPrefix,
+  startsWithShellBang,
+} from './components/composer/shell-mode-input';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
 import {
@@ -593,6 +597,11 @@ import {
   resolveArtifactWorkspaceOwner,
   useArtifactWorkspaceTarget,
 } from './components/artifacts/useArtifactWorkspaceTarget';
+import {
+  filePreviewId,
+  reconcileDaemonFilesTabs,
+  resolveDaemonPanelFileScope,
+} from './components/artifacts/daemon-workspace-files';
 import { retireStaleWorkspaceArtifacts } from './components/artifacts/workspace/stale-workspace-artifacts';
 import { statWorkspaceFile } from './utils/workspace-file-guard.js';
 import {
@@ -880,6 +889,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from './utils/slash-command-action';
+import * as slashQuotePolicy from './utils/slash-quote-policy';
 import { getModelDisplayName } from './utils/modelDisplay';
 import {
   isStandaloneModelPickerUnavailable,
@@ -5008,9 +5018,8 @@ export function App({
   // re-runs (branch change, focus, poll) keep the live value to avoid flicker.
   const gitStatusWorkspaceCwdRef = useRef<string | undefined>(undefined);
   /** Worktree metadata for the current session (set after creation). */
-  const [sessionWorktree, setSessionWorktree] = useState<
-    { slug: string; path: string; branch: string } | undefined
-  >(undefined);
+  const [sessionWorktree, setSessionWorktree] =
+    useState<DaemonSessionSummary['worktree']>(undefined);
   /** Branch metadata for the current session (set after creation with branch mode). */
   const [sessionBranch, setSessionBranch] = useState<
     { name: string; baseBranch: string } | undefined
@@ -6136,12 +6145,29 @@ export function App({
     sideTaskRestoreAvailable &&
     connection.capabilities?.features.includes('session_archive_idle_guard') ===
       true;
+  const fileScope = resolveDaemonPanelFileScope(
+    workspace.capabilities,
+    panelWorkspaceCwd,
+    activeWorkspaceCwd,
+    effectiveSessionContext,
+    connection.sessionId,
+    sessionWorktree,
+    currentSessionSummary,
+    workspaceContextActive,
+    gitModeIntent.mode === 'worktree',
+    pendingSessionContext,
+  );
   const filesAvailable =
-    workspaceContextActive &&
-    rightPanelItems.includes('files') &&
-    Boolean(
-      resolveArtifactWorkspaceOwner(workspace.capabilities, panelWorkspaceCwd),
+    rightPanelItems.includes('files') && Boolean(fileScope);
+  useEffect(() => {
+    if (!fileScope) return;
+    const reconciled = reconcileDaemonFilesTabs(artifactPanelTabs, fileScope);
+    if (reconciled.staleIds.length === 0) return;
+    setArtifactPanelTabs(reconciled.tabs);
+    setActiveArtifactPanelTabId((active) =>
+      active && reconciled.moved[active] ? reconciled.moved[active] : active,
     );
+  }, [artifactPanelTabs, fileScope]);
   const webPreviewAvailable =
     workspaceContextActive && rightPanelItems.includes('webPreview');
   const trajectoryAvailable = rightPanelItems.includes('trajectory');
@@ -8972,18 +8998,14 @@ export function App({
     [getDefaultReviewPanelWidth],
   );
   const openFilesPanel = useCallback(() => {
-    const owner = resolveArtifactWorkspaceOwner(
-      workspace.capabilities,
-      panelWorkspaceCwd,
-    );
-    if (!filesAvailable || !owner) return;
+    if (!filesAvailable || !fileScope) return;
     rememberArtifactPanelTrigger();
     const tab: ArtifactPanelTab = {
-      id: `files:${owner.id ?? owner.cwd}`,
+      id: fileScope.id,
       kind: 'files',
       title: t('files.title'),
-      workspaceCwd: owner.cwd,
-      workspaceId: owner.id,
+      workspaceCwd: fileScope.workspaceCwd,
+      workspaceId: fileScope.workspaceId,
     };
     setArtifactPanelTabs((tabs) =>
       tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
@@ -8994,12 +9016,11 @@ export function App({
     );
     setArtifactPanelOpen(true);
   }, [
-    panelWorkspaceCwd,
+    fileScope,
     filesAvailable,
     getMaxArtifactPanelWidth,
     rememberArtifactPanelTrigger,
     t,
-    workspace.capabilities,
   ]);
   const openSubagentPanelForSession = useCallback(
     (tool: ACPToolCall, sessionId: string, workspaceCwd?: string) => {
@@ -9383,6 +9404,7 @@ export function App({
       change: TurnOutputFileChange | string,
       previewWorkspaceCwd?: string,
       previewWorkspaceId?: string,
+      filesTabId?: string,
     ) => {
       const path = typeof change === 'string' ? change : change.path;
       const previewContent =
@@ -9390,7 +9412,9 @@ export function App({
           ? undefined
           : getFileChangePreviewContent(change);
       const tab: ArtifactPanelTab = {
-        id: `file:${previewWorkspaceCwd ?? ''}:${path}`,
+        id: filesTabId
+          ? filePreviewId(filesTabId, path)
+          : `file:${previewWorkspaceCwd ?? ''}:${path}`,
         kind: 'file',
         title: displayPath(path, previewWorkspaceCwd),
         workspacePath: path,
@@ -12011,6 +12035,7 @@ export function App({
       expandMobileComposerIfCollapsed();
       window.setTimeout(() => {
         promptLinkAttribution.clear();
+        editorRef.current?.replaceReplyQuotes?.([]);
         editorRef.current?.setText(`/${name} `);
         editorRef.current?.focus();
       }, 0);
@@ -13788,7 +13813,6 @@ export function App({
   const prFill = usePrSuggestionFillHost(
     connectionRef,
     getComposerWorkspaceCwd,
-    editorRef,
   );
   const sessionPreparationOwnersRef = useRef(
     new WeakMap<object, ReturnType<typeof createOwner>>(),
@@ -15636,7 +15660,14 @@ export function App({
       const sessionIdAtCall = connection.sessionId;
       const result = await sessionActions.handoffWorktree(to);
       if (connectionRef.current.sessionId !== sessionIdAtCall) return;
-      setSessionWorktree(result.worktree ?? undefined);
+      const nextWorktree = result.worktree ?? undefined;
+      setSessionWorktree(nextWorktree);
+      setCurrentSessionSummary((previous) =>
+        previous &&
+        (!previous.sessionId || previous.sessionId === sessionIdAtCall)
+          ? { ...previous, worktree: nextWorktree }
+          : previous,
+      );
     },
     [sessionActions, connection.sessionId],
   );
@@ -15851,6 +15882,8 @@ export function App({
       },
       onAdmitted: () => {
         admitted = true;
+        // Run the fill/details PR inbox commit prepared on the failed attempt.
+        failed.prAdmissionCommit?.();
         if (!retryOwnerIsCurrent(retryOwner)) return;
         setFailedPromptRetry((current) =>
           current?.transcriptIdentity === retryTranscriptIdentity
@@ -16119,6 +16152,7 @@ export function App({
       commitComposerAccepted?: ComposerSubmitCommit,
       inputAnnotations?: DaemonInputAnnotation[],
       submittedPrompt = text,
+      onPromptAdmitted?: () => void,
     ) => {
       const normalizedInputAnnotations = inputAnnotations
         ? [...inputAnnotations]
@@ -16155,7 +16189,7 @@ export function App({
           files,
           onComplete,
           annotations,
-          undefined,
+          onPromptAdmitted,
           submittedPrompt,
           extraBlocks,
           ...(link ? [link] : []),
@@ -22935,6 +22969,19 @@ export function App({
     [hiddenSlashCommands],
   );
 
+  const slashPolicy = slashQuotePolicy.useSlashQuotePolicy({
+    t,
+    connectionCommands: connection.commands,
+    retainedCommands,
+    additionalSlashCommands,
+    composerSkills,
+    hiddenCommands,
+    sessionWriteBlockedRef,
+    connectionRef,
+    onSlashCommandRef,
+    reportError,
+  });
+
   const renameCurrentSession = useCallback(
     async (name: string, source: 'command' | 'header') => {
       const { sessionId, workspaceCwd } = connectionRef.current;
@@ -23019,7 +23066,12 @@ export function App({
       const subscriptionHandled = handleSubscriptionLogout(text);
       if (subscriptionHandled !== undefined) return subscriptionHandled;
       if (
-        invokeSlashCommandHandler(text, onSlashCommandRef.current, reportError)
+        slashQuotePolicy.hostSlashCommandHandled(
+          metadata,
+          text,
+          onSlashCommandRef,
+          reportError,
+        )
       ) {
         return true;
       }
@@ -23100,7 +23152,7 @@ export function App({
         const { trackSendFailure = false, ...sendOptions } = opts ?? {};
         const startedWithoutSession = !connectionRef.current.sessionId;
         const acknowledgeReminder = visibleReminderRef.current;
-        const commitPr = prFill.prepare(promptText, admissionOwner, metadata);
+        const commitPr = prFill.prepare(promptText, admissionOwner);
         const deferComposerCommit =
           Boolean(prepareSubmitRef.current || onSubmitBeforeRef.current) ||
           createSessionPromiseRef.current !== null;
@@ -23126,6 +23178,8 @@ export function App({
           text: promptText,
           draftText: metadata?.draftText,
           draftTags: metadata?.draftTags,
+          draftReplyQuotes: metadata?.draftReplyQuotes,
+          draftInputAnnotations: metadata?.draftInputAnnotations,
           images: promptImages,
           files: promptFiles,
           getText: () => submittedPromptText,
@@ -23278,6 +23332,7 @@ export function App({
                 idempotencyKey: submissionIdempotencyKey,
                 promptLink: link,
                 reason: admissionUncertain ? 'uncertain' : 'failed',
+                ...(commitPr ? { prAdmissionCommit: commitPr } : {}),
               });
             }
             if (admissionUncertain) {
@@ -24550,7 +24605,7 @@ export function App({
         return false;
       } else if (
         shellCommandEnabled &&
-        text.startsWith('!') &&
+        startsWithShellBang(text) &&
         (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
         const cmd = text.slice(1).trim();
@@ -24652,8 +24707,10 @@ export function App({
             images,
             files,
             undefined,
-            prFill.wrapQueue(text, metadata, commitComposerAccepted),
+            commitComposerAccepted,
             metadata?.inputAnnotations,
+            text,
+            prFill.prepareQueue(text),
           );
         }
         return submitPromptFromEditor(
@@ -24768,7 +24825,7 @@ export function App({
       metadata?: ComposerSubmitMetadata,
     ) => {
       const resolvedText = resolveComposerSubmission(text, metadata).text;
-      if (/^[!/]/.test(resolvedText.trimStart())) promptLinkAttribution.clear();
+      if (isCommandPrefix(resolvedText)) promptLinkAttribution.clear();
       const accepted = handleSubmitRef.current(
         text,
         images,
@@ -26979,7 +27036,7 @@ export function App({
       if (
         !collaborationAvailable ||
         metadata?.shellMode === true ||
-        command?.text.startsWith('!') ||
+        (command ? startsWithShellBang(command.text) : false) ||
         (/^\/send(?:\s|$)/i.test(text) &&
           (sendCommandAvailable ||
             getSendWorkspace(text.slice('/send'.length)) === null))
@@ -27963,6 +28020,7 @@ export function App({
       reviewChanges.length > 0 ? reviewChanges : latestReviewChanges,
     selectedReviewPath,
     workspaceCwd: panelWorkspaceCwd || '',
+    fileScope,
     currentSessionId: connection.sessionId ?? undefined,
     currentModel: currentModel || undefined,
     loading: artifactsLoading,
@@ -28429,6 +28487,7 @@ export function App({
       case 'status':
         return (
           <DaemonStatusDialog
+            usageWorkspaceCwd={managedMode ? undefined : activeWorkspaceCwd}
             initialTab={daemonStatusTabRequest.tab}
             tabRequestKey={daemonStatusTabRequest.key}
             overloadHint={
@@ -28516,6 +28575,7 @@ export function App({
               expandMobileComposerIfCollapsed();
               window.setTimeout(() => {
                 promptLinkAttribution.clear();
+                editorRef.current?.replaceReplyQuotes?.([]);
                 editorRef.current?.setText(`@${name} `);
                 editorRef.current?.focus();
               }, 0);
@@ -30250,6 +30310,9 @@ export function App({
                       observedContactsAvailable={workspace.capabilities?.features?.includes(
                         'workspace_channel_observed_contacts',
                       )}
+                      webhooksAvailable={workspace.capabilities?.features?.includes(
+                        'scheduled_task_webhooks',
+                      )}
                       autofixPrWatchesAvailable={prWatchesAvailable}
                       shouldRefuseManualRun={shouldRefuseScheduledManualRun}
                       overloadDetail={overloadDetail}
@@ -30915,6 +30978,8 @@ export function App({
                       <ChatSurface
                         controller={mainSurfaceController}
                         tableComposer={tableComposer}
+                        transcriptRef={messageListRef}
+                        onQuoteAdded={expandMobileComposerIfCollapsed}
                         className={styles.chatSurface}
                         onError={handleSurfaceError}
                         decisionClassName={styles.approvalOverlay}
@@ -31751,6 +31816,9 @@ export function App({
                           ...(effectiveSessionContext?.kind === 'standalone'
                             ? { disableLegacyHistoryFallback: true }
                             : {}),
+                          resolveSlashCommand: onSlashCommand
+                            ? slashPolicy.resolveSlashCommand
+                            : undefined,
                           addMenuScopeKey: composerMenuScopeKey,
                           continuationDraft,
                           liveVoicePortalContainer:
@@ -31758,6 +31826,8 @@ export function App({
                           collapsedVoice: collapsedComposerVoice.composerBridge,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
+                          reservedSlashCommandNames:
+                            slashPolicy.reservedSlashCommandNames,
                           onPromptLinkFillMarkers:
                             promptLinkAttribution.reconcileFillMarkers,
                           onDraftReplaced: promptLinkAttribution.clear,

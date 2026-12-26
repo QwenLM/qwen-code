@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './utils/test';
 import {
@@ -204,6 +205,7 @@ for (const vp of viewports) {
       agreementRate: 0.83,
       contradictionCount: 1,
       replaySummary: {
+        id: sampleReplayReport.id,
         corpusDigest: sampleReplayReport.corpusDigest,
         sampleCount: sampleReplayReport.sampleCount,
         matchedCount: sampleReplayReport.matchedCount,
@@ -420,7 +422,13 @@ for (const vp of viewports) {
     await expect(agent.getByTestId('inbox-learning-notice')).toContainText(
       '409',
     );
-    expect(decideBodies).toEqual([{ settingsRevision: 1, choice: 'accept' }]);
+    expect(decideBodies).toEqual([
+      {
+        settingsRevision: 1,
+        choice: 'accept',
+        expectedReplayId: 'rep-1',
+      },
+    ]);
 
     // Second Accept uses refreshed revision 2 and succeeds -> Rollback works
     await proposalCard
@@ -429,7 +437,11 @@ for (const vp of viewports) {
     await expect(agent.getByTestId('inbox-learning-notice')).toContainText(
       'Proposal accepted',
     );
-    expect(decideBodies[1]).toEqual({ settingsRevision: 2, choice: 'accept' });
+    expect(decideBodies[1]).toEqual({
+      settingsRevision: 2,
+      choice: 'accept',
+      expectedReplayId: 'rep-1',
+    });
 
     await agent.getByLabel('Proposal status').selectOption('accepted');
     await expect(proposalCard).toBeVisible();
@@ -443,8 +455,23 @@ for (const vp of viewports) {
     // Experience CRUD + Backfill + Clear
     const expCard = agent.getByTestId('inbox-experience-card-exp-1');
     await expect(expCard).toContainText('ep-1');
+    await expCard.getByText('Preview SKILL.md draft').press('Enter');
+    const download = expCard.getByRole('link', {
+      name: 'Download draft (not installed)',
+    });
+    await expect(download).toBeVisible();
+    await assertZeroOverflow();
+    const downloaded = page.waitForEvent('download');
+    await download.click();
+    const file = await downloaded;
+    expect(file.suggestedFilename()).toBe('SKILL.md');
+    const draft = await readFile(await file.path(), 'utf8');
+    expect(draft).toBe(await expCard.locator('pre').textContent());
+    expect(draft).toContain(experiences[0]!.guidance);
+    expect(draft).not.toContain('ep-1');
     await expCard.getByRole('button', { name: 'Stale', exact: true }).click();
     await expect(expCard).toContainText('Stale');
+    await expect(download).toHaveCount(0);
 
     const backfill = agent.getByTestId('inbox-backfill-panel');
     await backfill

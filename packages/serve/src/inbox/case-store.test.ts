@@ -42,7 +42,10 @@ beforeEach(() => {
   visible = true;
   store = open();
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  vi.useRealTimers();
+  rmSync(dir, { recursive: true, force: true });
+});
 const signal = {
   workspaceId: 'w',
   source: { repository: 'GitHub.com/Org/Repo', pr: 7 },
@@ -85,6 +88,38 @@ function dispatch(action: InboxDecision['action'] = 'resume_session') {
   expect(fresh).toBe(true);
   return { ...p, key };
 }
+const ciPlan = (targetSessionId: string) => ({
+  action: 'dispatch_playbook' as const,
+  playbookId: 'fix_ci',
+  targetSessionId,
+  settingsRevision: 1,
+  reason: 'ci',
+  expectedOutcome: 'green',
+});
+
+const mkSig = (id: string, version: string, repo: string, pr: number) => ({
+  ...signal,
+  event: { id, version },
+  source: { repository: repo, pr },
+});
+
+it('orders recent cases by latest update for bounded context scans', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_767_225_600_000);
+  const older = store.ingest({ ...signal, workspaceId: 'w2' }).case;
+  vi.setSystemTime(1_767_225_602_000);
+  const newest = store.ingest({ ...signal, workspaceId: 'w' }).case;
+  vi.setSystemTime(1_767_225_601_000);
+  const middle = store.ingest(
+    mkSig('ci-8', '1', 'github.com/org/repo', 8),
+  ).case;
+  const ids = (options = {}) =>
+    store.list({ order: 'recent', ...options }).items.map((c) => c.id);
+  expect(ids()).toEqual([newest.id, middle.id, older.id]);
+  expect(ids({ workspaceId: 'w' })).toEqual([newest.id, middle.id]);
+  const page = store.list({ order: 'recent', limit: 1 });
+  expect(ids({ cursor: page.nextCursor, limit: 1 })).toEqual([middle.id]);
+});
 it('rekeys open case refs and seen versions without bumping the case revision', () => {
   const c = store.ingest(signal).case;
   expect(c.eventRefs).toEqual([signal.event]);
@@ -466,16 +501,11 @@ it('cancels human-review and pending cases without a decision', () => {
     true,
   ).case;
   expect(() =>
-    store.decide(other.id, {
-      revision: other.revision + 1,
-      choice: 'cancel',
-    }),
+    store.decide(other.id, { revision: other.revision + 1, choice: 'cancel' }),
   ).toThrow('409');
-  const pending = store.ingest({
-    ...signal,
-    event: { id: 'other', version: '1' },
-    source: { repository: 'github.com/org/other', pr: 7 },
-  }).case;
+  const pending = store.ingest(
+    mkSig('other', '1', 'github.com/org/other', 7),
+  ).case;
   expect(pending.state).toBe('pending');
   expect(
     store.decide(pending.id, {
@@ -495,10 +525,7 @@ it('rejects retry for human-review notifications and keeps their state', () => {
     true,
   ).case;
   expect(() =>
-    store.decide(human.id, {
-      revision: human.revision,
-      choice: 'retry',
-    }),
+    store.decide(human.id, { revision: human.revision, choice: 'retry' }),
   ).toThrow('409');
   expect(store.get(human.id).case).toMatchObject({
     state: 'awaiting_user',
@@ -512,25 +539,15 @@ it('rejects retry for human-review notifications and keeps their state', () => {
   writeFileSync(file, JSON.stringify(legacy));
   store = open();
   expect(() =>
-    store.decide(human.id, {
-      revision: human.revision,
-      choice: 'retry',
-    }),
+    store.decide(human.id, { revision: human.revision, choice: 'retry' }),
   ).toThrow('409');
   const ready = store.ingest(
-    {
-      ...signal,
-      event: { id: 'ready', version: '1' },
-      source: { repository: 'github.com/org/other', pr: 8 },
-    },
+    mkSig('ready', '1', 'github.com/org/other', 8),
     'pr_ready_to_merge',
   ).case;
   expect(ready).toMatchObject({ state: 'awaiting_user' });
   expect(() =>
-    store.decide(ready.id, {
-      revision: ready.revision,
-      choice: 'retry',
-    }),
+    store.decide(ready.id, { revision: ready.revision, choice: 'retry' }),
   ).toThrow('409');
   expect(store.get(ready.id).case.state).toBe('awaiting_user');
 });
@@ -728,4 +745,297 @@ it('snapshots the proposal dispatch context into the reserved intent', () => {
     policyIds: ['policy-d1'],
     title: 'PR',
   });
+});
+
+it('checks visibility only for cases eligible for resolution', () => {
+  const first = store.ingest(signal).case;
+  store.decide(first.id, { revision: first.revision, choice: 'cancel' });
+  const waiting = store.ingest(changed).case;
+  const checkVisible = vi.fn(() => false);
+  const reopened = createInboxCaseStore({
+    file,
+    visible: checkVisible,
+    settingsRevision: () => settings,
+    canRedirect: () => true,
+  });
+  const reason = 'pr_attention_resolved';
+  reopened.resolveByEventRefs(new Map([['other', '1']]), reason);
+  expect(checkVisible).not.toHaveBeenCalled();
+
+  const resolved = new Map([[changed.event.id, changed.event.version]]);
+  expect(reopened.resolveByEventRefs(resolved, reason)).toEqual([]);
+  expect(checkVisible).toHaveBeenCalledExactlyOnceWith('w');
+  checkVisible.mockReturnValue(true);
+  expect(reopened.resolveByEventRefs(resolved, reason)).toMatchObject([
+    { id: waiting.id, state: 'completed' },
+  ]);
+});
+
+it('resolves waiting cases matching latest eventRef while preserving running, unresolved, newer, and hidden cases', () => {
+  const waiting = store.ingest(signal).case;
+  const analyzed = store.analyze(waiting.id, waiting.revision);
+  const awaiting = store.propose(
+    waiting.id,
+    analyzed.revision,
+    ciPlan('s'),
+    [],
+    'assist',
+  );
+  expect(awaiting.state).toBe('awaiting_user');
+
+  // Case with an unresolved reserved intent must not be externally resolved.
+  const activeSignal = mkSig('e-active', 'v-active', 'github.com/org/other', 9);
+  const active = store.ingest(activeSignal).case;
+  const activeA = store.analyze(active.id, active.revision);
+  const activeReady = store.propose(
+    active.id,
+    activeA.revision,
+    ciPlan('s2'),
+    [],
+    'automatic',
+  );
+  store.reserve(
+    active.id,
+    activeReady.revision,
+    activeReady.decision!.id,
+    's2',
+  );
+
+  // Case that is not in the resolved set must stay pending.
+  const untouchedSignal = mkSig(
+    'e-untouched',
+    'v1',
+    'github.com/org/untouched',
+    12,
+  );
+  const untouched = store.ingest(untouchedSignal).case;
+
+  // Multi-ref case only completes once EVERY referenced event id is resolved.
+  const multiA = mkSig('e-multi-a', 'v1', 'github.com/org/multi', 13);
+  const multiCase = store.ingest(multiA).case;
+  const multiB = {
+    ...multiA,
+    event: { id: 'e-multi-b', version: 'v1' },
+  };
+  store.ingest(multiB);
+  expect(store.get(multiCase.id).case.eventRefs).toHaveLength(2);
+
+  const resolved = new Map<string, string>([
+    [signal.event.id, signal.event.version],
+    [activeSignal.event.id, activeSignal.event.version],
+    ['e-multi-a', 'v-resolved-newer'],
+  ]);
+  expect(
+    store
+      .resolveByEventRefs(resolved, 'pr_attention_resolved')
+      .map((c) => c.id),
+  ).toEqual([waiting.id]);
+
+  const settled = store.resolveByEventRefs(
+    new Map([...resolved, ['e-multi-b', 'v2']]),
+    'pr_attention_resolved',
+  );
+  expect(settled.map((item) => item.id)).toEqual([multiCase.id]);
+  expect(settled[0]?.state).toBe('completed');
+  expect(store.get(waiting.id).history.at(-1)).toMatchObject({
+    state: 'completed',
+    reason: 'pr_attention_resolved',
+  });
+  expect(store.journal(waiting.id).feedback).toEqual([]);
+  expect(store.get(active.id).case.state).toBe('dispatching');
+  expect(store.get(untouched.id).case.state).toBe('pending');
+
+  // Re-persisted store preserves completed state and allows a new version to open fresh.
+  store = open();
+  expect(store.get(waiting.id).case.state).toBe('completed');
+  const next = store.ingest({
+    ...signal,
+    event: { id: signal.event.id, version: 'v-next' },
+  });
+  expect(next.accepted).toBe(true);
+  expect(next.case.id).not.toBe(waiting.id);
+  expect(next.case.state).toBe('pending');
+});
+
+it('resolveByEventRefs preserves manual verification holds and manual human-review cases', () => {
+  const held = store.ingest(
+    mkSig('e-held', 'v-held', 'github.com/org/held', 21),
+  ).case;
+  store.hold(held.id, held.revision, 'pr_closed_before_verification', true);
+
+  const human = store.ingest(
+    mkSig('e-human', 'v-human', 'github.com/org/human', 22),
+    true,
+  ).case;
+  expect(human.state).toBe('awaiting_user');
+
+  const normal = store.ingest(
+    mkSig('e-normal', 'v-normal', 'github.com/org/normal', 23),
+  ).case;
+
+  const map = new Map([
+    ['e-held', 'v-held'],
+    ['e-human', 'v-human'],
+    ['e-normal', 'v-normal'],
+  ]);
+  const settled = store.resolveByEventRefs(map, 'pr_attention_resolved');
+  expect(settled.map((c) => c.id)).toEqual([normal.id]);
+  store = open();
+  expect(store.resolveByEventRefs(map, 'pr_attention_resolved')).toEqual([]);
+  expect(store.get(held.id).case.state).toBe('awaiting_user');
+  expect(store.get(held.id).history.at(-1)?.reason).toBe(
+    'pr_closed_before_verification',
+  );
+  expect(store.get(human.id).case.state).toBe('awaiting_user');
+  expect(store.get(normal.id).case.state).toBe('completed');
+});
+
+it('canAutoCancel allows analyzing cases and resolveByEventRefs settles them when their event resolved', () => {
+  const ing = store.ingest(
+    mkSig('e-analyzing', 'v1', 'github.com/org/an', 31),
+  ).case;
+  const analyzing = store.analyze(ing.id, ing.revision);
+  expect(analyzing.state).toBe('analyzing');
+  expect(store.canAutoCancel(analyzing.id)).toBe(true);
+  const settled = store.resolveByEventRefs(
+    new Map([['e-analyzing', 'v-resolved']]),
+    'pr_attention_resolved',
+  );
+  expect(settled.map((c) => c.id)).toEqual([analyzing.id]);
+  expect(store.get(analyzing.id).case.state).toBe('completed');
+});
+
+it('resolveByEventRefs keeps a case open while a live pr_attention for the same correlationKey exists elsewhere', () => {
+  const c = store.ingest({
+    ...signal,
+    event: { id: 'e-live-pr', version: 'v1' },
+  }).case;
+  const map = new Map([['e-live-pr', 'v1']]);
+  const liveKeys = new Set([c.correlationKey]);
+  expect(
+    store.resolveByEventRefs(map, 'pr_attention_resolved', liveKeys),
+  ).toEqual([]);
+  expect(store.get(c.id).case.state).toBe('pending');
+  const settled = store.resolveByEventRefs(
+    map,
+    'pr_attention_resolved',
+    new Set(),
+  );
+  expect(settled.map((item) => item.id)).toEqual([c.id]);
+});
+
+it('shares the review hold between canAutoCancel and resolveByEventRefs and tracks open event ids', () => {
+  const head = 'a'.repeat(40);
+  writeFileSync(
+    file,
+    JSON.stringify([
+      {
+        failureReviewHead: head,
+        case: {
+          id: 'case-review-hold',
+          correlationKey: JSON.stringify(['w', 'pr', 'github.com/org/repo', 7]),
+          workspaceId: 'w',
+          eventRefs: [{ id: 'ci', version: '1' }],
+          policyIds: [],
+          state: 'pending',
+          title: 'PR',
+          summary: 'failed',
+          revision: 4,
+          attempts: 1,
+          createdAt: 1,
+          updatedAt: 2,
+        },
+        seen: [{ id: 'ci', version: '1' }],
+        history: [],
+        feedback: [],
+        intents: [
+          {
+            key: 'k1',
+            decisionId: 'd1',
+            action: 'dispatch_playbook',
+            head,
+            failure: { id: 'f1', sessionId: 's', terminal: 'error' },
+          },
+        ],
+        review: true,
+      },
+    ]),
+    { mode: 0o600 },
+  );
+  store = open();
+  expect(store.canAutoCancel('case-review-hold')).toBe(false);
+  expect(
+    store.resolveByEventRefs(new Map([['ci', '1']]), 'pr_attention_resolved'),
+  ).toEqual([]);
+  expect(store.get('case-review-hold').case.state).toBe('pending');
+  expect([...store.openEventIds()]).toEqual(['ci']);
+  const held = store.hold('case-review-hold', 4, 'dispatch_failed');
+  expect(held.state).toBe('awaiting_user');
+  expect(store.journal('case-review-hold').review).toBe(false);
+  expect(store.canAutoCancel('case-review-hold')).toBe(true);
+  expect(store.openEventIds().size).toBe(1);
+  const settled = store.resolveByEventRefs(
+    new Map([['ci', '1']]),
+    'pr_attention_resolved',
+  );
+  expect(settled.map((c) => c.id)).toEqual(['case-review-hold']);
+  expect(store.openEventIds().size).toBe(0);
+});
+
+it('applies workspaceId, correlationKey and visibility before recent ordering and pagination', () => {
+  const hiddenSet = new Set<string>();
+  const listStore = createInboxCaseStore({
+    file,
+    visible: (ws) => !hiddenSet.has(ws),
+    settingsRevision: () => 1,
+    canRedirect: () => true,
+  });
+  let now = 1000;
+  const add = (workspaceId: string, pr: number) =>
+    listStore.ingest(
+      {
+        workspaceId,
+        source: { repository: 'github.com/o/r', pr },
+        event: { id: `ev-${workspaceId}-${pr}`, version: `${++now}` },
+        title: `PR ${pr}`,
+        summary: `PR ${pr}`,
+      },
+      false,
+    ).case;
+
+  const a1 = add('ws-a', 7);
+  const a2 = add('ws-a', 9);
+  const b1 = add('ws-b', 7);
+  const hidden = add('hidden-ws', 11);
+  hiddenSet.add('hidden-ws');
+
+  const narrowed = listStore.list({
+    workspaceId: 'ws-a',
+    correlationKey: a1.correlationKey,
+    order: 'recent',
+    limit: 1,
+  });
+  expect(narrowed.items.map((c) => c.id)).toEqual([a1.id]);
+  expect(narrowed.nextCursor).toBeUndefined();
+
+  const first = listStore.list({
+    workspaceId: 'ws-a',
+    order: 'recent',
+    limit: 1,
+  });
+  expect(first.items.map((c) => c.id)).toHaveLength(1);
+  expect(first.nextCursor).toBeDefined();
+  const second = listStore.list({
+    workspaceId: 'ws-a',
+    order: 'recent',
+    limit: 1,
+    cursor: first.nextCursor,
+  });
+  expect(second.items.map((c) => c.id)).toHaveLength(1);
+  expect(second.nextCursor).toBeUndefined();
+  const pagedIds = new Set([...first.items, ...second.items].map((c) => c.id));
+  expect(pagedIds).toEqual(new Set([a1.id, a2.id]));
+  for (const id of [b1.id, hidden.id]) {
+    expect(pagedIds.has(id)).toBe(false);
+  }
 });

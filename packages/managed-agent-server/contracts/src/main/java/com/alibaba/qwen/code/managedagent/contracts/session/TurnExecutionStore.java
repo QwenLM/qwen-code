@@ -161,8 +161,8 @@ public interface TurnExecutionStore {
             long lastEventId, Duration leaseDuration);
 
     /**
-     * Where the dispatcher would open an event stream for a Session whose work poller is reached only through its
-     * poll, hands the running or cancelling Turn's live lease to {@code harnessOwner} at the recorded event epoch.
+     * Hands a running or cancelling Turn's live dispatch lease to the pull holder {@code harnessOwner} at the
+     * recorded event epoch so it can push the Turn's events.
      */
     public boolean recordStreamHandOff(String tenantId, String sessionId,
             String turnId, String owner, String eventEpoch, String harnessOwner,
@@ -182,10 +182,12 @@ public interface TurnExecutionStore {
     /**
      * Clears non-terminal text from a continuation epoch that did not reach
      * a public terminal event, so the replacement stream is the only copy.
+     * Text with a source id before {@code fromSourceId} belongs to replies the
+     * Session saved. The replacement does not send those again, so it stays.
      */
     public void retractContinuationOutput(String tenantId, String sessionId,
             String turnId, String owner, String harnessBootId,
-            String eventEpoch);
+            String eventEpoch, long fromSourceId);
 
     /**
      * Retracts the published text of the in-flight message a restarted model

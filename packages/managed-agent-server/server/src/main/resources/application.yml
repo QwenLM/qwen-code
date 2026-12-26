@@ -143,9 +143,6 @@ qwen:
       # A takeover load may settle parked Runtime executions and can take
       # far longer than a steady-state call.
       load-timeout: '${QWEN_MANAGED_AGENT_HARNESS_LOAD_TIMEOUT:120s}'
-      # Each heartbeat is a holder-channel exchange, and an attachment whose
-      # placement is released or moves is already dropped by placement epoch.
-      heartbeat-interval: '0s'
       turn-deadline: '${QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE:30m}'
       claim-deadline: '${QWEN_MANAGED_AGENT_HARNESS_CLAIM_DEADLINE:120s}'
     artifacts:
@@ -210,6 +207,7 @@ qwen:
       workspace-id: '${QWEN_MANAGED_AGENT_WORKSPACE_ID:}'
       workspace-creation-root: '${QWEN_MANAGED_AGENT_WORKSPACE_CREATION_ROOT:}'
       local-directory-import-enabled: '${QWEN_MANAGED_AGENT_LOCAL_DIRECTORY_IMPORT_ENABLED:false}'
+      local-github-auth-enabled: '${QWEN_MANAGED_AGENT_LOCAL_GITHUB_AUTH_ENABLED:false}'
       workspace-generation: '${QWEN_MANAGED_AGENT_WORKSPACE_GENERATION:1}'
       workspace-cwd: '${QWEN_MANAGED_AGENT_WORKSPACE_CWD:}'
       isolation-class: '${QWEN_MANAGED_AGENT_RUNTIME_ISOLATION:session}'

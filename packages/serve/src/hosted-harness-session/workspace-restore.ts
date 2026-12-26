@@ -221,6 +221,7 @@ async function checkWorkspaceRestore(
     else verified.set(id, { ref, done: Promise.resolve() });
   }
   const publicationManifests = new Set<string>();
+  const blockedManifests = new Set<string>();
   let incomplete = false;
   function readRef(ref: ManagedSessionDurableRef): Promise<void> {
     const previous = verified.get(ref.resourceId);
@@ -484,8 +485,13 @@ async function checkWorkspaceRestore(
       if (field.endsWith('Ref') && value !== null && value !== undefined) {
         refs.push(value as unknown as ManagedSessionDurableRef);
       } else if (field === 'resources' && Array.isArray(value)) {
-        for (const ref of value)
-          refs.push(ref as unknown as ManagedSessionDurableRef);
+        const blocked =
+          event.kind === 'tool.receipt' && event.payload['resultRef'] === null;
+        for (const item of value) {
+          const ref = item as unknown as ManagedSessionDurableRef;
+          refs.push(ref);
+          if (blocked) blockedManifests.add(ref.resourceId);
+        }
       }
     }
   }
@@ -619,8 +625,11 @@ async function checkWorkspaceRestore(
         throw new Error('Hosted publication has no verified receipt.');
       continue;
     }
-    if (manifest.captureStatus !== 'complete')
+    if (manifest.captureStatus !== 'complete') {
+      // Its receipt already records that this output was not admitted.
+      if (blockedManifests.has(ref.resourceId)) continue;
       throw new Error('Hosted tool result capture is incomplete.');
+    }
     await verifyContents(ref, manifest);
   }
   for (const [executionCallId, members] of lineages) {

@@ -4785,16 +4785,15 @@ export class CoreToolScheduler {
               continue;
             }
 
-            const isNonInteractiveDeny =
+            const isNonInteractive =
               !this.config.isInteractive() &&
-              !this.config.getExperimentalZedIntegration() &&
-              // STREAM_JSON is exempt because a host can answer
-              // `can_use_tool` — but that host is programmatic, so it cannot
-              // give the human-only confirmation the destructive guard
-              // escalated to. Deny here rather than hand it a dialog it is
-              // allowed to approve.
-              (this.config.getInputFormat() !== InputFormat.STREAM_JSON ||
-                autoModeFallbackRequiresHuman);
+              !this.config.getExperimentalZedIntegration();
+            // Stream-JSON approval is programmatic. When Auto escalates to
+            // a human decision, both the host and the hook must defer.
+            const allowsStreamJsonApproval =
+              isNonInteractive &&
+              this.config.getInputFormat() === InputFormat.STREAM_JSON &&
+              !autoModeFallbackRequiresHuman;
 
             const portableAllow =
               !preToolUseAsk &&
@@ -4823,7 +4822,8 @@ export class CoreToolScheduler {
             // blocked. Nor for what a one-shot Plan run blocks, whatever mode the
             // subagent that calls it has.
             const hookMayDecide =
-              !isNonInteractiveDeny ||
+              !isNonInteractive ||
+              allowsStreamJsonApproval ||
               (approvalMode !== ApprovalMode.AUTO &&
                 (planShellDecision.classification === 'not-applicable'
                   ? !isPlanModeBlocked(
@@ -5117,8 +5117,12 @@ export class CoreToolScheduler {
               }
             }
 
-            // In non-interactive mode, deny what no hook approved.
-            if (isNonInteractiveDeny) {
+            // A direct stream-JSON run can use a hook above. A host can
+            // answer requests here only after sending initialize.
+            if (
+              isNonInteractive &&
+              (!allowsStreamJsonApproval || !this.config.getSdkMode())
+            ) {
               const errorMessage =
                 planShellDecision.classification === 'unknown'
                   ? planShellDecision.noApprovalMessage
@@ -6585,7 +6589,8 @@ export class CoreToolScheduler {
     const isNonInteractive =
       !this.config.isInteractive() &&
       !this.config.getExperimentalZedIntegration() &&
-      this.config.getInputFormat() !== InputFormat.STREAM_JSON;
+      (this.config.getInputFormat() !== InputFormat.STREAM_JSON ||
+        !this.config.getSdkMode());
     if (isNonInteractive) {
       return false;
     }
