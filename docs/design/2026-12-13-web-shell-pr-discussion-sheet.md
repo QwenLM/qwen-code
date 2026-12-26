@@ -99,14 +99,18 @@ Executes one `gh api graphql` call (never paginating):
   optional `reason`, `headSha`, `matchesHead` (case-insensitive prefix/exact
   match of length >= 7 against PR `headRefOid`), `assertionsSummary`,
   `targetedGatesSummary` (matching parenthetical `Targeted gates (...):` lines),
-  `flakinessGateSummary`, `summaryMarkdown` (prefers the Chinese `<details>`
-  summary block when present, else English overview with duplicate CI metrics
-  stripped), and `findingsMarkdown` (`Findings` / `发现` section body outside
-  code blocks, using balanced block-level `<details>` ranges so nested folds
-  stay intact, prose/comment/blockquote/inline-code `</details>` mentions never
-  truncate a section, and unclosed `<details>` folds never swallow subsequent
-  sibling headings, while excluding duplicate Chinese summary folds). Combined
-  report markdown is capped at **4,000 characters** with `truncated: boolean`.
+  `flakinessGateSummary`, `summaryMarkdown` (prefers a visible non-hollow
+  Chinese `<details>` summary block when present — skipping folds containing
+  only HTML comments, empty tags, or invisible/zero-width entities — else
+  English overview with duplicate CI metrics stripped), and `findingsMarkdown`
+  (`Findings` / `发现` ATX or setext section body outside code blocks, driven by
+  `marked.Lexer` masked projection and balanced `<details>` spans so nested
+  folds stay intact, prose/comment/blockquote/inline-code mentions never
+  truncate a section, and malformed/unclosed Chinese folds never swallow
+  subsequent sibling headings). Boundary HTML comments are stripped server-side
+  across verification and thread markdown while preserving comments inside code
+  blocks, blockquotes, and table cells. Combined report markdown is capped at
+  **4,000 characters** with `truncated: boolean`.
 - **`unresolvedThreads`**: filters to `isResolved === false` where the first
   comment is not from a `PENDING` review; prioritizes `critical` threads, then
   non-outdated and most recently active. Returns at most **20** threads plus
@@ -114,12 +118,13 @@ Executes one `gh api graphql` call (never paginating):
   (true when count > 20 or `reviewThreads.pageInfo.hasPreviousPage`), and
   `unresolvedThreadsWindowTruncated` (`hasPreviousPage`). Extracts `severity?:
 'critical' | 'suggestion'` from leading or trailing anchored review markers
-  and visible prose (ignoring inline/fenced/indented code, blockquotes, HTML
-  comments, and non-severity markers), and only when the thread root author
-  passes the same fail-closed identity gate; `PENDING` draft replies are never
-  surfaced as the published latest reply. First and latest comments strip
-  boundary markers (preserving 4+ column indented code blocks and blockquotes)
-  and bidi/zero-width controls (Unicode `Cc`/`Cf`/`Cs` category filter) and are
+  and earliest-matching visible prose (ignoring inline/fenced/indented code,
+  blockquotes, HTML comments, and non-severity markers via `marked.Lexer`), and
+  only when the thread root author passes the same fail-closed identity gate;
+  `PENDING` draft replies are never surfaced as the published latest reply.
+  First and latest comments strip boundary markers (preserving 4+ column
+  indented code blocks, fenced code, blockquotes, and table cells) and
+  bidi/zero-width controls (Unicode `Cc`/`Cf`/`Cs` category filter) and are
   each capped at **1,200 characters** with per-comment `truncated`.
 - **`recentComments`**: merges top-level issue comments and non-empty submitted
   review bodies (`state !== 'PENDING'`), classified as `'verify' | 'review' |

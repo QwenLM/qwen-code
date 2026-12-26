@@ -617,73 +617,140 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
     });
     expect(getDiscussion).toHaveBeenCalledTimes(2);
   });
-});
 
-it('retries once without cwd/sessionId when a cold worktree session draws invalid_cwd', async () => {
-  const invalidCwd = Object.assign(
-    new Error('The supplied cwd is invalid or outside the workspace'),
-    {
-      status: 400,
-      body: {
-        error: 'invalid_cwd',
-        message: 'The supplied cwd is invalid or outside the workspace',
+  it('retries once without cwd/sessionId when a cold worktree session draws invalid_cwd', async () => {
+    const invalidCwd = Object.assign(
+      new Error('The supplied cwd is invalid or outside the workspace'),
+      {
+        status: 400,
+        body: {
+          error: 'invalid_cwd',
+          message: 'The supplied cwd is invalid or outside the workspace',
+        },
       },
-    },
-  );
-  const getDiscussion = vi
-    .fn()
-    .mockRejectedValueOnce(invalidCwd)
-    .mockResolvedValue(makeOkResult());
-  const workspaceByCwd = vi.fn(() => ({
-    getGitHubPullRequestDiscussionSummary: getDiscussion,
-  }));
-  const portalRoot = document.createElement('div');
-  document.body.appendChild(portalRoot);
-  const coldSession = makeSession({
-    sessionId: 'sess-cold',
-    worktree: {
-      slug: 'wt-cold',
-      path: '/work/repo/.qwen/worktrees/wt-cold',
-      branch: 'feat/cold',
-    },
+    );
+    const getDiscussion = vi
+      .fn()
+      .mockRejectedValueOnce(invalidCwd)
+      .mockResolvedValue(makeOkResult());
+    const workspaceByCwd = vi.fn(() => ({
+      getGitHubPullRequestDiscussionSummary: getDiscussion,
+    }));
+    const portalRoot = document.createElement('div');
+    document.body.appendChild(portalRoot);
+    const coldSession = makeSession({
+      sessionId: 'sess-cold',
+      worktree: {
+        slug: 'wt-cold',
+        path: '/work/repo/.qwen/worktrees/wt-cold',
+        branch: 'feat/cold',
+      },
+    });
+
+    render(
+      <I18nProvider language="en">
+        <WebShellPortalRootContext.Provider value={portalRoot}>
+          <PrDiscussionProvider
+            client={{ workspaceByCwd } as never}
+            features={['workspace_github_pr_discussion_summary']}
+            workspaces={WORKSPACES}
+            primaryWorkspaceCwd={WORKSPACE_CWD}
+            activeSessionId="sess-1"
+            canPrefillActiveSession={false}
+            onPrefillPrompt={vi.fn()}
+          >
+            <SessionDetailsContent
+              session={coldSession}
+              label="Cold"
+              time="now"
+              completedUnread={false}
+            />
+          </PrDiscussionProvider>
+        </WebShellPortalRootContext.Provider>
+      </I18nProvider>,
+    );
+
+    fireEvent.click(
+      document.querySelector<HTMLButtonElement>(
+        `[data-web-shell-session-pr-discussion="${PR.url}"]`,
+      )!,
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('pr-discussion-verification-panel'),
+      ).toBeTruthy();
+    });
+    expect(getDiscussion).toHaveBeenCalledTimes(2);
+    const firstOpts = getDiscussion.mock.calls[0][1];
+    const secondOpts = getDiscussion.mock.calls[1][1];
+    expect(firstOpts.cwd).toBe('/work/repo/.qwen/worktrees/wt-cold');
+    expect(firstOpts.sessionId).toBe('sess-cold');
+    expect(secondOpts.cwd).toBeUndefined();
+    expect(secondOpts.sessionId).toBeUndefined();
   });
 
-  render(
-    <I18nProvider language="en">
-      <WebShellPortalRootContext.Provider value={portalRoot}>
-        <PrDiscussionProvider
-          client={{ workspaceByCwd } as never}
-          features={['workspace_github_pr_discussion_summary']}
-          workspaces={WORKSPACES}
-          primaryWorkspaceCwd={WORKSPACE_CWD}
-          activeSessionId="sess-1"
-          canPrefillActiveSession={false}
-          onPrefillPrompt={vi.fn()}
-        >
-          <SessionDetailsContent
-            session={coldSession}
-            label="Cold"
-            time="now"
-            completedUnread={false}
-          />
-        </PrDiscussionProvider>
-      </WebShellPortalRootContext.Provider>
-    </I18nProvider>,
-  );
+  it('withholds composer prefill when activeSession shares the sessionId in a different workspace', async () => {
+    const getDiscussion = vi.fn(async () => makeOkResult());
+    const onPrefill = vi.fn();
+    const portalRoot = document.createElement('div');
+    document.body.appendChild(portalRoot);
 
-  fireEvent.click(
-    document.querySelector<HTMLButtonElement>(
-      `[data-web-shell-session-pr-discussion="${PR.url}"]`,
-    )!,
-  );
-  await waitFor(() => {
-    expect(screen.getByTestId('pr-discussion-verification-panel')).toBeTruthy();
+    const otherWorkspaceCwd = '/work/other-repo';
+    const sessionInPrimary: DaemonSessionSummary = {
+      sessionId: 'shared-sess',
+      workspaceCwd: WORKSPACE_CWD,
+      prs: [PR],
+    } as unknown as DaemonSessionSummary;
+    const activeSessionInOther: DaemonSessionSummary = {
+      sessionId: 'shared-sess',
+      workspaceCwd: otherWorkspaceCwd,
+    } as unknown as DaemonSessionSummary;
+
+    render(
+      <I18nProvider language="en">
+        <WebShellPortalRootContext.Provider value={portalRoot}>
+          <PrDiscussionProvider
+            client={
+              {
+                workspaceByCwd: () => ({
+                  getGitHubPullRequestDiscussionSummary: getDiscussion,
+                }),
+              } as never
+            }
+            features={['workspace_github_pr_discussion_summary']}
+            workspaces={[
+              ...WORKSPACES,
+              { id: 'other', cwd: otherWorkspaceCwd, trusted: true },
+            ]}
+            primaryWorkspaceCwd={WORKSPACE_CWD}
+            activeSessionId="shared-sess"
+            activeSession={activeSessionInOther}
+            canPrefillActiveSession={true}
+            onPrefillPrompt={onPrefill}
+          >
+            <SessionDetailsContent
+              session={sessionInPrimary}
+              label="Primary"
+              time="now"
+              completedUnread={false}
+            />
+          </PrDiscussionProvider>
+        </WebShellPortalRootContext.Provider>
+      </I18nProvider>,
+    );
+
+    fireEvent.click(
+      document.querySelector<HTMLButtonElement>(
+        `[data-web-shell-session-pr-discussion="${PR.url}"]`,
+      )!,
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('pr-discussion-verification-panel'),
+      ).toBeTruthy();
+    });
+    expect(
+      screen.queryByTestId('pr-discussion-prefill-verification'),
+    ).toBeNull();
   });
-  expect(getDiscussion).toHaveBeenCalledTimes(2);
-  const firstOpts = getDiscussion.mock.calls[0][1];
-  const secondOpts = getDiscussion.mock.calls[1][1];
-  expect(firstOpts.cwd).toBe('/work/repo/.qwen/worktrees/wt-cold');
-  expect(firstOpts.sessionId).toBe('sess-cold');
-  expect(secondOpts.cwd).toBeUndefined();
-  expect(secondOpts.sessionId).toBeUndefined();
 });

@@ -974,9 +974,9 @@ export function PrDiscussionSheet({
         <Tabs
           value={activeTab}
           onValueChange={handleTabChange}
-          className="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden"
+          className="flex min-h-0 min-w-0 flex-1 flex-col gap-0 overflow-hidden"
         >
-          <div className="shrink-0 border-b border-border px-4 py-2">
+          <div className="min-w-0 shrink-0 border-b border-border px-4 py-2">
             {error ? (
               <div
                 data-testid="pr-discussion-refresh-error"
@@ -1002,11 +1002,14 @@ export function PrDiscussionSheet({
             ) : null}
             <TabsList
               className={
-                mobile ? 'h-[52px]! w-full' : 'w-full max-md:h-[52px]!'
+                mobile
+                  ? 'h-[52px]! w-full max-w-full justify-start overflow-x-auto'
+                  : 'w-full max-w-full justify-start overflow-x-auto max-md:h-[52px]!'
               }
             >
               <TabsTrigger
                 value="verification"
+                className="flex-1 shrink-0"
                 data-testid="pr-discussion-tab-verification"
               >
                 <span>{t('prDiscussion.tabs.verification')}</span>
@@ -1018,6 +1021,7 @@ export function PrDiscussionSheet({
               </TabsTrigger>
               <TabsTrigger
                 value="threads"
+                className="flex-1 shrink-0"
                 data-testid="pr-discussion-tab-threads"
               >
                 <span>{t('prDiscussion.tabs.threads')}</span>
@@ -1029,6 +1033,7 @@ export function PrDiscussionSheet({
               </TabsTrigger>
               <TabsTrigger
                 value="comments"
+                className="flex-1 shrink-0"
                 data-testid="pr-discussion-tab-comments"
               >
                 <span>{t('prDiscussion.tabs.comments')}</span>
@@ -1075,10 +1080,20 @@ export function PrDiscussionSheet({
     </div>
   );
 
+  // Sit above sibling action/details sheets (which use backdrop + 2) so opening
+  // the discussion sheet from a mobile overview or sidebar sheet stays on top.
+  const overlayZClass =
+    'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+3)]';
+  const contentZClass =
+    'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+4)]';
+
   if (mobile) {
     return (
       <Drawer open={open} onOpenChange={onOpenChange}>
-        <DrawerContent className="flex h-[min(90dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! max-h-[min(92dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! flex-col overflow-hidden p-0">
+        <DrawerContent
+          overlayProps={{ className: overlayZClass }}
+          className={`${contentZClass} flex h-[min(90dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! max-h-[min(92dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! flex-col overflow-hidden p-0 pb-[env(safe-area-inset-bottom)]`}
+        >
           {body}
         </DrawerContent>
       </Drawer>
@@ -1089,7 +1104,8 @@ export function PrDiscussionSheet({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="flex h-[min(82dvh,calc(88dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)))] w-[min(92vw,52rem)] max-w-none flex-col overflow-hidden p-0 max-h-[calc(88dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] sm:max-w-[52rem]"
+        overlayProps={{ className: overlayZClass }}
+        className={`${contentZClass} flex h-[min(82dvh,calc(88dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)))] w-[min(92vw,52rem)] max-w-none flex-col overflow-hidden p-0 max-h-[calc(88dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] sm:max-w-[52rem]`}
       >
         {body}
       </DialogContent>

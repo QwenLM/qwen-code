@@ -1010,6 +1010,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     seq: number;
   }
   const discussionCache = new Map<string, DiscussionCacheEntry>();
+  const latestDiscussionKeySeq = new Map<string, number>();
   const inFlightDiscussion = new Map<
     string,
     {
@@ -1044,6 +1045,13 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     }
 
     const seq = ++discussionSeq;
+    latestDiscussionKeySeq.delete(key);
+    latestDiscussionKeySeq.set(key, seq);
+    while (latestDiscussionKeySeq.size > MAX_DISCUSSION_CACHE_ENTRIES * 2) {
+      const oldestSeqKey = latestDiscussionKeySeq.keys().next().value;
+      if (oldestSeqKey === undefined) break;
+      latestDiscussionKeySeq.delete(oldestSeqKey);
+    }
     const promise = fetchGitHubPullRequestDiscussionSummary(
       cwd,
       number,
@@ -1056,6 +1064,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       (result) => {
         if (inFlightDiscussion.get(key) === entry) {
           inFlightDiscussion.delete(key);
+        }
+        const newestSeq = latestDiscussionKeySeq.get(key) ?? 0;
+        if (seq < newestSeq) {
+          return;
         }
         if (result.kind === 'ok') {
           const prev = discussionCache.get(key);
@@ -1082,6 +1094,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       () => {
         if (inFlightDiscussion.get(key) === entry) {
           inFlightDiscussion.delete(key);
+        }
+        const newestSeq = latestDiscussionKeySeq.get(key) ?? 0;
+        if (seq < newestSeq) {
+          return;
         }
         const prev = discussionCache.get(key);
         if (prev && prev.seq < seq) {

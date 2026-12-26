@@ -786,6 +786,16 @@ describe('unresolved threads & recent comments extraction', () => {
 
   it('classifies leading and trailing review markers while ignoring inline code, fenced code, blockquotes, indented code, HTML comments, and non-severity markers', () => {
     expect(
+      parseThreadSeverity(
+        '**[Suggestion]** R2-1: the badge should not say **[Critical]** for every thread',
+      ),
+    ).toBe('suggestion');
+    expect(
+      parseThreadSeverity(
+        '**[Critical]** R2-1: unlike **[Suggestion]**, this blocks merge',
+      ),
+    ).toBe('critical');
+    expect(
       parseThreadSeverity('Please review:\n```\n**[Critical]** example\n```'),
     ).toBeUndefined();
     expect(

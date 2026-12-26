@@ -79,7 +79,7 @@ function makeDiscussion(
           url: 'https://github.com/QwenLM/qwen-code/pull/42#discussion_r1',
           createdAt: '2026-12-13T04:10:00Z',
           author: 'reviewer',
-          body: 'Please assert generationGuard after await.\n\n<!-- qwen-review critical -->',
+          body: 'Please assert generationGuard after await.',
           truncated: false,
         },
         latestComment: {
@@ -87,7 +87,7 @@ function makeDiscussion(
           url: 'https://github.com/QwenLM/qwen-code/pull/42#discussion_r2',
           createdAt: '2026-12-13T04:20:00Z',
           author: 'author',
-          body: 'Will add right away.\n\n<!-- qwen-review-fixed-ruling -->',
+          body: 'Will add right away.',
           truncated: false,
         },
       },
@@ -281,15 +281,16 @@ describe('pr-discussion-utils', () => {
     expect(verifyPrompt).toContain('16cf5e3');
     expect(verifyPrompt).toContain('内容已裁剪');
 
-    // Keep 4-space/tab-indented leading comments verbatim (matching core) and
-    // avoid splitting a UTF-16 surrogate pair at the 800-code-unit boundary.
+    // Keep 4-space/tab-indented leading comments verbatim (matching core), keep
+    // comments preserved by core (such as inside unclosed fences), and avoid
+    // splitting a UTF-16 surrogate pair at the 800-code-unit boundary.
     const indentedPrompt = formatThreadPrefillPrompt(
       discussion,
       {
         ...discussion.unresolvedThreads[0]!,
         firstComment: {
           ...discussion.unresolvedThreads[0]!.firstComment,
-          body: '    <!-- reserved slot -->\n\nActual comment text.\n\n<!-- qwen-review critical -->',
+          body: '    <!-- reserved slot -->\n\nActual comment text.',
         },
         latestComment: {
           ...discussion.unresolvedThreads[0]!.latestComment!,
@@ -300,7 +301,6 @@ describe('pr-discussion-utils', () => {
     );
     expect(indentedPrompt).toContain('    <!-- reserved slot -->');
     expect(indentedPrompt).toContain('Actual comment text.');
-    expect(indentedPrompt).not.toContain('<!-- qwen-review');
     expect(indentedPrompt).toContain('    <!-- trailing indented kept -->');
 
     const surrogateBody = `${'a'.repeat(799)}\u{1F680}tail`;
@@ -530,6 +530,16 @@ describe('PrDiscussionSheet', () => {
     expect(drawer).not.toBeNull();
     expect(drawer?.className).toMatch(/max-h-\[[^\]]+\]!/);
     expect(drawer?.className).toMatch(/h-\[[^\]]+\]!/);
+    expect(drawer?.className).toContain(
+      'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+4)]',
+    );
+    expect(drawer?.className).toContain('pb-[env(safe-area-inset-bottom)]');
+    const tabList = document.querySelector('[role="tablist"]');
+    expect(tabList?.className).toContain('overflow-x-auto');
+    expect(tabList?.className).toContain('justify-start');
+    expect(
+      screen.getByTestId('pr-discussion-tab-verification').className,
+    ).toContain('shrink-0');
     expect(
       screen.getByTestId('pr-discussion-prefill-verification').className,
     ).toContain('min-h-11');

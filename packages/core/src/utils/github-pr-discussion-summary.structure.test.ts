@@ -32,7 +32,7 @@ function makeGraphqlPayload(prOverrides: Record<string, unknown> = {}) {
   });
 }
 
-describe('R4 structural projection regressions', () => {
+function reportOf(lines: string[]) {
   const verifyHeader = [
     '<!-- qwen-triage:verify -->',
     '<!-- qwen-triage:verify-head=16cf5e301053 -->',
@@ -40,26 +40,27 @@ describe('R4 structural projection regressions', () => {
     '**Sandboxed verification: ❌ not passed — findings detected**',
     '',
   ];
-  const reportOf = (lines: string[]) =>
-    parsePullRequestDiscussionResponse(
-      makeGraphqlPayload({
-        comments: {
-          pageInfo: { hasPreviousPage: false },
-          nodes: [
-            {
-              id: 'IC_r4',
-              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r4',
-              createdAt: '2026-12-13T04:10:00Z',
-              author: { __typename: 'User', login: 'qwen-code-review-bot' },
-              authorAssociation: 'COLLABORATOR',
-              body: [...verifyHeader, ...lines].join('\n'),
-            },
-          ],
-        },
-      }),
-      '2026-12-13T05:00:00Z',
-    ).verificationReport;
+  return parsePullRequestDiscussionResponse(
+    makeGraphqlPayload({
+      comments: {
+        pageInfo: { hasPreviousPage: false },
+        nodes: [
+          {
+            id: 'IC_struct',
+            url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-struct',
+            createdAt: '2026-12-17T04:10:00Z',
+            author: { __typename: 'User', login: 'qwen-code-review-bot' },
+            authorAssociation: 'COLLABORATOR',
+            body: [...verifyHeader, ...lines].join('\n'),
+          },
+        ],
+      },
+    }),
+    '2026-12-17T05:00:00Z',
+  ).verificationReport;
+}
 
+describe('R4 structural projection regressions', () => {
   it('keeps findings and a non-empty summary when folds share a line', () => {
     const report = reportOf([
       '## Findings',
@@ -248,33 +249,6 @@ describe('R4 structural projection regressions', () => {
 });
 
 describe('R5 structural and error-mapping regressions', () => {
-  const verifyHeader = [
-    '<!-- qwen-triage:verify -->',
-    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
-    '<!-- qwen-triage:verify-verdict=failed:findings -->',
-    '**Sandboxed verification: ❌ not passed — findings detected**',
-    '',
-  ];
-  const reportOf = (lines: string[]) =>
-    parsePullRequestDiscussionResponse(
-      makeGraphqlPayload({
-        comments: {
-          pageInfo: { hasPreviousPage: false },
-          nodes: [
-            {
-              id: 'IC_r5',
-              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r5',
-              createdAt: '2026-12-13T04:10:00Z',
-              author: { __typename: 'User', login: 'qwen-code-review-bot' },
-              authorAssociation: 'COLLABORATOR',
-              body: [...verifyHeader, ...lines].join('\n'),
-            },
-          ],
-        },
-      }),
-      '2026-12-13T05:00:00Z',
-    ).verificationReport;
-
   it('terminates an unmatched inline-code opener at a blank line', () => {
     const report = reportOf([
       'Inspect `src/a.ts (missing closing tick).',
@@ -370,33 +344,6 @@ describe('R5 structural and error-mapping regressions', () => {
 });
 
 describe('R6 markdown structure and fence regressions', () => {
-  const verifyHeader = [
-    '<!-- qwen-triage:verify -->',
-    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
-    '<!-- qwen-triage:verify-verdict=failed:findings -->',
-    '**Sandboxed verification: ❌ not passed — findings detected**',
-    '',
-  ];
-  const reportOf = (lines: string[]) =>
-    parsePullRequestDiscussionResponse(
-      makeGraphqlPayload({
-        comments: {
-          pageInfo: { hasPreviousPage: false },
-          nodes: [
-            {
-              id: 'IC_r6',
-              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r6',
-              createdAt: '2026-12-13T04:10:00Z',
-              author: { __typename: 'User', login: 'qwen-code-review-bot' },
-              authorAssociation: 'COLLABORATOR',
-              body: [...verifyHeader, ...lines].join('\n'),
-            },
-          ],
-        },
-      }),
-      '2026-12-13T05:00:00Z',
-    ).verificationReport;
-
   it('extracts findings under a setext Findings heading and keeps them out of the summary', () => {
     const report = reportOf([
       'Verification passed.',
@@ -480,33 +427,6 @@ describe('R6 markdown structure and fence regressions', () => {
 });
 
 describe('R7 fence indentation and escaped fold boundary regressions', () => {
-  const verifyHeader = [
-    '<!-- qwen-triage:verify -->',
-    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
-    '<!-- qwen-triage:verify-verdict=failed:findings -->',
-    '**Sandboxed verification: ❌ not passed — findings detected**',
-    '',
-  ];
-  const reportOf = (lines: string[]) =>
-    parsePullRequestDiscussionResponse(
-      makeGraphqlPayload({
-        comments: {
-          pageInfo: { hasPreviousPage: false },
-          nodes: [
-            {
-              id: 'IC_r7',
-              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r7',
-              createdAt: '2026-12-14T04:10:00Z',
-              author: { __typename: 'User', login: 'qwen-code-review-bot' },
-              authorAssociation: 'COLLABORATOR',
-              body: [...verifyHeader, ...lines].join('\n'),
-            },
-          ],
-        },
-      }),
-      '2026-12-14T05:00:00Z',
-    ).verificationReport;
-
   it('keeps a four-space-indented fence line inside a top-level fence when classifying severity', () => {
     expect(
       parseThreadSeverity(
@@ -553,33 +473,6 @@ describe('R7 fence indentation and escaped fold boundary regressions', () => {
 });
 
 describe('R8 verify prose fold, list fence and inline-code regressions', () => {
-  const verifyHeader = [
-    '<!-- qwen-triage:verify -->',
-    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
-    '<!-- qwen-triage:verify-verdict=failed:findings -->',
-    '**Sandboxed verification: ❌ not passed — findings detected**',
-    '',
-  ];
-  const reportOf = (lines: string[]) =>
-    parsePullRequestDiscussionResponse(
-      makeGraphqlPayload({
-        comments: {
-          pageInfo: { hasPreviousPage: false },
-          nodes: [
-            {
-              id: 'IC_r8',
-              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r8',
-              createdAt: '2026-12-16T04:10:00Z',
-              author: { __typename: 'User', login: 'qwen-code-review-bot' },
-              authorAssociation: 'COLLABORATOR',
-              body: [...verifyHeader, ...lines].join('\n'),
-            },
-          ],
-        },
-      }),
-      '2026-12-16T05:00:00Z',
-    ).verificationReport;
-
   it('treats details tags preceded by prose as literal text at line end', () => {
     const closeReport = reportOf([
       '<details>',
@@ -597,9 +490,15 @@ describe('R8 verify prose fold, list fence and inline-code regressions', () => {
       '包裹在 <details>',
       '后续正文保留。',
       '</details>',
+      '',
+      'English text outside fold.',
     ]);
     expect(openReport?.summaryMarkdown).toContain('包裹在 <details>');
     expect(openReport?.summaryMarkdown).toContain('后续正文保留。');
+    expect(openReport?.summaryMarkdown).not.toContain('</details>');
+    expect(openReport?.summaryMarkdown).not.toContain(
+      'English text outside fold.',
+    );
     expect(openReport?.summaryMarkdown).not.toContain('Sandboxed verification');
 
     const bothReport = reportOf([
@@ -689,37 +588,6 @@ describe('R8 verify prose fold, list fence and inline-code regressions', () => {
 });
 
 describe('R9 list container exits, indented list code and escaped backticks', () => {
-  const verifyHeader = [
-    '<!-- qwen-triage:verify -->',
-    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
-    '<!-- qwen-triage:verify-verdict=failed:findings -->',
-    '**Sandboxed verification: ❌ not passed — findings detected**',
-    '',
-  ];
-  const reportOf = (lines: string[]) =>
-    parsePullRequestDiscussionResponse(
-      makeGraphqlPayload({
-        comments: {
-          pageInfo: { hasPreviousPage: false },
-          nodes: [
-            {
-              id: 'IC_r9',
-              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r9',
-              createdAt: '2026-12-16T04:10:00Z',
-              author: { __typename: 'User', login: 'qwen-code-review-bot' },
-              authorAssociation: 'COLLABORATOR',
-              body: [...verifyHeader, ...lines].join('\n'),
-            },
-          ],
-        },
-        threads: {
-          pageInfo: { hasPreviousPage: false },
-          nodes: [],
-        },
-      }),
-      '2026-12-16T05:00:00Z',
-    ).verificationReport;
-
   it('lets a tight-list unclosed fence exit on the blank-line list end', () => {
     const report = reportOf([
       '- item',
@@ -827,33 +695,6 @@ describe('R9 list container exits, indented list code and escaped backticks', ()
 });
 
 describe('R10 unmatched code spans, fold edges, and list fence containers', () => {
-  const verifyHeader = [
-    '<!-- qwen-triage:verify -->',
-    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
-    '<!-- qwen-triage:verify-verdict=failed:findings -->',
-    '**Sandboxed verification: ❌ not passed — findings detected**',
-    '',
-  ];
-  const reportOf = (lines: string[]) =>
-    parsePullRequestDiscussionResponse(
-      makeGraphqlPayload({
-        comments: {
-          pageInfo: { hasPreviousPage: false },
-          nodes: [
-            {
-              id: 'IC_r10',
-              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r10',
-              createdAt: '2026-12-16T04:10:00Z',
-              author: { __typename: 'User', login: 'qwen-code-review-bot' },
-              authorAssociation: 'COLLABORATOR',
-              body: [...verifyHeader, ...lines].join('\n'),
-            },
-          ],
-        },
-      }),
-      '2026-12-16T05:00:00Z',
-    ).verificationReport;
-
   it('keeps severity and trailing markers visible after an unmatched inline-code opener', () => {
     expect(
       parseThreadSeverity('Consider `foo\n**Critical** issue found.'),
@@ -949,33 +790,6 @@ describe('R10 unmatched code spans, fold edges, and list fence containers', () =
 });
 
 describe('R11 block-interrupting code spans, dedented list fences and malformed Chinese folds', () => {
-  const verifyHeader = [
-    '<!-- qwen-triage:verify -->',
-    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
-    '<!-- qwen-triage:verify-verdict=failed:findings -->',
-    '**Sandboxed verification: ❌ not passed — findings detected**',
-    '',
-  ];
-  const reportOf = (lines: string[]) =>
-    parsePullRequestDiscussionResponse(
-      makeGraphqlPayload({
-        comments: {
-          pageInfo: { hasPreviousPage: false },
-          nodes: [
-            {
-              id: 'IC_r11',
-              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r11',
-              createdAt: '2026-12-17T04:10:00Z',
-              author: { __typename: 'User', login: 'qwen-code-review-bot' },
-              authorAssociation: 'COLLABORATOR',
-              body: [...verifyHeader, ...lines].join('\n'),
-            },
-          ],
-        },
-      }),
-      '2026-12-17T05:00:00Z',
-    ).verificationReport;
-
   it('keeps severity visible when an unmatched opener is followed by a block-interrupting line', () => {
     const shapes = [
       'Consider `foo **Critical**\n## Heading `bar',
@@ -985,7 +799,8 @@ describe('R11 block-interrupting code spans, dedented list fences and malformed 
       'Consider `foo **Critical**\n> quote `bar',
       'Consider `foo **Critical**\n- item `bar',
       'Consider `foo **Critical**\n<div> `bar',
-      'Consider `foo **Critical**\n<?php `bar',
+      'Consider `foo **Critical**\n***\n`bar',
+      'Consider `foo **Critical**\n---\n`bar',
     ];
     for (const shape of shapes) {
       expect(parseThreadSeverity(shape)).toBe('critical');
@@ -1053,5 +868,216 @@ describe('R11 block-interrupting code spans, dedented list fences and malformed 
       expect(report?.summaryMarkdown ?? '').not.toContain('<details');
       expect(report?.summaryMarkdown ?? '').not.toContain('<summary');
     }
+  });
+});
+
+describe('R12 marked-backed projection, hollow Chinese folds, and severity precedence', () => {
+  it('keeps four-space paragraph continuations visible as prose instead of indented code', () => {
+    expect(
+      parseThreadSeverity(
+        'This PR needs attention:\n    **[Critical]** the retry loop never terminates',
+      ),
+    ).toBe('critical');
+    expect(
+      parseThreadSeverity(
+        'This PR needs attention:\n    [Critical] the retry loop never terminates',
+      ),
+    ).toBe('critical');
+  });
+
+  it('keeps fenced code blocks intact after an earlier HTML comment when stripping trailing comments', () => {
+    const fencedAfterComment = 'See below\n\n<!-- note -->\n\n```\ncode\n```';
+    expect(stripTrailingHtmlComments(fencedAfterComment)).toBe(
+      fencedAfterComment,
+    );
+    const unclosedFenceComment = 'Fix this:\n\n```html\n<!-- footer -->';
+    expect(stripTrailingHtmlComments(unclosedFenceComment)).toBe(
+      unclosedFenceComment,
+    );
+    const tableCellComment = '| a | b |\n| - | - |\n| x | <!-- note -->';
+    expect(stripTrailingHtmlComments(tableCellComment)).toBe(tableCellComment);
+    expect(
+      stripTrailingHtmlComments(
+        'See below\n\n```\ncode\n```\n\n<!-- qwen-review critical -->\n',
+      ),
+    ).toBe('See below\n\n```\ncode\n```');
+  });
+
+  it('ignores severity markers inside fences opened on a list-marker line', () => {
+    expect(
+      parseThreadSeverity(
+        '- ```md\n example\n <!-- qwen-review critical -->\n ```',
+      ),
+    ).toBeUndefined();
+    expect(
+      parseThreadSeverity(
+        '- ```md\n  example\n  <!-- qwen-review critical -->\n  ```',
+      ),
+    ).toBeUndefined();
+  });
+
+  it('extracts setext Findings inside an unclosed Chinese fold without swallowing them into summary', () => {
+    for (const lines of [
+      [
+        '<details>',
+        '<summary>中文摘要</summary>',
+        '## 发现',
+        '- 问题一',
+        'Findings',
+        '--------',
+        '- english finding',
+      ],
+      [
+        '<details>',
+        '<summary>中文摘要</summary>',
+        '## 发现',
+        '- 问题一',
+        '**Findings**',
+        '--------',
+        '- english finding',
+      ],
+    ]) {
+      const report = reportOf(lines);
+      expect(report?.findingsMarkdown).toContain('english finding');
+      expect(report?.summaryMarkdown).toContain('问题一');
+      expect(report?.summaryMarkdown).not.toContain('english finding');
+    }
+  });
+
+  it('keeps enclosing folds intact around prose-preceded nested details and nested Chinese folds', () => {
+    const proseNested = reportOf([
+      '<details>',
+      '<summary>中文摘要</summary>',
+      'See <details>',
+      '<summary>Nested</summary>',
+      'nested',
+      '</details>',
+      'real summary tail',
+      '</details>',
+    ]);
+    expect(proseNested?.summaryMarkdown).toContain('real summary tail');
+
+    const outerEnglish = reportOf([
+      '<details>',
+      '<summary>Review notes</summary>',
+      '',
+      'English context.',
+      '',
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '',
+      '## 发现',
+      '- 问题一',
+      '</details>',
+      '',
+      '## Findings',
+      '- english finding inside outer notes',
+      '</details>',
+    ]);
+    expect(outerEnglish?.summaryMarkdown).toContain('问题一');
+    expect(outerEnglish?.findingsMarkdown).toContain(
+      'english finding inside outer notes',
+    );
+
+    const bilingualEnglishFold = reportOf([
+      '<details>',
+      '<summary>Review notes</summary>',
+      '',
+      '## 发现',
+      '- 附注',
+      '',
+      '## Findings',
+      '- english finding directly under review notes',
+      '</details>',
+    ]);
+    expect(bilingualEnglishFold?.findingsMarkdown).toContain(
+      'english finding directly under review notes',
+    );
+  });
+
+  it('skips hollow HTML-entity or zero-width Chinese folds in favor of the live CI Chinese fold', () => {
+    for (const hollowBody of [
+      '&#8203;',
+      '\u200B',
+      '&nbsp;',
+      '<!-- empty -->',
+      '<p>&#8203;</p>',
+      '<br/>',
+    ]) {
+      const report = reportOf([
+        '<details><summary>中文 — 判定：未通过</summary>判定：CI 的真实中文结论</details>',
+        `<details><summary>中文摘要</summary>${hollowBody}</details>`,
+      ]);
+      expect(report?.summaryMarkdown).toContain('判定：CI 的真实中文结论');
+      expect(report?.summaryMarkdown).not.toContain('&#8203;');
+      expect(report?.summaryMarkdown).not.toContain('&nbsp;');
+    }
+
+    const sharedLineHollow = reportOf([
+      'Root cause summary line. <details><summary>中文摘要</summary>&#8203;</details>',
+      '',
+      '## Findings',
+      '- F1',
+    ]);
+    expect(sharedLineHollow?.summaryMarkdown).toContain(
+      'Root cause summary line.',
+    );
+    expect(sharedLineHollow?.findingsMarkdown).toContain('F1');
+
+    const nestedReal = reportOf([
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '',
+      '<details>',
+      '<summary>Inner</summary>',
+      '',
+      'inner body',
+      '',
+      '</details>',
+      '',
+      '</details>',
+    ]);
+    expect(nestedReal?.summaryMarkdown).toContain('inner body');
+  });
+
+  it('strips trailing machine comments from verification markdown while preserving unclosed fence comments', () => {
+    const stripped = reportOf([
+      '## Findings',
+      '- F1: issue detail.',
+      '',
+      '<!-- qwen-review critical -->',
+    ]);
+    expect(stripped?.findingsMarkdown).toContain('F1: issue detail.');
+    expect(stripped?.findingsMarkdown).not.toContain('<!-- qwen-review');
+
+    const fenced = reportOf([
+      '## Findings',
+      '- F1: code sample:',
+      '',
+      '```html',
+      '<!-- keep-in-fence -->',
+    ]);
+    expect(fenced?.findingsMarkdown).toContain('<!-- keep-in-fence -->');
+  });
+
+  it('resolves visible prose severity by earliest match rather than critical-first regex order', () => {
+    expect(
+      parseThreadSeverity(
+        '**[Suggestion]** R2-1: the badge should not say **[Critical]** for every thread',
+      ),
+    ).toBe('suggestion');
+    expect(
+      parseThreadSeverity(
+        '**[Suggestion]** R2-1: avoid saying [Critical] in prose\n\n_— bot_',
+      ),
+    ).toBe('suggestion');
+    expect(
+      parseThreadSeverity(
+        '**[Critical]** R2-1: unlike **[Suggestion]**, this blocks merge',
+      ),
+    ).toBe('critical');
+    expect(parseThreadSeverity('This looks like a **[Critical]** bug.')).toBe(
+      'critical',
+    );
   });
 });

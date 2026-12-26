@@ -151,33 +151,6 @@ function indentColumns(line: string): number {
   return columns;
 }
 
-function isTrailingCommentInCodeOrQuote(
-  text: string,
-  openIdx: number,
-): boolean {
-  const lineStart = text.lastIndexOf('\n', openIdx - 1) + 1;
-  const before = text.slice(lineStart, openIdx);
-  if (indentColumns(before) >= 4) return true;
-  if (before.trimStart().startsWith('>')) return true;
-  return false;
-}
-
-// Core already stripped leading HTML comment headers before shipping `body`
-// (while deliberately keeping 4+ column indented code blocks verbatim). Only
-// strip contiguous trailing machine markers here, matching core's guard.
-function stripTrailingHtmlComments(text: string): string {
-  let rest = text.replace(/\r\n?/g, '\n').trimEnd();
-  while (rest.endsWith('-->')) {
-    const openIdx = rest.lastIndexOf('<!--');
-    if (openIdx === -1) break;
-    const innerClose = rest.indexOf('-->', openIdx + 4);
-    if (innerClose !== rest.length - 3) break;
-    if (isTrailingCommentInCodeOrQuote(rest, openIdx)) break;
-    rest = rest.slice(0, openIdx).trimEnd();
-  }
-  return rest;
-}
-
 function sliceSafeCodeUnits(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   if (maxChars <= 0) return '';
@@ -189,17 +162,20 @@ function sliceSafeCodeUnits(text: string, maxChars: number): string {
   return text.slice(0, end);
 }
 
+// Core already runs the CommonMark-aware boundary comment stripper on thread
+// bodies and verification markdown, so any comment still present here was
+// deliberately preserved (e.g. inside an unclosed code fence or indented code).
 function trimPrefillBody(text: string): string {
-  const stripped = stripTrailingHtmlComments(text).replace(
-    /^(?:[ \t]*\n)+/,
-    '',
-  );
-  if (!stripped) return '';
-  const firstNewline = stripped.indexOf('\n');
+  const cleaned = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/^(?:[ \t]*\n)+/, '')
+    .trimEnd();
+  if (!cleaned) return '';
+  const firstNewline = cleaned.indexOf('\n');
   const firstLine =
-    firstNewline === -1 ? stripped : stripped.slice(0, firstNewline);
+    firstNewline === -1 ? cleaned : cleaned.slice(0, firstNewline);
   const normalized =
-    indentColumns(firstLine) >= 4 ? stripped : stripped.trimStart();
+    indentColumns(firstLine) >= 4 ? cleaned : cleaned.trimStart();
   if (normalized.length <= PREFILL_EXCERPT_LIMIT) return normalized;
   return `${sliceSafeCodeUnits(normalized, PREFILL_EXCERPT_LIMIT).trimEnd()}…`;
 }

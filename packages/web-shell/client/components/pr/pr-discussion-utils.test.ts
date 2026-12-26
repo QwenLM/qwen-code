@@ -146,6 +146,33 @@ describe('formatThreadPrefillPrompt omission disclosure', () => {
     expect(prompt).not.toContain('only the first and latest are included');
     expect(prompt).toContain('Latest published reply.');
   });
+
+  it('preserves trailing HTML comments inside unclosed fenced code blocks', () => {
+    const cases = [
+      'Example:\n\n```html\n<!-- keep -->',
+      'Fix this:\n\n```html\n<!-- footer -->',
+      'Example:\n\n```html\n<!-- qwen-review critical -->',
+    ];
+    for (const body of cases) {
+      const prompt = formatThreadPrefillPrompt(
+        makeDiscussion(),
+        makeThread({
+          commentCount: 1,
+          firstComment: {
+            id: 'PRRC_fence',
+            author: 'reviewer',
+            createdAt: '2026-12-26T04:00:00Z',
+            url: 'https://github.com/QwenLM/qwen-code/pull/42#discussion_rf',
+            body,
+            truncated: false,
+          },
+        }),
+        t,
+      );
+      expect(prompt).toContain('```html');
+      expect(prompt).toContain(body.split('\n').at(-1)!);
+    }
+  });
 });
 
 describe('parseInspectableGitHubPr hardening', () => {

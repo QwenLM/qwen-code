@@ -288,6 +288,8 @@ export function PrDiscussionProvider({
       !canPrefillActiveSession ||
       !activeSessionId ||
       target.sessionId !== activeSessionId ||
+      (activeSession?.workspaceCwd &&
+        activeSession.workspaceCwd !== target.workspaceCwd) ||
       activeSession?.isArchived ||
       activeSession?.worktree?.worktreeRemoved !== undefined
     ) {

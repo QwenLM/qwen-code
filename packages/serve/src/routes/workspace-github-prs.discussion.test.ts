@@ -609,4 +609,60 @@ describe('GET /workspaces/:workspace/github/prs/:number/discussion-summary', () 
     expect(missEvicted.status).toBe(200);
     expect(fetchDiscussionMock).toHaveBeenCalledTimes(102);
   });
+
+  it('prevents a slower earlier request from repopulating the cache after a newer refresh fails', async () => {
+    let resolveSlow!: (
+      v: FetchGitHubPullRequestDiscussionSummaryResult,
+    ) => void;
+    let markSlowStarted!: () => void;
+    const slowStarted = new Promise<void>((resolve) => {
+      markSlowStarted = resolve;
+    });
+    const slowPromise =
+      new Promise<FetchGitHubPullRequestDiscussionSummaryResult>((resolve) => {
+        resolveSlow = resolve;
+      });
+    fetchDiscussionMock
+      .mockImplementationOnce(() => {
+        markSlowStarted();
+        return slowPromise;
+      })
+      .mockResolvedValueOnce({
+        kind: 'failed',
+        message: 'upstream temporary error',
+        gitRoot: '/work/main',
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        discussion: makeDiscussion({ number: 42, title: 'Fresh title' }),
+      });
+
+    const app = mount([makeRuntime('primary', '/work/main', true)], {
+      discussionCacheTtlMs: 60_000,
+    });
+
+    const slowReq = request(app)
+      .get('/workspaces/primary/github/prs/42/discussion-summary')
+      .then((res) => res);
+    await slowStarted;
+    const failedRefresh = await request(app).get(
+      '/workspaces/primary/github/prs/42/discussion-summary?refresh=1',
+    );
+    expect(failedRefresh.status).toBe(502);
+
+    resolveSlow({
+      kind: 'ok',
+      discussion: makeDiscussion({ number: 42, title: 'Stale title' }),
+    });
+    const slowRes = await slowReq;
+    expect(slowRes.status).toBe(200);
+
+    // Subsequent normal fetch must NOT receive the stale snapshot from slowReq.
+    const nextRes = await request(app).get(
+      '/workspaces/primary/github/prs/42/discussion-summary',
+    );
+    expect(nextRes.status).toBe(200);
+    expect(nextRes.body.discussion.title).toBe('Fresh title');
+    expect(fetchDiscussionMock).toHaveBeenCalledTimes(3);
+  });
 });
