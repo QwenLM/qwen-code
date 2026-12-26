@@ -185,7 +185,7 @@ describe('globalSetup hermetic qwen home', () => {
     ['provider media fixture root', PROVIDER_MEDIA_FIXTURES_PREFIX],
     ['provider media probe root', PROVIDER_MEDIA_PROBE_PREFIX],
   ])(
-    'sweeps a stale %s a torn-down run left behind',
+    'sweeps a stale %s and preserves one from an active run',
     async (_label, prefix) => {
       // cli/acp-integration.test.ts and the Hosted process helpers create their
       // scratch roots directly under the OS temp dir, and a worker torn down
@@ -193,14 +193,20 @@ describe('globalSetup hermetic qwen home', () => {
       // only while its prefix stays nested under the sweeper's — each prefix is
       // the exact string its creation site builds the name from.
       const leakedHome = join(tmpRoot, `${prefix}leaked`);
+      const activeHome = join(tmpRoot, `${prefix}active`);
+      const now = Date.now();
       await mkdir(leakedHome, { recursive: true });
-      const leakedAt = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      const leakedAt = new Date(now - 48 * 60 * 60 * 1000);
       await utimes(leakedHome, leakedAt, leakedAt);
+      await mkdir(activeHome, { recursive: true });
+      const activeAt = new Date(now - 6 * 60 * 60 * 1000);
+      await utimes(activeHome, activeAt, activeAt);
 
       const { setup, teardown } = await loadGlobalSetup();
       await setup();
 
       expect(existsSync(leakedHome)).toBe(false);
+      expect(existsSync(activeHome)).toBe(true);
 
       await teardown();
     },

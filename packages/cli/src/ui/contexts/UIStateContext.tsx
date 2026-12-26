@@ -241,7 +241,7 @@ export interface UIState {
   isDiffDialogOpen: boolean;
   // Swarm board TUI & worker forwarded approvals
   isSwarmBoardOpen?: boolean;
-  forwardedSwarmApproval?: ForwardedApproval | null;
+  forwardedSwarmApproval?: (ForwardedApproval & { approvalId?: string }) | null;
 }
 
 export const UIStateContext = createContext<UIState | null>(null);

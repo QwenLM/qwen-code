@@ -17,6 +17,7 @@ import type { SwarmManager } from '@qwen-code/qwen-code-core/agents/swarm/swarm-
 import { useConfig } from '../contexts/ConfigContext.js';
 import { theme } from '../semantic-colors.js';
 import { ICON } from '../constants.js';
+import { sanitizeTerminalText } from '../utils/textUtils.js';
 
 export interface SwarmStatusSummary {
   swarmId: string;
@@ -65,7 +66,7 @@ export function summarizeSwarmSnapshot(
 }
 
 function truncateInline(text: string, maxLen: number): string {
-  const collapsed = text.replace(/\s+/g, ' ').trim();
+  const collapsed = sanitizeTerminalText(text).replace(/\s+/g, ' ').trim();
   if (collapsed.length <= maxLen) return collapsed;
   return `${collapsed.slice(0, Math.max(1, maxLen - 1))}…`;
 }
@@ -175,7 +176,7 @@ export const SwarmStatusLineContent: React.FC<SwarmStatusLineContentProps> = ({
   if (!summary) return null;
 
   const latestText = summary.latestPost
-    ? `#${summary.latestPost.seq} @${summary.latestPost.agent}: ${truncateInline(
+    ? `#${summary.latestPost.seq} @${sanitizeTerminalText(summary.latestPost.agent)}: ${truncateInline(
         summary.latestPost.text,
         Math.max(18, Math.min(48, Math.floor(maxWidth * 0.38))),
       )}`

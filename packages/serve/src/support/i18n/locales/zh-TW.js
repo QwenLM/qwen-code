@@ -384,6 +384,13 @@ export default {
   'toolDisplayName.TeamCreate': '建立團隊',
   'toolDisplayName.TeamDelete': '刪除團隊',
   'toolDisplayName.TeamPlanApproval': '團隊計畫審批',
+  'toolDisplayName.Swarm': 'Swarm 編排',
+  'toolDisplayName.SwarmPlan': 'Swarm 計畫',
+  'toolDisplayName.PostMessage': '發佈留言',
+  'toolDisplayName.ReadBoard': '讀取留言板',
+  'toolDisplayName.SwarmWait': '等待 Swarm 喚醒',
+  'Start or control a Swarm multi-agent session':
+    '啟動或控制 Swarm 多智能體協作會話',
   'toolDisplayName.SendMessage': '傳送訊息',
   'toolDisplayName.RequestShutdown': '請求下線',
   'toolDisplayName.StructuredOutput': '結構化輸出',

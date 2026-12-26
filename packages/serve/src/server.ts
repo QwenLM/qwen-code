@@ -228,6 +228,8 @@ import {
   registerScheduledTasksRoutes,
   registerWorkspaceQualifiedScheduledTasksRoutes,
 } from './routes/scheduled-tasks.js';
+import { mountScheduledTaskWebhookTriggerRoutes } from './server-scheduled-task-webhooks.js';
+import { reconcileScheduledTaskWebhooks } from './scheduled-task-webhooks.js';
 import { registerChannelNotifyRoutes } from './routes/channel-notify.js';
 import {
   registerGoalsRoutes,
@@ -281,6 +283,7 @@ import {
   createHostedHarnessContract,
   HOSTED_HARNESS_WORK_URL_ENV,
   HOSTED_PACKAGE_PREPARATION_PREFIX,
+  HOSTED_SESSION_IMPORT_PREFIX,
   installHostedHarnessContractMiddleware,
 } from './hosted-harness-contract.js';
 import { validateHostedHarnessProfile } from './hosted-harness-profile.js';
@@ -2707,6 +2710,7 @@ export function createServeApp(
         req.path === '/side-queries' ||
         req.path.startsWith('/side-queries/') ||
         req.path.startsWith(`${HOSTED_PACKAGE_PREPARATION_PREFIX}/`) ||
+        req.path.startsWith(`${HOSTED_SESSION_IMPORT_PREFIX}/`) ||
         (poolEnabled && req.path.startsWith('/internal/hosted-harness/v1/')) ||
         req.path.startsWith('/session/')
       )
@@ -2832,6 +2836,22 @@ export function createServeApp(
       daemonLog,
     });
   }
+
+  // External scheduled-task webhook triggers sit ahead of `bearerAuth` because
+  // callers authenticate with per-task secrets rather than the daemon operator
+  // token; both surfaces share one per-task guard.
+  mountScheduledTaskWebhookTriggerRoutes(app, {
+    sandboxed,
+    profile: opts.profile,
+    primaryBoundWorkspace,
+    primaryBridge,
+    manageScheduledTaskSessions: deps.manageScheduledTaskSessions,
+    workspaceRegistry,
+    cleanupSession,
+    conversationRuntimeActivity,
+    rateLimiter,
+    daemonLog,
+  });
 
   let agentHostRateLimiter: RateLimiterInstance | undefined;
   // `session_send` relay for agent turns this daemon runs as a Host. Before
@@ -3047,6 +3067,7 @@ export function createServeApp(
   installHostedHarnessContractMiddleware(app, hostedHarness);
   installServeExecutionSandboxMiddleware(app, deps.executionSandbox);
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
+  let stopHostedSessionImport: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
   let drainHostedHarness: (() => Promise<void>) | undefined;
   if (hostedHarness) {
@@ -3064,6 +3085,7 @@ export function createServeApp(
       deps.mountHostedHarnessSubsystem,
     );
     stopHostedPackagePreparation = mounted.stopHostedPackagePreparation;
+    stopHostedSessionImport = mounted.stopHostedSessionImport;
     stopHostedWorkPoll = mounted.stopHostedWorkPoll;
     drainHostedHarness = mounted.drainHostedHarness;
   }
@@ -3134,6 +3156,7 @@ export function createServeApp(
   });
   registerRemoteOAuthSessionRoutes(app, deps.remoteOAuth, {
     strictMutationGate: mutate({ strict: true }),
+    daemonLog,
   });
 
   const buildWorkspaceCtx = createBuildWorkspaceCtx(primaryBoundWorkspace);
@@ -3225,6 +3248,9 @@ export function createServeApp(
     deviceFlowRegistry,
     sessionShellCommandEnabled,
     oauthEnabled: deps.remoteOAuth !== undefined,
+    getOAuthSecurityIssues: deps.remoteOAuth
+      ? () => deps.remoteOAuth!.alertMonitor.toDaemonIssues()
+      : undefined,
     getChannelWorkerSnapshot: deps.getChannelWorkerSnapshot,
     getChannelWorkerSnapshots: deps.getChannelWorkerSnapshots,
     getChannelRestoreFailures: deps.getChannelRestoreFailures,
@@ -3375,6 +3401,7 @@ export function createServeApp(
   registerCapabilitiesRoutes(app, {
     codexDiagnostics,
     hostedHarness,
+    executionSandboxEnabled: sandboxed,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
     currentServeFeatures,
@@ -4894,8 +4921,10 @@ export function createServeApp(
           boundWorkspace: runtime.workspaceCwd,
           getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
           loadTimeoutMs: scheduledTaskRestoreTimeoutMs,
-          onTasksRead: (tasks) =>
-            registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks),
+          onTasksRead: (tasks) => {
+            registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks);
+            return reconcileScheduledTaskWebhooks(runtime.workspaceCwd);
+          },
           onError: (sessionId, err) => {
             process.stderr.write(
               `qwen serve: failed to rehydrate scheduled-task session ${sessionId}: ${
@@ -4950,8 +4979,10 @@ export function createServeApp(
         runtimeBaseDir: runtime.sessionRuntimeBaseDir,
         getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
         cleanupSession: (sessionId) => cleanupSession(runtime, sessionId),
-        onTasksRead: (tasks) =>
-          registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks),
+        onTasksRead: (tasks) => {
+          registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks);
+          return reconcileScheduledTaskWebhooks(runtime.workspaceCwd);
+        },
       });
       retentions.set(
         runtime.workspaceCwd,
@@ -5373,6 +5404,8 @@ export function createServeApp(
   } else {
     if (stopHostedPackagePreparation)
       serveAppLifecycle.addAppDrain(stopHostedPackagePreparation);
+    if (stopHostedSessionImport)
+      serveAppLifecycle.addAppDrain(stopHostedSessionImport);
     if (stopHostedWorkPoll) serveAppLifecycle.addAppDrain(stopHostedWorkPoll);
   }
   serveAppLifecycle.addAppDrain(async () => {

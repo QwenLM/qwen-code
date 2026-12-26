@@ -5,7 +5,7 @@
  */
 
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as fs from 'node:fs/promises';
 import { Box, Text } from 'ink';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
@@ -20,6 +20,18 @@ import { readSwarmSnapshot } from '@qwen-code/qwen-code-core/agents/swarm/swarm-
 import { useKeypress, type Key } from '../hooks/useKeypress.js';
 import { theme } from '../semantic-colors.js';
 import { ICON } from '../constants.js';
+import { sanitizeTerminalText } from '../utils/textUtils.js';
+
+const MAX_TRANSCRIPT_PART_LINES = 20;
+const MAX_TRANSCRIPT_PART_CHARS = 1200;
+
+function canDirectMessageMember(
+  member: SwarmMemberRecord | null | undefined,
+): member is SwarmMemberRecord {
+  return Boolean(
+    member && member.name !== 'coordinator' && member.state !== 'killed',
+  );
+}
 
 export type SwarmBoardPane = 'roster' | 'posts' | 'message';
 export type SwarmMessageMode = 'board' | 'direct';
@@ -111,7 +123,16 @@ function extractPartsText(parts: readonly unknown[]): string {
       );
     }
   }
-  return chunks.join('\n');
+  const joined = chunks.join('\n');
+  const lines = joined.split('\n');
+  let capped =
+    lines.length > MAX_TRANSCRIPT_PART_LINES
+      ? `${lines.slice(0, MAX_TRANSCRIPT_PART_LINES).join('\n')}\n[... truncated]`
+      : joined;
+  if (capped.length > MAX_TRANSCRIPT_PART_CHARS) {
+    capped = `${capped.slice(0, MAX_TRANSCRIPT_PART_CHARS)}\n[... truncated]`;
+  }
+  return capped;
 }
 
 function parseTimestampMs(raw: Record<string, unknown>): number | undefined {
@@ -253,7 +274,9 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
 }) => {
   const [data, setData] = useState<SwarmBoardData | null>(initialData ?? null);
   const [activePane, setActivePane] = useState<SwarmBoardPane>('posts');
-  const [selectedMemberIdx, setSelectedMemberIdx] = useState(0);
+  const [selectedMemberName, setSelectedMemberName] = useState<string | null>(
+    null,
+  );
   const [memberFilter, setMemberFilter] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchEditing, setSearchEditing] = useState(false);
@@ -261,6 +284,8 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
   const [postScrollOffset, setPostScrollOffset] = useState(0);
   const [messageMode, setMessageMode] = useState<SwarmMessageMode>('board');
   const [draftText, setDraftText] = useState('');
+  const draftRef = useRef('');
+  const submittingRef = useRef(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [transcriptMember, setTranscriptMember] =
     useState<SwarmMemberRecord | null>(null);
@@ -268,6 +293,12 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
     [],
   );
   const [transcriptScrollOffset, setTranscriptScrollOffset] = useState(0);
+
+  const updateDraft = useCallback((updater: (prev: string) => string) => {
+    const next = updater(draftRef.current);
+    draftRef.current = next;
+    setDraftText(next);
+  }, []);
 
   const getManager = useCallback((): SwarmManager | null => {
     const getter = (config as { getSwarmManager?: () => SwarmManager | null })
@@ -278,9 +309,13 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
   const refreshSnapshot = useCallback(async () => {
     const manager = getManager();
     if (manager) {
-      const snap = await manager.getSnapshot();
-      const extracted = extractBoardData(snap);
-      if (extracted) setData(extracted);
+      try {
+        const snap = await manager.getSnapshot();
+        const extracted = extractBoardData(snap);
+        if (extracted) setData(extracted);
+      } catch {
+        // Keep existing board snapshot on transient live-manager errors
+      }
       return;
     }
     try {
@@ -327,10 +362,14 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
     () => sortRosterMembers(data?.members ?? []),
     [data?.members],
   );
-  const clampedMemberIdx = Math.min(
-    selectedMemberIdx,
-    Math.max(0, sortedMembers.length - 1),
-  );
+  const clampedMemberIdx = useMemo(() => {
+    if (sortedMembers.length === 0) return 0;
+    if (selectedMemberName) {
+      const idx = sortedMembers.findIndex((m) => m.name === selectedMemberName);
+      if (idx !== -1) return idx;
+    }
+    return 0;
+  }, [selectedMemberName, sortedMembers]);
   const selectedMember = sortedMembers[clampedMemberIdx] ?? null;
 
   const filteredPosts = useMemo(
@@ -342,7 +381,7 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
     [data?.posts, memberFilter, searchQuery],
   );
 
-  const visiblePostRows = Math.max(4, height - 11);
+  const visiblePostRows = Math.max(1, Math.floor((height - 13) / 2));
   const maxPostScroll = Math.max(0, filteredPosts.length - visiblePostRows);
   const effectivePostScroll = followLatest
     ? maxPostScroll
@@ -352,7 +391,7 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
     async (member: SwarmMemberRecord) => {
       setTranscriptMember(member);
       setTranscriptScrollOffset(0);
-      if (member.name !== 'coordinator' && member.state !== 'killed') {
+      if (canDirectMessageMember(member)) {
         setMessageMode('direct');
       }
       if (loadTranscript) {
@@ -375,65 +414,76 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
   );
 
   const submitMessage = useCallback(async () => {
-    const trimmed = draftText.trim();
+    if (submittingRef.current) return;
+    const trimmed = draftRef.current.trim();
     if (!trimmed) return;
-    setDraftText('');
 
-    const directTarget =
-      transcriptMember && transcriptMember.name !== 'coordinator'
-        ? transcriptMember
-        : messageMode === 'direct' &&
-            selectedMember &&
-            selectedMember.name !== 'coordinator'
-          ? selectedMember
-          : null;
+    const liveTranscriptMember = transcriptMember
+      ? (sortedMembers.find((m) => m.name === transcriptMember.name) ??
+        transcriptMember)
+      : null;
+    const directTarget = canDirectMessageMember(liveTranscriptMember)
+      ? liveTranscriptMember
+      : messageMode === 'direct' && canDirectMessageMember(selectedMember)
+        ? selectedMember
+        : null;
 
+    if (directTarget) {
+      if (!onSendDirectMessage && !getManager()) {
+        setStatusNotice('No active live swarm manager for direct chat.');
+        return;
+      }
+    } else if (!onSendBoardPost && !getManager()) {
+      setStatusNotice('No active live swarm manager to post to board.');
+      return;
+    }
+
+    submittingRef.current = true;
     try {
       if (directTarget) {
         if (onSendDirectMessage) {
           await onSendDirectMessage(directTarget.name, trimmed);
         } else {
-          const manager = getManager();
-          if (!manager) {
-            setStatusNotice('No active live swarm manager for direct chat.');
-            return;
-          }
-          await manager.sendDirectMessage(directTarget.name, trimmed);
+          await getManager()!.sendDirectMessage(directTarget.name, trimmed);
         }
+        updateDraft(() => '');
         setTranscriptEntries((prev) => [
           ...prev,
           { role: 'user', text: trimmed, ts: Date.now() },
         ]);
         setStatusNotice(
-          `Sent direct message to @${directTarget.name} (private, not posted to board).`,
+          `Sent direct message to @${sanitizeTerminalText(directTarget.name)} (private, not posted to board).`,
         );
       } else {
         if (onSendBoardPost) {
           await onSendBoardPost(trimmed);
         } else {
-          const manager = getManager();
-          if (!manager) {
-            setStatusNotice('No active live swarm manager to post to board.');
-            return;
-          }
-          await manager.postMessage('coordinator', { text: trimmed });
+          await getManager()!.postMessage('coordinator', { text: trimmed });
         }
+        updateDraft(() => '');
         setStatusNotice('Posted message to public board.');
         setFollowLatest(true);
         await refreshSnapshot();
       }
     } catch (error) {
-      setStatusNotice(error instanceof Error ? error.message : String(error));
+      setStatusNotice(
+        sanitizeTerminalText(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
+    } finally {
+      submittingRef.current = false;
     }
   }, [
-    draftText,
     getManager,
     messageMode,
     onSendBoardPost,
     onSendDirectMessage,
     refreshSnapshot,
     selectedMember,
+    sortedMembers,
     transcriptMember,
+    updateDraft,
   ]);
 
   const handleKeypress = useCallback(
@@ -483,10 +533,10 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
           return;
         }
         if (key.name === 'backspace' || key.name === 'delete') {
-          setDraftText((prev) => prev.slice(0, -1));
+          updateDraft((prev) => prev.slice(0, -1));
           return;
         }
-        if (key.ctrl && key.name === 'd') {
+        if (key.ctrl && key.name === 't') {
           setMessageMode((prev) => (prev === 'board' ? 'direct' : 'board'));
           return;
         }
@@ -496,7 +546,7 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
           !key.meta &&
           key.sequence.length === 1
         ) {
-          setDraftText((prev) => prev + key.sequence);
+          updateDraft((prev) => prev + key.sequence);
         }
         return;
       }
@@ -559,11 +609,14 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
 
       if (activePane === 'roster') {
         if (key.name === 'up' || key.sequence === 'k') {
-          setSelectedMemberIdx((prev) => Math.max(0, prev - 1));
+          const nextIdx = Math.max(0, clampedMemberIdx - 1);
+          setSelectedMemberName(sortedMembers[nextIdx]?.name ?? null);
         } else if (key.name === 'down' || key.sequence === 'j') {
-          setSelectedMemberIdx((prev) =>
-            Math.min(Math.max(0, sortedMembers.length - 1), prev + 1),
+          const nextIdx = Math.min(
+            Math.max(0, sortedMembers.length - 1),
+            clampedMemberIdx + 1,
           );
+          setSelectedMemberName(sortedMembers[nextIdx]?.name ?? null);
         } else if (key.name === 'return' && selectedMember) {
           void openMemberConversation(selectedMember);
         }
@@ -583,6 +636,7 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
     },
     [
       activePane,
+      clampedMemberIdx,
       effectivePostScroll,
       maxPostScroll,
       onClose,
@@ -590,10 +644,11 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
       refreshSnapshot,
       searchEditing,
       selectedMember,
-      sortedMembers.length,
+      sortedMembers,
       submitMessage,
       transcriptEntries.length,
       transcriptMember,
+      updateDraft,
       visiblePostRows,
     ],
   );
@@ -612,14 +667,15 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
     transcriptScrollOffset + visiblePostRows,
   );
 
-  const directRecipient =
-    transcriptMember && transcriptMember.name !== 'coordinator'
-      ? transcriptMember.name
-      : messageMode === 'direct' &&
-          selectedMember &&
-          selectedMember.name !== 'coordinator'
-        ? selectedMember.name
-        : null;
+  const liveTranscriptMember = transcriptMember
+    ? (sortedMembers.find((m) => m.name === transcriptMember.name) ??
+      transcriptMember)
+    : null;
+  const directRecipient = canDirectMessageMember(liveTranscriptMember)
+    ? liveTranscriptMember.name
+    : messageMode === 'direct' && canDirectMessageMember(selectedMember)
+      ? selectedMember.name
+      : null;
 
   return (
     <Box
@@ -633,7 +689,8 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
       <Box justifyContent="space-between" width="100%" gap={1}>
         <Box flexShrink={1} minWidth={0}>
           <Text bold color={theme.text.accent} wrap="truncate-end">
-            {ICON.DIAMOND} Swarm Board: {data?.title ?? 'No active swarm'} (
+            {ICON.DIAMOND} Swarm Board:{' '}
+            {data ? sanitizeTerminalText(data.title) : 'No active swarm'} (
             {data ? `#${data.head} posts` : 'idle'})
           </Text>
         </Box>
@@ -711,9 +768,11 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
             <>
               <Box justifyContent="space-between">
                 <Text bold color={theme.text.accent}>
-                  Conversation: @{transcriptMember.name} (
+                  Conversation: @{sanitizeTerminalText(transcriptMember.name)} (
                   {transcriptMember.state}
-                  {transcriptMember.model ? ` · ${transcriptMember.model}` : ''}
+                  {transcriptMember.model
+                    ? ` · ${sanitizeTerminalText(transcriptMember.model)}`
+                    : ''}
                   )
                 </Text>
                 <Text color={theme.text.secondary}>[Esc back to board]</Text>
@@ -726,10 +785,11 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
                 visibleTranscript.map((entry, idx) => (
                   <Box key={`${idx}-${entry.ts ?? 0}`} flexDirection="column">
                     <Text color={theme.text.accent} bold>
-                      [{entry.role}] {formatTime(entry.ts)}
+                      [{sanitizeTerminalText(entry.role)}]{' '}
+                      {formatTime(entry.ts)}
                     </Text>
                     <Text color={theme.text.primary} wrap="wrap">
-                      {entry.text}
+                      {sanitizeTerminalText(entry.text)}
                     </Text>
                   </Box>
                 ))
@@ -761,10 +821,13 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
                       <Text>
                         <Text color={theme.text.secondary}>#{post.seq} </Text>
                         <Text color={theme.text.accent} bold>
-                          @{post.agent}
+                          @{sanitizeTerminalText(post.agent)}
                         </Text>
                         {targets ? (
-                          <Text color={theme.text.link}> → {targets}</Text>
+                          <Text color={theme.text.link}>
+                            {' '}
+                            → {sanitizeTerminalText(targets)}
+                          </Text>
                         ) : null}
                         <Text color={theme.text.secondary}>
                           {' '}
@@ -772,7 +835,7 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
                         </Text>
                       </Text>
                       <Text color={theme.text.primary} wrap="wrap">
-                        {post.text}
+                        {sanitizeTerminalText(post.text)}
                       </Text>
                     </Box>
                   );
@@ -809,7 +872,7 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
           <Box flexShrink={1} minWidth={0}>
             <Text color={theme.text.secondary} wrap="truncate-end">
               {activePane === 'message'
-                ? 'Enter send · Ctrl+D direct/board · Tab pane'
+                ? 'Enter send · Ctrl+T direct/board · Tab pane'
                 : 'Tab focus · d direct/board'}
             </Text>
           </Box>

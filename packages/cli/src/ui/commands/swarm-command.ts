@@ -23,6 +23,7 @@ import {
   type SlashCommandActionReturn,
 } from './types.js';
 import { t } from '../../i18n/index.js';
+import { sanitizeTerminalLine } from '../utils/textUtils.js';
 
 export type ParsedSwarmCommand =
   | { kind: 'start'; goal: string }
@@ -79,6 +80,10 @@ const FALLBACK_COORDINATOR_INSTRUCTIONS = [
   '4. Use `swarm_wait` (non-blocking) to park cleanly; land isolated worktrees before calling `swarm(action: "kill")`.',
 ].join('\n');
 
+function sanitizeSingleLine(text: string): string {
+  return sanitizeTerminalLine(text).replace(/\s+/g, ' ').trim();
+}
+
 function formatStatusSummary(
   title: string,
   swarmId: string,
@@ -91,7 +96,8 @@ function formatStatusSummary(
   >,
   persistedOnly = false,
 ): string {
-  const header = `Swarm "${title}" (${swarmId}) — head #${head}${persistedOnly ? ' [persisted]' : ''}`;
+  const safeTitle = sanitizeSingleLine(title) || swarmId;
+  const header = `Swarm "${safeTitle}" (${swarmId}) — head #${head}${persistedOnly ? ' [persisted]' : ''}`;
   if (members.length === 0) {
     return `${header}\nNo members registered yet.`;
   }
@@ -229,7 +235,7 @@ export const swarmCommand: SlashCommand = {
     }
 
     // parsed.kind === 'start'
-    const title = parsed.goal.replace(/\s+/g, ' ').trim().slice(0, 60);
+    const title = sanitizeSingleLine(parsed.goal).slice(0, 60);
     const activation = await SwarmActivation.activate(config, {
       title,
       refreshClient: true,
