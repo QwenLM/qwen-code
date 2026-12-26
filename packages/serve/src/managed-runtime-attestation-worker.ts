@@ -428,6 +428,7 @@ async function readBootDocument(input: Readable): Promise<Buffer> {
 }
 
 export interface ManagedRuntimeWorkerRuntimeOptions {
+  readonly publicationPort?: number;
   readonly passthroughEnv?: readonly string[];
 }
 
@@ -476,6 +477,14 @@ export async function startManagedRuntimeAttestationWorker(
     undefined,
   );
   const containerMode = containerPort !== undefined;
+  const publicationPort = options?.publicationPort ?? EXTERNAL_PUBLICATION_PORT;
+  if (
+    !Number.isInteger(publicationPort) ||
+    publicationPort < 1 ||
+    publicationPort > 65535
+  ) {
+    throw new Error(INVALID_BOOT_MESSAGE);
+  }
   const disableShell = options?.disableShell === true;
   const externalStorageOption =
     options?.externalStorage !== undefined
@@ -533,7 +542,7 @@ export async function startManagedRuntimeAttestationWorker(
   if (
     externalBoot &&
     (!containerMode ||
-      containerPort === EXTERNAL_PUBLICATION_PORT ||
+      containerPort === publicationPort ||
       capturePublisher ||
       (remotePublishers && !externalBoot.managedExtensions) ||
       sshRuntime ||
@@ -890,11 +899,7 @@ export async function startManagedRuntimeAttestationWorker(
       try {
         await new Promise<void>((resolve, reject) => {
           publicationServer.once('error', reject);
-          publicationServer.listen(
-            EXTERNAL_PUBLICATION_PORT,
-            '0.0.0.0',
-            resolve,
-          );
+          publicationServer.listen(publicationPort, '0.0.0.0', resolve);
         });
       } catch {
         server.closeAllConnections();
@@ -1115,6 +1120,7 @@ export async function runManagedRuntimeAttestationWorker(
   containerPort = DEFAULT_MANAGED_WORKER_CONTAINER_PORT,
   options?: {
     readonly standby?: boolean;
+    readonly publicationPort?: number;
     readonly passthroughEnv?: readonly string[];
   },
 ): Promise<void> {
@@ -1215,7 +1221,14 @@ export async function runManagedRuntimeAttestationWorker(
       : undefined,
     containerBootPath === undefined ? undefined : containerPort,
     undefined,
-    passthroughEnv ? { passthroughEnv } : undefined,
+    passthroughEnv || options?.publicationPort !== undefined
+      ? {
+          ...(passthroughEnv ? { passthroughEnv } : {}),
+          ...(options?.publicationPort === undefined
+            ? {}
+            : { publicationPort: options.publicationPort }),
+        }
+      : undefined,
   ).catch((error: unknown) => {
     if ('storage' in contextBoot) throw new Error(INVALID_BOOT_MESSAGE);
     throw error;
