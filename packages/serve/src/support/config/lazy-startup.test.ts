@@ -16,6 +16,7 @@ import {
   needsExtensionCheckout,
   needsMcpCheckout,
   needsStartupHooks,
+  needsStartupMcpCheckout,
 } from './lazy-startup.js';
 
 const command = {
@@ -232,5 +233,51 @@ describe('startup dependencies', () => {
       { tcp: 'ws://localhost' },
     ])
       expect(needsMcpCheckout({ one: { httpUrl }, two: server })).toBe(true);
+  });
+  it('classifies only servers discovery would connect at startup', () => {
+    const local = { command: 'fixture' };
+    expect(needsStartupMcpCheckout({ servers: { local } })).toBe(true);
+    expect(
+      needsStartupMcpCheckout({
+        servers: { local },
+        excluded: new Set(['local']),
+      }),
+    ).toBe(false);
+    expect(
+      needsStartupMcpCheckout({
+        servers: { local },
+        excluded: new Set(['*']),
+      }),
+    ).toBe(false);
+    expect(
+      needsStartupMcpCheckout({
+        servers: { local },
+        excluded: new Set(['other']),
+      }),
+    ).toBe(true);
+    expect(
+      needsStartupMcpCheckout({
+        servers: { local },
+        allowed: new Set(['other']),
+      }),
+    ).toBe(false);
+    expect(
+      needsStartupMcpCheckout({
+        servers: { local },
+        allowed: new Set(['loc*']),
+      }),
+    ).toBe(true);
+    expect(
+      needsStartupMcpCheckout({ servers: { local }, pending: ['local'] }),
+    ).toBe(false);
+    expect(
+      needsStartupMcpCheckout({ servers: { local }, pending: ['other'] }),
+    ).toBe(true);
+    expect(
+      needsStartupMcpCheckout({
+        servers: { remote: { httpUrl: 'https://example.invalid/mcp' } },
+      }),
+    ).toBe(false);
+    expect(needsStartupMcpCheckout({ servers: undefined })).toBe(false);
   });
 });

@@ -15,6 +15,10 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { HookSettingsForConfig } from '@qwen-code/settings/config/hook-settings.js';
 import { mcpServersNeedCheckout } from '@qwen-code/qwen-code-core/config/mcp-checkout.js';
+import {
+  matchesAnyServerPattern,
+  type MCPServerConfig,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 
 const EXTENSION_EMPTINESS_RETRY_DELAYS_MS = [20, 50, 100, 200] as const;
 
@@ -110,3 +114,35 @@ export function needsStartupHooks({
 }
 
 export const needsMcpCheckout = mcpServersNeedCheckout;
+
+/**
+ * Whether the servers discovery would actually connect require checkout.
+ * Excluded, non-allowed and pending-approval entries are skipped by discovery
+ * without spawning anything, so they must not force an eager checkout.
+ */
+export function needsStartupMcpCheckout({
+  servers,
+  allowed,
+  excluded,
+  pending,
+}: {
+  servers: Record<string, MCPServerConfig> | undefined;
+  allowed?: ReadonlySet<string>;
+  excluded?: ReadonlySet<string>;
+  pending?: readonly string[];
+}): boolean {
+  const allowedPatterns = allowed ? Array.from(allowed) : undefined;
+  const excludedPatterns = excluded ? Array.from(excluded) : undefined;
+  const pendingNames = new Set(pending ?? []);
+  const effective = Object.fromEntries(
+    Object.entries(servers ?? {}).filter(([name]) => {
+      if (pendingNames.has(name)) return false;
+      if (allowedPatterns && !matchesAnyServerPattern(name, allowedPatterns))
+        return false;
+      if (excludedPatterns && matchesAnyServerPattern(name, excludedPatterns))
+        return false;
+      return true;
+    }),
+  );
+  return mcpServersNeedCheckout(effective);
+}

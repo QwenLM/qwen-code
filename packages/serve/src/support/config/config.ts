@@ -70,7 +70,7 @@ import {
 } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   needsStartupHooks,
-  needsMcpCheckout,
+  needsStartupMcpCheckout,
   needsExtensionCheckout,
   hasContextFileNameSetting,
 } from './lazy-startup.js';
@@ -1551,65 +1551,6 @@ export async function loadCliConfig(
     }
   }
 
-  let checkoutDecision: string | undefined;
-  if (await isLazyWorktree(workingDir)) {
-    const reasons: string[] = [];
-    if (workingDir === cwd) reasons.push('standalone-workspace');
-    if (lspEnabled) reasons.push('lsp');
-    if (
-      hasContextFileNameSetting(settings.context?.fileName) ||
-      (settings.context?.fileFiltering?.customIgnoreFiles?.length ?? 0) > 0 ||
-      settings.context?.includeDirectories?.length ||
-      argv.includeDirectories?.length
-    )
-      reasons.push('context');
-    if (
-      argv.extensions?.length ||
-      overrideExtensions?.length ||
-      (await needsExtensionCheckout(
-        Storage.getUserExtensionsDir(),
-        path.join(Storage.getGlobalQwenDir(), 'extension-store'),
-      ))
-    )
-      reasons.push('extensions');
-    if (
-      !settings.disableAllHooks &&
-      needsStartupHooks(
-        resolveHookSettingsForConfig(
-          settings.hooks,
-          hooksConfig,
-          bareMode || safeMode,
-        ),
-      )
-    )
-      reasons.push('startup-hook');
-    if (
-      settings.memory?.mem0 ||
-      argv.mcpConfig ||
-      fs.existsSync(path.join(cwd, '.mcp.json'))
-    )
-      reasons.push('mcp-config');
-    if (
-      (!bareMode &&
-        !safeMode &&
-        (settings.mcp?.serverCommand ||
-          settings.tools?.discoveryCommand ||
-          settings.tools?.callCommand)) ||
-      (!bareMode && !safeMode && needsMcpCheckout(settings.mcpServers)) ||
-      needsMcpCheckout(sessionMcpServers)
-    )
-      reasons.push('mcp-local-or-unknown');
-    checkoutDecision = reasons.length
-      ? `eager:${reasons.join(',')}`
-      : 'deferred:no-startup-dependency';
-    if (reasons.length) {
-      const { materializeLazyWorktree } = await import(
-        '@qwen-code/qwen-code-core/services/lazy-worktree.js'
-      );
-      await materializeLazyWorktree(workingDir);
-    }
-  }
-
   const fileService = provisionalWorkspace
     ? undefined
     : new FileDiscoveryService(
@@ -2296,6 +2237,63 @@ export async function loadCliConfig(
     bareMode || safeMode || approvalMode === ApprovalMode.YOLO
       ? undefined
       : getPendingGatedMcpServers(mcpServers, cwd);
+  let checkoutDecision: string | undefined;
+  if (await isLazyWorktree(workingDir)) {
+    const reasons: string[] = [];
+    if (workingDir === cwd) reasons.push('standalone-workspace');
+    if (lspEnabled) reasons.push('lsp');
+    if (
+      hasContextFileNameSetting(settings.context?.fileName) ||
+      (settings.context?.fileFiltering?.customIgnoreFiles?.length ?? 0) > 0 ||
+      settings.context?.includeDirectories?.length ||
+      argv.includeDirectories?.length
+    )
+      reasons.push('context');
+    if (
+      argv.extensions?.length ||
+      overrideExtensions?.length ||
+      (await needsExtensionCheckout(
+        Storage.getUserExtensionsDir(),
+        path.join(Storage.getGlobalQwenDir(), 'extension-store'),
+      ))
+    )
+      reasons.push('extensions');
+    if (
+      !settings.disableAllHooks &&
+      needsStartupHooks(
+        resolveHookSettingsForConfig(
+          settings.hooks,
+          hooksConfig,
+          bareMode || safeMode,
+        ),
+      )
+    )
+      reasons.push('startup-hook');
+    if (settings.memory?.mem0 || argv.mcpConfig) reasons.push('mcp-config');
+    if (
+      (!bareMode &&
+        !safeMode &&
+        (settings.mcp?.serverCommand ||
+          settings.tools?.discoveryCommand ||
+          settings.tools?.callCommand)) ||
+      needsStartupMcpCheckout({
+        servers: mcpServers,
+        allowed: allowedMcpServers,
+        excluded: excludedMcpServers,
+        pending: pendingMcpServers,
+      })
+    )
+      reasons.push('mcp-local-or-unknown');
+    checkoutDecision = reasons.length
+      ? `eager:${reasons.join(',')}`
+      : 'deferred:no-startup-dependency';
+    if (reasons.length) {
+      const { materializeLazyWorktree } = await import(
+        '@qwen-code/qwen-code-core/services/lazy-worktree.js'
+      );
+      await materializeLazyWorktree(workingDir);
+    }
+  }
   // Project hooks are gated like project MCP servers (#4615): a cloned
   // repository's `.qwen/settings.json` must not run commands unreviewed. Only
   // a YOLO asked for on the command line skips it — a workspace can set
