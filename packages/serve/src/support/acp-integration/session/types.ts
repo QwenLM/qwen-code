@@ -215,3 +215,11 @@ export interface ResolvedToolMetadata {
   locations: ToolCallLocation[];
   kind: ToolKind;
 }
+
+export type ActiveWorkHoldsOptions =
+  | boolean
+  | {
+      includeDisposed?: boolean;
+      includeScheduledTasks?: boolean;
+      ignoreRunningBackgroundShells?: boolean;
+    };

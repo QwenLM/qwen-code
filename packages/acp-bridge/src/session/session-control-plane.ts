@@ -14,6 +14,15 @@ import {
 } from './session-initial-title.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
+  cascadeClosedParentChildren,
+  closeOrphanedChildIfCandidate,
+  entryHasReportedHeldWork,
+  hasNonShellHoldCategories,
+  isOrphanedUnattachedSubSession,
+  parseRefusedCloseHolds,
+  persistSubSessionParentLink,
+} from './sub-session-parent-lifecycle.js';
+import {
   clearLiveSessionPromptTime,
   prefetchRestorePromptTime,
   preloadRestoredSessionTimeline,
@@ -269,12 +278,12 @@ import {
   STANDALONE_SESSION_SOURCE_TYPE,
 } from './session-source.js';
 import {
+  ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM,
+  ACTIVE_WORK_STALE_INTERVALS,
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
   SHELL_COMMAND_TIMEOUT_MS,
   ACTIVE_WORK_HOLD_CATEGORIES,
-  ACTIVE_WORK_MAX_SESSION_HOLDS,
-  ACTIVE_WORK_STALE_INTERVALS,
   type ActiveWorkHeartbeatCapabilityV1,
   type ActiveWorkHoldCategory,
   type ActiveWorkSnapshotV1,
@@ -836,6 +845,7 @@ interface SessionEntry {
    * Immutable — written once at creation, never on attach. Absent for a
    * top-level session. */
   parentSessionId?: string;
+  modelSpawnClientId?: string;
   /** Immutable creator attribution, persisted in the transcript when present. */
   sourceType?: string;
   sourceId?: string;
@@ -3139,18 +3149,18 @@ export function createSessionControlPlane(
     );
   }
 
-  /**
-   * Whether the child has told us, recently enough to count, that it is
-   * holding work for this Session. Positive knowledge only — a channel that
-   * never negotiated and one that has gone quiet both answer `false` here,
-   * because neither is a report *of work*.
-   */
-  function childReportsHeldWork(entry: SessionEntry): boolean {
+  const childReportsHeldWork = (
+    entry: SessionEntry,
+    nonShellOnly = false,
+  ): boolean => {
     const owner = channelInfoForEntry(entry);
-    if (!owner?.harness.activeWork) return false;
-    if (!childHoldsAreFresh(entry, owner.harness.activeWork)) return false;
-    return entry.childHolds !== null && entry.childHolds.size > 0;
-  }
+    return entryHasReportedHeldWork(
+      entry,
+      owner?.harness.activeWork !== undefined &&
+        childHoldsAreFresh(entry, owner.harness.activeWork),
+      nonShellOnly,
+    );
+  };
 
   /**
    * Whether the child's side of this Session's state is currently unknown:
@@ -3268,7 +3278,11 @@ export function createSessionControlPlane(
    */
   function entryIsAutoCloseCandidate(
     entry: SessionEntry,
-    opts?: { allowChannelSubscribers?: boolean; ignoreCloseGrace?: boolean },
+    opts?: {
+      allowChannelSubscribers?: boolean;
+      allowShellOnlyHolds?: boolean;
+      ignoreCloseGrace?: boolean;
+    },
   ): boolean {
     if (!entryCanStartConditionalClose(entry, true)) return false;
     // A channel worker keeps one SSE pump per cached route open. That pump is
@@ -3313,7 +3327,7 @@ export function createSessionControlPlane(
     if (promptSettledClose.isWithinGrace(entry, opts?.ignoreCloseGrace)) {
       return false;
     }
-    return !childReportsHeldWork(entry);
+    return !childReportsHeldWork(entry, opts?.allowShellOnlyHolds === true);
   }
 
   const wedgedShardRetriedRequests = new WeakSet<BridgeSpawnRequest>();
@@ -3426,14 +3440,37 @@ export function createSessionControlPlane(
       });
       return;
     }
-    if (!entryIsAutoCloseCandidate(entry, opts)) return;
+    if (isOrphanedUnattachedSubSession(entry, closedParentSessionIds)) {
+      await closeOrphanedSubSessionIfUnheld(entry, reason);
+      return;
+    }
     if (entry.clientIds.size > 0) return;
+    if (!entryIsAutoCloseCandidate(entry, opts)) return;
     await closeIfChildUnheld(entry, {
       trigger: reason,
       closeReason: 'last_client_detached',
       allowCondemnedOwnerClose: true,
     });
   }
+
+  const closeOrphanedSubSessionIfUnheld = (
+    entry: SessionEntry,
+    trigger: string,
+  ): Promise<void> =>
+    closeOrphanedChildIfCandidate(
+      entry,
+      trigger,
+      entryIsAutoCloseCandidate,
+      closeIfChildUnheld,
+    );
+
+  const cascadeParentSessionClosed = (parentSessionId: string): void =>
+    cascadeClosedParentChildren(
+      closedParentSessionIds,
+      byId,
+      parentSessionId,
+      (child) => void closeOrphanedSubSessionIfUnheld(child, 'parent_closed'),
+    );
 
   /**
    * Confirm with the child, then tear down locally — holding the in-flight flag
@@ -3454,6 +3491,7 @@ export function createSessionControlPlane(
       trigger: string;
       closeReason: string;
       allowCondemnedOwnerClose: boolean;
+      allowShellOnlyHolds?: boolean;
       context?: BridgeClientRequestContext;
       closeOpts?: CloseSessionOpts;
     },
@@ -3466,7 +3504,13 @@ export function createSessionControlPlane(
     const graceStampAtStart = entry.promptSettledAt;
     let probeRefused = false;
     try {
-      if (!(await confirmChildUnheld(entry, opts.allowCondemnedOwnerClose))) {
+      if (
+        !(await confirmChildUnheld(
+          entry,
+          opts.allowCondemnedOwnerClose,
+          opts.allowShellOnlyHolds === true,
+        ))
+      ) {
         probeRefused = true;
         return;
       }
@@ -3542,6 +3586,7 @@ export function createSessionControlPlane(
   async function confirmChildUnheld(
     entry: SessionEntry,
     allowCondemnedOwnerClose: boolean,
+    allowShellOnlyHolds = false,
   ): Promise<boolean> {
     const info = channelInfoForEntry(entry);
     if (!info?.harness.activeWork) return true;
@@ -3559,6 +3604,9 @@ export function createSessionControlPlane(
         requestChild(entry.connection, SERVE_CONTROL_EXT_METHODS.sessionClose, {
           sessionId: entry.sessionId,
           [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
+          ...(allowShellOnlyHolds
+            ? { [ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM]: true }
+            : {}),
           drainTimeoutMs: sessionCloseDrainBudgetMs(
             ACTIVE_WORK_CLOSE_TIMEOUT_MS,
           ),
@@ -3578,27 +3626,8 @@ export function createSessionControlPlane(
       }
       // Refused: adopt a bounded hold set so the cache reflects the reason we
       // are backing off rather than the stale set that sent us here.
-      const holds: unknown = response.holds;
-      if (
-        Array.isArray(holds) &&
-        holds.length <= ACTIVE_WORK_MAX_SESSION_HOLDS
-      ) {
-        const adopted = new Map<string, ActiveWorkHoldCategory>();
-        for (const hold of holds) {
-          if (typeof hold !== 'object' || hold === null) continue;
-          const record = hold as Record<string, unknown>;
-          const id = record['id'];
-          const category = record['category'];
-          if (
-            typeof id === 'string' &&
-            typeof category === 'string' &&
-            ACTIVE_WORK_HOLD_CATEGORIES.includes(
-              category as ActiveWorkHoldCategory,
-            )
-          ) {
-            adopted.set(id, category as ActiveWorkHoldCategory);
-          }
-        }
+      const adopted = parseRefusedCloseHolds(response.holds);
+      if (adopted !== null) {
         entry.childHolds = adopted;
         entry.childHoldsAt = Date.now();
       }
@@ -3681,6 +3710,9 @@ export function createSessionControlPlane(
       const previouslyHeld = entry.childHolds
         ? entry.childHolds.size > 0
         : undefined;
+      const previouslyHadNonShellHolds = hasNonShellHoldCategories(
+        entry.childHolds,
+      );
       const running = report
         ? report.hasRunningBackgroundTasks
         : entry.hasRunningBackgroundTasks === undefined
@@ -3732,6 +3764,13 @@ export function createSessionControlPlane(
         // was earned against a different state of the world.
         entry.activeWorkCloseFailures = 0;
         entry.activeWorkCloseRetryAt = null;
+        if (
+          previouslyHadNonShellHolds &&
+          !hasNonShellHoldCategories(holds) &&
+          isOrphanedUnattachedSubSession(entry, closedParentSessionIds)
+        ) {
+          void maybeCloseIdleSession(entry, 'child_shell_only');
+        }
       }
     }
     // Background tasks and held work finish only in these reports.
@@ -4507,6 +4546,9 @@ export function createSessionControlPlane(
   }
 
   const byId: Map<string, SessionEntry> = liveSummary.createNotifyingMap();
+  const closedParentSessionIds = new Set<string>();
+  const isOrphanedUnattached = (entry: SessionEntry): boolean =>
+    isOrphanedUnattachedSubSession(entry, closedParentSessionIds);
   const { sessionReaper, capacityEviction } = createSessionIdleControls({
     maxSessions,
     sharedSessionReaper: opts.sharedSessionReaper,
@@ -4516,16 +4558,23 @@ export function createSessionControlPlane(
     getEntries: () => byId,
     getUsedSlots: activeSessionSlots,
     isAutoCloseCandidate: (entry, allowChannelSubscribers) =>
-      entryIsAutoCloseCandidate(entry, { allowChannelSubscribers }),
+      entryIsAutoCloseCandidate(entry, {
+        allowChannelSubscribers,
+        allowShellOnlyHolds: isOrphanedUnattached(entry),
+      }),
     hasLocalBlocker: (entry, ignoreParkedDeferredRestore) =>
       hasLocalIdleEvictionBlocker(entry, retiringSessions, {
         ignoreParkedDeferredRestore,
+        ignoreRunningBackgroundTasks:
+          isOrphanedUnattached(entry) &&
+          Boolean(channelInfoForEntry(entry)?.harness.activeWork),
       }),
     closeForReason: (entry, reason) =>
       closeIfChildUnheld(entry, {
         trigger: reason,
         closeReason: reason,
         allowCondemnedOwnerClose: true,
+        allowShellOnlyHolds: isOrphanedUnattached(entry),
       }),
     reclaimDetachedForCapacity: promptSettledClose.reclaimForCapacity,
     writeLog: writeStderrLine,
@@ -5450,6 +5499,7 @@ export function createSessionControlPlane(
         touchActivity(sessEntry);
       }
       byId.delete(sid);
+      cascadeParentSessionClosed(sid);
       sessionReaper.start();
       void sessEntry.attachments.close().catch((error) => {
         writeStderrLine(
@@ -6146,6 +6196,7 @@ export function createSessionControlPlane(
       seedSnapshotCaches(entry, newSessionResp);
       // An idle snapshot can arrive at the first await and reclaim an unowned entry.
       const clientId = registerClient(entry, requestedClientId);
+      if (parentSessionId !== undefined) entry.modelSpawnClientId = clientId;
       await confirmStartupAutomaticMemory(
         automaticMemory,
         entry,
@@ -6187,60 +6238,17 @@ export function createSessionControlPlane(
       // instead. Only sub-sessions carry a parent.
       let parentSessionPersisted: boolean | undefined;
       if (entry.parentSessionId) {
-        const parentDeadline = Date.now() + initTimeoutMs;
-        let lastParentErr: string | undefined;
-        for (
-          let attempt = 1;
-          attempt <= MAX_PARENT_PERSIST_ATTEMPTS;
-          attempt++
-        ) {
-          const remaining = parentDeadline - Date.now();
-          if (remaining <= 0) {
-            parentSessionPersisted = false;
-            lastParentErr = 'deadline exceeded';
-            break;
-          }
-          try {
-            const parentResult = await raceLongLived(
-              withTimeout(
-                requestChild(
-                  entry.connection,
-                  SERVE_CONTROL_EXT_METHODS.sessionParent,
-                  {
-                    sessionId: entry.sessionId,
-                    parentSessionId: entry.parentSessionId,
-                  },
-                ),
-                remaining,
-                'sessionParent',
-              ),
-              getTransportClosedReject(entry),
-            );
-            // A reachable child gives a definitive answer — do not retry a
-            // `persisted: false` (recording service off; a retry can't fix it).
-            parentSessionPersisted = parentResult?.persisted === true;
-            break;
-          } catch (err) {
-            lastParentErr = err instanceof Error ? err.message : String(err);
-            const terminal =
-              err instanceof BridgeTimeoutError ||
-              err instanceof BridgeChannelClosedError ||
-              attempt === MAX_PARENT_PERSIST_ATTEMPTS;
-            if (terminal) {
-              parentSessionPersisted = false;
-              break;
-            }
-            // else: immediate transient rejection — retry within the deadline.
-          }
-        }
-        if (parentSessionPersisted === false) {
-          // One diagnostic covering both the cause and the API consequence.
-          writeStderrLine(
-            `qwen serve: parentSessionId for ${entry.sessionId} was not persisted ` +
-              `(${lastParentErr ?? 'unknown'}) — the parent link is live-only ` +
-              `until restart (reported to the caller via parentSessionPersisted=false)`,
-          );
-        }
+        parentSessionPersisted = await persistSubSessionParentLink({
+          sessionId: entry.sessionId,
+          parentSessionId: entry.parentSessionId,
+          connection: entry.connection,
+          initTimeoutMs,
+          maxAttempts: MAX_PARENT_PERSIST_ATTEMPTS,
+          withTimeout,
+          raceLongLived,
+          transportClosedReject: getTransportClosedReject(entry),
+          writeStderrLine,
+        });
       }
 
       let sourcePersisted: boolean | undefined;
@@ -7714,6 +7722,7 @@ export function createSessionControlPlane(
     }).setLastUserPromptAt(entry.sessionId, undefined);
     ci.sessionIds.add(entry.sessionId);
     byId.set(entry.sessionId, entry);
+    closedParentSessionIds.delete(entry.sessionId);
     sessionReaper.start();
     // A legitimate owner supersedes any abandoned-restore fence on this id.
     // The fence has no TTL by design, and it silently drops session updates,
@@ -10346,6 +10355,7 @@ export function createSessionControlPlane(
       touchActivity(entry);
     }
     byId.delete(sessionId);
+    cascadeParentSessionClosed(sessionId);
     sessionReaper.start();
     telemetry.metrics?.sessionLifecycle('close');
     emitSessionLifecycle({
@@ -18540,6 +18550,7 @@ export function createSessionControlPlane(
       // can't reattach to a session we're tearing down.
       if (defaultEntry === entry) defaultEntry = undefined;
       byId.delete(sessionId);
+      cascadeParentSessionClosed(sessionId);
       sessionReaper.start();
       telemetry.metrics?.sessionLifecycle('die');
       emitSessionLifecycle({

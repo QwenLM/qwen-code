@@ -116,6 +116,7 @@ export interface ChildHeapReport {
 }
 
 export const ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM = 'onlyIfUnheld';
+export const ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM = 'allowShellOnlyHolds';
 
 export type SessionCloseParams = {
   sessionId: string;
@@ -126,6 +127,8 @@ export type SessionCloseParams = {
   drainTimeoutMs?: number;
   /** Close only a session that holds no active work. */
   [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]?: true;
+  /** Ignore background shells when checking for other active work. */
+  [ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM]?: true;
   /** Fail the close when the transcript cannot be written out first. */
   requireFlush?: true;
   /** Why running turns are cancelled. */
