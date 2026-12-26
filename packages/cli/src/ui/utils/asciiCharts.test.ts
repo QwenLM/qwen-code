@@ -235,4 +235,22 @@ describe('buildBrailleLineChart', () => {
     expect(result).not.toBeNull();
     expect(result!.peak).toBe(300);
   });
+
+  it('promotes the axis unit when rounding carries into the next one', () => {
+    // 999500 rounds to 1000k at zero decimals; the label must carry into
+    // the next unit instead of printing a four-digit k figure. Same one
+    // unit up: 999950000 rounds to 1000.0m.
+    const k = buildBrailleLineChart(
+      [{ date: '2025-06-01', value: 999_500 }],
+      40,
+      2,
+    );
+    expect(k!.yLabels[0]).toBe('1.0m');
+    const m = buildBrailleLineChart(
+      [{ date: '2025-06-01', value: 999_950_000 }],
+      40,
+      2,
+    );
+    expect(m!.yLabels[0]).toBe('1.0b');
+  });
 });
