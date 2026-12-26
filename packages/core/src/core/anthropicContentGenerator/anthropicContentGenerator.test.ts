@@ -394,6 +394,7 @@ describe('AnthropicContentGenerator', () => {
           config: { maxOutputTokens: 500 },
         });
         expect(lastCall().req).not.toHaveProperty('thinking');
+        expect(lastCall().req).not.toHaveProperty('output_config');
       }
     },
   );
@@ -2241,7 +2242,11 @@ describe('AnthropicContentGenerator', () => {
     ) =>
       (
         await send(
-          nativeCfg('deepseek-v4-pro', { baseUrl: DEEPSEEK, ...overrides }),
+          nativeCfg('deepseek-v4-pro', {
+            baseUrl: DEEPSEEK,
+            samplingParams: { max_tokens: 64_000 },
+            ...overrides,
+          }),
           request,
         )
       ).req;
@@ -2307,11 +2312,14 @@ describe('AnthropicContentGenerator', () => {
     });
 
     it('does not inject when reasoning is explicitly disabled', async () => {
-      // Without top-level `thinking`, synthetic thinking blocks would be a
-      // protocol violation even on a confirmed-DeepSeek tool-use turn.
+      // Official DeepSeek defaults thinking on when omitted, so disabling emits
+      // `{ type: 'disabled' }` while still treating history as thinking-off.
       const req = await sendDeepSeek({ reasoning: false });
 
-      expect(req).toEqual(NO_THINKING);
+      expect(req).toMatchObject({ thinking: { type: 'disabled' } });
+      expect(req).toEqual(
+        expect.not.objectContaining({ output_config: expect.anything() }),
+      );
       expect(req.messages[1]).toEqual(toolOnlyAssistant);
     });
 
@@ -2333,7 +2341,7 @@ describe('AnthropicContentGenerator', () => {
         },
       );
 
-      expect(req).toEqual(NO_THINKING);
+      expect(req).toMatchObject({ thinking: { type: 'disabled' } });
       expect(req.messages[1]).toEqual({
         role: 'assistant',
         content: [{ type: 'text', text: 'Hello!' }],
@@ -2355,8 +2363,8 @@ describe('AnthropicContentGenerator', () => {
     });
 
     it('does not inject when request sets thinkingConfig.includeThoughts=false', async () => {
-      // The same per-request override (suggestionGenerator / forkedAgent /
-      // ArenaManager) must drop both `thinking` and `output_config`.
+      // Per-request override on official DeepSeek disables thinking explicitly
+      // while omitting `output_config` and keeping history thinking-off.
       const req = await sendDeepSeek(
         { reasoning: { effort: 'medium' } },
         {
@@ -2365,7 +2373,7 @@ describe('AnthropicContentGenerator', () => {
         },
       );
 
-      expect(req).toEqual(NO_THINKING);
+      expect(req).toMatchObject({ thinking: { type: 'disabled' } });
       expect(req).toEqual(
         expect.not.objectContaining({ output_config: expect.anything() }),
       );

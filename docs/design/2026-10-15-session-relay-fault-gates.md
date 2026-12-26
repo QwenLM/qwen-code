@@ -525,8 +525,9 @@ and FG9e's stream heartbeat (below).
 **Slice 2 additions.** Five pieces, all inside the gate JVM:
 
 - the **relay hold** is the H4e-b3 one: `SchedulerHold` parks a task on
-  the one-thread `messageRelayScheduler`, so no scan — and with it no
-  claim or handover — runs until the case releases it; FG9d's
+  the one-thread `messageRelayScheduler` and one on each thread of
+  `messageRelayExecutor`, so no scan — and with it no claim or
+  handover — runs until the case releases it; FG9d's
   `cancel-after-mint` / `cancel-reply-lost` and both FG9e resume cases
   take it before alice sends;
 - a **second proxy instance** fronts the public API for the client's own

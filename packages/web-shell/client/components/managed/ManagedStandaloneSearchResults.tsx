@@ -1,68 +1,15 @@
 import { CloudIcon, CornerDownLeftIcon, SearchIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { compileConversationSearchPattern } from '../../utils/conversation-search-snippet';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import {
   isManagedSessionRunning,
   type ManagedAgentSessionSummary,
+  type ManagedSessionSearchMatch,
 } from './managed-agent-provider';
-import {
-  MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS,
-  matchesManagedSearchQuery,
-} from './managed-sidebar-bridge';
-
-export const MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS =
-  MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS;
-
-export interface ManagedSessionListScope {
-  readonly provider: unknown;
-  readonly clientId: string;
-  readonly archiveState: 'unarchived' | 'archived';
-  readonly listRevision: number;
-}
-
-export function planManagedSessionListFetch(
-  prev: ManagedSessionListScope | undefined,
-  next: ManagedSessionListScope,
-  options: { gateway: boolean; home?: boolean; titleQuery: string },
-): {
-  catalogChanged: boolean;
-  preserveSessions: boolean;
-  delayMs: number;
-} {
-  const catalogChanged =
-    prev !== undefined &&
-    (prev.provider !== next.provider ||
-      prev.clientId !== next.clientId ||
-      prev.archiveState !== next.archiveState);
-  const revisionChanged =
-    prev !== undefined && prev.listRevision !== next.listRevision;
-  const debouncedSurface = options.gateway || Boolean(options.home);
-  return {
-    catalogChanged,
-    preserveSessions: debouncedSurface && !catalogChanged,
-    delayMs:
-      prev !== undefined &&
-      debouncedSurface &&
-      !catalogChanged &&
-      !revisionChanged &&
-      Boolean(options.titleQuery)
-        ? MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS
-        : 0,
-  };
-}
-
-export function syncManagedSessionSummary(
-  rows: ManagedAgentSessionSummary[],
-  summary: ManagedAgentSessionSummary,
-  allowAppend: boolean,
-): ManagedAgentSessionSummary[] {
-  const previous = rows.find((row) => row.sessionId === summary.sessionId);
-  if (previous === summary || (!allowAppend && !previous)) return rows;
-  return previous
-    ? rows.map((row) => (row.sessionId === summary.sessionId ? summary : row))
-    : [...rows, summary];
-}
+import { ManagedHighlightText } from './ManagedSearchHighlight';
+import { matchesManagedSearchQuery } from './managed-sidebar-bridge';
 
 export interface ManagedStandaloneSearchError {
   readonly httpError?: {
@@ -78,6 +25,10 @@ export interface ManagedStandaloneSearchItem {
   readonly title: string;
   readonly workspaceLabel?: string;
   readonly running: boolean;
+  readonly snippet?: string;
+  readonly matchStart?: number;
+  readonly matchEnd?: number;
+  readonly matchRole?: 'user' | 'assistant';
 }
 
 export function computeManagedStandaloneSearchItems({
@@ -87,6 +38,7 @@ export function computeManagedStandaloneSearchItems({
   settledQuery,
   workspaceLabelMap,
   archiveState,
+  searchMatches,
 }: {
   query: string;
   sessions: readonly ManagedAgentSessionSummary[];
@@ -94,6 +46,7 @@ export function computeManagedStandaloneSearchItems({
   settledQuery?: string;
   workspaceLabelMap?: ReadonlyMap<string, string>;
   archiveState?: 'unarchived' | 'archived';
+  searchMatches?: ReadonlyMap<string, ManagedSessionSearchMatch>;
 }): ManagedStandaloneSearchItem[] {
   const trimmed = query.trim();
   const effectiveSettled = settledQuery ?? trimmed;
@@ -102,6 +55,11 @@ export function computeManagedStandaloneSearchItems({
     (archiveState === 'archived'
       ? session.lifecycleStatus === 'archived'
       : session.lifecycleStatus !== 'archived');
+  const snippetFor = (sessionId: string) => {
+    if (!trimmed) return undefined;
+    const match = searchMatches?.get(sessionId);
+    return match?.field === 'content' && match.snippet ? match : undefined;
+  };
   const matchesQuery = (session: ManagedAgentSessionSummary) => {
     const wsId = session.workspace?.workspaceId;
     return matchesManagedSearchQuery(
@@ -110,6 +68,7 @@ export function computeManagedStandaloneSearchItems({
         title: session.title,
         workspaceId: wsId,
         workspaceLabel: wsId ? workspaceLabelMap?.get(wsId) : undefined,
+        snippet: snippetFor(session.sessionId)?.snippet,
       },
       trimmed,
     );
@@ -162,34 +121,28 @@ export function computeManagedStandaloneSearchItems({
 
   return [...merged.values()].map((session) => {
     const wsId = session.workspace?.workspaceId;
+    const contentMatch = snippetFor(session.sessionId);
     return {
       session,
       title: session.title.trim() || session.sessionId,
       workspaceLabel: wsId ? (workspaceLabelMap?.get(wsId) ?? wsId) : undefined,
       running: isManagedSessionRunning(session.phase),
+      ...(contentMatch?.snippet
+        ? {
+            snippet: contentMatch.snippet,
+            ...(contentMatch.matchStart !== undefined
+              ? { matchStart: contentMatch.matchStart }
+              : {}),
+            ...(contentMatch.matchEnd !== undefined
+              ? { matchEnd: contentMatch.matchEnd }
+              : {}),
+            ...(contentMatch.role !== undefined
+              ? { matchRole: contentMatch.role }
+              : {}),
+          }
+        : {}),
     };
   });
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function HighlightMatch({ text, query }: { text: string; query: string }) {
-  if (!query) return text;
-  const match = new RegExp(escapeRegExp(query), 'i').exec(text);
-  if (!match) return text;
-  const start = match.index;
-  const end = start + match[0].length;
-  return (
-    <>
-      {text.slice(0, start)}
-      <mark className="bg-transparent font-semibold text-foreground">
-        {text.slice(start, end)}
-      </mark>
-      {text.slice(end)}
-    </>
-  );
 }
 
 export function ManagedStandaloneSearchResults({
@@ -200,6 +153,7 @@ export function ManagedStandaloneSearchResults({
   keyboardMode,
   loading,
   error,
+  truncated = false,
   archiveState,
   onArchiveStateChange,
   onActiveIndexChange,
@@ -213,6 +167,7 @@ export function ManagedStandaloneSearchResults({
   keyboardMode: boolean;
   loading: boolean;
   error?: ManagedStandaloneSearchError;
+  truncated?: boolean;
   archiveState?: 'unarchived' | 'archived';
   onArchiveStateChange?: (state: 'unarchived' | 'archived') => void;
   onActiveIndexChange: (index: number) => void;
@@ -222,7 +177,7 @@ export function ManagedStandaloneSearchResults({
   const { t } = useI18n();
   const trimmed = query.trim();
   const normalizedQuery = trimmed.toLocaleLowerCase();
-  const queryPattern = trimmed ? new RegExp(escapeRegExp(trimmed), 'i') : null;
+  const queryPattern = compileConversationSearchPattern(trimmed);
   const errorDetails = error?.httpError
     ? [
         t('managed.errorDetails', {
@@ -272,6 +227,14 @@ export function ManagedStandaloneSearchResults({
           </span>
         ) : null}
       </div>
+      {Boolean(trimmed) && truncated && !loading && !error && (
+        <div
+          className="px-3 pb-2 text-xs text-muted-foreground"
+          data-managed-search-truncated
+        >
+          {t('managed.searchTruncated')}
+        </div>
+      )}
       {error && (
         <div
           role="alert"
@@ -348,7 +311,10 @@ export function ManagedStandaloneSearchResults({
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate text-sm text-foreground">
-                    <HighlightMatch text={item.title} query={trimmed} />
+                    <ManagedHighlightText
+                      text={item.title}
+                      pattern={queryPattern}
+                    />
                   </span>
                   {item.running && (
                     <span
@@ -360,13 +326,27 @@ export function ManagedStandaloneSearchResults({
                     />
                   )}
                 </div>
-                {showMatchedId && (
-                  <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-                    <HighlightMatch
-                      text={item.session.sessionId}
-                      query={trimmed}
+                {item.snippet ? (
+                  <div
+                    className="mt-1 truncate text-xs text-muted-foreground"
+                    data-managed-search-snippet
+                  >
+                    <ManagedHighlightText
+                      text={item.snippet}
+                      matchStart={item.matchStart}
+                      matchEnd={item.matchEnd}
+                      pattern={queryPattern}
                     />
                   </div>
+                ) : (
+                  showMatchedId && (
+                    <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                      <ManagedHighlightText
+                        text={item.session.sessionId}
+                        pattern={queryPattern}
+                      />
+                    </div>
+                  )
                 )}
               </div>
               {item.workspaceLabel && (
@@ -374,7 +354,10 @@ export function ManagedStandaloneSearchResults({
                   title={item.workspaceLabel}
                   className="max-w-28 truncate text-xs text-muted-foreground"
                 >
-                  <HighlightMatch text={item.workspaceLabel} query={trimmed} />
+                  <ManagedHighlightText
+                    text={item.workspaceLabel}
+                    pattern={queryPattern}
+                  />
                 </span>
               )}
               {relativeTime && (

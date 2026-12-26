@@ -118,7 +118,7 @@ class ManagedSchemaIncrementalDdlTest {
                     }
                 }
             }
-            ManagedSchemaCatalog.validate(connection, parsed, Set.of("ma_alter_witness"));
+            ManagedSchemaCatalog.validate(connection, parsed, Set.of("ma_alter_witness"), false);
         }
     }
 

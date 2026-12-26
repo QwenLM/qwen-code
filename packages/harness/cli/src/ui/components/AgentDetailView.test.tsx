@@ -291,7 +291,7 @@ describe('AgentDetailView', () => {
       { settings },
     );
 
-    expect(lastFrame()).toContain('150 (default)');
+    expect(lastFrame()).toContain('300 (default)');
     for (const label of [
       'Temperature',
       'Top P',
@@ -341,12 +341,12 @@ describe('AgentDetailView', () => {
     expect(settings.setValue).toHaveBeenCalledWith(
       expect.anything(),
       ['agents', 'overrides', 'test-agent', 'runConfig', 'maxTurns'],
-      200,
+      500,
     );
     expect(settings.setValue).toHaveBeenCalledWith(
       expect.anything(),
       ['agents', 'overrides', 'test-agent', 'runConfig', 'maxTurns'],
-      100,
+      200,
     );
     unmount();
   });

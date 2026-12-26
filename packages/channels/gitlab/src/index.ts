@@ -3,6 +3,25 @@ import { GitlabChannel } from './GitlabAdapter.js';
 
 export { GitlabChannel };
 
+export {
+  ManagedGitlabAdapter,
+  gitlabSettings,
+} from './managed-gitlab-adapter.js';
+export type {
+  GitlabReplyContext,
+  GitlabSendFailure,
+  GitlabSettings,
+  ListPendingTodosOptions,
+  ManagedGitlabAdapterDeps,
+  ManagedGitlabAdapterOptions,
+  ManagedGitlabClient,
+} from './managed-gitlab-adapter.js';
+export {
+  createManagedGitlabDeps,
+  type ManagedGitlabDepsOptions,
+  type ManagedGitlabFetchHandle,
+} from './managed-gitlab-deps.js';
+
 export const plugin: ChannelPlugin = {
   channelType: 'gitlab',
   displayName: 'GitLab',

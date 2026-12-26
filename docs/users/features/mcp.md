@@ -236,6 +236,41 @@ otherwise the token is treated as a normal file path, so existing
 `@path/to/file` references are unaffected. Resource reads are disabled in
 untrusted folders.
 
+## Events from MCP servers (experimental)
+
+An MCP server can offer **events**: messages it sends when something changes, for example a new issue or a finished build. With this feature the model can subscribe to an event type, and later events wake the session so it can react without polling.
+
+The feature is off by default and works in the interactive terminal UI and in ACP sessions: the `qwen serve` daemon with Web Shell, and IDE clients. It does not work in headless runs or stream-json SDK sessions. To turn it on, set `experimental.mcpEvents` and restart Qwen Code:
+
+```json
+{
+  "experimental": { "mcpEvents": true },
+  "mcpServers": {
+    "tracker": {
+      "httpUrl": "https://tracker.example.com/mcp",
+      "versionNegotiation": "auto"
+    }
+  }
+}
+```
+
+Events need a server that supports the `io.modelcontextprotocol/events` extension, connected with the 2026-07-28 protocol. For Stdio and `httpUrl` servers that means `"versionNegotiation": "auto"` (see [Automatic protocol negotiation](#automatic-protocol-negotiation)). A server that offers only events, without tools, prompts or resources, works too; it shows as connected only in sessions where this feature is on.
+
+For a shared MCP connection in ACP (stdio and WebSocket by default), enable `experimental.mcpEvents` in both the ACP process's startup settings and the session settings. To enable it at startup, set it in your user settings or in the workspace where `qwen serve` or `qwen --acp` starts, then restart that process. A setting in a different workspace opened by the session controls the session's tools. The shared connection follows the startup setting.
+
+How it works:
+
+- Ask for what you want in plain words, for example "tell me when a new issue with the label bug appears". The model looks up the server's event types with the `mcp_events` tool and subscribes with `subscribe_mcp_event`.
+- **You approve every subscription.** The dialog shows the server, the event type, the arguments and the purpose. No permission rule or approval mode skips it, and there is no "always allow". Subscribing is refused in YOLO mode and in plan mode, and a switch to YOLO stops all running subscriptions, because an event starts a turn while nobody reviews it.
+- When events arrive, the session gets a short notice with the number of unread events. The notice never contains data from the server. The model then reads the events with `mcp_events`, where they are marked as untrusted data, and works with the permissions of the current approval mode.
+- A subscription is a background task. It is listed with the other background tasks, labelled `[mcp events]`, and you or the model can stop it there (the model uses `task_stop`). It also stops when the server ends it, when its optional timeout passes, after 100 notices, or when the session ends. The model can still read the events that were unread when the server or the timeout ended it. Subscriptions are not restored when you resume a session.
+- When the connection to the server is lost, the subscription waits and continues from its last position after the server reconnects. If the server cannot replay what was missed, the next notice says that events may have been missed.
+- In Web Shell and IDE clients the approval is the client's permission dialog. A notice starts a turn at most once every 10 seconds, and a newer notice of the same subscription replaces one that is still waiting. Sessions of the daemon that share one server connection each subscribe on their own. A subscription belongs to its session: when the daemon closes a session, for example once its last client has left, its subscriptions end.
+
+Limits: 8 subscriptions per session, and 200 unread events or 256 KiB per subscription. When that buffer is full, Qwen Code stops taking events from the server until the model reads. One read returns at most 50 events or 32 KiB.
+
+Subagents cannot subscribe to or read events.
+
 ## Progressive availability and discovery timeouts
 
 Qwen Code discovers MCP servers in the background after the UI is already
@@ -311,14 +346,18 @@ servers with non-idempotent startup side effects, single-owner locks or PID
 files, or slow initialize handshakes.
 
 For an HTTP server, Qwen Code first asks the server which protocol it speaks.
-A server without the 2026-07-28 protocol is connected with the legacy
-handshake, including one that does not answer within half of its discovery
-budget (2.5 seconds by default, at most five seconds), answers with an error
-page, or drops the request. A server that rejects the request as unauthorized
-fails as it would without negotiation. On the 2026-07-28 protocol, Qwen Code keeps the server's change
-stream open, reopening it when it ends, and shows the server as disconnected
-when the stream cannot be reopened. Servers configured with `url` (SSE) always
-use the legacy handshake.
+Qwen Code tries the legacy handshake if the server returns an error page,
+drops the request, or takes more than half the discovery budget to respond
+(2.5 seconds by default, capped at five seconds). If the SDK rejects a mixed
+version list (`-32022`) during the 2026-07-28 probe, a retry requires a legacy
+version both sides support. HTTP 401 and 403 do not trigger fallback.
+SSE (`url`) uses the legacy handshake. If you set both `httpUrl` and `url`,
+Qwen Code uses `httpUrl` and can negotiate.
+
+On 2026-07-28 connections, Qwen Code tries to reopen the change stream when
+it ends. If the server explicitly refuses, Qwen Code logs a warning and keeps
+the server connected. After three consecutive transport failures while
+reopening the stream, Qwen Code marks the server disconnected.
 
 ### When a server changes its tools
 
@@ -481,6 +520,38 @@ Example:
 }
 ```
 
+## Hosted provider examples
+
+### Kling AI
+
+Kling AI hosts Streamable HTTP Remote MCP servers using standard OAuth 2.1 (PKCE + dynamic client registration), with no local runtime or static API key required:
+
+- **Global (`kling.ai`)**: `https://kling.ai/mcp/plugin`
+- **China Mainland (`klingai.com`)**: `https://klingai.com/mcp/plugin`
+
+Add the server via CLI (use `https://klingai.com/mcp/plugin` for China Mainland accounts):
+
+```bash
+qwen mcp add --transport http kling-ai https://kling.ai/mcp/plugin
+```
+
+Or add the matching entry to `.qwen/settings.json` / `~/.qwen/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "kling-ai": {
+      "httpUrl": "https://kling.ai/mcp/plugin"
+    }
+  }
+}
+```
+
+Then start `qwen`, run `/mcp`, and authorize access with your Kling AI account for that region.
+
+- **Data & actions sent to Kling AI**: Prompts, reference media URLs or uploaded assets (`file_upload`), generation parameters, and OAuth account/credit/task queries are sent to Kling AI (`kling.ai` or `klingai.com`) to create or edit images and videos, manage reusable Elements, check credits, and poll asynchronous generation tasks (generations consume credits in the signed-in Kling account).
+- **Documentation & policies**: [Global MCP Guide](https://kling.ai/app/mcp/guide) ([China Mainland Guide](https://klingai.com/app/mcp/guide)), [Privacy Policy](https://kling.ai/docs/privacy-policy) ([China Mainland](https://klingai.com/docs/privacy-policy)), and [User Service Agreement (Terms)](https://kling.ai/docs/user-policy) ([China Mainland](https://klingai.com/docs/user-policy)).
+
 ## Troubleshooting
 
 - **Server shows “Disconnected” in `qwen mcp list`**: verify the URL or command. The standalone probe has a fixed 10-second connection deadline, regardless of `timeout` or `discoveryTimeoutMs`. If the server takes longer to start, preinstall its dependencies or check its status with `/mcp` in a running session. If session discovery also times out, increase [`discoveryTimeoutMs`](#per-server-discoverytimeoutms).
@@ -532,7 +603,7 @@ Optional:
 | `env`                  | object                                        | Environment variables for the server process. Values can reference environment variables using `$VAR_NAME` or `${VAR_NAME}` syntax                                                                                                                                |
 | `cwd`                  | string                                        | Working directory for Stdio transport                                                                                                                                                                                                                             |
 | `timeout`              | number<br>(default: 600,000)                  | Request timeout in milliseconds (default: 600,000ms = 10 minutes)                                                                                                                                                                                                 |
-| `versionNegotiation`   | `"auto" \| "legacy"`<br>(default: `"legacy"`) | For Stdio servers, `"auto"` opts into protocol negotiation on a disposable sibling process. For HTTP (`httpUrl`) servers, `"auto"` probes first and falls back to the legacy handshake. The default `"legacy"` uses the legacy handshake only.                    |
+| `versionNegotiation`   | `"auto" \| "legacy"`<br>(default: `"legacy"`) | `"auto"` probes a disposable stdio process or a Streamable HTTP server (`httpUrl`) before connecting. SSE (`url`) uses the legacy handshake. `httpUrl` takes precedence over `url`. The default `"legacy"` skips negotiation.                                     |
 | `trust`                | boolean<br>(default: false)                   | When `true`, bypasses tool call confirmations for this server in a trusted workspace (default: `false`)                                                                                                                                                           |
 | `includeTools`         | array                                         | List of tool names to include from this MCP server. When specified, only the tools listed here will be available from this server (allowlist behavior). If not specified, all tools from the server are enabled by default.                                       |
 | `excludeTools`         | array                                         | List of tool names to exclude from this MCP server. Tools listed here will not be available to the model, even if they are exposed by the server.<br>Note: `excludeTools` takes precedence over `includeTools` - if a tool is in both lists, it will be excluded. |

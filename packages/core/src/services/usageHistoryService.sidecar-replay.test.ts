@@ -424,6 +424,198 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
     expect(totalTokensOf(aggregateUsage(afterRemoval, 'all'))).toBe(110);
   });
 
+  it('does not cache a sidecar-bearing replay entry when an existing sidecar mutates during async summarization', async () => {
+    const sessionId = 'js-async-sidecar-mutates';
+    const filePath = plantSession(sessionId);
+    writeSidecar(filePath, sessionId);
+
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(610);
+
+    // Force a transcript-stamp miss so the next pass re-summarizes.
+    fs.appendFileSync(
+      filePath,
+      JSON.stringify({
+        sessionId,
+        cwd: '/repro/project',
+        uuid: 'u4',
+        parentUuid: 'u3',
+        timestamp: '2026-06-11T00:03:00.000Z',
+        type: 'user',
+        message: { role: 'user', content: 'follow-up' },
+      }) + '\n',
+    );
+
+    let mutatedSidecar = false;
+    const origOpen = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, 'open').mockImplementation(((
+      p: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (!mutatedSidecar && String(p) === filePath) {
+        mutatedSidecar = true;
+        fs.appendFileSync(
+          sessionTelemetrySidecarPathForTranscript(filePath),
+          sidecarLine(sessionId, 300, 'sidecar-r2', 6),
+        );
+      }
+      return (origOpen as (...args: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.promises.open);
+
+    const mutated = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(mutatedSidecar).toBe(true);
+    expect(totalTokensOf(aggregateUsage(mutated, 'all'))).toBe(910);
+
+    // Pre/post sidecar stamps disagreed, so the pass must fail closed and not
+    // populate the replay cache: the next load re-reads and caches only once stable.
+    vi.restoreAllMocks();
+    const reReadSpy = vi.spyOn(fs.promises, 'open');
+    const afterMutation = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(afterMutation, 'all'))).toBe(910);
+    expect(
+      reReadSpy.mock.calls.filter(([p]) => String(p) === filePath).length,
+    ).toBeGreaterThan(0);
+
+    reReadSpy.mockClear();
+    const cachedAgain = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(cachedAgain, 'all'))).toBe(910);
+    expect(
+      reReadSpy.mock.calls.filter(([p]) => String(p) === filePath),
+    ).toHaveLength(0);
+  });
+
+  it('revalidates queued cached sidecar stamps after an earlier worker mutates another sidecar', async () => {
+    const sessionIds = Array.from(
+      { length: 9 },
+      (_, i) => `queued-sidecar-${i}`,
+    );
+    const filePaths = sessionIds.map((id) => {
+      const filePath = plantSession(id);
+      writeSidecar(filePath, id);
+      return filePath;
+    });
+    const chatsDir = path.dirname(filePaths[0]!);
+    const orderedNames = fs
+      .readdirSync(chatsDir)
+      .filter((name) => name.endsWith('.jsonl'));
+    const cachedFilePath = path.join(
+      chatsDir,
+      orderedNames[orderedNames.length - 1]!,
+    );
+    const cachedSessionId = path.basename(cachedFilePath, '.jsonl');
+    const invalidFiles = new Set(
+      filePaths.filter((filePath) => filePath !== cachedFilePath),
+    );
+    expect(invalidFiles.size).toBe(8);
+
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(9 * 610);
+
+    // Invalidate all eight workers' transcripts while keeping the ninth
+    // transcript cached, so the ninth candidate waits in the worker queue.
+    for (const filePath of invalidFiles) {
+      fs.appendFileSync(
+        filePath,
+        JSON.stringify({
+          sessionId: path.basename(filePath, '.jsonl'),
+          cwd: '/repro/project',
+          uuid: 'u4',
+          parentUuid: 'u3',
+          timestamp: '2026-06-11T00:03:00.000Z',
+          type: 'user',
+          message: { role: 'user', content: 'follow-up' },
+        }) + '\n',
+      );
+    }
+
+    let mutatedSidecar = false;
+    const origOpen = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, 'open').mockImplementation(((
+      p: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (!mutatedSidecar && invalidFiles.has(String(p))) {
+        mutatedSidecar = true;
+        fs.appendFileSync(
+          sessionTelemetrySidecarPathForTranscript(cachedFilePath),
+          sidecarLine(cachedSessionId, 300, 'sidecar-r2', 6),
+        );
+      }
+      return (origOpen as (...args: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.promises.open);
+
+    const loaded = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(mutatedSidecar).toBe(true);
+    expect(totalTokensOf(aggregateUsage(loaded, 'all'))).toBe(9 * 610 + 300);
+  });
+
+  it('revalidates a cold queued Rust result when a sidecar appears before adoption', async () => {
+    const sessionIds = Array.from(
+      { length: 9 },
+      (_, i) => `cold-rust-sidecar-${i}`,
+    );
+    const filePaths = sessionIds.map((id) => plantSession(id));
+    const chatsDir = path.dirname(filePaths[0]!);
+    const orderedNames = fs
+      .readdirSync(chatsDir)
+      .filter((name) => name.endsWith('.jsonl'));
+    const targetFilePath = path.join(
+      chatsDir,
+      orderedNames[orderedNames.length - 1]!,
+    );
+    const targetSessionId = path.basename(targetFilePath, '.jsonl');
+    expect(orderedNames).toHaveLength(9);
+
+    const sidecarTranscripts = new Set<string>();
+    for (const id of sessionIds) {
+      const filePath = path.join(chatsDir, `${id}.jsonl`);
+      if (filePath === targetFilePath) continue;
+      writeSidecar(filePath, id);
+      sidecarTranscripts.add(filePath);
+    }
+
+    vi.spyOn(
+      usageScanner,
+      'summarizeUsageTranscriptsWithRust',
+    ).mockImplementation(async (candidates) => {
+      expect(candidates.some((c) => c.filePath === targetFilePath)).toBe(true);
+      return new Map([[targetFilePath, { status: 'empty' as const }]]);
+    });
+
+    let injectedSidecar = false;
+    const origOpen = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, 'open').mockImplementation(((
+      p: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (!injectedSidecar && sidecarTranscripts.has(String(p))) {
+        injectedSidecar = true;
+        writeSidecar(targetFilePath, targetSessionId);
+      }
+      return (origOpen as (...args: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.promises.open);
+
+    const loaded = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(injectedSidecar).toBe(true);
+    expect(totalTokensOf(aggregateUsage(loaded, 'all'))).toBe(9 * 610);
+  });
+
+  it('never treats a directory at the sidecar path as a warm replay hit', async () => {
+    const sessionId = 'sidecar-directory-replay';
+    const filePath = plantSession(sessionId);
+    fs.mkdirSync(sessionTelemetrySidecarPathForTranscript(filePath));
+
+    const cold = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(cold, 'all'))).toBe(110);
+
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(110);
+    expect(
+      openSpy.mock.calls.filter(([p]) => String(p) === filePath),
+    ).toHaveLength(1);
+  });
+
   it('re-probes sidecars created during awaited native discovery for covered early-exit and trailing-window checks', async () => {
     const coveredId = 'native-await-covered';
     const trailingId = 'native-await-trailing';
@@ -514,11 +706,144 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
       const countProbes = (target: string) =>
         lstatSpy.mock.calls.filter(([p]) => String(p) === target).length +
         existsSpy.mock.calls.filter(([p]) => String(p) === target).length;
-      expect(countProbes(coveredSidecar)).toBe(1);
-      expect(countProbes(uncoveredSidecar)).toBe(1);
+      // Directory-level sidecar indexing eliminates per-file sync lstat/exists
+      // probes for non-sidecar transcripts altogether.
+      expect(countProbes(coveredSidecar)).toBe(0);
+      expect(countProbes(uncoveredSidecar)).toBe(0);
     } finally {
       lstatSpy.mockRestore();
       existsSpy.mockRestore();
     }
+  });
+
+  it('caches frozen sidecar-bearing transcripts in memory and on disk with zero re-reads until mutated or removed', async () => {
+    const sessionId = 'frozen-sidecar-cached';
+    const filePath = plantSession(sessionId);
+    const sidecarPath = sessionTelemetrySidecarPathForTranscript(filePath);
+    writeSidecar(filePath, sessionId);
+    // Ensure disk cache threshold passes even for a single fixture.
+    vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', '9999');
+    const qwenHome = process.env['QWEN_HOME']!;
+    // Pre-seed empty v2 cache file so single-entry updates flush to disk.
+    await writePersistedUsageSummaryCache(qwenHome, new Map(), { force: true });
+
+    const cold = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(cold, 'all'))).toBe(610);
+
+    // Warm in-memory hit: neither transcript nor sidecar should be opened.
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(610);
+    expect(
+      openSpy.mock.calls.filter(
+        ([p]) => String(p) === filePath || String(p) === sidecarPath,
+      ),
+    ).toHaveLength(0);
+
+    // Cold-restart hydration from usage-summary.v2.json: still 0 file opens.
+    _resetReplayCacheForTest();
+    openSpy.mockClear();
+    const hydrated = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(hydrated, 'all'))).toBe(610);
+    expect(
+      openSpy.mock.calls.filter(
+        ([p]) => String(p) === filePath || String(p) === sidecarPath,
+      ),
+    ).toHaveLength(0);
+    openSpy.mockRestore();
+
+    // Appending to the sidecar invalidates the hydrated cache immediately.
+    fs.appendFileSync(
+      sidecarPath,
+      sidecarLine(sessionId, 250, 'sidecar-r2', 6),
+    );
+    const appended = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(appended, 'all'))).toBe(860);
+
+    // Removing the sidecar invalidates again and returns main-transcript totals.
+    fs.rmSync(sidecarPath);
+    const removed = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(removed, 'all'))).toBe(110);
+  });
+
+  it('defers sidecar-bearing sessions during native Rust discovery so Rust skips scanning them', async () => {
+    const sessionId = 'native-deferred-sidecar';
+    const filePath = plantSession(sessionId);
+    writeSidecar(filePath, sessionId);
+
+    // First load populates rootCache so pre-discovery sees this chatsDir.
+    const first = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(first, 'all'))).toBe(610);
+
+    vi.spyOn(usageScanner, 'isNativeUsageDiscoveryEligible').mockReturnValue(
+      true,
+    );
+    let capturedDeferred: ReadonlySet<string> | undefined;
+    vi.spyOn(
+      usageScanner,
+      'discoverAndSummarizeUsageWithRust',
+    ).mockImplementation(async (opts) => {
+      capturedDeferred = opts.deferredSessions;
+      return null;
+    });
+
+    const second = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(second, 'all'))).toBe(610);
+    expect(capturedDeferred?.has(sessionId)).toBe(true);
+  });
+
+  it('skips readdir on quiet chatsDirs when indexing sidecars and invalidates when a sidecar appears', async () => {
+    const sessionId = 'quiet-dir-sidecar';
+    const filePath = plantSession(sessionId);
+    const chatsDir = path.dirname(filePath);
+    const oldTime = new Date(Date.now() - 10_000);
+    fs.utimesSync(chatsDir, oldTime, oldTime);
+
+    const first = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(first, 'all'))).toBe(110);
+
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+    vi.spyOn(usageScanner, 'isNativeUsageDiscoveryEligible').mockReturnValue(
+      true,
+    );
+    vi.spyOn(
+      usageScanner,
+      'discoverAndSummarizeUsageWithRust',
+    ).mockImplementation(async () => {
+      const st = fs.statSync(filePath, { bigint: true });
+      const secs = Number(st.mtimeNs / 1_000_000_000n);
+      const nanos = Number(st.mtimeNs % 1_000_000_000n);
+      return {
+        dirErrors: [],
+        entries: [
+          {
+            kind: 'unchanged',
+            meta: {
+              path: filePath,
+              isRegularEntry: true,
+              size: Number(st.size),
+              mtimeMs: secs * 1000 + nanos / 1_000_000,
+              mtimeSecs: secs,
+              mtimeNanos: nanos,
+              dev: String(st.dev),
+              ino: String(st.ino),
+              ctimeNs: String(st.ctimeNs),
+            },
+          },
+        ],
+      };
+    });
+
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(110);
+    // Quiet chatsDir reused the directory-level sidecar index without readdir.
+    expect(
+      readdirSpy.mock.calls.filter(([p]) => String(p) === chatsDir),
+    ).toHaveLength(0);
+
+    // Writing a sidecar updates chatsDir mtime and immediately invalidates.
+    writeSidecar(filePath, sessionId);
+    const updated = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(updated, 'all'))).toBe(610);
   });
 });

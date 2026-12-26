@@ -10,6 +10,9 @@ import {
   EXTENSION_ARCHIVE_UPLOAD_TIMEOUT_MS,
   DaemonClient,
   DaemonHttpError,
+  buildScheduledTaskWebhookPath,
+  type DaemonScheduledTaskWebhookConfig,
+  type DaemonScheduledTaskWebhookDeliveriesResponse,
   type DaemonStatusHealthReport,
   type DaemonStatusReport,
   type DaemonStatusReportDetail,
@@ -99,16 +102,11 @@ function normalizePrWatchDiagnosticEntry(
   const rec = raw as Record<string, unknown>;
   const key = typeof rec['key'] === 'string' ? rec['key'].trim() : '';
   if (!key) return null;
-  const stateRaw = rec['state'];
-  const checksRaw = rec['checks'];
   let evalOut: DaemonPrWatchDiagnosticEntry['eval'];
   const evalRaw = rec['eval'];
   if (evalRaw && typeof evalRaw === 'object' && !Array.isArray(evalRaw)) {
     const e = evalRaw as Record<string, unknown>;
-    const awaiting =
-      e['awaitingBaseline'] === 'all' || e['awaitingBaseline'] === 'checks'
-        ? e['awaitingBaseline']
-        : undefined;
+    const awaiting = e['awaitingBaseline'] === 'checks' ? 'checks' : undefined;
     const checksPending =
       typeof e['checksPending'] === 'boolean' ? e['checksPending'] : undefined;
     const since =
@@ -116,19 +114,15 @@ function normalizePrWatchDiagnosticEntry(
       typeof e['checksAwaitedSince'] === 'string'
         ? (e['checksAwaitedSince'] as string | null)
         : undefined;
-    const conflicting =
-      typeof e['conflicting'] === 'boolean' ? e['conflicting'] : undefined;
     if (
       awaiting !== undefined ||
       checksPending !== undefined ||
-      since !== undefined ||
-      conflicting !== undefined
+      since !== undefined
     ) {
       evalOut = {
         ...(awaiting !== undefined ? { awaitingBaseline: awaiting } : {}),
         ...(checksPending !== undefined ? { checksPending } : {}),
         ...(since !== undefined ? { checksAwaitedSince: since } : {}),
-        ...(conflicting !== undefined ? { conflicting } : {}),
       };
     }
   }
@@ -139,15 +133,6 @@ function normalizePrWatchDiagnosticEntry(
       : {}),
     ...(typeof rec['detailObservedAt'] === 'string'
       ? { detailObservedAt: rec['detailObservedAt'] }
-      : {}),
-    ...(stateRaw === 'open' || stateRaw === 'merged' || stateRaw === 'closed'
-      ? { state: stateRaw }
-      : {}),
-    ...(checksRaw === 'passing' ||
-    checksRaw === 'failing' ||
-    checksRaw === 'pending' ||
-    checksRaw === 'none'
-      ? { checks: checksRaw }
       : {}),
     ...(evalOut ? { eval: evalOut } : {}),
     ended: rec['ended'] === true,
@@ -824,6 +809,14 @@ export function createDaemonWorkspaceActions({
       return pending;
     },
 
+    async loadUsageDashboardProgress(opts) {
+      const client = requireClient(
+        getClient,
+        'Load usage dashboard progress failed',
+      );
+      return client.usageDashboardProgress(opts);
+    },
+
     async loadSkillsStatus() {
       const client = requireClient(getClient, 'Load skills failed');
       return withActionTimeout(
@@ -1272,6 +1265,191 @@ export function createDaemonWorkspaceActions({
       }
     },
 
+    async getScheduledTaskWebhook(id, workspaceId, expectedSessionId) {
+      await requireScheduledOwnerSelection(
+        requireClient(getClient, 'Load scheduled task webhook failed'),
+        expectedSessionId,
+      );
+      const path = buildScheduledTaskWebhookPath(id, '', {
+        workspaceId,
+        expectedSessionId,
+      });
+      const url = createDaemonRequestUrl(baseUrl, path);
+      const res = await withActionTimeout(
+        requestRest(url, { headers: createDaemonHeaders(token) }),
+        'Load scheduled task webhook timed out',
+      );
+      if (res.status === 404) {
+        const body = (await res
+          .clone()
+          .json()
+          .catch(() => undefined)) as { code?: unknown } | undefined;
+        if (body?.code === 'webhook_not_configured') return null;
+        throw new DaemonHttpError(
+          res.status,
+          body,
+          await readDaemonError(res, `GET ${path}`),
+        );
+      }
+      if (!res.ok) {
+        const body = (await res
+          .clone()
+          .json()
+          .catch(() => undefined)) as unknown;
+        throw new DaemonHttpError(
+          res.status,
+          body,
+          await readDaemonError(res, `GET ${path}`),
+        );
+      }
+      const data = (await res.json()) as {
+        webhook?: DaemonScheduledTaskWebhookConfig | null;
+      };
+      return data.webhook ?? null;
+    },
+
+    async upsertScheduledTaskWebhook(id, req, workspaceId, expectedSessionId) {
+      await requireScheduledOwnerSelection(
+        requireClient(getClient, 'Save scheduled task webhook failed'),
+        expectedSessionId,
+      );
+      const path = buildScheduledTaskWebhookPath(id, '', {
+        workspaceId,
+        expectedSessionId,
+      });
+      const url = createDaemonRequestUrl(baseUrl, path);
+      const res = await withActionTimeout(
+        requestRest(url, {
+          method: 'PUT',
+          headers: createDaemonJsonHeaders(token),
+          body: JSON.stringify(req),
+        }),
+        'Save scheduled task webhook timed out',
+      );
+      if (!res.ok) {
+        const body = (await res
+          .clone()
+          .json()
+          .catch(() => undefined)) as unknown;
+        throw new DaemonHttpError(
+          res.status,
+          body,
+          await readDaemonError(res, `PUT ${path}`),
+        );
+      }
+      const data = (await res.json()) as {
+        webhook: DaemonScheduledTaskWebhookConfig;
+      };
+      return data.webhook;
+    },
+
+    async rotateScheduledTaskWebhookSecret(id, workspaceId, expectedSessionId) {
+      await requireScheduledOwnerSelection(
+        requireClient(getClient, 'Rotate webhook secret failed'),
+        expectedSessionId,
+      );
+      const path = buildScheduledTaskWebhookPath(id, '/rotate-secret', {
+        workspaceId,
+        expectedSessionId,
+      });
+      const url = createDaemonRequestUrl(baseUrl, path);
+      const res = await withActionTimeout(
+        requestRest(url, {
+          method: 'POST',
+          headers: createDaemonHeaders(token),
+        }),
+        'Rotate webhook secret timed out',
+      );
+      if (!res.ok) {
+        const body = (await res
+          .clone()
+          .json()
+          .catch(() => undefined)) as unknown;
+        throw new DaemonHttpError(
+          res.status,
+          body,
+          await readDaemonError(res, `POST ${path}`),
+        );
+      }
+      const data = (await res.json()) as {
+        webhook: DaemonScheduledTaskWebhookConfig;
+      };
+      return data.webhook;
+    },
+
+    async deleteScheduledTaskWebhook(id, workspaceId, expectedSessionId) {
+      await requireScheduledOwnerSelection(
+        requireClient(getClient, 'Delete scheduled task webhook failed'),
+        expectedSessionId,
+      );
+      const path = buildScheduledTaskWebhookPath(id, '', {
+        workspaceId,
+        expectedSessionId,
+      });
+      const url = createDaemonRequestUrl(baseUrl, path);
+      const res = await withActionTimeout(
+        requestRest(url, {
+          method: 'DELETE',
+          headers: createDaemonHeaders(token),
+        }),
+        'Delete scheduled task webhook timed out',
+      );
+      if (!res.ok) {
+        const body = (await res
+          .clone()
+          .json()
+          .catch(() => undefined)) as unknown;
+        throw new DaemonHttpError(
+          res.status,
+          body,
+          await readDaemonError(res, `DELETE ${path}`),
+        );
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        deleted?: boolean;
+      };
+      return data.deleted === true;
+    },
+
+    async listScheduledTaskWebhookDeliveries(id, options) {
+      await requireScheduledOwnerSelection(
+        requireClient(getClient, 'Load webhook deliveries failed'),
+        options?.expectedSessionId,
+      );
+      const path = buildScheduledTaskWebhookPath(id, '/deliveries', {
+        workspaceId: options?.workspaceId,
+        expectedSessionId: options?.expectedSessionId,
+        limit: options?.limit,
+      });
+      const url = createDaemonRequestUrl(baseUrl, path);
+      const res = await withActionTimeout(
+        requestRest(url, { headers: createDaemonHeaders(token) }),
+        'Load webhook deliveries timed out',
+      );
+      if (!res.ok) {
+        const body = (await res
+          .clone()
+          .json()
+          .catch(() => undefined)) as unknown;
+        throw new DaemonHttpError(
+          res.status,
+          body,
+          await readDaemonError(res, `GET ${path}`),
+        );
+      }
+      const data =
+        (await res.json()) as DaemonScheduledTaskWebhookDeliveriesResponse;
+      return {
+        deliveries: Array.isArray(data.deliveries) ? data.deliveries : [],
+        total:
+          typeof data.total === 'number'
+            ? data.total
+            : Array.isArray(data.deliveries)
+              ? data.deliveries.length
+              : 0,
+      };
+    },
+
     // `/autofix-pr` watches: REST-only and read-only, routed like the
     // scheduled tasks (primary unqualified, others by workspace id).
     async listAutofixPrWatches(workspaceId) {
@@ -1329,6 +1507,7 @@ export function createDaemonWorkspaceActions({
       return {
         links,
         partial: partial || !journal,
+        bindingsPartial: partial === true,
         journal,
       };
     },
@@ -1930,6 +2109,21 @@ export function createDaemonWorkspaceActions({
         320_000,
       );
       return result as DaemonWorkspaceDirectoryPickerResult;
+    },
+
+    async testCodexConnection(workspaceId) {
+      requireClient(getClient, 'Codex unavailable');
+      const url = createDaemonRequestUrl(
+        baseUrl,
+        `/workspaces/${encodeURIComponent(workspaceId)}/codex/diagnostics`,
+      );
+      const response = await requestRest(url, {
+        method: 'POST',
+        headers: createDaemonHeaders(token),
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!response.ok) throw new Error('Codex unavailable');
+      return response.json();
     },
 
     async listWorkspaceDirectories(workspaceSelector) {

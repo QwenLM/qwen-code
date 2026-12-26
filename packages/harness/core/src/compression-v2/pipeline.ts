@@ -28,6 +28,7 @@ import {
 import type { SystemPrompt } from '../prompts/types.js';
 import type { NormalizeMessagesForAPIOptions } from '../protocol/provider/request-converter.js';
 import { addAnthropicUsage } from '../protocol/provider/usage-converter.js';
+import { isReplayableUserMessage } from '../protocol/transcript/message-utils.js';
 import type { SessionStateStore } from '../services/session-state-store.js';
 import { loadLatestSessionUsage } from '../services/session-state-usage.js';
 import { getSubagentTranscriptPath } from '../services/subagent-transcript.js';
@@ -214,9 +215,9 @@ export interface CompressOptions {
   /**
    * Pending user turn that the agent loop is about to send but has NOT
    * appended to the compressible history. The ordered bundle includes the
-   * user message and its input attachments. It is included ONLY in the
-   * threshold token-count estimate — it is NOT added to `compressible` and
-   * never reaches the fork-compact summarizer or post-compact history.
+   * user message and its input attachments. Count it toward the threshold
+   * and detect a user prompt for the resume instruction. The content stays
+   * outside the summary fork and is restored by the caller.
    */
   pendingTurnForThreshold?: readonly Message[];
   /**
@@ -460,6 +461,9 @@ export class CompressionPipeline {
       history: compressible,
       requestPrefixMessages: options.requestPrefixMessages ?? [],
       promptTokenCount,
+      newUserPromptFollows: options.pendingTurnForThreshold?.some(
+        isReplayableUserMessage,
+      ),
       promptTokenSource: promptTokenAnchored ? 'usage' : 'estimate',
       systemPrompt,
       tools,
@@ -575,6 +579,7 @@ export class CompressionPipeline {
       const partialTelemetryCtx = options.telemetryCtx;
       const partialCompactSeq = partialTelemetryCtx?.compactSeq ?? 0;
       const partialCompactionBaseParams = {
+        session_id: rootSessionId,
         force: true,
         task_id: partialContext.input.parentRequestSetId,
         compact_seq: partialCompactSeq + 1,
@@ -753,6 +758,7 @@ export class CompressionPipeline {
     const telemetryCtx = options.telemetryCtx;
     const compactSeq = telemetryCtx?.compactSeq ?? 0;
     const compactionBaseParams = {
+      session_id: rootSessionId,
       force: Boolean(autoCompactContext.input.force),
       task_id: autoCompactContext.input.parentRequestSetId,
       compact_seq: compactSeq + 1,
