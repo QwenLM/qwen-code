@@ -8,6 +8,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { access } from 'node:fs/promises';
 import {
   RequestError,
+  type AvailableCommand,
   type InitializeRequest,
   type InitializeResponse,
   type NewSessionRequest,
@@ -61,7 +62,14 @@ import {
   SessionTurnLedger,
   truncateTurnText,
 } from './ext/session-turn-status.js';
-import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
+import {
+  syncSessionProjectHooks,
+  type HookDecisionOverride,
+} from './ext/workspace-hooks-control.js';
+import {
+  createWorkspaceRefreshHandlers,
+  extractAvailableCommandsFromSnapshot,
+} from './ext/workspace-refresh-control.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import {
@@ -115,6 +123,10 @@ export class QwenAcpServer extends AcpServer {
   private readonly activePrompts = new Map<string, Set<ActivePromptRecord>>();
   private readonly executingPromptIds = new Map<string, string>();
   private readonly turnLedger = new SessionTurnLedger();
+  private readonly hookDecisionOverrides = new Map<
+    string,
+    HookDecisionOverride
+  >();
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
   private readonly onSessionTitleChanged: (payload: {
     sessionId: string;
@@ -135,6 +147,12 @@ export class QwenAcpServer extends AcpServer {
     this.unsubscribeManager = this.manager.subscribe?.((event) => {
       if (event.type === 'sessionOpened') {
         this.attachSessionMcpListener(event.sessionId);
+        const config = this.manager.get?.(event.sessionId)?.requireConfig?.();
+        if (config) {
+          void syncSessionProjectHooks(config, {
+            decisionOverrides: this.hookDecisionOverrides,
+          }).catch(() => {});
+        }
         return;
       }
       if (event.type === 'sessionRenamed') {
@@ -370,6 +388,9 @@ export class QwenAcpServer extends AcpServer {
           this.manager.reloadSkills(this.getCallContext(sessionId), sessionId),
         reloadPlugins: (sessionId) =>
           this.manager.reloadPlugins(this.getCallContext(sessionId), sessionId),
+        emitAvailableCommands: (sessionId, availableCommands) =>
+          this.emitAvailableCommandsUpdate(sessionId, availableCommands),
+        hookDecisionOverrides: this.hookDecisionOverrides,
         cancelActiveTurn: async (sessionId) => {
           const active = this.activePrompts.get(normalizeSessionId(sessionId));
           if (!active || active.size === 0) return;
@@ -672,12 +693,21 @@ export class QwenAcpServer extends AcpServer {
     event: MidTurnEvent & {
       commandUuid?: string;
       state?: string;
-      notice?: { kind: string; currentModel?: unknown };
+      notice?: { kind: string; currentModel?: unknown; commands?: unknown };
     },
   ): void {
     const sessionKey = normalizeSessionId(sessionId);
     this.options.midTurn?.onThreadEvent(sessionId, event);
     this.options.updateMeta?.onThreadEvent(sessionId, event);
+    if (event.notice?.kind === 'commandsChanged') {
+      const commands = extractAvailableCommandsFromSnapshot(
+        event.notice.commands,
+      );
+      if (commands !== undefined) {
+        void this.emitAvailableCommandsUpdate(sessionId, commands);
+      }
+      return;
+    }
     if (
       event.kind === 'commandLifecycle' &&
       typeof event.commandUuid === 'string'
@@ -812,6 +842,30 @@ export class QwenAcpServer extends AcpServer {
       .catch(() => {
         // Advisory: the connection is gone, and the daemon with it.
       });
+  }
+
+  private async emitAvailableCommandsUpdate(
+    sessionId: string,
+    availableCommands: AvailableCommand[],
+  ): Promise<void> {
+    const current = this.options.updateMeta?.getAvailableCommands(sessionId);
+    if (
+      current !== undefined &&
+      JSON.stringify(current) === JSON.stringify(availableCommands)
+    ) {
+      return;
+    }
+    try {
+      await this.connection.sessionUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands,
+        },
+      });
+    } catch {
+      // Advisory: the connection may already be closing.
+    }
   }
 
   private emitTitleUpdate(sessionId: string, title: string): void {

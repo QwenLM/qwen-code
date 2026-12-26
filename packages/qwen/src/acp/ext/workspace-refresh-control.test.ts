@@ -4,17 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { Config } from '@qwen-code/core';
+import {
+  ConfigSource,
+  QwenSubscriptionSession,
+  type Config,
+} from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  getProjectHooksRuntimeState,
   handleProjectHooksApprove,
   handleWorkspaceHooksReload,
+  hashProjectHooksBlock,
   normalizeProjectRoot,
   persistHookApproval,
-  type HookApprovalDecision,
+  syncSessionProjectHooks,
+  type HookDecisionOverride,
 } from './workspace-hooks-control.js';
 import {
   handleWorkspaceModelProvidersReload,
@@ -29,15 +36,20 @@ import {
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     await rm(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
 
-async function createTempApprovalsPath(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-hook-approvals-'));
+async function createTempDir(prefix = 'qwen-hook-approvals-'): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
-  return path.join(dir, 'hookApprovals.json');
+  return dir;
+}
+
+async function createTempApprovalsPath(): Promise<string> {
+  return path.join(await createTempDir(), 'hookApprovals.json');
 }
 
 describe('handleWorkspaceSkillsRefresh', () => {
@@ -151,14 +163,27 @@ describe('handleWorkspaceExtensionsRefresh', () => {
     ).rejects.toMatchObject({ code: -32602 });
   });
 
-  it('refreshes plugins and skills for a targeted session and propagates failures', async () => {
-    const reloadPlugins = vi.fn(async () => ({ plugins: [] }));
+  it('refreshes plugins and skills for a targeted session, emits refreshed commands, and propagates failures', async () => {
+    const events: string[] = [];
+    const reloadPlugins = vi.fn(async () => {
+      events.push('reloadPlugins');
+      return {
+        plugins: [],
+        commands: [
+          { name: 'ext-cmd', description: 'Ext', argumentHint: '<file>' },
+        ],
+      };
+    });
     const reloadSkills = vi.fn(async () => ({ skills: [] }));
+    const emitAvailableCommands = vi.fn(async () => {
+      events.push('emitAvailableCommands');
+    });
     const host = {
       getActiveSessionIds: () => ['s1'],
       isLive: (id: string) => id === 's1',
       reloadPlugins,
       reloadSkills,
+      emitAvailableCommands,
     };
 
     await expect(
@@ -166,9 +191,14 @@ describe('handleWorkspaceExtensionsRefresh', () => {
     ).resolves.toEqual({ ok: true });
     expect(reloadPlugins).toHaveBeenCalledExactlyOnceWith('s1');
     expect(reloadSkills).not.toHaveBeenCalled();
+    expect(emitAvailableCommands).toHaveBeenCalledExactlyOnceWith('s1', [
+      { name: 'ext-cmd', description: 'Ext', input: { hint: '<file>' } },
+    ]);
+    expect(events).toEqual(['reloadPlugins', 'emitAvailableCommands']);
 
     reloadPlugins.mockClear();
     reloadSkills.mockClear();
+    emitAvailableCommands.mockClear();
     await expect(
       handleWorkspaceExtensionsRefresh(
         { sessionId: 's1', skillsOnly: true, refreshBootstrap: false },
@@ -177,6 +207,7 @@ describe('handleWorkspaceExtensionsRefresh', () => {
     ).resolves.toEqual({ ok: true });
     expect(reloadPlugins).not.toHaveBeenCalled();
     expect(reloadSkills).toHaveBeenCalledExactlyOnceWith('s1');
+    expect(emitAvailableCommands).not.toHaveBeenCalled();
 
     reloadPlugins.mockRejectedValueOnce(new Error('plugin load failed'));
     await expect(
@@ -209,10 +240,13 @@ describe('workspace hooks approve and reload', () => {
   function makeMockConfig(opts: {
     projectRoot: string;
     targetDir?: string;
+    trusted?: boolean;
+    projectHooks?: Record<string, unknown>;
     mergedSettings?: Record<string, unknown>;
     reloadError?: Error;
   }) {
     const hookInitialize = vi.fn(async () => {});
+    const registerHook = vi.fn();
     const updateHookDefinitions = vi.fn();
     const setAllHooksDisabled = vi.fn();
     const reloadHooks = vi.fn(async () => {
@@ -222,11 +256,19 @@ describe('workspace hooks approve and reload', () => {
       getSessionArtifactProjectRoot: () => opts.projectRoot,
       getTargetDir: () => opts.targetDir ?? opts.projectRoot,
       getWorkingDir: () => opts.targetDir ?? opts.projectRoot,
+      isTrustedFolder: () => opts.trusted ?? false,
+      getProjectHooks: () => opts.projectHooks,
       reloadHooks,
       updateHookDefinitions,
       setAllHooksDisabled,
       getLoadedSettings: () => ({ merged: opts.mergedSettings ?? {} }),
-      getHookSystem: () => ({ initialize: hookInitialize }),
+      getHookSystem: () => ({
+        initialize: hookInitialize,
+        getRegistry: () => ({
+          getAllHooks: () => [],
+          registerHook,
+        }),
+      }),
     } as unknown as Config;
     return {
       config,
@@ -234,6 +276,7 @@ describe('workspace hooks approve and reload', () => {
       updateHookDefinitions,
       setAllHooksDisabled,
       hookInitialize,
+      registerHook,
     };
   }
 
@@ -264,7 +307,7 @@ describe('workspace hooks approve and reload', () => {
 
     await writeFile(
       approvalsPath,
-      `{\n  // hand-edited comment\n  "${normalizeProjectRoot('/work/other')}": { "hash": "h0", "status": "approved" },\n  "futureMeta": { "v": 2 }\n}\n`,
+      `{\n  // hand-edited comment\n  ${JSON.stringify(normalizeProjectRoot('/work/other'))}: { "hash": "h0", "status": "approved" },\n  "futureMeta": { "v": 2 }\n}\n`,
       'utf8',
     );
     await persistHookApproval('/work/repo', 'approved', 'h1', approvalsPath);
@@ -276,12 +319,29 @@ describe('workspace hooks approve and reload', () => {
     });
   });
 
-  it('persists decision, scopes reloads by workspace root, and suppresses rejected project hooks', async () => {
+  it('persists decision, enforces hash-bound approval/rejection, syncs disableAllHooks in both directions, and respects external disk updates', async () => {
     const approvalsPath = await createTempApprovalsPath();
-    const repoRoot = '/work/repo';
+    const repoRoot = await createTempDir('qwen-hooks-repo-');
+    const hooksV1 = {
+      PreToolUse: [{ hooks: [{ type: 'command', command: 'echo v1' }] }],
+    };
+    const hooksV2 = {
+      PreToolUse: [{ hooks: [{ type: 'command', command: 'echo v2' }] }],
+    };
+    await mkdir(path.join(repoRoot, '.qwen'), { recursive: true });
+    await writeFile(
+      path.join(repoRoot, '.qwen', 'settings.json'),
+      JSON.stringify({ hooks: hooksV1 }),
+    );
+    const hashV1 = hashProjectHooksBlock(hooksV1, {
+      files: {},
+      settings: null,
+    });
+
     const sameWorkspace = makeMockConfig({
       projectRoot: repoRoot,
-      targetDir: '/work/repo/subdir',
+      targetDir: path.join(repoRoot, 'subdir'),
+      trusted: false,
       mergedSettings: { disableAllHooks: false },
     });
     const otherWorkspace = makeMockConfig({
@@ -297,30 +357,34 @@ describe('workspace hooks approve and reload', () => {
       getSessionConfig: (id: string) => configs.get(id),
       getApprovalsPath: () => approvalsPath,
     };
-    const decisionOverrides = new Map<string, HookApprovalDecision>();
+    const decisionOverrides = new Map<string, HookDecisionOverride>();
 
+    // Reject persists and suppresses live sessions in this workspace only.
     await expect(
       handleProjectHooksApprove(
-        { cwd: repoRoot, decision: 'reject', hash: 'hash-1' },
+        { cwd: repoRoot, decision: 'reject', hash: hashV1 },
         host,
         decisionOverrides,
       ),
     ).resolves.toEqual({ decision: 'reject', reloaded: true });
 
-    const persisted = JSON.parse(await readFile(approvalsPath, 'utf8'));
-    expect(persisted).toEqual({
-      [normalizeProjectRoot(repoRoot)]: { hash: 'hash-1', status: 'rejected' },
+    expect(JSON.parse(await readFile(approvalsPath, 'utf8'))).toEqual({
+      [normalizeProjectRoot(repoRoot)]: { hash: hashV1, status: 'rejected' },
     });
     expect(sameWorkspace.reloadHooks).toHaveBeenCalledWith('manual');
+    expect(sameWorkspace.setAllHooksDisabled).toHaveBeenLastCalledWith(false);
     expect(sameWorkspace.updateHookDefinitions).toHaveBeenCalledWith({
       projectHooks: {},
     });
     expect(sameWorkspace.hookInitialize).toHaveBeenCalledWith({
       emitToFeed: false,
     });
+    expect(getProjectHooksRuntimeState(sameWorkspace.config)).toBe(
+      'suppressed',
+    );
     expect(otherWorkspace.reloadHooks).not.toHaveBeenCalled();
 
-    // Subsequent reload preserves the persisted rejection and syncs disableAllHooks.
+    // Syncing disableAllHooks true and legacy hooksConfig.enabled: false.
     sameWorkspace.reloadHooks.mockClear();
     sameWorkspace.updateHookDefinitions.mockClear();
     sameWorkspace.hookInitialize.mockClear();
@@ -333,8 +397,62 @@ describe('workspace hooks approve and reload', () => {
     await expect(
       handleWorkspaceHooksReload({ cwd: repoRoot }, host, decisionOverrides),
     ).resolves.toEqual({ reloaded: true });
-    expect(sameWorkspace.reloadHooks).toHaveBeenCalledWith('manual');
     expect(sameWorkspace.setAllHooksDisabled).toHaveBeenLastCalledWith(true);
+    expect(sameWorkspace.updateHookDefinitions).toHaveBeenCalledWith({
+      projectHooks: {},
+    });
+
+    (
+      sameWorkspace.config as unknown as {
+        getLoadedSettings: () => { merged: Record<string, unknown> };
+      }
+    ).getLoadedSettings = () => ({
+      merged: { hooksConfig: { enabled: false } },
+    });
+    await expect(
+      handleWorkspaceHooksReload({ cwd: repoRoot }, host, decisionOverrides),
+    ).resolves.toEqual({ reloaded: true });
+    expect(sameWorkspace.setAllHooksDisabled).toHaveBeenLastCalledWith(true);
+
+    (
+      sameWorkspace.config as unknown as {
+        getLoadedSettings: () => { merged: Record<string, unknown> };
+      }
+    ).getLoadedSettings = () => ({ merged: { disableAllHooks: false } });
+    await expect(
+      handleWorkspaceHooksReload({ cwd: repoRoot }, host, decisionOverrides),
+    ).resolves.toEqual({ reloaded: true });
+    expect(sameWorkspace.setAllHooksDisabled).toHaveBeenLastCalledWith(false);
+
+    // Hash-bound approval registers project hooks on an untrusted folder without elevating trust.
+    sameWorkspace.updateHookDefinitions.mockClear();
+    sameWorkspace.registerHook.mockClear();
+    await expect(
+      handleProjectHooksApprove(
+        { cwd: repoRoot, decision: 'approve', hash: hashV1 },
+        host,
+        decisionOverrides,
+      ),
+    ).resolves.toEqual({ decision: 'approve', reloaded: true });
+    expect(sameWorkspace.updateHookDefinitions).not.toHaveBeenCalled();
+    expect(getProjectHooksRuntimeState(sameWorkspace.config)).toBe('approved');
+    expect(sameWorkspace.registerHook).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'command',
+        command: 'echo v1',
+        source: ConfigSource.Project,
+      }),
+      'PreToolUse',
+      expect.objectContaining({ source: ConfigSource.Project }),
+    );
+
+    // External disk update (e.g. CLI /hooks) overrides prior hash-bound approval on reload.
+    await persistHookApproval(repoRoot, 'rejected', hashV1, approvalsPath);
+    sameWorkspace.updateHookDefinitions.mockClear();
+    sameWorkspace.hookInitialize.mockClear();
+    await expect(
+      handleWorkspaceHooksReload({ cwd: repoRoot }, host, decisionOverrides),
+    ).resolves.toEqual({ reloaded: true });
     expect(sameWorkspace.updateHookDefinitions).toHaveBeenCalledWith({
       projectHooks: {},
     });
@@ -342,9 +460,8 @@ describe('workspace hooks approve and reload', () => {
       emitToFeed: false,
     });
 
-    // Hash-less approval overrides a stale disk rejection during subsequent reloads.
+    // Hash-less approval overrides current disk record until disk or hooks change.
     sameWorkspace.updateHookDefinitions.mockClear();
-    sameWorkspace.hookInitialize.mockClear();
     await expect(
       handleProjectHooksApprove(
         { cwd: repoRoot, decision: 'approve' },
@@ -357,22 +474,45 @@ describe('workspace hooks approve and reload', () => {
     ).resolves.toEqual({ reloaded: true });
     expect(sameWorkspace.updateHookDefinitions).not.toHaveBeenCalled();
 
-    // Hash-bound approval persists approved status.
+    // Mutating .qwen/settings.json to hooksV2 invalidates prior approval (hash mismatch -> pending -> suppressed).
+    await persistHookApproval(repoRoot, 'approved', hashV1, approvalsPath);
+    await writeFile(
+      path.join(repoRoot, '.qwen', 'settings.json'),
+      JSON.stringify({ hooks: hooksV2 }),
+    );
+    sameWorkspace.updateHookDefinitions.mockClear();
+    sameWorkspace.hookInitialize.mockClear();
     await expect(
-      handleProjectHooksApprove(
-        { cwd: repoRoot, decision: 'approve', hash: 'hash-2' },
-        host,
-        decisionOverrides,
-      ),
-    ).resolves.toEqual({ decision: 'approve', reloaded: true });
-    expect(
-      JSON.parse(await readFile(approvalsPath, 'utf8'))[
-        normalizeProjectRoot(repoRoot)
-      ],
-    ).toEqual({ hash: 'hash-2', status: 'approved' });
+      handleWorkspaceHooksReload({ cwd: repoRoot }, host, decisionOverrides),
+    ).resolves.toEqual({ reloaded: true });
+    expect(sameWorkspace.updateHookDefinitions).toHaveBeenCalledWith({
+      projectHooks: {},
+    });
+    expect(sameWorkspace.hookInitialize).toHaveBeenCalledWith({
+      emitToFeed: false,
+    });
+
+    // A newly opened session synced from disk also respects persisted rejection even when trusted.
+    const hashV2 = hashProjectHooksBlock(hooksV2, {
+      files: {},
+      settings: null,
+    });
+    await persistHookApproval(repoRoot, 'rejected', hashV2, approvalsPath);
+    const freshTrusted = makeMockConfig({
+      projectRoot: repoRoot,
+      trusted: true,
+    });
+    await syncSessionProjectHooks(freshTrusted.config, { approvalsPath });
+    expect(freshTrusted.updateHookDefinitions).toHaveBeenCalledWith({
+      projectHooks: {},
+    });
+    expect(freshTrusted.hookInitialize).toHaveBeenCalledWith({
+      emitToFeed: false,
+    });
+    expect(getProjectHooksRuntimeState(freshTrusted.config)).toBe('suppressed');
   });
 
-  it('reports reloaded: true when no sessions match and false when reload fails', async () => {
+  it('fails closed on corrupt hookApprovals.json and rejects approve when live reload fails', async () => {
     const approvalsPath = await createTempApprovalsPath();
     await expect(
       handleWorkspaceHooksReload(
@@ -385,49 +525,92 @@ describe('workspace hooks approve and reload', () => {
       ),
     ).resolves.toEqual({ reloaded: true });
 
+    const target = makeMockConfig({
+      projectRoot: '/work/corrupt',
+      trusted: true,
+    });
+    await writeFile(approvalsPath, '{invalid', 'utf8');
+    await expect(
+      handleWorkspaceHooksReload(
+        { cwd: '/work/corrupt' },
+        {
+          getActiveSessionIds: () => ['s1'],
+          getSessionConfig: () => target.config,
+          getApprovalsPath: () => approvalsPath,
+        },
+      ),
+    ).resolves.toEqual({ reloaded: false });
+    expect(target.updateHookDefinitions).toHaveBeenCalledWith({
+      projectHooks: {},
+    });
+    expect(target.hookInitialize).toHaveBeenCalledWith({ emitToFeed: false });
+
     const failing = makeMockConfig({
       projectRoot: '/work/fail',
       reloadError: new Error('bad json'),
     });
+    const cleanApprovals = await createTempApprovalsPath();
     await expect(
       handleWorkspaceHooksReload(
         { cwd: '/work/fail' },
         {
           getActiveSessionIds: () => ['s1'],
           getSessionConfig: () => failing.config,
-          getApprovalsPath: () => approvalsPath,
+          getApprovalsPath: () => cleanApprovals,
         },
       ),
     ).resolves.toEqual({ reloaded: false });
+
+    await expect(
+      handleProjectHooksApprove(
+        { cwd: '/work/fail', decision: 'approve', hash: 'h1' },
+        {
+          getActiveSessionIds: () => ['s1'],
+          getSessionConfig: () => failing.config,
+          getApprovalsPath: () => cleanApprovals,
+        },
+      ),
+    ).rejects.toThrow('bad json');
   });
 });
 
 describe('handleWorkspaceModelProvidersReload', () => {
-  it('reloads model config across live sessions, emits model updates, and reports subscription catalog warnings only when signed in', async () => {
+  it('reloads model config, applies refreshed subscription models, handles cached/fresh/error warnings, and decouples per-session listModels', async () => {
     let model1 = 'openai/gpt-4o';
-    const listModels1 = vi.fn(async () => []);
+    let sessionModels: string[] = ['qwen-subscription/qwen3.8-max'];
+    const replaceCustomProviderSettings1 = vi.fn(
+      async (providers: Record<string, unknown>) => {
+        const sub = providers['qwen-subscription'] as
+          | { models?: Array<{ model: string }> }
+          | undefined;
+        if (sub?.models) {
+          sessionModels = sub.models.map((m) => `qwen-subscription/${m.model}`);
+        }
+        return { status: 'active' as const };
+      },
+    );
+    const listModels1 = vi.fn(async () => sessionModels);
     const config1 = {
       getModel: () => model1,
-      getLoadedSettings: () => ({ merged: {} }),
+      getLoadedSettings: () => ({ merged: { providers: {} } }),
       reloadModelConfigFromDisk: vi.fn(async () => {
         model1 = 'anthropic/claude-sonnet';
       }),
+      replaceCustomProviderSettings: replaceCustomProviderSettings1,
       getModelProviderManager: () => ({ listModels: listModels1 }),
     } as unknown as Config;
 
-    const listModels2 = vi.fn(async () => {
-      throw new Error('network down');
-    });
-    const config2 = {
-      getModel: () => 'qwen-subscription/qwen3.8-max',
-      getLoadedSettings: () => ({
-        merged: { security: { auth: { selectedType: 'qwen-subscription' } } },
+    let modelEmpty = 'openai/gpt-4o';
+    const configEmpty = {
+      getModel: () => modelEmpty,
+      getLoadedSettings: () => ({ merged: { providers: {} } }),
+      reloadModelConfigFromDisk: vi.fn(async () => {
+        modelEmpty = '';
       }),
-      reloadModelConfigFromDisk: vi.fn(async () => {}),
-      getModelProviderManager: () => ({ listModels: listModels2 }),
+      getModelProviderManager: () => ({ listModels: vi.fn(async () => []) }),
     } as unknown as Config;
 
-    const config3 = {
+    const configFail = {
       getModel: () => 'openai/gpt-4o-mini',
       getLoadedSettings: () => ({ merged: {} }),
       reloadModelConfigFromDisk: vi.fn(async () => {
@@ -437,21 +620,25 @@ describe('handleWorkspaceModelProvidersReload', () => {
 
     const map = new Map<string, Config>([
       ['s1', config1],
-      ['s2', config2],
-      ['s3', config3],
+      ['sEmpty', configEmpty],
+      ['sFail', configFail],
     ]);
     const emitModelUpdate = vi.fn();
 
+    const isSignedInSpy = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'isSignedIn')
+      .mockReturnValue(true);
+    const getModelsSpy = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'getModels')
+      .mockRejectedValueOnce(new Error('network down'));
+
+    // Signed-in error returns SUBSCRIPTION_MODELS_UNAVAILABLE; empty nextModel does not emit.
     await expect(
       handleWorkspaceModelProvidersReload(
         { refreshModels: true },
         {
-          getActiveSessionIds: () => ['s1', 's2', 's3'],
+          getActiveSessionIds: () => ['s1', 'sEmpty', 'sFail'],
           getSessionConfig: (id) => map.get(id),
-          isSubscriptionSignedIn: () => true,
-          refreshSubscriptionCatalog: async () => {
-            throw new Error('network down');
-          },
           emitModelUpdate,
         },
       ),
@@ -460,22 +647,42 @@ describe('handleWorkspaceModelProvidersReload', () => {
       configsFailed: 1,
       modelCatalogWarning: SUBSCRIPTION_MODELS_UNAVAILABLE,
     });
-
     expect(listModels1).toHaveBeenCalledWith({ skipCache: true });
-    expect(listModels2).toHaveBeenCalledWith({ skipCache: true });
     expect(emitModelUpdate).toHaveBeenCalledExactlyOnceWith('s1', {
       currentModelId: 'anthropic/claude-sonnet',
     });
 
-    // Cached subscription catalog returns SUBSCRIPTION_MODELS_CACHED.
+    // Signed-in fresh catalog (cached: false) applies new models via replaceCustomProviderSettings with no warning.
+    getModelsSpy.mockResolvedValueOnce({
+      models: ['qwen3.8-max', 'qwen3.9-new'],
+      cached: false,
+    });
     await expect(
       handleWorkspaceModelProvidersReload(
         { refreshModels: true },
         {
-          getActiveSessionIds: () => ['s2'],
+          getActiveSessionIds: () => ['s1'],
           getSessionConfig: (id) => map.get(id),
-          isSubscriptionSignedIn: () => true,
-          refreshSubscriptionCatalog: async () => ({ cached: true }),
+        },
+      ),
+    ).resolves.toEqual({
+      configsRefreshed: 1,
+      configsFailed: 0,
+    });
+    expect(replaceCustomProviderSettings1).toHaveBeenCalledOnce();
+    expect(sessionModels).toContain('qwen-subscription/qwen3.9-new');
+
+    // Signed-in cached catalog returns SUBSCRIPTION_MODELS_CACHED and still applies models.
+    getModelsSpy.mockResolvedValueOnce({
+      models: ['qwen3.8-max'],
+      cached: true,
+    });
+    await expect(
+      handleWorkspaceModelProvidersReload(
+        { refreshModels: true },
+        {
+          getActiveSessionIds: () => ['s1'],
+          getSessionConfig: (id) => map.get(id),
         },
       ),
     ).resolves.toEqual({
@@ -484,48 +691,92 @@ describe('handleWorkspaceModelProvidersReload', () => {
       modelCatalogWarning: SUBSCRIPTION_MODELS_CACHED,
     });
 
-    // Unsigned-in users never receive a Qwen Subscription warning.
-    listModels2.mockClear();
+    // Signed-in without refreshModels does not hit subscription catalog.
+    getModelsSpy.mockClear();
     await expect(
       handleWorkspaceModelProvidersReload(
-        { refreshModels: true },
+        {},
         {
-          getActiveSessionIds: () => ['s2'],
+          getActiveSessionIds: () => ['s1'],
           getSessionConfig: (id) => map.get(id),
-          isSubscriptionSignedIn: () => false,
-          refreshSubscriptionCatalog: vi.fn(),
         },
       ),
     ).resolves.toEqual({
       configsRefreshed: 1,
       configsFailed: 0,
     });
-    expect(listModels2).not.toHaveBeenCalled();
+    expect(getModelsSpy).not.toHaveBeenCalled();
+
+    // Signed-in with both refreshModels and subscriptionSignedOut does not fetch catalog.
+    await expect(
+      handleWorkspaceModelProvidersReload(
+        { refreshModels: true, subscriptionSignedOut: true },
+        {
+          getActiveSessionIds: () => ['s1'],
+          getSessionConfig: (id) => map.get(id),
+        },
+      ),
+    ).resolves.toEqual({
+      configsRefreshed: 1,
+      configsFailed: 0,
+    });
+    expect(getModelsSpy).not.toHaveBeenCalled();
+
+    // Unsigned-in refreshModels still refreshes per-session listModels without a subscription warning.
+    isSignedInSpy.mockReturnValue(false);
+    listModels1.mockClear();
+    await expect(
+      handleWorkspaceModelProvidersReload(
+        { refreshModels: true },
+        {
+          getActiveSessionIds: () => ['s1'],
+          getSessionConfig: (id) => map.get(id),
+        },
+      ),
+    ).resolves.toEqual({
+      configsRefreshed: 1,
+      configsFailed: 0,
+    });
+    expect(listModels1).toHaveBeenCalledWith({ skipCache: true });
+    expect(getModelsSpy).not.toHaveBeenCalled();
   });
 
-  it('cancels turns, stops tasks, reloads, and notifies only subscription sessions on subscriptionSignedOut', async () => {
-    const subReload = vi.fn(async () => {});
-    const subListModels = vi.fn(async () => []);
-    const subConfig = {
+  it('reloads all sessions on subscriptionSignedOut while cancelling, stopping, and notifying only subscription sessions', async () => {
+    const prefixOnlyReload = vi.fn(async () => {});
+    const prefixOnlyListModels = vi.fn(async () => []);
+    const prefixOnlyConfig = {
       getModel: () => 'qwen-subscription/qwen3.8-max',
+      getLoadedSettings: () => ({
+        merged: { security: { auth: { selectedType: 'openai' } } },
+      }),
+      reloadModelConfigFromDisk: prefixOnlyReload,
+      getModelProviderManager: () => ({ listModels: prefixOnlyListModels }),
+    } as unknown as Config;
+
+    const authOnlyReload = vi.fn(async () => {});
+    const authOnlyConfig = {
+      getModel: () => 'openai/gpt-4o',
       getLoadedSettings: () => ({
         merged: { security: { auth: { selectedType: 'qwen-subscription' } } },
       }),
-      reloadModelConfigFromDisk: subReload,
-      getModelProviderManager: () => ({ listModels: subListModels }),
+      reloadModelConfigFromDisk: authOnlyReload,
+      getModelProviderManager: () => ({ listModels: vi.fn(async () => []) }),
     } as unknown as Config;
 
     const customReload = vi.fn(async () => {});
+    const customListModels = vi.fn(async () => []);
     const customConfig = {
       getModel: () => 'openai/gpt-4o',
       getLoadedSettings: () => ({
         merged: { security: { auth: { selectedType: 'openai' } } },
       }),
       reloadModelConfigFromDisk: customReload,
+      getModelProviderManager: () => ({ listModels: customListModels }),
     } as unknown as Config;
 
     const map = new Map<string, Config>([
-      ['sub', subConfig],
+      ['sub-prefix', prefixOnlyConfig],
+      ['sub-auth', authOnlyConfig],
       ['custom', customConfig],
     ]);
     const cancelActiveTurn = vi.fn(async () => {});
@@ -536,7 +787,7 @@ describe('handleWorkspaceModelProvidersReload', () => {
       handleWorkspaceModelProvidersReload(
         { subscriptionSignedOut: true },
         {
-          getActiveSessionIds: () => ['sub', 'custom'],
+          getActiveSessionIds: () => ['sub-prefix', 'sub-auth', 'custom'],
           getSessionConfig: (id) => map.get(id),
           cancelActiveTurn,
           stopBackgroundTasks,
@@ -544,17 +795,32 @@ describe('handleWorkspaceModelProvidersReload', () => {
         },
       ),
     ).resolves.toEqual({
-      configsRefreshed: 1,
+      configsRefreshed: 3,
       configsFailed: 0,
     });
 
-    expect(cancelActiveTurn).toHaveBeenCalledExactlyOnceWith('sub');
-    expect(stopBackgroundTasks).toHaveBeenCalledExactlyOnceWith('sub');
-    expect(subReload).toHaveBeenCalledOnce();
-    expect(subListModels).toHaveBeenCalledWith({ skipCache: true });
-    expect(customReload).not.toHaveBeenCalled();
-    expect(emitModelUpdate).toHaveBeenCalledExactlyOnceWith('sub', {
+    expect(cancelActiveTurn).toHaveBeenCalledTimes(2);
+    expect(cancelActiveTurn).toHaveBeenCalledWith('sub-prefix');
+    expect(cancelActiveTurn).toHaveBeenCalledWith('sub-auth');
+    expect(cancelActiveTurn).not.toHaveBeenCalledWith('custom');
+
+    expect(stopBackgroundTasks).toHaveBeenCalledTimes(2);
+    expect(stopBackgroundTasks).toHaveBeenCalledWith('sub-prefix');
+    expect(stopBackgroundTasks).toHaveBeenCalledWith('sub-auth');
+
+    expect(prefixOnlyReload).toHaveBeenCalledOnce();
+    expect(authOnlyReload).toHaveBeenCalledOnce();
+    expect(customReload).toHaveBeenCalledOnce();
+    expect(prefixOnlyListModels).toHaveBeenCalledWith({ skipCache: true });
+    expect(customListModels).toHaveBeenCalledWith({ skipCache: true });
+
+    expect(emitModelUpdate).toHaveBeenCalledTimes(2);
+    expect(emitModelUpdate).toHaveBeenCalledWith('sub-prefix', {
       currentModelId: 'qwen-subscription/qwen3.8-max',
+      subscriptionSignedOut: true,
+    });
+    expect(emitModelUpdate).toHaveBeenCalledWith('sub-auth', {
+      currentModelId: 'openai/gpt-4o',
       subscriptionSignedOut: true,
     });
   });

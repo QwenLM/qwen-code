@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { PromptResponse } from '@agentclientprotocol/sdk';
@@ -13,41 +13,22 @@ import {
   PERMISSIONS_SET_RULES_METHOD,
   SERVE_CONTROL_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
-import { AcpServer, type AcpServerParams } from '@qwen-code/cli/acp';
+import { AcpServer } from '@qwen-code/cli/acp';
+import { ConfigSource } from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { QwenAcpServer, type QwenAcpServerOptions } from './qwen-acp-server.js';
+import {
+  hashProjectHooksBlock,
+  persistHookApproval,
+} from './ext/workspace-hooks-control.js';
+import {
+  disposeCreatedQwenAcpServers,
+  setupQwenAcpServer,
+} from './qwen-acp-server.test-helpers.js';
 
 const ID = '11111111-1111-4111-8111-11111111111a';
 
-const createdServers: QwenAcpServer[] = [];
-
-function setup(options: Partial<QwenAcpServerOptions> = {}) {
-  const live = new Set<string>();
-  const extNotification = vi.fn(async () => {});
-  const sessionUpdate = vi.fn(async () => {});
-  const manager: Record<string, unknown> = {
-    provideHost: vi.fn(),
-    subscribe: vi.fn(() => () => {}),
-    isLive: (id: string) => live.has(id),
-    requireSession: () => ({ persistSessionCheckpoint: vi.fn(async () => {}) }),
-    close: vi.fn(async (id: string) => void live.delete(id)),
-    shutdown: vi.fn(async () => {}),
-  };
-  const server = new QwenAcpServer(
-    {
-      argv: {},
-      connection: { extNotification, sessionUpdate },
-      manager,
-      managerReady: Promise.resolve(),
-    } as unknown as AcpServerParams,
-    { parentCapability: undefined, toolGuardInstalled: false, ...options },
-  );
-  createdServers.push(server);
-  return { server, live, manager, extNotification };
-}
-
 afterEach(async () => {
-  while (createdServers.length > 0) await createdServers.pop()?.dispose();
+  await disposeCreatedQwenAcpServers();
   vi.restoreAllMocks();
 });
 
@@ -58,12 +39,22 @@ describe('QwenAcpServer workspace refresh control methods', () => {
     const prevApprovalsPath = process.env['QWEN_CODE_HOOK_APPROVALS_PATH'];
     process.env['QWEN_CODE_HOOK_APPROVALS_PATH'] = approvalsPath;
     try {
-      const { server, live, manager, extNotification } = setup({
-        parentCapability: 'secret',
-      });
+      const { server, live, manager, extNotification, sessionUpdate } =
+        setupQwenAcpServer({
+          parentCapability: 'secret',
+        });
       live.add(ID);
       const reloadSkills = vi.fn(async () => ({ skills: [] }));
-      const reloadPlugins = vi.fn(async () => ({ plugins: [] }));
+      const reloadPlugins = vi.fn(async () => ({
+        plugins: [],
+        commands: [
+          {
+            name: 'plugin-cmd',
+            description: 'From extension',
+            argumentHint: '<target>',
+          },
+        ],
+      }));
       const reloadHooks = vi.fn(async () => {});
       const setAllHooksDisabled = vi.fn();
       const reloadModelConfigFromDisk = vi.fn(async () => {});
@@ -72,6 +63,7 @@ describe('QwenAcpServer workspace refresh control methods', () => {
       const mockConfig = {
         getSessionArtifactProjectRoot: () => dir,
         getTargetDir: () => dir,
+        isTrustedFolder: () => true,
         getModel: () => 'qwen-subscription/qwen3.8-max',
         getLoadedSettings: () => ({
           merged: {
@@ -124,6 +116,19 @@ describe('QwenAcpServer workspace refresh control methods', () => {
         }),
       ).resolves.toEqual({ ok: true });
       expect(reloadPlugins).toHaveBeenCalledOnce();
+      expect(sessionUpdate).toHaveBeenCalledWith({
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [
+            {
+              name: 'plugin-cmd',
+              description: 'From extension',
+              input: { hint: '<target>' },
+            },
+          ],
+        },
+      });
 
       await expect(
         server.extMethod(SERVE_CONTROL_EXT_METHODS.projectHooksApprove, {
@@ -179,8 +184,107 @@ describe('QwenAcpServer workspace refresh control methods', () => {
     }
   });
 
+  it('enforces persisted hook approvals on sessionOpened and emits available_commands_update on commandsChanged', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-acp-hooks-open-'));
+    const approvalsPath = path.join(dir, 'hookApprovals.json');
+    const prevApprovalsPath = process.env['QWEN_CODE_HOOK_APPROVALS_PATH'];
+    process.env['QWEN_CODE_HOOK_APPROVALS_PATH'] = approvalsPath;
+    try {
+      const hooks = {
+        PreToolUse: [{ hooks: [{ type: 'command', command: 'echo hi' }] }],
+      };
+      await mkdir(path.join(dir, '.qwen'), { recursive: true });
+      await writeFile(
+        path.join(dir, '.qwen', 'settings.json'),
+        JSON.stringify({ hooks }),
+      );
+      const hash = hashProjectHooksBlock(hooks, { files: {}, settings: null });
+      await persistHookApproval(dir, 'rejected', hash, approvalsPath);
+
+      const { server, live, manager, emitManagerEvent, sessionUpdate } =
+        setupQwenAcpServer({
+          parentCapability: 'secret',
+        });
+      live.add(ID);
+      const updateHookDefinitions = vi.fn();
+      const initialize = vi.fn(async () => {});
+      const registerHook = vi.fn();
+      const mockConfig = {
+        getSessionArtifactProjectRoot: () => dir,
+        getTargetDir: () => dir,
+        isTrustedFolder: () => true,
+        updateHookDefinitions,
+        getHookSystem: () => ({
+          initialize,
+          getRegistry: () => ({
+            getAllHooks: () => [],
+            registerHook,
+          }),
+        }),
+      };
+      Object.assign(manager, {
+        get: (id: string) =>
+          id === ID ? { requireConfig: () => mockConfig } : undefined,
+      });
+
+      emitManagerEvent({ type: 'sessionOpened', sessionId: ID });
+      await Promise.resolve();
+      expect(updateHookDefinitions).toHaveBeenCalledWith({ projectHooks: {} });
+      expect(initialize).toHaveBeenCalledWith({ emitToFeed: false });
+
+      // Approved hooks on an untrusted folder register with ConfigSource.Project.
+      await persistHookApproval(dir, 'approved', hash, approvalsPath);
+      mockConfig.isTrustedFolder = () => false;
+      updateHookDefinitions.mockClear();
+      emitManagerEvent({ type: 'sessionOpened', sessionId: ID });
+      await Promise.resolve();
+      expect(updateHookDefinitions).not.toHaveBeenCalled();
+      expect(registerHook).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'command',
+          command: 'echo hi',
+          source: ConfigSource.Project,
+        }),
+        'PreToolUse',
+        expect.objectContaining({ source: ConfigSource.Project }),
+      );
+
+      // commandsChanged notices forward available_commands_update even before prompt.
+      (
+        server as unknown as {
+          onThreadEvent(id: string, event: Record<string, unknown>): void;
+        }
+      ).onThreadEvent(ID, {
+        kind: 'notice',
+        notice: {
+          kind: 'commandsChanged',
+          commands: [{ name: 'live-skill', description: 'Added skill' }],
+        },
+      });
+      await Promise.resolve();
+      expect(sessionUpdate).toHaveBeenCalledWith({
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [
+            { name: 'live-skill', description: 'Added skill' },
+          ],
+        },
+      });
+    } finally {
+      if (prevApprovalsPath === undefined) {
+        delete process.env['QWEN_CODE_HOOK_APPROVALS_PATH'];
+      } else {
+        process.env['QWEN_CODE_HOOK_APPROVALS_PATH'] = prevApprovalsPath;
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('waits for an active turn to settle and tolerates an uninitialized taskRegistry during subscriptionSignedOut', async () => {
-    const { server, live, manager } = setup({ parentCapability: 'secret' });
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
     live.add(ID);
 
     const events: string[] = [];

@@ -7,6 +7,10 @@
 import type { Config } from '@qwen-code/core';
 import { describe, expect, it, vi } from 'vitest';
 import { DaemonHookRunner } from './daemon-hook-runner.js';
+import {
+  setProjectHooksRuntimeState,
+  type ProjectHooksRuntimeState,
+} from './ext/workspace-hooks-control.js';
 
 type Args = Parameters<DaemonHookRunner['executeHook']>;
 
@@ -14,17 +18,25 @@ async function run(
   hook: Record<string, unknown>,
   /** Where the registry says it comes from; nowhere for an agent or skill. */
   registered?: string,
+  options: {
+    trusted?: boolean;
+    projectHooksState?: ProjectHooksRuntimeState;
+  } = {},
 ) {
-  const runner = new DaemonHookRunner({
+  const config = {
     isInteractive: () => true,
-    isTrustedFolder: () => false,
+    isTrustedFolder: () => options.trusted ?? false,
     getBuiltinSessionContext: () => ({}),
     getSetting: () => undefined,
     getHookSystem: () => ({
       getAllHooks: () =>
         registered ? [{ config: hook, source: registered }] : [],
     }),
-  } as unknown as Config);
+  } as unknown as Config;
+  if (options.projectHooksState !== undefined) {
+    setProjectHooksRuntimeState(config, options.projectHooksState);
+  }
+  const runner = new DaemonHookRunner(config);
   return runner.executeHook(
     hook as unknown as Args[0],
     'PreToolUse' as Args[1],
@@ -54,4 +66,34 @@ describe('DaemonHookRunner in an untrusted folder', () => {
       expect(error?.message).toContain('untrusted folder');
     },
   );
+
+  it('runs approved project hooks in an untrusted folder without allowing project agent hooks', async () => {
+    const action = vi.fn(async () => undefined);
+    const approvedResult = await run(
+      { type: 'runtime', name: 'approved-project-hook', action },
+      'project',
+      { trusted: false, projectHooksState: 'approved' },
+    );
+    expect(approvedResult.success).toBe(true);
+    expect(action).toHaveBeenCalledOnce();
+
+    const agentResult = await run(
+      { type: 'agent', prompt: 'check' },
+      'project',
+      { trusted: false, projectHooksState: 'approved' },
+    );
+    expect(agentResult.success).toBe(false);
+    expect(agentResult.error?.message).toContain('untrusted folder');
+  });
+
+  it('blocks suppressed project hooks even when the folder is trusted', async () => {
+    const action = vi.fn(async () => undefined);
+    const result = await run(
+      { type: 'runtime', name: 'rejected-project-hook', action },
+      'project',
+      { trusted: true, projectHooksState: 'suppressed' },
+    );
+    expect(result.success).toBe(false);
+    expect(action).not.toHaveBeenCalled();
+  });
 });

@@ -5,6 +5,7 @@
  */
 
 import {
+  buildQwenSubscriptionProviderEntry,
   QWEN_SUBSCRIPTION_PROVIDER_ID,
   QwenSubscriptionSession,
   type Config,
@@ -28,14 +29,16 @@ export interface WorkspaceModelProvidersReloadResult {
 export interface WorkspaceModelProvidersReloadHost {
   getActiveSessionIds(): readonly string[];
   getSessionConfig(sessionId: string): Config | undefined;
-  isSubscriptionSignedIn?: () => boolean;
-  refreshSubscriptionCatalog?: () => Promise<{ cached: boolean }>;
   cancelActiveTurn?: (sessionId: string) => Promise<void>;
   stopBackgroundTasks?: (sessionId: string) => Promise<void>;
   emitModelUpdate?: (
     sessionId: string,
     payload: { currentModelId: string; subscriptionSignedOut?: boolean },
   ) => void;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isSubscriptionSession(config: Config): boolean {
@@ -55,6 +58,26 @@ function isSubscriptionSession(config: Config): boolean {
   );
 }
 
+async function applyRefreshedSubscriptionModels(
+  config: Config,
+  models: readonly string[],
+): Promise<void> {
+  if (
+    models.length === 0 ||
+    typeof config.replaceCustomProviderSettings !== 'function'
+  ) {
+    return;
+  }
+  const merged = (config.getLoadedSettings?.()?.merged ??
+    config.getSettings?.()) as { providers?: unknown } | undefined;
+  const existingProviders = isRecord(merged?.providers) ? merged.providers : {};
+  const entry = buildQwenSubscriptionProviderEntry(models);
+  await config.replaceCustomProviderSettings({
+    ...existingProviders,
+    [entry.providerId]: entry.value,
+  });
+}
+
 export async function handleWorkspaceModelProvidersReload(
   params: Record<string, unknown>,
   host: WorkspaceModelProvidersReloadHost,
@@ -64,22 +87,16 @@ export async function handleWorkspaceModelProvidersReload(
   let configsRefreshed = 0;
   let configsFailed = 0;
   let modelCatalogWarning: string | undefined;
+  let refreshedSubscriptionModels: readonly string[] | undefined;
 
-  let shouldRefreshSessionModelList = false;
   if (!subscriptionSignedOut && refreshModels) {
-    const subscriptionSession =
-      host.isSubscriptionSignedIn && host.refreshSubscriptionCatalog
-        ? undefined
-        : new QwenSubscriptionSession();
-    const isSignedIn = host.isSubscriptionSignedIn
-      ? host.isSubscriptionSignedIn()
-      : subscriptionSession!.isSignedIn();
-    if (isSignedIn) {
-      shouldRefreshSessionModelList = true;
+    const subscriptionSession = new QwenSubscriptionSession();
+    if (subscriptionSession.isSignedIn()) {
       try {
-        const catalog = host.refreshSubscriptionCatalog
-          ? await host.refreshSubscriptionCatalog()
-          : await subscriptionSession!.getModels();
+        const catalog = await subscriptionSession.getModels();
+        if (Array.isArray(catalog.models) && catalog.models.length > 0) {
+          refreshedSubscriptionModels = catalog.models;
+        }
         if (catalog.cached) {
           modelCatalogWarning = SUBSCRIPTION_MODELS_CACHED;
         }
@@ -99,19 +116,23 @@ export async function handleWorkspaceModelProvidersReload(
     if (!config) continue;
 
     if (subscriptionSignedOut) {
-      if (!isSubscriptionSession(config)) continue;
+      const isSub = isSubscriptionSession(config);
       try {
-        await host.cancelActiveTurn?.(sessionId);
-        await host.stopBackgroundTasks?.(sessionId);
+        if (isSub) {
+          await host.cancelActiveTurn?.(sessionId);
+          await host.stopBackgroundTasks?.(sessionId);
+        }
         await config.reloadModelConfigFromDisk();
         await config
           .getModelProviderManager?.()
           ?.listModels({ skipCache: true })
           .catch(() => undefined);
-        host.emitModelUpdate?.(sessionId, {
-          currentModelId: config.getModel?.() ?? '',
-          subscriptionSignedOut: true,
-        });
+        if (isSub) {
+          host.emitModelUpdate?.(sessionId, {
+            currentModelId: config.getModel?.() ?? '',
+            subscriptionSignedOut: true,
+          });
+        }
         configsRefreshed += 1;
       } catch {
         configsFailed += 1;
@@ -122,7 +143,13 @@ export async function handleWorkspaceModelProvidersReload(
     const previousModel = config.getModel?.();
     try {
       await config.reloadModelConfigFromDisk();
-      if (shouldRefreshSessionModelList) {
+      if (refreshedSubscriptionModels) {
+        await applyRefreshedSubscriptionModels(
+          config,
+          refreshedSubscriptionModels,
+        );
+      }
+      if (refreshModels) {
         await config
           .getModelProviderManager?.()
           ?.listModels({ skipCache: true })
