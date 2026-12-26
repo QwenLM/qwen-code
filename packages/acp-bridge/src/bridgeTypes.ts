@@ -623,6 +623,8 @@ export interface BridgeRestoreSessionRequest {
   promptReconciliationTarget?: SessionPromptReconciliationTarget;
   /** Load-only live-turn replay projection; defaults to the complete journal. */
   liveReplayMode?: LiveReplayMode;
+  /** Hold recovered-shell report markers until the caller confirms delivery. */
+  deferShellAck?: boolean;
   /** Load response projection for durable replay; defaults to full. */
   compactedReplayMode?: LiveReplayMode;
   /** Keep inherited fork records as model context without replaying them. */
@@ -2357,6 +2359,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * session is already live in this daemon.
    */
   loadSession(req: BridgeRestoreSessionRequest): Promise<BridgeRestoredSession>;
+
+  /** Confirm a deferred load delivered its recovered-shell notices. */
+  ackRecoveredShells?(sessionId: string): Promise<void>;
 
   /**
    * Resume an existing persisted session without requesting history replay.

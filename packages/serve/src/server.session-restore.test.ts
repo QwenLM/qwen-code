@@ -229,6 +229,7 @@ describe('createServeApp', () => {
           sessionId: 'persisted-page',
           workspaceCwd: WS_BOUND,
           historyReplay: 'response',
+          deferShellAck: true,
           historyPageSize: 100,
         },
       ]);
@@ -253,6 +254,7 @@ describe('createServeApp', () => {
           sessionId: 'persisted-summary',
           workspaceCwd: WS_BOUND,
           historyReplay: 'response',
+          deferShellAck: true,
           liveReplayMode: 'summary',
         },
       ]);
@@ -379,7 +381,9 @@ describe('createServeApp', () => {
           {
             sessionId: 'persisted-1',
             workspaceCwd: WS_BOUND,
-            ...(action === 'load' ? { historyReplay: 'response' } : {}),
+            ...(action === 'load'
+              ? { historyReplay: 'response', deferShellAck: true }
+              : {}),
           },
         ]);
       }
@@ -450,7 +454,9 @@ describe('createServeApp', () => {
               deferRestoreAskUserQuestionPrompt: true,
               sourceType: 'channel',
               sourceId: 'telegram',
-              ...(action === 'load' ? { historyReplay: 'response' } : {}),
+              ...(action === 'load'
+                ? { historyReplay: 'response', deferShellAck: true }
+                : {}),
             },
           ]);
         } finally {
@@ -489,7 +495,9 @@ describe('createServeApp', () => {
               deferRestoreAskUserQuestionPrompt: true,
               sourceType: 'channel',
               sourceId: 'telegram',
-              ...(action === 'load' ? { historyReplay: 'response' } : {}),
+              ...(action === 'load'
+                ? { historyReplay: 'response', deferShellAck: true }
+                : {}),
             },
           ]);
         } finally {
@@ -754,6 +762,7 @@ describe('createServeApp', () => {
           sessionId: 'persisted-approval',
           workspaceCwd: WS_BOUND,
           historyReplay: 'response',
+          deferShellAck: true,
         },
       ]);
     });
@@ -785,6 +794,7 @@ describe('createServeApp', () => {
           sessionId: 'persisted-2',
           workspaceCwd: WS_BOUND,
           historyReplay: 'response',
+          deferShellAck: true,
         },
       ]);
     });
@@ -821,6 +831,7 @@ describe('createServeApp', () => {
           sessionId: 'persisted-partial',
           workspaceCwd: realpathSync.native(process.cwd()),
           historyReplay: 'response',
+          deferShellAck: true,
         },
       ]);
     });
@@ -1078,7 +1089,9 @@ describe('createServeApp', () => {
           {
             sessionId: 'persisted-1',
             workspaceCwd: realpathSync.native(process.cwd()),
-            ...(action === 'load' ? { historyReplay: 'response' } : {}),
+            ...(action === 'load'
+              ? { historyReplay: 'response', deferShellAck: true }
+              : {}),
             clientId: 'client-1',
           },
         ]);
@@ -1436,6 +1449,7 @@ describe('createServeApp', () => {
           sessionId: 'persisted-secondary',
           workspaceCwd: WS_DIFFERENT,
           historyReplay: 'response',
+          deferShellAck: true,
         },
       ]);
     });
@@ -1580,6 +1594,7 @@ describe('createServeApp', () => {
           sessionId: 'concurrent-restore',
           workspaceCwd: WS_DIFFERENT,
           historyReplay: 'response',
+          deferShellAck: true,
         },
       ]);
       expect(secondaryBridge.killCalls).toEqual([

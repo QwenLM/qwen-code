@@ -4,25 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { BridgeEvent, EventBus } from '../eventBus.js';
-
-function isRecoveredShellNotice(event: Omit<BridgeEvent, 'id' | 'v'>): boolean {
-  const data = event.data as
-    | {
-        update?: {
-          _meta?: {
-            source?: unknown;
-            backgroundTask?: { displayOnly?: unknown };
-          };
-        };
-      }
-    | undefined;
-  const meta = data?.update?._meta;
-  return (
-    meta?.source === 'background_task_completed' &&
-    meta.backgroundTask?.displayOnly === true
-  );
-}
+import type { EventBus } from '../eventBus.js';
+import { isRecoveredShellNotice } from './recovered-shell-ack.js';
 
 export function transferRacedEvents(
   source: EventBus,

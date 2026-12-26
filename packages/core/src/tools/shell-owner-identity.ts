@@ -134,14 +134,11 @@ function resolveRootAgentCallId(
   return undefined;
 }
 
-export async function shellOwnerIdentity(
-  config: Config,
-): Promise<ShellOwnerIdentity> {
+export function shellOwnerIdentityBase(config: Config): ShellOwnerIdentity {
   const ownerAgentId = getCurrentAgentId();
   if (!ownerAgentId) return {};
   let ownerPromptId: string | undefined;
   let ownerCallId: string | undefined;
-  let ownerRecordUuid: string | undefined;
   try {
     const sessionId = config.getSessionId();
     try {
@@ -164,22 +161,6 @@ export async function shellOwnerIdentity(
     } catch (error) {
       debugLogger.debug('Could not resolve owner call id', error);
     }
-    if (ownerCallId) {
-      try {
-        const records = await config
-          .getChatRecordingService?.()
-          ?.readActiveTranscriptChain?.();
-        if (records) {
-          ownerRecordUuid = findDelegatingRecordUuid(
-            records,
-            ownerCallId,
-            ownerPromptId,
-          );
-        }
-      } catch (error) {
-        debugLogger.debug('Could not resolve owner record uuid', error);
-      }
-    }
   } catch (error) {
     debugLogger.debug('Could not resolve shell owner identity', error);
   }
@@ -187,6 +168,28 @@ export async function shellOwnerIdentity(
     ownerAgentId,
     ...(ownerPromptId ? { ownerPromptId } : {}),
     ...(ownerCallId ? { ownerCallId } : {}),
-    ...(ownerRecordUuid ? { ownerRecordUuid } : {}),
   };
+}
+
+export async function shellOwnerIdentity(
+  config: Config,
+  owner: ShellOwnerIdentity = shellOwnerIdentityBase(config),
+): Promise<ShellOwnerIdentity> {
+  if (!owner.ownerCallId) return owner;
+  try {
+    const records = await config
+      .getChatRecordingService?.()
+      ?.readActiveTranscriptChain?.();
+    if (records) {
+      const ownerRecordUuid = findDelegatingRecordUuid(
+        records,
+        owner.ownerCallId,
+        owner.ownerPromptId,
+      );
+      if (ownerRecordUuid) return { ...owner, ownerRecordUuid };
+    }
+  } catch (error) {
+    debugLogger.debug('Could not resolve owner record uuid', error);
+  }
+  return owner;
 }

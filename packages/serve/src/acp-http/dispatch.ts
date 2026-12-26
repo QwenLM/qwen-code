@@ -2332,7 +2332,7 @@ export class AcpDispatcher {
               // the standard also expects top-level models/modes objects.
               const models = this.extractModelState(configOptions);
               const modes = this.extractModeState(configOptions);
-              this.replyOwnership(
+              void this.replyOwnership(
                 conn,
                 id,
                 {
@@ -2580,6 +2580,7 @@ export class AcpDispatcher {
                         workspaceCwd: cwd,
                         clientId: conn.clientId,
                         historyReplay: 'response',
+                        deferShellAck: true,
                         ...(approvalMode !== undefined ? { approvalMode } : {}),
                         ...restoreMetadata,
                       })
@@ -2719,7 +2720,7 @@ export class AcpDispatcher {
                 }
                 return;
               }
-              this.replyOwnership(
+              const delivery = this.replyOwnership(
                 conn,
                 id,
                 {
@@ -2768,6 +2769,18 @@ export class AcpDispatcher {
                 },
                 ownership,
               );
+              if (method === 'session/load') {
+                void delivery.then(
+                  (outcome) => {
+                    if (outcome === 'delivered') {
+                      void sessionRuntime.bridge.ackRecoveredShells?.(
+                        restored.sessionId,
+                      );
+                    }
+                  },
+                  () => undefined,
+                );
+              }
             } catch (error) {
               ownership.discarded();
               throw error;
@@ -3065,7 +3078,7 @@ export class AcpDispatcher {
               assertGenerationOpen?.();
               const models = this.extractModelState(configOptions);
               const modes = this.extractModeState(configOptions);
-              this.replyOwnership(
+              void this.replyOwnership(
                 conn,
                 id,
                 {
@@ -6770,8 +6783,8 @@ export class AcpDispatcher {
     id: JsonRpcId,
     result: unknown,
     receipt: DeliveryReceipt,
-  ): void {
-    void this.replyConn(conn, id, result, receipt);
+  ): Promise<DeliveryResult> {
+    return this.replyConn(conn, id, result, receipt);
   }
 
   private replySession(

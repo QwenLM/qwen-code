@@ -14,7 +14,10 @@ import * as childProcess from 'node:child_process';
 import type { Config } from '../config/config.js';
 import { isTopLevelSession } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
-import { shellOwnerIdentity } from './shell-owner-identity.js';
+import {
+  shellOwnerIdentity,
+  shellOwnerIdentityBase,
+} from './shell-owner-identity.js';
 import {
   runningShellGuidance,
   statusFileGuidance,
@@ -5004,6 +5007,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     entryAc.signal.addEventListener('abort', () => void cancelChild(), {
       once: true,
     });
+    const owner = shellOwnerIdentityBase(this.config);
     const entry: ShellTaskRegistration = {
       shellId,
       // Use `commandToExecute` (post-co-author transform) so the registry
@@ -5015,6 +5019,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? { description: this.params.description.trim() }
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
+      ...owner,
       cwd,
       pid: result.pid,
       status: 'running',
@@ -5218,8 +5223,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
     }
     promoteReason?.onRegistered?.(shellId);
 
-    const owner = await shellOwnerIdentity(this.config);
-    if (owner.ownerAgentId) registry.setOwnerIdentity(shellId, owner);
+    const resolvedOwner = await shellOwnerIdentity(this.config, owner);
+    if (resolvedOwner.ownerRecordUuid && !owner.ownerRecordUuid) {
+      registry.setOwnerIdentity(shellId, resolvedOwner);
+    }
 
     // Build the model-facing status line based on whether the settle
     // was observed synchronously (i.e. the child has exited). Branch

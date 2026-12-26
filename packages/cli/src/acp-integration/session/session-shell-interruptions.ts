@@ -6,6 +6,12 @@
 
 export type MovedShellInterruptionReason = 'session_dispose';
 
+export function shutdownInterruptionReason(
+  prepared: boolean,
+): 'daemon_shutdown' | 'session_dispose' {
+  return prepared ? 'daemon_shutdown' : 'session_dispose';
+}
+
 export interface MovedShellMoveState {
   shellId?: string;
   stopRequested?: true;

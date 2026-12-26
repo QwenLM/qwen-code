@@ -17,9 +17,44 @@ import {
   runWithAgentLaunchPromptId,
 } from '../agents/runtime/agent-context.js';
 import type { Config } from '../config/config.js';
-import { shellOwnerIdentity } from './shell-owner-identity.js';
+import {
+  shellOwnerIdentity,
+  shellOwnerIdentityBase,
+} from './shell-owner-identity.js';
 
 describe('shellOwnerIdentity', () => {
+  it('resolves synchronous owner fields without reading the transcript', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'shell-owner-'));
+    try {
+      writeAgentMeta(getAgentMetaPath(projectDir, 'sess-1', 'agent-a'), {
+        agentId: 'agent-a',
+        agentType: 'general-purpose',
+        description: 'delegate',
+        parentSessionId: 'sess-1',
+        toolUseId: 'call_agent',
+        rootPromptId: 'sess-1########2',
+        parentAgentId: null,
+        createdAt: new Date().toISOString(),
+      });
+      const config = {
+        getSessionId: () => 'sess-1',
+        storage: { getProjectDir: () => projectDir },
+      } as unknown as Config;
+      const identity = await runWithAgentContext('agent-a', () =>
+        runWithAgentLaunchPromptId('sess-1', 'sess-1########2', () =>
+          Promise.resolve(shellOwnerIdentityBase(config)),
+        ),
+      );
+      expect(identity).toEqual({
+        ownerAgentId: 'agent-a',
+        ownerPromptId: 'sess-1########2',
+        ownerCallId: 'call_agent',
+      });
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
   it('captures the delegating assistant record uuid', async () => {
     const projectDir = await mkdtemp(join(tmpdir(), 'shell-owner-'));
     try {

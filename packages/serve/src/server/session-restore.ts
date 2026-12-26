@@ -1130,6 +1130,7 @@ export async function restoreSessionCore(options: {
                   : {}),
                 ...(initialCwd !== undefined ? { initialCwd } : {}),
                 historyReplay: 'response',
+                deferShellAck: true,
                 ...(historyPageSize !== undefined ? { historyPageSize } : {}),
                 ...(liveReplayMode !== undefined ? { liveReplayMode } : {}),
                 ...(compactedReplayMode !== undefined
@@ -1434,6 +1435,14 @@ export async function restoreSessionCore(options: {
       ),
       restoredFollowupSuggestion,
     );
+    if (action === 'load') {
+      if (isCancelled()) {
+        await cleanupRestoredSession();
+        return { kind: 'cancelled' };
+      }
+      const ack = runtime.bridge.ackRecoveredShells?.(session.sessionId);
+      if (ack) void ack.catch(() => undefined);
+    }
     return { kind: 'restored', session: responseSession };
   } finally {
     sessionIdReservation?.release();

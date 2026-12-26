@@ -655,6 +655,14 @@ export class EventBus {
     return this.nextId - 1;
   }
 
+  /** Whether a subscriber resuming from `lastEventId` can replay every miss. */
+  canReplayFrom(lastEventId: number): boolean {
+    if (this.closed || lastEventId >= this.nextId) return false;
+    const earliestInRing = this.ring[0]?.event.id;
+    if (earliestInRing === undefined) return lastEventId >= this.nextId - 1;
+    return earliestInRing <= lastEventId + 1;
+  }
+
   /** Same-epoch source boundary, including filtering that did not assign an ID. */
   get replayProjectionWatermark(): number {
     return this.projectionWatermark;

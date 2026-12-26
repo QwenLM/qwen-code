@@ -7,10 +7,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
+import type { BridgeEvent } from '../eventBus.js';
 import type { ChannelFactory } from '../channel/channel.js';
 import { createInMemoryChannel } from '../channel/inMemoryChannel.js';
 import { FakeAgent, makeBridge, WS_A } from '../internal/testUtils.js';
 import { deferred } from '../internal/bridge-test-helpers.js';
+import { includeRecoveredShellNotices } from './recovered-shell-ack.js';
 
 function makeConnectedFactory(
   handleSetup: (conn: AgentSideConnection, agent: FakeAgent) => void,
@@ -117,6 +119,30 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     });
     expect(retry.attached).toBe(true);
     expect(retry.lastEventId).toBe(0);
+
+    const aborted = new AbortController();
+    aborted.abort();
+    const abortedIterator = bridge
+      .subscribeEvents(retry.sessionId, {
+        lastEventId: 0,
+        signal: aborted.signal,
+      })
+      [Symbol.asyncIterator]();
+    await abortedIterator.next();
+    const staleEpochIterator = bridge
+      .subscribeEvents(retry.sessionId, {
+        lastEventId: 0,
+        epoch: 'stale-epoch',
+      })
+      [Symbol.asyncIterator]();
+    await staleEpochIterator.next();
+    expect(
+      fakeAgent.extMethodCalls.filter(
+        (call) =>
+          call.method ===
+          SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
+      ),
+    ).toHaveLength(0);
 
     const event = await firstEvent(
       bridge,
@@ -263,5 +289,142 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       params: { sessionId: 'raced-stream-load' },
     });
     await bridge.shutdown();
+  });
+
+  it('defers load shell acknowledgements until the caller confirms delivery', async () => {
+    let fakeAgent!: FakeAgent;
+    const factory = makeConnectedFactory(
+      (_connected, agent) => {
+        fakeAgent = agent;
+      },
+      {
+        loadSessionImpl: async () => ({}),
+      },
+    );
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      maxSessions: 5,
+      channelFactory: factory,
+    });
+
+    const loaded = await bridge.loadSession({
+      sessionId: 'deferred-ack-load',
+      workspaceCwd: WS_A,
+      deferShellAck: true,
+    });
+    const ackCalls = () =>
+      fakeAgent.extMethodCalls.filter(
+        (call) =>
+          call.method ===
+          SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
+      );
+    expect(ackCalls()).toHaveLength(0);
+
+    await bridge.ackRecoveredShells?.(loaded.sessionId);
+    expect(ackCalls()).toEqual([
+      {
+        method: SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
+        params: { sessionId: 'deferred-ack-load' },
+      },
+    ]);
+    await bridge.shutdown();
+  });
+
+  it('acks only the recovered notices a warm load actually returns', async () => {
+    let conn!: AgentSideConnection;
+    let fakeAgent!: FakeAgent;
+    const factory = makeConnectedFactory(
+      (connected, agent) => {
+        conn = connected;
+        fakeAgent = agent;
+      },
+      {
+        resumeSessionImpl: async (p) => {
+          await conn.sessionUpdate({
+            sessionId: p.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'warm notice' },
+              _meta: {
+                source: 'background_task_completed',
+                backgroundTask: {
+                  taskId: 'bg_aaaa0001',
+                  kind: 'shell',
+                  status: 'cancelled',
+                  displayOnly: true,
+                },
+              },
+            },
+          });
+          return { modes: null };
+        },
+      },
+    );
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      maxSessions: 5,
+      channelFactory: factory,
+    });
+
+    await bridge.resumeSession({
+      sessionId: 'warm-ack-load',
+      workspaceCwd: WS_A,
+    });
+    await bridge.loadSession({
+      sessionId: 'warm-ack-load',
+      workspaceCwd: WS_A,
+    });
+    expect(fakeAgent.extMethodCalls).toContainEqual({
+      method: SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
+      params: { sessionId: 'warm-ack-load', taskIds: ['bg_aaaa0001'] },
+    });
+    await bridge.shutdown();
+  });
+
+  it('keeps live recovered notices that the transcript page does not carry', () => {
+    const notice = {
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'pending notice' },
+          _meta: {
+            source: 'background_task_completed',
+            backgroundTask: {
+              taskId: 'bg_bbbb0002',
+              kind: 'shell',
+              status: 'cancelled',
+              displayOnly: true,
+            },
+          },
+        },
+      },
+    } satisfies BridgeEvent;
+    const recorded = {
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'recorded notice' },
+          _meta: {
+            source: 'background_task_completed',
+            backgroundTask: {
+              taskId: 'bg_bbbb0001',
+              kind: 'shell',
+              status: 'cancelled',
+              displayOnly: true,
+            },
+          },
+        },
+      },
+    } satisfies BridgeEvent;
+    const modLog = { v: 1, type: 'mod_log', data: {} } satisfies BridgeEvent;
+    expect(
+      includeRecoveredShellNotices([recorded, notice, modLog], [recorded]).map(
+        (event) => event.type,
+      ),
+    ).toEqual(['session_update', 'mod_log']);
   });
 });

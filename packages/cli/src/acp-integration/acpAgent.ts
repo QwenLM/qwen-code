@@ -303,7 +303,8 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
 import type { InterruptedShellNotice } from './session/interrupted-shells.js';
-import { flushInterruptedShellReported } from './session/recovered-shell-reports.js';
+import { flushRecoveredShellReports } from './session/recovered-shell-reports.js';
+import { shutdownInterruptionReason } from './session/session-shell-interruptions.js';
 import {
   LOAD_RESPONSE_FRAME_MARGIN_BYTES,
   UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
@@ -4159,6 +4160,7 @@ class QwenAgent implements Agent {
     ApprovalMode
   >();
   private managedShuttingDown = false;
+  private shutdownPrepared = false;
   private workflowAncestorTrustConnected = true;
   private readonly workflowAncestorTrustCwdEpochs = new WeakMap<
     Config,
@@ -4369,6 +4371,8 @@ class QwenAgent implements Agent {
       throw new Error('Managed shutdown requires a trusted private parent');
     }
     this.managedShuttingDown = true;
+    const daemonShutdown = this.shutdownPrepared;
+    const reason = shutdownInterruptionReason(daemonShutdown);
     for (const generation of this.generationControllers.values()) {
       generation.controller.abort();
     }
@@ -4381,7 +4385,7 @@ class QwenAgent implements Agent {
     const configs = new Set<Config>([this.config, ...this.initializingConfigs]);
     for (const session of this.sessions.values()) {
       try {
-        session.beginCloseIfAvailable();
+        session.beginCloseIfAvailable(daemonShutdown ? 'gate' : undefined);
       } catch (error) {
         debugLogger.debug(
           `Session ${session.getId()} admission close during managed shutdown failed: ${
@@ -4406,7 +4410,7 @@ class QwenAgent implements Agent {
     const configList = [...configs];
     const writerTerminals: Array<Promise<void>> = [];
     for (const config of configList) {
-      config.getBackgroundShellRegistry?.()?.abortAll?.('daemon_shutdown');
+      config.getBackgroundShellRegistry?.()?.abortAll?.(reason);
       // A Managed session's Runtime worker stops before its log is handed
       // off, so no call outlives the log; other writers close at once.
       if (config.getSessionExecutionEngine?.() === 'managed') {
@@ -10774,6 +10778,7 @@ class QwenAgent implements Agent {
       }
       if (method === PREPARE_SHUTDOWN_EXT_METHOD) {
         this.managedShuttingDown = true;
+        this.shutdownPrepared = true;
         for (const owner of this.sessions.values()) {
           owner
             .getConfig()
@@ -15440,18 +15445,15 @@ class QwenAgent implements Agent {
         );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        const config = this.sessions
-          .get(normalizeSessionIdForLookup(sessionId))
-          ?.getConfig();
         return {
-          flushed: config ? await flushInterruptedShellReported(config) : 0,
+          flushed: await flushRecoveredShellReports(
+            params['sessionId'],
+            params['taskIds'],
+            (sessionId) =>
+              this.sessions
+                .get(normalizeSessionIdForLookup(sessionId))
+                ?.getConfig(),
+          ),
         };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionFeedback: {

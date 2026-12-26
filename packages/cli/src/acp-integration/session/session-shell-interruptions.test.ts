@@ -8,11 +8,17 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   movedShellInterruptionReason,
   requestMovedShellCancel,
+  shutdownInterruptionReason,
   stopMovedShell,
   type MovedShellMoveState,
 } from './session-shell-interruptions.js';
 
 describe('session shell interruption helpers', () => {
+  it('keeps unprepared shutdowns distinct from daemon shutdown', () => {
+    expect(shutdownInterruptionReason(true)).toBe('daemon_shutdown');
+    expect(shutdownInterruptionReason(false)).toBe('session_dispose');
+  });
+
   it('maps only a real closing state to session_dispose', () => {
     expect(movedShellInterruptionReason(true, true)).toBe('session_dispose');
     expect(movedShellInterruptionReason(true, false)).toBeUndefined();

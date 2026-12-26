@@ -156,7 +156,13 @@ import {
 } from '../replay/compactionEngine.js';
 import { buildSessionEventBus } from './session-event-bus.js';
 import { transferRacedEvents } from './raced-restore-events.js';
-import { ackShells, ackShellsOnSubscribe } from './recovered-shell-ack.js';
+import {
+  ackDeferredShells,
+  ackLoadedShells,
+  ackShells,
+  ackShellsOnSubscribe,
+  includeRecoveredShellNotices,
+} from './recovered-shell-ack.js';
 import {
   attachPromptTerminalReconciliation,
   createPromptSettledCloseController,
@@ -8191,11 +8197,8 @@ export function createSessionControlPlane(
           : {}),
       };
     }
-    return {
-      lastEventId: resumeCursor ?? snapshot.lastEventId,
-      eventEpoch,
-      ...replayStatus,
-    };
+    const lastEventId = resumeCursor ?? snapshot.lastEventId;
+    return { lastEventId, eventEpoch, ...replayStatus };
   };
 
   const restoredArtifactSnapshotFromState = (
@@ -8426,11 +8429,13 @@ export function createSessionControlPlane(
               compactedReplay = [...compactedReplay, turnErrorEvent];
             }
           }
-          const liveJournal = (
+          const liveJournal = includeRecoveredShellNotices(
             liveReplayMode === 'summary'
               ? entry.events.liveJournalSnapshot('summary')
-              : lifecycleSnapshot?.liveJournal
-          )?.filter((event) => event.type === 'mod_log');
+              : lifecycleSnapshot?.liveJournal,
+            compactedReplay,
+            lifecycleSnapshot?.compactedTurns,
+          );
           const lifecycleReplay: BridgeEvent[] = [];
           let lifecycleReplayIncomplete =
             lifecycleSnapshot === undefined ||
@@ -8482,7 +8487,7 @@ export function createSessionControlPlane(
           return attachFastPath.markCacheableReplay(
             {
               compactedReplay,
-              liveJournal: liveJournal ?? [],
+              liveJournal,
               lifecycleReplay,
               lifecycleReplayIncomplete,
               lastEventId,
@@ -8854,6 +8859,7 @@ export function createSessionControlPlane(
         `Invalid approvalMode: ${JSON.stringify(req.approvalMode)}`,
       );
     }
+    const resume = action === 'resume';
     const historyReplay =
       action === 'load' ? (req.historyReplay ?? 'stream') : 'stream';
     const historyPageSize =
@@ -8947,6 +8953,7 @@ export function createSessionControlPlane(
         throw error;
       }
       const { artifacts: existingArtifacts, historyAnchorRecordId } = tail;
+      await ackLoadedShells(existing, action, replayFields, req.deferShellAck);
       return {
         sessionId: existing.sessionId,
         workspaceCwd: existing.workspaceCwd,
@@ -9723,7 +9730,7 @@ export function createSessionControlPlane(
       if (racedEntry) {
         assertAttachableSessionEntry(req.sessionId, racedEntry);
         transferRacedEvents(restoreEvents, racedEntry, action, historyReplay);
-        racedEntry.resumeFromZero ||= action === 'resume';
+        racedEntry.resumeFromZero ||= resume;
         restoreEvents.close();
         // Self + any coalescers we accumulated while the restore was
         // in flight. Coalescers must not bump attachCount themselves
@@ -9809,7 +9816,7 @@ export function createSessionControlPlane(
         // A restore that raced another registration attaches to the live
         // entry; carry the same early artifact snapshot as a fresh restore.
         const racedArtifacts = await racedEntry.artifacts.listRestored();
-        await ackShells(racedEntry, ci?.connection, action);
+        await ackShells(racedEntry, ci?.connection, action, req.deferShellAck);
         return {
           sessionId: racedEntry.sessionId,
           workspaceCwd: racedEntry.workspaceCwd,
@@ -9832,12 +9839,7 @@ export function createSessionControlPlane(
             ? { backgroundTurn: racedEntry.backgroundTurn }
             : {}),
           ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
-          ...replayFieldsFor(
-            racedEntry,
-            action,
-            liveReplayMode,
-            action === 'resume',
-          ),
+          ...replayFieldsFor(racedEntry, action, liveReplayMode, resume),
         };
       }
 
@@ -9877,7 +9879,7 @@ export function createSessionControlPlane(
       }
       Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
       hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
-      entry.resumeFromZero = action === 'resume';
+      entry.resumeFromZero = resume;
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
       }
@@ -9938,9 +9940,7 @@ export function createSessionControlPlane(
             !deferArtifactWorkspace &&
             (restoredArtifactSnapshot === undefined || artifactRestoreFailed),
         });
-        for (const event of pendingLiveEvents) {
-          entry.events.publish(event);
-        }
+        for (const event of pendingLiveEvents) entry.events.publish(event);
         await seedUpdates;
         if (
           historyPageSize !== undefined &&
@@ -10042,9 +10042,9 @@ export function createSessionControlPlane(
         ...(entry.backgroundTurn
           ? { backgroundTurn: entry.backgroundTurn }
           : {}),
-        ...replayFieldsFor(entry, action, liveReplayMode, action === 'resume'),
+        ...replayFieldsFor(entry, action, liveReplayMode, resume),
       };
-      await ackShells(entry, entry.connection, action);
+      await ackShells(entry, entry.connection, action, req.deferShellAck);
       return attachPromptTerminalReconciliation(
         restored,
         promptTerminalReconciliation,
@@ -13094,6 +13094,8 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       return [...entry.pendingPermissionIds];
     },
+
+    ackRecoveredShells: (sessionId) => ackDeferredShells(byId.get(sessionId)),
 
     getSessionEventEpoch(sessionId) {
       const entry = byId.get(sessionId);
@@ -18736,6 +18738,7 @@ export function createSessionControlPlane(
     shutdown(options) {
       if (shutdownPromise) return shutdownPromise;
       const shutdownReason = options?.reason ?? 'daemon_shutdown';
+      const daemonShutdown = shutdownReason === 'daemon_shutdown';
       const promptMessage = {
         daemon_shutdown: 'daemon shut down before the prompt completed',
         workspace_removed: 'workspace was removed before the prompt completed',
@@ -18853,9 +18856,7 @@ export function createSessionControlPlane(
           ),
         );
         const teardownResults = await Promise.allSettled([
-          ...channels.map((ci) =>
-            harness.terminate(ci, shutdownReason === 'daemon_shutdown'),
-          ),
+          ...channels.map((ci) => harness.terminate(ci, daemonShutdown)),
           ...entries.map((entry) => entry.attachments.close()),
           ...inFlightSessionAwaits,
           ...inFlightRestoreAwaits,
