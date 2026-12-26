@@ -240,7 +240,13 @@ test(
     mkdirSync(bin);
     writeFileSync(
       join(bin, 'npm'),
-      ['#!/bin/sh', 'printf "npm %s\\n" "$*" >> "$STUB_CALLS"'].join('\n'),
+      [
+        '#!/bin/sh',
+        'printf "npm %s\\n" "$*" >> "$STUB_CALLS"',
+        'if [ -n "${STUB_VITEST_DURATION:-}" ]; then',
+        '  printf "> @test/alpha@1.0.0 test:ci\\n   Duration  %s (tests 1.0s)\\n" "$STUB_VITEST_DURATION"',
+        'fi',
+      ].join('\n'),
     );
     chmodSync(join(bin, 'npm'), 0o755);
 
@@ -404,8 +410,10 @@ test(
       ]);
 
       // 5. Affected-tests selected files: 1 file across 2 shards -> shard 1/2
-      // runs the single workspace-relative file WITHOUT --shard=1/2; shard 2/2
-      // succeeds cleanly without calling npm! Extra tests stay preserved.
+      // runs the single workspace-relative file WITHOUT --shard=1/2 and records
+      // Vitest duration in GITHUB_STEP_SUMMARY via report_workspace_times;
+      // shard 2/2 succeeds cleanly without calling npm! Extra tests stay preserved.
+      const selectedSummary = join(dir, 'selected-summary.md');
       const selShard1 = runLane(
         'sel-shard1',
         {
@@ -413,6 +421,8 @@ test(
           QWEN_CI_AFFECTED_WORKSPACES: 'packages/alpha',
           QWEN_CI_AFFECTED_TESTS_FILE: affectedFile,
           QWEN_CI_EXTRA_TESTS: 'packages/beta:src/b.test.ts',
+          GITHUB_STEP_SUMMARY: selectedSummary,
+          STUB_VITEST_DURATION: '4.21s',
         },
         '--shard=1/2',
       );
@@ -428,6 +438,11 @@ test(
           'npm run test:ci --workspace=packages/beta -- src/b.test.ts --shard=1/2 --passWithNoTests --retry=2',
         ),
         `extra_tests missing on shard1: ${JSON.stringify(selShard1.calls)}`,
+      );
+      assert.equal(existsSync(selectedSummary), true);
+      assert.match(
+        readFileSync(selectedSummary, 'utf8'),
+        /\| `@test\/alpha` \| 4\.21s \|/,
       );
 
       const selShard2 = runLane(
@@ -483,14 +498,37 @@ test('ci.yml enforces Wave 2 wiring and security boundaries', () => {
   assert.ok(ci.includes("- name: 'Record workspace test cache'"));
   assert.ok(ci.includes("- name: 'Save workspace test cache'"));
   assert.ok(ci.includes("- name: 'Select affected unit tests'"));
-  // The compare fallback must never hand the selector `[]`: an empty file list
-  // is a *successful* selection of zero tests, which resolve-affected-shard
-  // maps to skippedEmpty, so the lane exits 0 without running a suite. Hence
-  // block-scoped: classify_pr's own `else [] end` is safe and must stay.
+  // Defense-in-depth: select-affected-tests.mjs already fails closed on `[]`
+  // (`empty changed file list`), and the jq `error(...)` guard rejects
+  // non-ancestor compares explicitly before invoking the selector. Keep this
+  // check block-scoped so classify_pr's own `else [] end` stays untouched.
   const selectIdx = ci.indexOf("- name: 'Select affected unit tests'");
   const selectBlock = ci.slice(selectIdx, ci.indexOf('- name:', selectIdx + 1));
   assert.ok(selectBlock.includes('else error('));
   assert.ok(!selectBlock.includes('else [] end'));
+  // Restore & save workspace test cache must use a workspace-relative path
+  // (so actions/cache v4 hashes identically across runner slots) and a v2
+  // cross-arch key (omitting runner.arch so ARM64 main warms X64 PRs).
+  const restoreIdx = ci.indexOf("- name: 'Restore workspace test cache'");
+  const restoreBlock = ci.slice(
+    restoreIdx,
+    ci.indexOf('- name:', restoreIdx + 1),
+  );
+  assert.ok(restoreBlock.includes("path: '.qwen-unit-test-cache/passed.json'"));
+  assert.ok(
+    restoreBlock.includes(
+      "key: 'qwen-unit-test-cache-v2-${{ runner.os }}-shard-",
+    ),
+  );
+  assert.ok(!restoreBlock.includes('runner.temp'));
+  assert.ok(!restoreBlock.includes('runner.arch'));
+  // Record workspace test cache must pass UNIT_TEST_SHARD and write to the
+  // workspace-relative cache path.
+  const recordIdx = ci.indexOf("- name: 'Record workspace test cache'");
+  const recordBlock = ci.slice(recordIdx, ci.indexOf('- name:', recordIdx + 1));
+  assert.ok(recordBlock.includes("UNIT_TEST_SHARD: '${{ matrix.shard }}/2'"));
+  assert.ok(recordBlock.includes('.qwen-unit-test-cache/passed.json'));
+  assert.ok(!recordBlock.includes('RUNNER_TEMP'));
   // Save workspace test cache must be restricted to push on refs/heads/main.
   const saveIdx = ci.indexOf("- name: 'Save workspace test cache'");
   const saveBlock = ci.slice(saveIdx, saveIdx + 500);
@@ -499,6 +537,12 @@ test('ci.yml enforces Wave 2 wiring and security boundaries', () => {
       "github.event_name == 'push' && github.ref == 'refs/heads/main'",
     ),
   );
+  assert.ok(saveBlock.includes("path: '.qwen-unit-test-cache/passed.json'"));
+  assert.ok(
+    saveBlock.includes("key: 'qwen-unit-test-cache-v2-${{ runner.os }}-shard-"),
+  );
+  assert.ok(!saveBlock.includes('runner.temp'));
+  assert.ok(!saveBlock.includes('runner.arch'));
   for (const list of ['HELPER_TESTS_DEP_FREE', 'HELPER_TESTS']) {
     const match = new RegExp(`^ {2}${list}:\\s+'([^']+)'`, 'm').exec(ci);
     assert.ok(match, `${list} missing`);

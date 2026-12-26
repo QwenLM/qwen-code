@@ -155,6 +155,7 @@ run_suite() {
   }
   "$@" 2>&1 | tee "$log"
   rc="${PIPESTATUS[0]}"
+  report_workspace_times "$log"
   if [ "$rc" -ne 0 ] && [ "$RPC_RETRY" -gt 0 ] &&
     rpc_only_failure_text "$rc" < "$log"; then
     retry_rpc_suite "$log" "$@"
