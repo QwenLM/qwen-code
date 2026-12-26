@@ -5,6 +5,7 @@
  */
 
 import type { ChatCompressionInfo } from '@qwen-code/qwen-code-core/core/turn.js';
+import { formatCompressionTokenCount } from '../../ui/utils/compression-text.js';
 
 /** The notice shown when compaction ran before a model request. */
 export function formatCompressionDiagnostic(
@@ -24,13 +25,11 @@ export function formatCompressionDiagnostic(
   const warningSuffix = info.warning ? `\n⚠️ ${info.warning}` : '';
   // Estimated counts (#9309) get a '~' prefix so the notice doesn't read as an
   // API-reported figure on a different scale than a later banner.
-  const formatCount = (count?: number, isEstimated?: boolean) =>
-    count === undefined ? 'unknown' : isEstimated ? `~${count}` : String(count);
   return (
     `IMPORTANT: This conversation ${reasonClause}. ` +
     `A compressed context will be sent for future messages (compressed from: ` +
-    `${formatCount(info.originalTokenCount, info.originalTokenCountIsEstimated)} to ` +
-    `${formatCount(info.newTokenCount, info.newTokenCountIsEstimated)} tokens).` +
+    `${formatCompressionTokenCount(info.originalTokenCount, info.originalTokenCountIsEstimated)} to ` +
+    `${formatCompressionTokenCount(info.newTokenCount, info.newTokenCountIsEstimated)} tokens).` +
     warningSuffix
   );
 }
