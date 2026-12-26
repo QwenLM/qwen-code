@@ -32,8 +32,8 @@ function memory() {
       values.set(key, Buffer.from(bytes));
       return true;
     },
-    async get(key) {
-      return values.get(key);
+    async get(key, maxBytes) {
+      return values.get(key)?.subarray(0, maxBytes);
     },
     async list(prefix, cursor) {
       expect(prefix).toBe('snapshots/');
@@ -212,7 +212,7 @@ describe('scheduled backup loss protection', () => {
       const key = `snapshots/${latest.snapshotId}.enc`;
       expect(
         get.mock.calls.filter(([k]) => k.startsWith('snapshots/')),
-      ).toEqual([[key]]);
+      ).toEqual([[key, 8 * mib + 28 + 1]]);
       values.get(key)![0] ^= 1;
       await expect(
         service.createStream(stream(sample(1, 200)), protectedRun),
@@ -227,6 +227,45 @@ describe('scheduled backup loss protection', () => {
 });
 
 describe('BackupService streaming', () => {
+  it('honors cancellation during the final repository check', async () => {
+    const { service, store, values } = await setup();
+    const controller = new AbortController();
+    const get = store.get;
+    vi.spyOn(store, 'get').mockImplementation(async (...args) => {
+      const data = await get(...args);
+      if (args[0] === header && values.size === 2) controller.abort();
+      return data;
+    });
+    await expect(
+      service.createStream(stream(sample(1, 1)), {
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(await service.list()).toEqual([]);
+  });
+
+  it('bounds reads and detects trailing bytes on a one-byte file', async () => {
+    const { service, store, values, recovery } = await setup();
+    const get = vi.spyOn(store, 'get');
+    const { snapshotId } = await service.create(sample(1, 1));
+    const [, object, manifest] = [...values.keys()];
+    const bytes = values.get(object)!;
+    expect(get).toHaveBeenCalledWith(object, bytes.length + 1);
+    expect(get).toHaveBeenCalledWith(
+      manifest,
+      values.get(manifest)!.length + 1,
+    );
+    const reopened = await BackupService.open(store, repository, recovery);
+    expect(get).toHaveBeenCalledWith(header, 1025);
+    values.set(object, Buffer.concat([bytes, Buffer.alloc(1024)]));
+    get.mockClear();
+    await expect(reopened.restore(snapshotId)).rejects.toThrow(/length/);
+    expect(get.mock.calls).toEqual([
+      [manifest, 8 * mib + 28 + 1],
+      [object, bytes.length + 1],
+    ]);
+  });
+
   it('reads a fixed v1 repository and appends v2 alongside it', async () => {
     const { store, values } = memory();
     const snapshot = 'f8b347083289a23a8dc1c584b2f6505b';
@@ -577,6 +616,9 @@ describe('BackupService', () => {
       ['A', 'a/b'],
       ['a/b', 'a'],
       ['é', 'e\u0301'],
+      ['Straße.txt', 'STRAẞE.txt'],
+      ['İ.txt', 'i\u0307.txt'],
+      ['Straße/file', 'STRAẞE'],
       ['x'.repeat(256)],
     ]) {
       await expect(

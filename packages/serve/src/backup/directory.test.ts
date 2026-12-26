@@ -17,7 +17,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import * as fsPromises from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DirectoryBackupStorage } from './directory.js';
@@ -69,18 +69,24 @@ describe('DirectoryBackupStorage', () => {
     const storage = await DirectoryBackupStorage.create(options);
     await expect(DirectoryBackupStorage.open(options)).rejects.toThrow();
     await expect(storage.putIfAbsent(object, bytes)).rejects.toThrow();
-    expect(await storage.get('repository.json')).toBeUndefined();
+    expect(await storage.get('repository.json', 1024)).toBeUndefined();
     await storage.putIfAbsent('repository.json', bytes);
     await expect(DirectoryBackupStorage.create(options)).rejects.toThrow();
     const reopened = await DirectoryBackupStorage.open(options);
     expect(await reopened.putIfAbsent('repository.json', Buffer.alloc(0))).toBe(
       false,
     );
-    expect(await reopened.get('repository.json')).toEqual(bytes);
-    expect(await reopened.get(object)).toBeUndefined();
+    expect(await reopened.get('repository.json', 1024)).toEqual(bytes);
+    expect(await reopened.get(object, bytes.length)).toBeUndefined();
     expect(await reopened.putIfAbsent(object, bytes)).toBe(true);
-    expect(await storage.get(object)).toEqual(bytes);
+    expect(await storage.get(object, bytes.length)).toEqual(bytes);
     expect(await readFile(sentinel)).toEqual(bytes);
+  });
+
+  it('reads only the requested prefix of an oversized object', async () => {
+    const storage = await initialize();
+    await storage.putIfAbsent(object, Buffer.alloc(65536, 42));
+    expect(await storage.get(object, 30)).toEqual(Buffer.alloc(30, 42));
   });
 
   it('publishes exactly one complete winner across independent writers', async () => {
@@ -95,7 +101,7 @@ describe('DirectoryBackupStorage', () => {
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(
       Buffer.compare(
-        Buffer.from((await first.get(snapshot))!),
+        Buffer.from((await first.get(snapshot, 65537))!),
         values[results.indexOf(true)],
       ),
     ).toBe(0);
@@ -138,7 +144,7 @@ describe('DirectoryBackupStorage', () => {
     await expect(readdir(root)).rejects.toMatchObject({ code: 'ENOENT' });
     await initialize();
     const reopened = await DirectoryBackupStorage.open(options);
-    expect(await reopened.get('repository.json')).toEqual(bytes);
+    expect(await reopened.get('repository.json', 1024)).toEqual(bytes);
   });
 
   it.each(['replaced', 'nonempty', 'published', 'uncertain'])(
@@ -196,9 +202,9 @@ describe('DirectoryBackupStorage', () => {
     expect(await readdir(directory)).toEqual([]);
     const other = await initialize();
     await expect(storage.putIfAbsent(object, bytes)).rejects.toThrow();
-    await expect(storage.get(snapshot)).rejects.toThrow();
+    await expect(storage.get(snapshot, bytes.length)).rejects.toThrow();
     await expect(storage.list('snapshots/')).rejects.toThrow();
-    expect(await other.get(object)).toBeUndefined();
+    expect(await other.get(object, bytes.length)).toBeUndefined();
   });
 
   it('rejects replacement of the repository marker', async () => {
@@ -266,8 +272,21 @@ describe('DirectoryBackupStorage', () => {
       'objects/../repository.json',
       'snapshots\\foo',
     ]) {
-      await expect(storage.get(key)).rejects.toThrow();
+      await expect(storage.get(key, bytes.length)).rejects.toThrow();
       await expect(storage.putIfAbsent(key, bytes)).rejects.toThrow();
+    }
+  });
+
+  it('rejects a target that resolves to the home directory', async () => {
+    const home = await realpath(homedir());
+    const spy = vi.spyOn(fsPromises, 'realpath').mockResolvedValueOnce(home);
+    try {
+      await expect(DirectoryBackupStorage.create(options)).rejects.toThrow(
+        /Unsafe backup target/,
+      );
+      expect(await readdir(directory)).toEqual([]);
+    } finally {
+      spy.mockRestore();
     }
   });
 
@@ -303,12 +322,12 @@ describe('DirectoryBackupStorage', () => {
     const storage = await initialize();
     await symlink(source, path.dirname(path.join(root, object)), 'junction');
     await expect(storage.putIfAbsent(object, bytes)).rejects.toThrow();
-    await expect(storage.get(object)).rejects.toThrow();
+    await expect(storage.get(object, bytes.length)).rejects.toThrow();
     expect(await readdir(source)).toEqual([]);
     const sentinel = path.join(source, 'sentinel');
     await writeFile(sentinel, bytes);
     await link(sentinel, path.join(root, snapshot));
-    await expect(storage.get(snapshot)).rejects.toThrow();
+    await expect(storage.get(snapshot, bytes.length)).rejects.toThrow();
     await expect(
       storage.putIfAbsent(snapshot, Buffer.alloc(0)),
     ).rejects.toThrow();

@@ -15,6 +15,7 @@ import { checkBackupHealth } from './health.js';
 import type { BackupStorage } from './storage.js';
 
 const HEADER = 'repository.json';
+const MAX_HEADER = 1024;
 const MAX_BUFFERED = 256 * 1024 * 1024;
 const MAX_STREAM = 1024 ** 4;
 const MAX_FILES = 10000;
@@ -94,7 +95,10 @@ function fileValidator(limit: number) {
         throw new Error('Invalid backup path');
       }
       if (name) directories.add(name);
-      name += '/' + part.normalize('NFC').toUpperCase();
+      // Lowercase first so ẞ and ß both expand to SS, then compose dotted I.
+      name +=
+        '/' +
+        part.normalize('NFC').toLowerCase().toUpperCase().normalize('NFC');
       if (files.has(name)) throw new Error('Conflicting backup paths');
     }
     if (directories.has(name)) throw new Error('Conflicting backup paths');
@@ -195,8 +199,9 @@ function unseal(secret: Uint8Array, identity: Buffer, data: Uint8Array) {
   return plaintext;
 }
 
-async function read(storage: BackupStorage, key: string) {
-  const data = await storage.get(key);
+async function read(storage: BackupStorage, key: string, limit: number) {
+  // One extra byte distinguishes an oversized value from a valid prefix.
+  const data = await storage.get(key, limit + 1);
   if (data === undefined) throw new Error('Missing backup data');
   return data;
 }
@@ -205,7 +210,7 @@ async function publish(storage: BackupStorage, key: string, data: Buffer) {
   const expected = digest(data);
   if (!(await storage.putIfAbsent(key, data)))
     throw new Error('Backup conflict');
-  if (digest(await read(storage, key)) !== expected) {
+  if (digest(await read(storage, key, data.length)) !== expected) {
     throw new Error('Backup readback failed');
   }
 }
@@ -259,8 +264,8 @@ export class BackupService {
     recoveryKey: Uint8Array,
   ): Promise<BackupService> {
     validateRepository(repositoryId, recoveryKey);
-    const data = await read(storage, HEADER);
-    if (data.length > 1024) throw new Error('Oversized backup header');
+    const data = await read(storage, HEADER, MAX_HEADER);
+    if (data.length > MAX_HEADER) throw new Error('Oversized backup header');
     const parsed = header.safeParse(JSON.parse(Buffer.from(data).toString()));
     if (!parsed.success || parsed.data.repositoryId !== repositoryId) {
       throw new Error('Invalid backup repository');
@@ -273,11 +278,13 @@ export class BackupService {
     return new BackupService(storage, repositoryId, digest(data), secret);
   }
 
-  private async write(key: string, data: Uint8Array) {
+  private async write(key: string, data: Uint8Array, signal?: AbortSignal) {
     const encrypted = seal(this.#secret, aad(this.repositoryId, key), data);
-    if (digest(await read(this.storage, HEADER)) !== this.headerHash) {
+    const header = await read(this.storage, HEADER, MAX_HEADER);
+    if (digest(header) !== this.headerHash) {
       throw new Error('Backup repository changed');
     }
+    signal?.throwIfAborted();
     await publish(this.storage, key, encrypted);
   }
 
@@ -344,6 +351,7 @@ export class BackupService {
         await this.write(
           `objects/${snapshotId}/${blockId(index, block++)}`,
           data,
+          signal,
         );
       }
       const sha256 = hash.digest('hex');
@@ -368,7 +376,7 @@ export class BackupService {
       );
     }
     signal?.throwIfAborted();
-    await this.write(`snapshots/${snapshotId}.enc`, bytes);
+    await this.write(`snapshots/${snapshotId}.enc`, bytes, signal);
     return info(snapshotId, metadata);
   }
 
@@ -383,7 +391,7 @@ export class BackupService {
   ) {
     id.parse(snapshotId);
     const key = `snapshots/${snapshotId}.enc`;
-    const data = await read(this.storage, key);
+    const data = await read(this.storage, key, MAX_MANIFEST + OVERHEAD);
     try {
       if (data.length > MAX_MANIFEST + OVERHEAD)
         throw new Error('Oversized backup manifest');
@@ -471,7 +479,7 @@ export class BackupService {
           const objectId = legacy ? file.objectId : blockId(index, block++);
           const length = legacy ? size : Math.min(BLOCK, remaining);
           const key = `objects/${snapshotId}/${objectId}`;
-          const bytes = await read(storage, key);
+          const bytes = await read(storage, key, length + OVERHEAD);
           if (bytes.length !== length + OVERHEAD)
             throw new Error('Invalid backup length');
           const data = unseal(secret, aad(repositoryId, key), bytes);

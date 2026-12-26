@@ -83,7 +83,8 @@ async function checkTarget(dir: string, roots: readonly string[]) {
     throw new Error('Expected absolute backup directory without traversal');
   }
   const target = path.resolve(dir);
-  if (target === path.parse(target).root || !path.relative(homedir(), target)) {
+  const home = homedir();
+  if (target === path.parse(target).root || !path.relative(home, target)) {
     throw new Error('Unsafe backup target');
   }
   const ancestors = [];
@@ -92,6 +93,9 @@ async function checkTarget(dir: string, roots: readonly string[]) {
   }
   for (const ancestor of ancestors.reverse()) await directoryStat(ancestor);
   const canonical = await realpath(target);
+  if (!path.relative(await resolveProtected(home), canonical)) {
+    throw new Error('Unsafe backup target');
+  }
   for (const root of roots) {
     for (const protectedPath of [root, await resolveProtected(root)]) {
       for (const candidate of [target, canonical]) {
@@ -289,7 +293,7 @@ export class DirectoryBackupStorage {
     }
   }
 
-  async get(key: string): Promise<Uint8Array | undefined> {
+  async get(key: string, maxBytes: number): Promise<Uint8Array | undefined> {
     const file = await this.locate(key, false);
     const expected = await regularFile(file);
     if (!expected) {
@@ -299,9 +303,20 @@ export class DirectoryBackupStorage {
     const result = await openNoFollowRegularFileForRead(file);
     if (!result.ok) throw new Error('Cannot open backup file');
     try {
-      if (!same(expected, await result.handle.stat({ bigint: true })))
-        throw new Error('Backup file changed');
-      return await result.handle.readFile();
+      const stat = await result.handle.stat({ bigint: true });
+      if (!same(expected, stat)) throw new Error('Backup file changed');
+      const data = Buffer.allocUnsafe(Math.min(Number(stat.size), maxBytes));
+      let offset = 0;
+      while (offset < data.length) {
+        const { bytesRead } = await result.handle.read(
+          data,
+          offset,
+          data.length - offset,
+        );
+        if (!bytesRead) throw new Error('Backup file changed');
+        offset += bytesRead;
+      }
+      return data;
     } finally {
       await result.handle.close();
     }
