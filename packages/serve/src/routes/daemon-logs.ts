@@ -1388,6 +1388,7 @@ function redactAuthorizationQuotedValues(line: string): string {
   } | null = null;
   let lastEscapedTokenEnd = scanStart;
   const pendingTailMemo = new Map<number, boolean>();
+  const pendingContainerEnds = new Map<number, number>();
   // Output is assembled from chunks: closing an escaped span truncates the
   // chunk array instead of rebuilding the accumulated string, so a line with
   // many escaped credentials stays linear rather than quadratic.
@@ -1522,7 +1523,14 @@ function redactAuthorizationQuotedValues(line: string): string {
     }
     if (ch === '"' || ch === "'") {
       if (pendingClose !== null && ch === pendingClose) {
-        if (!isSafeStructuredTail(line, i + 1, pendingTailMemo)) {
+        if (
+          !isSafeStructuredTail(
+            line,
+            i + 1,
+            pendingTailMemo,
+            pendingContainerEnds,
+          )
+        ) {
           let ambiguousClose = -1;
           if (i + 1 < line.length && !/\s/.test(line[i + 1]!)) {
             for (let p = i + 1; p < line.length; p += 1) {
@@ -1532,7 +1540,12 @@ function redactAuthorizationQuotedValues(line: string): string {
               }
               if (
                 line[p] === pendingClose &&
-                isSafeStructuredTail(line, p + 1, pendingTailMemo)
+                isSafeStructuredTail(
+                  line,
+                  p + 1,
+                  pendingTailMemo,
+                  pendingContainerEnds,
+                )
               ) {
                 ambiguousClose = p;
                 break;
@@ -1723,7 +1736,11 @@ function isSafeFieldTail(
   return result;
 }
 
-function skipStructuredValue(line: string, index: number): number {
+function skipStructuredValue(
+  line: string,
+  index: number,
+  containerEnds?: Map<number, number>,
+): number {
   if (index >= line.length) return -1;
   const ch = line[index]!;
   if (ch === '"' || ch === "'") {
@@ -1739,7 +1756,9 @@ function skipStructuredValue(line: string, index: number): number {
     return -1;
   }
   if (ch === '{' || ch === '[') {
-    const stack: string[] = [];
+    const cached = containerEnds?.get(index);
+    if (cached !== undefined) return cached;
+    const stack: Array<{ expected: string; start: number }> = [];
     let i = index;
     while (i < line.length) {
       const c = line[i]!;
@@ -1759,21 +1778,37 @@ function skipStructuredValue(line: string, index: number): number {
           }
           i += 1;
         }
-        if (!closed) return -1;
+        if (!closed) {
+          if (containerEnds) {
+            for (const entry of stack) containerEnds.set(entry.start, -1);
+          }
+          return -1;
+        }
         continue;
       }
       if (c === '{' || c === '[') {
-        stack.push(c === '{' ? '}' : ']');
+        stack.push({ expected: c === '{' ? '}' : ']', start: i });
         i += 1;
         continue;
       }
       if (c === '}' || c === ']') {
-        if (stack.pop() !== c) return -1;
+        const top = stack.pop();
+        if (!top || top.expected !== c) {
+          if (containerEnds) {
+            if (top) containerEnds.set(top.start, -1);
+            for (const entry of stack) containerEnds.set(entry.start, -1);
+          }
+          return -1;
+        }
         i += 1;
+        containerEnds?.set(top.start, i);
         if (stack.length === 0) return i;
         continue;
       }
       i += 1;
+    }
+    if (containerEnds) {
+      for (const entry of stack) containerEnds.set(entry.start, -1);
     }
     return -1;
   }
@@ -1792,7 +1827,11 @@ function skipStructuredValue(line: string, index: number): number {
   return i > index ? i : -1;
 }
 
-function parseStructuredField(line: string, index: number): number {
+function parseStructuredField(
+  line: string,
+  index: number,
+  containerEnds?: Map<number, number>,
+): number {
   let i = index;
   const ch = line[i];
   if (ch === '"' || ch === "'") {
@@ -1814,14 +1853,14 @@ function parseStructuredField(line: string, index: number): number {
     if (line[i] !== ':' && line[i] !== '=') return -1;
     i += 1;
     while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
-    return skipStructuredValue(line, i);
+    return skipStructuredValue(line, i, containerEnds);
   }
   if (!/[A-Za-z_]/.test(ch ?? '')) return -1;
   i += 1;
   while (i < line.length && /[A-Za-z0-9_.-]/.test(line[i]!)) i += 1;
   if (line[i] !== '=') return -1;
   i += 1;
-  return skipStructuredValue(line, i);
+  return skipStructuredValue(line, i, containerEnds);
 }
 
 function isStructuredJsonScalarEnd(line: string, index: number): boolean {
@@ -1891,6 +1930,7 @@ function isSafeStructuredTail(
   line: string,
   index: number,
   memo: Map<number, boolean>,
+  containerEnds?: Map<number, number>,
 ): boolean {
   const cached = memo.get(index);
   if (cached !== undefined) return cached;
@@ -1926,12 +1966,12 @@ function isSafeStructuredTail(
     result =
       j < line.length &&
       ('}])'.includes(line[j]!) ||
-        parseStructuredField(line, j) >= 0 ||
+        parseStructuredField(line, j, containerEnds) >= 0 ||
         isStructuredJsonScalarEnd(line, j));
   } else if (sawCloserComma && isStructuredJsonScalarEnd(line, i)) {
     result = true;
   } else {
-    result = parseStructuredField(line, i) >= 0;
+    result = parseStructuredField(line, i, containerEnds) >= 0;
   }
   memo.set(index, result);
   return result;
@@ -1941,20 +1981,22 @@ function isSafeTailBoundary(
   line: string,
   index: number,
   memo: Map<number, boolean>,
+  containerEnds?: Map<number, number>,
 ): boolean {
   const ch = line[index];
   if (ch === undefined) return true;
   if (ch === '"' || ch === "'" || ch === ',' || ch === ';') {
-    return isSafeStructuredTail(line, index + 1, memo);
+    return isSafeStructuredTail(line, index + 1, memo, containerEnds);
   }
   if (ch === '}' || ch === ']' || ch === ')') {
-    return isSafeStructuredTail(line, index, memo);
+    return isSafeStructuredTail(line, index, memo, containerEnds);
   }
   return false;
 }
 
 function redactUnquotedTailAware(line: string, regex: RegExp): string {
   const memo = new Map<number, boolean>();
+  const containerEnds = new Map<number, number>();
   let out = '';
   let cursor = 0;
   regex.lastIndex = 0;
@@ -1967,7 +2009,7 @@ function redactUnquotedTailAware(line: string, regex: RegExp): string {
     let valueEnd = valueStart;
     let stoppedAtBoundary = false;
     if (line[valueStart] === '{' || line[valueStart] === '[') {
-      const containerEnd = skipStructuredValue(line, valueStart);
+      const containerEnd = skipStructuredValue(line, valueStart, containerEnds);
       if (containerEnd < 0) {
         out += line.slice(cursor, match.index) + prefix + '[REDACTED]';
         cursor = line.length;
@@ -1986,7 +2028,7 @@ function redactUnquotedTailAware(line: string, regex: RegExp): string {
           ch === '}' ||
           ch === ']' ||
           ch === ')') &&
-        isSafeTailBoundary(line, valueEnd, memo)
+        isSafeTailBoundary(line, valueEnd, memo, containerEnds)
       ) {
         stoppedAtBoundary = true;
         break;
@@ -2076,6 +2118,7 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
   let escapedSpans: EscapedOpenSpan[] | null = null;
   let safeClosers: { '"': number[]; "'": number[] } | null = null;
   const tailMemo = new Map<number, boolean>();
+  const containerEnds = new Map<number, number>();
   const getSafeClosers = (): { '"': number[]; "'": number[] } => {
     if (safeClosers === null) {
       safeClosers = { '"': [], "'": [] };
@@ -2083,7 +2126,7 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
         const ch = line[i];
         if (ch !== '"' && ch !== "'") continue;
         if (countPrecedingBackslashes(line, i) % 2 !== 0) continue;
-        if (isSafeStructuredTail(line, i + 1, tailMemo)) {
+        if (isSafeStructuredTail(line, i + 1, tailMemo, containerEnds)) {
           safeClosers[ch].push(i);
         }
       }

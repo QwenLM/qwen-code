@@ -1371,6 +1371,45 @@ describe('daemon log redaction escape boundaries', () => {
         String.raw`msg=\\"authorization: OAuth realm=\\"x\\" oauth_signature=Run2EscapedOAuthSecret`,
       ),
     ).toBe(String.raw`msg=\\"authorization: [REDACTED]`);
+    expect(
+      redactDaemonLogText(
+        String.raw`{\u0022message\u0022:\u0022authorization: OAuth fixture\u0022,\u0022status\u0022:409}`,
+      ),
+    ).toBe(String.raw`{\u0022message\u0022:\u0022authorization: [REDACTED]`);
+    expect(
+      redactDaemonLogText(
+        String.raw`msg=\\"authorization: OAuth fixture\\" status=409`,
+      ),
+    ).toBe(String.raw`msg=\\"authorization: [REDACTED]`);
+    expect(
+      redactDaemonLogText(
+        '{"message":"authorization: OAuth fixture","status":409}',
+      ),
+    ).toBe('{"message":"authorization: [REDACTED]","status":409}');
+  });
+
+  it('scans deeply nested JSON linearly in both field orders', () => {
+    const makeNested = (depth: number, tokenFirst: boolean): string => {
+      let item: { code?: number; token?: number; cause?: unknown } = {
+        code: 503,
+      };
+      for (let i = 0; i < depth; i += 1) {
+        item = tokenFirst
+          ? { token: 123, cause: item }
+          : { cause: item, token: 123 };
+      }
+      return JSON.stringify(item);
+    };
+    for (const tokenFirst of [true, false]) {
+      const output = expectLinearRedaction(
+        (depth) => makeNested(depth, tokenFirst),
+        500,
+        2000,
+      );
+      expect(output).toContain('"token":[REDACTED]');
+      expect(output).not.toContain('"token":123');
+      expect(output).toContain('"code":503');
+    }
   });
 
   it('keeps closed PEM blocks redacted across header-looking lines', () => {
