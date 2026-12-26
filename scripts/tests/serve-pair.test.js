@@ -118,6 +118,9 @@ it('points missing server-local builds at the AOT profile', () => {
       '<project><artifactId>qwen-managed-agent-parent</artifactId><version>1.0</version></project>',
     );
     expect(() => resolveBenchmarkServerJar(root)).toThrow(
+      'Managed server JAR not found under',
+    );
+    expect(() => resolveBenchmarkServerJar(root)).toThrow(
       '-Pmanaged-local-aot',
     );
     const fullJar = path.join(
@@ -128,6 +131,9 @@ it('points missing server-local builds at the AOT profile', () => {
     );
     fs.mkdirSync(path.dirname(fullJar), { recursive: true });
     fs.writeFileSync(fullJar, 'full-jar');
+    expect(() => resolveBenchmarkServerJar(root)).toThrow(
+      `Found ${fullJar}, but this benchmark needs the AOT server-local JAR`,
+    );
     expect(() => resolveBenchmarkServerJar(root)).toThrow(
       '-Pmanaged-local-aot',
     );
@@ -164,10 +170,12 @@ it('does not restart from state left by a forced cold shutdown', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     const sample = vi.fn().mockImplementationOnce(() => measure('legacy'));
-    await Promise.all([
-      expect(runPairs(base, sample)).rejects.toThrow('SIGKILL'),
-      vi.advanceTimersByTimeAsync(30000),
-    ]);
+    const run = runPairs(base, sample);
+    run.catch(() => {});
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(child.kill.mock.calls).toEqual([['SIGTERM']]);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(run).rejects.toThrow('SIGKILL');
     expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
     expect(sample).toHaveBeenCalledTimes(1);
   } finally {
@@ -198,6 +206,16 @@ it('stops on a failed probe without reporting a sample', async () => {
   const child = launch(legacy);
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('failed probe')));
   await expect(measure('legacy')).rejects.toThrow('failed probe');
+  expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+});
+
+it('fails fast on an unexpected health status', async () => {
+  const child = launch(legacy);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({ status: 404 })),
+  );
+  await expect(measure('legacy')).rejects.toThrow('Health probe returned 404');
   expect(child.kill).toHaveBeenCalledWith('SIGTERM');
 });
 
@@ -248,7 +266,7 @@ it('rejects incomplete process trees and zero RSS at idle', async () => {
     'fetch',
     vi.fn(async () => Response.json({ status: 'ok' })),
   );
-  processTree.mockReturnValueOnce([]);
+  processTree.mockReturnValueOnce([{ pid: 43 }]);
   const treeChild = launch(legacy);
   await expect(measure('legacy')).rejects.toThrow('Not healthy at idle');
   expect(treeChild.kill).toHaveBeenCalledWith('SIGTERM');

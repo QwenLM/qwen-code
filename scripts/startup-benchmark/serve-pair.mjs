@@ -5,6 +5,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,14 +33,14 @@ export function resolveBenchmarkServerJar(rootDir = root) {
       error.message.includes('Managed server JAR not found')
     ) {
       throw new Error(
-        `Managed server JAR not found under ${rootDir}. Build the AOT server-local JAR first with:\n  ${AOT_SERVER_LOCAL_BUILD}`,
+        `Managed server JAR not found under ${rootDir}. With Maven dependencies and the matching Java SDK already cached, build the AOT server-local JAR first with:\n  ${AOT_SERVER_LOCAL_BUILD}`,
       );
     }
     throw error;
   }
   if (!serverJar.includes(`${path.sep}server-local${path.sep}`)) {
     throw new Error(
-      `Managed server-local JAR not found at ${serverJar}. Build the AOT server-local JAR first with:\n  ${AOT_SERVER_LOCAL_BUILD}`,
+      `Found ${serverJar}, but this benchmark needs the AOT server-local JAR. With Maven dependencies and the matching Java SDK already cached, build it first with:\n  ${AOT_SERVER_LOCAL_BUILD}`,
     );
   }
   return serverJar;
@@ -208,7 +209,7 @@ async function run() {
     );
     fs.writeFileSync(
       path.join(base, 'etc/machine-id'),
-      crypto.randomUUID().replaceAll('-', '') + '\n',
+      randomUUID().replaceAll('-', '') + '\n',
     );
     fs.writeFileSync(path.join(base, 'etc/hosts'), '127.0.0.1 localhost\n');
     const runtime = path.join(base, 'runtime');
