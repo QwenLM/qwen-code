@@ -20,11 +20,15 @@ import {
   type ManagedSessionEvent,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { forceFlushTraces } from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import type { Application, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { writeStderrLineSafe } from '../support/utils/stdioHelpers.js';
+import {
+  sanitizeDaemonLogLine,
+  writeStderrLineSafe,
+} from '../support/utils/stdioHelpers.js';
 import {
   type HostedActionParkRegistration,
   registerHostedActionPark,
@@ -385,6 +389,31 @@ async function rememberRecoveredAdmission(
   } catch {
     // Let executeHostedTurn surface invalid admission records through its normal error path.
   }
+}
+
+// A draining Harness gives a running Turn away here instead of holding the
+// process until the Turn ends.
+export async function waitAtStepBoundary(
+  session: HostedSession,
+  promptId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (session.poolAccepting?.() !== false || session.childDepth) return;
+  let frozen = false;
+  try {
+    await session.handOverStep?.({
+      promptId,
+      held: () => !signal.aborted,
+      freeze: () => (frozen = !signal.aborted),
+    });
+  } catch (cause) {
+    // Only the reversible checks can throw: the Turn goes on here instead.
+    writeStderrLineSafe(
+      `qwen serve: Hosted Harness step hand-over failed for prompt ${promptId}: ${sanitizeDaemonLogLine(String(cause))}`,
+    );
+  }
+  // Another Harness owns the Turn now: this one must never continue it.
+  if (frozen) await new Promise<never>(() => {});
 }
 
 export async function startHostedRecoveredTurn(
@@ -1297,6 +1326,8 @@ export async function executeHostedTurn(
                   skills: session.skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),
                   ...(toolTurn ? { toolTurn } : {}),
+                  stepBoundary: () =>
+                    waitAtStepBoundary(session, promptId, abort.signal),
                   ...(resumeFromToolResults ? { resumeFromToolResults } : {}),
                   ...(resumeApproval
                     ? { initialRound: resumeApproval.plan.round + 1 }
@@ -1443,6 +1474,7 @@ export async function executeHostedTurn(
           systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
         });
         onTurnResult?.(turnResult);
+        await forceFlushTraces(500).catch(() => undefined);
         await session.managed.sink.write(turnResult);
         session.eventIngests?.get(promptId)?.wake();
         try {
@@ -2170,6 +2202,7 @@ export function registerHostedPromptRoute({
               ? namedStoreFailure(cause)
               : undefined;
           try {
+            await forceFlushTraces(500).catch(() => undefined);
             await session.managed.sink.write(
               turnResult ??
                 turnResultRecord(

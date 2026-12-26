@@ -198,6 +198,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
     Object.assign(primary, { trusted: true });
     const first = await request(app).get('/capabilities').expect(200);
     expect(first.body.firstTaskAvailable).toBe(true);
+    expect(first.body.sessionCloseRequireIdle).toBe(true);
     fs.mkdirSync(path.join(home, 'projects', 'other'), { recursive: true });
     const next = await request(app)
       .get('/capabilities')
@@ -1264,5 +1265,39 @@ describe('GET /capabilities caching and ETag / 304', () => {
     } finally {
       mockShellConfiguration.value = undefined;
     }
+  });
+
+  it('suppresses workspace scopedFiles when executionSandboxEnabled is true', async () => {
+    const runtime = makeRuntime('ws-01', '/tmp/qwen-cap-sandbox', true, {
+      generationGuard: { id: 'gen-1', assertOpen: () => {} } as never,
+      routeFileSystemFactory: {
+        sshWorkspace: undefined,
+        forFileScope: () => ({}),
+      } as never,
+    });
+    const makeApp = (executionSandboxEnabled: boolean) => {
+      const app = express();
+      registerCapabilitiesRoutes(app, {
+        qwenCodeVersion: '0.31.0',
+        mode: 'http-bridge',
+        currentServeFeatures: (() => ['workspace_file_write']) as never,
+        boundWorkspace: runtime.workspaceCwd,
+        workspaceRegistry: createWorkspaceRegistry([runtime]),
+        permissionPolicy: 'first-responder',
+        maxSessionsPerWorkspace: 32,
+        maxRegisteredWorkspaces: 20,
+        maxTotalSessions: undefined,
+        maxPendingPromptsPerSession: 5,
+        sessionRestoreTimeoutMs: 60_000,
+        languageCodes: ['en'],
+        daemonEnv: {},
+        executionSandboxEnabled,
+      });
+      return app;
+    };
+    const open = await request(makeApp(false)).get('/capabilities');
+    expect(open.body.workspaces[0].scopedFiles).toBe(true);
+    const sandboxed = await request(makeApp(true)).get('/capabilities');
+    expect(sandboxed.body.workspaces[0].scopedFiles).toBeUndefined();
   });
 });
