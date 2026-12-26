@@ -5,6 +5,7 @@
  */
 
 import { join } from 'node:path';
+import type { DaemonAutofixPrWatch } from '@qwen-code/web-shell/daemon-react-sdk';
 import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -186,40 +187,39 @@ async function setupReliabilityScenario(
         });
       }
       const isSecond = route.request().url().includes('/workspaces/ws-second/');
+      const watchFixture: DaemonAutofixPrWatch = {
+        pr: 501,
+        repo: 'acme/widgets',
+        host: 'github.com',
+        url: 'https://github.com/acme/widgets/pull/501',
+        session: scenario.sessionId,
+        headRefName: 'feat/test',
+        headSha: 'a'.repeat(40),
+        preparedAt: null,
+        worktreeExists: true,
+        stopped: null,
+        ended: null,
+        watch: {
+          every: 2,
+          reply: false,
+          instructions: '',
+          task: 'abcdef012345',
+        },
+        fix: null,
+        lastCheck: now,
+        checkedRecently: true,
+        pushes: 0,
+        maxPushes: 5,
+        lastRound: null,
+        needsHuman: [],
+      };
       return route.fulfill({
         status: 200,
         json: {
           available: true,
           root: isSecond ? cwdSecond : cwd,
           now,
-          watches: isSecond
-            ? []
-            : [
-                {
-                  pr: 501,
-                  repo: 'acme/widgets',
-                  host: 'github.com',
-                  url: 'https://github.com/acme/widgets/pull/501',
-                  session: scenario.sessionId,
-                  worktree: null,
-                  headSha: 'a'.repeat(40),
-                  stopped: null,
-                  ended: null,
-                  watch: {
-                    every: 2,
-                    reply: false,
-                    instructions: '',
-                    task: 'abcdef012345',
-                  },
-                  fix: null,
-                  lastCheck: now,
-                  checkedRecently: true,
-                  pushes: 0,
-                  maxPushes: 5,
-                  lastRound: null,
-                  needsHuman: [],
-                },
-              ],
+          watches: isSecond ? [] : [watchFixture],
         },
       });
     },

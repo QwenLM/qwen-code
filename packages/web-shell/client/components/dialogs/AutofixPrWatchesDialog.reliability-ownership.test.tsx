@@ -432,6 +432,63 @@ describe('AutofixPrWatchesDialog reliability ownership', () => {
     expect(requests[0]!.prUrl).toBe('https://github.com/o/r/pull/13');
   });
 
+  it('excludes ownership-pending watches from batch start while keeping unwatched PRs selectable', async () => {
+    hoisted.actions.listScheduledTasks.mockImplementation(
+      () => new Promise<DaemonScheduledTask[]>(() => undefined),
+    );
+    const pendingWatch = makeWatch({
+      watch: null,
+      checkedRecently: false,
+      lastCheck: null,
+    });
+    const lists = new Map<string, DaemonAutofixPrWatchList>([
+      ['', { available: true, root: '/repo', watches: [pendingWatch] }],
+    ]);
+    const fleet = makeFleet({
+      snapshot: {
+        paused: false,
+        running: 0,
+        queued: 0,
+        maxConcurrent: 2,
+        strictSupported: true,
+        items: [
+          {
+            prKey: 'github.com/o/r#13',
+            prUrl: 'https://github.com/o/r/pull/13',
+            prNumber: 13,
+            repo: 'o/r',
+            workspaceCwd: '/repo',
+          },
+        ],
+      },
+    });
+    await renderDialog(makeCtx(lists, { fleet }));
+    const watchRow = row('github.com/o/r#12');
+    expand(watchRow);
+    expect(
+      watchRow.querySelector('[data-testid="autofix-pr-owner-pending"]'),
+    ).not.toBeNull();
+    expect(buttonLabels(watchRow)).not.toContain('Restart watch');
+
+    const selectAll = container.querySelector<HTMLInputElement>(
+      '[data-testid="watch-fleet-select-all-input"]',
+    )!;
+    act(() => selectAll.click());
+    const start = container.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-start-selected"]',
+    )!;
+    expect(start.textContent).toContain('(1)');
+    await act(async () => {
+      start.click();
+      await Promise.resolve();
+    });
+    const startBatchWatch = vi.mocked(fleet.startBatchWatch);
+    expect(startBatchWatch).toHaveBeenCalledTimes(1);
+    const requests = startBatchWatch.mock.calls[0]![0];
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.prUrl).toBe('https://github.com/o/r/pull/13');
+  });
+
   it('does not reuse a previous workspace snapshot after switching away and quickly back', async () => {
     const deferreds: Array<(items: DaemonScheduledTask[]) => void> = [];
     const deferredTask = () =>

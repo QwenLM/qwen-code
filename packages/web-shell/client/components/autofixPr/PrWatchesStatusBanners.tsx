@@ -110,7 +110,7 @@ export function PrWatchesStatusBanners({
           className={styles.empty}
           data-testid="autofix-pr-loading"
         >
-          {refreshText.statusLoading}
+          {refreshText.statusPreparing}
         </div>
       )}
       {unavailableReason && (

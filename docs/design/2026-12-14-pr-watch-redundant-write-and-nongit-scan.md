@@ -93,7 +93,7 @@ In `drainOnePr()`:
 
 #### Explicit `not-a-repository` reason from `autofix-pr-watches.ts`
 
-`listAutofixPrWatches()` already runs filesystem discovery through `resolveGitCommonDirAsync()` and knows when no Git repository covers the workspace. `AutofixPrWatchesView` now carries an optional `reason: 'not-a-repository'` field set only on confirmed non-Git results from the single-workspace listing: the cached confirmed-non-Git branch and the `worktrees.length === 0` branch when `resolved.definitelyNotRepo` is true. Real Git enumeration failures (invalid/broken `.git`, permission errors, or `git worktree list` failing inside a repository) keep `available: false` without a `reason`, preserving fail-open semantics. The workspace-qualified batch response members keep their existing shape and do not consume this field.
+`listAutofixPrWatches()` already runs filesystem discovery through `resolveGitCommonDirAsync()` and knows when no Git repository covers the workspace. `AutofixPrWatchesView` now carries an optional `reason: 'not-a-repository'` field set only on confirmed non-Git results from the single-workspace listing: the cached confirmed-non-Git branch and the `worktrees.length === 0` branch when `resolved.definitelyNotRepo` is true. Real Git enumeration failures (invalid/broken `.git`, permission errors, or `git worktree list` failing inside a repository) keep `available: false` without a `reason`, preserving fail-open semantics. The workspace-qualified batch response members also carry `reason: 'not-a-repository'` for a workspace whose non-Git state is confirmed (both the individual listing and the confirmed non-Git memo fast path); a real Git enumeration failure still omits it.
 
 #### `session-pr-watches.ts` consumes the reason
 

@@ -60,6 +60,8 @@ import {
   EVENT_INBOX_MESSAGES_ZH_TW,
 } from '../event-inbox/event-inbox-messages';
 import { AUTOFIX_PR_TOOL_MESSAGES } from '../messages/autofix-pr-tool-messages';
+import { getAutofixPrSettingsMessages } from '../messages/autofix-pr-settings-messages';
+import { SETTINGS_MESSAGES_ZH } from '../../settings/messages';
 import {
   partitionVerifyLifecycleItems,
   stripHostFromCanonicalPrKey,
@@ -765,10 +767,21 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
 
   it('renders loading and non-git unavailable states distinctly from the normal empty state', async () => {
     // 1. Initial loading state (loaded: false)
-    await renderDialog(makeCtx(new Map(), { loaded: false }));
+    await renderDialog(
+      makeCtx(new Map(), { loaded: false, lastSyncedAt: null }),
+    );
     expect(
       container.querySelector('[data-testid="autofix-pr-loading"]'),
     ).not.toBeNull();
+    expect(
+      Array.from(container.querySelectorAll('[role="status"]')).filter(
+        (element) => element.textContent === 'Loading watch list…',
+      ),
+    ).toHaveLength(1);
+    expect(
+      container.querySelector('[data-testid="autofix-pr-loading"]')
+        ?.textContent,
+    ).toBe('Preparing watch data…');
     expect(
       container.querySelector('[data-testid="autofix-pr-empty-message"]'),
     ).toBeNull();
@@ -837,7 +850,7 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
     ).toBeNull();
   });
 
-  it('uses consistent zh-CN terminology ("监视") across PR Watches, transcript, tool, and event-inbox strings', () => {
+  it('uses consistent zh-CN terminology ("监视") across PR Watches, transcript, tool, event-inbox, and settings strings', () => {
     const samples = [
       zhSample('autofixPrWatches.title'),
       zhSample('autofixPrWatches.description'),
@@ -851,10 +864,13 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       ...collectMessageStrings(AUTOFIX_PR_TOOL_MESSAGES['zh-CN']),
       ...collectMessageStrings(WATCH_FIX_ROUND_MESSAGES['zh-CN']),
       ...collectMessageStrings(EVENT_INBOX_MESSAGES_ZH),
+      ...collectMessageStrings(SETTINGS_MESSAGES_ZH),
+      ...collectMessageStrings(getAutofixPrSettingsMessages('zh-CN')),
     ];
     for (const text of samples) {
       expect(text).not.toContain('看守');
       expect(text).not.toContain('监听');
+      expect(text).not.toContain('監聽');
     }
     const traditionalSamples = [
       ...Object.values(watchRefresh['zh-TW']),
@@ -863,9 +879,11 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       ...collectMessageStrings(AUTOFIX_PR_TOOL_MESSAGES['zh-TW']),
       ...collectMessageStrings(WATCH_FIX_ROUND_MESSAGES['zh-TW']),
       ...collectMessageStrings(EVENT_INBOX_MESSAGES_ZH_TW),
+      ...collectMessageStrings(getAutofixPrSettingsMessages('zh-TW')),
     ];
     for (const text of traditionalSamples) {
       expect(text).not.toContain('看守');
+      expect(text).not.toContain('監聽');
     }
     expect(watchDiagnostics['zh-CN'].summaryPrefix).toBe('监视诊断：');
     expect(watchRefresh['zh-CN'].refreshAria).toBe('刷新 PR 监视列表');
