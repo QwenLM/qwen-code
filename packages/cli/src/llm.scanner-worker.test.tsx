@@ -17,6 +17,7 @@ import {
   vi,
 } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import {
   acquireSessionScannerWorkerMode,
   getSessionScannerWorkerStatsForTesting,
@@ -289,6 +290,7 @@ async function setupMainEnv(options: {
     isInteractive: () => options.interactive,
     getExperimentalZedIntegration: () => Boolean(options.acp),
     getQuestion: () => options.prompt ?? '',
+    getOutputFormat: () => OutputFormat.TEXT,
     getSandbox: () => false,
     getDebugMode: () => false,
     getListExtensions: () => false,

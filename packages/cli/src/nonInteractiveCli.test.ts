@@ -96,6 +96,7 @@ import {
   finishedEvent,
   registerTerminalReasonTests,
 } from './terminal-reason.fixture.js';
+import { registerUsageStatisticsNoticeTests } from './nonInteractiveCli.usage-statistics-notice.fixture.js';
 import type { ControlService } from './nonInteractive/control/ControlService.js';
 import {
   CommandKind,
@@ -118,6 +119,19 @@ import { runExitCleanup } from './utils/cleanup.js';
 import { cleanupReviewWorktreeLeases } from './services/review-worktree-lease.js';
 import { AlreadyReportedError } from './utils/errors.js';
 import { expectWithinLatencyBudget } from './test-utils/latency-budget.js';
+
+const mockTakeUsageStatisticsNotice = vi.hoisted(() =>
+  vi.fn().mockReturnValue(null),
+);
+vi.mock(
+  './nonInteractive/usage-statistics-notice.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('./nonInteractive/usage-statistics-notice.js')
+    >()),
+    takeUsageStatisticsNotice: mockTakeUsageStatisticsNotice,
+  }),
+);
 
 describe('skipHeadlessLoopSentinel', () => {
   it('deletes a recurring session loop.md sentinel job so sessionSize reaches 0', () => {
@@ -960,6 +974,17 @@ describe('runNonInteractive', () => {
       }
     },
   );
+
+  registerUsageStatisticsNoticeTests(() => ({
+    mockConfig,
+    mockSettings,
+    mockLlmClient,
+    processStderrSpy,
+    processStdoutSpy,
+    mockTakeUsageStatisticsNotice,
+    setupMetricsMock,
+    createStreamFromEvents,
+  }));
 
   it('repairs a discarded tool when a drain attempt falls back models', async () => {
     useSharedLoopWithModToolHooks();
