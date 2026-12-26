@@ -62,6 +62,10 @@ import {
   type WebShellSource,
 } from '../customization';
 import { useI18n } from '../i18n';
+import {
+  clearProgrammaticScrollTarget,
+  isProgrammaticScrollTarget,
+} from '../utils/programmaticScroll';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
 import { formatDuration } from './messages/StatsMessage';
 import { useWebShellPortalRoot } from '../portalRoot';
@@ -5073,6 +5077,8 @@ export const MessageList = memo(
     }, [scheduleScrollOverflowReport, setShouldFollow]);
 
     const markUserScrollIntent = useCallback(() => {
+      const element = containerRef.current;
+      if (element) clearProgrammaticScrollTarget(element);
       // A pending restore settle must not yank the viewport back down once the
       // user has taken over the scroll position.
       cancelBottomScrollRef.current();
@@ -6295,6 +6301,13 @@ export const MessageList = memo(
       const el = getScrollElement();
       if (!el) return;
       const curr = el.scrollTop;
+      // Layout compensations (e.g. the pinned plan strip) write the offset
+      // directly; treat them as no-op scrolls, not user scrolling — a shift
+      // near the top would otherwise fetch an older history page.
+      if (isProgrammaticScrollTarget(el)) {
+        lastScrollTop.current = curr;
+        return;
+      }
       if (hasOlderHistory && curr <= LOAD_OLDER_HISTORY_THRESHOLD_PX) {
         void loadOlderHistory(true);
       }

@@ -390,6 +390,7 @@ import {
 } from './components/ToastHost';
 import { ReportedArtifactRegistration } from './components/ReportedArtifactRegistration';
 import { TodoPanel } from './components/panels/TodoPanel';
+import { StickyPlanStrip } from './components/panels/StickyPlanStrip';
 import {
   EnvironmentPanel,
   isTaskInProgress,
@@ -9791,6 +9792,10 @@ export function App({
   const [todoPanelMode, setTodoPanelMode] = useState<'hidden' | 'active'>(
     'hidden',
   );
+  const [stickyPlanCollapsed, setStickyPlanCollapsed] = useState(false);
+  const toggleStickyPlanCollapsed = useCallback(() => {
+    setStickyPlanCollapsed((collapsed) => !collapsed);
+  }, []);
   const nextTodoPanelMode =
     connection.catchingUp ||
     floatingTodos.length === 0 ||
@@ -31029,6 +31034,27 @@ export function App({
                               .filter(Boolean)
                               .join(' ');
 
+                            const floatingPlanOnOpen =
+                              sessionWorkflowEnabled && showFloatingTodos
+                                ? floatingTodosUseSessionWorkflow
+                                  ? openWorkflowInspector
+                                  : openTasksPanel
+                                : undefined;
+                            const floatingPlanHasLiveActivity =
+                              streamingState !== 'idle' ||
+                              sessionHasActivePrompt ||
+                              sessionActiveWorkState === 'active';
+                            const stickyPlanStrip =
+                              showFloatingTodos && floatingTodos.length > 0 ? (
+                                <StickyPlanStrip
+                                  todos={floatingTodos}
+                                  collapsed={stickyPlanCollapsed}
+                                  onToggleCollapsed={toggleStickyPlanCollapsed}
+                                  onOpen={floatingPlanOnOpen}
+                                  hasLiveActivity={floatingPlanHasLiveActivity}
+                                />
+                              ) : null;
+
                             const messageListContent = (
                               <TurnOutlineSlot.Provider value={outlineSlot}>
                               <ConversationSearch
@@ -31296,6 +31322,7 @@ export function App({
                                     style={mobileWelcomeContentStyle}
                                     className={contentClassName}
                                   >
+                                    {stickyPlanStrip}
                                     {messageList}
                                     {btwPanel}
                                   </div>
@@ -31312,6 +31339,7 @@ export function App({
                                 style={contentStyle}
                                 className={contentClassName}
                               >
+                                {stickyPlanStrip}
                                 {messageList}
                                 {btwPanel}
                               </div>
