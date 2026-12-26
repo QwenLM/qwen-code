@@ -272,7 +272,9 @@ describe('classifyPrTestScope', () => {
   });
 
   it('recognizes non-src workspace test/conformance/e2e dirs (#22418)', () => {
-    // #22418: acp-protocol/conformance/initialize-request.json scopes without core.
+    // #22418: acp-protocol/conformance/initialize-request.json is recognized as
+    // a workspace file (skips CI meta-tests) and, since packages/core depends
+    // on @qwen-code/acp-protocol, reaches FULL_SUITE_TRIGGER_WORKSPACES.
     const conformance = classifyPrTestScope(
       [mod('packages/acp-protocol/conformance/initialize-request.json')],
       REPO_ROOT,
@@ -280,14 +282,8 @@ describe('classifyPrTestScope', () => {
     assert.equal(conformance.run_ci_meta_tests, false);
     assert.equal(conformance.skip_unit_tests, false);
     assert.equal(conformance.skip_no_ak_integration, false);
-    assert.ok(
-      conformance.affected_workspaces.includes('packages/acp-protocol'),
-    );
-    assert.ok(conformance.affected_workspaces.includes('packages/acp-bridge'));
-    assert.ok(!conformance.affected_workspaces.includes('packages/core'));
-    assert.deepEqual(conformance.extra_tests, [
-      'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
-    ]);
+    assert.deepEqual(conformance.affected_workspaces, []);
+    assert.deepEqual(conformance.extra_tests, []);
 
     const sdkUnit = classifyPrTestScope(
       [mod('packages/sdk-typescript/test/unit/client.test.ts')],

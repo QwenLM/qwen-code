@@ -903,6 +903,17 @@ describe('sidebar session selection', () => {
       makeSession('current', { displayName: 'Current session' }),
       makeSession('running', {
         displayName: 'Running session',
+        prs: [
+          {
+            number: 42,
+            url: 'https://github.com/o/r/pull/42',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-26T00:00:00Z',
+              mergeable: 'conflicting',
+            },
+          },
+        ],
         hasActivePrompt: true,
       }),
       makeSession('idle', { displayName: 'Idle session' }),
@@ -931,6 +942,18 @@ describe('sidebar session selection', () => {
     expect(selection('Running session').getAttribute('aria-checked')).toBe(
       'true',
     );
+
+    const running = selection('Running session');
+    const badge = running.parentElement!.querySelector<HTMLElement>(
+      '[data-web-shell-pr-badge]',
+    )!;
+    expect(badge.textContent).toContain('#42');
+    expect(badge.getAttribute('aria-label')).toMatch(/conflict/i);
+    expect(running.contains(badge)).toBe(false);
+    badge.addEventListener('click', (event) => event.preventDefault());
+    act(() => click(badge));
+    expect(running.getAttribute('aria-checked')).toBe('true');
+    expect(container.textContent).toContain('Delete 1 · Skipped 1');
 
     // Delete skips the running session and discloses the skip in the dialog.
     expect(action('Delete').disabled).toBe(false);
