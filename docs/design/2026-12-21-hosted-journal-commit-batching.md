@@ -77,7 +77,7 @@ A transaction may already carry several events of one command. The final output 
 
 - Putting the events of different commands into one journal transaction.
 - Batching across Sessions.
-- The Turn-start and Turn-end commits (open question 1).
+- The Turn-end commits (open question 1).
 - Fewer statements inside one transaction.
 - The local JSONL journal and the other `ManagedSessionJournal` implementations.
 
@@ -108,7 +108,7 @@ A transaction may already carry several events of one command. The final output 
   - `user-messages:claim` reads and updates `ma_user_message`, `ma_turn` and `ma_session.context_revision`. It still sends the held transactions first when one of them commits a queued user message, because that journal commit is what marks the message consumed.
   - `writers:renew` extends the lease and answers the head. A plain lease renewal keeps the head the Harness already holds. An activation renewal compares the head with its durable grant: held transactions do not move that grant, but a batch on its way does. So an activation renewal waits for a batch on its way and holds back new batches until it answers. A batch sent outside the authority whose outcome is unknown is settled first (#21802).
 - A batch on its way is never overtaken. A new commit, and every request that would send held transactions, first waits for it. The prototype's first run failed without this: a request sent the held transactions while a commit was being built on top of them, so that commit extended a head the Store did not have yet.
-- While an earlier append's outcome is unknown, held transactions wait for its settlement (§4.5).
+- While an earlier append's outcome is unknown, held transactions wait for its settlement (§4.5). So does a commit that waited for a batch on its way and saw that batch end with an unknown outcome: it settles the batch before it is built or sent, instead of extending a head the Store may not have.
 - A batch carries at most 8 transactions and stays within the existing request size limit. A commit that would exceed either limit sends the held transactions first.
 
 ### 4.3 Which commits are held
@@ -119,12 +119,14 @@ A transaction may already carry several events of one command. The final output 
 | G2    | #4, #5     | #6        | Tool admission and batch resources. A Turn's first Runtime tool sends #4 before its Runtime Broker requests, so that round's groups are {#4} and {#5, #6}                                                                                                                                                                                                                                                                                         |
 | G3    | #7         | #8        | The loop-top claim; if it finds messages, their hook, recall and message commit, which is held like #2                                                                                                                                                                                                                                                                                                                                            |
 
+A Turn's start has one more group (#21907): the Turn's own input record is held and sent with the next commit, normally the first model attempt. Between them run the loop-top claim, memory recall, tool declarations and, if triggered, a context compression's model request, as in G1. The input itself is already durable, because `submitInput` commits before the prompt is admitted. The record is not held in two cases. A workflow Turn runs its workflow before its next commit. A Session with Hooks reads the Store before its first dispatch, which would send the record alone and save nothing.
+
 Rules for a hold site:
 
 - Hold only on the success path, where the same code path reaches a commit before any model request, tool execution or hook dispatch. A failure path commits as today.
-- Hold only the result of the last call that the tool turn runs one at a time, after every other call of the batch has finished (#7). A result committed while other calls still run is never held.
+- Hold only the result of the last call that the tool turn runs one at a time, after every other call of the batch has finished, and only when the next commit is the following model attempt (#7). Results committed while other calls still run, and calls followed by a non-batchable checkpoint or file-history commit (Runtime Broker tools, foreground child runs, session commands, and batches with file backups), are not held. Nor is a result in a Session with Hooks: PostToolUse dispatch reads the Store first, which would send the result alone.
 - #6 refuses to plan unless the assistant message is committed. That still holds: #5 and #6 land in the same database transaction, in order.
-- The flagged call sites are: the hosted model attempt's output (`managed-hook-activation.ts`, #0 and #4); `commitAssistant` and the queued-message commit (`hosted-harness-session/turn.ts`, #1 and #2); the tool turn's assistant message and its last sequential tool result (`hosted-workspace-tool-turn.ts`, #5 and #7).
+- The flagged call sites are: the hosted model attempt's output (`managed-hook-activation.ts`, #0 and #4); `commitAssistant` and the queued-message commit (`hosted-harness-session/turn.ts`, #1 and #2); the Turn's input record (the same file); the tool turn's assistant message and its last sequential tool result (`hosted-workspace-tool-turn.ts`, #5 and #7).
 - The Runtime Broker client runs a hook before each request, and the tool turn sets it to send the Session's held transactions (§4.2).
 
 ### 4.4 Server: `POST /transactions:commit-batch`
@@ -145,7 +147,7 @@ A batch holds the Session root lock longer than one commit does, but for less ti
 
 ### 4.5 Failures seen by the Harness
 
-- **Unknown outcome** (a timeout or lost connection): the client retries the same bytes twice, 250 ms apart, as it does for a single commit. After that, the existing settlement ([2026-11-16 design](2026-11-16-hosted-journal-append-settlement.md)) covers the whole batch, and the store keeps the batch's bytes. If the head is unchanged, the batch is absent and the same bytes are submitted again. If the head advanced by the batch size and the stored record digests match, the batch landed. Anything else is fenced, as today. A retry of the same bytes after an unknown outcome is answered as a replay (§4.4, step 2).
+- **Unknown outcome** (a timeout or lost connection): the client retries the same bytes twice, 250 ms apart, as it does for a single commit. After that, the existing settlement ([2026-11-16 design](2026-11-16-hosted-journal-append-settlement.md)) covers the whole batch, and the store keeps the batch's bytes. If the head is unchanged, the batch is absent and the same bytes are submitted again. If the head advanced by the batch size and the stored record digests match, the batch landed. Anything else is fenced, as today. A retry of the same bytes after an unknown outcome is answered as a replay (§4.4, step 2). Held transactions sent ahead of a commit that cannot join them, or by a Store request made while a commit is being built, do not carry that commit: it was never sent. Settling such a batch therefore answers that commit as absent, whatever the batch's outcome, and the authority submits it again after the held transactions. The authority never takes the batch's landing for its own commit's.
 - **Definite refusal** of a batch that carries held transactions: the authority has already applied them, so it stops writes (`ManagedSessionWritesStoppedError`), and the Session recovers from the durable journal. A refusal that is rollbackable for a single commit, such as `workspace_lifecycle_claim_fenced`, is therefore fatal for a batch. Every hold site is a message or attempt commit inside a running Turn, and those refusals mean the Turn is being stopped anyway. The refusal is reported without the head probe a single commit makes: that probe is a Store request, and Store requests wait for the refused batch itself.
 
 ### 4.6 Crash outcomes
@@ -155,6 +157,7 @@ A crash loses the held transactions. The durable journal then ends where it ende
 - **G1:** the previous reply's model attempt is started but has no output. Recovery abandons it, retracts the streamed text and reissues the saved request. The cost is one repeated model request when a crash falls in the window, which now also covers the claim and the recall. Claimed messages stay claimed and are claimed again. The recall receipt replays.
 - **G2:** the same state as a crash during the model stream. No Runtime Broker request runs while #4 is held.
 - **G3:** the batch plan and each tool's durable outcome are stored, but the tool-response message is not: the same state as a crash just after the tools finish today. Recovery rebuilds the response from them without running the tools again.
+- **Turn start:** the input is accepted, but its record and the model attempt are not stored: the same state as a crash between `submitInput` and the input record today.
 
 A held commit is never lost after an effect that recovery cannot repeat. The main model request and tool execution follow a send (#3, #6, #8). A hook commits its intent record before it is dispatched, and Runtime Broker requests follow a send. What may run while commits are held (the claim, the recall, tool declarations and a compression's model request) is repeated after a crash today as well.
 
@@ -251,6 +254,6 @@ Without a tool, commit statements fell from 68 to 47 and COMMITs from 6 to 3.
 
 ### Open questions
 
-1. **Turn start and Turn end.** The probe shows two commits before a Turn's first recall, and at the end the final output followed by `turn_result`. Whether they can be held, and whether that changes the 100-QPS commit share, needs the same per-site analysis.
+1. **Turn end.** A Turn ends with the final output followed by `turn_result`. `settleTurn` is not batchable and carries a checkpoint, so holding the final output for it needs a server change and its own capability. Turn start was resolved in #21907 (§4.3).
 2. **A server-side switch.** A setting that stops advertising `commitBatches` would turn batching off without a Harness deploy. It is left out: rollback is a revert. Add it if operators want it.
 3. **One head update per batch.** Writing the head once at the end instead of after each transaction would save one more statement per absorbed commit. That is possible only if no per-transaction step reads `ma_session_head` from the database.

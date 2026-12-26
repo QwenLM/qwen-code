@@ -2578,6 +2578,8 @@ describe('standalone release packaging', () => {
       const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
 
       try {
+        const profile = 'sandbox-macos-permissive-open.sb';
+        writeFileSync(path.join('dist', profile), 'profile');
         const archive = packageFakeStandalone(tmpDir);
         const extractDir = path.join(tmpDir, 'extract');
         mkdirSync(extractDir, { recursive: true });
@@ -2585,6 +2587,9 @@ describe('standalone release packaging', () => {
           stdio: 'ignore',
         });
 
+        expect(
+          readScript(path.join(extractDir, 'qwen-code', 'lib', profile)),
+        ).toBe('profile');
         expect(
           existsSync(path.join(extractDir, 'qwen-code', 'lib', 'cli-entry.js')),
         ).toBe(true);
@@ -2936,6 +2941,8 @@ describe('standalone release packaging', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
     try {
+      const profile = 'sandbox-macos-permissive-open.sb';
+      writeFileSync(path.join('dist', profile), 'profile');
       const nativeModulesDir = createFakeNodePtyModules(tmpDir, {
         prebuildDirName: 'win32-x64',
         clipboard: '@teddyzhu/clipboard-win32-x64-msvc',
@@ -2961,6 +2968,9 @@ describe('standalone release packaging', () => {
         'node_modules',
         '@lydell',
       );
+      expect(
+        readScript(path.join(extractDir, 'qwen-code', 'lib', profile)),
+      ).toBe('profile');
       expect(existsSync(path.join(scope, 'node-pty'))).toBe(false);
       expect(existsSync(path.join(scope, 'node-pty-win32-x64'))).toBe(false);
       expect(

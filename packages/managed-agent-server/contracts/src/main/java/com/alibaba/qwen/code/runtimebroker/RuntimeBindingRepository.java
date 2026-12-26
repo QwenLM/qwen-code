@@ -148,6 +148,15 @@ public interface RuntimeBindingRepository {
     public List<RuntimeBindingRecord> findByStorage(String tenantId, String storageId, String afterBindingId, int limit);
 
     /**
+     * Non-terminal bindings (excluding {@code FAILED} and {@code RELEASED}
+     * history) for one tenant and storage, ordered by binding ID after the
+     * exclusive cursor. Callers that only need live slots use this instead of
+     * paging through the unbounded terminal history of {@link #findByStorage}.
+     */
+    public List<RuntimeBindingRecord> findActiveByStorage(String tenantId, String storageId,
+            String afterBindingId, int limit);
+
+    /**
      * Finds the active binding matching {@code leaseId} within the given tenant
      * and storage without scanning and decrypting unrelated historical rows.
      */
@@ -224,6 +233,10 @@ public interface RuntimeBindingRepository {
 
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement);
+
+    /** Commits the first lease with the usual CAS and the current storage admission fence. */
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
+            RuntimeBindingRecord ready);
 
     public RuntimeBindingRecord claimOperation(String bindingId, String owner,
             Duration leaseDuration);

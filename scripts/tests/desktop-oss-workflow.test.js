@@ -507,6 +507,42 @@ describe('Desktop OSS mirror workflow', () => {
     expect(checkWorkflow).toContain("actions: 'read'");
     expect(checkWorkflow).toContain("contents: 'write'");
     expect(checkWorkflow).toContain("id-token: 'write'");
+    expect(checkWorkflow).toContain("issues: 'write'");
+    expect(checkWorkflow).toContain("pull-requests: 'read'");
+  });
+
+  it('files and reconciles failure issues only for real Desktop releases', () => {
+    const report = releaseYaml.jobs['report-failure'];
+    const reconcile = releaseYaml.jobs['reconcile-failure'];
+    for (const job of [report, reconcile]) {
+      expect(job.if).toContain("github.repository == 'QwenLM/qwen-code'");
+      expect(job.if).toContain("github.event_name != 'workflow_call'");
+      expect(job.if).toContain(
+        "(github.event_name == 'release' || (!inputs.verify_only && inputs.dry_run == false))",
+      );
+      expect(job.needs).toEqual([
+        'prepare',
+        'desktop_shell',
+        'build',
+        'verify_rpm_install',
+        'publish',
+        'sync-oss',
+      ]);
+    }
+    for (const jobName of [
+      'prepare',
+      'desktop_shell',
+      'build',
+      'verify_rpm_install',
+      'publish',
+      'sync-oss',
+    ]) {
+      expect(report.if).toContain(`needs.${jobName}.result == 'failure'`);
+    }
+    expect(reconcile.if).toContain("needs.sync-oss.result == 'success'");
+    expect(reconcile.if).toContain(
+      "(github.event_name == 'workflow_dispatch' && (inputs.draft == true || inputs.prerelease == true) && needs.sync-oss.result == 'skipped')",
+    );
   });
 
   it('configures the STS session token and authenticates before configuring', () => {
@@ -787,6 +823,14 @@ describe('Desktop OSS mirror workflow', () => {
   it('puts the feed-clobbering publish behind the deployment gate', () => {
     const publish = getWorkflowJob(releaseWorkflow, 'publish');
     expect(publish).toContain("environment:\n      name: 'production-release'");
+  });
+
+  it('publishes Desktop releases and stable feed with the CI bot PAT', () => {
+    const createStep = releaseYaml.jobs.publish.steps.find(
+      ({ name }) => name === 'Create GitHub release',
+    );
+    expect(createStep.env.GH_TOKEN).toBe('${{ secrets.CI_BOT_PAT }}');
+    expect(feedUpdateStep.env.GH_TOKEN).toBe('${{ secrets.CI_BOT_PAT }}');
   });
 });
 

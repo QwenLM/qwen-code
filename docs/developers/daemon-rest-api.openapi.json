@@ -3819,6 +3819,10 @@
           "workflowsEnabled": {
             "type": "boolean"
           },
+          "generatedUiAvailable": {
+            "type": "boolean",
+            "description": "False when this active workspace structurally cannot use Generated UI; absent means available, inactive, or not advertised by an older daemon."
+          },
           "kind": {
             "type": "string",
             "enum": ["live"],
@@ -4470,6 +4474,20 @@
             "minimum": 1,
             "maximum": 10000
           },
+          "changesRequestedBy": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "changesRequestedByTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
           "latestComment": {
             "$ref": "#/components/schemas/SessionPrCommentActivity"
           },
@@ -4484,6 +4502,36 @@
           "unresolvedReviewThreadsTruncated": {
             "type": "boolean",
             "const": true
+          },
+          "unresolvedReviewThreadAuthors": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "items": {
+              "$ref": "#/components/schemas/SessionPrUnresolvedReviewThreadAuthor"
+            }
+          },
+          "unresolvedReviewThreadAuthorsTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrUnresolvedReviewThreadAuthor": {
+        "type": "object",
+        "required": ["author", "count"],
+        "properties": {
+          "author": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
           }
         },
         "additionalProperties": false
@@ -4879,30 +4927,15 @@
               "$ref": "#/components/schemas/PromptContentBlock"
             }
           },
-          "pinSkills": {
-            "type": "boolean",
-            "x-qwen-capability": "turn_skill_file_snapshot",
-            "description": "Retain the admitted turn's managed Skill files."
-          },
-          "requireSessionSkillEffects": {
-            "type": "boolean",
-            "x-qwen-capability": "turn_skill_session_effects_check",
-            "description": "With pinSkills, reject before admission if a captured managed Skill requires unsupported session-scoped effects."
-          },
           "pinExtensions": {
             "type": "boolean",
             "x-qwen-capability": "turn_extension_store_lease",
-            "description": "With pinSkills and expectedExtensionGeneration, hold the managed extension store during this turn."
+            "description": "Reserve expectedExtensionGeneration while Skills use their installed paths. Requires turn_extension_lease_only and turn_extension_store_lease."
           },
           "expectedExtensionGeneration": {
             "type": "integer",
             "minimum": 0,
             "description": "The verified workspace extension generation to reserve. Requires pinExtensions."
-          },
-          "expectedSkillDigest": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$",
-            "description": "Expected admitted Skill file digest. Requires pinSkills."
           },
           "idempotencyKey": {
             "type": "string",
@@ -4976,19 +5009,10 @@
           "eventEpoch": {
             "type": "string"
           },
-          "sessionSkillEffectsChecked": {
-            "const": true,
-            "description": "The runtime checked the admitted Skill snapshot for unsupported session-scoped effects."
-          },
           "extensionGeneration": {
             "type": "integer",
             "minimum": 0,
             "description": "The extension store generation reserved before admission."
-          },
-          "skillDigest": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$",
-            "description": "The admitted skill-file snapshot digest."
           },
           "deduplicated": {
             "type": "boolean",

@@ -10,8 +10,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { BRAND_CLI_SLUG } from '../../config/brand.js';
+import { sessionIdContext } from '../sessionIdContext.js';
 import {
   DiskTaskOutput,
+  clearTaskOutputDir,
   setTaskOutputDir,
   getTaskOutputDir,
   getTaskOutputPath,
@@ -308,6 +310,47 @@ describe('diskOutput', () => {
   describe('MAX_TASK_OUTPUT_BYTES_DISPLAY', () => {
     it('is a human-readable string', () => {
       expect(MAX_TASK_OUTPUT_BYTES_DISPLAY).toBe('5GB');
+    });
+  });
+
+  describe('session-scoped task output isolation', () => {
+    it('isolates task output directories across concurrent sessions in the same worker', async () => {
+      const dirA = path.join(tmpDir, 'proj-a', 'session-a', 'tasks');
+      const dirB = path.join(tmpDir, 'proj-b', 'session-b', 'tasks');
+
+      setTaskOutputDir(dirA, 'session-a');
+      setTaskOutputDir(dirB, 'session-b');
+
+      expect(getTaskOutputDir('session-a')).toBe(dirA);
+      expect(getTaskOutputDir('session-b')).toBe(dirB);
+      expect(getTaskOutputPath('task-a', 'session-a')).toBe(
+        path.join(dirA, 'task-a.output'),
+      );
+      expect(getTaskOutputPath('task-b', 'session-b')).toBe(
+        path.join(dirB, 'task-b.output'),
+      );
+
+      // AsyncLocalStorage 上下文自动解析到各自会话目录，不互相污染。
+      expect(
+        sessionIdContext.run('session-a', () => getTaskOutputPath('ctx-a')),
+      ).toBe(path.join(dirA, 'ctx-a.output'));
+      expect(
+        sessionIdContext.run('session-b', () => getTaskOutputPath('ctx-b')),
+      ).toBe(path.join(dirB, 'ctx-b.output'));
+
+      // DiskTaskOutput 落盘时创建的是自身会话目录，不依赖全局目录状态。
+      const outputA = new DiskTaskOutput('disk-a', 'session-a');
+      outputA.append('from-a');
+      await outputA.flush();
+      expect(fs.readFileSync(path.join(dirA, 'disk-a.output'), 'utf-8')).toBe(
+        'from-a',
+      );
+      expect(fs.existsSync(path.join(dirB, 'disk-a.output'))).toBe(false);
+
+      // 会话销毁清理后不再命中已注销的 sessionId。
+      clearTaskOutputDir('session-a');
+      expect(getTaskOutputDir('session-a')).not.toBe(dirA);
+      expect(getTaskOutputDir('session-b')).toBe(dirB);
     });
   });
 });

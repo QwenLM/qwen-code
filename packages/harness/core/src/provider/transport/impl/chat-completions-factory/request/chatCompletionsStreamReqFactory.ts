@@ -45,8 +45,8 @@ import { ModelWireUtils } from '../../../../utils/modelWireUtils.js';
  *     只声明文本分片，图片分片沿旧栈透传给兼容服务端）。isError 无 wire 字段。
  * - tools：type:function + function 包裹；空表整键不落。tool_choice 仅在有工具
  *   时落键，具名形态 → {type:'function', function:{name}}。
- * - 生成参数：config.maxOutputTokens → max_tokens；sampling 的 temperature / stop /
- *   top_p 直传；top_k 是兼容扩展，同样直传。缺省整键不落。
+ * - Send maxOutputTokens as max_completion_tokens for OpenAI, max_tokens otherwise.
+ *   Pass through temperature, stop, top_p and top_k. Omit unset fields.
  * - 思考（仅模型支持思考时落键，不由预算推导档位）：显式关闭 →
  *   reasoning_effort:'none'；reasoning.effort → reasoning_effort；
  *   固定思考预算 → thinking_budget；reasoning.preserve → preserve_thinking。
@@ -73,6 +73,7 @@ type ChatCompletionsAssistantMessage = ChatCompletionAssistantMessageParam & {
 /** 把协议无关推理入参映射为 OpenAI Chat Completions 流式请求体。 */
 export function buildChatCompletionsStreamReq(
   request: ModelStreamRequest,
+  endpointOrigin?: string,
 ): ChatCompletionCreateParamsStreaming {
   const { model, config } = request.resolution;
   const { prompt } = request;
@@ -94,7 +95,11 @@ export function buildChatCompletionsStreamReq(
     req.temperature = sampling.temperature;
   }
   if (config.context?.maxOutputTokens !== undefined) {
-    req.max_tokens = config.context.maxOutputTokens;
+    const field =
+      endpointOrigin === 'https://api.openai.com'
+        ? 'max_completion_tokens'
+        : 'max_tokens';
+    req[field] = config.context.maxOutputTokens;
   }
   if (sampling?.stop && sampling.stop.length > 0) {
     req.stop = [...sampling.stop];

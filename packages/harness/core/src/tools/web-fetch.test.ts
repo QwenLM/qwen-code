@@ -17,6 +17,7 @@ import {
   vi,
   beforeEach,
   afterEach,
+  onTestFinished,
   type Mock,
 } from 'vitest';
 import '../test-utils/mock-undici-fetch-with-global.js';
@@ -29,6 +30,7 @@ import type { Config } from '../config/config.js';
 import { ToolErrorType } from './tool-error.js';
 import { SessionIdInvariantError } from '../utils/sessionIdInvariantError.js';
 import { testProviderModel } from '../test-utils/model-resolution.js';
+import { makeFakeConfig } from '../test-utils/config.js';
 import { mergeModelConfig } from '../provider/model/modelConfig.js';
 import type { ModelSelectContext } from '../provider/model/modelSelectContext.js';
 import type { ModelStreamRequest } from '../provider/modelStreamRequest.js';
@@ -141,6 +143,7 @@ describe('WebFetchTool', () => {
         inference,
         getModel: mockGetModel,
       }),
+      getParentToolSchemas: () => [{ name: 'Read' }, { name: 'Grep' }],
       getSessionId: vi.fn().mockReturnValue('session-from-user'),
       getModel: vi.fn().mockReturnValue('selected-model'),
       getRetryFetchErrors: vi.fn().mockReturnValue(false),
@@ -464,8 +467,16 @@ describe('WebFetchTool', () => {
             { config: mockConfig, promptId: 'test', signal },
           )
           .execute(signal);
-        const prompt = mockGenerateContent.mock.calls[0][0].prompt.messages[0]
-          .content;
+        const { messages } = mockGenerateContent.mock.calls[0][0].prompt;
+        expect(messages).toEqual([
+          {
+            role: 'user',
+            content: expect.stringMatching(
+              /^\nWeb page content:\n---\n[\s\S]*Documentation[\s\S]*\n---\n\nsummarize\n\nProvide a concise response based (only )?on the content above\./,
+            ),
+          },
+        ]);
+        const prompt = messages[0].content;
         expect(prompt.includes('125-character maximum')).toBe(!approved);
         expect(prompt.includes('documentation excerpts')).toBe(approved);
       },
@@ -625,7 +636,7 @@ describe('WebFetchTool', () => {
           ).toContain(body);
           if (truncated)
             expect(result.llmContent).toContain(
-              'Use Read or Grep on the complete local file below',
+              'Check the complete local file below for omitted content.',
             );
         }
         expect(result.toolUseResult).toMatchObject({
@@ -683,6 +694,46 @@ describe('WebFetchTool', () => {
         'cached',
       );
     });
+
+    it.each(['direct', 'truncated', 'failed'])(
+      'omits hidden Grep from a %s result',
+      async (mode) => {
+        const agent = makeFakeConfig();
+        onTestFinished(() => agent.dispose());
+        vi.spyOn(agent, 'getParentToolSchemas').mockReturnValue([
+          { name: 'Read' },
+          { name: 'Bash' },
+        ]);
+        mockFetchFn.mockResolvedValue(
+          createMockResponse({
+            body: 'x'.repeat(100_100),
+            headers: { 'content-type': 'text/plain' },
+          }),
+        );
+        if (mode === 'failed')
+          mockGenerateContent.mockRejectedValue(new Error('summary failed'));
+        else mockGenerateContent.mockResolvedValue('summary');
+        const result = await new WebFetchTool(mockConfig).build({
+          url: 'https://example.com',
+          prompt: 'read',
+        }).executeWithContext!({
+          signal: new AbortController().signal,
+          modelKey: mode === 'direct' ? 'direct-model' : 'selected-model',
+          agentLoopContext: agent,
+        });
+        expect(result.error).toBeUndefined();
+        expect(result.llmContent).toContain(
+          'Use Read with line ranges on this file',
+        );
+        expect(result.llmContent).not.toContain('Grep');
+        if (mode === 'failed')
+          expect(result.llmContent).toContain('Summary unavailable');
+        if (mode === 'truncated')
+          expect(result.llmContent).toContain('Summary input was truncated');
+        if (mode === 'direct')
+          expect(mockGenerateContent).not.toHaveBeenCalled();
+      },
+    );
 
     it('returns the saved file when summarization fails without refetching', async () => {
       mockFetchFn.mockResolvedValue(

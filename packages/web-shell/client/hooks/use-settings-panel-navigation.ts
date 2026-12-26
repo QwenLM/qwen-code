@@ -113,7 +113,7 @@ export function dispatchSettingsSubDialog(
     reloadProviders: () => Promise<unknown>;
     setModelSettingScope: (scope: SettingsScope) => void;
     setModelDialogMode: (
-      mode: 'advisor' | 'compaction' | 'image' | 'fast' | 'vision',
+      mode: 'advisor' | 'compaction' | 'video' | 'image' | 'fast' | 'vision',
     ) => void;
     openVoiceModelPicker: (
       scope: SettingsScope,
@@ -131,7 +131,7 @@ export function dispatchSettingsSubDialog(
   if (key !== 'voiceModel') {
     deps.setModelSettingWorkspaceCwd(deps.settingsWorkspaceCwd);
   }
-  if (key === 'advisorModel' || key === 'imageModel') {
+  if (key === 'advisorModel' || key === 'imageModel' || key === 'videoModel') {
     if (key === 'advisorModel') {
       // Advisor is user-only, so it always reads the session catalogs and must
       // refresh them even when a Settings workspace is selected.
@@ -139,7 +139,13 @@ export function dispatchSettingsSubDialog(
       void deps.reloadProviders();
     }
     deps.setModelSettingScope(scope);
-    deps.setModelDialogMode(key === 'advisorModel' ? 'advisor' : 'image');
+    deps.setModelDialogMode(
+      key === 'advisorModel'
+        ? 'advisor'
+        : key === 'videoModel'
+          ? 'video'
+          : 'image',
+    );
   } else if (key === 'fastModel') {
     deps.setModelSettingScope(scope);
     deps.setModelDialogMode('fast');
@@ -155,6 +161,17 @@ export function dispatchSettingsSubDialog(
     deps.setModelSettingScope(scope);
     deps.setShowFallbacksDialog(true);
   }
+}
+
+export interface SettingsFocusTarget {
+  category: string;
+  targetId: string;
+  scope?: SettingsScope;
+}
+
+export interface SettingsFocusRequest {
+  targetId: string;
+  nonce: number;
 }
 
 export function useSettingsPanelNavigation({
@@ -193,6 +210,9 @@ export function useSettingsPanelNavigation({
   >(() =>
     navigation?.route.page === 'settings' ? navigation.route.scope : undefined,
   );
+  const [settingsFocusRequest, setSettingsFocusRequest] = useState<
+    SettingsFocusRequest | undefined
+  >(undefined);
 
   useEffect(() => {
     if (initialConnectionsSettingsCategory) {
@@ -215,6 +235,7 @@ export function useSettingsPanelNavigation({
         activePanel === 'status' ? settingsInitialScope : undefined;
       setSettingsInitialCategory(undefined);
       setSettingsInitialScope(undefined);
+      setSettingsFocusRequest(undefined);
     } else if (activePanel !== 'status') {
       lastSettingsScopeRef.current = undefined;
     }
@@ -256,6 +277,30 @@ export function useSettingsPanelNavigation({
     openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
   }, [openPanel, settingsInitialScope]);
 
+  const handleOpenSettingTarget = useCallback(
+    (target: SettingsFocusTarget) => {
+      closeMobileDrawer();
+      const scope =
+        target.scope ?? settingsInitialScope ?? lastSettingsScopeRef.current;
+      setSettingsInitialCategory(target.category);
+      setSettingsInitialScope(scope);
+      setSettingsFocusRequest((prev) => ({
+        targetId: target.targetId,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+      openPanel('settings', {
+        category: target.category,
+        ...(scope ? { scope } : {}),
+      });
+    },
+    [closeMobileDrawer, openPanel, settingsInitialScope],
+  );
+
+  const handleOpenModelSettings = useCallback(() => {
+    setSettingsInitialCategory('Model');
+    openPanel('settings', { category: 'Model' });
+  }, [openPanel]);
+
   const handleOpenDaemonStatus = useCallback(() => {
     closeMobileDrawer();
     setDaemonStatusTabRequest((prev) => ({
@@ -268,9 +313,12 @@ export function useSettingsPanelNavigation({
   return {
     settingsInitialCategory,
     settingsInitialScope,
+    settingsFocusRequest,
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenModelSettings,
+    handleOpenSettingTarget,
     handleOpenDaemonStatus,
   };
 }
