@@ -769,8 +769,9 @@ describe('SessionService Harness write operations and full-text search', () => {
       expect(found[0]?.customTitle).toBe('Sprint Review Alpha');
     });
 
-    it('does not leak legacy title sidecar onto a metadata-only Harness file', async () => {
+    it('does not leak legacy title sidecar onto a metadata-only or empty Harness file', async () => {
       const id = 'aaaa7777-7777-4777-8777-777777777777';
+      const emptyId = 'aaaa7778-7778-4778-8778-777877787778';
       const service = new SessionService(workspaceCwd, { runtimeBaseDir });
       const harnessDir = service.getHarnessProjectDir();
       const chatsDir = service.getChatsDirForArchiveState('active');
@@ -784,17 +785,25 @@ describe('SessionService Harness write operations and full-text search', () => {
           directories: [workspaceCwd],
         }) + '\n',
       );
-      fs.writeFileSync(
-        path.join(chatsDir, `${id}.title.json`),
-        JSON.stringify({
-          v: 1,
-          displayName: 'Stale Legacy Sidecar',
-          source: 'manual',
-        }),
-      );
+      fs.writeFileSync(path.join(harnessDir, `${emptyId}.jsonl`), '');
+      for (const sid of [id, emptyId]) {
+        fs.writeFileSync(
+          path.join(chatsDir, `${sid}.title.json`),
+          JSON.stringify({
+            v: 1,
+            displayName: 'Stale Legacy Sidecar',
+            source: 'manual',
+          }),
+        );
+      }
 
       expect(service.getSessionTitle(id)).toBeUndefined();
+      expect(service.getSessionTitleInfo(id)).toEqual({});
       expect(await service.getSessionDisplayName(id)).toBeUndefined();
+
+      expect(service.getSessionTitle(emptyId)).toBeUndefined();
+      expect(service.getSessionTitleInfo(emptyId)).toEqual({});
+      expect(await service.getSessionDisplayName(emptyId)).toBeUndefined();
     });
 
     it('handles ENOTDIR on harnessDir during non-batch legacy session deletion', async () => {

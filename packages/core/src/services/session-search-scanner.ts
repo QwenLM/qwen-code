@@ -50,9 +50,15 @@ export interface SessionContentSearchOptions {
   /** Check the actual source file before a hit counts towards maxResults. */
   includeSession?: (sessionId: string, fileName: string) => Promise<boolean>;
   /**
-   * Hard cap on session files considered. When omitted, the raw-scan budget
+   * Cap on raw session files considered. When omitted, the raw-scan budget
    * stays at 200 (the legacy default) while cached sessions are all considered,
-   * so coverage grows as the projection cache warms.
+   * so coverage grows as the projection cache warms. In pure-JS search, the
+   * cap applies to the unified Harness + legacy candidate list; on the hybrid
+   * Rust + pure-JS path (to avoid a JS `lstat` walk of `chats/`), Rust and
+   * Harness each enforce `maxFiles` independently (with Rust compensating for
+   * shadowed legacy files and Harness stopping early once remaining candidates
+   * are older than the `maxResults`-th hit), and `truncated` is reported
+   * whenever total non-shadowed candidates across both stores exceed `maxFiles`.
    */
   maxFiles?: number;
   /** Maximum matching sessions to return, default 20. */

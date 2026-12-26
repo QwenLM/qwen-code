@@ -2668,8 +2668,7 @@ export class SessionService {
       'active',
     );
     if (isHarnessLocation) {
-      const res = harnessSvc.getTitleInfo(filePath);
-      if (res.handled) return res.info;
+      return harnessSvc.getTitleInfo(filePath).info;
     }
     return this.readSessionTitleInfoWithSidecar(sessionId, filePath, 'active');
   }
