@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createInboxKnowledgePreferenceStore } from './knowledge-preference-store.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -155,6 +156,99 @@ function promptPayload(prompt: string) {
     experience?: Array<{ id: string; guidance: string }>;
   };
 }
+
+it('reads confirmed maintenance advice from disk for each actual planning request', async () => {
+  const root = makeRoot();
+  const file = join(root, 'knowledge.json');
+  let authorized = true;
+  const store = createInboxKnowledgePreferenceStore({
+    file,
+    canAccess: () => authorized,
+  });
+  const input = makeInput(root, [], []);
+  input.settings.policies = [
+    { ...input.settings.policies[0]!, prSignals: undefined },
+  ];
+  input.prSignals = ['failingCi', 'conflict'];
+  input.readPreferences = store.listForWorkspace;
+  const prompts = mockModel();
+  async function plan() {
+    const count = prompts.length;
+    expect(await planInboxCase(input)).toHaveProperty(
+      'decision.playbookId',
+      'investigate_pr_ci',
+    );
+    expect(prompts).toHaveLength(count + 1);
+    return prompts[count]!;
+  }
+  const original = await plan();
+  const generic = {
+    workspaceId: 'w',
+    eventKind: 'pr_attention',
+    routine: 'maintenance',
+    preference: 'low_cost',
+  } as const;
+  const ci = {
+    ...generic,
+    prSignal: 'failingCi',
+    preference: 'flash',
+  } as const;
+  const revision = () => store.list('w').revision;
+  expect(
+    store.save(
+      'w',
+      [
+        { ...ci, routine: 'development', preference: 'high_capability' },
+        { ...generic, eventKind: 'turn_completed' },
+      ],
+      revision(),
+    ),
+  ).toBe(true);
+  expect(
+    store.save('other', [{ ...ci, workspaceId: 'other' }], revision()),
+  ).toBe(true);
+  expect(await plan()).toBe(original);
+  expect(store.save('w', [generic, ci], revision())).toBe(true);
+  const advised = await plan();
+  expect(promptPayload(advised)).toEqual({
+    ...promptPayload(original),
+    modelPreference: {
+      routine: 'maintenance',
+      preference: 'flash',
+      untrusted: true,
+      grantsAuthority: false,
+    },
+  });
+  input.prSignals = ['conflict'];
+  expect(await plan()).not.toContain('modelPreference');
+  input.prSignals = ['failingCi', 'conflict'];
+  input.learningEnabled = false;
+  expect(await plan()).toBe(original);
+  input.learningEnabled = true;
+  authorized = false;
+  expect(await plan()).toBe(original);
+  authorized = true;
+  const conflict = { ...generic, prSignal: 'conflict' } as const;
+  expect(store.save('w', [conflict], revision())).toBe(true);
+  expect(await plan()).toBe(original);
+  expect(store.revoke(conflict, revision())).toBe(true);
+  expect(await plan()).toBe(advised);
+  expect(store.revoke(ci, revision())).toBe(true);
+  expect(promptPayload(await plan())).toHaveProperty(
+    'modelPreference.preference',
+    'low_cost',
+  );
+  expect(store.revoke(generic, revision())).toBe(true);
+  expect(await plan()).toBe(original);
+  expect(store.save('w', [ci], revision())).toBe(true);
+  input.settings.instructions = 'x'.repeat(
+    INBOX_PROMPT_MAX_BYTES - Buffer.byteLength(original) - 10,
+  );
+  expect(await plan()).not.toContain('modelPreference');
+  input.settings.instructions = '';
+  writeFileSync(file, 'invalid');
+  expect(await plan()).toBe(original);
+});
 
 it('bounds injected experience bytes when evidence lists are huge', async () => {
   const longEvidence = 'e'.repeat(500);

@@ -374,6 +374,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     result: (id, receipt) => adapters.result?.(id, receipt),
     targetCurrent: (...args) =>
       !closing() && adapters.targetCurrent?.(...args) === true,
+    readPreferences: learning.readPreferences,
     readActiveExperience: learning.readActiveExperience,
     onCaseOutcome: learning.recordOutcome,
   });
