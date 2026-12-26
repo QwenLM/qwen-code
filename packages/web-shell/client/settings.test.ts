@@ -1,10 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ZH_TW } from './i18n-zh-tw';
+import * as messages from './settings/messages';
+import * as transcriptStub from './settings/messages.transcript-stub';
 import {
   isItemVisible,
   isSettingVisible,
   WEB_SHELL_SETTING_ITEM_IDS,
   type WebShellSettingItemId,
 } from './settings';
+
+it('translates dictation in each settings catalog without adding transcript strings', () => {
+  const keys = Object.keys(messages.SETTINGS_MESSAGES_EN).filter(
+    (key) =>
+      key.includes('.general.voice.') || key.startsWith('settings.dictation.'),
+  );
+  expect(keys).toContain('settings.label.general.voice.enabled');
+  for (const catalog of [...Object.values(messages), ZH_TW]) {
+    expect(keys.filter((key) => !catalog[key])).toEqual([]);
+  }
+  expect(Object.keys(transcriptStub).sort()).toEqual(
+    Object.keys(messages).sort(),
+  );
+  for (const stub of Object.values(transcriptStub)) expect(stub).toEqual({});
+});
 
 describe('settings presentation aliases', () => {
   it('includes and excludes the Generated UI row through its public alias', () => {
@@ -330,6 +348,9 @@ describe('settings presentation aliases', () => {
       'setting:model-availability-tracking':
         'experimental.modelAvailabilityTracking',
       'setting:voice-model': 'voiceModel',
+      'setting:dictation-enabled': 'general.voice.enabled',
+      'setting:dictation-mode': 'general.voice.mode',
+      'setting:dictation-language': 'general.voice.language',
       'setting:image-model': 'imageModel',
       'setting:video-model': 'videoModel',
       'setting:worktree-root': 'worktree.root',

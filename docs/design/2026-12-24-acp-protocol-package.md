@@ -30,7 +30,7 @@ Another team will later implement a new child in `packages/qwen` on the Harness 
 | In this contract                     | 145: 106 requests from the daemon to the child; 17 request-only names and 21 notification-only names from the child to the daemon; `_qwencode/start_turn` is used both as a request and as a notification. Both ends are implemented in this repository. [measured]                                                                                                                                            |
 | Outside this contract                | 29, in the four groups listed under "Inventory and ownership". [measured]                                                                                                                                                                                                                                                                                                                                      |
 | `SERVE_*_EXT_METHODS`                | 29 + 77 = 106 entries; 104 are in use and 2 are only declared. This 106 and the 106 daemon-to-child requests above are equal by coincidence: 13 entries of the tables go from the child to the daemon, and 15 daemon-to-child names are not in the tables. [measured]                                                                                                                                          |
-| `_meta` and capability keys          | 74 keys are mentioned on both the daemon side and the child side. 8 are defined in two or more places and 9 have no constant. This is a text-search upper bound. [measured]                                                                                                                                                                                                                                    |
+| `_meta` and capability keys          | 74 keys are mentioned on both the daemon side and the child side. 8 are defined in two or more places and 9 have no constant. This is what a text search finds; after step 3 checked them one by one the number is 81, see "Inventory and ownership". [measured]                                                                                                                                               |
 | Types                                | `status.ts` (2,398 lines) exports 114 types and interfaces. `bridgeTypes.ts` (4,188 lines) exports 130 types and interfaces and 91 constants and functions, with wire types and in-process bridge types mixed together. [measured]                                                                                                                                                                             |
 | References to the old core           | 29 non-test files of `acp-bridge` import from the old core, in 85 imports, 62 of them values. `status.ts` and `bridgeTypes.ts` reference 28 old core types; see Appendix B. [measured]                                                                                                                                                                                                                         |
 | ACP SDK                              | Every side is on `@agentclientprotocol/sdk` 0.22.1. The SDK hands unknown method names to `extMethod` / `extNotification` unchanged, answers `-32601` when those functions are not implemented, and does not rewrite outgoing names. [verified, `dist/acp.js`]                                                                                                                                                 |
@@ -70,12 +70,15 @@ packages/acp-protocol/
       contract.ts          the three method maps and the types that read them
       families/<family>.ts params and result types of one family
   conformance/             conformance cases, not part of dist
-    harness/               starts the child, fake model, client that plays the daemon
+    child-under-test.ts    what a child's description has to provide
+    conformance.ts         registers the cases and applies the unsupported lists
+    daemon.ts              starts the child and plays the daemon
+    fake-model.ts, sandbox.ts
     cases/<family>.conformance.ts
-    children/legacy-cli.ts how to start the old child
+    children/              the old child's description and the bad child
 ```
 
-- **Exports.** There is no root entry. `exports` is `"./*": "./dist/*"`, and consumers import by path, for example `@qwen-code/acp-protocol/child/methods.js`. `@qwen-code/serve` and `@qwen-code/settings` do the same, and a consumer loads only the modules it uses.
+- **Exports.** There is no root entry. `exports` is `"./*": "./dist/*"`, and consumers import by path, for example `@qwen-code/acp-protocol/child/methods.js`. `@qwen-code/serve` and `@qwen-code/settings` do the same, and a consumer loads only the modules it uses. `./conformance/*` points at the source instead, so that a child's description can import the type of its default export.
 - **Allowed dependencies.** `dependencies` is empty. `@agentclientprotocol/sdk` is a peer dependency, and `src/` may only `import type` from it (standard types such as `AvailableCommand` and `ContentBlock`). `src/` imports no `@qwen-code/*` package and no `node:*` module, so it can be used in a browser later. The conformance cases need the ACP SDK and vitest at run time; these are dev dependencies.
 - **What goes in.** `as const` name tables, types, and the version numbers and limits that appear on the wire. Pure functions that both ends must compute identically, such as clamping the heartbeat interval, may go in. Other functions do not: parsing, defaults and error classes are the behavior of one end and stay where they are.
 - **How the boundary is enforced.** The repository root has the old core and other packages under `node_modules/@qwen-code/` [verified], so an undeclared import still resolves and the manifest alone does not stop it. Two checks are added. `eslint.config.js` gets a `no-restricted-imports` block for `packages/acp-protocol/src/**` that forbids `@qwen-code/*` and `node:*`; the file already has several blocks of this kind. A test in `scripts/tests/` asserts that the manifest's `dependencies` is empty and that `peerDependencies` holds only the ACP SDK; `cross-package-contracts.test.js` in the same directory is the precedent.
@@ -93,6 +96,13 @@ Appendix A lists every name by family and direction. Ownership:
 | No caller in this repository | 18    | 11 `qwen/settings/*`, 3 `qwen/skills/*`, `qwen/providers/{list,connect}`, `qwen/permissions/getSettings` and `qwen/session/recordTextElements`. The child handles them, and only tests in this repository call them. The Electron desktop app used to call all 18 on a `qwen --acp` it started itself (#4728). It left the repository in #9085 and continued as `modelstudioai/openwork`, whose public main has started `qwen serve` instead since 0.2. One public project still connects directly, `botiverse/oar`, and uses only `qwen/providers/list` and `connect`. [verified, 2026-12-24] | Not in this contract; they stay in the old child. Appendix A lists them separately so that the team that owns the new child can decide whether to keep them.                                                                                |
 | Half removed                 | 3     | `craft/todoStopGuardQueueReleased` (the bridge still sends it, the child no longer handles it), `craft/claimTodoStopGuardContinuation` (the bridge and channels still handle it, the child no longer sends it), and `_qwencode/slash_command` (the VS Code extension handles it, nobody sends it). [verified]                                                                                                                                                                                                                                                                                  | The first two are the bridge half that #22116 left when it removed the Todo Stop Guard. The second pull request of that work deletes them, and they do not enter the package. The third belongs to the VS Code extension and is left alone. |
 | Declared only                | 2     | `workspaceMemory` and `workspaceAgents` in `SERVE_STATUS_EXT_METHODS`: no handler, no caller, and no test refers to them. [measured]                                                                                                                                                                                                                                                                                                                                                                                                                                                           | A small separate pull request deletes both keys before the tables move.                                                                                                                                                                     |
+
+**`_meta` keys.** 81 keys are in the contract. The rule: the key has a private name (a `qwen` prefix, or a constant of its own), one end writes it into an ACP message to the other, and the other end reads it by name. Of the 74 keys the text search found, 2 do not qualify: `qwen` is the wrapper of the HTTP client layer, and `qwen.submittedPrompt` is removed by the daemon before it forwards a prompt, so the old child reads it only when its parent is not the daemon. The search missed 9, because shared functions read and write them or because they have no constant: `qwen.automaticMemoryOptOut`, `qwenSameHostStaging`, `qwenCode/reasoning`, `qwenModelSwitch`, `qwenDiscreteMessage`, `qwenTranscript`, `qwen.session.recordId`, `qwenInteractionKind` and `qwenQuestions`. [verified]
+
+Two groups are not among the 81:
+
+- Plain field names inside `_meta`, such as `source`, `toolName` and `backgroundTurn`. They are fields of the message that carries them, and their types are added with their families in steps 5–13.
+- Keys the daemon forwards without reading. From the child to clients: `qwen.channel.taskOutput`, `qwen.channel.taskResult`, `qwen.channel.taskResultPartial`, `turnNotice`, `qwen.workflowMode`, `qwenTodo`, `qwenTodoPlan`, `qwenTodoApproval` and `qwenSessionWorkflow`. From clients to the child: `qwen.clientType` and `qwen.toolCeiling`. They are agreements between a client and the child. A new child that supports the features behind them needs to know these keys too.
 
 ### The shape of the definitions
 
@@ -155,9 +165,9 @@ A property access used as a computed key in an interface must have a literal typ
   ): Promise<ResultOf<DaemonToChildRequests, M>>;
   ```
 
-  `requestSessionStatus`, `requestWorkspaceStatus` and `invokeWorkspaceCommand` change from `method: string` plus a caller-supplied `<T>` to `M extends ...`, and the method map gives the result type. Call sites in serve that pass `<T>` drop it. After that, changing a field in the contract breaks the compilation of the bridge or serve code that reads it.
+  `requestSessionStatus`, `requestWorkspaceStatus` and `invokeWorkspaceCommand` change from `method: string` plus a caller-supplied `<T>` to `M extends ...`, and the method map gives the result type. Call sites in serve that pass `<T>` drop it. Until the family of a method has types, `invokeWorkspaceCommand` returns `unknown` for it and the call site narrows the result. After that, changing a field in the contract breaks the compilation of the bridge or serve code that reads it.
 
-- **The old child.** Only two changes. Where a private method returns, `as unknown as Record<string, unknown>` becomes a small typed function, `childResult(method, value)`, which requires `value` to be `ResultOf<...>`, returns `Record<string, unknown>`, and holds the only cast. (`satisfies` alone does not work: an interface type has no index signature and cannot be assigned to `Record<string, unknown>`, which is why the casts exist today.) [verified on the minimal sample] Notifications and requests to the daemon go through small typed wrappers, `notifyDaemon(method, params)` and `requestDaemon(method, params)`. The handwritten param validation (293 `RequestError.invalidParams` in `acpAgent.ts`) and the dispatcher's signature stay. `acpAgent.ts` is over 5,000 lines and must not grow; these edits add no lines, and the wrappers live in a new module.
+- **The old child.** Only two changes. Where a private method returns, `as unknown as Record<string, unknown>` becomes a small typed function, `childResult(method, value)`, which requires `value` to be `ResultOf<...>`, returns `Record<string, unknown>`, and holds the only cast. (`satisfies` alone does not work: an interface type has no index signature and cannot be assigned to `Record<string, unknown>`, which is why the casts exist today.) [verified on the minimal sample] Notifications and requests to the daemon go through small typed wrappers, `notifyDaemon(connection, method, params)` and `requestDaemon(connection, method, params)`. The handwritten param validation (293 `RequestError.invalidParams` in `acpAgent.ts`) and the dispatcher's signature stay. `acpAgent.ts` is over 5,000 lines and must not grow; these edits add no lines, and the wrappers live in a new module.
 - **The new child.** It writes a handler table of type `Partial<ChildRequestHandlers>`, with typed params and results. A missing key means the method is not supported.
 - **The bridge, handling what the child sends.** Params are still parsed by hand as untrusted input, as they are now. Results gain `satisfies`.
 - **Completeness.** Step 2 records the expected names from each of the three columns in Appendix A. Each method map must have exactly the keys in its own column. Track missing keys separately during migration. A negative type test removes `_qwencode/start_turn` from each child-to-daemon map in turn and must fail the corresponding check.
@@ -195,102 +205,99 @@ The capabilities that the daemon advertises to clients (`serve/src/capabilities.
 
 ### Conformance cases
 
-**Where they live and how they run.** The cases are in `packages/acp-protocol/conformance/`, run from source with vitest, and are not part of `dist`. They start the child directly, speak ACP over standard input and output (the SDK's `ClientSideConnection`) and play the daemon themselves. No real daemon is involved, so the old core is not needed. `integration-tests/cli/acp-agent-loop-parity.test.ts` already connects to the old child this way with a fake model, which shows that it works. [verified]
+**Where they live and how they run.** The cases are in `packages/acp-protocol/conformance/`, run from source with vitest, and are not part of `dist`. They start the child directly, speak ACP over standard input and output (the SDK's `ClientSideConnection`) and play the daemon themselves. No real daemon is involved, so the old core is not needed. `integration-tests/cli/acp-agent-loop-parity.test.ts` already connects to the old child this way with a fake model, which shows that it works. [verified] `npm run test:acp-conformance` runs them against `dist/cli.js`, so the bundle has to be built first.
 
-**How any child is started.** Each child provides a description module, chosen with the environment variable `QWEN_ACP_CONFORMANCE_CHILD`; the default is the old child's:
+**How any child is started.** Each child provides a description, the default export of a module. The environment variable `QWEN_ACP_CONFORMANCE_CHILD` holds the path of that module; without it, the old child's is used:
 
 ```ts
 export interface ChildUnderTest {
   name: string;
-  /** Returns the start command for an isolated HOME, a directory and a fake model. */
+  /**
+   * The command that starts the child. `env` has the variables the daemon
+   * sets and an isolated HOME; every model request must go to `modelBaseUrl`.
+   */
   launch(sandbox: {
     home: string;
     cwd: string;
     modelBaseUrl: string;
     env: Record<string, string>;
-  }): { command: string; args: string[]; env: Record<string, string> };
-  /**
-   * Turns an action named by a case into this child's own tool call. The two
-   * children have different tool names and arguments, so a case names only the
-   * action. An action without a matching tool is left out.
-   */
-  toolCalls: Partial<
-    Record<ConformanceAction, (input: ActionInput) => ToolCall>
-  >;
-  /** Methods and notifications not implemented yet, with a reason or a link. */
-  unsupported: {
-    daemonToChildRequests?: Partial<Record<DaemonToChildRequestName, string>>;
-    childToDaemonRequests?: Partial<Record<ChildToDaemonRequestName, string>>;
-    childToDaemonNotifications?: Partial<
-      Record<ChildToDaemonNotificationName, string>
-    >;
+  }): Launch | Promise<Launch>;
+  /** The child's tool call for each action; leave out what it has no tool for. */
+  toolCalls: {
+    [A in keyof Actions]?: (input: Actions[A]) => ToolCall;
   };
+  /** What the child does not support yet, each with the reason or a link. */
+  unsupported: {
+    capabilities?: Partial<Record<OptionalCapability, string>>;
+    daemonToChildRequests?: Partial<Record<MethodName, string>>;
+    childToDaemonRequests?: Partial<Record<MethodName, string>>;
+    childToDaemonNotifications?: Partial<Record<MethodName, string>>;
+  };
+  /** How long to wait for a message from the child; 10 seconds by default. */
+  waitMs?: number;
 }
 ```
 
 The old child's description is `conformance/children/legacy-cli.ts`. It points the child at the fake model with environment variables and a settings file only, and imports nothing from the old core. The team that owns the new child keeps its description in `packages/qwen`.
 
-**Fake model and sandbox.** `packages/qwen/e2e/helpers/` already has a version without dependencies: `fake-model.ts` (201 lines, an OpenAI-compatible service that replays a script in request order) and `sandbox.ts` (a separate HOME, project directory and git configuration). [verified] The conformance cases start from a copy of each. Those files belong to the package of the team that owns the new child, so they are copied first; merging them can be discussed once the cases are stable.
+**Fake model and sandbox.** `packages/qwen/e2e/helpers/` already has a version without dependencies: `fake-model.ts` (201 lines, an OpenAI-compatible service that replays a script in request order) and `sandbox.ts` (a separate HOME, project directory and git configuration). [verified] The conformance cases have a trimmed copy of each. Those files belong to the package of the team that owns the new child, so they are copied first; merging them can be discussed once the cases are stable.
 
-**The fake model cannot replay in request order.** The two children send different numbers of model requests in different orders, because side requests for titles, suggestions, memory and so on have their own timing. Replaying in order would give a scripted reply to the wrong request. The fake model matches by content instead: the prompt of a case carries a unique marker, main conversation requests with that marker get the scripted replies, and every other request gets the same short text.
+**The fake model cannot replay in request order.** The two children send different numbers of model requests in different orders, because side requests for titles, suggestions, memory and so on have their own timing. Replaying in order would give a scripted reply to the wrong request. The fake model matches by content instead. The prompt of a case ends with a unique marker. A request belongs to the scripted conversation when it offers tools and what it adds after the last model answer is that prompt or the result of a scripted tool call. Every other request gets the same short text. A looser rule does not hold: the old child's memory request offers a tool and quotes the prompt inside a text of its own, and its suggestion request repeats the whole conversation with one more instruction. [verified]
 
-**Methods that need the model to call a tool.** 39 names go from the child to the daemon. Some of them (creating a sub-session, scheduling a task in the current session, channel delivery, Live and others) are sent only after the model calls a certain tool. Tool names are not part of this contract and differ between the two children, so a case names only the action (for example `createSubSession`), and `toolCalls` in the description turns it into that child's tool call. The list of actions grows with the families.
+**Methods that need the model to call a tool.** 39 names go from the child to the daemon. Some of them (creating a sub-session, scheduling a task in the current session, channel delivery, Live and others) are sent only after the model calls a certain tool. Tool names are not part of this contract and differ between the two children, so a case names only the action (for example `readFile`), and `toolCalls` in the description turns it into that child's tool call. The list of actions grows with the families.
 
-**What a case looks like.** One file per family, and one child shared by the cases of a file. A case only says what to send and what to assert. The two examples below follow the baseline code and have not been run. [assumption]
+**What a case looks like.** One file per family, and one child shared by the cases of a file. A case only says what to send and what to assert. A `scenario` covers standard ACP and the handshake; the other three kinds each belong to one method. The two examples below are the cases of step 4, the first one shortened:
 
 ```ts
 // cases/lifecycle.conformance.ts
 conformance.daemonToChildRequest(
-  SERVE_STATUS_EXT_METHODS.channelPing,
+  SERVE_CONTROL_EXT_METHODS.sessionClose,
   async ({ daemon }) => {
-    const reply = await daemon.request(SERVE_STATUS_EXT_METHODS.channelPing, {
-      v: CHANNEL_LIVENESS_VERSION,
-      nonce: 42,
+    const { sessionClose } = SERVE_CONTROL_EXT_METHODS;
+    const sessionId = await daemon.newSession();
+    expect(
+      await daemon.request(sessionClose, { sessionId, drainTimeoutMs: 5000 }),
+    ).toEqual({ sessionId, closed: true });
+    await expect(daemon.request(sessionClose, {})).rejects.toMatchObject({
+      code: -32602,
     });
-    expect(reply).toEqual({ v: CHANNEL_LIVENESS_VERSION, nonce: 42 });
-
-    await expect(
-      daemon.requestRaw(SERVE_STATUS_EXT_METHODS.channelPing, {
-        v: 0,
-        nonce: -1,
-      }),
-    ).rejects.toMatchObject({ code: -32602 });
   },
 );
 
 // cases/turn.conformance.ts
 conformance.childToDaemonNotification(
-  CHILD_NOTIFICATIONS.sessionLastUserPrompt,
+  CHILD_NOTIFICATIONS.lastUserPrompt,
   async ({ daemon, model }) => {
-    model.script([reply('ok')]);
-    const { sessionId } = await daemon.newSession();
-    await daemon.prompt(sessionId, 'hello');
+    const sessionId = await daemon.newSession();
+    const marker = model.script(reply('PONG'));
+
+    await daemon.prompt(sessionId, `PING ${marker}`);
 
     const params = await daemon.nextNotification(
-      CHILD_NOTIFICATIONS.sessionLastUserPrompt,
+      CHILD_NOTIFICATIONS.lastUserPrompt,
+      (notification) => notification['sessionId'] === sessionId,
     );
-    // As strict as the bridge: it drops a notification that fails these checks.
-    expect(params).toMatchObject({ v: 1, sessionId });
-    expect(new Date(params.timestamp as string).toISOString()).toBe(
-      params.timestamp,
-    );
+    expect(params['v']).toBe(1);
+    // As strict as the bridge, which drops any other format.
+    const timestamp = params['timestamp'] as string;
+    expect(new Date(timestamp).toISOString()).toBe(timestamp);
   },
 );
 ```
 
 **What is asserted.** Each case checks the fields the bridge reads, echoed identifiers, and the validation it applies to incoming notifications. Negative cases follow each method’s wire response. An invalid channel ping rejects with `-32602`. On a valid session with a source service, `qwen/session/sources/remove` with an empty `sourceId` resolves with `{ sourceError: { code: 'invalid_source', message } }`. Include that error result in the method map and assert it on the resolved response before the bridge converts it to a local error.
 
-The scenarios cover the handshake and its echo, session creation, one turn with a fake reply, cancellation and close. A Goal scenario triggers an autonomous turn and observes both `_qwencode/start_turn` and `_qwencode/end_turn` notifications with `source: 'goal'` and the same session and turn IDs, in order. Once start arrives, a missing or mismatched end fails the case even if end is listed in `unsupported`. A child without Goal turns must emit neither Goal notification. The background-admission request has its own case.
+The scenarios cover the handshake and its echo, session creation under the id the daemon asks for, one turn with a fake reply, and a cancelled turn followed by another one. Closing a session is a private method and has a case of its own. The Goal case comes with batch 5, which defines its two notifications. It triggers an autonomous turn and observes both `_qwencode/start_turn` and `_qwencode/end_turn` notifications with `source: 'goal'` and the same session and turn IDs, in order. Once start arrives, a missing or mismatched end fails the case even if end is listed in `unsupported`. A child without Goal turns must emit neither Goal notification. The background-admission request has its own case.
 
-**Proving that a case can fail.** The package has two "bad children" that implement only the handshake, session creation and prompting. One answers `-32601` to every private method, the other answers an empty object `{}` (which is what the fake child in `packages/serve/src/host.integration.test.ts` does [verified]). A meta-test runs every case against both. Apart from the lifecycle cases, a case that passes on either child is invalid and fails the meta-test. New cases are covered automatically.
+**Proving that a case can fail.** The package has two "bad children" that implement only the handshake, session creation and prompting. One answers `-32601` to every private method, the other answers an empty object `{}` (which is what the fake child in `packages/serve/src/host.integration.test.ts` does [verified]). A meta-test runs every case against both. A method case that passes on either child is invalid and fails the meta-test. The scenarios have to pass on both, which shows that the method cases fail because of the method and not because of the fixtures. The bad children also send side requests like the old child's, which pins the matching rule of the fake model. Three more runs check the rules of the next paragraph on a bad child that lists what it lacks, lists what it has, or leaves out what it lacks. New cases are covered automatically.
 
-**Recording unsupported methods.** Each case looks up the name in the `unsupported` group for its direction and message kind. The three name types come from the inventories recorded in step 2. The convention of `packages/qwen/e2e/helpers/pending.ts` applies: the case of a method listed in `unsupported` passes only when the child answers `-32601`. Once the child implements the method, or fails in another way, the case turns red and asks for the entry to be removed. Names that go from the child to the daemon have no `-32601` to look at, so the rule there is that the case of a listed request or notification passes only when nothing arrives within the waiting time after the triggering action; if it arrives, the case turns red. A child without a matching tool lists the name as well. The old child's list must be empty. The list therefore always matches reality and can be used directly as the input for trimming capabilities. The Legacy/Managed matrix in `serve/src/capability-parity.ts` is a precedent for the idea.
+**Recording unsupported methods.** Each case looks up the name in the `unsupported` group for its direction and message kind. The name type is the union of all names in `child/methods.ts`. The capabilities that the daemon offers and a child may leave out (active-work heartbeat, liveness, startup profile, retirement receipt) have a group of their own, which the handshake scenario reads: a listed one must be missing from the answer, any other must be there. The convention of `packages/qwen/e2e/helpers/pending.ts` applies: the case of a method listed in `unsupported` passes only when the child answers `-32601`. Once the child implements the method, or fails in another way, the case turns red and asks for the entry to be removed. Names that go from the child to the daemon have no `-32601` to look at, so the rule there is that the case of a listed request or notification passes only when nothing arrives within the waiting time after the triggering action; if it arrives, the case turns red. A child without a matching tool lists the name as well. The old child's list must be empty. The list therefore always matches reality and can be used directly as the input for trimming capabilities. The Legacy/Managed matrix in `serve/src/capability-parity.ts` is a precedent for the idea.
 
-**Keeping the imitated daemon honest.** The cases build the handshake request themselves. To stop it from drifting away from the real bridge, a unit test in `acp-bridge` asserts that the result of `createChannelInitializeRequest()` equals the handshake request that the cases export. The existing smoke tests through a real daemon stay (`host.integration.test.ts` and Serve A/B).
+**Keeping the imitated daemon honest.** The cases build the handshake request themselves. To stop it from drifting away from the real bridge, a unit test in `acp-bridge` asserts that the result of `createChannelInitializeRequest()` equals the request the cases send, which is recorded in `conformance/initialize-request.json`. The existing smoke tests through a real daemon stay (`host.integration.test.ts` and Serve A/B).
 
-**CI.** A root script, `test:acp-conformance`, runs the cases against the old child in the `Integration Tests (no-AK)` job of `ci.yml`, which already has the build output, uses a fake model and needs no keys. The team that owns the new child adds its run to `harness-ci.yml`. The meta-test with the two bad children needs no build output and runs with the package's own unit tests.
+**CI.** A root script, `test:acp-conformance`, runs the cases against the old child in the second shard of the `Integration Tests (no-AK)` job of `ci.yml`, which already has the build output, uses a fake model and needs no keys. The team that owns the new child adds its run to `harness-ci.yml`. The meta-test with the two bad children needs no build output and runs with the package's own unit tests.
 
-**Size.** [assumption] The fixtures are about 400–500 lines, including the copied fake model and sandbox. With one table-driven case of 10–15 lines for each of the 146 entries across the three maps, plus the scenarios, the total is about 2,000–2,500 lines, arriving in batches with the families. The target for a full run is under 5 minutes; it depends on how fast the old child starts and is measured when the first batch lands.
+**Size and time.** With step 4 the fixtures are about 1,100 lines, twice the estimate, and the first 7 cases about 190; the 9 cases that complete the lifecycle family add about 300. The meta-test and the bad child are part of the first number. [measured] One case for each of the 146 entries across the three maps at 15–40 lines adds about 3,000–4,500 lines, arriving in batches with the families. [assumption] The 16 cases take about 4 seconds against the old child on a 10-core Mac, and one run against a bad child 2 to 5. [measured] The target for a full run stays under 5 minutes.
 
 ### Room for the client layer
 
@@ -308,8 +315,8 @@ The order is names → conformance fixtures → params, results and cases family
 | 0    | This design document, in both languages, under `docs/design/`. A small separate pull request deletes the two keys that are only declared.                                                                                                                                                                                                                                                                                              | Document formatting and links; nothing in the repository refers to the deleted keys.                                                                                                                                                    | Reviewing the scope of the contract and the list of names outside it.                       |
 | 1    | The package and all of its wiring. `SERVE_STATUS_EXT_METHODS` and `SERVE_CONTROL_EXT_METHODS` move into `child/methods.ts` with their comments, and `status.ts` re-exports them. The lint rule and the manifest test for the dependency boundary.                                                                                                                                                                                      | `git diff --color-moved` shows only moves; build and type check; the SDK's `typecheck:public-surface` and build assertion; the inputs of `check:serve-fast-path-bundle` gain only the moved file; no change in Serve A/B.               | Using 104 names from a package without the old core.                                        |
 | 2    | The other 41 names: the 21 notifications, `craft/*`, `_qwencode/*`, `qwen/session/*` and so on. Existing constants keep their identifiers and are re-exported in place; notification names without a constant go into a new table, `CHILD_NOTIFICATIONS`; literals in the child and the bridge become constants. Record expected names per direction and message kind for the coverage checks. Add the "one home for each name" check. | The change only replaces literals with constants of the same value; the new check passes; the test files and cases that run stay the same.                                                                                              | Using all 145 names.                                                                        |
-| 3    | The 74 `_meta` and capability keys go into `child/meta-keys.ts`, re-exported in place. Keys defined in the old core are pinned by the comparison test in `acp-bridge`.                                                                                                                                                                                                                                                                 | As above; the comparison test passes.                                                                                                                                                                                                   | Knowing which `_meta` keys to send and accept in the handshake and on each standard method. |
-| 4    | The conformance fixtures, the two bad children and the meta-test, the old child's description, the handshake comparison test, and the lifecycle scenario cases. CI.                                                                                                                                                                                                                                                                    | The old child passes; on the two bad children nothing passes except the lifecycle cases; run time of the CI job.                                                                                                                        | Writing a description for the new child and running the lifecycle cases against it.         |
+| 3    | The 81 `_meta` and capability keys go into `child/meta-keys.ts`. Exported constants keep their identifiers and are re-exported in place; the others go into a new table, `META_KEYS`, and literals at both ends become constants. Keys defined in the old core are pinned by the comparison test in `acp-bridge`.                                                                                                                      | As above; the comparison test passes.                                                                                                                                                                                                   | Knowing which `_meta` keys to send and accept in the handshake and on each standard method. |
+| 4    | The conformance fixtures, the two bad children and the meta-test, the old child's description, the handshake comparison test, four scenarios, and one method case for each of the three ways to register one (closing a session, the mid-turn queue, the last user prompt). CI.                                                                                                                                                        | The old child passes; on the two bad children the scenarios pass and no method case does; run time of the CI job.                                                                                                                       | Writing a description for the new child and running the cases against it.                   |
 | 5–13 | One pull request per batch, two for a large one: the wire types of its families move into `child/families/` and are re-exported in place; the method maps gain their entries; call sites in the bridge and serve use the typed call; the old child's returns use `childResult`; assertions are added to `protocol-core-parity.ts` where needed; the conformance cases of the families.                                                 | Type definitions only move, except the types from Appendix B that are defined anew; type check; the cases pass on the old child and fail on the bad ones; no change in Serve A/B; each map has fewer missing keys as its families land. | Implementing the methods of these families from their types and testing them.               |
 | 14   | Closing: the generic call functions that the bridge no longer uses are deleted, the check's list is empty, and the package has its README (the conventions of Appendix D).                                                                                                                                                                                                                                                             | See "Validation and acceptance".                                                                                                                                                                                                        |                                                                                             |
 
@@ -385,10 +392,10 @@ After batch 5 the order can follow the order in which the new child is implement
 - **Wrong types.** The param and result types are written by reading code, and optional fields, `null` and `undefined` are easy to get wrong. Passing the cases on the old child is a condition for merging each family, and the assertions against the old core are a second barrier.
 - **Cases prove only the fields they assert.** Without a schema there is no guarantee that every field is right. The cases follow the places where the bridge reads, so they cover what the daemon really depends on; mistakes in other fields are left to the types and to review. If that turns out not to be enough, a validator can be generated from the types later. The method maps will already exist, so the change is incremental.
 - **The imitated daemon drifts from the real one.** The handshake request has a comparison test, the params of other requests are constrained by the same method maps, and the smoke tests go through a real daemon.
-- **Unwritten conventions outside the contract.** The order of notifications, the content of `_meta` in `session/update`, the session file format, launch arguments and environment variables, and tool names all affect the daemon and its clients but are not in the method maps. The lifecycle scenario cases cover only part of the first two; the last three are declared boundaries.
+- **Unwritten conventions outside the contract.** The order of notifications, the content of `_meta` in `session/update`, the session file format, launch arguments and environment variables, and tool names all affect the daemon and its clients but are not in the method maps. The scenarios cover only part of the first two; the last three are declared boundaries.
 - **Advertised capabilities differ from actual support.** When the new child lacks a method, clients get a 500. That belongs to the team that owns the new child; this design only points it out and provides the list.
-- **74 `_meta` keys is an upper bound.** The number comes from a text search for strings mentioned on both sides, and a few keys may only share a name. Step 3 confirms them one by one.
-- **CI time and stability.** The conformance cases start a real old child. The cases of a file share one child, and the time budget is set after measuring in step 4.
+- **Some `_meta` keys may still be missing.** The 81 come from a text search, a syntax-tree scan and reading the code, which can still miss a key that shared functions read and write. When steps 5–13 add the types of each message, the fields both ends really read and write decide, and a missed key is added then.
+- **CI time and stability.** The conformance cases start a real old child. The cases of a file share one child. The measured times are under "Conformance cases"; the first batches show whether the target of 5 minutes holds.
 
 ## Validation and acceptance
 
@@ -407,7 +414,7 @@ When everything is done:
 | Names         | Each of the 145 names is defined in one place. The "one home for each name" check passes, and its exceptions hold only the retained copies and out-of-scope names listed in step 2.                                    |
 | Types         | The keys of each map match its own inventory. No `extMethod` call in the bridge or serve bypasses the typed call, and no private method of the old child returns through `as unknown as Record<string, unknown>`.      |
 | Old core      | `protocol-core-parity.ts` and the comparison test for `_meta` keys pass.                                                                                                                                               |
-| Conformance   | The old child passes every case with an empty `unsupported` list. On the two bad children nothing passes except the lifecycle cases. The cases run in the `Integration Tests (no-AK)` job.                             |
+| Conformance   | The old child passes every case with an empty `unsupported` list. On the two bad children the scenarios pass and no method case does. The cases run in the `Integration Tests (no-AK)` job.                            |
 | New child     | With only the protocol package and the ACP SDK as dependencies, `packages/qwen` can write a `Partial<ChildRequestHandlers>` and run the conformance cases. The package's tests contain a sample of this that compiles. |
 | Wire          | The CLI, hosted and SDK integration tests pass, and Serve A/B shows no change.                                                                                                                                         |
 | Documentation | The design documents in both languages match, and the package's README records the conventions of Appendix D.                                                                                                          |

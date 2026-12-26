@@ -17,7 +17,7 @@
 4150 approval-gate.yml
 2226 assign-issue-owner.yml
 3555 assign-pr-owner.yml
-8197 audio-capture-prebuilds.yml
+8225 audio-capture-prebuilds.yml
 9023 auto-minimize-spam.yml
 11494 build-and-publish-image.yml
 5190 bun-aot-candidate.yml
@@ -25,7 +25,7 @@
 60307 cd-cua-driver.yml
 2222 cd-mobile-mcp.yml
 899 ci-weekly-report.yml
-241323 ci.yml
+259513 ci.yml
 8025 codeql.yml
 9389 comment-attachment-guard.yml
 2090 desktop-packaging-check.yml
@@ -38,7 +38,7 @@
 16647 live-host-release.yml
 5950 live-host.yml
 2981 macos-native-helpers-sign.yml
-14543 managed-agent-gate.yml
+16458 managed-agent-gate.yml
 7194 managed-agent-loop.yml
 2750 managed-schema-reset-recheck.yml
 2166 managed-schema-reset-signal.yml
@@ -55,7 +55,7 @@
 369 qwen-autofix-pr.yml
 469091 qwen-autofix.yml
 81512 qwen-ci-flaky-rerun.yml
-349950 qwen-code-pr-review.yml
+355748 qwen-code-pr-review.yml
 107075 qwen-fleet-shepherd.yml
 22680 qwen-issue-followup-bot.yml
 11687 qwen-pr-safety-precheck.yml
@@ -76,7 +76,7 @@
 1079 scorecard-monthly.yml
 9751 sdk-java-contract-open-prs.yml
 9555 sdk-java-flyway-open-prs.yml
-188722 sdk-java.yml
+184345 sdk-java.yml
 3886 sdk-python.yml
 5595 security-checks.yml
 6777 serve-ab-publish.yml

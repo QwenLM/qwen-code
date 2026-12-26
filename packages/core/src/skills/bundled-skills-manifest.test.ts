@@ -168,6 +168,9 @@ function writeManifestForDir(
         ...(parsed.allowedTools !== undefined
           ? { allowedTools: parsed.allowedTools }
           : {}),
+        ...(parsed.mcpServers !== undefined
+          ? { mcpServers: parsed.mcpServers }
+          : {}),
         ...(parsed.model !== undefined ? { model: parsed.model } : {}),
         ...(parsed.hooks !== undefined ? { hooks: parsed.hooks } : {}),
         ...(parsed.userInvocable !== undefined
@@ -247,6 +250,7 @@ describe('bundled-skills-manifest unit helpers', () => {
           name: 'alpha',
           description: 'Alpha skill',
           allowedTools: ['read_file'],
+          mcpServers: ['jira', 'confluence'],
           model: 'fast',
           hooks: {
             PreToolUse: [
@@ -505,6 +509,8 @@ describe('bundled-skills-manifest unit helpers', () => {
       withHook({ PreToolUse: [] }),
       withEntry({ paths: [] }),
       withEntry({ allowedTools: ['read_file', 1] as unknown as string[] }),
+      withEntry({ mcpServers: ['jira', 1] as unknown as string[] }),
+      withEntry({ mcpServers: 'jira' as unknown as string[] }),
       withEntry({ description: '   ' }),
       withEntry({ disableModelInvocation: false }),
       withEntry({ userInvocable: 'yes' as unknown as boolean }),
@@ -529,6 +535,7 @@ describe('bundled-skills-manifest unit helpers', () => {
         name: 'demo',
         description: 'Demo skill',
         allowedTools: ['read_file'],
+        mcpServers: ['jira'],
       },
       tempRoot,
     );
@@ -545,6 +552,8 @@ describe('bundled-skills-manifest unit helpers', () => {
     expect(readFileSpy).not.toHaveBeenCalled();
     clone.allowedTools?.push('write_file');
     expect(skill.allowedTools).toEqual(['read_file']);
+    clone.mcpServers?.push('confluence');
+    expect(skill.mcpServers).toEqual(['jira']);
 
     // Concurrent async loads share one readFile call.
     readFileSpy.mockClear();
@@ -556,6 +565,7 @@ describe('bundled-skills-manifest unit helpers', () => {
     expect(second).toBe(skill);
     expect(hasUnloadedSkillBody(skill)).toBe(false);
     expect(skill.body).toBe('Detailed body.');
+    expect(skill.mcpServers).toEqual(['jira']);
     expect(readFileSpy).toHaveBeenCalledTimes(1);
 
     // Subsequent ensureSkillBodyLoaded is a no-op.

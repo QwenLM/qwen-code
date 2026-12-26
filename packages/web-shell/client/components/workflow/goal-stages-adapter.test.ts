@@ -314,7 +314,8 @@ describe('matchStageArtifacts', () => {
           'file:///Users/dev/.qwen/artifacts/62d6cfcf8ea2a68a/index.html',
       },
       createdAt: '2026-12-24T01:00:00.000Z',
-      updatedAt: '2026-12-24T01:00:00.000Z',
+      // Re-referencing an older snapshot bumps updatedAt without making it newer.
+      updatedAt: '2026-12-24T01:10:00.000Z',
     } as unknown as DaemonSessionArtifact;
     const snapV2 = {
       id: 'snap-v2',

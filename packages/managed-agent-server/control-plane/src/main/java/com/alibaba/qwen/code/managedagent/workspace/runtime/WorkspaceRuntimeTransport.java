@@ -381,6 +381,13 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     }
 
     @Override
+    public CompletionStage<String> fence(RuntimeLease lease,
+            RuntimeSession session, Map<String, Object> reference) {
+        requireOriginalRuntime(lease, session);
+        return delegate.fence(lease, session, reference);
+    }
+
+    @Override
     public CompletionStage<Map<String, Object>> cancelV3(RuntimeLease lease,
             RuntimeSession session, Map<String, Object> reference) {
         requireOriginalRuntime(lease, session);
@@ -1017,7 +1024,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 || !sameLease(lease, runtime.getLease())) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(runtime.getRequest())) {
+        if (session.getMountOperationId() != null || WorkspaceExecutionProfile.isExternalWorkspaceRequest(runtime.getRequest())) {
             // Repository identity excludes transient lifecycle authority; preserve only the caller's
             // already matched scope so SQL can revalidate its live lifecycle claim.
             record = new RuntimeSessionRecord(session, record.getBindingId(), record.getRuntimeGeneration(),

@@ -56,11 +56,16 @@ import {
 import { FieldGroup, FieldSeparator } from '../ui/field';
 import { Spinner } from '../ui/spinner';
 import { Tabs, TabsContent } from '../ui/tabs';
-import { isItemVisible, type WebShellSettingsOptions } from '../../settings';
+import {
+  DICTATION_SETTINGS,
+  isItemVisible,
+  type WebShellSettingsOptions,
+} from '../../settings';
 import {
   collectPendingRestartLabels,
   countFilteredCategoryItems,
   isHttpUnsupportedStatus,
+  matchesCodexDiagnosticsQuery,
 } from './settings-search';
 import { CategoryIcon } from './settings/SettingsRow';
 import { SettingsCategoryNav } from './settings/SettingsCategoryNav';
@@ -87,7 +92,12 @@ import {
 
 export { formatSettingLabel };
 
-const MEDIA_MODEL_KEYS = new Set(['voiceModel', 'imageModel', 'videoModel']);
+const MEDIA_MODEL_KEYS = new Set([
+  'voiceModel',
+  ...DICTATION_SETTINGS,
+  'imageModel',
+  'videoModel',
+]);
 const MODEL_FIELDS =
   'gap-0 **:data-[slot=field]:min-h-0 **:data-[slot=field]:gap-3 **:data-[slot=field]:px-4 **:data-[slot=field]:py-3';
 
@@ -133,6 +143,7 @@ interface SettingsMessageProps {
    * the Workspace scope tab; omitted when the daemon cannot manage them.
    */
   workspaceDirectoriesSection?: ReactNode;
+  codexDiagnostics?: ReactNode;
   /**
    * Desktop-shell Conversations root selection (#19428). A shell-level,
    * scope-independent choice; rendered only when the host provides it.
@@ -145,6 +156,8 @@ interface SettingsMessageProps {
   initialCategory?: string;
   /** Scope tab to select on open (deep link, e.g. 'user'). */
   initialScope?: Scope;
+  /** Deep-link target to scroll into view and focus (e.g. from Cmd+K). */
+  focusRequest?: { targetId: string; nonce: number };
   /** Invoked when the user switches category or scope so URL state can sync. */
   onNavigationChange?: (next: { category?: string; scope?: Scope }) => void;
   /** Opens the Daemon Status panel from the Settings -> Daemon view. */
@@ -194,16 +207,20 @@ export function SettingsMessage({
   connections,
   archivedSessions,
   workspaceDirectoriesSection,
+  codexDiagnostics,
   desktopConversationsSection,
   workspaceControl,
   embedded = false,
   initialCategory,
   initialScope,
+  focusRequest,
   onNavigationChange,
   onOpenDaemonStatus,
   workspaceSettingsWritable = true,
 }: SettingsMessageProps) {
   const settingsId = useId();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const { language: selectedLanguage, t } = useI18n();
   const localAppearance = useContext(BrowserAppearanceContext) !== null;
   const hasAppearance =
@@ -651,6 +668,7 @@ export function SettingsMessage({
         modelManagementFilterMatch: modelDefaults.filterMatch,
         t,
         hasAppearance,
+        localAppearance,
       }),
     [
       categories,
@@ -663,6 +681,7 @@ export function SettingsMessage({
       t,
       workspaceSettingsWritable,
       hasAppearance,
+      localAppearance,
     ],
   );
 
@@ -714,6 +733,9 @@ export function SettingsMessage({
     activeGroup?.id !== 'Connections' && !showArchivedSessions;
   const showFilterToolbar =
     Boolean(activeGroup) && showScopeTabs && !showInitialLoading;
+  const showFilteredResults = Boolean(
+    activeGroup && isFiltering && showFilterToolbar,
+  );
 
   const handleScopeChange = useCallback(
     (nextScope: Scope) => {
@@ -749,13 +771,158 @@ export function SettingsMessage({
     [activeCategory, buildCategories, initialCategory, onNavigationChange],
   );
 
+  const handledFocusNonceRef = useRef<number | undefined>(undefined);
+  const highlightTimerRef = useRef<number | undefined>(undefined);
+  const highlightedNodeRef = useRef<HTMLElement | null>(null);
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== undefined) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightedNodeRef.current?.removeAttribute('data-settings-focused');
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
+      return;
+    }
+    setSearchQuery('');
+    setModifiedOnly(false);
+    appliedInitialCategoryRef.current = undefined;
+    appliedInitialScopeRef.current = undefined;
+    if (initialScope) {
+      setScope(resolveScope(initialScope));
+    }
+    if (
+      initialCategory &&
+      categories.some((category) => category.id === initialCategory)
+    ) {
+      setActiveCategory(initialCategory);
+    }
+  }, [categories, focusRequest, initialCategory, initialScope, resolveScope]);
+
   const showAutofixPrCard =
     activeGroup?.id === 'Daemon' &&
     hasAutofixPrSettingsDescriptors(settings) &&
     isItemVisible('builtin:local-control', presentation);
 
+  const focusTargetInAdvanced = Boolean(
+    focusRequest &&
+      advancedRows.some(
+        (item) =>
+          item.type === 'setting' &&
+          `setting:${item.setting.key}` === focusRequest.targetId,
+      ),
+  );
+
+  useEffect(() => {
+    if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
+      return;
+    }
+    if (showInitialLoading) return;
+    if (initialScope && scope !== resolveScope(initialScope)) {
+      return;
+    }
+    if (
+      initialCategory &&
+      categories.some((category) => category.id === initialCategory) &&
+      activeCategory !== initialCategory
+    ) {
+      return;
+    }
+    const { targetId, nonce } = focusRequest;
+    if (focusTargetInAdvanced && !advancedOpen) {
+      setAdvancedOpen(true);
+      return;
+    }
+    const findTarget = (): HTMLElement | null => {
+      const root = containerRef.current;
+      if (!root) return null;
+      const nodes = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-settings-focus-id]'),
+      );
+      const exact = nodes.find(
+        (node) => node.dataset['settingsFocusId'] === targetId,
+      );
+      if (exact) return exact;
+      if (targetId.startsWith('setting:serve.sessionPrWatch.')) {
+        return (
+          nodes.find(
+            (node) => node.dataset['settingsFocusId'] === 'card:autofix-pr',
+          ) ?? null
+        );
+      }
+      return null;
+    };
+
+    const rafId = window.requestAnimationFrame(() => {
+      const target = findTarget();
+      if (!target) return;
+      handledFocusNonceRef.current = nonce;
+      if (highlightedNodeRef.current && highlightedNodeRef.current !== target) {
+        highlightedNodeRef.current.removeAttribute('data-settings-focused');
+      }
+      if (highlightTimerRef.current !== undefined) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightedNodeRef.current = target;
+      if (typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+      const focusable = target.querySelector<HTMLElement>(
+        'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [role="switch"]:not([aria-disabled="true"]), [role="combobox"]:not([aria-disabled="true"])',
+      );
+      if (focusable) {
+        focusable.focus({ preventScroll: true });
+      } else {
+        target.setAttribute('tabindex', '-1');
+        target.focus({ preventScroll: true });
+      }
+      target.setAttribute('data-settings-focused', 'true');
+      highlightTimerRef.current = window.setTimeout(() => {
+        target.removeAttribute('data-settings-focused');
+        if (highlightedNodeRef.current === target) {
+          highlightedNodeRef.current = null;
+        }
+        highlightTimerRef.current = undefined;
+      }, 1800);
+    });
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    activeCategory,
+    advancedOpen,
+    categories,
+    focusRequest,
+    focusTargetInAdvanced,
+    initialCategory,
+    initialScope,
+    resolveScope,
+    scope,
+    showAutofixPrCard,
+    showInitialLoading,
+  ]);
+
+  const codexAvailable =
+    scope === 'workspace' &&
+    Boolean(codexDiagnostics) &&
+    isItemVisible('builtin:local-control', presentation);
+  const showCodex = activeGroup?.id === 'Daemon' && codexAvailable;
+  const codexSearchMatch =
+    codexAvailable &&
+    !modifiedOnly &&
+    normalizedQuery.length > 0 &&
+    matchesCodexDiagnosticsQuery(normalizedQuery, t);
+  const searchResultCount = filteredTotalCount + (codexSearchMatch ? 1 : 0);
+  const showCodexCard =
+    Boolean(codexDiagnostics) &&
+    (showFilteredResults ? codexSearchMatch : showCodex);
   const hasVisibleCategoryContent =
     activeRows.length > 0 ||
+    showCodex ||
     showAutofixPrCard ||
     Boolean(showModelManagement && modelManagementSectionProps) ||
     Boolean(showConnections && connections) ||
@@ -792,6 +959,7 @@ export function SettingsMessage({
     hasAppearance,
     localAppearance,
     workspaceRecapWritable: settingsState.workspaceRecapWritable,
+    voiceModel: settings.find((setting) => setting.key === 'voiceModel'),
   };
   const renderRow = (item: SettingsPageItem, index: number) => (
     <SettingsPageRowItem
@@ -804,6 +972,7 @@ export function SettingsMessage({
 
   return (
     <div
+      ref={containerRef}
       className={
         embedded
           ? 'flex min-h-0 flex-1 flex-col text-sm text-foreground'
@@ -898,12 +1067,12 @@ export function SettingsMessage({
                 </EmptyHeader>
               </Empty>
             )}
-            {activeGroup && isFiltering && showFilterToolbar && (
-              <div className="mx-auto w-full max-w-5xl space-y-4">
+            {showFilteredResults && (
+              <div className="mx-auto mb-4 w-full max-w-5xl">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span role="status" aria-live="polite" aria-atomic="true">
                     {t('settings.search.resultsCount', {
-                      count: filteredTotalCount,
+                      count: searchResultCount,
                     })}
                   </span>
                   <Button
@@ -919,7 +1088,23 @@ export function SettingsMessage({
                     {t('settings.search.clearFilters')}
                   </Button>
                 </div>
-                {filteredCategories.length === 0 ? (
+              </div>
+            )}
+            {codexAvailable && codexDiagnostics && (
+              <div
+                className={
+                  showCodexCard ? 'mx-auto mb-4 w-full max-w-5xl' : 'hidden'
+                }
+                data-codex-diagnostics-slot=""
+              >
+                <Card>
+                  <CardContent className="p-4">{codexDiagnostics}</CardContent>
+                </Card>
+              </div>
+            )}
+            {showFilteredResults && (
+              <div className="mx-auto w-full max-w-5xl space-y-4">
+                {filteredCategories.length === 0 && !codexSearchMatch ? (
                   <Empty className="min-h-60">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">
@@ -1000,10 +1185,13 @@ export function SettingsMessage({
                 )}
               </div>
             )}
-            {activeGroup && (!isFiltering || !showFilterToolbar) && (
+            {activeGroup && !showFilteredResults && (
               <div className="mx-auto w-full max-w-5xl">
                 {showModelManagement && modelManagementSectionProps && (
-                  <div className={activeRows.length > 0 ? 'mb-4' : undefined}>
+                  <div
+                    data-settings-focus-id="card:model-management"
+                    className={`${activeRows.length > 0 ? 'mb-4 ' : ''}transition-colors data-[settings-focused=true]:rounded-lg data-[settings-focused=true]:ring-2 data-[settings-focused=true]:ring-primary/40`}
+                  >
                     <ModelManagementSection
                       {...modelManagementSectionProps}
                       workspaceSettings={
@@ -1084,6 +1272,8 @@ export function SettingsMessage({
                       )}
                       {advancedRows.length > 0 && (
                         <Collapsible
+                          open={advancedOpen}
+                          onOpenChange={setAdvancedOpen}
                           className={
                             auxiliaryRows.length > 0 ? 'border-t' : undefined
                           }
@@ -1106,7 +1296,10 @@ export function SettingsMessage({
                   </Card>
                 )}
                 {showAutofixPrCard && (
-                  <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
+                  <div
+                    data-settings-focus-id="card:autofix-pr"
+                    className={`${activeRows.length > 0 ? 'mt-4 ' : ''}transition-colors data-[settings-focused=true]:rounded-lg data-[settings-focused=true]:ring-2 data-[settings-focused=true]:ring-primary/40`}
+                  >
                     <AutofixPrSettingsCard
                       settings={settings}
                       scope={scope}

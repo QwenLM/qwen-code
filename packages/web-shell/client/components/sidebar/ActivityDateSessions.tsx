@@ -7,6 +7,8 @@ import { sessionFamilyEntries, sessionSortTime } from './session-family-time';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionList } from './SessionList';
 import type { SessionSort } from './SessionSortMenu';
+import { WorkingSessionsFold } from './WorkingSessionsFold';
+import { partitionWorkingEntries } from './working-fold';
 import styles from './WebShellSidebar.module.css';
 
 export type ActivityDateGroupId = 'today' | 'thisWeek' | 'last30Days' | 'older';
@@ -103,6 +105,12 @@ interface ActivityDateSessionsProps {
   renderSession: (entry: ActivityEntry) => ReactNode;
   editingSessionIdentity?: string | null;
   sessionIdentity: (session: DaemonSessionSummary) => string;
+  /** Fold autonomously running sessions without attention needs into a collapsible Working section. */
+  foldWorking?: boolean;
+  /** True only when the active rename editor is hosted by Recent. */
+  editingRecent?: boolean;
+  isCurrentSession?: (session: DaemonSessionSummary) => boolean;
+  isSessionUnread?: (session: DaemonSessionSummary) => boolean;
 }
 
 export function ActivityDateSessions({
@@ -115,7 +123,14 @@ export function ActivityDateSessions({
   renderSession,
   editingSessionIdentity = null,
   sessionIdentity,
+  foldWorking = false,
+  editingRecent = false,
+  isCurrentSession,
+  isSessionUnread,
 }: ActivityDateSessionsProps) {
+  const effectiveEditingIdentity = editingRecent
+    ? null
+    : editingSessionIdentity;
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [dayStart, setDayStart] = useState(() => localDayStart(Date.now()));
@@ -129,9 +144,46 @@ export function ActivityDateSessions({
     );
     return () => clearTimeout(timer);
   }, [dayStart]);
+  const partitionedEntries = useMemo(() => {
+    const unreadIdentities = new Set<string>();
+    for (const candidate of entries) {
+      if (candidate.unread) {
+        unreadIdentities.add(sessionIdentity(candidate.session));
+      }
+    }
+    return partitionWorkingEntries(entries, (entry) => entry.session, {
+      enabled: foldWorking,
+      getScope: (entry) => entry.session.workspaceCwd,
+      isCurrentSession,
+      isSessionUnread: (session) =>
+        isSessionUnread?.(session) === true ||
+        unreadIdentities.has(sessionIdentity(session)),
+      isEditingSession:
+        effectiveEditingIdentity !== null
+          ? (session) => sessionIdentity(session) === effectiveEditingIdentity
+          : undefined,
+    });
+  }, [
+    effectiveEditingIdentity,
+    entries,
+    foldWorking,
+    isCurrentSession,
+    isSessionUnread,
+    sessionIdentity,
+  ]);
   const groups = useMemo(
-    () => groupActivityDateSessions(entries, sortBy, dayStart),
-    [dayStart, entries, sortBy],
+    () =>
+      groupActivityDateSessions(partitionedEntries.active, sortBy, dayStart),
+    [dayStart, partitionedEntries.active, sortBy],
+  );
+  const workingEntries = useMemo(
+    () =>
+      groupActivityDateSessions(
+        partitionedEntries.working,
+        sortBy,
+        dayStart,
+      ).flatMap((group) => group.entries),
+    [dayStart, partitionedEntries.working, sortBy],
   );
 
   return (
@@ -146,11 +198,15 @@ export function ActivityDateSessions({
           {t('common.loading')}
         </div>
       )}
-      {!loading && !unavailable && !hasMore && groups.length === 0 && (
-        <div className="px-3 py-1 text-xs text-muted-foreground">
-          {t('sidebar.noSessions')}
-        </div>
-      )}
+      {!loading &&
+        !unavailable &&
+        !hasMore &&
+        groups.length === 0 &&
+        workingEntries.length === 0 && (
+          <div className="px-3 py-1 text-xs text-muted-foreground">
+            {t('sidebar.noSessions')}
+          </div>
+        )}
       {groups.map((group) => {
         const label =
           group.id === 'today'
@@ -160,14 +216,14 @@ export function ActivityDateSessions({
               : group.id === 'last30Days'
                 ? t('sidebar.groupLast30Days')
                 : t('sidebar.groupOlder');
-        const expanded = !collapsed.has(group.id);
         const editingIndex =
-          editingSessionIdentity === null
+          effectiveEditingIdentity === null
             ? -1
             : group.entries.findIndex(
                 (entry) =>
-                  sessionIdentity(entry.session) === editingSessionIdentity,
+                  sessionIdentity(entry.session) === effectiveEditingIdentity,
               );
+        const expanded = !collapsed.has(group.id) || editingIndex >= 0;
         return (
           <SessionGroupSection
             key={group.id}
@@ -200,6 +256,18 @@ export function ActivityDateSessions({
           {t('common.loading')}
         </div>
       )}
+      <WorkingSessionsFold
+        scopeId="activity-date"
+        count={workingEntries.length}
+        itemCount={workingEntries.length}
+        renderChildren={(limit) =>
+          workingEntries
+            .slice(0, limit)
+            .map((entry) => (
+              <Fragment key={entry.key}>{renderSession(entry)}</Fragment>
+            ))
+        }
+      />
     </SessionList>
   );
 }

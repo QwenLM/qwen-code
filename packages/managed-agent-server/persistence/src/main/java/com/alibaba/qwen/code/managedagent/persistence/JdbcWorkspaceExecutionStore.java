@@ -35,11 +35,14 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
 import static com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable;
+import static com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeMountOperations.requireFence;
 
 @Repository
 public class JdbcWorkspaceExecutionStore
@@ -76,6 +79,21 @@ public class JdbcWorkspaceExecutionStore
 
     public Path createdStorageRoot(String tenantId, String storageId) {
         return storageGuard == null ? null : storageGuard.createdStorageRoot(tenantId, storageId);
+    }
+
+    public Map<String, Path> listCreatedRoots(String tenant, List<String> storages) {
+        return storageGuard == null ? Map.of() : storageGuard.listCreatedRoots(tenant, storages);
+    }
+
+    public Set<String> localListStorages(String tenant, List<String> storages) {
+        if (storages.isEmpty()) {
+            return Set.of();
+        }
+        List<String> arguments = new ArrayList<>(storages);
+        arguments.add(tenant);
+        return Set.copyOf(jdbc.queryForList("SELECT storage_id FROM ma_storage WHERE storage_id IN ("
+                + AgentStoreRows.placeholders(storages.size()) + ") AND tenant_id = ? AND storage_kind = 'LOCAL'",
+                String.class, arguments.toArray()));
     }
 
     public boolean verifiedRecoveryEnabled() {
@@ -257,6 +275,7 @@ public class JdbcWorkspaceExecutionStore
         external(context, binding, repository, session.getSession().getScope(),
                 session.getSession().getHarnessSessionId(), !lifecycleRecovery,
                 (connection, owner, current) -> {
+                    requireFence(connection, session);
                     JdbcExternalWorkspaceOwnership.claim(connection, owner, current, session);
                     return null;
                 });
@@ -299,6 +318,7 @@ public class JdbcWorkspaceExecutionStore
         external(context, binding, repository, session.getSession().getScope(),
                 session.getSession().getHarnessSessionId(), false,
                 (connection, owner, current) -> {
+                requireFence(connection, session);
                 JdbcExternalWorkspaceOwnership.releaseMember(connection, owner, current, session);
                 return null;
             });
@@ -403,6 +423,7 @@ public class JdbcWorkspaceExecutionStore
         if (live.size() != 1 || !live.getFirst()) {
             throw WorkspaceExecutionStore.unavailable();
         }
+        JdbcWorkspaceMountRelease.requireMountFence(jdbc, session);
         List<String> held = jdbc.query("SELECT binding_id, runtime_generation, runtime_session_id,"
                 + " harness_session_id, session_state, execution_storage_id FROM ma_runtime_session"
                 + " WHERE binding_id = ? AND runtime_generation = ? AND runtime_session_id = ? FOR UPDATE",
@@ -537,36 +558,7 @@ public class JdbcWorkspaceExecutionStore
     }
 
     private void release(ContextBinding binding, RuntimeSessionRecord session, boolean stopped) {
-        transaction.executeWithoutResult(status -> {
-            WorkspaceStorageKindGuard.requireExecutionAlias(jdbc, binding.getTenantId(), binding.getStorageId());
-            String key = storageKey(binding);
-            List<Boolean> live = jdbc.query("SELECT binding_id, runtime_generation, binding_state"
-                    + " FROM ma_runtime_binding WHERE binding_id = ?" + JdbcLockClauses.share(jdbc),
-                    (row, index) -> session.getBindingId().equals(row.getString("binding_id"))
-                            && session.getRuntimeGeneration() == row.getLong("runtime_generation")
-                            && ("READY".equals(row.getString("binding_state"))
-                                    || "DRAINING".equals(row.getString("binding_state"))),
-                    session.getBindingId());
-            if (live.size() != 1 || !live.getFirst()) {
-                throw WorkspaceExecutionStore.unavailable();
-            }
-            int cleared = jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = NULL, is_rewind_pending = FALSE"
-                    + " WHERE execution_storage_id = ? AND binding_id = ? AND runtime_generation = ?"
-                    + " AND runtime_session_id = ? AND harness_session_id = ?"
-                    + (stopped ? "" : " AND is_rewind_pending = FALSE"),
-                    ManagedSchemaKeys.identity(key), session.getBindingId(),
-                    session.getRuntimeGeneration(), session.getRuntimeSessionId(),
-                    session.getSession().getHarnessSessionId());
-            if (cleared == 0 && !stopped && !jdbc.queryForList("SELECT runtime_session_id FROM ma_runtime_session"
-                    + " WHERE binding_id = ? AND runtime_generation = ? AND runtime_session_id = ?"
-                    + " AND execution_storage_id = ? AND is_rewind_pending = TRUE FOR UPDATE",
-                    String.class, session.getBindingId(), session.getRuntimeGeneration(),
-                    session.getRuntimeSessionId(), ManagedSchemaKeys.identity(key)).isEmpty()) {
-                throw new RuntimeBrokerException(409, "workspace_writer_unproven",
-                        "A Workspace rewind must settle before its mount can be handed back.", false);
-            }
-            releaseMembers(jdbc, key, cleared);
-        });
+        transaction.executeWithoutResult(status -> JdbcWorkspaceMountRelease.release(jdbc, binding, session, stopped));
     }
 
     /**

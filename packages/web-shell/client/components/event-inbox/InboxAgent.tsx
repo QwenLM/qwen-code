@@ -19,6 +19,7 @@ import {
   reduceDaemonTranscriptEvents,
   type DaemonClient,
   type DaemonInboxAgentState,
+  type DaemonInboxAgentStatus,
   type DaemonInboxAnalysis,
   type DaemonInboxAuditEntry,
   type DaemonInboxAuditStatus,
@@ -37,6 +38,7 @@ import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
 import { InboxAutopilotControl } from './InboxAutopilotControl';
+import type { InboxBriefing } from './inbox-briefing';
 import type { CaseWakeContext } from './inbox-case-wake';
 import type {
   InboxAnalysisRequestGate,
@@ -293,9 +295,15 @@ export function InboxAgent({
   start,
   attention,
   wakeContext,
+  briefing,
+  onDismissBriefing,
+  onRetryDecisions,
   onRefreshSessions,
+  onOpenSession,
+  resolveOpenSessionCwd,
   onSelectedCaseChange,
   onViewContextChange,
+  onStatusChange,
   manualTrigger = 0,
   manualHandoff,
   analysisSequence,
@@ -309,9 +317,15 @@ export function InboxAgent({
   decisions?: InboxDecisionSnapshot;
   attention?: React.ReactNode;
   wakeContext?: CaseWakeContext;
+  briefing?: InboxBriefing;
+  onDismissBriefing?: () => void;
+  onRetryDecisions?: () => void;
   onRefreshSessions?: () => void;
+  onOpenSession?: (workspaceId: string, sessionId: string) => void;
+  resolveOpenSessionCwd?: (workspaceId: string) => string | undefined;
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
+  onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   manualTrigger?: number;
   manualHandoff?: InboxAskManualHandoff & { seq: number };
   analysisSequence?: number;
@@ -801,6 +815,7 @@ export function InboxAgent({
     <section
       className="absolute inset-0 z-30 flex bg-background text-sm"
       aria-label={t('eventInbox.agent.title')}
+      data-testid="event-inbox-agent"
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.stopPropagation();
@@ -861,9 +876,15 @@ export function InboxAgent({
           start={start}
           attention={attention}
           wakeContext={wakeContext}
+          briefing={briefing}
+          onDismissBriefing={onDismissBriefing}
+          onRetryDecisions={onRetryDecisions}
           onRefreshSessions={onRefreshSessions}
+          onOpenSession={onOpenSession}
+          resolveOpenSessionCwd={resolveOpenSessionCwd}
           onSelectedCaseChange={onSelectedCaseChange}
           onViewContextChange={onViewContextChange}
+          onStatusChange={onStatusChange}
           open={schedulerOpen}
           onOpen={setSchedulerOpen}
           onEvents={onEvents}

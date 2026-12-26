@@ -382,6 +382,8 @@ describe('qwen pr review runner routing', () => {
       'OPENAI_PROXY_PORT',
       'PROXY_TOKEN',
       'FORK_OPENAI_API_KEY',
+      'FORK_HOST_PROXY_TOKEN',
+      'FORK_HOST_PROXY_URL',
       'UPSTREAM_API_KEY',
       'SECURITY_GITHUB_TOKEN',
       'GITHUB_TOKEN',
@@ -438,25 +440,56 @@ describe('qwen pr review runner routing', () => {
       'ACTIONS_ID_TOKEN_REQUEST_URL',
       'ACTIONS_RUNTIME_TOKEN',
       'ACTIONS_RUNTIME_URL',
+      'FORK_HOST_PROXY_TOKEN',
+      'FORK_HOST_PROXY_URL',
       'GITHUB_TOKEN',
       'REVIEW_API_KEY_CANARY',
       'REVIEW_BASE_URL_CANARY',
+      'REVIEW_OPENAI_POOL_ENABLED',
       'REVIEW_OPENAI_POOL_JSON',
       'REVIEW_OPENAI_POOL_WEIGHTS',
       'SECURITY_GITHUB_TOKEN',
     ]);
+    expect(review.env.REVIEW_OPENAI_POOL_ENABLED).toBe(
+      '${{ vars.QWEN_PR_REVIEW_OPENAI_POOL_ENABLED }}',
+    );
     expect(review.env.REVIEW_OPENAI_POOL_JSON).toBe(
       "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.QWEN_OPENAI_POOL_JSON || '' }}",
     );
+    expect(review.env.FORK_OPENAI_API_KEY).toBe(
+      "${{ (needs.review-trust.outputs.untrusted == 'true' && (secrets.HZ15_OPENAI_PROXY_TOKEN == '' || vars.QWEN_FORK_OPENAI_PROXY_URL == '')) && secrets.REVIEW_OPENAI_API_KEY || '' }}",
+    );
+    expect(review.env.FORK_HOST_PROXY_TOKEN).toBe(
+      "${{ needs.review-trust.outputs.untrusted == 'true' && secrets.HZ15_OPENAI_PROXY_TOKEN || '' }}",
+    );
+    expect(review.env.FORK_HOST_PROXY_URL).toBe(
+      "${{ needs.review-trust.outputs.untrusted == 'true' && vars.QWEN_FORK_OPENAI_PROXY_URL || '' }}",
+    );
+    expect(review.env.WORKFLOW_SHA).toBe('${{ github.workflow_sha }}');
     expect(review.run).toContain('UPSTREAM_POOL_FILE="$proxy_pool"');
+    expect(review.run).toContain('QWEN_PROXY_NONCE="$proxy_nonce"');
+    expect(review.run).toContain('[ "$OPENAI_PROXY_HEALTH" = "$proxy_nonce" ]');
+    expect(review.run).toContain(
+      'OPENAI_PROXY_FORWARD_SEED="$proxy_forward_seed"',
+    );
+    expect(review.run).toContain(
+      'cat-file blob "${WORKFLOW_SHA}:.github/scripts/ci/review-openai-proxy.cjs"',
+    );
+    expect(review.run).toContain(
+      '[ "${REVIEW_OPENAI_POOL_ENABLED:-}" = \'true\' ]',
+    );
     expect(review.run).toContain(
       '[ "$OPENAI_MODEL" = "${REVIEW_MODEL_DEFAULT:-}" ]',
     );
-    expect(
-      parse(readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8')).jobs[
-        'pr-lifecycle-review'
-      ].secrets.QWEN_OPENAI_POOL_JSON,
-    ).toBe('${{ secrets.QWEN_OPENAI_POOL_JSON }}');
+    const triageLifecycleSecrets = parse(
+      readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8'),
+    ).jobs['pr-lifecycle-review'].secrets;
+    expect(triageLifecycleSecrets.QWEN_OPENAI_POOL_JSON).toBe(
+      '${{ secrets.QWEN_OPENAI_POOL_JSON }}',
+    );
+    expect(triageLifecycleSecrets.HZ15_OPENAI_PROXY_TOKEN).toBe(
+      '${{ secrets.HZ15_OPENAI_PROXY_TOKEN }}',
+    );
     // Only the AGENT_ENV array entries — the launch line's own `env -i` and
     // the step-level exports above it are not the allowlist.
     const forkEnvBlock = agentLaunch.match(/AGENT_ENV=\(([\s\S]*?)\n\s*\)/);

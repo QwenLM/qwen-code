@@ -306,6 +306,19 @@ it('keeps case filters and pagination when URLSearchParams.size is missing', asy
     expect(String(fetch.mock.calls[0]?.[0])).toBe(
       `${baseUrl}/daemon/inbox/agent/cases?state=awaiting_user&cursor=a%2Bb&limit=5`,
     );
+    if (descriptor) {
+      Object.defineProperty(URLSearchParams.prototype, 'size', descriptor);
+    }
+    fetch.mockResolvedValueOnce(Response.json({ items: [] }));
+    await client.listInboxCases({
+      correlationKey: '["w","pr","github.com/o/r",7]',
+      limit: 10,
+    });
+    const lastUrl = new URL(String(fetch.mock.calls.at(-1)?.[0]));
+    expect(Object.fromEntries(lastUrl.searchParams)).toEqual({
+      correlationKey: '["w","pr","github.com/o/r",7]',
+      limit: '10',
+    });
   } finally {
     if (descriptor) {
       Object.defineProperty(URLSearchParams.prototype, 'size', descriptor);
@@ -357,6 +370,7 @@ it('preserves public TypeScript signatures for all inbox methods on DaemonClient
         state?: Sdk.DaemonInboxCase['state'];
         cursor?: string;
         limit?: number;
+        correlationKey?: string;
       },
       signal?: AbortSignal,
     ) => Promise<Sdk.DaemonInboxCasePage>

@@ -19,6 +19,7 @@ export const SERVE_STATUS_EXT_METHODS = {
   sessionTasks: 'qwen/status/session/tasks',
   sessionTaskRuntime: 'qwen/status/session/task_runtime',
   sessionAgents: 'qwen/status/session/agents',
+  sessionTeam: 'qwen/status/session/team',
   sessionAgentTrace: 'qwen/status/session/agent_trace',
   sessionStats: 'qwen/status/session/stats',
   sessionLspStatus: 'qwen/status/session/lsp',
@@ -228,4 +229,108 @@ export const SERVE_CONTROL_EXT_METHODS = {
   liveTaskTool: 'qwen/control/live/task-tool',
   liveSpeakToUser: 'qwen/control/live/speak-to-user',
   channelDelivery: 'qwen/control/channel-delivery',
+} as const;
+
+/** Wake an active model-retry backoff wait in the child session runtime. */
+export const SKIP_RETRY_DELAY_EXT_METHOD = '_qwencode/skip_retry_delay';
+
+export const TURN_SKILL_LEASE_METHOD = 'qwen/control/session/turnSkillLease';
+
+export const RESTRICTED_TURN_METHOD = 'qwen/control/session/restrictedTurn';
+
+export const PERMISSIONS_SET_RULES_METHOD = 'qwen/permissions/setRules';
+
+export const SESSION_LOAD_UPDATES_METHOD = 'qwen/session/loadUpdates';
+
+export const MCP_APP_METHODS = {
+  call: 'qwen/session/mcp-app/call',
+  cancel: 'qwen/session/mcp-app/cancel',
+} as const;
+
+export const GENERATED_UI_STATE_GET_METHOD =
+  'qwen/session/generated-ui/state/get';
+export const GENERATED_UI_STATE_SET_METHOD =
+  'qwen/session/generated-ui/state/set';
+
+export const SESSION_SOURCES_METHODS = {
+  list: 'qwen/session/sources/list',
+  upsert: 'qwen/session/sources/upsert',
+  remove: 'qwen/session/sources/remove',
+  copy: 'qwen/session/sources/copy',
+} as const;
+
+/**
+ * ACP ext-method the spawned `qwen --acp` child calls between tool batches to
+ * pull user messages the browser queued mid-turn. The child-side caller
+ * (`cli/src/acp-integration/session/Session.ts`) and the daemon-side answerer
+ * (`bridgeClient.ts`) both import THIS single definition, so a rename can't
+ * silently desync them into a runtime `-32601 methodNotFound` (which would
+ * latch the drain off for the session). The desktop ACP client answers the same
+ * method from its own in-memory queue; in `qwen serve` the daemon answers it
+ * from `SessionEntry.midTurnMessageQueue`.
+ */
+export const MID_TURN_QUEUE_DRAIN_METHOD = 'craft/drainMidTurnQueue';
+// A drain with `userInputOnly: true` (sent for send-now) takes only messages
+// that are not queue-only; hosts that ignore the flag drain everything.
+
+/**
+ * Parent-to-agent request asking the agent to deliver the session's queued
+ * mid-turn messages now (`{ sessionId }`), sent when the user chooses to send
+ * them now. An agent streaming a model response may drain the queue at once
+ * and cut that response short, so the messages reach the model now instead of
+ * after the response and its tool batch. Advisory only: agents that do not
+ * know the method answer `-32601`, and the queue is still drained at the next
+ * tool boundary.
+ */
+export const MID_TURN_SEND_NOW_METHOD = 'craft/midTurnSendNow';
+
+/** Child-to-host wait for the prompt FIFO to settle after a Send now handoff. */
+export const MID_TURN_GOAL_HANDOFF_METHOD = 'craft/waitForGoalHandoff';
+
+/** Parent-to-agent request that acknowledges prompt cancellation handling. */
+export const PROMPT_CANCEL_METHOD = 'craft/cancelPendingPrompt';
+
+export const WORKFLOW_ANCESTOR_TRUST_METHOD =
+  'qwen/control/workflow/ancestor-trust';
+
+export const PUBLISH_VIDEO_ARTIFACT_METHOD = '_qwencode/publish_video_artifact';
+
+/**
+ * The child sends this name both as a request, to have a background turn
+ * admitted, and as a notification that a turn has started.
+ */
+export const START_TURN_METHOD = '_qwencode/start_turn';
+
+export const ACTIVE_WORK_NOTIFICATION_METHOD =
+  'qwen/notify/channel/active-work';
+
+export const RETRY_STATUS_NOTIFICATION_METHOD =
+  'qwen/notify/session/retry-status';
+
+export const MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD =
+  'qwen/notify/daemon/model-route-health' as const;
+
+/** The notification each Mod log line reaches the client with. */
+export const MOD_LOG_NOTIFICATION = 'qwen/notify/session/mod-log';
+
+/** Notifications from the child that have no constant of their own above. */
+export const CHILD_NOTIFICATIONS = {
+  endTurn: '_qwencode/end_turn',
+  artifactEvent: 'qwen/notify/session/artifact-event',
+  sessionGenerationEvent: 'qwen/notify/session/generation/event',
+  goalChanged: 'qwen/notify/session/goal-changed',
+  lastUserPrompt: 'qwen/notify/session/last-user-prompt',
+  mcpBudgetEvent: 'qwen/notify/session/mcp-budget-event',
+  mcpChanged: 'qwen/notify/session/mcp-changed',
+  modeUpdate: 'qwen/notify/session/mode-update',
+  modelUpdate: 'qwen/notify/session/model-update',
+  permissionCancelled: 'qwen/notify/session/permission-cancelled',
+  prBinding: 'qwen/notify/session/pr-binding',
+  promptSuggestion: 'qwen/notify/session/prompt-suggestion',
+  recency: 'qwen/notify/session/recency',
+  recordingDegraded: 'qwen/notify/session/recording-degraded',
+  sourcesChanged: 'qwen/notify/session/sources-changed',
+  terminalSequence: 'qwen/notify/session/terminal-sequence',
+  titleUpdate: 'qwen/notify/session/title-update',
+  workspaceGenerationEvent: 'qwen/notify/workspace/generation/event',
 } as const;

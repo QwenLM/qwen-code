@@ -221,11 +221,11 @@ function resolveEmptyTaskListBatchSignature(
 interface ApprovalDeliveryState {
   readonly callId: string;
   readonly confirmationDetails: ToolCallConfirmationDetails;
+  readonly abortController: AbortController;
   event: AgentApprovalRequestEvent;
   attempts: number;
   delivered: boolean;
   responded: boolean;
-  active: boolean;
   failedListeners?: Array<
     AgentEventListener<AgentEventType.TOOL_WAITING_APPROVAL>
   >;
@@ -617,6 +617,8 @@ export class AgentCore {
   >();
   private readonly liveOutputs = new Map<string, ToolResultDisplay>();
   private readonly shellPids = new Map<string, number>();
+  // Each batch runs on a new scheduler, so its counts have to outlive it.
+  private readonly validationRetryCounts = new Map<string, number>();
 
   /**
    * Legacy execution stats maintained for aggregate tracking.
@@ -1272,8 +1274,13 @@ export class AgentCore {
         };
 
         const roundStreamStart = Date.now();
-        // After the round's stream: its text, the round count, the time limit
-        // (true once it has passed) and the token usage, in that order.
+        // After the round's stream: its text and the round count, then the
+        // time limit is captured, any reported usage is recorded, and the
+        // captured decision is returned. The usage is counted even when the
+        // round's answer ends the run, because the request was answered; the
+        // limit is captured first because recording runs the usage listeners
+        // synchronously, and an answer that arrived in time stays accepted
+        // whatever they do to the clock.
         const finishModelRound = (
           text: string,
           thoughtText: string,
@@ -1294,13 +1301,12 @@ export class AgentCore {
           this.executionStats.rounds = cumulativeRounds;
           this.stats.setRounds(cumulativeRounds);
           const minutes = (Date.now() - startTime) / (1000 * 60);
-          if (options?.maxTimeMinutes && minutes >= options.maxTimeMinutes) {
-            return true;
-          }
+          const reachedTimeLimit =
+            !!options?.maxTimeMinutes && minutes >= options.maxTimeMinutes;
           if (usage) {
             this.recordTokenUsage(usage, cumulativeRounds, roundStreamStart);
           }
-          return false;
+          return reachedTimeLimit;
         };
         const sharedRound = await this.runSharedRound({
           chat,
@@ -2608,7 +2614,7 @@ export class AgentCore {
     >();
     const currentApprovalDeliveries = new Map<string, ApprovalDeliveryState>();
     const retireApprovalDelivery = (state: ApprovalDeliveryState) => {
-      state.active = false;
+      state.abortController.abort();
       if (state.retryTimer !== undefined) {
         clearTimeout(state.retryTimer);
         state.retryTimer = undefined;
@@ -2665,7 +2671,7 @@ export class AgentCore {
     const deliverApproval = (state: ApprovalDeliveryState) => {
       if (
         isFinished?.() ||
-        !state.active ||
+        state.abortController.signal.aborted ||
         state.delivered ||
         state.responded ||
         state.attempts >= APPROVAL_DELIVERY_MAX_ATTEMPTS ||
@@ -2716,6 +2722,7 @@ export class AgentCore {
     };
     const scheduler = new CoreToolScheduler({
       config: this.runtimeContext,
+      validationRetryCounts: this.validationRetryCounts,
       isFinished,
       ...(pendingToolWork && {
         trackToolSettlement: (work) => {
@@ -2928,7 +2935,7 @@ export class AgentCore {
           const { confirmationDetails } = waiting;
           let deliveryState =
             approvalDeliveryByDetails.get(confirmationDetails);
-          if (!deliveryState || !deliveryState.active) {
+          if (!deliveryState || deliveryState.abortController.signal.aborted) {
             const { onConfirm: _onConfirm, ...rest } = confirmationDetails;
             // Snapshot the ambient runtime view here, while the loop frame
             // is still live. For inheriting agents (no own runtimeView)
@@ -2948,13 +2955,14 @@ export class AgentCore {
             // can restore it. See `runInAgentFrames` for why this matters
             // (mis-attributed `from="leader"` + leader-guard bypass).
             const inheritedTeammateIdentity = getTeammateContext();
+            const approvalAbortController = new AbortController();
             const newDeliveryState: ApprovalDeliveryState = {
               callId,
               confirmationDetails,
+              abortController: approvalAbortController,
               attempts: 0,
               delivered: false,
               responded: false,
-              active: true,
               event: {
                 subagentId: this.subagentId,
                 round: currentRound,
@@ -2966,6 +2974,7 @@ export class AgentCore {
                 ),
                 args: waiting.request.args,
                 confirmationDetails: rest,
+                approvalSignal: approvalAbortController.signal,
                 respond: async (
                   outcome: ToolConfirmationOutcome,
                   payload?: Parameters<
@@ -2974,7 +2983,7 @@ export class AgentCore {
                 ) => {
                   if (
                     newDeliveryState.responded ||
-                    !newDeliveryState.active ||
+                    approvalAbortController.signal.aborted ||
                     currentApprovalDeliveries.get(callId) !== newDeliveryState
                   ) {
                     return;
