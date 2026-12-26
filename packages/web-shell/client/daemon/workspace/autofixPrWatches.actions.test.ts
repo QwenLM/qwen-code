@@ -102,6 +102,38 @@ describe('autofix-pr watch workspace actions', () => {
     );
   });
 
+  it('preserves a confirmed non-repository reason and drops unknown reasons', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        v: 1,
+        available: false,
+        reason: 'not-a-repository',
+        watches: [],
+      }),
+    });
+    expect(await makeActions().listAutofixPrWatches()).toEqual({
+      available: false,
+      reason: 'not-a-repository',
+      watches: [],
+    });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        v: 1,
+        available: false,
+        reason: 'git-enumeration-failed',
+        watches: [],
+      }),
+    });
+    expect(await makeActions().listAutofixPrWatches()).toEqual({
+      available: false,
+      watches: [],
+    });
+  });
+
   it('batches workspace watch reads and shares normalized clone objects across linked checkouts', async () => {
     fetchMock.mockResolvedValueOnce({
       ok: true,

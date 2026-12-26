@@ -68,7 +68,7 @@ export function PrWatchesStatusBanners({
   failedTaskCount,
   isInitialLoading,
   isEmpty,
-  allWorkspacesUnavailable,
+  unavailableReason,
   partial,
   canAddWatch,
   addWatchDisabled,
@@ -78,7 +78,7 @@ export function PrWatchesStatusBanners({
   failedTaskCount: number;
   isInitialLoading: boolean;
   isEmpty: boolean;
-  allWorkspacesUnavailable: boolean;
+  unavailableReason: 'not-git' | 'generic' | null;
   partial: boolean;
   canAddWatch: boolean;
   addWatchDisabled: boolean;
@@ -94,7 +94,7 @@ export function PrWatchesStatusBanners({
     <>
       {failedTaskCount > 0 && (
         <div
-          role="status"
+          role="alert"
           className={styles.loadError}
           data-testid="autofix-pr-tasks-error"
         >
@@ -113,17 +113,19 @@ export function PrWatchesStatusBanners({
           {refreshText.statusLoading}
         </div>
       )}
-      {allWorkspacesUnavailable && (
+      {unavailableReason && (
         <div className={styles.empty}>
           <p
             className={styles.emptyMessage}
             data-testid="autofix-pr-unavailable-message"
           >
-            {reliabilityText.unavailable}
+            {unavailableReason === 'not-git'
+              ? reliabilityText.unavailableNotGit
+              : reliabilityText.unavailable}
           </p>
         </div>
       )}
-      {isEmpty && !allWorkspacesUnavailable && (
+      {isEmpty && !unavailableReason && (
         <div className={styles.empty}>
           <p
             className={styles.emptyMessage}

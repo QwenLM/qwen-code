@@ -270,10 +270,11 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
     ]);
     await renderDialog(makeCtx(lists));
 
-    expect(
-      container.querySelector('[data-testid="autofix-pr-tasks-error"]')
-        ?.textContent,
-    ).toContain('1 workspace(s)');
+    const banner = container.querySelector(
+      '[data-testid="autofix-pr-tasks-error"]',
+    );
+    expect(banner?.textContent).toContain('1 workspace(s)');
+    expect(banner?.getAttribute('role')).toBe('alert');
 
     expandFirstRow();
     expect(
@@ -630,23 +631,79 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
   it('keeps ambiguous multi-host verify tasks standalone instead of attaching to the wrong host', () => {
     expect(stripHostFromCanonicalPrKey('github.com/O/R#7')).toBe('o/r#7');
     expect(stripHostFromCanonicalPrKey('o/r#7')).toBeNull();
-    const result = partitionVerifyLifecycleItems(
-      [
-        {
-          key: ':s1:t1',
-          repoPrKey: 'o/r#7',
-          task: makeTask({
-            id: 't1',
-            lifecycle: { role: 'verify', repo: 'o/r', pr: 7, state: 'active' },
-          }),
-        },
-      ],
-      new Set(['github.com/o/r#7', 'ghe.corp/o/r#7']),
+    const base = {
+      key: ':s1:t1',
+      repoPrKey: 'o/r#7',
+      task: makeTask({
+        id: 't1',
+        lifecycle: { role: 'verify', repo: 'o/r', pr: 7, state: 'active' },
+      }),
+    };
+    const both = new Set(['github.com/o/r#7', 'ghe.corp/o/r#7']);
+    // Host ambiguity is decided on the full pre-filter set, never on the
+    // filtered visible cards alone.
+    const ambiguous = partitionVerifyLifecycleItems(
+      [base],
+      new Set(['ghe.corp/o/r#7']),
+      both,
+      'ghe.corp',
+      true,
+    );
+    expect(ambiguous.byCardKey.size).toBe(0);
+    expect(ambiguous.standalone).toHaveLength(0);
+    const unfiltered = partitionVerifyLifecycleItems(
+      [base],
+      both,
+      both,
       '',
       true,
     );
-    expect(result.byCardKey.size).toBe(0);
-    expect(result.standalone).toHaveLength(1);
+    expect(unfiltered.byCardKey.size).toBe(0);
+    expect(unfiltered.standalone).toHaveLength(1);
+    // Without a confirmed key, a single host in the full set can still match.
+    const singleHost = partitionVerifyLifecycleItems(
+      [
+        {
+          ...base,
+          key: ':s2:t2',
+          repoPrKey: 'o/unique#8',
+          task: makeTask({
+            id: 't2',
+            lifecycle: {
+              role: 'verify',
+              repo: 'o/unique',
+              pr: 8,
+              state: 'active',
+            },
+          }),
+        },
+      ],
+      new Set(['github.com/o/unique#8']),
+      new Set(['github.com/o/unique#8']),
+      '',
+      true,
+    );
+    expect(singleHost.byCardKey.get('github.com/o/unique#8')).toHaveLength(1);
+    // A confirmed full PR key only attaches to that exact host's card.
+    const confirmed = { ...base, fullPrKey: 'github.com/o/r#7' };
+    const filteredOther = partitionVerifyLifecycleItems(
+      [confirmed],
+      new Set(['ghe.corp/o/r#7']),
+      both,
+      '',
+      true,
+    );
+    expect(filteredOther.byCardKey.size).toBe(0);
+    expect(filteredOther.standalone).toHaveLength(1);
+    const exact = partitionVerifyLifecycleItems(
+      [confirmed],
+      both,
+      both,
+      '',
+      true,
+    );
+    expect(exact.byCardKey.get('github.com/o/r#7')).toHaveLength(1);
+    expect(exact.standalone).toHaveLength(0);
   });
 
   it('renders loading and non-git unavailable states distinctly from the normal empty state', async () => {
@@ -682,21 +739,41 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       resolveLinks({ links: [], partial: false });
     });
 
-    // 3. Non-git workspace (available: false), even when pr-links/channel history is partial.
+    // 3. Confirmed non-Git workspace, even when pr-links/channel history is partial.
     hoisted.actions.listPrLinks.mockResolvedValueOnce({
       links: [],
       partial: true,
     });
     const nonGitLists = new Map<string, DaemonAutofixPrWatchList>([
-      ['', { available: false, watches: [] }],
+      ['', { available: false, reason: 'not-a-repository', watches: [] }],
     ]);
     await renderDialog(makeCtx(nonGitLists, { loaded: true }));
-    expect(
-      container.querySelector('[data-testid="autofix-pr-unavailable-message"]'),
-    ).not.toBeNull();
+    const unavailable = container.querySelector(
+      '[data-testid="autofix-pr-unavailable-message"]',
+    );
+    expect(unavailable?.textContent).toContain(
+      watchReliability.en.unavailableNotGit,
+    );
     expect(
       container.querySelector('[data-testid="autofix-pr-empty-message"]'),
     ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="autofix-pr-add-watch"]'),
+    ).toBeNull();
+
+    // 4. Unavailable without a confirmed non-repository reason (old daemon or
+    // batch response) reports a generic read failure, still hiding add-watch.
+    const unknownLists = new Map<string, DaemonAutofixPrWatchList>([
+      ['', { available: false, watches: [] }],
+    ]);
+    await renderDialog(makeCtx(unknownLists, { loaded: true }));
+    const generic = container.querySelector(
+      '[data-testid="autofix-pr-unavailable-message"]',
+    );
+    expect(generic?.textContent).toContain(watchReliability.en.unavailable);
+    expect(generic?.textContent).not.toContain(
+      watchReliability.en.unavailableNotGit,
+    );
     expect(
       container.querySelector('[data-testid="autofix-pr-add-watch"]'),
     ).toBeNull();

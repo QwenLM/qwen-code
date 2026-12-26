@@ -11,9 +11,21 @@ import { autofixPrWatchesKey } from '../../hooks/useAutofixPrWatches';
 export interface VerifyLifecycleItem {
   key: string;
   repoPrKey: string;
+  /** Canonical `host/owner/repo#number` key confirmed by the task's workspace
+   * Verify PR link; absent when no unambiguous link identifies the host. */
+  fullPrKey?: string;
   task: DaemonScheduledTask;
   workspaceId?: string;
   workspaceCwd?: string;
+}
+
+export interface VerifyLifecycleLinkSource {
+  key: string;
+  links: ReadonlyArray<{
+    kind: string;
+    sessionId: string;
+    cwd: string;
+  }>;
 }
 
 export interface PartitionedVerifyLifecycles {
@@ -33,19 +45,48 @@ export function collectVerifyLifecycleItems(
   workspaceIds: ReadonlyArray<string | undefined>,
   operable: ReadonlyArray<DaemonWorkspaceCapability>,
   tasks: ReadonlyMap<string, DaemonScheduledTask[]>,
+  linkSources: ReadonlyArray<VerifyLifecycleLinkSource> = [],
 ): VerifyLifecycleItem[] {
+  const verifyLinks = linkSources.flatMap((source) =>
+    source.links
+      .filter((link) => link.kind === 'verify')
+      .map((link) => ({
+        sessionId: link.sessionId,
+        cwd: link.cwd,
+        groupKey: source.key,
+      })),
+  );
   const items: VerifyLifecycleItem[] = [];
   workspaceIds.forEach((id, index) => {
     const wsKey = autofixPrWatchesKey(id);
     const wsTasks = tasks.get(wsKey) ?? [];
+    const workspaceCwd = operable[index]?.cwd;
     for (const task of wsTasks) {
       if (task.lifecycle?.role !== 'verify') continue;
+      const repoPrKey = `${task.lifecycle.repo.toLowerCase()}#${task.lifecycle.pr}`;
+      let fullPrKey: string | undefined;
+      if (task.sessionId) {
+        const matchedKeys = new Set<string>();
+        for (const link of verifyLinks) {
+          if (
+            link.sessionId === task.sessionId &&
+            stripHostFromCanonicalPrKey(link.groupKey) === repoPrKey &&
+            (workspaceCwd === undefined || link.cwd === workspaceCwd)
+          ) {
+            matchedKeys.add(link.groupKey);
+          }
+        }
+        if (matchedKeys.size === 1) {
+          fullPrKey = [...matchedKeys][0];
+        }
+      }
       items.push({
         key: `${wsKey}:${task.sessionId ?? ''}:${task.id}`,
-        repoPrKey: `${task.lifecycle.repo.toLowerCase()}#${task.lifecycle.pr}`,
+        repoPrKey,
+        ...(fullPrKey ? { fullPrKey } : {}),
         task,
         workspaceId: id,
-        workspaceCwd: operable[index]?.cwd,
+        workspaceCwd,
       });
     }
   });
@@ -55,6 +96,7 @@ export function collectVerifyLifecycleItems(
 export function partitionVerifyLifecycleItems(
   items: ReadonlyArray<VerifyLifecycleItem>,
   renderedCardKeys: ReadonlySet<string>,
+  allCardKeys: ReadonlySet<string>,
   needle: string,
   includeStandalone: boolean,
 ): PartitionedVerifyLifecycles {
@@ -62,8 +104,12 @@ export function partitionVerifyLifecycleItems(
   const standalone: VerifyLifecycleItem[] = [];
   if (items.length === 0) return { byCardKey, standalone };
 
-  const cardKeysByRepoPr = new Map<string, string[]>();
+  const renderedByLower = new Map<string, string>();
   for (const cardKey of renderedCardKeys) {
+    renderedByLower.set(cardKey.toLowerCase(), cardKey);
+  }
+  const cardKeysByRepoPr = new Map<string, string[]>();
+  for (const cardKey of allCardKeys) {
     const repoPr = stripHostFromCanonicalPrKey(cardKey);
     if (!repoPr) continue;
     const list = cardKeysByRepoPr.get(repoPr) ?? [];
@@ -72,21 +118,25 @@ export function partitionVerifyLifecycleItems(
   }
 
   for (const item of items) {
-    const matchedCards = cardKeysByRepoPr.get(item.repoPrKey);
-    if (matchedCards && matchedCards.length === 1) {
-      const targetCardKey = matchedCards[0]!;
+    let targetCardKey: string | undefined;
+    if (item.fullPrKey) {
+      targetCardKey = renderedByLower.get(item.fullPrKey.toLowerCase());
+    } else {
+      const candidates = cardKeysByRepoPr.get(item.repoPrKey) ?? [];
+      if (candidates.length === 1) {
+        targetCardKey = renderedByLower.get(candidates[0]!.toLowerCase());
+      }
+    }
+    if (targetCardKey) {
       const bucket = byCardKey.get(targetCardKey) ?? [];
       bucket.push(item);
       byCardKey.set(targetCardKey, bucket);
       continue;
     }
     if (!includeStandalone) continue;
-    if (
-      needle &&
-      !`${item.repoPrKey} ${item.task.id}`.toLowerCase().includes(needle)
-    ) {
-      continue;
-    }
+    const haystack =
+      `${item.repoPrKey} ${item.fullPrKey ?? ''} ${item.task.id}`.toLowerCase();
+    if (needle && !haystack.includes(needle)) continue;
     standalone.push(item);
   }
 

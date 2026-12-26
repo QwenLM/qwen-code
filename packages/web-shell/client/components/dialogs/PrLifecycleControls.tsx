@@ -54,7 +54,7 @@ export function PrLifecycleControls({
       type="button"
       size="sm"
       variant="outline"
-      className="min-h-11 md:min-h-8"
+      className="min-h-8 pointer-coarse:min-h-11"
       disabled={busy}
       onClick={async () => {
         setBusy(true);
@@ -95,7 +95,7 @@ export function PrLifecycleControls({
           type="button"
           size="sm"
           variant="outline"
-          className="min-h-11 md:min-h-8"
+          className="min-h-8 pointer-coarse:min-h-11"
           onClick={onOpenSession}
         >
           {t('autofixPrWatches.openSession')}

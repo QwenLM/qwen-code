@@ -198,10 +198,6 @@ export function AutofixPrWatchesDialog({
     setDecisionFilter(next);
     setFilter('all');
   }, []);
-  const handleWatchFilterChange = useCallback((next: Group | 'all') => {
-    setFilter(next);
-    if (next !== 'all') setDecisionFilter('all');
-  }, []);
   // The page stays mounted between deep links, so a filter or needle left
   // over from the last visit would hide the very card being navigated to.
   useEffect(() => {
@@ -268,6 +264,7 @@ export function AutofixPrWatchesDialog({
   const {
     tasks,
     failedKeys: failedTaskKeys,
+    pendingKeys: pendingTaskKeys,
     reloadTasks,
   } = usePrWatchTasks(actions, workspaceIds, lists);
   const catalogCwds = useMemo(() => {
@@ -290,6 +287,7 @@ export function AutofixPrWatchesDialog({
       lists,
       tasks,
       failedTaskKeys,
+      pendingTaskKeys,
     });
   }, [
     catalogVersion,
@@ -298,6 +296,7 @@ export function AutofixPrWatchesDialog({
     failedTaskKeys,
     lists,
     operable,
+    pendingTaskKeys,
     tasks,
     workspaceIds,
   ]);
@@ -438,10 +437,6 @@ export function AutofixPrWatchesDialog({
     void (sharedReload ?? localWatches.reload)();
   }, [localWatches.reload, reloadTasks, sharedReload]);
 
-  const verifyLifecycleItems = useMemo(
-    () => collectVerifyLifecycleItems(workspaceIds, operable, tasks),
-    [operable, tasks, workspaceIds],
-  );
   const prLinkWorkspaces = useMemo(
     () => (lockedWorkspace ? [lockedWorkspace] : workspaceList),
     [lockedWorkspace, workspaceList],
@@ -457,6 +452,10 @@ export function AutofixPrWatchesDialog({
     prLinkWorkspaces,
     loaded ? lists : undefined,
     targetUrl,
+  );
+  const verifyLifecycleItems = useMemo(
+    () => collectVerifyLifecycleItems(workspaceIds, operable, tasks, prGroups),
+    [operable, prGroups, tasks, workspaceIds],
   );
   const localFleet = useAutofixPrFleet({
     strictUnavailableMessage: t('watchFleet.option.strictUnavailable'),
@@ -1046,8 +1045,25 @@ export function AutofixPrWatchesDialog({
     workspaceIds.every(
       (id) => lists.get(autofixPrWatchesKey(id))?.available === false,
     );
+  const allWorkspacesNotGit =
+    allWorkspacesUnavailable &&
+    workspaceIds.every(
+      (id) => lists.get(autofixPrWatchesKey(id))?.reason === 'not-a-repository',
+    );
+  const unavailableReason: 'not-git' | 'generic' | null =
+    allWorkspacesUnavailable &&
+    rows.length === 0 &&
+    prGroups.length === 0 &&
+    classifiedFleet.length === 0 &&
+    verifyLifecycleItems.length === 0 &&
+    failedTaskKeys.size === 0
+      ? allWorkspacesNotGit
+        ? 'not-git'
+        : 'generic'
+      : null;
   const isInitialLoading =
-    (!loaded || loading) &&
+    unavailableReason === null &&
+    (!loaded || loading || pendingTaskKeys.size > 0) &&
     error === null &&
     rows.length === 0 &&
     prGroups.length === 0 &&
@@ -1063,7 +1079,8 @@ export function AutofixPrWatchesDialog({
     classifiedFleet.length === 0 &&
     unreadable.length === 0 &&
     verifyLifecycleItems.length === 0 &&
-    failedTaskKeys.size === 0;
+    failedTaskKeys.size === 0 &&
+    pendingTaskKeys.size === 0;
   const needle = query.trim().toLowerCase();
   const effectiveFilter = rows.length > 0 ? filter : 'all';
   const matchesDecision = (
@@ -1301,9 +1318,13 @@ export function AutofixPrWatchesDialog({
   for (const card of showEnded ? cards : visible) {
     if (!firstCard.has(card.key)) firstCard.set(card.key, card);
   }
+  const allCardKeys = new Set<string>();
+  for (const group of prGroups) allCardKeys.add(group.key);
+  for (const item of classifiedFleet) allCardKeys.add(canonicalKey(item.prKey));
   const partitionedVerify = partitionVerifyLifecycleItems(
     verifyLifecycleItems,
     new Set(firstCard.keys()),
+    allCardKeys,
     needle,
     decisionFilter === 'all' && effectiveFilter === 'all',
   );
@@ -1555,11 +1576,17 @@ export function AutofixPrWatchesDialog({
         !recoveryBlocked,
     );
     const ownerUnknown = row.ownerUnknown === true;
+    const ownerPending = row.ownerPending === true;
     const showManualRecovery =
-      recoverable && !canResume && !recoveryBlocked && !ownerUnknown;
+      recoverable &&
+      !canResume &&
+      !recoveryBlocked &&
+      !ownerUnknown &&
+      !ownerPending;
     const canAct =
       rowStateReady &&
       !ownerUnknown &&
+      !ownerPending &&
       (isOwned ||
         (!health && !elsewhere && rowCanStart) ||
         ((phase === 'ended' ||
@@ -1636,7 +1663,9 @@ export function AutofixPrWatchesDialog({
         stopHint={stopHint}
         stopping={isStopping}
         actionsDisabled={busyRow !== null}
-        outsideDaemon={!row.owner && !ownerUnknown && elsewhere}
+        outsideDaemon={
+          !row.owner && !ownerUnknown && !ownerPending && elsewhere
+        }
         note={
           <>
             {ownerUnknown && (
@@ -1649,6 +1678,7 @@ export function AutofixPrWatchesDialog({
             )}
             {!row.owner &&
               !ownerUnknown &&
+              !ownerPending &&
               !health &&
               !recoverable &&
               !elsewhere &&
@@ -1789,14 +1819,7 @@ export function AutofixPrWatchesDialog({
         failedTaskCount={failedTaskKeys.size}
         isInitialLoading={isInitialLoading}
         isEmpty={isEmpty}
-        allWorkspacesUnavailable={
-          allWorkspacesUnavailable &&
-          rows.length === 0 &&
-          prGroups.length === 0 &&
-          classifiedFleet.length === 0 &&
-          verifyLifecycleItems.length === 0 &&
-          failedTaskKeys.size === 0
-        }
+        unavailableReason={unavailableReason}
         partial={partial}
         canAddWatch={Boolean(onStartWatch && canOpenStartForm)}
         addWatchDisabled={
@@ -1821,7 +1844,7 @@ export function AutofixPrWatchesDialog({
               placeholder={t('watchManagement.search')}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              className="min-h-11 md:min-h-9"
+              className="min-h-9 pointer-coarse:min-h-11"
             />
             {rows.length > 0 &&
               decisionFilter === 'all' &&
@@ -1832,11 +1855,11 @@ export function AutofixPrWatchesDialog({
                       <Button
                         type="button"
                         size="sm"
-                        className="min-h-11 md:min-h-8"
+                        className="min-h-8 pointer-coarse:min-h-11"
                         key={group}
                         variant={filter === group ? 'default' : 'outline'}
                         aria-pressed={filter === group}
-                        onClick={() => handleWatchFilterChange(group)}
+                        onClick={() => setFilter(group)}
                       >
                         {t(`watchManagement.${group}`)} {items.length}
                       </Button>

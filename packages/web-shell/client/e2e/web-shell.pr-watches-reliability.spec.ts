@@ -73,7 +73,11 @@ async function assertNoHorizontalOverflow(page: Page): Promise<void> {
 async function setupReliabilityScenario(
   page: Page,
   testInfo: TestInfo,
-  options: { failTasksInitially?: boolean; unavailable?: boolean } = {},
+  options: {
+    failTasksInitially?: boolean;
+    unavailable?: boolean;
+    unavailableWithoutReason?: boolean;
+  } = {},
 ) {
   const cwd = '/workspace/acme-widgets';
   const cwdSecond = '/workspace/acme-billing';
@@ -164,7 +168,13 @@ async function setupReliabilityScenario(
       if (options.unavailable) {
         return route.fulfill({
           status: 200,
-          json: { available: false, watches: [] },
+          json: {
+            available: false,
+            ...(options.unavailableWithoutReason
+              ? {}
+              : { reason: 'not-a-repository' }),
+            watches: [],
+          },
         });
       }
       const isSecond = route.request().url().includes('/workspaces/ws-second/');
@@ -395,9 +405,9 @@ test('renders non-git unavailable state cleanly without misleading add-watch but
   });
   await openPrWatches(page, env.scenario, env.daemon);
 
-  await expect(
-    page.getByTestId('autofix-pr-unavailable-message'),
-  ).toBeVisible();
+  const message = page.getByTestId('autofix-pr-unavailable-message');
+  await expect(message).toBeVisible();
+  await expect(message).toContainText('not a Git repository');
   await expect(page.getByTestId('autofix-pr-empty-message')).toHaveCount(0);
   await expect(page.getByTestId('autofix-pr-add-watch')).toHaveCount(0);
   await assertNoHorizontalOverflow(page);
@@ -408,6 +418,24 @@ test('renders non-git unavailable state cleanly without misleading add-watch but
       path: join(captureDir, 'desktop-unavailable-non-git.png'),
     });
   }
+});
+
+test('renders generic unavailable state when the non-Git reason is missing', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  const env = await setupReliabilityScenario(page, testInfo, {
+    unavailable: true,
+    unavailableWithoutReason: true,
+  });
+  await openPrWatches(page, env.scenario, env.daemon);
+
+  const message = page.getByTestId('autofix-pr-unavailable-message');
+  await expect(message).toBeVisible();
+  await expect(message).toContainText('temporarily unavailable');
+  await expect(message).not.toContainText('not a Git repository');
+  await expect(page.getByTestId('autofix-pr-add-watch')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
 });
 
 test('iPad and iPhone touch viewports render merged verify controls, catalog open-session, and >=44px targets with zero overflow', async ({
@@ -438,15 +466,13 @@ test('iPad and iPhone touch viewports render merged verify controls, catalog ope
     const openSessionBtn = row502.getByTestId('watch-catalog-open-session');
     await expect(openSessionBtn).toBeVisible();
 
-    if (device.name === 'iphone') {
-      const box = await openSessionBtn.boundingBox();
-      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
-      const pauseBtn = page
-        .getByTestId('pr-verify-lifecycle-standalone')
-        .getByRole('button', { name: 'Pause task' });
-      const pauseBox = await pauseBtn.boundingBox();
-      expect(pauseBox?.height ?? 0).toBeGreaterThanOrEqual(44);
-    }
+    const openBox = await openSessionBtn.boundingBox();
+    expect(openBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+    const pauseBtn = page
+      .getByTestId('pr-verify-lifecycle-standalone')
+      .getByRole('button', { name: 'Pause task' });
+    const pauseBox = await pauseBtn.boundingBox();
+    expect(pauseBox?.height ?? 0).toBeGreaterThanOrEqual(44);
 
     await assertNoHorizontalOverflow(page);
     if (captureDir) {

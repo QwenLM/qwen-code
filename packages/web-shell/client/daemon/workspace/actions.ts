@@ -82,6 +82,9 @@ function normalizeAutofixPrWatchList(raw: unknown): DaemonAutofixPrWatchList {
       : {};
   return {
     available: data.available === true,
+    ...(data.reason === 'not-a-repository'
+      ? { reason: 'not-a-repository' as const }
+      : {}),
     ...(typeof data.root === 'string' ? { root: data.root } : {}),
     ...(typeof data.now === 'string' ? { now: data.now } : {}),
     watches: Array.isArray(data.watches) ? data.watches : [],

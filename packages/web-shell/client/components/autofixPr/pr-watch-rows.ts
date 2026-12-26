@@ -24,7 +24,7 @@ import {
   watchPrUrlKey,
 } from '../../utils/autofixPrWatches';
 import { peekSessionCatalogSummary } from '../../session-catalog/session-catalog-store';
-import { isCloneTasksFailed } from './use-pr-watch-tasks';
+import { isCloneTasksFailed, isCloneTasksPending } from './use-pr-watch-tasks';
 
 export const watchGroups = ['attention', 'fixing', 'normal', 'ended'] as const;
 export type WatchGroup = (typeof watchGroups)[number];
@@ -50,6 +50,9 @@ export interface Row {
   /** True when scheduled tasks for this clone failed to load and ownership
    * could not be confirmed. */
   ownerUnknown?: boolean;
+  /** True before the first scheduled-task read for this clone settles, so
+   * ownership is still unconfirmed. */
+  ownerPending?: boolean;
 }
 
 export function watchGroup(watch: DaemonAutofixPrWatch): WatchGroup {
@@ -73,6 +76,7 @@ export function buildPrWatchRows({
   lists,
   tasks,
   failedTaskKeys,
+  pendingTaskKeys,
 }: {
   client: DaemonClient | null | undefined;
   defaultWorkspaceCwd?: string;
@@ -81,6 +85,7 @@ export function buildPrWatchRows({
   lists: ReadonlyMap<string, DaemonAutofixPrWatchList>;
   tasks: ReadonlyMap<string, DaemonScheduledTask[]>;
   failedTaskKeys: ReadonlySet<string>;
+  pendingTaskKeys: ReadonlySet<string>;
 }): Row[] {
   // A watch's task may be in any workspace of its clone: two checkouts of
   // one clone can both be registered. The session it is bound to tells,
@@ -138,6 +143,16 @@ export function buildPrWatchRows({
       const ownerUnknown =
         owner === null &&
         isCloneTasksFailed(key, list.root, workspaceIds, lists, failedTaskKeys);
+      const ownerPending =
+        owner === null &&
+        !ownerUnknown &&
+        isCloneTasksPending(
+          key,
+          list.root,
+          workspaceIds,
+          lists,
+          pendingTaskKeys,
+        );
       const ownerCwd = owning?.cwd ?? nativeOwnerCwd;
       const workspaceCwd = ownerCwd ?? listedWorkspaceCwd;
       const cached =
@@ -161,6 +176,7 @@ export function buildPrWatchRows({
         owner,
         ...(ownerCwd ? { ownerCwd } : {}),
         ...(ownerUnknown ? { ownerUnknown: true } : {}),
+        ...(ownerPending ? { ownerPending: true } : {}),
       });
     }
   });

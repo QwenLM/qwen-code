@@ -552,7 +552,7 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="min-h-11 md:min-h-8"
+                  className="min-h-8 pointer-coarse:min-h-11"
                   onClick={props.onOpenSession}
                   data-testid="watch-catalog-open-session"
                 >
