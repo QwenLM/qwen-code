@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Response } from 'express';
 import { WorkspaceChangePartiallyAppliedError } from '@qwen-code/acp-bridge/bridgeErrors';
@@ -21,6 +25,7 @@ import {
 import { createDaemonWorkspaceService } from './workspace-service/index.js';
 import { getWorkspaceRuntimeCoordinator } from './workspace-runtime-coordinator.js';
 import { AcpDispatcher } from './acp-http/dispatch.js';
+import { BtwStreamRequests } from './btw-stream.js';
 import {
   baseOpts,
   createServeApp,
@@ -745,5 +750,90 @@ describe('AcpDispatcher on ACP -32601', () => {
         }),
       }),
     );
+  });
+});
+
+describe('BtwStreamRequests and live transcript flush on -32601', () => {
+  it('emits code not_implemented on side-question stream -32601 errors', async () => {
+    const bridge = fakeBridge();
+    bridge.generateSessionBtwStream = async function* () {
+      throw wireMethodNotFound('qwen/control/session/btw');
+      yield { type: 'done' } as never;
+    };
+
+    const requests = new BtwStreamRequests();
+    const stream = requests.open(
+      bridge,
+      's1',
+      undefined,
+      'req-1',
+      'what is this?',
+      false,
+    );
+    const controller = new AbortController();
+    const snapshots = [];
+    for await (const snapshot of stream.subscribe(controller.signal)) {
+      snapshots.push(snapshot);
+    }
+
+    expect(snapshots.at(-1)).toEqual({
+      type: 'error',
+      requestId: 'req-1',
+      code: 'not_implemented',
+      message:
+        'ACP method "qwen/control/session/btw" is not supported by this engine.',
+    });
+  });
+
+  it('ignores -32601 from flushSessionTranscript on GET /session/:id/transcript', async () => {
+    const wsDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'serve-acp-transcript-')),
+    );
+    const sid = '11111111-2222-3333-4444-555555555555';
+    try {
+      const chatsDir = path.join(new Storage(wsDir).getProjectDir(), 'chats');
+      await fs.mkdir(chatsDir, { recursive: true });
+      await fs.writeFile(
+        path.join(chatsDir, `${sid}.jsonl`),
+        JSON.stringify({
+          uuid: `${sid}-user-1`,
+          parentUuid: null,
+          sessionId: sid,
+          timestamp: '2026-05-28T12:00:00.000Z',
+          type: 'user',
+          cwd: wsDir,
+          version: '1.0.0',
+          message: { role: 'user', parts: [{ text: 'hello' }] },
+        }) + '\n',
+      );
+      const bridge = fakeBridge({
+        summaryImpl: (sessionId) => ({
+          sessionId,
+          workspaceCwd: wsDir,
+          createdAt: '2026-05-28T12:00:00.000Z',
+          clientCount: 1,
+          hasActivePrompt: false,
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: false,
+          pendingInteractionCount: 0,
+          hasTurnError: false,
+        }),
+        flushSessionTranscriptImpl: async () => {
+          throw wireMethodNotFound('qwen/control/session/transcript/flush');
+        },
+      });
+      const app = createServeApp({ ...baseOpts, workspace: wsDir }, undefined, {
+        bridge,
+        primaryWorkspaceTrusted: true,
+      });
+
+      const transcript = await request(app)
+        .get(`/session/${sid}/transcript?direction=backward`)
+        .set('Host', HOST);
+      expect(transcript.status).toBe(200);
+      expect(bridge.flushSessionTranscriptCalls).toContain(sid);
+    } finally {
+      await fs.rm(wsDir, { recursive: true, force: true });
+    }
   });
 });

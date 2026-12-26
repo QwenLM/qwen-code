@@ -30,7 +30,7 @@ import {
 import {
   errorMessage,
   fallbackOnAcpMethodNotFound,
-} from './server/error-response.js';
+} from './server/acp-method-not-found.js';
 import type {
   AcpSessionBridge,
   BridgeDaemonStatusSnapshot,
