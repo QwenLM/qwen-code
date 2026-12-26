@@ -16,6 +16,10 @@ import {
 } from '@testing-library/react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
+import {
+  createPrSuggestionFillTracker,
+  type PrSuggestionFillTracker,
+} from './pr-suggestion-fill';
 import type { WebShellLanguage } from '../../i18n-language';
 
 afterEach(() => {
@@ -53,12 +57,21 @@ function Harness({
   session,
   language,
   options,
+  tracker,
 }: {
   session: DaemonSessionSummary | undefined;
   language: WebShellLanguage;
   options: PrSuggestionOptions;
+  tracker?: PrSuggestionFillTracker;
 }) {
-  const result = usePrSuggestions(session, language, options, true);
+  const result = usePrSuggestions(
+    session,
+    language,
+    options,
+    true,
+    undefined,
+    tracker,
+  );
   return (
     <div>
       <div data-testid="bar">{result?.bar}</div>
@@ -1410,5 +1423,67 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     expect(compactSession.mock.invocationCallOrder[0]!).toBeLessThan(
       submit.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it('defers optimistic resolving to admission and ignores retargeted prompts', async () => {
+    const tracker = createPrSuggestionFillTracker();
+    const scope = {
+      sessionId: 'sess-conflict-int',
+      workspaceCwd: '/repo/qwen-code',
+    };
+    let admission: (() => void) | undefined;
+    const submit = vi.fn((prompt: string, commit?: () => void) => {
+      admission = tracker.prepareSubmit(prompt, scope);
+      commit?.();
+      return true;
+    });
+    const options: PrSuggestionOptions = {
+      watch: null,
+      fill: vi.fn(() => true),
+      submit,
+      clear: vi.fn(),
+    };
+    const session = makeConflictSession();
+    render(
+      <Harness
+        session={session}
+        language="en"
+        options={options}
+        tracker={tracker}
+      />,
+    );
+    const details = () => screen.getByTestId('details');
+    const conflictButton = () =>
+      Array.from(details().querySelectorAll('button')).find((btn) =>
+        btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+      );
+
+    fireEvent.click(details().querySelector('[data-web-shell-followup-edit]')!);
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: {
+        value:
+          'Resolve conflicts for PR https://github.com/QwenLM/qwen-code/pull/999',
+      },
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'userMessage.editSubmit' }),
+    );
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(admission).toBeUndefined();
+    expect(screen.queryByText('Resolving…')).toBeNull();
+    expect(conflictButton()).toBeTruthy();
+    await act(async () => {});
+
+    await act(async () => {
+      fireEvent.click(conflictButton()!);
+    });
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(admission).toBeDefined();
+    expect(screen.queryByText('Resolving…')).toBeNull();
+
+    await act(async () => {
+      admission!();
+    });
+    expect(screen.getByText('Resolving…')).toBeTruthy();
   });
 });

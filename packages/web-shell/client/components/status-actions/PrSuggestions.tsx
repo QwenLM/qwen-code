@@ -305,6 +305,7 @@ interface PendingPrDispatch {
   readonly workspaceCwd: string;
   readonly prompt: string;
   readonly commit: (latestObservedAt?: string) => void;
+  readonly track?: () => void;
   readonly prNumber: number;
   readonly prUrl: string;
   readonly headSha: string;
@@ -797,13 +798,16 @@ function computePrSuggestions({
             const action = detailActions.find((item) => item.label === label);
             if (!action) return false;
             const prompt = edited ?? action.prompt;
-            fillTracker?.trackDetails(fillRecord(action), prompt);
             const conflictSubmit = isConflictSubmitKind(
               action.kind,
               attention.hasConflict,
             );
             const commit = (latestObservedAt?: string) => {
-              if (conflictSubmit) {
+              if (
+                conflictSubmit &&
+                !fillTracker &&
+                (!edited || prompt.includes(target.url))
+              ) {
                 conflictOptimistic.markResolving({
                   sessionId: session.sessionId,
                   prNumber: target.number,
@@ -820,6 +824,8 @@ function computePrSuggestions({
                   workspaceCwd: session.workspaceCwd,
                   prompt,
                   commit,
+                  track: () =>
+                    fillTracker?.trackDetails(fillRecord(action), prompt),
                   prNumber: target.number,
                   prUrl: target.url,
                   headSha,
@@ -828,6 +834,7 @@ function computePrSuggestions({
                 });
               });
             }
+            fillTracker?.trackDetails(fillRecord(action), prompt);
             return submit(prompt, commit) !== false;
           }}
         />
@@ -1115,6 +1122,9 @@ export function usePrSuggestions(
     options?.sessionTarget?.workspaceCwd ?? session?.workspaceCwd;
   const activePrecompressTargetKey = `${activeSessionId ?? ''}\u0000${activeWorkspaceCwd ?? ''}`;
   const hasPrecompress = Boolean(options?.precompress);
+  const precompressSessionInvalid = Boolean(
+    session && (session.isArchived || session.prsUnreadable),
+  );
   const activeConflictPr = session
     ? openableSessionPrs(session.prs ?? []).find(
         (pr) =>
@@ -1136,6 +1146,7 @@ export function usePrSuggestions(
         }
       : undefined,
   );
+  const markConflictResolving = conflictOptimistic.markResolving;
   const clearPendingDispatch = useCallback(() => {
     const wasPending = pendingDispatchRef.current !== undefined;
     pendingDispatchRef.current = undefined;
@@ -1249,11 +1260,15 @@ export function usePrSuggestions(
 
   useEffect(() => {
     for (const [key, controller] of precompressRunsRef.current) {
-      if (!hasPrecompress || key !== activePrecompressTargetKey) {
+      if (
+        !hasPrecompress ||
+        key !== activePrecompressTargetKey ||
+        precompressSessionInvalid
+      ) {
         controller.abort();
       }
     }
-  }, [activePrecompressTargetKey, hasPrecompress]);
+  }, [activePrecompressTargetKey, hasPrecompress, precompressSessionInvalid]);
 
   useEffect(() => {
     if (unsent && unsent.targetKey !== activePrecompressTargetKey) {
@@ -1352,6 +1367,7 @@ export function usePrSuggestions(
       pending.commit(latestObservedAt);
     };
     try {
+      pending.track?.();
       accepted = options.submit(pending.prompt, dispatchCommit);
     } catch {
       accepted = false;
@@ -1395,19 +1411,50 @@ export function usePrSuggestions(
     if (!fillTracker) return;
     return fillTracker.subscribeHandled((target) => {
       const { owner, key, kind } = target;
-      markHandled(owner, key, kind);
-      if (kind === 'analyze' || kind === 'comment') return;
       // Match the submitted session, PR and head captured at fill time rather
       // than volatile suggestion keys that change when the bar hides.
       const current = syncContextRef.current;
       const sessionId = target.sessionId ?? current.session?.sessionId;
       const workspaceCwd = target.workspaceCwd ?? current.session?.workspaceCwd;
-      if (!sessionId || !workspaceCwd) return;
-      const identity = getSessionIdentity({ sessionId, workspaceCwd });
-      const targetSession =
-        current.session && getSessionIdentity(current.session) === identity
+      const identity =
+        sessionId && workspaceCwd
+          ? getSessionIdentity({ sessionId, workspaceCwd })
+          : undefined;
+      const targetSession = identity
+        ? current.session && getSessionIdentity(current.session) === identity
           ? current.session
-          : sessionCacheRef.current.get(identity);
+          : sessionCacheRef.current.get(identity)
+        : undefined;
+      const admittedPr =
+        kind === 'conflict' && targetSession && target.prUrl
+          ? openableSessionPrs(targetSession.prs ?? []).find(
+              (pr) => pr.url === target.prUrl,
+            )
+          : undefined;
+      const admittedAttention =
+        admittedPr && targetSession
+          ? derivePrAttention(targetSession.sessionId, admittedPr)
+          : undefined;
+      const admittedObservedAt = admittedPr?.activity?.observedAt;
+      if (
+        admittedPr &&
+        admittedAttention?.hasConflict &&
+        admittedObservedAt &&
+        targetSession
+      ) {
+        markConflictResolving({
+          sessionId: targetSession.sessionId,
+          prNumber: admittedPr.number,
+          headSha:
+            admittedAttention.headSha ??
+            admittedPr.activity?.headSha ??
+            target.prHeadSha,
+          observedAt: admittedObservedAt,
+        });
+      } else {
+        markHandled(owner, key, kind);
+      }
+      if (kind === 'analyze' || kind === 'comment') return;
       if (!targetSession) return;
       // A legacy fill without a captured head must not sync against the live
       // head; only ack/cancel with the head recorded at fill time.
@@ -1431,7 +1478,7 @@ export function usePrSuggestions(
         }
       }
     });
-  }, [fillTracker, markHandled, syncEventInboxForPr]);
+  }, [fillTracker, markHandled, syncEventInboxForPr, markConflictResolving]);
 
   useSyncExternalStore(
     subscribePrAttentionAck,
