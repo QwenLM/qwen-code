@@ -11,11 +11,22 @@ npm run build
 QWEN_CONFIG_DIR=$(mktemp -d) node packages/qwen/dist/main.js
 ```
 
-Use a separate `QWEN_CONFIG_DIR` for now: `providers` do not sync back to the 0.28 format yet.
+A separate `QWEN_CONFIG_DIR` keeps a trial run away from your own settings.
 
-Other settings can be shared with 0.28 (`qwen serve`, Web Shell, the VS Code extension). They stay under the 0.28 keys on disk, and `QwenSettingsService` converts them when it reads and writes. A value 0.28 cannot express is stored under the new key, which then takes precedence. At startup only `providers` and model routing are copied to the new keys in the user file. See the [design](../../docs/design/qwen-settings-writeback.md).
+Settings can be shared with 0.28 (`qwen serve`, Web Shell, the VS Code extension). They stay under the 0.28 keys on disk, and `QwenSettingsService` converts them when it reads and writes. A value 0.28 cannot express is stored under the new key, which then takes precedence. New API keys go to the `env` block of the user file and are referenced from there. Startup copies nothing; it only drops new keys that repeat their 0.28 key. See the [design](../../docs/design/qwen-settings-writeback.md).
 
 Invoke `dist/main.js` directly rather than `qwen` from `node_modules/.bin`: both this package and `packages/cli` declare the `qwen` bin.
+
+## Single-file executable
+
+```bash
+npm run build
+npx tsx scripts/build-qwen-aot.ts --version 1.0.0-beta.0 --outfile /tmp/qwen
+```
+
+This compiles the CLI for the machine it runs on: darwin-arm64, or linux-x64 and linux-arm64 with glibc. The result is about 300 MB and needs neither Node nor Bun. The build takes about 4 GB of memory and downloads a pinned Bun. Unlike the CLI on Node, it reads PDF files with the built-in PDFium when Poppler is not installed.
+
+Web Shell is not embedded yet, and nothing is released yet. See [the design](../../docs/design/2026-12-25-qwen-next-beta.md) for the plan and the known limits.
 
 ## What differs from the kernel defaults
 
