@@ -22,6 +22,7 @@ import {
 import { ManagedSessionWorktrees } from './ManagedSessionWorktrees';
 import { ManagedWorktreePopover } from './ManagedWorktreePopover';
 import { ChatEditor } from '../ChatEditor';
+import type { WebShellModelRouteHealth } from '../model-health';
 import type {
   WorkspaceSelectorMenuItem,
   WorkspaceSelectorOption,
@@ -248,6 +249,8 @@ export function WorkspaceBindingCreator({
   renderWelcomeFooter,
   renderComposerFooter,
   alignManagedChatWithHost = false,
+  modelHealthById,
+  onRefreshModelHealth,
 }: {
   provider: ManagedAgentProvider;
   workspaceCreationOpen?: boolean;
@@ -292,6 +295,8 @@ export function WorkspaceBindingCreator({
    * footer the session view shows.
    */
   renderComposerFooter?: ComposerFooterRenderer;
+  modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
+  onRefreshModelHealth?: () => void;
   /**
    * Mirrors the managed composer: aligned hosts get the ordinary placeholder,
    * not the managed-only prompt copy.
@@ -1965,6 +1970,8 @@ export function WorkspaceBindingCreator({
                 id: item.modelId ?? item.agentId,
                 label: item.label,
               }))}
+              modelHealthById={modelHealthById}
+              onRefreshModelHealth={onRefreshModelHealth}
               onSelectModel={(id) => {
                 if (!busy && !encoding.current && !pendingRef.current)
                   setSelectedModel(id);

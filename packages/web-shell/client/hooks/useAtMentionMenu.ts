@@ -691,7 +691,10 @@ export function useAtMentionMenu({
         return cache.extensionsStatus !== undefined;
       }
       if (providerId === SESSION_PROVIDER_ID) {
-        return cache.sessionReferences !== undefined;
+        return (
+          !actions?.searchSessionReferences &&
+          cache.sessionReferences !== undefined
+        );
       }
       if (providerId === MCP_RESOURCES_PROVIDER_ID) {
         return cache.mcpStatus !== undefined;
@@ -1313,8 +1316,15 @@ export function useAtMentionMenu({
         fileDirectoryRef.current = '.';
       }
       const selectedTabId = provider.tabs?.find((tab) => !tab.disabled)?.id;
-      scheduleLoadItems(provider.id, current.query, {
+      const query =
+        provider.id === SESSION_PROVIDER_ID &&
+        sessionProviderEnabled &&
+        current.query === 'session'
+          ? ''
+          : current.query;
+      scheduleLoadItems(provider.id, query, {
         ...current,
+        query,
         level: 'items',
         selectedProviderId: provider.id,
         selectedIndex: 0,
@@ -1331,7 +1341,7 @@ export function useAtMentionMenu({
       });
       return true;
     },
-    [scheduleLoadItems],
+    [scheduleLoadItems, sessionProviderEnabled],
   );
 
   const updateSearch = useCallback(

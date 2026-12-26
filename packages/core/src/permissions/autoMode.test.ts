@@ -550,7 +550,7 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
 describe('evaluateAutoMode', () => {
   it('auto-allows routine in-workspace non-shell tools without calling the classifier', async () => {
     const nonShellCases: PermissionCheckContext[] = [
-      onFile(ToolNames.READ_FILE, '/anywhere/x.ts'),
+      onFile(ToolNames.READ_FILE, `${PROJECT}/src/x.ts`),
       onFile(ToolNames.EDIT, `${PROJECT}/src/x.ts`),
       onFile(ToolNames.WRITE_FILE, `${PROJECT}/scratch.txt`),
       onFile(ToolNames.NOTEBOOK_EDIT, `${PROJECT}/analysis.ipynb`),
@@ -563,7 +563,20 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
-  it('falls back to manual approval for out-of-workspace writes and external shell directories', async () => {
+  it('falls back to manual approval for out-of-workspace reads, writes, and external shell directories', async () => {
+    for (const ctx of [
+      onFile(ToolNames.READ_FILE, '/home/ci/.ssh/id_ed25519'),
+      onFile(ToolNames.ZOOM_IMAGE, '/home/ci/Pictures/secret.png'),
+      onFile(ToolNames.GREP, '/home/ci/.aws'),
+      onFile(ToolNames.GLOB, '/home/ci/.ssh'),
+      onFile(ToolNames.LS, '/home/ci/.ssh'),
+    ]) {
+      expect(await evaluate(ctx)).toEqual({
+        via: 'fallback',
+        reason: 'external_read',
+      });
+    }
+
     for (const ctx of [
       onFile(ToolNames.WRITE_FILE, '/home/ci/.ssh/authorized_keys'),
       onFile(ToolNames.EDIT, '/etc/cron.d/persist'),
@@ -950,7 +963,7 @@ describe('applyAutoModeDecision', () => {
     expect('hideAlwaysAllow' in askUserDecorated).toBe(false);
   });
 
-  it('supplies default fallback messages for external_write and external_directory', () => {
+  it('supplies default fallback messages for external_write, external_read, and external_directory', () => {
     expect(
       apply({ via: 'fallback', reason: 'external_write' }, counters(0, 0, 0, 0))
         .result,
@@ -959,6 +972,15 @@ describe('applyAutoModeDecision', () => {
       reason: 'external_write',
       message:
         'Writes outside the workspace require manual approval in AUTO mode.',
+    });
+    expect(
+      apply({ via: 'fallback', reason: 'external_read' }, counters(0, 0, 0, 0))
+        .result,
+    ).toEqual({
+      kind: 'fallback',
+      reason: 'external_read',
+      message:
+        'Reads outside the workspace require manual approval in AUTO mode.',
     });
     expect(
       apply(

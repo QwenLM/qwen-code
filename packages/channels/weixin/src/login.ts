@@ -134,7 +134,7 @@ export async function waitForLogin(params: {
             connected: true,
             token: data.bot_token,
             baseUrl: data.baseurl,
-            userId: data.ilink_user_id,
+            userId: data.ilink_user_id || data.ilink_bot_id,
             message: 'Connected to WeChat successfully!',
           };
         case 'scaned':

@@ -1256,7 +1256,7 @@ function AskUserQuestionFlow(props: {
                     cell has nowhere to go, exactly as in ink's fixed-width
                     TextInput. */}
                 {customField.caretInside ? (
-                  <text bg={C.accent}>
+                  <text fg={C.hover} bg={C.accent}>
                     {sanitizeTerminalText(customField.at) || ' '}
                   </text>
                 ) : null}
@@ -1264,7 +1264,9 @@ function AskUserQuestionFlow(props: {
               </>
             ) : (
               <>
-                <text bg={C.accent}>{placeholder.slice(0, 1)}</text>
+                <text fg={C.hover} bg={C.accent}>
+                  {placeholder.slice(0, 1)}
+                </text>
                 <text fg={C.dim}>{placeholder.slice(1)}</text>
               </>
             )}

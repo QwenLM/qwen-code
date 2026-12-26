@@ -14,8 +14,8 @@ import {
   type PermissionRule,
 } from '../../permissions/manager/decision/index.js';
 import {
-  checkReadPermissionForPath,
-  checkWritePermissionForPath,
+  checkReadPermissionForPathAsync,
+  checkWritePermissionForPathAsync,
 } from '../filesystem-permissions/filesystem.js';
 import {
   matchWildcardPattern,
@@ -512,7 +512,7 @@ export async function checkPowerShellPermission(
   if (managed?.kind === 'deny') return managed;
   // Preserve local path and safety checks before applying managed confirmation.
   return applyManagedRuleResult(
-    checkParsedPowerShellPermission(
+    await checkParsedPowerShellPermission(
       input,
       context,
       toolName,
@@ -525,14 +525,14 @@ export async function checkPowerShellPermission(
   );
 }
 
-function checkParsedPowerShellPermission(
+async function checkParsedPowerShellPermission(
   input: PowerShellPermissionInput,
   context: PathPermissionContext,
   toolName: string,
   parsed: ParsedPowerShell,
   candidates: readonly string[],
   preserveProtectedPathAsk: boolean,
-): ToolPermissionResult {
+): Promise<ToolPermissionResult> {
   const command = input.command.trim();
   const denyRules = collectContentRulesForTool(context, toolName, 'deny');
   const askRules = collectContentRulesForTool(context, toolName, 'ask');
@@ -554,12 +554,12 @@ function checkParsedPowerShellPermission(
       for (const target of paths.targets) {
         const decision =
           target.access === 'write'
-            ? checkWritePermissionForPath(
+            ? await checkWritePermissionForPathAsync(
                 target.path,
                 context,
                 input.permissionCwd,
               )
-            : checkReadPermissionForPath(
+            : await checkReadPermissionForPathAsync(
                 target.path,
                 context,
                 input.permissionCwd,
@@ -696,8 +696,16 @@ function checkParsedPowerShellPermission(
       for (const target of paths.targets) {
         const decision =
           target.access === 'write'
-            ? checkWritePermissionForPath(target.path, context, permissionCwd)
-            : checkReadPermissionForPath(target.path, context, permissionCwd);
+            ? await checkWritePermissionForPathAsync(
+                target.path,
+                context,
+                permissionCwd,
+              )
+            : await checkReadPermissionForPathAsync(
+                target.path,
+                context,
+                permissionCwd,
+              );
         if (decision.kind === 'deny') return decision;
         if (decision.kind === 'ask') {
           const decorated = withPowerShellSuggestion(

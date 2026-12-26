@@ -22,6 +22,7 @@ import {
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { getConfigHomeDir } from '../utils/paths.js';
 import { createPromptRenderInputs } from './render-inputs.js';
+import { makeFakeConfig } from '../test-utils/config.js';
 import { CORE_LEAN_SECTIONS } from './sections/core-lean.js';
 import { SystemPromptAssembler } from './system-prompt-assembler.js';
 import {
@@ -30,12 +31,15 @@ import {
   type PromptSurface,
 } from './types.js';
 
+const resourceRule = ` - Skills, plugins, and other resources may be stored in the user resource directory (\`${getConfigHomeDir()}\`) or the current project directory.`;
+
 function renderAgentGuidance(
   availableAgentTypes: string[],
   surface: PromptSurface = 'headless',
   bundle: 'full' | 'lean' = 'full',
   agentToolEnabled = true,
-): string | null {
+  agentExplicitRequestGuidance = false,
+): string {
   const cwd = process.cwd();
   const config = {
     getWorkingDir: () => cwd,
@@ -45,7 +49,8 @@ function renderAgentGuidance(
     getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
   } as unknown as Config;
   const toolRegistry = {
-    getAllToolNames: () => (agentToolEnabled ? [AGENT_TOOL_NAME] : []),
+    getModelFunctionDeclarations: () =>
+      agentToolEnabled ? [{ name: AGENT_TOOL_NAME }] : [],
     getTool: (name: string) =>
       agentToolEnabled && name === AGENT_TOOL_NAME
         ? {
@@ -65,7 +70,11 @@ function renderAgentGuidance(
     surface,
   );
 
-  return inputs.sessionGuidance?.computeForBundle(bundle) as string | null;
+  return inputs.sessionGuidance?.computeForBundle(
+    bundle,
+    false,
+    agentExplicitRequestGuidance,
+  ) as string;
 }
 
 afterEach(() => {
@@ -86,7 +95,10 @@ describe('CodeMode session guidance', () => {
       getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
     } as unknown as Config;
     const toolRegistry = {
-      getAllToolNames: () => ['CodeMode', AGENT_TOOL_NAME],
+      getModelFunctionDeclarations: () => [
+        { name: 'CodeMode' },
+        { name: AGENT_TOOL_NAME },
+      ],
       getCodeModeExposure: () => mode,
       getTool: () => ({
         isAgentTypeAvailable: (type: string) => type === 'Explore',
@@ -154,7 +166,7 @@ describe('CodeMode session guidance', () => {
     const off = lean(undefined);
     expect(off.text).toContain(leanParallelRule);
     expect(off.text).not.toContain('CodeMode');
-    expect(off.cacheKey).toBe('core.harness.lean@1');
+    expect(off.cacheKey).toBe('core.harness.lean@3');
 
     for (const mode of ['on', 'only'] as const) {
       const rendered = inputs(mode);
@@ -163,7 +175,7 @@ describe('CodeMode session guidance', () => {
       const { text, cacheKey } = lean(mode);
       const lines = text.split('\n');
       const dedicated = lines.findIndex((line) =>
-        line.includes('Prefer dedicated file/search tools'),
+        line.includes('Prefer the dedicated file/search tools'),
       );
       expect(dedicated).toBeGreaterThanOrEqual(0);
       const expectedRule =
@@ -171,7 +183,7 @@ describe('CodeMode session guidance', () => {
           ? rule.replace(fullOnParallelRule, leanParallelRule)
           : rule;
       expect(lines[dedicated + 1]).toBe(expectedRule);
-      expect(cacheKey).toBe(`core.harness.lean@1:${mode}`);
+      expect(cacheKey).toBe(`core.harness.lean@3:${mode}`);
       expect(
         await rendered.sessionGuidance?.computeForBundle('lean'),
       ).not.toContain('CodeMode');
@@ -217,7 +229,8 @@ describe('Asynchronous user interaction guidance', () => {
       });
       for (const enabled of [false, true, false]) {
         const toolRegistry = {
-          getAllToolNames: () => (enabled ? [ASK_USER_ASYNC_TOOL_NAME] : []),
+          getModelFunctionDeclarations: () =>
+            enabled ? [{ name: ASK_USER_ASYNC_TOOL_NAME }] : [],
         } as unknown as ToolRegistry;
         const renderInputs = createPromptRenderInputs(
           { config, toolRegistry } as AgentLoopContext,
@@ -256,7 +269,7 @@ describe('Workflow authoring system guidance', () => {
       getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
     } as unknown as Config;
     const toolRegistry = {
-      getAllToolNames: () => [WORKFLOW_TOOL_NAME],
+      getModelFunctionDeclarations: () => [{ name: WORKFLOW_TOOL_NAME }],
     } as unknown as ToolRegistry;
     return createPromptRenderInputs(
       { config, toolRegistry } as AgentLoopContext,
@@ -270,8 +283,7 @@ describe('Workflow authoring system guidance', () => {
     async (surface) => {
       const rendered = inputs(surface);
       for (const bundle of ['full', 'lean'] as const) {
-        const guidance =
-          await rendered.sessionGuidance?.computeForBundle(bundle);
+        const guidance = await rendered.sessionGuidance?.computeForBundle(bundle);
         expect(guidance).not.toContain('Workflow orchestration guidance:');
         expect(guidance).not.toContain('Use script for a new inline workflow');
       }
@@ -281,6 +293,34 @@ describe('Workflow authoring system guidance', () => {
 });
 
 describe('createPromptRenderInputs Explore guidance', () => {
+  it('uses final visible tools for search guidance and its cache keys', async () => {
+    const config = makeFakeConfig();
+    const toolRegistry = {
+      getModelFunctionDeclarations: () => [{ name: 'Grep' }, { name: 'Glob' }],
+      getTool: () => ({
+        isAgentTypeAvailable: (type: string) => type === 'Explore',
+        getAvailableAgentListing: () => [],
+      }),
+    } as unknown as ToolRegistry;
+    const render = (declared: string[]) => createPromptRenderInputs(
+      { config, toolRegistry } as AgentLoopContext,
+      'default', 'headless', { owner: 'none' }, 'model', declared,
+    );
+    const dedicated = render(['Agent', 'Bash', 'Read', 'Glob', 'Grep']);
+    const bash = render(['Agent', 'Bash', 'Read']);
+    const guidance = await bash.sessionGuidance?.computeForBundle('full');
+    expect(guidance).toContain('`Bash` with `find` or `grep`');
+    expect(guidance).not.toContain('`Glob`');
+    expect(guidance).not.toContain('`Grep`');
+    const tools = await bash.usingTools.compute();
+    expect(tools).toContain('Bash with find or grep');
+    expect(tools).not.toContain('Glob');
+    expect(tools).not.toContain('Grep');
+    expect(bash.usingTools.cacheVariant).not.toBe(dedicated.usingTools.cacheVariant);
+    expect(bash.sessionGuidance?.cacheVariant).not.toBe(dedicated.sessionGuidance?.cacheVariant);
+    expect(await dedicated.sessionGuidance?.computeForBundle('full')).toContain('`Grep` directly.');
+  });
+
   const defaultAgentGuidance =
     "Use the Agent tool with specialized agents when the task at hand matches the agent's description. Subagents are valuable for parallelizing independent queries or for protecting the main context window from excessive results, but they should not be used excessively when not needed. Importantly, avoid duplicating work that subagents are already doing - if you delegate research to a subagent, do not also perform the same searches yourself.";
   const forkAgentGuidance =
@@ -290,10 +330,8 @@ describe('createPromptRenderInputs Explore guidance', () => {
     expect(renderAgentGuidance(['Explore'], 'headless', 'full')).toContain(
       defaultAgentGuidance,
     );
-    const leanGuidance = renderAgentGuidance(['Explore'], 'headless', 'lean');
-    expect(leanGuidance).not.toContain(defaultAgentGuidance);
-    expect(leanGuidance).not.toContain(
-      "broad codebase exploration or research that'll take more than 3 queries",
+    expect(renderAgentGuidance(['Explore'], 'headless', 'lean')).toBe(
+      ['# Session-specific guidance', resourceRule].join('\n'),
     );
   });
 
@@ -376,6 +414,67 @@ describe('createPromptRenderInputs Explore guidance', () => {
       "Do not Read or inspect a background agent's output_file path",
     );
   });
+
+  it('injects explicit Agent request guidance in full and lean when enabled', () => {
+    const rule =
+      'Do not use the `Agent` tool unless the user explicitly asks for it.';
+    const full = renderAgentGuidance(['Explore'], 'headless', 'full', true, true);
+    expect(full).toContain(`- ${rule}`);
+    expect(full).toContain(
+      "broad codebase exploration or research that'll take more than 3 queries",
+    );
+    expect(
+      renderAgentGuidance(['Explore'], 'headless', 'lean', true, true),
+    ).toContain(`- ${rule}`);
+    expect(
+      renderAgentGuidance(['Explore'], 'headless', 'full', true, false),
+    ).not.toContain(rule);
+    expect(
+      renderAgentGuidance(['Explore'], 'headless', 'full', false, true),
+    ).not.toContain(rule);
+  });
+
+  it.each(['full', 'lean'] as const)(
+    'isolates %s assembler cache when agentExplicitRequestGuidance toggles',
+    async (bundle) => {
+      const config = {
+        getWorkingDir: () => process.cwd(),
+        getWorkspaceContext: () => ({ getDirectories: () => [process.cwd()] }),
+        getLanguage: () => undefined,
+        getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
+      } as unknown as Config;
+      const toolRegistry = {
+        getModelFunctionDeclarations: () => [{ name: AGENT_TOOL_NAME }],
+      } as unknown as ToolRegistry;
+      const renderInputs = createPromptRenderInputs(
+        { config, toolRegistry } as AgentLoopContext,
+        'default',
+        'sdk',
+        { owner: 'none' },
+      );
+      const assembler = new SystemPromptAssembler({
+        sessionId: `agent-explicit:${bundle}`,
+      });
+      for (const enabled of [false, true, false]) {
+        const prompt = (
+          await assembler.build({
+            source: 'default',
+            bundle,
+            surface: 'sdk',
+            enabledSectionGates: [],
+            agentExplicitRequestGuidance: enabled,
+            renderInputs,
+          })
+        ).join('\n\n');
+        expect(
+          prompt.includes(
+            'Do not use the `Agent` tool unless the user explicitly asks for it.',
+          ),
+        ).toBe(enabled);
+      }
+      assembler.clearCache();
+    },
+  );
 });
 
 describe('createPromptRenderInputs interactive guidance', () => {
@@ -388,7 +487,7 @@ describe('createPromptRenderInputs interactive guidance', () => {
 });
 
 describe('createPromptRenderInputs resource guidance', () => {
-  it('briefly identifies the configured user resource directory', () => {
+  it('identifies the configured resource directory before the Skill rule in Full and Lean', () => {
     const cwd = process.cwd();
     const config = {
       getWorkingDir: () => cwd,
@@ -396,11 +495,12 @@ describe('createPromptRenderInputs resource guidance', () => {
       getLanguage: () => undefined,
       getOutputStyle: () => undefined,
       getSkillManager: () => ({
+        isAdminEnabled: () => true,
         getModelVisibleSkills: () => [{ name: 'review' }],
       }),
     } as unknown as Config;
     const toolRegistry = {
-      getAllToolNames: () => [SKILL_TOOL_NAME],
+      getModelFunctionDeclarations: () => [{ name: SKILL_TOOL_NAME }],
       getTool: () => undefined,
     } as unknown as ToolRegistry;
 
@@ -409,34 +509,24 @@ describe('createPromptRenderInputs resource guidance', () => {
       'default',
       'local_tui',
     );
-    const guidance = inputs.sessionGuidance?.computeForBundle('full') as string;
-    const leanGuidance = inputs.sessionGuidance?.computeForBundle(
-      'lean',
-    ) as string;
-
-    expect(guidance).toContain(
-      "When the user types `/<skill-name>`, invoke it via Skill. Only use skills listed in the user-invocable skills section — don't guess.",
-    );
-    expect(leanGuidance).toContain(
-      "When the user types `/<skill-name>`, invoke it via Skill. Only use skills listed in the user-invocable skills section — don't guess.",
-    );
-    expect(guidance).not.toContain(
-      'When users ask you to perform tasks, check if any of the available skills match.',
-    );
-    expect(guidance).not.toContain('BLOCKING REQUIREMENT');
-    expect(guidance).toContain(
-      `Skills, plugins, and other resources may be stored in the user resource directory (\`${getConfigHomeDir()}\`) or the current project directory.`,
-    );
-    expect(guidance).not.toContain(cwd);
-    expect(guidance).not.toContain('additional working directories');
+    const expected = [
+      '# Session-specific guidance',
+      ' - If you need the user to run a shell command themselves (e.g., an interactive login like `gh auth login`), suggest they type `! <command>` in the prompt — the `!` prefix runs the command in this session so its output lands directly in the conversation.',
+      resourceRule,
+      " - When the user types `/<skill-name>`, invoke it via Skill. Only use skills listed in the user-invocable skills section — don't guess.",
+    ].join('\n');
+    for (const bundle of ['full', 'lean'] as const) {
+      expect(inputs.sessionGuidance?.computeForBundle(bundle)).toBe(expected);
+    }
+    expect(expected).not.toContain(cwd);
   });
 
   it.each(['headless', 'sdk', 'remote_worker'] as const)(
     'also adds resource guidance to the %s surface',
     (surface) => {
-      expect(renderAgentGuidance([], surface)).toContain(
-        `user resource directory (\`${getConfigHomeDir()}\`) or the current project directory`,
-      );
+      for (const bundle of ['full', 'lean'] as const) {
+        expect(renderAgentGuidance([], surface, bundle)).toContain(resourceRule);
+      }
     },
   );
 });
@@ -453,7 +543,7 @@ describe('createPromptRenderInputs SDK memory', () => {
       getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
     } as unknown as Config;
     const toolRegistry = {
-      getAllToolNames: () => [],
+      getModelFunctionDeclarations: () => [],
       getTool: () => undefined,
     } as unknown as ToolRegistry;
     return createPromptRenderInputs(
@@ -484,5 +574,28 @@ describe('createPromptRenderInputs SDK memory', () => {
 
     expect(await inputs.memory?.computeForBundle('full')).toBe('SDK PROMPT');
     expect(await inputs.memory?.computeForBundle('lean')).toBe('SDK PROMPT');
+  });
+});
+
+describe('createPromptRenderInputs language', () => {
+  it('omits the system prompt language input before and after a session language change', () => {
+    const config = makeFakeConfig({ language: 'English' });
+    const toolRegistry = {
+      getModelFunctionDeclarations: () => [],
+      getTool: () => undefined,
+    } as unknown as ToolRegistry;
+    const build = () =>
+      createPromptRenderInputs(
+        { config, toolRegistry } as AgentLoopContext,
+        'default',
+        'sdk',
+      );
+
+    expect(build()).not.toHaveProperty('language');
+    config.setLanguage('简体中文');
+    expect(build()).not.toHaveProperty('language');
+
+    config.setLanguage(undefined);
+    expect(build()).not.toHaveProperty('language');
   });
 });

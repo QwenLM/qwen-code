@@ -1046,6 +1046,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1136,6 +1137,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1267,6 +1269,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1322,6 +1325,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (
@@ -1383,6 +1387,7 @@ describe('Session', () => {
         const scheduler = {
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           enableDurable: vi.fn().mockResolvedValue(undefined),
           start: vi.fn(
             (

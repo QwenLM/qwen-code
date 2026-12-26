@@ -25,6 +25,7 @@ import type {
   ModelProvider,
   McpManager,
   ModelTransportManager,
+  ProxyInstance,
   QoderAccountRegion,
 } from '@qwen-code/core';
 import { initializeUserResources } from '../config/config.js';
@@ -69,6 +70,7 @@ export function createPublicProviders(
   transports: ModelTransportManager,
   selectedAuthType?: AuthType | string,
   qoderRegion?: string,
+  proxyInstance?: ProxyInstance,
 ): readonly ModelProvider[] {
   registerQwenSubscriptionProviderComposer();
   const providers: ModelProvider[] = [];
@@ -82,6 +84,8 @@ export function createPublicProviders(
         transports,
         settings,
         'user',
+        undefined,
+        proxyInstance,
       ),
     );
   } catch (error) {

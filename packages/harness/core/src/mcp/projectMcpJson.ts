@@ -8,7 +8,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import stripJsonComments from 'strip-json-comments';
+import { writeScopedSettingsFile } from '@qwen-code/resource';
 import { stripScope } from '../config/mcpServerScope.js';
+import { Storage } from '../config/storage.js';
 import { createCache } from '../utils/cache.js';
 import { runLogger } from '../utils/runLogger.js';
 import type { MCPServerConfig } from './mcpServerConfig.js';
@@ -25,8 +27,32 @@ export function getProjectMcpJsonPath(projectDir: string): string {
   return path.join(projectDir, PROJECT_MCP_CONFIG_FILE);
 }
 
+export function getProjectMcpWriteOptions(
+  projectDir: string,
+  filePath: string,
+  userSettingsPath = Storage.getGlobalSettingsPath(),
+) {
+  const storage = new Storage(projectDir);
+  // A sibling alias does not reserve its destination against ordinary writes.
+  const otherProjectFiles = [
+    getProjectMcpJsonPath(projectDir),
+    storage.getWorkspaceSettingsPath(),
+    storage.getWorkspaceLocalSettingsPath(),
+  ].filter(
+    (file) =>
+      file !== filePath &&
+      !fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink(),
+  );
+  return {
+    writeRoot: projectDir,
+    protectedPaths: [userSettingsPath, ...otherProjectFiles],
+  };
+}
+
 export interface ProjectMcpConfigValidator {
   validateServerConfig(config: MCPServerConfig): void;
+  /** Supply host-specific transport defaults without modifying the file config. */
+  prepareServerConfig?(config: MCPServerConfig): MCPServerConfig;
 }
 
 interface CachedProjectMcpConfig {
@@ -39,8 +65,9 @@ const projectMcpJsonCache = createCache<string, CachedProjectMcpConfig>({
   defaultTtl: 5000,
 });
 
-export function clearProjectMcpJsonCache(): void {
-  projectMcpJsonCache.clear();
+export function clearProjectMcpJsonCache(projectDir?: string): void {
+  if (projectDir === undefined) projectMcpJsonCache.clear();
+  else projectMcpJsonCache.delete(projectDir);
 }
 
 /**
@@ -151,19 +178,10 @@ export function writeProjectMcpJson(
   const persisted = stripScope(servers);
   const content = JSON.stringify({ mcpServers: persisted }, null, 2) + '\n';
 
-  // Atomic write: write to temp file, then rename.
-  const tmpPath = `${mcpJsonPath}.tmp.${process.pid}.${Date.now()}`;
-  try {
-    fs.writeFileSync(tmpPath, content, 'utf-8');
-    fs.renameSync(tmpPath, mcpJsonPath);
-    projectMcpJsonCache.clear();
-  } catch (err) {
-    // Clean up temp file on failure.
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup errors.
-    }
-    throw err;
-  }
+  writeScopedSettingsFile(
+    mcpJsonPath,
+    content,
+    getProjectMcpWriteOptions(projectDir, mcpJsonPath),
+  );
+  projectMcpJsonCache.clear();
 }

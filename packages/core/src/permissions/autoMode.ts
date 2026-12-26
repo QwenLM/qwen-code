@@ -68,6 +68,14 @@ const PROTECTED_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ToolNames.NOTEBOOK_EDIT,
 ]);
 
+const EXTERNAL_READ_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+  ToolNames.READ_FILE,
+  ToolNames.ZOOM_IMAGE,
+  ToolNames.GREP,
+  ToolNames.GLOB,
+  ToolNames.LS,
+]);
+
 const SHELL_LIKE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ToolNames.SHELL,
   ToolNames.MONITOR,
@@ -462,6 +470,7 @@ export type FallbackToAskReason =
   | 'org_ask_ceiling'
   | 'classifier_unavailable'
   | 'external_write'
+  | 'external_read'
   | 'external_directory'
   | DenialFallbackReason;
 
@@ -600,6 +609,14 @@ export function applyAutoModeDecision(
           reason: 'external_write',
           message:
             'Writes outside the workspace require manual approval in AUTO mode.',
+        };
+      }
+      if (decision.reason === 'external_read') {
+        return {
+          kind: 'fallback',
+          reason: 'external_read',
+          message:
+            'Reads outside the workspace require manual approval in AUTO mode.',
         };
       }
       if (decision.reason === 'external_directory') {
@@ -833,6 +850,15 @@ export async function evaluateAutoMode(
       !input.config.getWorkspaceContext().isPathWithinWorkspace(filePath)
     ) {
       return { via: 'fallback', reason: 'external_write' };
+    }
+    const readFilePath = EXTERNAL_READ_TOOL_NAMES.has(input.ctx.toolName)
+      ? input.ctx.filePath
+      : undefined;
+    if (
+      readFilePath &&
+      !input.config.getWorkspaceContext().isPathWithinWorkspace(readFilePath)
+    ) {
+      return { via: 'fallback', reason: 'external_read' };
     }
     if (
       !input.forceReview &&

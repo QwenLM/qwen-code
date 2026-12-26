@@ -120,6 +120,7 @@ export interface DaemonGitHubPrDecision {
   bodyExcerpt?: string;
   bodyTruncated?: boolean;
   verification?: DaemonGitHubPrVerification;
+  verificationWindowTruncated?: boolean;
   recentComments: DaemonGitHubPrRecentComment[];
 }
 
@@ -442,6 +443,7 @@ function isDaemonGitHubPrDecision(
     !isOptionalBoolean(value['bodyTruncated']) ||
     (value['verification'] !== undefined &&
       !isDaemonGitHubPrVerification(value['verification'])) ||
+    !isOptionalBoolean(value['verificationWindowTruncated']) ||
     !Array.isArray(recentComments) ||
     !recentComments.every(isDaemonGitHubPrRecentComment)
   ) {

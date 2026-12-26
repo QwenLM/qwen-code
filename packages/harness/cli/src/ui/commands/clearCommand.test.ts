@@ -115,6 +115,9 @@ describe('clearCommand', () => {
             getEnableHooks: vi.fn().mockReturnValue(false),
             getSessionId: vi.fn().mockReturnValue('old-session'),
             setSessionId: vi.fn(),
+            getSkillManager: vi.fn().mockReturnValue({
+              resetSessionSkillActivations: vi.fn(),
+            }),
             resetOutputStyleForNewSession: vi.fn().mockResolvedValue(undefined),
             // resetConversationSession passes the current model to the
             // SessionStart hook.
@@ -197,6 +200,9 @@ describe('clearCommand', () => {
     await clearCommand.action!(mockContext, '');
     const config = mockContext.services.agentContext!.config;
     const reset = vi.mocked(config.resetOutputStyleForNewSession);
+    expect(
+      config.getSkillManager().resetSessionSkillActivations,
+    ).toHaveBeenCalledOnce();
     expect(reset).toHaveBeenCalledOnce();
     expect(reset.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(config.getHookSystem()!.fireSessionStartEvent).mock
@@ -218,6 +224,9 @@ describe('clearCommand', () => {
     );
     expect(mockSetMessages).not.toHaveBeenCalled();
     expect(config.setSessionId).not.toHaveBeenCalled();
+    expect(
+      config.getSkillManager().resetSessionSkillActivations,
+    ).not.toHaveBeenCalled();
     expect(mockContext.ui.clear).not.toHaveBeenCalled();
   });
 

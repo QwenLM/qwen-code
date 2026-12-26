@@ -6,7 +6,10 @@
  */
 
 import type { Message } from '../protocol/transcript/message.js';
-import { isWellFormedAttachmentPayload } from '../protocol/transcript/message-utils.js';
+import {
+  getPlainTextContent,
+  isWellFormedAttachmentPayload,
+} from '../protocol/transcript/message-utils.js';
 
 /** A retained invocation body takes precedence over a historical reminder. */
 export function findSkillBodyInHistory(
@@ -18,16 +21,12 @@ export function findSkillBodyInHistory(
     const message = messages[i];
     if (message.isVirtual || message.isCompactSummary) continue;
 
-    if (message.type === 'user' && message.isMeta) {
-      const previous = message.message.content;
-      if (typeof previous === 'string') {
-        if (previous === content) return 'body';
-      } else if (
-        previous.every((block) => block.type === 'text') &&
-        previous.map((block) => block.text).join('\n\n') === content
-      ) {
-        return 'body';
-      }
+    if (
+      message.type === 'user' &&
+      message.isMeta &&
+      getPlainTextContent(message.message.content, '\n\n') === content
+    ) {
+      return 'body';
     }
 
     if (
@@ -43,4 +42,16 @@ export function findSkillBodyInHistory(
     }
   }
   return hasAttachment ? 'attachment' : undefined;
+}
+
+export function formatSkillReinvocationReference(
+  skillName: string,
+  copy: 'body' | 'attachment',
+  args?: string,
+): string {
+  const base =
+    copy === 'body'
+      ? `Skill /${skillName} is already loaded above; instructions unchanged.`
+      : `Skill /${skillName} was loaded earlier (see the invoked-skills reminder above); this is a new invocation. Follow those instructions now, including any setup steps.`;
+  return args ? `${base} Arguments: ${args}` : base;
 }

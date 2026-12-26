@@ -154,7 +154,7 @@ test('pins and switches models in the desktop picker without a persistent strip 
   }
 });
 
-test('keeps pinned available rows ahead of unavailable rows without pin controls @smoke', async ({
+test('keeps pinned available rows ahead of unavailable rows without pin controls', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -204,7 +204,7 @@ test('keeps pinned available rows ahead of unavailable rows without pin controls
   });
 });
 
-test('keeps favorites above recent model and effort presets in one Recently used group @smoke', async ({
+test('keeps favorites above recent model and effort presets in one Recently used group', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

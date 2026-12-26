@@ -224,7 +224,7 @@ describe('enterprise daemon management', () => {
       items: [{ op: 'set_enabled', serverId: id, enabled: false }],
     });
     expect(result).toMatchObject({
-      configVersion: before.configVersion,
+      configVersion: before.configs[0]!.configVersion,
       results: [{ server: { enabled: false, status: 'disabled' } }],
     });
     expect((await s.admin.reload({ serverIds: [id] })).unchanged).toEqual([id]);

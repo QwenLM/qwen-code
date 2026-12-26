@@ -9,11 +9,7 @@ import { useCallback, useState } from 'react';
 import { Box, Text, useIsScreenReaderEnabled } from 'ink';
 import { theme } from '../semantic-colors.js';
 import { DialogFrame } from './shared/DialogFrame.js';
-import {
-  themeManager,
-  DEFAULT_THEME,
-  AUTO_THEME_NAME,
-} from '../themes/theme-manager.js';
+import { themeManager, AUTO_THEME_NAME } from '../themes/theme-manager.js';
 import { RadioButtonSelect } from './shared/RadioButtonSelect.js';
 import { DiffRenderer } from './messages/DiffRenderer.js';
 import { colorizeCode } from '../utils/CodeColorizer.js';
@@ -231,55 +227,42 @@ export function ThemeDialog({
               <Text bold color={theme.text.primary}>
                 {t('Preview')}
               </Text>
-              {/* Get the Theme object for the highlighted theme, fall back to default if not found */}
-              {(() => {
-                // For 'auto', show the currently resolved theme (set by onHighlight → applyTheme)
-                const previewTheme =
-                  highlightedThemeName === AUTO_THEME_NAME
-                    ? themeManager.getActiveTheme()
-                    : themeManager.getTheme(
-                        highlightedThemeName || DEFAULT_THEME.name,
-                      ) || DEFAULT_THEME;
-                return (
-                  <Box
-                    borderStyle="single"
-                    borderColor={theme.border.default}
-                    backgroundColor={
-                      screenReader ? undefined : theme.background.code
-                    }
-                    paddingTop={includePadding ? 1 : 0}
-                    paddingBottom={includePadding ? 1 : 0}
-                    paddingLeft={1}
-                    paddingRight={1}
-                    flexDirection="column"
-                  >
-                    {colorizeCode(
-                      `# function
+              <Box
+                borderStyle="single"
+                borderColor={theme.border.default}
+                backgroundColor={
+                  screenReader ? undefined : theme.background.code
+                }
+                paddingTop={includePadding ? 1 : 0}
+                paddingBottom={includePadding ? 1 : 0}
+                paddingLeft={1}
+                paddingRight={1}
+                flexDirection="column"
+              >
+                {colorizeCode(
+                  `# function
 def fibonacci(n):
     a, b = 0, 1
     for _ in range(n):
         a, b = b, a + b
     return a`,
-                      'python',
-                      codeBlockHeight,
-                      colorizeCodeWidth,
-                    )}
-                    <Box marginTop={1} />
-                    <DiffRenderer
-                      diffContent={`--- a/util.py
+                  'python',
+                  codeBlockHeight,
+                  colorizeCodeWidth,
+                )}
+                <Box marginTop={1} />
+                <DiffRenderer
+                  diffContent={`--- a/util.py
 +++ b/util.py
 @@ -1,2 +1,2 @@
 - print("Hello, " + name)
 + print(f"Hello, {name}!")
 `}
-                      availableTerminalHeight={diffHeight}
-                      contentWidth={colorizeCodeWidth}
-                      theme={previewTheme}
-                      settings={settings}
-                    />
-                  </Box>
-                );
-              })()}
+                  availableTerminalHeight={diffHeight}
+                  contentWidth={colorizeCodeWidth}
+                  settings={settings}
+                />
+              </Box>
             </Box>
           )}
         </Box>

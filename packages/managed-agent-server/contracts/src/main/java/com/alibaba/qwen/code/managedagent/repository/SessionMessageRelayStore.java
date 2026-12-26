@@ -9,9 +9,10 @@ public interface SessionMessageRelayStore {
             + " OR (l.transport_state NOT IN ('done', 'orphaned', 'unknown')"
             + " AND l.attempt_count < " + MAX_ATTEMPTS + "))";
 
+    /** {@code rootSessionId} names the sender's Session tree, itself for a root. */
     public record PendingMessage(String tenantId, String senderSessionId,
-            String messageId, String domain, String deliveryState,
-            String recordResourceId) {
+            String rootSessionId, String messageId, String domain,
+            String deliveryState, String recordResourceId) {
     }
 
     public record MessageRow(String tenantId, String senderSessionId,
@@ -32,8 +33,7 @@ public interface SessionMessageRelayStore {
             String recordResourceId) {
     }
 
-    public List<PendingMessage> findPendingMessages(String workerId, long now,
-            int limit);
+    public List<PendingMessage> findPendingMessages(String workerId, int limit);
 
     public CurrentRecord currentRecord(String tenantId, String sessionId,
             String domain, String messageId);
@@ -50,16 +50,19 @@ public interface SessionMessageRelayStore {
             String senderSessionId, String messageId);
 
     public MessageRow claim(String tenantId, String senderSessionId,
-            String messageId, String owner, long leaseUntil, long now);
+            String messageId, String owner, long leaseMillis, long now);
+
+    /** Keeps a running step's claim alive; false once the row was taken over or settled. */
+    public boolean renew(MessageRow row, String owner, long leaseMillis);
 
     public MessageRow find(String tenantId, String senderSessionId, String messageId);
 
     public void advance(MessageRow row, String owner, String state, String targetSessionId,
-            long nextRetryAt, long leaseUntil, long now);
+            long retryDelayMillis, long leaseMillis, long now);
 
-    public void scheduleRetry(MessageRow row, String owner, long nextRetryAt, long leaseUntil, long now);
+    public void scheduleRetry(MessageRow row, String owner, long retryDelayMillis, long leaseMillis, long now);
 
-    public void defer(MessageRow row, String owner, long nextRetryAt, String lastError, long leaseUntil, long now);
+    public void defer(MessageRow row, String owner, long retryDelayMillis, String lastError, long leaseMillis, long now);
 
     public void classify(MessageRow row, String owner, String state, String lastError, long now);
 }

@@ -41,19 +41,9 @@ part of the current task history.
 
 ## When approval is unavailable
 
-Omit the hint when the tool registry excludes `grep_search`. A registered
-tool can still require approval. After a successful summary, if the scheduler
-cannot ask for that approval, the first denied lookup tells the model to
-continue from the summary. Three consecutive denied rounds stop the sequence
-without another compaction. A round counts once if every call was denied
-because approval was unavailable and each targeted the active transcript.
-Reads and searches may be batched together. Compare absolute paths after
-lexical normalization and require the exact filename for a search. Line
-ranges and search patterns do not change the target. The client identifies
-tool-only input before adding runtime context, so an unfinished todo reminder
-does not interrupt the count. A different operation, a successful result,
-caller text or a person's approval decision breaks the streak. No permission
-or filesystem checks change.
+Omit the hint when the registry excludes `grep_search`. After a successful summary, count one round only when every call targets the active transcript and every result is marked by the scheduler as unable to request confirmation. The first denial tells the model to use the summary. After three consecutive rounds, stop tool use without another compaction. If the context fits, give the model one chance to answer without tools.
+
+Read ranges, search patterns, call order and model narration do not affect this decision. The client identifies tool-only input before adding runtime context. A todo reminder stays in the request without interrupting the count. Text from the caller interrupts it. Ignore redundant separators and dot segments in local absolute paths. Do not expand parent traversal or symbolic links. A search must target the file itself or its directory and literal filename. A different target, a successful result or a person's response breaks the streak. Interactive and host confirmations retain their existing permission flow.
 
 ## Verification
 

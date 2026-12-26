@@ -358,7 +358,7 @@ test.describe('simple touch input', () => {
     viewport: { width: 390, height: 844 },
   });
 
-  test('taps to type, cancels a hold and releases to fill a draft @smoke', async ({
+  test('taps to type, cancels a hold and releases to fill a draft', async ({
     page,
     browserName,
   }, testInfo) => {
@@ -462,7 +462,7 @@ test.describe('dictation completion', () => {
         isMobile: touch,
       });
 
-      test('restores the same editor, focus, and multiline transcript height @smoke', async ({
+      test('restores the same editor, focus, and multiline transcript height', async ({
         page,
         browserName,
       }, testInfo) => {

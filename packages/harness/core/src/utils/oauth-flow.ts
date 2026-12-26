@@ -355,7 +355,7 @@ export function buildAuthorizationUrl(
   return url.toString();
 }
 
-/** An error response of an OAuth token endpoint (RFC 6749 §5.2). */
+/** A token endpoint failure, including a 2xx response missing the access token. */
 export class OAuthTokenEndpointError extends Error {
   constructor(
     message: string,
@@ -388,16 +388,21 @@ const INVALID_CREDENTIALS_CODES = new Set([
 export function isInvalidCredentialsError(error: unknown): boolean {
   return (
     error instanceof OAuthTokenEndpointError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 429 &&
-    error.code !== undefined &&
-    INVALID_CREDENTIALS_CODES.has(error.code)
+    canIndicateInvalidCredentials(error.status) &&
+    isInvalidCredentialsCode(error.code)
   );
 }
 
+export function canIndicateInvalidCredentials(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 429;
+}
+
+export function isInvalidCredentialsCode(code: string | undefined): boolean {
+  return code !== undefined && INVALID_CREDENTIALS_CODES.has(code);
+}
+
 /** The `error` and `error_description` of a JSON or form-encoded error body. */
-function tokenEndpointError(body: string): {
+export function tokenEndpointError(body: string): {
   code: string | undefined;
   description: string | undefined;
 } {
@@ -504,11 +509,13 @@ async function parseTokenEndpointResponse(
   const scope = tokenParams.get('scope');
 
   if (!accessToken) {
-    // Check for error in response
-    const error = tokenParams.get('error');
-    const errorDescription = tokenParams.get('error_description');
-    throw new Error(
-      `${operationName} failed: ${error || defaultErrorCode} - ${errorDescription || responseText}`,
+    // Some endpoints return OAuth errors with HTTP 200. The body can echo
+    // credentials, so keep server-provided text out of the error message.
+    const { code } = tokenEndpointError(responseText);
+    throw new OAuthTokenEndpointError(
+      `${operationName} failed: ${defaultErrorCode}`,
+      response.status,
+      code,
     );
   }
 

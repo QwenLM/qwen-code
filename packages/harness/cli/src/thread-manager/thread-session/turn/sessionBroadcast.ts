@@ -193,8 +193,21 @@ export function createSessionBroadcast(
 
   // ── artifacts_update ───────────────────────────────────────────────────────
   const artifactRuntime = createSessionArtifactRuntime(config);
-  let artifactStateInitialization: Promise<void> | null = null;
-  let artifactHistoryInitialization: Promise<void> | null = null;
+  type ArtifactInitStage = {
+    pending: Promise<boolean> | null;
+    succeeded: boolean;
+    failed: boolean;
+  };
+  const artifactStateStage: ArtifactInitStage = {
+    pending: null,
+    succeeded: false,
+    failed: false,
+  };
+  const artifactHistoryStage: ArtifactInitStage = {
+    pending: null,
+    succeeded: false,
+    failed: false,
+  };
   let artifactQueue: Promise<void> = Promise.resolve();
   /** 停止接纳新的观察必须在 flush 之前，否则 teardown 期间落进来的事件永远等不到 flush。 */
   let admitArtifactObservations = true;
@@ -212,24 +225,72 @@ export function createSessionBroadcast(
     },
   );
 
-  const initializeArtifacts = async (): Promise<void> => {
-    artifactStateInitialization ??= artifactRuntime
-      .initialize([])
-      .then(() => undefined);
-    await artifactStateInitialization;
+  const runArtifactInitStage = (
+    name: 'state' | 'history',
+    stage: ArtifactInitStage,
+    retryFailed: boolean,
+    run: () => Promise<unknown>,
+  ): Promise<boolean> => {
+    if (stage.succeeded) return Promise.resolve(true);
+    if (stage.pending) return stage.pending;
+    if (stage.failed && !retryFailed) return Promise.resolve(false);
+    stage.failed = false;
+    const pending = run().then(
+      () => {
+        if (stage.pending === pending) stage.pending = null;
+        stage.succeeded = true;
+        return true;
+      },
+      (error: unknown) => {
+        if (stage.pending === pending) stage.pending = null;
+        stage.failed = true;
+        runLogger.warn(
+          `[thread-session] artifact ${name} initialization failed`,
+          { sessionId, error },
+        );
+        return false;
+      },
+    );
+    stage.pending = pending;
+    return pending;
+  };
+
+  const ensureArtifactsInitialized = async (
+    retryFailed: boolean,
+  ): Promise<boolean> => {
+    // 产物缓存初始化属于非致命辅助能力：失败时告警降级并阻断同轮流式事件里的重复重试，
+    // 仅在下一次显式 initializeArtifacts（下一轮 emitInitMessage）时再重试恢复。
+    const stateOk = await runArtifactInitStage(
+      'state',
+      artifactStateStage,
+      retryFailed,
+      () => artifactRuntime.initialize([]),
+    );
+    if (!stateOk) return false;
     const runner = getQueryRunner();
-    if (!runner) return;
-    artifactHistoryInitialization ??= artifactRuntime
-      .initialize(runner.getMessages(), { forcePublish: false })
-      .then(() => undefined);
-    await artifactHistoryInitialization;
+    if (!runner) return true;
+    return runArtifactInitStage(
+      'history',
+      artifactHistoryStage,
+      retryFailed,
+      () =>
+        artifactRuntime.initialize(runner.getMessages(), {
+          forcePublish: false,
+        }),
+    );
+  };
+
+  const initializeArtifacts = async (): Promise<void> => {
+    await ensureArtifactsInitialized(true);
   };
 
   const observeQueryEvent = (event: QueryEvent): void => {
     if (!admitArtifactObservations) return;
     artifactQueue = artifactQueue
       .then(async () => {
-        await initializeArtifacts();
+        // 初始化失败时内存条目已回滚为空，不能继续 observeEvent 以免覆盖已有持久化产物，
+        // 同时不在高频流式事件里重复重试磁盘写入（留给下一轮 initializeArtifacts 重试）。
+        if (!(await ensureArtifactsInitialized(false))) return;
         await artifactRuntime.observeEvent(event);
       })
       .catch((error) => {

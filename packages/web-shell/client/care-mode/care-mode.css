@@ -196,10 +196,19 @@
     [data-web-shell-root]:where([data-web-shell-shadcn]),
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
-  [data-web-shell-context-usage]:not(
-    :has([data-level='warning'], [data-level='error'])
-  ) {
+  [data-web-shell-context-usage] {
   opacity: 0.78;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-context-usage]:has(
+    [data-level='warning'],
+    [data-level='error']
+  ) {
+  opacity: 1;
 }
 
 /* ==========================================================================
@@ -419,9 +428,7 @@
   )[data-web-shell-care-mode='true']
   :is(
     [data-web-shell-message-row] [data-web-shell-message-footer],
-    [data-web-shell-message-row]
-      > div
-      > div:has(> button[type='button'][aria-label])
+    [data-web-shell-message-row] [data-web-shell-message-actions]
   ) {
   opacity: 1;
   visibility: visible;
@@ -448,10 +455,7 @@
   )[data-web-shell-care-mode='true']
   :is(
     [data-web-shell-message-row] [data-web-shell-message-footer] button,
-    [data-web-shell-message-row]
-      > div
-      > div:has(> button[type='button'][aria-label])
-      > button
+    [data-web-shell-message-row] [data-web-shell-message-actions] button
   ) {
   min-width: 44px;
   min-height: 44px;
@@ -471,11 +475,7 @@
   )[data-web-shell-care-mode='true']
   :is(
     [data-web-shell-message-row] [data-web-shell-message-footer] button svg,
-    [data-web-shell-message-row]
-      > div
-      > div:has(> button[type='button'][aria-label])
-      > button
-      svg
+    [data-web-shell-message-row] [data-web-shell-message-actions] button svg
   ) {
   width: 20px;
   height: 20px;

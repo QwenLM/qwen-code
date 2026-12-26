@@ -125,6 +125,7 @@ describe('AutofixPrCommandMessage through UserMessage', () => {
       'zh-TW',
       'ru',
       'ar',
+      'ja',
     ];
     for (const language of languages) {
       const container = render(

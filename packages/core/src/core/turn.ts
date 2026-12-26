@@ -41,6 +41,7 @@ import {
 import {
   LlmRequestPreparationError,
   type LlmChat,
+  type LlmChatSendOptions,
   type LlmPreparedRequest,
   type LlmPreparedRequestCallback,
 } from './llm-chat.js';
@@ -53,7 +54,8 @@ import {
   getThoughtText,
   type ThoughtSummary,
 } from '../utils/thoughtUtils.js';
-import type { LoopStopDetail, LoopType } from '../telemetry/types.js';
+import { type LoopStopDetail, LoopType } from '../telemetry/types.js';
+import { StalledToolError } from './stalled-tool-guard.js';
 import type {
   GoalSnapshotV2,
   GoalStateCause,
@@ -809,6 +811,7 @@ export class Turn {
     private readonly ledgerTurnKey?: string,
     private readonly retractToolCallsOnRetry?: boolean,
     private readonly deliveredNotificationTurn?: boolean,
+    private readonly onChannelSample?: LlmChatSendOptions['onChannelSample'],
   ) {
     this.goalContext = goalContext ? { ...goalContext } : undefined;
   }
@@ -830,6 +833,9 @@ export class Turn {
       const sendOptions = {
         ...(runOptions?.toolResultsOnly ? { toolResultsOnly: true } : {}),
         ...(this.isSessionTurn ? { isSessionTurn: true } : {}),
+        ...(this.isSessionTurn && this.onChannelSample
+          ? { onChannelSample: this.onChannelSample }
+          : {}),
         ...(this.onPreparedRequest
           ? { onPreparedRequest: this.onPreparedRequest }
           : {}),
@@ -858,6 +864,7 @@ export class Turn {
             this.prompt_id,
             signal,
             this.onPreparedRequest,
+            this.isSessionTurn ? this.onChannelSample : undefined,
           )
         : await this.chat.sendMessageStream(
             model,
@@ -1082,6 +1089,13 @@ export class Turn {
         return;
       }
 
+      if (e instanceof StalledToolError) {
+        yield {
+          type: LlmEventType.LoopDetected,
+          value: { loopType: LoopType.STALLED_TOOL_CALLS },
+        };
+        return;
+      }
       const originalStatus = getErrorStatus(e);
       // Resolve against the raw caught error: toFriendlyError() below can
       // return a different Error that no longer carries the SDK's `.headers`,

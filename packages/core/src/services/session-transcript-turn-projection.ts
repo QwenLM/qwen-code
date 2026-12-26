@@ -62,6 +62,7 @@ import {
   persistedTranscriptTurnProjectionCachePath,
   publishPersistedCacheFile,
   readAuthenticatedPersistedCacheBody,
+  waitForTurnProjectionWarm,
   type PersistedIncrementalIndexState,
   type PersistedIndexHeaderV2,
   type PersistedIndexHeapBudget,
@@ -3186,6 +3187,11 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
       async (taskSignal) => {
         try {
           taskSignal.throwIfAborted();
+          // Share the wait across callers without occupying a build permit.
+          // Completion is only a hint: keep the usual cache and snapshot checks.
+          if (diskEligible && !isFrozen && !warmBase) {
+            await waitForTurnProjectionWarm(params, taskSignal);
+          }
           const releasePermit = await acquireBuildPermit(taskSignal);
           try {
             taskSignal.throwIfAborted();

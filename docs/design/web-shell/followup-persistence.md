@@ -62,7 +62,7 @@ This left a common multi-session gap: when a user submits a prompt and switches 
 ## Constraints & Risks
 
 - Older sessions completed before this change (or sessions whose sidecar was not written) will not have `.followup.json`; they show no suggestion rather than triggering an unrequested LLM call on browse.
-- Local dismiss in Web Shell is not persisted back to disk (reopening the same idle turn later may restore the suggestion until a new turn starts).
+- Local dismiss in Web Shell is not persisted back to disk (reopening the same idle turn in another tab or after a daemon restart may restore the suggestion until a new turn starts). In the same tab, an explicitly dismissed turn digest also rejects the restored `/load` payload.
 
 ## Validation Plan & Acceptance Criteria
 

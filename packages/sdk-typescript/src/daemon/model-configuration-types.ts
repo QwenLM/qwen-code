@@ -10,6 +10,7 @@ export type DaemonModelConfigurationPurpose =
   | 'chat'
   | 'fast'
   | 'vision'
+  | 'video'
   | 'image'
   | 'voice'
   | 'realtime';
@@ -18,6 +19,7 @@ export type DaemonModelEditablePurpose =
   | 'chat'
   | 'fast'
   | 'vision'
+  | 'video'
   | 'image'
   | 'voice';
 
@@ -32,21 +34,26 @@ export interface DaemonModelConfiguration {
   name?: string;
   baseUrl?: string;
   envKey?: string;
+  channelKey?: string;
   wireApi?: DaemonModelWireApi;
   scope?: DaemonModelConfigurationScope;
   contextWindowSize?: number;
   canEditContextWindow?: boolean;
   purpose: DaemonModelConfigurationPurpose;
   imageModel?: string;
+  videoModel?: string;
+  videoProtocol?: 'dashscope-video' | 'openai-videos';
   advisorModel?: string;
 }
 
 export interface DaemonModelConfigurationPatch {
+  modelId?: string;
   name?: string | null;
   baseUrl?: string | null;
   envKey?: string | null;
   wireApi?: DaemonModelWireApi | null;
   purpose?: DaemonModelEditablePurpose;
+  videoProtocol?: 'dashscope-video' | 'openai-videos';
   contextWindowSize?: number | null;
 }
 
@@ -78,4 +85,9 @@ export interface DaemonModelConnectionTestResult {
   endpoint?: string;
   envKey?: string;
   message: string;
+}
+
+export interface DaemonModelCatalog {
+  models: DaemonModelConfiguration[];
+  modelCatalogWarning?: string;
 }

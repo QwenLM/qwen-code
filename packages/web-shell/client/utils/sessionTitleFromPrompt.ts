@@ -1,5 +1,6 @@
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import { splitComposerTagContentByAnnotations } from './composerTag';
+import { parseReplyQuotesFromMessage } from './reply-quote';
 
 const MAX_PROMPT_TITLE_LENGTH = 40;
 const MIN_PROMPT_TITLE_LENGTH = 4;
@@ -25,7 +26,24 @@ export function titleFromPrompt(
   text: string,
   inputAnnotations?: readonly DaemonInputAnnotation[],
 ): string | undefined {
-  const trimmed = text.trim();
+  const parsedQuotes = parseReplyQuotesFromMessage(text);
+  const effectiveText =
+    parsedQuotes.quotes.length > 0 ? parsedQuotes.body : text;
+  const effectiveAnnotations =
+    parsedQuotes.quotes.length > 0 && inputAnnotations?.length
+      ? inputAnnotations
+          .map((annotation) => ({
+            ...annotation,
+            start: annotation.start - parsedQuotes.bodyStartOffset,
+            end: annotation.end - parsedQuotes.bodyStartOffset,
+          }))
+          .filter(
+            (annotation) =>
+              annotation.start >= 0 &&
+              annotation.end <= parsedQuotes.body.length,
+          )
+      : inputAnnotations;
+  const trimmed = effectiveText.trim();
   if (!trimmed || /[\r\n]/.test(trimmed)) return undefined;
 
   const title = trimmed
@@ -52,8 +70,11 @@ export function titleFromPrompt(
   // `/verify-pr 15361` is already a title; `/review` alone is not.
   if (/^\/\S+$/.test(title)) return undefined;
   if (
-    inputAnnotations?.length &&
-    splitComposerTagContentByAnnotations(text, inputAnnotations).some(
+    effectiveAnnotations?.length &&
+    splitComposerTagContentByAnnotations(
+      effectiveText,
+      effectiveAnnotations,
+    ).some(
       (segment) =>
         segment.type === 'reference' &&
         !BUILTIN_COMPOSER_TAG_KINDS.has(segment.tag.kind),

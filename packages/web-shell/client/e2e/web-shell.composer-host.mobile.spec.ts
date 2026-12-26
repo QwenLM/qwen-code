@@ -37,7 +37,7 @@ test('without Add, a Shell click keeps history search focused without changing t
         state.draftFocusins += 1;
       });
   });
-  await page.getByRole('button', { name: 'Shell mode', exact: true }).click();
+  await page.getByRole('button', { name: 'Run command', exact: true }).click();
   await expect(search).toBeFocused();
   await page.keyboard.type('xyz');
   await expect(search).toHaveValue('abcxyz');
@@ -49,7 +49,7 @@ test('without Add, a Shell click keeps history search focused without changing t
   ).toBe(0);
 });
 
-test('context menus and unconfirmed Git input survive responsive placement @smoke', async ({
+test('context menus and unconfirmed Git input survive responsive placement', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 528, height: 844 });
@@ -117,7 +117,7 @@ test('context menus and unconfirmed Git input survive responsive placement @smok
   await expect(page.getByRole('menu')).toHaveCount(0);
 });
 
-test('a tap during a sheet exit animation reaches the adjacent control @smoke', async ({
+test('a tap during a sheet exit animation reaches the adjacent control', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -165,7 +165,7 @@ test('a tap during a sheet exit animation reaches the adjacent control @smoke', 
   ).toBeVisible();
 });
 
-test('narrow below-composer context buttons receive their first top-edge tap @smoke', async ({
+test('narrow below-composer context buttons receive their first top-edge tap', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -202,7 +202,7 @@ test('narrow below-composer context buttons receive their first top-edge tap @sm
   await expect(textarea).not.toBeFocused();
 });
 
-test('medium host-managed worktree keeps its chevron inside and usable @smoke', async ({
+test('medium host-managed worktree keeps its chevron inside and usable', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 528, height: 844 });
@@ -238,7 +238,7 @@ test('medium host-managed worktree keeps its chevron inside and usable @smoke', 
   await expect(page.getByRole('radio')).toHaveCount(2);
 });
 
-test('without Add, repeat history activation retains history focus and retained draft @smoke', async ({
+test('without Add, repeat history activation retains history focus and retained draft', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -279,7 +279,7 @@ test('without Add, repeat history activation retains history focus and retained 
   await expect(textarea).toHaveValue('retained draft');
 });
 
-test('without Add, running stop and send stay inside a 240px composer @smoke', async ({
+test('without Add, running stop and send stay inside a 240px composer', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 240, height: 740 });
@@ -309,7 +309,7 @@ test('without Add, running stop and send stay inside a 240px composer @smoke', a
   );
 });
 
-test('wide long-workspace Git control stays visible with real 44px targets @smoke', async ({
+test('wide long-workspace Git control stays visible with real 44px targets', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -346,7 +346,7 @@ for (const entry of [
     expectedText: 'An unnecessarily long model label',
   },
 ]) {
-  test(`${entry.scenario} label shrinks with ellipsis without overflowing or wrapping @smoke`, async ({
+  test(`${entry.scenario} label shrinks with ellipsis without overflowing or wrapping`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 768, height: 844 });

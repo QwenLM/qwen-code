@@ -106,7 +106,7 @@ export const TYPES_SECTION_INDIVIDUAL: readonly string[] = [
   '</type>',
   '<type>',
   '    <name>feedback</name>',
-  '    <scope>default user; save under project ONLY when the guidance is clearly a project-wide convention every contributor must follow (e.g., a testing policy, a build invariant), not a personal style preference.</scope>',
+  '    <scope>default user for portable cross-project preferences; save under project for project-wide conventions every contributor must follow (e.g., a testing policy, a build invariant) or workspace-bound operational rules (e.g., project-specific node IDs, workspace IDs, or workspace-only workflows) — never save workspace-bound facts in user memory.</scope>',
   '    <description>Guidance the user has given you about how to approach work — both what to avoid and what to keep doing. These are a very important type of memory to read and write as they allow you to remain coherent and responsive to the way you should approach work in the project. Record from failure AND success: if you only save corrections, you will avoid past mistakes but drift away from approaches the user has already validated, and may grow overly cautious.</description>',
   '    <when_to_save>Any time the user corrects your approach ("no not that", "don\'t", "stop doing X") OR confirms a non-obvious approach worked ("yes exactly", "perfect, keep doing that", accepting an unusual choice without pushback). Corrections are easy to notice; confirmations are quieter — watch for them. In both cases, save what is applicable to future conversations, especially if surprising or not obvious from the code. Include *why* so you can judge edge cases later.</when_to_save>',
   '    <how_to_use>Let these memories guide your behavior so that the user does not need to offer the same guidance twice.</how_to_use>',
@@ -165,6 +165,7 @@ export const WHAT_NOT_TO_SAVE_SECTION: readonly string[] = [
   '- MCP tool names, parameter schemas, field mappings, guessed tool-call formats, or raw failed tool-call transcripts — live tool definitions are authoritative and may change. Save a tool-related note only when it captures a confirmed durable workaround, warning, owner, or escalation path.',
   '- Anything already documented in QWEN.md or AGENTS.md files.',
   '- Ephemeral task details: in-progress work, temporary state, current conversation context.',
+  '- One-off execution or run outcomes: dated completion reports, per-run backfill statuses, daily scan results, single-batch delivery logs, or chronological status snapshots (e.g., `project/*_YYYYMMDD.md`). Save only a durable project constraint, standing rule, or non-obvious takeaway that stays useful in future sessions.',
   '',
   'These exclusions apply even when the user explicitly asks you to save. If they ask you to save a PR list or activity summary, ask what was *surprising* or *non-obvious* about it — that is the part worth keeping.',
 ];
@@ -379,7 +380,7 @@ export const MEMORY_WRITING_RULES: readonly string[] = [
   '- Use 2-6 discriminative retrieval terms or short phrases; prefer domain-qualified phrases over generic single words, with at most 2 exact identifiers last.',
   '- Keep one independently retrievable fact or rule per file.',
   '- Keep each memory body near or below 1,200 characters.',
-  '- Organize memory semantically by topic, not chronologically.',
+  '- Organize memory semantically by topic, not chronologically — update an existing topic file in place when an initiative or decision advances instead of creating a dated or versioned sibling file (e.g., `*_YYYYMMDD.md`).',
   '- Update or remove memories that turn out to be wrong or outdated.',
 ];
 
@@ -587,7 +588,7 @@ export function buildResidentAutoMemoryPrompt(
     'When explicitly asked to remember or update a memory, save the change now. Check the current catalog for duplicates first. Search relevant roots if the catalog is incomplete or inconclusive. When asked to forget, find and remove the matching entry.',
     '',
     '- `user` (role, goals, expertise, preferences) goes to USER.',
-    '- `feedback` (corrections and confirmed approaches) goes to USER by default, PROJECT for conventions every contributor must follow.',
+    '- `feedback` (corrections and confirmed approaches) goes to USER by default, PROJECT for conventions every contributor must follow or workspace-bound operational rules.',
     '- `project` (work, decisions, deadlines, incidents absent from code or Git) goes to PROJECT. Convert relative dates to absolute ones.',
     '- `reference` (external resource pointers) goes to PROJECT, or USER for personal resources.',
     ...(teamSection
@@ -596,7 +597,7 @@ export function buildResidentAutoMemoryPrompt(
         ]
       : []),
     '',
-    'Save one durable fact per `<type>/<name>.md`. Skip code patterns, architecture, file paths, Git history, fix recipes, tool schemas, QWEN.md or AGENTS.md content, and temporary details even when asked. Ask for the non-obvious takeaway.',
+    'Save one durable fact per `<type>/<name>.md`, updating existing topic files in place instead of creating dated sibling files. Skip code patterns, architecture, file paths, Git history, fix recipes, tool schemas, QWEN.md or AGENTS.md content, dated run/delivery status logs, and temporary details even when asked. Ask for the non-obvious takeaway.',
     '',
     'Start the topic file with YAML frontmatter delimited by `---`. Set `name`, a specific one-line `description`, `type`, `category`, and the lists `keywords` and `usage_scenarios`.',
     `Pick one category from ${AUTO_MEMORY_TREE_CATEGORIES.join(', ')}.`,
