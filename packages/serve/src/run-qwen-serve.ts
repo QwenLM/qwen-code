@@ -82,9 +82,7 @@ import {
   validateDistinctNonNestedWorkspaces,
   validateServeConnectionCaps,
   validateServeTuningBounds,
-  WorkspaceDirectoryUnavailableError,
 } from './serve-option-validation.js';
-import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from './support/serve/ssh-workspace-store.js';
 import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import {
@@ -161,10 +159,6 @@ import {
   createChildHeapPolicy,
   type ChildHeapPolicy,
 } from '@qwen-code/acp-bridge/childHeapPolicy';
-import {
-  canonicalizeWorkspace,
-  translateAndCheckAbsoluteWorkspacePath,
-} from '@qwen-code/acp-bridge/workspacePaths';
 import type {
   TelemetryRuntimeConfig,
   TelemetrySettings,
@@ -304,10 +298,11 @@ import { ConversationWorkspace } from './conversations/conversation-workspace.js
 import { readEnvironmentVariable } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { LIVE_HOST_PROTOCOL_VERSION } from './live/types.js';
 import { ServeAppLifecycleController } from './serve-app-lifecycle.js';
+import type { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 import {
-  workspaceRegistrationId,
-  type WorkspaceRegistrationStore,
-} from './workspace-registration-store.js';
+  restoreWorkspaceRegistrations,
+  validateAndCanonicalizeWorkspaceInput,
+} from './startup-workspaces.js';
 import type { PermissionPolicy } from '@qwen-code/acp-bridge';
 import type {
   BridgeOptions,
@@ -3112,59 +3107,7 @@ interface DaemonLoggerLifecycleCallbacks {
   reporterInstalled(reporter: LoaderKeyRejectionReporter): void;
 }
 
-/**
- * Validates and canonicalizes a `--workspace` boot argument. Extracted to
- * module scope (from the runQwenServe closure) so the #7139 sandbox path
- * translation ahead of the absolute-path guard is testable — this is the
- * primary reproduction path of that issue.
- */
-export function validateAndCanonicalizeWorkspaceInput(
-  rawWorkspace: string,
-): string {
-  // #7139: inside a Linux container sandbox a Windows host forwards
-  // `--workspace C:\…` in host shape; translate to the bind-mount
-  // location BEFORE the absolute-path guard, which would otherwise
-  // reject it (`path.isAbsolute('C:\…')` is false on POSIX).
-  const workspace = translateAndCheckAbsoluteWorkspacePath(rawWorkspace);
-  if (workspace === null) {
-    throw new Error(
-      `Invalid --workspace "${rawWorkspace}": must be an absolute path.`,
-    );
-  }
-  try {
-    const stats = fs.statSync(workspace);
-    if (!stats.isDirectory()) {
-      throw new WorkspaceDirectoryUnavailableError(
-        `Invalid --workspace "${workspace}": exists but is not a directory.`,
-      );
-    }
-  } catch (err) {
-    if (err && typeof err === 'object' && 'code' in err) {
-      const code = (err as { code?: unknown }).code;
-      if (code === 'ENOENT') {
-        throw new WorkspaceDirectoryUnavailableError(
-          `Invalid --workspace "${workspace}": directory does not exist.`,
-        );
-      }
-      // EACCES / EPERM: the path exists but the current user can't
-      // stat it (typical for SIP-protected paths on macOS, root-owned
-      // dirs the daemon's user can't traverse, etc.). The raw Node
-      // SystemError has the path AND the syscall but no operator-
-      // facing breadcrumb that this came from `--workspace`. Wrap
-      // both codes so the boot failure points at the flag the
-      // operator actually set.
-      if (code === 'EACCES' || code === 'EPERM') {
-        throw new Error(
-          `Invalid --workspace "${workspace}": permission denied ` +
-            `(${String(code)}). The path exists but cannot be stat'd ` +
-            `by the current user.`,
-        );
-      }
-    }
-    throw err;
-  }
-  return canonicalizeWorkspace(workspace);
-}
+export { validateAndCanonicalizeWorkspaceInput };
 
 export async function runQwenServe(
   optsIn: RunQwenServeOptions,
@@ -3685,9 +3628,6 @@ async function runQwenServeImpl(
     );
   }
 
-  const validateAndCanonicalizeWorkspace =
-    validateAndCanonicalizeWorkspaceInput;
-
   // Resolve the bound workspace list. The first explicit workspace remains the
   // primary workspace for legacy APIs; later workspaces are isolated secondary
   // runtimes.
@@ -3708,7 +3648,7 @@ async function runQwenServeImpl(
   }
   const workspaceInputs = rawWorkspaces.map((workspace, index) => ({
     raw: workspace,
-    cwd: validateAndCanonicalizeWorkspace(workspace),
+    cwd: validateAndCanonicalizeWorkspaceInput(workspace),
     displayName: undefined as string | undefined,
     removable: index > 0,
     startup: true,
@@ -3821,76 +3761,13 @@ async function runQwenServeImpl(
   if (workspaceRegistrationStore) {
     try {
       const stored = await workspaceRegistrationStore.read();
-      for (const storedWorkspace of stored.workspaces) {
-        const registrationId = workspaceRegistrationId(storedWorkspace);
-        const displayName = stored.displayNames?.[registrationId];
-        if (isReservedConversationWorkspace(storedWorkspace)) {
-          writeStderrLine(
-            `qwen serve: skipping persisted workspace registration ${JSON.stringify(
-              storedWorkspace,
-            )}: path is reserved for Conversations`,
-          );
-          continue;
-        }
-        let cwd: string;
-        try {
-          cwd = validateAndCanonicalizeWorkspace(storedWorkspace);
-          if (
-            stored.historyBindings?.[registrationId] &&
-            cwd !== storedWorkspace
-          ) {
-            throw new Error('Persisted workspace path was redirected');
-          }
-          readSshWorkspace(cwd);
-        } catch (err) {
-          if (stored.historyBindings?.[registrationId]) {
-            skippedRegistrations.set(registrationId, storedWorkspace);
-          }
-          writeStderrLine(
-            `qwen serve: skipping persisted workspace registration ${JSON.stringify(
-              storedWorkspace,
-            )}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-          continue;
-        }
-        if (isReservedConversationWorkspace(cwd)) {
-          writeStderrLine(
-            `qwen serve: skipping persisted workspace registration ${JSON.stringify(
-              storedWorkspace,
-            )}: path is reserved for Conversations`,
-          );
-          continue;
-        }
-        const existingInput = workspaceInputs.find(
-          (workspace) => workspace.cwd === cwd,
-        );
-        if (existingInput) {
-          existingInput.registrationIds.push(registrationId);
-          existingInput.displayName ??= displayName;
-          continue;
-        }
-        const nested = workspaceInputs.some(
-          (workspace) =>
-            isWithinRoot(cwd, workspace.cwd) ||
-            isWithinRoot(workspace.cwd, cwd),
-        );
-        if (nested) {
-          writeStderrLine(
-            `qwen serve: skipping persisted workspace registration ${JSON.stringify(
-              storedWorkspace,
-            )}: path nests with an explicit or earlier restored workspace`,
-          );
-          continue;
-        }
-        workspaceInputs.push({
-          raw: storedWorkspace,
-          cwd,
-          displayName,
-          removable: true,
-          startup: false,
-          registrationIds: [registrationId],
-        });
-      }
+      restoreWorkspaceRegistrations(
+        workspaceInputs,
+        stored,
+        isReservedConversationWorkspace,
+        skippedRegistrations,
+        writeStderrLine,
+      );
     } catch (err) {
       writeStderrLine(
         `qwen serve: failed to read persisted workspace registrations: ${

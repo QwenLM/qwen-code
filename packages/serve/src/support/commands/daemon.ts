@@ -2171,23 +2171,30 @@ export async function runDaemonRestart(
       const { ConversationWorkspace } = await import(
         '../../conversations/conversation-workspace.js'
       );
-      const { canonicalizePathIfPresent, isReservedConversationWorkspacePath } =
-        await import('../../serve-option-validation.js');
+      const { isReservedConversationWorkspacePath } = await import(
+        '../../serve-option-validation.js'
+      );
+      const { restartWorkspacePaths } = await import(
+        '../../startup-workspaces.js'
+      );
+      const env = plan.env ?? process.env;
       const { rootPath } = new ConversationWorkspace({
         rootPath:
           record.conversationsDir ??
-          readEnvironmentVariable(
-            plan.env ?? process.env,
-            'QWEN_CONVERSATIONS_DIR',
-          ),
+          readEnvironmentVariable(env, 'QWEN_CONVERSATIONS_DIR'),
       });
-      validateRestartScratchRoot(
-        record.scratchRoot,
-        (plan.workspaces ?? []).map(canonicalizePathIfPresent),
-        (candidate) =>
-          isReservedConversationWorkspacePath(candidate, rootPath)
-            ? rootPath
-            : undefined,
+      const isReserved = (candidate: string) =>
+        isReservedConversationWorkspacePath(candidate, rootPath);
+      // Restored registrations participate in validation but must never
+      // become explicit --workspace arguments on the replacement.
+      const paths = await restartWorkspacePaths(
+        plan.workspaces ?? [],
+        record.workspaces,
+        env,
+        isReserved,
+      );
+      validateRestartScratchRoot(record.scratchRoot, paths, (candidate) =>
+        isReserved(candidate) ? rootPath : undefined,
       );
     }
   } catch (error) {
