@@ -145,6 +145,20 @@ describe('check-flyway-migrations', () => {
     expect(result.status).toBe(1);
   });
 
+  it('sees a collision between the module-root and persistence locations', () => {
+    // One module's registered locations share the classpath namespace too, so
+    // scanning only the first populated one reproduces #12940 on the merge.
+    const dir = module('broker', {
+      sql: ['V14__root.sql'],
+      persistenceSql: ['V14__persistence.sql'],
+    });
+    const result = check(dir);
+    expect(result.output).toContain('2 migrations claim version 14');
+    expect(result.output).toContain('V14__root.sql');
+    expect(result.output).toContain('V14__persistence.sql');
+    expect(result.status).toBe(1);
+  });
+
   it('compares versions numerically the way Flyway does', () => {
     const dir = module('server', {
       sql: ['V016__a.sql', 'V16.0__c.sql', 'V16__b.sql'],
@@ -246,6 +260,12 @@ describe('check-flyway-migrations', () => {
       'found migration files outside persistence/src/main/resources/db/managed-schema',
     );
     expect(populatedResult.output).toContain('V1__legacy_java.java');
+    // Following this line must not silently kill the migration, so it says
+    // what to do with a .java stray instead of only naming where it is not.
+    expect(populatedResult.output).toContain(
+      'must become a versioned .sql file under ' +
+        'persistence/src/main/resources/db/managed-schema',
+    );
     expect(populatedResult.output).not.toContain('claim version 1');
     expect(populatedResult.output).not.toContain('all versions unique');
 
@@ -259,6 +279,10 @@ describe('check-flyway-migrations', () => {
       'found no migration under src/main/resources/db/managed-schema',
     );
     expect(javaOnlyResult.output).toContain('V4__legacy_java.JAVA');
+    expect(javaOnlyResult.output).toContain(
+      'must become a versioned .sql file under ' +
+        'src/main/resources/db/managed-schema',
+    );
     expect(javaOnlyResult.output).not.toContain('all versions unique');
   });
 

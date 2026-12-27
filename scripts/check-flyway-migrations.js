@@ -82,21 +82,24 @@ const hasMigrationDir = (module, location) => {
 };
 
 // Match the module's layout (persistence/ submodule vs module root) when naming
-// the expected Flyway location in an empty-location error.
-const expectedLocationFor = (module, misplaced) => {
-  const usesPersistence =
-    misplaced.some(
-      (file) =>
-        path.relative(module, file).split(path.sep)[0] === 'persistence',
-    ) || existsSync(path.join(module, 'persistence'));
-  return (
-    LOCATIONS.find((location) =>
-      usesPersistence
-        ? location.dir[0] === 'persistence'
-        : location.dir[0] !== 'persistence',
-    ) ?? LOCATIONS[0]
+// the expected Flyway location in an empty-location error. A stray under
+// <module>/persistence is only ever found when that directory exists, so
+// consulting the strays would add nothing to this probe.
+const expectedLocationFor = (module) =>
+  LOCATIONS.find((location) =>
+    existsSync(path.join(module, 'persistence'))
+      ? location.dir[0] === 'persistence'
+      : location.dir[0] !== 'persistence',
   );
-};
+
+// No Flyway location scans a Java root, so a stray .java migration has nowhere
+// to move to: naming only the SQL location invites the author to move the class
+// there, where the guard reports the module clean and the migration never runs.
+const javaMigrationNote = (misplaced, dir) =>
+  misplaced.some((file) => file.toLowerCase().endsWith('.java'))
+    ? '; a .java migration is never loaded, so it must become a versioned ' +
+      `.sql file under ${dir}`
+    : '';
 
 let failed = false;
 // Flyway resolves classpath:db/managed-schema across every jar on the
@@ -146,21 +149,23 @@ for (const module of modules) {
     // outside the only place Flyway scans. Say that — claiming the location
     // is empty would send the reader hunting a rename that never happened,
     // and the consumer titles the issue from this line.
+    const dir = populatedLocations[0].dir.join('/');
     failed = true;
     errored = true;
     console.error(
       `::error::${boundWorkflowPath(module)}: found migration files outside ` +
-        `${populatedLocations[0].dir.join('/')}: ` +
-        `${misplaced.map(boundWorkflowPath).join(', ')}`,
+        `${dir}: ${misplaced.map(boundWorkflowPath).join(', ')}` +
+        javaMigrationNote(misplaced, dir),
     );
   } else if (misplaced.length > 0) {
-    const expected = expectedLocationFor(module, misplaced);
+    const dir = expectedLocationFor(module).dir.join('/');
     failed = true;
     errored = true;
     console.error(
       `::error::${boundWorkflowPath(module)}: found no migration under ` +
-        `${expected.dir.join('/')}; if it moved, point this check at the ` +
-        `new location: ${misplaced.map(boundWorkflowPath).join(', ')}`,
+        `${dir}; if it moved, point this check at the new location: ` +
+        `${misplaced.map(boundWorkflowPath).join(', ')}` +
+        javaMigrationNote(misplaced, dir),
     );
   } else if (populatedLocations.length === 0) {
     // A location that EXISTS is not moved, however empty: the rename probe
