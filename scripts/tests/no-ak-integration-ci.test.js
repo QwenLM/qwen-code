@@ -290,6 +290,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/mods-acp.test.ts',
       './cli/qwen-serve-conversations-root.test.ts',
       './cli/qwen-serve-routes.test.ts',
+      './cli/qwen-serve-pr-review-guide.test.ts',
       './cli/qwen-serve-sub-session-task-registry.test.ts',
       './cli/qwen-serve-restart-recovery.test.ts',
       './cli/qwen-serve-liveness-grace.test.ts',
@@ -446,6 +447,7 @@ describe('no-AK integration CI wiring', () => {
         'Opt-in Chromium replay; runtime budget',
       'globalSetup.test.ts': 'Runtime budget',
       'helpers/hosted-relay-headers.test.ts': 'Runtime budget',
+      'helpers/hosted-worker-status-proxy.test.ts': 'Runtime budget',
       'helpers/wire-rows.test.ts': 'Runtime budget',
       'interactive/command-output-visibility.test.ts': 'Runtime budget',
       'interactive/context-compress-interactive.test.ts': 'Runtime budget',
@@ -620,7 +622,7 @@ describe('no-AK integration CI wiring', () => {
       'trusted-ci-classifier/.github/scripts/ci/classify-pr-profile.sh "${GITHUB_REPOSITORY}" "${PR_NUMBER}"',
     );
     expect(trustedClassifier).toContain(
-      'docs_only|github_ci_only|java_only|full) ;;',
+      'docs_only|github_ci_only|ci_meta_only|java_only|full) ;;',
     );
     expect(trustedClassifier).toContain('profile=full');
     // The classify_pr job output resolves against the step ID: renaming it
@@ -663,7 +665,7 @@ describe('no-AK integration CI wiring', () => {
       // java_only either passes through (the gate and test skip their
       // steps on it) or, in lint_and_static, maps to its full payload.
       expect(profileStep).toMatch(
-        /docs_only\|github_ci_only\|(?:java_only\|)?full\) ;;/,
+        /docs_only\|github_ci_only\|ci_meta_only\|(?:java_only\|)?full\) ;;/,
       );
       expect(profileStep).toContain('java_only');
       expect(profileStep).toContain(

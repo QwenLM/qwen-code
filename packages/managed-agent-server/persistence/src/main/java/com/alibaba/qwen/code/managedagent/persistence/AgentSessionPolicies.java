@@ -342,8 +342,8 @@ final class AgentSessionPolicies {
     }
 
     private boolean beforeInitialTurnSubmission(String tenantId, String sessionId) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=?", Integer.class,
-                tenantId, sessionId) <= 1
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=? AND (status NOT IN ('CANCELLED', 'FAILED')"
+                        + " OR harness_event_epoch IS NOT NULL)", Integer.class, tenantId, sessionId) <= 1
                 && jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id=? AND session_id=? AND is_submission_attempted=TRUE LIMIT 1"
                         + JdbcLockClauses.share(jdbc), tenantId, sessionId).isEmpty();
     }

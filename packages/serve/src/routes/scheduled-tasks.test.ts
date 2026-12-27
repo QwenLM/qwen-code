@@ -10,7 +10,7 @@ import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import request from 'supertest';
+import { createLoopbackRequest } from '../__tests__/loopback-request.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -52,6 +52,8 @@ vi.mock('../support/utils/stdioHelpers.js', async (importOriginal) => ({
   >()),
   writeStderrLine: (line: string) => stderrLines.push(line),
 }));
+
+const request = createLoopbackRequest();
 
 function safeBody(req: Request): Record<string, unknown> {
   return req.body && typeof req.body === 'object'
@@ -4745,6 +4747,7 @@ describe('scheduledTaskSessionName', () => {
 // ── Workspace-qualified routes ──────────────────────────────────────────────
 
 interface QualifiedRuntime {
+  env?: WorkspaceRuntime['env'];
   workspaceId: string;
   workspaceCwd: string;
   sessionRuntimeBaseDir: string;
@@ -4923,6 +4926,31 @@ describe('workspace-qualified scheduled-tasks routes', () => {
     Storage.runWithResolvedRuntimeBaseDir(runtime.sessionRuntimeBaseDir, () =>
       getCronFilePath(runtime.workspaceCwd),
     );
+
+  it('uses each runtime zone for the list and manual per-run prompt', async () => {
+    const env = (TZ: string): WorkspaceRuntime['env'] => ({
+      mode: 'runtime-overlay',
+      overlayKeys: ['TZ'],
+      effectiveEnv: { TZ },
+    });
+    h.primary.env = env('Europe/Paris');
+    h.secondary.env = env('UTC');
+    const path = qualified(h.secondary.workspaceId);
+    const primary = await request(h.app).get('/scheduled-tasks');
+    const secondary = await request(h.app).get(path);
+    expect(primary.body.schedulerTimeZone).toBe('Europe/Paris');
+    expect(secondary.body.schedulerTimeZone).toBe('UTC');
+    const task = {
+      cron: '0 9 * * *',
+      prompt: 'review',
+      sessionMode: 'per_run',
+    };
+    const created = await request(h.app).post(path).send(task).expect(201);
+    await request(h.app).post(`${path}/${created.body.id}/run`).expect(200);
+    expect(h.secondary.bridge.prompts[0]?.text).toContain(
+      'Schedule: 0 9 * * * (timezone: UTC)',
+    );
+  });
 
   it('creates a task in the targeted workspace, isolated from the primary', async () => {
     const res = await request(h.app)

@@ -53,7 +53,7 @@ describe('Managed session actions sidebar trigger', () => {
     portal.remove();
   });
 
-  async function render(lifecycle: boolean) {
+  async function render(lifecycle: boolean, onGit?: () => void) {
     await act(async () =>
       root.render(
         <I18nProvider language="en">
@@ -62,6 +62,7 @@ describe('Managed session actions sidebar trigger', () => {
               session={session}
               sidebar
               lifecycle={lifecycle}
+              onGit={onGit}
               onAction={onAction}
               onConfirm={onConfirm}
             />
@@ -78,6 +79,16 @@ describe('Managed session actions sidebar trigger', () => {
     element.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
     element.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   }
+
+  it('allows Git without lifecycle or PR actions', async () => {
+    const onGit = vi.fn();
+    await render(false, onGit);
+    await act(async () => click(container.querySelector('button')!));
+    const item = portal.querySelector<HTMLElement>('[role="menuitem"]')!;
+    expect(item.textContent).toBe('Git');
+    await act(async () => click(item));
+    expect(onGit).toHaveBeenCalledOnce();
+  });
 
   it('opens the lifecycle menu from the shared trigger and routes the chosen action', async () => {
     await render(true);

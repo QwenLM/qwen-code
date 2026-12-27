@@ -1936,6 +1936,27 @@ export class MemoryManager {
     );
   }
 
+  private pendingEntriesForExtract(
+    params: ScheduleExtractParams,
+  ): number | undefined {
+    if (params.flushReplay) {
+      return params.skippedFrom !== undefined
+        ? Math.max(0, params.history.length - params.skippedFrom)
+        : params.skippedHistory?.length;
+    }
+    const cadence = this.extractCadence.get(params.sessionId);
+    const pending = cadence?.pending;
+    if (
+      !pending ||
+      pending.projectRoot !== params.projectRoot ||
+      this.seqOfExtractParams(params) <= this.seqOfExtractParams(pending)
+    ) {
+      return undefined;
+    }
+    const base = pending.skippedFrom ?? cadence.lastExtractedLength;
+    return Math.max(0, params.history.length - base);
+  }
+
   private async runExtract(
     taskId: string,
     params: ScheduleExtractParams,
@@ -1974,6 +1995,8 @@ export class MemoryManager {
 
     const t0 = Date.now();
     const cadenceEpoch = queuedEpoch ?? this.cadenceDiscardEpoch;
+    const trigger = params.flushReplay ? 'flush' : 'auto';
+    const pendingEntries = this.pendingEntriesForExtract(params);
     try {
       // Memory-pressure gate. Checked inside try so the finally block
       // always runs — activeExtracts is cleaned up
@@ -1989,12 +2012,15 @@ export class MemoryManager {
           logMemoryExtract(
             params.config,
             new MemoryExtractEvent({
-              trigger: 'auto',
+              trigger,
               status: 'skipped',
               skipped_reason: 'memory_pressure',
               patches_count: 0,
               touched_topics: [],
               duration_ms: 0,
+              ...(pendingEntries !== undefined
+                ? { pending_entries: pendingEntries }
+                : {}),
             }),
           );
         }
@@ -2039,12 +2065,15 @@ export class MemoryManager {
         logMemoryExtract(
           params.config,
           new MemoryExtractEvent({
-            trigger: 'auto',
+            trigger,
             status,
             ...(skippedReason ? { skipped_reason: skippedReason } : {}),
             patches_count: result.touchedTopics.length,
             touched_topics: result.touchedTopics,
             duration_ms: durationMs,
+            ...(pendingEntries !== undefined
+              ? { pending_entries: pendingEntries }
+              : {}),
           }),
         );
       }
@@ -2060,11 +2089,14 @@ export class MemoryManager {
         logMemoryExtract(
           params.config,
           new MemoryExtractEvent({
-            trigger: 'auto',
+            trigger,
             status: 'failed',
             patches_count: 0,
             touched_topics: [],
             duration_ms: durationMs,
+            ...(pendingEntries !== undefined
+              ? { pending_entries: pendingEntries }
+              : {}),
           }),
         );
       }

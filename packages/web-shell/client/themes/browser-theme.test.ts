@@ -38,6 +38,14 @@ it('follows the browser by default and respects explicit links without replacing
   expect(readMode()).toBe('light');
 });
 
+it('only hides the mobile brand name for an explicit opt-out', () => {
+  expect(readAppearance().showMobileBrandName).not.toBe(false);
+  localStorage.setItem(APPEARANCE_KEY, '{"showMobileBrandName":"false"}');
+  expect(readAppearance().showMobileBrandName).not.toBe(false);
+  localStorage.setItem(APPEARANCE_KEY, '{"showMobileBrandName":false}');
+  expect(readAppearance().showMobileBrandName).toBe(false);
+});
+
 it('ignores corrupt and inaccessible storage without writing on read', () => {
   localStorage.setItem(APPEARANCE_KEY, '{');
   localStorage.setItem(MODE_KEY, 'missing');

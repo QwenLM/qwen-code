@@ -838,6 +838,8 @@ export interface AgentResultDisplay {
   taskDescription: string;
   taskPrompt: string;
   executionMode?: 'foreground' | 'background';
+  /** Which executor runs this subagent; `in-process` is an ordinary Qwen agent. */
+  executor?: 'acp' | 'codex' | 'in-process';
   /** Whether the registered subagent session is available for inspection. */
   subagentSessionReady?: boolean;
   status: 'running' | 'completed' | 'failed' | 'cancelled' | 'background';
@@ -851,6 +853,7 @@ export interface AgentResultDisplay {
   // If the subagent is awaiting approval for a tool call,
   // this contains the confirmation details for inline UI rendering.
   pendingConfirmation?: ToolCallConfirmationDetails;
+  pendingConfirmationCallId?: string;
 
   toolCalls?: Array<{
     callId: string;
@@ -1321,6 +1324,7 @@ export interface AutoModeFallbackConfirmation {
     // A human-only safety floor, currently the `git commit --amend` guard.
     | 'safety_check';
   message: string;
+  detail?: string;
 }
 
 export type ToolCallConfirmationDetails = (

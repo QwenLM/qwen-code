@@ -608,8 +608,10 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
         workspaceRoot: ws,
         resident: false,
       });
-      const writeTool = toolSet.tools.get(WriteFileTool.Name) as WriteFileTool;
-      const editTool = toolSet.tools.get(EditTool.Name) as EditTool;
+      const writeTool = (await toolSet.resolveTool!(
+        WriteFileTool.Name,
+      )) as WriteFileTool;
+      const editTool = (await toolSet.resolveTool!(EditTool.Name)) as EditTool;
 
       for (let i = 0; i < 20; i += 1) {
         const target = path.join(ws, `file-${i}.txt`);

@@ -71,6 +71,8 @@ export interface ResultOptions {
   readonly isError: boolean;
   readonly terminalReason?: string;
   readonly errorMessage?: string;
+  /** Foreground answer text to preserve on stdout for a text-mode truncation. */
+  readonly partialText?: string;
   readonly durationMs: number;
   readonly apiDurationMs: number;
   readonly numTurns: number;

@@ -12,6 +12,7 @@ import {
   HOSTED_HARNESS_PROTOCOL_HEADER,
   HOSTED_HARNESS_PROTOCOL_VERSION,
   HOSTED_HARNESS_WORK_URL_ENV,
+  HOSTED_SESSION_IMPORT_PREFIX,
   HOSTED_TURN_RECEIVED_HEADER,
   type HostedHarnessContract,
 } from './hosted-harness-contract.js';
@@ -47,6 +48,8 @@ const CLAIM_WINDOW_MS = 2_500;
 const TURN_START = /^\/session\/[^/?]+\/prompt$/u;
 // A Session create or load, which takes a cold-open slot.
 const SESSION_OPEN = /^\/session(?:\/[^/?]+\/load)?$/u;
+const isSessionImportPath = (path: string): boolean =>
+  path.startsWith(`${HOSTED_SESSION_IMPORT_PREFIX}/`);
 // How long a Session-free answer may take to post, even while stopping.
 const REPLY_TIMEOUT_MS = 10_000;
 // Well inside the control plane's 30-second push fallback, so polling
@@ -207,6 +210,8 @@ export function startHostedHarnessWorkPoll(options: {
   readonly draining?: () => boolean;
   /** Package preparations this Harness would admit now; 0 while draining. */
   readonly preparationSlots?: () => number;
+  /** JSONL session imports this Harness would admit now; 0 while draining. */
+  readonly importSlots?: () => number;
   /**
    * Turns this Harness can start now, given the Sessions whose delivered
    * prompt it has not answered yet; undefined when prompts are not held back.
@@ -279,10 +284,12 @@ export function startHostedHarnessWorkPoll(options: {
   // Whether the last reply with claims carried a placement-only one, whose
   // create can arrive only through a poll.
   let awaitingCreate = false;
-  // Session-free work received and not yet answered. The preparation it runs
-  // takes its slot only once its local request arrives, so no more is asked
-  // for until it ends.
+  // Session-free work received and not yet answered. Preparations and session
+  // imports suppress only their own advertised slot class until their local
+  // dispatch settles, so a long package preparation never blocks import slots.
   const unanswered = new Set<Promise<void>>();
+  let unansweredPreparations = 0;
+  let unansweredImports = 0;
   let failure: string | undefined;
   let lastPoll = Date.now();
   let stalled = false;
@@ -457,15 +464,18 @@ export function startHostedHarnessWorkPoll(options: {
       // is the answer for a call that may have run. A package preparation
       // has no effect beyond its staged objects, so it fails at once.
       if (request.sessionId !== null) return;
+      const unavailableCode = isSessionImportPath(request.path)
+        ? 'hosted_session_import_unavailable'
+        : 'managed_package_preparation_unavailable';
       reply = {
         tenantId: request.tenantId,
         instanceId: contract.instanceId,
         bootId: contract.bootId,
         status: 503,
         headers: { 'content-type': 'application/json' },
-        body: Buffer.from(
-          JSON.stringify({ code: 'managed_package_preparation_unavailable' }),
-        ).toString('base64'),
+        body: Buffer.from(JSON.stringify({ code: unavailableCode })).toString(
+          'base64',
+        ),
       };
     }
     try {
@@ -534,6 +544,7 @@ export function startHostedHarnessWorkPoll(options: {
   const poll = async (
     freeSlots: number,
     preparationSlots: number,
+    freeImportSlots: number | undefined,
     turnSlots: number | undefined,
     waitMillis: number,
     document: Record<string, unknown>,
@@ -553,6 +564,7 @@ export function startHostedHarnessWorkPoll(options: {
           features: contract.features,
           freeSlots,
           preparationSlots,
+          ...(freeImportSlots === undefined ? {} : { freeImportSlots }),
           ...(turnSlots === undefined ? {} : { turnSlots }),
           waitMillis,
           capabilities: document,
@@ -616,11 +628,21 @@ export function startHostedHarnessWorkPoll(options: {
       const opensFillSlots =
         freeSlots <= 0 && (loading.size > 0 || opening.size > 0);
       const preparationSlots =
-        unanswered.size > 0 ? 0 : (options.preparationSlots?.() ?? 0);
+        unansweredPreparations > 0 ? 0 : (options.preparationSlots?.() ?? 0);
+      const freeImportSlots =
+        options.importSlots === undefined
+          ? undefined
+          : unansweredImports > 0
+            ? 0
+            : options.importSlots();
       // A claim's load takes a cold-open slot, so without one even a
       // re-offered claim could not run; a held Session still needs its
       // requests.
-      if (freeSlots <= 0 && preparationSlots <= 0) {
+      if (
+        freeSlots <= 0 &&
+        preparationSlots <= 0 &&
+        (freeImportSlots ?? 0) <= 0
+      ) {
         for (const id of held) if (!options.owns(id)) held.delete(id);
         if (held.size === 0 && !awaitingCreate) {
           await pause(pauseMs);
@@ -646,6 +668,7 @@ export function startHostedHarnessWorkPoll(options: {
       const outcome = await poll(
         freeSlots,
         preparationSlots,
+        freeImportSlots,
         turnSlots,
         waitMillis,
         document,
@@ -713,9 +736,16 @@ export function startHostedHarnessWorkPoll(options: {
           delivering.set(request.requestId, request.sessionId);
         if (request.method === 'POST' && SESSION_OPEN.test(request.path))
           opening.add(request.requestId);
+        const importWork =
+          request.sessionId === null && isSessionImportPath(request.path);
+        const preparationWork = request.sessionId === null && !importWork;
+        if (importWork) unansweredImports += 1;
+        else if (preparationWork) unansweredPreparations += 1;
         const answered = execute(request).finally(() => {
           inFlightRequests.delete(answered);
           unanswered.delete(answered);
+          if (importWork) unansweredImports -= 1;
+          else if (preparationWork) unansweredPreparations -= 1;
           delivering.delete(request.requestId);
           opening.delete(request.requestId);
         });
@@ -816,13 +846,18 @@ export function attachHostedHarnessWorkPull(options: {
     readonly activeCount: () => number;
     readonly close: () => Promise<void>;
   };
+  readonly sessionImports?: {
+    readonly freeSlots: () => number;
+    readonly activeCount: () => number;
+    readonly close: () => Promise<void>;
+  };
 }): {
   readonly stopHostedWorkPoll: () => Promise<void>;
   readonly drainHostedHarness: () => Promise<void>;
 } {
   const { app, workUrl, instanceId, token, host, getPort, contract, ordinary } =
     options;
-  const { preparation, drainTimeoutMs } = options;
+  const { preparation, sessionImports, drainTimeoutMs } = options;
   const health = new HostedHarnessHealthReporter(
     resolveHostedHarnessHealthFile(),
     instanceId,
@@ -843,6 +878,9 @@ export function attachHostedHarnessWorkPull(options: {
     freeSlots: ordinary.freeClaimSlots,
     draining: () => ordinary.instanceState() !== 'ACCEPTING',
     preparationSlots: preparation.freeSlots,
+    ...(sessionImports === undefined
+      ? {}
+      : { importSlots: sessionImports.freeSlots }),
     turnSlots: ordinary.freeTurnSlots,
     owns: ordinary.owns,
     stopWriterRenewal: ordinary.stopWriterRenewal,
@@ -859,6 +897,7 @@ export function attachHostedHarnessWorkPull(options: {
       while (
         (!ordinary.isDrained() ||
           preparation.activeCount() > 0 ||
+          (sessionImports?.activeCount() ?? 0) > 0 ||
           stop.inFlightCount() > 0 ||
           !stop.claimsSettled()) &&
         Date.now() < deadline
@@ -866,6 +905,7 @@ export function attachHostedHarnessWorkPull(options: {
         await delay(Math.min(100, Math.max(1, deadline - Date.now())));
       }
       await preparation.close();
+      await sessionImports?.close();
       await stop();
       (
         app.locals as { stopHostedMountHandbacks?: () => void }

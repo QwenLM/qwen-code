@@ -29,6 +29,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
@@ -594,14 +596,63 @@ class HarnessEventIngestTest {
     }
 
     @Test
-    void refusesAParkEndMarkerWhenTheParkPreconditionsDoNotHold() {
+    void handsTheTurnOverWhenItsActionWasAnsweredBeforeThePark() {
         committed.set(1);
-        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a")))
-                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
-                    assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
-                    assertThat(error.getDetails()).containsEntry("reason", "end_marker_not_applicable")
-                            .doesNotContainKey("turnStatus");
-                });
+        ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a"));
+
+        assertHandedOver();
+    }
+
+    @Test
+    void handsTheTurnOverBetweenTwoStepsAndKeepsItsText() {
+        committed.set(1);
+        ingest(0, 1, ManagedSessionStoreModels.INGEST_END_HANDED_OVER, text(1, "a"));
+
+        assertHandedOver();
+        assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), OWNER, Duration.ofMinutes(1))).isPresent();
+        var events = store.findEvents(TENANT, sessionId, 0, 100);
+        store.retractContinuationOutput(TENANT, sessionId, turn.turnId(), OWNER, WRITER, EPOCH, 0);
+        assertThat(store.findEvents(TENANT, sessionId, 0, 100)).isEqualTo(events);
+    }
+
+    // #22430: the first reply was saved at 5, and the Harness was lost during the second one.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTakeoverKeepsTheTextOfSavedReplies(boolean ephemeral) {
+        if (ephemeral) {
+            ingest(0, 8, null, ephemeralText(0, 1, "msg-0", "0a"), ephemeralText(0, 2, "msg-0", "0b"),
+                    toolCall(8), ephemeralText(8, 3, "msg-1", "1a"));
+        } else {
+            ingest(0, 9, null, text(1, "0a"), text(2, "0b"), toolCall(8), text(9, "1a"));
+        }
+        assertThat(deltaTexts()).containsExactly("0a", "0b", "1a");
+
+        store.retractContinuationOutput(TENANT, sessionId, turn.turnId(), OWNER, WRITER, EPOCH, 6);
+
+        assertThat(deltaTexts()).containsExactly("0a", "0b", "");
+        store.materializeNextBatch(TENANT, sessionId, 100);
+        assertThat(store.findMessagePage(TENANT, sessionId, null, 100, false).items().stream()
+                .filter(item -> "assistant".equals(item.role())).flatMap(item -> item.content().stream())
+                .map(part -> part.text())).containsExactly("0a0b");
+    }
+
+    @Test
+    void handsACancellingTurnOverToo() {
+        committed.set(1);
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
+        ingest(0, 1, ManagedSessionStoreModels.INGEST_END_HANDED_OVER, text(1, "a"));
+
+        TurnRecord released = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(released.status()).isEqualTo("CANCELLING");
+        assertThat(released.dispatchOwner()).isNull();
+    }
+
+    @Test
+    void refusesAHandOverBeforeTheJournalIsDrained() {
+        committed.set(5);
+        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_HANDED_OVER, text(1, "a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getDetails()).containsEntry("reason", "journal_behind"));
         assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().dispatchOwner())
                 .isEqualTo(OWNER);
     }
@@ -1101,6 +1152,15 @@ class HarnessEventIngestTest {
         }
     }
 
+    private void assertHandedOver() {
+        TurnRecord released = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(released.status()).isEqualTo("RUNNING");
+        assertThat(released.errorCode()).isNull();
+        assertThat(released.dispatchOwner()).isNull();
+        assertThat(eventCount("stream.reconciled")).isEqualTo(1);
+        assertThat(store.findDispatchable(10)).anyMatch(target -> target.turnId().equals(turn.turnId()));
+    }
+
     private int eventCount(String type) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ? AND session_id = ?"
                 + " AND turn_id = ? AND event_type = ?", Integer.class, TENANT, sessionId, turn.turnId(), type);
@@ -1124,6 +1184,12 @@ class HarnessEventIngestTest {
 
     private IngestReceipt ingest(IngestEventsRequest request) {
         return ingest.ingest(TENANT, sessionId, "t".repeat(32), request);
+    }
+
+    private Map<String, Object> toolCall(long id) {
+        return envelope(id, "session_update", turn.promptId(), Map.of("update", Map.of(
+                "sessionUpdate", "tool_call", "toolCallId", "call-" + id, "name", "read_file",
+                "status", "completed")));
     }
 
     private Map<String, Object> text(long id, String text) {

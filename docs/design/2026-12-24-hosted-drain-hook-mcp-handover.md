@@ -49,7 +49,7 @@ The Hook and MCP objects stop counting as held in the check of `releaseIdleOwner
 
 - a pending Hook operation (`hooks.hasPendingOperations`);
 - a pending MCP operation or an unsettled MCP configuration;
-- MCP on a public Shell profile under lifecycle protocol 1, which idle suspension also excludes.
+- MCP on a public Shell profile under lifecycle protocol 1, which idle suspension also excludes. [2026-12-25-hosted-step-handover](2026-12-25-hosted-step-handover.md) removes this term.
 
 Every other term stays as it is. The `heldResources` counter that the instance reports is unchanged: a Session that is still attached still holds its owners.
 
@@ -94,7 +94,7 @@ In the prototype, with one owner taking 2 s to close, a second Session was hande
 
 - An idle Session with Hooks, and one with MCP servers, is released. Its owner closes before the Store is asked to quiesce, and the instance reaches `DRAINED`.
 - A pending Hook operation, a pending MCP operation and an unsettled MCP configuration each keep the Session attached with its owner untouched. Once the work settles, the Session is released.
-- A Session with MCP on a public Shell profile under lifecycle protocol 1 stays attached.
+- A Session with MCP on a public Shell profile under lifecycle protocol 1 stays attached. Since [2026-12-25-hosted-step-handover](2026-12-25-hosted-step-handover.md) it is released.
 - After a failed close the Session stays attached, refuses requests, and is released by a later pass.
 - When only the placement release fails, it is repeated with the same request and the owner is not closed again.
 - While one owner is still closing, another idle Session is released, and so is one whose work settles only during that time.

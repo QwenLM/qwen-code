@@ -93,18 +93,20 @@ sweep_cache() {
   local other_limit=$((max_entries > 1 ? max_entries - 1 : 0))
   local kept_others=0
   local file
-  for file in "${archives[@]}"; do
-    local base
-    base="$(basename -- "${file}")"
-    if [[ "${base}" == "${keep_archive}" ]]; then
-      continue
-    fi
-    if (( kept_others < other_limit )); then
-      kept_others=$((kept_others + 1))
-    else
-      rm -f -- "${file}" 2>/dev/null || true
-    fi
-  done
+  if (( ${#archives[@]} > 0 )); then
+    for file in "${archives[@]}"; do
+      local base
+      base="$(basename -- "${file}")"
+      if [[ "${base}" == "${keep_archive}" ]]; then
+        continue
+      fi
+      if (( kept_others < other_limit )); then
+        kept_others=$((kept_others + 1))
+      else
+        rm -f -- "${file}" 2>/dev/null || true
+      fi
+    done
+  fi
 }
 
 commit_to_cache() {
@@ -193,6 +195,7 @@ case "${mode}" in
     # Fast path: atomic rename makes a verified cache entry readable without locking.
     if is_verified_file "${target}" "${expected_sha256}"; then
       touch -- "${target}" 2>/dev/null || true
+      sweep_cache "${expected_sha256}"
       if stage_archive "${target}" "${archive_path}"; then
         echo "Host-local release build cache HIT (fast path): ${target}"
         emit_cache_hit 'true'

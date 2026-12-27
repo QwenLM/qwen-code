@@ -458,6 +458,22 @@ class DecisionStore {
   }
 }
 
+export function isInboxDecisionKnownUnavailable(client: DaemonClient): boolean {
+  const scopes = stores.get(client);
+  if (!scopes || scopes.size === 0) return false;
+  let sawKnown = false;
+  for (const store of scopes.values()) {
+    if (store.snapshot.available) return false;
+    if (
+      store.snapshot.reason === 'off' ||
+      store.snapshot.reason === 'unsupported'
+    ) {
+      sawKnown = true;
+    }
+  }
+  return sawKnown;
+}
+
 export function syncInboxDecisionCase(
   client: DaemonClient,
   item: DaemonInboxCase,

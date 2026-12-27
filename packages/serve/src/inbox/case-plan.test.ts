@@ -3,12 +3,10 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, expect, it, vi } from 'vitest';
 import * as model from './conversation-model.js';
 import { planInboxCase, type InboxCasePlanInput } from './case-plan.js';
 import { matchInboxPolicies } from './policy.js';
-
 const dispatch = {
   action: 'dispatch_playbook',
   playbookId: 'investigate_pr_ci',
@@ -101,7 +99,6 @@ function fixture(): InboxCasePlanInput {
 afterEach(() => {
   vi.restoreAllMocks();
 });
-
 it.each(['openai', 'anthropic', 'gemini'] as const)(
   'requires normal %s termination even for valid JSON',
   async (protocol) => {
@@ -142,7 +139,30 @@ it.each(['openai', 'anthropic', 'gemini'] as const)(
     expect(fetcher).toHaveBeenCalledTimes(2);
   },
 );
-
+it('stops planning a verified ready review when archiving is turned off', async () => {
+  const input = fixture();
+  const kind = 'pr_ready_to_merge';
+  const choice = { action: 'complete_case' } as const;
+  const run = vi
+    .spyOn(model, 'completeInboxDecision')
+    .mockResolvedValue(JSON.stringify({ ...reply, choice }));
+  input.facts = [{ event: { ...event, kind }, evidence }];
+  input.archiveReview = true;
+  input.verifiedComplete = true;
+  input.eligible = [choice];
+  input.settings.policies = [
+    {
+      ...policy,
+      eventKinds: ['pr_attention', kind],
+      allowedActions: [choice.action, 'archive_session'],
+    },
+  ];
+  input.settings.session.archive = 'on_completion';
+  expect((await planInboxCase(input)).state).toBe('ready');
+  input.settings.session.archive = 'never';
+  expect((await planInboxCase(input)).state).toBe('awaiting_user');
+  expect(run).toHaveBeenCalledTimes(1);
+});
 it('does not send knowledge after the runtime changes', async () => {
   const run = vi
     .spyOn(model, 'completeInboxDecision')
@@ -155,7 +175,6 @@ it('does not send knowledge after the runtime changes', async () => {
   expect(await pending).not.toHaveProperty('decision');
   expect(run).not.toHaveBeenCalled();
 });
-
 it('offers only the intersection and binds the selected option locally', async () => {
   const run = vi
     .spyOn(model, 'completeInboxDecision')
@@ -179,7 +198,6 @@ it('offers only the intersection and binds the selected option locally', async (
   expect(prompt).toContain('local');
   expect(prompt).not.toMatch(/private|defer|target/);
 });
-
 it('intersects restrictions across events and caps unmatched events at assist', () => {
   const { settings, facts } = fixture();
   settings.policies = [
@@ -198,13 +216,13 @@ it('intersects restrictions across events and caps unmatched events at assist', 
       { event: { ...event, id: 'other', kind: 'turn_completed' } },
     ])?.mode,
   ).toBe('assist');
-  expect(
-    matchInboxPolicies(settings, [
-      { event: { ...event, version: 'stale' }, evidence },
-    ])?.policyIds,
-  ).toEqual([]);
+  const unmatched = matchInboxPolicies(settings, [
+    { event: { ...event, version: 'stale' }, evidence },
+  ]);
+  expect(unmatched?.policyIds).toEqual([]);
+  expect(unmatched?.mode).toBe('off');
+  expect(unmatched?.allows(dispatch.action, dispatch.playbookId)).toBe(false);
 });
-
 it('does not call the model for conflicts, missing authority or missing evidence', async () => {
   const run = vi
     .spyOn(model, 'completeInboxDecision')
@@ -248,6 +266,7 @@ it('does not call the model for conflicts, missing authority or missing evidence
     },
     { trustedProject: () => undefined },
     { model: () => undefined },
+    { settings: { ...settings, policies: [] } },
     {
       eligible: [
         { action: 'create_session' },
@@ -264,7 +283,6 @@ it('does not call the model for conflicts, missing authority or missing evidence
     );
   expect(run).not.toHaveBeenCalled();
 });
-
 it.each([
   'not json',
   JSON.stringify({ ...reply, prompt: 'extra' }),
@@ -286,7 +304,6 @@ it.each([
     policyIds: ['ci'],
   });
 });
-
 it('never promotes observe, unmatched, revoked or failed calls to ready', async () => {
   const run = vi
     .spyOn(model, 'completeInboxDecision')
@@ -299,10 +316,12 @@ it('never promotes observe, unmatched, revoked or failed calls to ready', async 
   });
   input.settings.mode = 'automatic';
   input.settings.policies = [];
-  expect(await planInboxCase(input)).toMatchObject({
+  run.mockClear();
+  expect(await planInboxCase(input)).toEqual({
     state: 'awaiting_user',
-    decision: dispatch,
+    policyIds: [],
   });
+  expect(run).not.toHaveBeenCalled();
   run.mockRejectedValueOnce(new Error('offline'));
   expect(await planInboxCase(fixture())).not.toHaveProperty('decision');
   const controller = new AbortController();

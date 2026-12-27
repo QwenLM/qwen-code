@@ -21,6 +21,8 @@ export const HOSTED_LIFECYCLE_V2_PROFILES_ENV =
 export const HOSTED_HARNESS_WORK_URL_ENV = 'QWEN_MANAGED_HARNESS_WORK_URL';
 export const HOSTED_PACKAGE_PREPARATION_PREFIX =
   '/internal/hosted-harness/v1/managed-packages';
+export const HOSTED_SESSION_IMPORT_PREFIX = '/internal/hosted-session-imports';
+export const HOSTED_SESSION_IMPORT_FEATURE = 'hosted-session-import/1';
 const LIFECYCLE_V2_PROFILES = [
   CONFINED_SHELL_PROFILE,
   'hosted-workspace-files/1',
@@ -113,6 +115,7 @@ export function createHostedHarnessContract(
                   'holder-channel/1',
                   'first-placement/1',
                   'managed-package-preparation-link/1',
+                  HOSTED_SESSION_IMPORT_FEATURE,
                   'boot-lease/1',
                 ]
               : []),

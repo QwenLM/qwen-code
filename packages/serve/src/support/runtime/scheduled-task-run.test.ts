@@ -43,6 +43,12 @@ describe('scheduled task run metadata', () => {
       triggeredAt: 123,
       gate: './probe.sh --gate',
     };
+    const unknown = buildScheduledTaskRunPrompt({
+      ...base,
+      trigger: 'manual',
+      workspaceTZ: 'Invalid/Zone',
+    });
+    expect(unknown).toContain('Schedule: */2 * * * *\n');
     const manual = buildScheduledTaskRunPrompt({ ...base, trigger: 'manual' });
     expect(manual).toContain('Trigger: manual');
     expect(

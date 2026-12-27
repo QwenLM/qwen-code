@@ -26,6 +26,7 @@ import type { AnyDeclarativeTool, MediaPolicyToolDescriptor } from './tools.js';
 import { CHARS_PER_TOKEN } from '../services/tokenEstimation.js';
 
 import { McpClientManager } from './mcp-client-manager.js';
+import type { McpTransportPool } from './mcp-transport-pool.js';
 import {
   getAllMCPServerStatuses,
   MCPServerStatus,
@@ -465,6 +466,9 @@ describe('ToolRegistry', () => {
       const uri = 'ui://qwen-code-generated-ui/view-v1.html';
       const bootstrap = new Config(baseConfigParams);
       let enabled = true;
+      vi.spyOn(config, 'getMcpTransportPool').mockReturnValue({
+        connectionOf: () => undefined,
+      } as unknown as McpTransportPool);
       vi.spyOn(config, 'isBundledGeneratedUiServer').mockImplementation(
         (name) => name === 'generated-ui',
       );

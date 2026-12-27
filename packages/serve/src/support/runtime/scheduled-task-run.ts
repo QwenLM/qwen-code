@@ -83,8 +83,18 @@ export function buildGatedManualRunPrompt(
 }
 
 // cronParser matches the scheduler process's local Date fields.
-export function schedulerTimeZone(): string | undefined {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+export function schedulerTimeZone(workspaceTZ?: string): string | undefined {
+  // An ACP child can inherit a workspace-specific TZ. Never mutate the daemon
+  // environment or substitute its zone for an unrecognized override.
+  try {
+    return (
+      Intl.DateTimeFormat(undefined, {
+        timeZone: workspaceTZ,
+      }).resolvedOptions().timeZone || undefined
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 export function buildScheduledTaskRunPrompt(input: {
@@ -94,12 +104,13 @@ export function buildScheduledTaskRunPrompt(input: {
   prompt: string;
   triggeredAt: number;
   trigger: 'scheduled' | 'manual';
+  workspaceTZ?: string;
   /** The task's gate; a manual run asks the model to run it first. */
   gate?: string;
 }): string {
   const name = cleanMetadataLine(input.name ?? input.id) || input.id;
   const cron = cleanMetadataLine(input.cron);
-  const zone = schedulerTimeZone();
+  const zone = schedulerTimeZone(input.workspaceTZ);
   const body =
     input.gate && input.trigger === 'manual'
       ? buildGatedManualRunPrompt(input.gate, input.prompt)
