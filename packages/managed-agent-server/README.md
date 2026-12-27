@@ -2163,6 +2163,15 @@ running Hooks or connecting MCP; complex authored Shell expressions are checked
 when their approved invocation executes. Argument placeholders inside nested Shell
 substitution, backticks or heredocs are rejected explicitly.
 
+HTTP Hooks refuse private, link-local and shared (100.64.0.0/10) addresses by
+default, and a refused package Hook counts as failed and blocks the action it
+guards. If your Hook service is on an internal network, start the Worker with
+`QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true`. This applies to every HTTP Hook on
+that Worker, whoever published it, so limit what the Worker can reach with your
+network policy. Cloud metadata endpoints stay refused. A local-process Worker takes
+the variable from the server process and an external Worker from its own
+environment; an SSH Worker does not support it.
+
 See the linked [English design](../../docs/design/2026-10-24-managed-extension-packages.md)
 and [Chinese design](../../docs/design/2026-10-24-managed-extension-packages.zh-CN.md).
 Local focused tests, macOS developer receipts and the existing Linux static-extension

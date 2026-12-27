@@ -265,6 +265,15 @@ replacement Hook owner identifies that execution.
 HTTP uses native URL/DNS, credential-variable and timeout policy. Redirects are
 refused. The Runtime URL allowlist uses the same allowed-variable interpolation
 as the HTTP runner; internal secrets and native SSRF checks remain enforced.
+Those checks refuse private, link-local and shared (100.64.0.0/10) addresses. A
+deployment whose Hook service is on an internal network starts the Worker with
+`QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true`, the counterpart of the CLI's
+`security.allowPrivateNetworkHooks`. It covers every HTTP Hook on that Worker,
+including those of packages that a Workspace operator published, so the network
+policy of the Worker decides what they can reach. Cloud metadata endpoints stay
+refused. The switch is an environment variable because the Worker loads no
+settings. An SSH Worker drops all `QWEN_MANAGED_*` variables at startup, so the
+switch has no effect there.
 A local runner-construction failure before dispatch is a settled failure
 under the saved fail policy. A received failure response can settle; a lost response after sending
 remains unknown and cannot be retried automatically. Hook outputs are bounded.
