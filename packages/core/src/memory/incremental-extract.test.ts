@@ -570,20 +570,18 @@ describe('incremental memory extraction', () => {
   });
 
   it.each([
-    ['Unless the release is cancelled, use green.', false],
-    ["Unless tests pass, don't push.", true],
-    ['Only if approved, invoices are due on Monday.', true],
-    ['Unless the release is cancelled, invoices are due on Monday.', true],
-  ])(
-    'checks the subject of the whole exception: %s',
-    async (exception, write) => {
-      await ask(change.fact + ' ' + exception);
-      expect(mocks.run).toHaveBeenCalledTimes(write ? 1 : 0);
-    },
-  );
+    "Unless tests pass, don't push.",
+    'Only if approved, invoices are due on Monday.',
+    'Unless the release is cancelled, invoices are due on Monday.',
+  ])('checks the subject of the whole exception: %s', async (exception) => {
+    await ask(change.fact + ' ' + exception);
+    expect(mocks.run).toHaveBeenCalledOnce();
+  });
 
   it.each([
     'Only if approved, switch to orange.',
+    'Unless the release is cancelled, use green.',
+    'Unless the release is cancelled, notify the team.',
     'Only if explicitly approved, use green.',
     'Unless explicitly approved, use green.',
     '旧规则作废。',
@@ -592,6 +590,33 @@ describe('incremental memory extraction', () => {
     'hands an ambiguous reference to the legacy extractor: %s',
     async (next) => {
       expect(await ask(change.fact + ' ' + next)).toBeUndefined();
+      expect(mocks.run).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['除非发布取消，改用绿色。', '除非发布取消，通知团队。'])(
+    'hands the entire batch to legacy for an ambiguous consequence: %s',
+    async (next) => {
+      const fact = '每次发布都必须使用蓝色检查单。';
+      mocks.predict.mockResolvedValueOnce({
+        changes: [{ ...change, fact, evidence: '必须使用' }],
+      });
+      expect(await ask(fact + next)).toBeUndefined();
+      expect(mocks.run).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['该规则已不再适用。', '该要求已作废。', '该规则已经不再适用。'])(
+    'skips a rule explicitly revoked by the following statement: %s',
+    async (next) => {
+      const fact = '以前请把日志发我看下。';
+      mocks.predict.mockResolvedValueOnce({
+        changes: [{ ...change, fact, evidence: '日志' }],
+      });
+      expect(await ask(fact + next)).toMatchObject({
+        extractorEngaged: true,
+        touchedTopics: [],
+      });
       expect(mocks.run).not.toHaveBeenCalled();
     },
   );

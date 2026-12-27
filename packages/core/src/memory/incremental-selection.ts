@@ -201,6 +201,7 @@ export function omitsQualification(
     splitSentences,
   );
   const alternatives: string[] = [];
+  const elidedConsequences: string[] = [];
   const revoked = revocation.exec(
     following.find((s) => s.trim())?.trim() ?? '',
   );
@@ -208,7 +209,7 @@ export function omitsQualification(
     const subject = revoked[2]
       .split(/\b(?:is|was|has been)\b/iu, 1)[0]
       .replace(
-        /\b(?:old|previous|rule|policy|practice|requirement)\b|(?:的|规则|要求|做法|已经)/giu,
+        /\b(?:old|previous|rule|policy|practice|requirement)\b|(?:的|规则|要求|做法|已经?)/giu,
         ' ',
       )
       .trim();
@@ -248,11 +249,12 @@ export function omitsQualification(
         )
       )
         return 'needs_context';
-      alternatives.push(hasSubject ? clause : text);
+      if (hasSubject) alternatives.push(clause);
+      else elidedConsequences.push(text);
     } else if (/\bmay\s+\p{L}|\binstead\b|(?:暂停|延后)/iu.test(text))
       alternatives.push(text);
   }
-  if (!alternatives.length) return false;
+  if (!alternatives.length && !elidedConsequences.length) return false;
   const terms = (text: string) =>
     Array.from(wordSegmenter.segment(text.toLowerCase()))
       .filter(
@@ -261,9 +263,10 @@ export function omitsQualification(
       )
       .map(({ segment }) => segment.replace(/([a-z])(?:ed|s)$/u, '$1'));
   const subject = new Set(terms(fact));
-  return alternatives.some((text) =>
-    terms(text).some((word) => subject.has(word)),
-  );
+  const overlaps = (text: string) =>
+    terms(text).some((word) => subject.has(word));
+  if (elidedConsequences.some(overlaps)) return 'needs_context';
+  return alternatives.some(overlaps);
 }
 
 const commonWords = new Set(
