@@ -912,6 +912,45 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
+    void aRenameWithoutALiveHolderLeavesTheClaimDemandAlone() {
+        var h2 = h2PlacementStore();
+        h2.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                + " VALUES ('tenant', 'fresh', 'qwen-code', 1, 1), ('tenant', 'waiting', 'qwen-code', 1, 1)");
+        // A Turn already waits for the second Session.
+        h2.jdbc().update("UPDATE ma_session SET harness_claim_requested_at = 5 WHERE session_id = 'waiting'");
+        var leaf = leaf();
+        try (var pool = pool(h2.placements(), leaf)) {
+            pool.rename("tenant", "fresh", "title", 1);
+            pool.rename("tenant", "waiting", "title", 1);
+
+            verify(leaf, never()).rename(anyString(), anyString(), anyString(), anyLong());
+            assertThat(h2.placements().findClaimCandidates(10))
+                    .extracting(candidate -> candidate.placement().sessionId()).containsExactly("waiting");
+            assertThat(h2.jdbc().queryForObject("SELECT harness_claim_requested_at FROM ma_session"
+                    + " WHERE session_id = 'waiting'", Long.class)).isEqualTo(5);
+        }
+    }
+
+    @Test
+    void aRenameReachesTheLiveHolder() {
+        var placements = placementStore();
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        var held = new Placement("tenant", "session", "workspace", "b", channelClient.capabilities().getBootId(), 3,
+                "ACTIVE");
+        doReturn(new Holder(held, true, true)).when(placements).holder("tenant", "session");
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(placements, channelLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+
+            pool.rename("tenant", "session", "title", 7);
+            verify(channelLeaf).rename("tenant", "session", "title", 7);
+        }
+    }
+
+    @Test
     void clientFilesCapabilityFollowsTheSessionsProfile() {
         var leaf = leaf();
         var session = new SessionRecord("tenant", "session", "qwen-code", "title", "ACTIVE",
