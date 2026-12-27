@@ -93,9 +93,17 @@ function Preferences({
   const resetToken = draftController?.resetToken;
   const dismissedStaleKeysRef = useRef(new Set<string>());
   const autoDraftStaleKeyRef = useRef<string | undefined>(undefined);
-  const localForStale = workspaceId ? snapshot?.workspace : snapshot?.user;
+  const snapshotScopeRef = useRef<string | undefined>(undefined);
+  const snapshotMatchesScope =
+    snapshot !== undefined && snapshotScopeRef.current === workspaceId;
+  const snapshotForStale = snapshotMatchesScope ? snapshot : undefined;
+  const localForStale = workspaceId
+    ? snapshotForStale?.workspace
+    : snapshotForStale?.user;
   const staleLocalModel = localForStale?.reasoningEffort
-    ? snapshot?.models.find((item) => item.modelId === localForStale.modelId)
+    ? snapshotForStale?.models.find(
+        (item) => item.modelId === localForStale.modelId,
+      )
     : undefined;
   const staleLocalKey =
     localForStale?.reasoningEffort &&
@@ -171,12 +179,14 @@ function Preferences({
     const controller = new AbortController();
     const { signal } = controller;
     setStatus('loading');
+    snapshotScopeRef.current = undefined;
     setSnapshot(undefined);
     setDraft(undefined);
     void api.query(workspaceId ? { workspaceId } : {}, { signal }).then(
       (result) => {
         if (signal.aborted) return;
         supportedRef.current = true;
+        snapshotScopeRef.current = workspaceId;
         setSnapshot(result);
         setStatus('ready');
       },
@@ -193,7 +203,14 @@ function Preferences({
     return () => controller.abort();
   }, [api, workspaceId, retry]);
   useEffect(() => {
-    if (!snapshot || draft !== undefined || !staleLocalKey) return;
+    if (
+      !snapshot ||
+      snapshotScopeRef.current !== workspaceId ||
+      draft !== undefined ||
+      !staleLocalKey
+    ) {
+      return;
+    }
     if (dismissedStaleKeysRef.current.has(staleLocalKey)) return;
     const local = workspaceId ? snapshot.workspace : snapshot.user;
     if (!local) return;
@@ -241,6 +258,7 @@ function Preferences({
         },
         {},
       );
+      snapshotScopeRef.current = workspaceId;
       setSnapshot(result);
       autoDraftStaleKeyRef.current = undefined;
       setDraft(undefined);

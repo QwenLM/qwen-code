@@ -19324,14 +19324,16 @@ export function App({
           (entry) => entry.cwd === canonicalCwd,
         );
         if (added?.trusted) {
-          await runOrBlock<Promise<void>>(
-            () =>
-              switchWorkspace(
-                added.primary ? undefined : added.cwd,
-                acceptedWorkspaces,
-              ),
-            Promise.resolve(),
-          );
+          const switchAction = () =>
+            switchWorkspace(
+              added.primary ? undefined : added.cwd,
+              acceptedWorkspaces,
+            );
+          if (connectionRef.current.sessionId) {
+            await runOrBlock<Promise<void>>(switchAction, Promise.resolve());
+          } else {
+            await switchAction();
+          }
         }
         return capabilities !== undefined;
       } catch (error) {
@@ -19578,14 +19580,16 @@ export function App({
           (entry) => entry.cwd === committedCwd,
         );
         if (added?.trusted) {
-          await runOrBlock<Promise<void>>(
-            () =>
-              switchWorkspace(
-                added.primary ? undefined : added.cwd,
-                acceptedWorkspaces,
-              ),
-            Promise.resolve(),
-          );
+          const switchAction = () =>
+            switchWorkspace(
+              added.primary ? undefined : added.cwd,
+              acceptedWorkspaces,
+            );
+          if (connectionRef.current.sessionId) {
+            await runOrBlock<Promise<void>>(switchAction, Promise.resolve());
+          } else {
+            await switchAction();
+          }
         }
         committedScratchCwdRef.current = undefined;
         setScratchOutcome('clear');
