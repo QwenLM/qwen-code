@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { serializeRowsAsTsv } from '../artifacts/delimited-table-parser';
+import { resultSelection } from '../table-selection/result';
+import { TableSelectionAction } from '../table-selection/TableSelectionAction';
 import { Button } from '../ui/button';
 import { type DataResult, resultTsv, spreadsheetCell } from './data-result';
 import { dataResultMessages } from './data-result-messages';
@@ -215,6 +217,12 @@ export function DataResultCard({
                 {labels[key]}
               </Button>
             ),
+        )}
+        {view === 'rows' && rows.length > 0 && (
+          <TableSelectionAction
+            key={original}
+            selection={resultSelection(result)}
+          />
         )}
         {view !== 'original' && (
           <CopyResult
