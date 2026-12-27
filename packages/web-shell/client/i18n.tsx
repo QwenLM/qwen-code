@@ -779,7 +779,7 @@ const EN: Messages = {
         'gitMode.worktreeBaseRefLabel': 'Base ref',
         'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
         'gitMode.worktreeHint':
-          'Optional — empty base uses current HEAD; empty branch stays detached',
+          'Leave the base blank to select it automatically, or enter HEAD for the current commit. Leave the branch blank for a detached checkout.',
         'gitMode.confirmWorktree': 'Create worktree',
       }),
   'gitMode.resetToCurrent': 'Reset to current branch',
