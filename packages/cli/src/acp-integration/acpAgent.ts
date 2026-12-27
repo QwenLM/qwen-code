@@ -5511,7 +5511,7 @@ class QwenAgent implements Agent {
           }
           // Settle pending exits before close() stops accepting writes.
           const config = session.getConfig();
-          config.getBackgroundShellRegistry().settlePendingExits();
+          config.getBackgroundShellRegistry?.()?.settlePendingExits?.();
 
           let closeError: unknown;
           try {
