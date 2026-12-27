@@ -9,6 +9,7 @@ import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { getDaemonToken, isPageOriginDaemon } from '../../../config/daemon';
 import { createDaemonRestRequest } from '../../../daemon/rest-request.js';
 import type { WebShellLanguage } from '../../../i18n';
+import { getManagedClientId } from '../managed-session-storage';
 import { hasManagedAppMarker } from '../../../utils/managed-app-marker';
 import type { WorkspaceSelectorMenuItem } from '../../WorkspaceSelector';
 import type { AddWorkspaceRemoteWorkerTarget } from '../../dialogs/AddWorkspaceDialog';
@@ -17,6 +18,7 @@ import type {
   ManagedAgentWorkspace,
 } from '../managed-agent-provider';
 import {
+  hasWorkerWorkspaceContext,
   usePersonalWorkerCatalogController,
   type PersonalWorkerCatalogValue,
 } from './PersonalWorkerCatalogProvider';
@@ -31,7 +33,6 @@ import {
 import {
   formatPersonalWorkerBadgeText,
   formatPersonalWorkerTooltip,
-  isPersonalWorkerWorkspaceId,
 } from './personal-worker-workspace-meta';
 import type { WorkerGatewayNode } from './worker-gateway-client';
 import { getWorkerWorkspaceMessages } from './worker-workspace-messages';
@@ -48,6 +49,7 @@ export interface AppPersonalWorkerBridgeOptions {
 }
 
 export interface AppPersonalWorkerBridge {
+  readonly managedAgentProvider?: ManagedAgentProvider;
   readonly catalog: PersonalWorkerCatalogValue;
   readonly localExecutionBadge?: string;
   readonly pendingBindWorkerNode: WorkerGatewayNode | null;
@@ -111,13 +113,10 @@ export function useAppPersonalWorkerBridge({
   }, [catalog.scopeKey, clientAvailable]);
 
   const workerCopy = getWorkerWorkspaceMessages(selectedLanguage);
-  const hasAnyPersonalWorkerContext =
-    catalog.hasPersonalWorkerContext ||
-    Boolean(
-      managedWorkspaces?.some((item) =>
-        isPersonalWorkerWorkspaceId(item.workspaceId),
-      ),
-    );
+  const hasAnyPersonalWorkerContext = hasWorkerWorkspaceContext(
+    catalog,
+    managedWorkspaces,
+  );
 
   const getAddWorkspaceRemoteWorkerTarget = useCallback(
     (
@@ -222,6 +221,7 @@ export function useAppPersonalWorkerBridge({
 
   return {
     catalog,
+    managedAgentProvider,
     localExecutionBadge: hasAnyPersonalWorkerContext
       ? workerCopy.localBadge
       : undefined,
@@ -290,6 +290,16 @@ export function AppPersonalWorkerBindDialog({
       }}
       node={bridge.pendingBindWorkerNode}
       client={bridge.catalog.client}
+      managedBinding={
+        bridge.managedAgentProvider?.workspaceBinding
+          ? {
+              binding: bridge.managedAgentProvider.workspaceBinding,
+              clientId: getManagedClientId(
+                bridge.managedAgentProvider.storageKey,
+              ),
+            }
+          : undefined
+      }
       returnFocusRef={returnFocusRef}
       onWorkspaceCreated={(boundWorkspace) => {
         bridge.catalog.notifyWorkspaceBound(boundWorkspace);

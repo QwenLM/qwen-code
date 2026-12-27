@@ -17,6 +17,7 @@ import { ManagedSessionsPage } from './ManagedSessionsPage';
 import { ManagedGatewayContext } from './ManagedStandaloneSidebar';
 import type { ManagedSidebarSnapshot } from './managed-sidebar-bridge';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
+import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import {
   PersonalWorkerCatalogContext,
@@ -523,172 +524,169 @@ describe('Unified Local vs Remote Worker Workspace UX', () => {
     },
   );
 
-  it('hands off from WorkspaceBindingCreator to WorkerWorkspaceBindDialog with real /v1/personal-workers/probe-directory (S2) and clears stale bind state when deactivated (C5)', async () => {
-    const macNode = makeWorkerNode();
-    const createdRemoteRecord = makePersonalWorkspace({
-      workspaceId: 'pw_1122334455667788',
-      canonicalRoot: '/Users/wenshao/git/fastjson2',
-      displayName: 'fastjson2',
-    });
-    const localWs: ManagedAgentWorkspace = {
-      workspaceId: 'ws_local_1',
-      displayName: 'fastjson2',
-      state: 'active',
-      canCreateSession: true,
-    };
+  it.each(['success', 'missing', 'denied', 'directory picker'])(
+    'verifies remote workspace before selecting it (%s)',
+    async (scenario) => {
+      const createdRemoteRecord = makePersonalWorkspace();
+      const localWs: ManagedAgentWorkspace = {
+        workspaceId: 'ws_local_1',
+        displayName: 'fastjson2',
+        state: 'active',
+        canCreateSession: true,
+      };
 
-    const request = vi.fn<WorkerGatewayRequester>(async (path, init) => {
-      if (path.split('?')[0] === '/v1/personal-workers/nodes') {
-        return jsonResponse({ nodes: [macNode] });
-      }
-      if (
-        path === '/v1/personal-workers/workspaces' &&
-        (!init?.method || init.method === 'GET')
-      ) {
-        return jsonResponse({ workspaces: [] });
-      }
-      if (path === '/v1/personal-workers/probe-directory') {
-        return jsonResponse({
-          canonicalPath: '/Users/wenshao/git/fastjson2',
-          exists: true,
-          isDirectory: true,
-          allowed: true,
-        });
-      }
-      if (
-        path === '/v1/personal-workers/workspaces' &&
-        init?.method === 'POST'
-      ) {
-        return jsonResponse(createdRemoteRecord, 201);
-      }
-      return jsonResponse({}, 404);
-    });
-
-    const baseProvider = makeProvider(
-      [localWs],
-      [],
-      'provider:creator-handoff',
-    );
-    const provider: ManagedAgentProvider = {
-      ...baseProvider,
-      workspaceBinding: {
-        ...baseProvider.workspaceBinding!,
-        createSession: vi.fn(),
-      },
-    };
-    const onWorkspaceCreated = vi.fn();
-    const onSelectWorkspace = vi.fn();
-
-    const renderCreator = (active: boolean) =>
-      act(async () => {
-        root.render(
-          <WebShellPortalRootContext.Provider value={portal}>
-            <I18nProvider language="en">
-              <PersonalWorkerCatalogProvider
-                enabled
-                request={request}
-                managedProviderStorageKey={provider.storageKey}
-              >
-                <WorkspaceBindingCreator
-                  provider={provider}
-                  clientId="c1"
-                  interactive={active}
-                  workspaceCreationOpen={active}
-                  onCreated={vi.fn()}
-                  onSelectWorkspace={onSelectWorkspace}
-                  onWorkspaceCreated={onWorkspaceCreated}
-                />
-              </PersonalWorkerCatalogProvider>
-            </I18nProvider>
-          </WebShellPortalRootContext.Provider>,
-        );
+      const request = vi.fn<WorkerGatewayRequester>(async (path, init) => {
+        if (path.split('?')[0] === '/v1/personal-workers/nodes') {
+          return jsonResponse({ nodes: [makeWorkerNode()] });
+        }
+        if (path === '/v1/personal-workers/probe-directory') {
+          return jsonResponse({
+            canonicalPath: createdRemoteRecord.canonicalRoot,
+            exists: true,
+            isDirectory: true,
+            allowed: true,
+          });
+        }
+        if (path === '/v1/personal-workers/workspaces')
+          return init?.method === 'POST'
+            ? jsonResponse(createdRemoteRecord, 201)
+            : jsonResponse({ workspaces: [] });
+        return jsonResponse({}, 404);
       });
 
-    await renderCreator(true);
-    await flushMicrotasks();
+      const baseProvider = makeProvider([localWs]);
+      const provider: ManagedAgentProvider = {
+        ...baseProvider,
+        workspaceBinding: {
+          ...baseProvider.workspaceBinding!,
+          list: async () => ({
+            supported: true,
+            canCreateWorkspace: true,
+            canImportLocalDirectory: true,
+            defaultWorkspace: localWs,
+            data: [localWs],
+          }),
+          directories: vi.fn().mockResolvedValue({
+            root: '/tmp',
+            directories: [],
+            truncated: false,
+          }),
+          get: vi.fn(async (id: string) => {
+            if (id === localWs.workspaceId) return localWs;
+            if (scenario === 'missing')
+              throw new JavaManagedAgentHttpError(
+                404,
+                'workspace_not_found',
+                'gone',
+              );
+            return {
+              ...localWs,
+              workspaceId: id,
+              canCreateSession: scenario !== 'denied',
+            };
+          }),
+        },
+      };
+      const onWorkspaceCreated = vi.fn();
+      const onSelectWorkspace = vi.fn();
 
-    await act(async () => {
-      portal
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="workspace-target-remote-worker"]',
-        )
-        ?.click();
-    });
-    await act(async () => {
-      portal
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="workspace-remote-continue-bind"]',
-        )
-        ?.click();
-    });
-    await flushMicrotasks();
+      const renderCreator = (active: boolean) =>
+        act(async () => {
+          root.render(
+            <WebShellPortalRootContext.Provider value={portal}>
+              <I18nProvider language="en">
+                <PersonalWorkerCatalogProvider
+                  enabled
+                  request={request}
+                  managedProviderStorageKey={provider.storageKey}
+                >
+                  <WorkspaceBindingCreator
+                    provider={provider}
+                    clientId="c1"
+                    interactive={active}
+                    workspaceCreationOpen={active}
+                    onCreated={vi.fn()}
+                    onSelectWorkspace={onSelectWorkspace}
+                    onWorkspaceCreated={onWorkspaceCreated}
+                  />
+                </PersonalWorkerCatalogProvider>
+              </I18nProvider>
+            </WebShellPortalRootContext.Provider>,
+          );
+        });
 
-    const bindDialog = portal.querySelector(
-      '[data-testid="worker-workspace-bind-dialog"]',
-    )!;
-    expect(bindDialog).not.toBeNull();
-
-    // C5: deactivating creationInteractive clears stale bindWorkerNode cleanly.
-    await renderCreator(false);
-    await flushMicrotasks();
-    expect(
-      portal.querySelector('[data-testid="worker-workspace-bind-dialog"]'),
-    ).toBeNull();
-
-    // Re-open, probe via exact /v1/personal-workers/probe-directory URL, and submit.
-    await renderCreator(true);
-    await flushMicrotasks();
-    await act(async () => {
-      portal
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="workspace-target-remote-worker"]',
-        )
-        ?.click();
-    });
-    await act(async () => {
-      portal
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="workspace-remote-continue-bind"]',
-        )
-        ?.click();
-    });
-    await flushMicrotasks();
-
-    const pathInput = portal.querySelector<HTMLInputElement>(
-      'input[id="worker-workspace-path"]',
-    )!;
-    await act(async () => {
-      setInputValue(pathInput, '/Users/wenshao/git/fastjson2');
-    });
-
-    const probeBtn = Array.from(portal.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Probe directory'),
-    )!;
-    await act(async () => {
-      probeBtn.click();
-    });
-    await flushMicrotasks();
-
-    const activeBindDialog = portal.querySelector(
-      '[data-testid="worker-workspace-bind-dialog"]',
-    )!;
-    expect(
-      activeBindDialog.querySelector('[data-testid="directory-probe-result"]'),
-    ).not.toBeNull();
-    expect(activeBindDialog.querySelector('[role="alert"]')).toBeNull();
-
-    const submitBtn = activeBindDialog.querySelector<HTMLButtonElement>(
-      'button[type="submit"]',
-    )!;
-    expect(submitBtn.disabled).toBe(false);
-    await act(async () => {
-      submitBtn.click();
-    });
-    await flushMicrotasks();
-
-    expect(onWorkspaceCreated).toHaveBeenCalledWith('pw_1122334455667788');
-    expect(onSelectWorkspace).toHaveBeenCalledWith('pw_1122334455667788');
-  });
+      const click = async (selector: string) => {
+        const button = portal.querySelector<HTMLButtonElement>(selector)!;
+        expect(button.disabled).toBe(false);
+        await act(async () => button.click());
+        await flushMicrotasks();
+      };
+      const chooseRemote = async () => {
+        await click('[data-testid="workspace-target-remote-worker"]');
+        await click('[data-testid="workspace-remote-continue-bind"]');
+        expect(
+          portal.querySelector('[data-testid="worker-workspace-bind-dialog"]'),
+        ).not.toBeNull();
+      };
+      await renderCreator(true);
+      await flushMicrotasks();
+      if (scenario === 'success') {
+        await chooseRemote();
+        await renderCreator(false);
+        await flushMicrotasks();
+        expect(portal.querySelector('#worker-workspace-path')).toBeNull();
+        await renderCreator(true);
+        await flushMicrotasks();
+      }
+      if (scenario === 'directory picker') {
+        await click('[data-testid="managed-workspace-choose-directory"]');
+        expect(provider.workspaceBinding!.directories).toHaveBeenCalled();
+      }
+      await chooseRemote();
+      await act(async () => {
+        setInputValue(
+          portal.querySelector<HTMLInputElement>('#worker-workspace-path')!,
+          createdRemoteRecord.canonicalRoot,
+        );
+      });
+      await click('[data-testid="worker-directory-probe"]');
+      expect(
+        portal.querySelector('[data-testid="directory-probe-result"]'),
+      ).not.toBeNull();
+      await click('button[type="submit"]');
+      expect(request).toHaveBeenCalledWith(
+        '/v1/personal-workers/probe-directory',
+        expect.anything(),
+      );
+      expect(provider.workspaceBinding!.get).toHaveBeenCalledWith(
+        createdRemoteRecord.workspaceId,
+        expect.anything(),
+      );
+      if (scenario === 'missing' || scenario === 'denied') {
+        expect(onWorkspaceCreated).not.toHaveBeenCalled();
+        expect(onSelectWorkspace).not.toHaveBeenCalledWith(
+          createdRemoteRecord.workspaceId,
+        );
+        expect(portal.querySelector('[role="alert"]')).not.toBeNull();
+        expect(
+          portal.querySelector<HTMLInputElement>('#worker-workspace-path')
+            ?.value,
+        ).toBe(createdRemoteRecord.canonicalRoot);
+        expect(
+          portal.querySelector<HTMLButtonElement>('button[type="submit"]')
+            ?.disabled,
+        ).toBe(false);
+        return;
+      }
+      expect(onWorkspaceCreated).toHaveBeenCalledWith(
+        createdRemoteRecord.workspaceId,
+      );
+      expect(onSelectWorkspace).toHaveBeenCalledWith(
+        createdRemoteRecord.workspaceId,
+      );
+      expect(portal.querySelector('[role="dialog"]')).toBeNull();
+    },
+  );
 
   it('displays unmistakable Remote Worker vs Local badges in active Managed session headers (home and standalone layouts)', async () => {
     const macNode = makeWorkerNode();
@@ -986,10 +984,9 @@ describe('Unified Local vs Remote Worker Workspace UX', () => {
       });
       await flushMicrotasks();
 
-      const drainBtn = Array.from(host.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Drain'),
+      const drainBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="worker-toggle-drain"]',
       )!;
-      expect(drainBtn).toBeDefined();
       await act(async () => {
         drainBtn.click();
       });

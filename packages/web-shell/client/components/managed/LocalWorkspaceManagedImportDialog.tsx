@@ -37,11 +37,11 @@ import {
   type ManagedWorkspaceImportSidebarActions,
 } from './useLocalWorkspaceManagedImport';
 import type { ManagedAgentProvider } from './managed-agent-provider';
-import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
 import {
-  formatPersonalWorkerBadgeText,
-  isPersonalWorkerWorkspaceId,
-} from './compute-nodes/personal-worker-workspace-meta';
+  hasWorkerWorkspaceContext,
+  usePersonalWorkerCatalog,
+} from './compute-nodes/PersonalWorkerCatalogProvider';
+import { formatPersonalWorkerBadgeText } from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 import type { ToastTone } from '../ToastHost';
 
@@ -155,6 +155,10 @@ export function LocalWorkspaceManagedImportDialog({
   const [batchImporting, setBatchImporting] = useState(false);
 
   const personalWorkerCatalog = usePersonalWorkerCatalog();
+  const hasWorkerContext = hasWorkerWorkspaceContext(
+    personalWorkerCatalog,
+    managedWorkspaces,
+  );
   const workerCopy = useWorkerWorkspaceMessages();
 
   const [targetWorkspaceId, setTargetWorkspaceId] = useState<string>(
@@ -656,11 +660,6 @@ export function LocalWorkspaceManagedImportDialog({
                       const workerMeta = personalWorkerCatalog.getWorkspaceMeta(
                         ws.workspaceId,
                       );
-                      const hasWorkerContext =
-                        personalWorkerCatalog.hasPersonalWorkerContext ||
-                        managedWorkspaces.some((entry) =>
-                          isPersonalWorkerWorkspaceId(entry.workspaceId),
-                        );
                       const suffix = workerMeta
                         ? ` · ${formatPersonalWorkerBadgeText(workerMeta, workerCopy)}`
                         : hasWorkerContext

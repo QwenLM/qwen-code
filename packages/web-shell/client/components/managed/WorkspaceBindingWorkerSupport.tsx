@@ -14,23 +14,25 @@ import {
 } from 'react';
 import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
 import type { AddWorkspaceRemoteWorkerTarget } from '../dialogs/AddWorkspaceDialog';
-import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  hasWorkerWorkspaceContext,
+  usePersonalWorkerCatalog,
+} from './compute-nodes/PersonalWorkerCatalogProvider';
 import { WorkspaceExecutionPill } from './compute-nodes/PersonalWorkerWorkspaceBadge';
 import {
   RemoteWorkerGatewayHint,
   WorkspaceExecutionTargetSection,
   type WorkspaceExecutionTarget,
 } from './compute-nodes/WorkspaceExecutionTargetSection';
-import { WorkerWorkspaceBindDialog } from './compute-nodes/WorkerWorkspaceBindDialog';
+import {
+  WorkerWorkspaceBindDialog,
+  type WorkerWorkspaceBindDialogProps,
+} from './compute-nodes/WorkerWorkspaceBindDialog';
 import {
   formatPersonalWorkerBadgeText,
   formatPersonalWorkerTooltip,
-  isPersonalWorkerWorkspaceId,
 } from './compute-nodes/personal-worker-workspace-meta';
-import type {
-  PersonalWorkspaceRecord,
-  WorkerGatewayNode,
-} from './compute-nodes/worker-gateway-client';
+import type { WorkerGatewayNode } from './compute-nodes/worker-gateway-client';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 import { subscribeManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import type { ManagedAgentWorkspace } from './managed-agent-provider';
@@ -48,7 +50,10 @@ export interface WorkspaceBindingWorkerSupportOptions {
   readonly onCloseDirectoryPicker: () => void;
   readonly onCloseWorkspaceDialog: () => void;
   readonly onWorkspaceCreationOpenChange?: (open: boolean) => void;
-  readonly onBoundWorkspace: (workspace: PersonalWorkspaceRecord) => void;
+  readonly managedBinding: NonNullable<
+    WorkerWorkspaceBindDialogProps['managedBinding']
+  >;
+  readonly onBoundWorkspace: (workspace: ManagedAgentWorkspace) => void;
   readonly returnFocusRef?: RefObject<HTMLElement | null>;
   readonly inlinePersonalWorker?: {
     readonly nodes: readonly WorkerGatewayNode[];
@@ -77,6 +82,7 @@ export function useWorkspaceBindingWorkerSupport({
   onCloseDirectoryPicker,
   onCloseWorkspaceDialog,
   onWorkspaceCreationOpenChange,
+  managedBinding,
   onBoundWorkspace,
   returnFocusRef,
   inlinePersonalWorker,
@@ -102,6 +108,7 @@ export function useWorkspaceBindingWorkerSupport({
   // Clear stale bind dialog state when creation UI is deactivated or client disappears (C5, S2).
   useEffect(() => {
     setBindWorkerNode(null);
+    setSelectedNodeId('');
     setExecutionTarget('local');
   }, [catalog.scopeKey]);
 
@@ -133,9 +140,7 @@ export function useWorkspaceBindingWorkerSupport({
     }
   }, [workspaceDialogOpen, isCreationSurfaceOpen, showTargetSelector]);
 
-  const hasWorkerContext =
-    catalog.hasPersonalWorkerContext ||
-    items.some((entry) => isPersonalWorkerWorkspaceId(entry.workspaceId));
+  const hasWorkerContext = hasWorkerWorkspaceContext(catalog, items);
 
   const formatSelectItemSuffix = (workspaceId: string): string => {
     const meta = catalog.getWorkspaceMeta(workspaceId);
@@ -267,7 +272,10 @@ export function useWorkspaceBindingWorkerSupport({
   ) : null;
 
   const gatewayHintNode =
-    !inlinePersonalWorker && showGatewayHint ? (
+    showGatewayHint &&
+    !inlinePersonalWorker?.nodes.length &&
+    !inlinePersonalWorker?.error &&
+    !inlinePersonalWorker?.loading ? (
       <RemoteWorkerGatewayHint />
     ) : null;
 
@@ -284,10 +292,12 @@ export function useWorkspaceBindingWorkerSupport({
         node={bindWorkerNode}
         client={catalog.client}
         returnFocusRef={returnFocusRef}
-        onWorkspaceCreated={(workspace) => {
+        managedBinding={managedBinding}
+        onWorkspaceCreated={(workspace, verified) => {
+          if (!verified) return;
           catalog.notifyWorkspaceBound(workspace);
           setBindWorkerNode(null);
-          onBoundWorkspace(workspace);
+          onBoundWorkspace(verified);
         }}
       />
     ) : null;

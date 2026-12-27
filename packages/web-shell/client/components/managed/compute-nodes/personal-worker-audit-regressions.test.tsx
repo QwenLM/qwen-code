@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, useState } from 'react';
+import { act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
@@ -22,6 +22,11 @@ import {
 } from './AppPersonalWorkerBridge';
 import { formatPersonalWorkerBadgeText } from './personal-worker-workspace-meta';
 import { getWorkerWorkspaceMessages } from './worker-workspace-messages';
+import {
+  useManagedSidebarBridge,
+  type ManagedSidebarSnapshot,
+} from '../managed-sidebar-bridge';
+import type { ManagedAgentProvider } from '../managed-agent-provider';
 import { useWorkspaceBindingWorkerSupport } from '../WorkspaceBindingWorkerSupport';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
 import {
@@ -54,17 +59,24 @@ function SupportHarness({
     busy: false,
     managedModeLabel: 'Managed',
     onRefreshRevision: () => {},
-    onCloseDirectoryPicker: () => {},
     onCloseWorkspaceDialog: () => {},
+    onCloseDirectoryPicker: () => {},
+    managedBinding: {
+      binding: { get: vi.fn() } as NonNullable<
+        ManagedAgentProvider['workspaceBinding']
+      >,
+      clientId: 'test',
+    },
     onBoundWorkspace: () => {},
   });
   return (
     <div>
       <div data-testid="catalog-error">{catalog.error ?? ''}</div>
       <div data-testid="catalog-node-count">{catalog.nodes.length}</div>
-      <div data-testid="support-bind-open">
-        {String(support.bindDialogOpen)}
-      </div>
+      <div data-testid="catalog-loading">{String(catalog.loading)}</div>
+      <button data-testid="catalog-refresh" onClick={catalog.refresh}>
+        Refresh
+      </button>
       {support.targetSectionNode}
       {support.bindDialogNode}
     </div>
@@ -209,6 +221,106 @@ describe('Personal Worker UX audit regressions', () => {
     ).toBeNull();
   });
 
+  it.each(['nodes', 'workspaces'])(
+    'releases a stalled %s request and permits refresh',
+    async (resource) => {
+      const node = makeWorkerNode();
+      let stalled = true;
+      let signal: AbortSignal | null | undefined;
+      const request = vi.fn<WorkerGatewayRequester>(async (path, init) => {
+        if (stalled && path.split('?')[0].endsWith('/' + resource)) {
+          signal = init?.signal;
+          return new Promise<Response>(() => {});
+        }
+        return jsonResponse({ nodes: [node], workspaces: [] });
+      });
+      const value = (id: string) =>
+        host.querySelector(`[data-testid="${id}"]`)?.textContent;
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          root.render(
+            <I18nProvider language="en">
+              <PersonalWorkerCatalogProvider enabled request={request}>
+                <SupportHarness />
+              </PersonalWorkerCatalogProvider>
+            </I18nProvider>,
+          );
+        });
+        expect(value('catalog-loading')).toBe('true');
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_000);
+        });
+        expect(signal?.aborted).toBe(true);
+        expect(value('catalog-loading')).toBe('false');
+        expect(value('catalog-node-count')).toBe(
+          resource === 'nodes' ? '0' : '1',
+        );
+        const retry =
+          resource === 'nodes'
+            ? 'workspace-remote-error-refresh'
+            : 'catalog-refresh';
+        stalled = false;
+        await act(async () =>
+          host
+            .querySelector<HTMLButtonElement>(`[data-testid="${retry}"]`)!
+            .click(),
+        );
+        expect(value('catalog-node-count')).toBe('1');
+        expect(value('catalog-error')).toBe('');
+        expect(request).toHaveBeenCalledTimes(resource === 'nodes' ? 3 : 4);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'only labels local sidebar workspaces with worker context (enabled=%s)',
+    async (enabled) => {
+      const onSnapshot = vi.fn<(snapshot: ManagedSidebarSnapshot) => void>();
+      function Sidebar() {
+        const { handleKnownWorkspacesChange } = useManagedSidebarBridge({
+          sessions: [],
+          unfilteredSessions: [],
+          navigationSummaries: [],
+          listTitleQuery: '',
+          lifecycleEnabled: false,
+          onSidebarSnapshotChange: onSnapshot,
+          onSelectSession: vi.fn(),
+        });
+        useEffect(() => {
+          handleKnownWorkspacesChange([
+            {
+              workspaceId: 'ws_local',
+              displayName: 'Project',
+              state: 'active',
+              canCreateSession: true,
+            },
+          ]);
+        }, [handleKnownWorkspacesChange]);
+        return null;
+      }
+      const request: WorkerGatewayRequester = async () =>
+        jsonResponse({ nodes: [makeWorkerNode()], workspaces: [] });
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <PersonalWorkerCatalogProvider enabled={enabled} request={request}>
+              <Sidebar />
+            </PersonalWorkerCatalogProvider>
+          </I18nProvider>,
+        );
+      });
+      const workspace = onSnapshot.mock.calls.at(-1)![0].workspaces[0]!;
+      expect(workspace.workspaceId).toBe('ws_local');
+      expect(workspace.executionLabel).toBe(
+        enabled ? 'This machine' : undefined,
+      );
+      if (!enabled) expect(workspace.title).toBeUndefined();
+    },
+  );
+
   it('requests includeRevoked=true and renders revoked node display name and revoked state on badges', async () => {
     const revokedNode = makeWorkerNode({
       nodeId: 'wn_revoked_99',
@@ -327,12 +439,83 @@ describe('Personal Worker UX audit regressions', () => {
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(capturedSignal?.aborted).toBe(true);
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={vi.fn()}
+              node={node}
+              client={client}
+              onWorkspaceCreated={onCreated}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    expect(
+      portal.querySelector<HTMLButtonElement>('button[type="submit"]')
+        ?.disabled,
+    ).toBe(false);
 
     await act(async () => {
       resolveCreate?.(makePersonalWorkspace());
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it('freezes inputs while creating and requires explicit confirmation of an existing workspace isolation level', async () => {
+    let finish!: (record: PersonalWorkspaceRecord) => void;
+    const existing = makePersonalWorkspace({ isolationClass: 'workspace' });
+    const createWorkspace = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<PersonalWorkspaceRecord>((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValue(existing);
+    const onCreated = vi.fn();
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={vi.fn()}
+              node={makeWorkerNode()}
+              client={{ createWorkspace } as unknown as WorkerGatewayClient}
+              onWorkspaceCreated={onCreated}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    const submit = portal.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+    const controls = portal.querySelectorAll('fieldset input, fieldset button');
+    expect(controls.length).toBeGreaterThanOrEqual(6);
+    act(() => submit.click());
+    for (const control of controls)
+      expect(control.matches(':disabled')).toBe(true);
+    await act(async () => finish(existing));
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(portal.querySelector('[role="alert"]')?.textContent).toMatch(
+      /isolation/i,
+    );
+    for (const control of controls)
+      expect(control.matches(':disabled')).toBe(false);
+    const confirm = portal.querySelector<HTMLButtonElement>(
+      '[data-isolation="workspace"]',
+    )!;
+    act(() => confirm.click());
+    await act(async () => submit.click());
+    expect(createWorkspace.mock.calls[1]?.[0].isolationClass).toBe('workspace');
+    expect(onCreated).toHaveBeenCalledWith(existing);
   });
 
   it('unlocks binding on timeout and ignores the late response during a retry', async () => {
@@ -589,15 +772,9 @@ describe('Personal Worker UX audit regressions', () => {
       );
       await new Promise((r) => setTimeout(r, 10));
     });
-    const footerCancel = Array.from(
-      dialog.querySelectorAll('button:not([data-slot="dialog-close"])'),
-    )
-      .filter(
-        (b) =>
-          (b.textContent || '').trim() === 'Close' ||
-          (b.textContent || '').trim() === 'Cancel',
-      )
-      .pop() as HTMLButtonElement;
+    const footerCancel = dialog.querySelector<HTMLButtonElement>(
+      '[data-testid="worker-bind-close"]',
+    )!;
     expect(footerCancel.disabled).toBe(true);
     await act(async () => {
       (

@@ -40,6 +40,9 @@ import {
 } from '../../customization';
 import { AddWorkspaceDialog } from '../dialogs/AddWorkspaceDialog';
 import { WorkspaceExecutionSelect } from '../workspaces/WorkspaceExecutionSelect';
+import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
+import { readPersonalWorkspace } from './compute-nodes/personal-worker-binding';
+import { isPersonalWorkerWorkspaceId } from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkspaceBindingWorkerSupport } from './WorkspaceBindingWorkerSupport';
 import type {
   ComposerSubmitCommit,
@@ -368,6 +371,7 @@ export function WorkspaceBindingCreator({
   const worktreeReason = useManagedWorktreeReason();
   const workspaceId = explicitWorkspaceId ?? handoff?.workspaceId;
   const binding = provider.workspaceBinding!;
+  const catalog = usePersonalWorkerCatalog();
   const pendingKey = `qwen-managed-workspace-create:${provider.storageKey}`;
   const [pending, setPending] = useState(() => readPending(pendingKey));
   const pendingRef = useRef(pending);
@@ -657,7 +661,7 @@ export function WorkspaceBindingCreator({
     }
     const preferred =
       personalWorkerNodes.find(
-        (node) => node.online && node.status === 'ACTIVE',
+        (node) => node.online && !node.draining && node.status === 'ACTIVE',
       ) ?? personalWorkerNodes[0];
     if (!preferred) return;
     setCreationTarget('remote-worker');
@@ -712,6 +716,7 @@ export function WorkspaceBindingCreator({
 
   const handleSelectedRemoteNodeChange = useCallback(
     (nodeId: string) => {
+      if (nodeId === selectedRemoteNodeId) return;
       setSelectedRemoteNodeId(nodeId);
       setWorkspaceError(undefined);
       const nextNode = personalWorkerNodes.find(
@@ -719,7 +724,7 @@ export function WorkspaceBindingCreator({
       );
       setPersonalWorkerPath(nextNode?.allowedRoots[0] ?? '');
     },
-    [personalWorkerNodes],
+    [personalWorkerNodes, selectedRemoteNodeId],
   );
 
   const handleCreationTargetChange = useCallback(
@@ -731,12 +736,13 @@ export function WorkspaceBindingCreator({
         (node) =>
           node.nodeId === selectedRemoteNodeId &&
           node.online &&
+          !node.draining &&
           node.status === 'ACTIVE',
       );
       const fallback =
         current ??
         personalWorkerNodes.find(
-          (node) => node.online && node.status === 'ACTIVE',
+          (node) => node.online && !node.draining && node.status === 'ACTIVE',
         );
       if (fallback) {
         handleSelectedRemoteNodeChange(fallback.nodeId);
@@ -883,6 +889,7 @@ export function WorkspaceBindingCreator({
     onCloseWorkspaceDialog: () => setWorkspaceDialogOpen(false),
     onWorkspaceCreationOpenChange,
     returnFocusRef: newWorkspaceTriggerRef,
+    managedBinding: { binding, clientId },
     inlinePersonalWorker: binding.personalWorker
       ? {
           nodes: personalWorkerNodes,
@@ -922,16 +929,10 @@ export function WorkspaceBindingCreator({
     onBoundWorkspace: (workspace) => {
       setItems((current) => [
         ...current.filter((item) => item.workspaceId !== workspace.workspaceId),
-        {
-          workspaceId: workspace.workspaceId,
-          displayName: workspace.displayName,
-          state: 'active',
-          canCreateSession: true,
-          defaultCwdRelative: '.',
-        },
+        workspace,
       ]);
       setSelected(workspace.workspaceId);
-      setCwdRelative('.');
+      setCwdRelative(workspace.defaultCwdRelative ?? '.');
       cwdEdited.current = false;
       setError(undefined);
       setPathError(undefined);
@@ -943,6 +944,9 @@ export function WorkspaceBindingCreator({
   const activeExecutionTarget = binding.personalWorker
     ? effectiveTarget
     : workerSupport.executionTarget;
+
+  const submittingRemoteWorkspace =
+    workspaceCreating && activeExecutionTarget === 'remote-worker';
 
   async function updatePending(value?: PendingCreation) {
     const abort = commandLifetime.current;
@@ -982,7 +986,9 @@ export function WorkspaceBindingCreator({
         ]);
         setNextCursor(page.nextCursor);
         const previous = selectedRef.current;
-        const explicit = previous === requestedWorkspaceRef.current;
+        const explicit =
+          previous === requestedWorkspaceRef.current ||
+          isPersonalWorkerWorkspaceId(previous);
         if (previous) {
           try {
             const retained = await binding.get(previous, {
@@ -999,6 +1005,13 @@ export function WorkspaceBindingCreator({
                 [...current, retained].map((item) => [item.workspaceId, item]),
               ).values(),
             ]);
+            if (
+              isPersonalWorkerWorkspaceId(previous) &&
+              retained.state !== 'active'
+            ) {
+              setError(computeCopy.remoteDirectoryWorkspaceUnavailable);
+              return;
+            }
             if (!retained.canCreateSession) {
               if (explicit) {
                 setError(t('managed.workspacePermission'));
@@ -1065,7 +1078,7 @@ export function WorkspaceBindingCreator({
       }
     })();
     return () => abort.abort();
-  }, [binding, clientId, revision, t]);
+  }, [binding, clientId, computeCopy, revision, t]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -1158,6 +1171,13 @@ export function WorkspaceBindingCreator({
   // the host override map — this screen has no turn and no queue.
   const composerPreparing =
     busy || loading || optionsLoading || fileReferences.busy;
+  const remoteSelected = isPersonalWorkerWorkspaceId(selected);
+  const selectedWorkspaceReady = items.some(
+    (item) =>
+      item.workspaceId === selected &&
+      item.canCreateSession &&
+      (!remoteSelected || item.state === 'active'),
+  );
   const composerBlocked =
     !interactive ||
     // The prepare window and the creation request itself both set `busy`, and
@@ -1251,13 +1271,7 @@ export function WorkspaceBindingCreator({
       )
         return;
       if (!approvalReady || !worktreeReady) return;
-      if (
-        !supported ||
-        !selectedPreset ||
-        !items.find(
-          (item) => item.workspaceId === selected && item.canCreateSession,
-        )
-      ) {
+      if (!supported || !selectedPreset || !selectedWorkspaceReady) {
         if (text !== undefined) setError(t('managed.workspaceChoose'));
         return;
       }
@@ -1573,6 +1587,7 @@ export function WorkspaceBindingCreator({
         if (
           !node ||
           !node.online ||
+          node.draining ||
           node.status !== 'ACTIVE' ||
           !cleanPath.trim()
         )
@@ -1687,18 +1702,15 @@ export function WorkspaceBindingCreator({
           );
           return;
         }
-        const created = await binding.get(registered.workspaceId, {
+        const created = await readPersonalWorkspace(
+          binding,
+          registered.workspaceId,
           clientId,
-          signal: abort.signal,
-        });
+          abort.signal,
+          computeCopy,
+        );
         if (abort.signal.aborted) return;
-        if (
-          created.workspaceId !== registered.workspaceId ||
-          created.state !== 'active' ||
-          !created.canCreateSession
-        ) {
-          throw new Error(computeCopy.remoteDirectoryWorkspaceUnavailable);
-        }
+        catalog.notifyWorkspaceBound(registered);
         setItems((current) => [
           ...new Map(
             [...current, created].map((item) => [item.workspaceId, item]),
@@ -2422,10 +2434,7 @@ export function WorkspaceBindingCreator({
               !worktreeReady ||
               busy ||
               !selectedPreset ||
-              !items.some(
-                (item) =>
-                  item.workspaceId === selected && item.canCreateSession,
-              )
+              !selectedWorkspaceReady
             }
           >
             {t('managed.workspaceCreate')}
@@ -2614,12 +2623,7 @@ export function WorkspaceBindingCreator({
                   : []),
                 {
                   key: 'working-directory',
-                  disabled:
-                    !supported ||
-                    !items.some(
-                      (item) =>
-                        item.workspaceId === selected && item.canCreateSession,
-                    ),
+                  disabled: !supported || !selectedWorkspaceReady,
                   onSelect: () => setCwdDraft(cwdRelative),
                   label: t('managed.workspaceWorkingDirectory'),
                 },
@@ -2684,6 +2688,10 @@ export function WorkspaceBindingCreator({
               }
               composerInputVersion={0}
               disabled={composerBlocked}
+              submitDisabled={
+                remoteSelected &&
+                (!supported || loading || !selectedWorkspaceReady)
+              }
               dialogOpen={
                 !interactive ||
                 workspaceDialogOpen ||
@@ -2879,13 +2887,14 @@ export function WorkspaceBindingCreator({
       <Dialog
         open={creationInteractive && workspaceDialogOpen}
         onOpenChange={(open) => {
+          if (submittingRemoteWorkspace) return;
           setWorkspaceDialogOpen(open);
           if (!open && !workerSupport.bindDialogOpen)
             onWorkspaceCreationOpenChange?.(false);
         }}
       >
         <DialogContent
-          className="sm:max-w-[460px]"
+          className="sm:max-w-lg"
           onCloseAutoFocus={(event) => {
             if (directoryPicker || workerSupport.bindDialogOpen)
               event.preventDefault();
@@ -2965,6 +2974,7 @@ export function WorkspaceBindingCreator({
                               (!canImportLocalDirectory &&
                                 !items.some((item) => item.canSelectDirectory))
                             }
+                            data-testid="managed-workspace-choose-directory"
                             onClick={() => void browseDirectories()}
                           >
                             {t('managed.workspaceChooseDirectory')}
@@ -2976,8 +2986,11 @@ export function WorkspaceBindingCreator({
                 {(pendingWorkspace?.sourceWorkspaceId ||
                   pendingWorkspace?.localPath ||
                   pendingWorkspace?.personalWorkerPath) && (
-                  <p className="text-sm">
-                    {t('managed.workspaceDirectory')}:{' '}
+                  <p className="text-sm [overflow-wrap:anywhere]">
+                    {pendingWorkspace.personalWorkerPath
+                      ? computeCopy.workspacePathLabel
+                      : t('managed.workspaceDirectory')}
+                    :{' '}
                     {pendingWorkspace.personalWorkerPath ??
                       pendingWorkspace.localPath ??
                       pendingWorkspace.cwdRelative}
@@ -3019,10 +3032,11 @@ export function WorkspaceBindingCreator({
                   )}
                 </div>
                 {workerSupport.gatewayHintNode}
-                <DialogFooter>
+                <DialogFooter className="sm:flex-wrap">
                   <Button
                     type="button"
                     variant="outline"
+                    disabled={submittingRemoteWorkspace}
                     onClick={() => {
                       setWorkspaceDialogOpen(false);
                       onWorkspaceCreationOpenChange?.(false);
@@ -3062,6 +3076,7 @@ export function WorkspaceBindingCreator({
                         (activeExecutionTarget === 'remote-worker'
                           ? personalWorkerBrowsing ||
                             !selectedPersonalWorkerNode?.online ||
+                            selectedPersonalWorkerNode.draining ||
                             selectedPersonalWorkerNode.status !== 'ACTIVE' ||
                             !personalWorkerPath.trim() ||
                             personalWorkerPath.length > 1024 ||

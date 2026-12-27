@@ -11,7 +11,10 @@ import { ShowMoreButton } from '../../sidebar-core/ShowMoreButton';
 import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
-import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  hasWorkerWorkspaceContext,
+  usePersonalWorkerCatalog,
+} from './compute-nodes/PersonalWorkerCatalogProvider';
 import {
   PersonalWorkerWorkspaceBadge,
   RemoteWorkerFolderIcon,
@@ -188,8 +191,7 @@ export function ManagedWorkspaceNavigation({
     workspaceFilterId ? id === workspaceFilterId : true,
   );
   const hasWorkerContext =
-    personalWorkerCatalog.hasPersonalWorkerContext ||
-    workspaces.some((ws) => isPersonalWorkerWorkspaceId(ws.workspaceId)) ||
+    hasWorkerWorkspaceContext(personalWorkerCatalog, workspaces) ||
     sessions.some((s) => isPersonalWorkerWorkspaceId(s.workspace?.workspaceId));
 
   return (

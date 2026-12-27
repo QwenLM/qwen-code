@@ -600,6 +600,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                           size="sm"
                           variant="outline"
                           disabled={isBusy}
+                          data-testid="worker-toggle-drain"
                           onClick={() => void handleToggleDrain(node)}
                         >
                           {isBusy && busyAction?.kind === 'drain'

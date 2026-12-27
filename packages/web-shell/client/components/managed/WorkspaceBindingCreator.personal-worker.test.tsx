@@ -1438,6 +1438,11 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
     expect(probeDirectory).not.toHaveBeenCalled();
 
     await setInputValue('managed-personal-worker-path', 'a'.repeat(1025));
+    await selectLocation('mac-office');
+    expect(
+      document.querySelector<HTMLInputElement>('#managed-personal-worker-path')
+        ?.value,
+    ).toBe('a'.repeat(1025));
     expect(submitButton().disabled).toBe(true);
     await submitForm();
     expect(probeDirectory).not.toHaveBeenCalled();

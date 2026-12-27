@@ -18,6 +18,11 @@ import {
 } from '../../ui/dialog';
 import { Input } from '../../ui/input';
 import { Label } from '../../ui/label';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentWorkspace,
+} from '../managed-agent-provider';
+import { readPersonalWorkspace } from './personal-worker-binding';
 import { WorkerRegistrationSteps } from './WorkerRegistrationSteps';
 import {
   formatWorkerGatewayError,
@@ -67,7 +72,14 @@ export interface WorkerWorkspaceBindDialogProps {
   readonly node: WorkerGatewayNode | null;
   readonly fromWizard?: boolean;
   readonly client: WorkerGatewayClient;
-  readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
+  readonly managedBinding?: {
+    binding: NonNullable<ManagedAgentProvider['workspaceBinding']>;
+    clientId: string;
+  };
+  readonly onWorkspaceCreated?: (
+    workspace: PersonalWorkspaceRecord,
+    verified?: ManagedAgentWorkspace,
+  ) => void;
   readonly returnFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
@@ -80,6 +92,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     onOpenChange,
     node,
     client,
+    managedBinding,
     onWorkspaceCreated,
     fromWizard,
     returnFocusRef,
@@ -241,12 +254,33 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
         controller.signal,
       );
       if (controller.signal.aborted) return;
-      onWorkspaceCreated?.(workspace);
+      if (workspace.isolationClass !== isolationClass) {
+        setError(
+          copy.existingWorkspaceDifferentIsolation(
+            workspace.isolationClass === 'workspace'
+              ? copy.workspaceIsolationWorkspace
+              : copy.workspaceIsolationSession,
+          ),
+        );
+        return;
+      }
+      const verified =
+        managedBinding &&
+        (await readPersonalWorkspace(
+          managedBinding.binding,
+          workspace.workspaceId,
+          managedBinding.clientId,
+          controller.signal,
+          copy,
+        ));
+      if (controller.signal.aborted) return;
       if (
         currentNodeIdRef.current === requestNodeId &&
         currentPathRef.current === inputPathAtSubmit
       ) {
         setCreatedWorkspace(workspace);
+        if (verified) onWorkspaceCreated?.(workspace, verified);
+        else onWorkspaceCreated?.(workspace);
       }
     } catch (failure) {
       if (
@@ -335,7 +369,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
             </DialogDescription>
           </DialogHeader>
 
-          <div className="my-3 min-w-0 space-y-3">
+          <fieldset disabled={createBusy} className="my-3 min-w-0 space-y-3">
             {fromWizard && <WorkerRegistrationSteps step={3} />}
             {node && node.allowedRoots.length > 0 && (
               <div className="space-y-1">
@@ -376,6 +410,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                   type="button"
                   size="sm"
                   variant="outline"
+                  data-testid="worker-directory-probe"
                   disabled={probeBusy || !node || !targetPath.trim()}
                   onClick={() => void handleProbe()}
                 >
@@ -430,8 +465,12 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                       variant={
                         isolationClass === option ? 'default' : 'outline'
                       }
+                      data-isolation={option}
                       aria-pressed={isolationClass === option}
-                      onClick={() => setIsolationClass(option)}
+                      onClick={() => {
+                        setIsolationClass(option);
+                        setError(null);
+                      }}
                     >
                       {option === 'session'
                         ? copy.workspaceIsolationSession
@@ -468,12 +507,13 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                 </span>
               </div>
             )}
-          </div>
+          </fieldset>
 
           <DialogFooter>
             <Button
               type="button"
               variant="outline"
+              data-testid="worker-bind-close"
               disabled={createBusy}
               onClick={() => handleOpenChange(false)}
             >

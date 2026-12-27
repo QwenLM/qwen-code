@@ -20,11 +20,13 @@ import type {
   ManagedSessionSearchMatch,
   ManagedSessionSearchResult,
 } from './managed-agent-provider';
-import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  hasWorkerWorkspaceContext,
+  usePersonalWorkerCatalog,
+} from './compute-nodes/PersonalWorkerCatalogProvider';
 import {
   formatPersonalWorkerBadgeText,
   formatPersonalWorkerTooltip,
-  isPersonalWorkerWorkspaceId,
 } from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 
@@ -628,9 +630,10 @@ export function useManagedSidebarBridge({
   );
   const workerCopy = useWorkerWorkspaceMessages();
   const workspaces = useMemo(() => {
-    const hasWorkerContext =
-      personalWorkerCatalog.hasPersonalWorkerContext ||
-      knownWorkspaces.some((ws) => isPersonalWorkerWorkspaceId(ws.workspaceId));
+    const hasWorkerContext = hasWorkerWorkspaceContext(
+      personalWorkerCatalog,
+      knownWorkspaces,
+    );
     return knownWorkspaces.map((ws): ManagedSidebarWorkspaceOption => {
       const label = ws.displayName || ws.workspaceId;
       const workerMeta = personalWorkerCatalog.getWorkspaceMeta(ws.workspaceId);

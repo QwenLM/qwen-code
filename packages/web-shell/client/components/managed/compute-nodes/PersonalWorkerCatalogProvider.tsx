@@ -14,8 +14,10 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { withWorkerTimeout } from './personal-worker-binding';
 import { notifyManagedWorkspaceRefresh } from '../local-workspace-managed-import-state';
 import {
+  isPersonalWorkerWorkspaceId,
   notifyPersonalWorkerCatalogRefresh,
   resolvePersonalWorkerWorkspaceMeta,
   sortPersonalWorkerNodes,
@@ -49,6 +51,18 @@ export interface PersonalWorkerCatalogValue {
   readonly scopeKey?: string;
   readonly refresh: () => void;
   readonly notifyWorkspaceBound: (workspace: PersonalWorkspaceRecord) => void;
+}
+
+export function hasWorkerWorkspaceContext(
+  catalog: PersonalWorkerCatalogValue,
+  workspaces: readonly { workspaceId: string }[] = [],
+): boolean {
+  return (
+    catalog.hasPersonalWorkerContext ||
+    workspaces.some(({ workspaceId }) =>
+      isPersonalWorkerWorkspaceId(workspaceId),
+    )
+  );
 }
 
 const DEFAULT_CATALOG: PersonalWorkerCatalogValue = {
@@ -157,10 +171,9 @@ export function usePersonalWorkerCatalogController({
 
     // Keep the retry controls mounted until the next node result arrives.
     try {
-      const nodeResult = await client.listNodes({
-        signal: controller.signal,
-        includeRevoked: true,
-      });
+      const nodeResult = await withWorkerTimeout(controller.signal, (signal) =>
+        client.listNodes({ signal, includeRevoked: true }),
+      );
       if (controller.signal.aborted) return;
       setError(null);
       if (!nodeResult.supported) {
@@ -173,7 +186,9 @@ export function usePersonalWorkerCatalogController({
       setNodes(sortPersonalWorkerNodes(nodeResult.nodes));
 
       try {
-        const wsResult = await client.listWorkspaces(controller.signal);
+        const wsResult = await withWorkerTimeout(controller.signal, (signal) =>
+          client.listWorkspaces(signal),
+        );
         if (!controller.signal.aborted && wsResult.supported) {
           setWorkspaces(wsResult.workspaces);
         }
