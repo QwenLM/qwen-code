@@ -70,6 +70,14 @@ export function truncateUtf16(value: string, max: number): string {
 /** How much of a person's `/send` message the reply's notification repeats. */
 const MAX_PERSON_MESSAGE_CHARS = 2_000;
 
+function summaryTitleXml(label: string, compact: boolean): string {
+  // Literal double quotes around a short id save 10 chars vs `&quot;` so a
+  // masked short title's summary never exceeds live's summary length.
+  return compact && escapeXml(label) === label
+    ? `"${label}"`
+    : `&quot;${escapeXml(label)}&quot;`;
+}
+
 function formatSentCompletionModelText(
   prefix: string,
   result: string,
@@ -89,6 +97,15 @@ function formatSentCompletionModelText(
       ? escapeXmlWithinBudget(result, budget - marker.length).text + marker
       : preview.text;
   return `${prefix}${text}${SENT_COMPLETION_RESULT_SUFFIX}`;
+}
+
+export function sentCompletionResultBudget(modelText: string): number {
+  return Math.max(
+    0,
+    MAX_SENT_COMPLETION_MODEL_TEXT_CHARS -
+      (modelText.lastIndexOf('<result>') + '<result>'.length) -
+      SENT_COMPLETION_RESULT_SUFFIX.length,
+  );
 }
 
 function personReplySummary(statusText: string, message: string): string {
@@ -130,7 +147,7 @@ export function buildSentCompletionNotification(
   fromSession?: BridgeBackgroundNotification['fromSession'],
   sentMessageContext?: string,
   displayTitle?: string,
-  resultBudget?: number,
+  options?: { resultBudget?: number; compactSummary?: boolean },
 ): BridgeBackgroundNotification {
   const status = sentCompletionStatus(stopReason);
   const boundedStopReason = truncateCodePoints(stopReason, 128);
@@ -168,7 +185,7 @@ export function buildSentCompletionNotification(
     `<task-id>${escapeXml(modelTaskId)}</task-id>`,
     `<status>${status}</status>`,
     personMessage === undefined
-      ? `<summary>Sub-session &quot;${escapeXml(modelLabel)}&quot; ${escapeXml(statusText)}.</summary>`
+      ? `<summary>Sub-session ${summaryTitleXml(modelLabel, options?.compactSummary === true)} ${escapeXml(statusText)}.</summary>`
       : personReplySummary(statusText, personMessage),
     // A person's reply is for the person, who has the session in the page.
     ...(personMessage === undefined
@@ -184,7 +201,7 @@ export function buildSentCompletionNotification(
     modelText: formatSentCompletionModelText(
       modelTextPrefix,
       safeResult,
-      resultBudget,
+      options?.resultBudget,
     ),
     taskId,
     status,
@@ -217,40 +234,40 @@ export function buildSentCompletionPair(input: {
   live: BridgeBackgroundNotification;
   persisted: BridgeBackgroundNotification;
 } {
-  const call = (redacted: boolean, budget?: number) =>
-    buildSentCompletionNotification(
-      input.sessionId,
-      redacted ? input.sessionId.slice(0, 8) : input.label,
-      input.result,
-      input.stopReason,
-      input.workspaceCwd,
-      input.taskId,
-      input.personMessage,
-      input.fromSession,
-      input.sentMessageContext,
-      redacted ? undefined : input.displayTitle,
-      budget,
-    );
-  const liveBase = call(false);
+  const live = buildSentCompletionNotification(
+    input.sessionId,
+    input.label,
+    input.result,
+    input.stopReason,
+    input.workspaceCwd,
+    input.taskId,
+    input.personMessage,
+    input.fromSession,
+    input.sentMessageContext,
+    input.displayTitle,
+  );
   if (!input.redactTitle) {
-    return { live: liveBase, persisted: liveBase };
+    return { live, persisted: live };
   }
-  const persistedBase = call(true);
-  // Budget <result> against the longer summary so live delivery, disk outbox,
-  // and restart redelivery all carry the exact same result text and fit the cap.
-  const prefixLength = (m: string) =>
-    m.lastIndexOf('<result>') + '<result>'.length;
-  const budget =
-    MAX_SENT_COMPLETION_MODEL_TEXT_CHARS -
-    Math.max(
-      prefixLength(liveBase.modelText),
-      prefixLength(persistedBase.modelText),
-    ) -
-    SENT_COMPLETION_RESULT_SUFFIX.length;
-  return {
-    live: call(false, budget),
-    persisted: call(true, budget),
-  };
+  // Live keeps its natural budget. Literal quotes around the short id shrink
+  // the masked summary so reusing live's <result> budget fits under the cap.
+  const persisted = buildSentCompletionNotification(
+    input.sessionId,
+    input.sessionId.slice(0, 8),
+    input.result,
+    input.stopReason,
+    input.workspaceCwd,
+    input.taskId,
+    input.personMessage,
+    input.fromSession,
+    input.sentMessageContext,
+    undefined,
+    {
+      compactSummary: true,
+      resultBudget: sentCompletionResultBudget(live.modelText),
+    },
+  );
+  return { live, persisted };
 }
 
 export function readLinkedCompletionResult(
@@ -296,6 +313,7 @@ export function linkedCompletionNotification(
   result: string,
   taskId = sessionId,
   personMessage?: string,
+  options?: { resultBudget?: number; compactSummary?: boolean },
 ): BridgeBackgroundNotification {
   const remoteStatus = remote?.['status'];
   const status =
@@ -321,13 +339,16 @@ export function linkedCompletionNotification(
   const effectiveLabel =
     personMessage === undefined ? remoteTitle || label : sessionId.slice(0, 8);
   const linkTitle = personMessage === undefined ? effectiveLabel : undefined;
-  const modelTitle = escapeXml(truncateUtf16(effectiveLabel, 256));
+  const modelTitleXml = summaryTitleXml(
+    truncateUtf16(effectiveLabel, 256),
+    options?.compactSummary === true,
+  );
   const modelTextPrefix = [
     '<task-notification>',
     `<task-id>${escapeXml(taskId)}</task-id>`,
     `<status>${status}</status>`,
     personMessage === undefined
-      ? `<summary>Sub-session &quot;${modelTitle}&quot; ${statusText}.</summary>`
+      ? `<summary>Sub-session ${modelTitleXml} ${statusText}.</summary>`
       : personReplySummary(statusText, personMessage),
     `<daemon>${escapeXml(link)}</daemon>`,
     '<result>',
@@ -356,7 +377,11 @@ export function linkedCompletionNotification(
   }
   return {
     displayText: `Sub-session ${sessionRef} on daemon "${link}": ${statusText}.`,
-    modelText: formatSentCompletionModelText(modelTextPrefix, result),
+    modelText: formatSentCompletionModelText(
+      modelTextPrefix,
+      result,
+      options?.resultBudget,
+    ),
     taskId,
     status,
     kind: 'agent',

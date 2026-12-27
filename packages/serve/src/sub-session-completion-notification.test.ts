@@ -172,6 +172,12 @@ describe('linkedCompletionNotification title handling', () => {
     expect(persisted.label).toBe('12345678');
     expect(live.modelText).not.toBe(persisted.modelText);
     expect(resultXml(live.modelText)).toBe(resultXml(persisted.modelText));
+    expect(
+      live.modelText.endsWith(' THE END</result></task-notification>'),
+    ).toBe(true);
+    expect(
+      persisted.modelText.endsWith(' THE END</result></task-notification>'),
+    ).toBe(true);
     expect(live.modelText.length).toBeLessThanOrEqual(32_768);
     expect(persisted.modelText.length).toBeLessThanOrEqual(32_768);
   });

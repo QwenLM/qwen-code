@@ -135,6 +135,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
   async function startLinkedServer(opts: {
     remoteLabel?: string;
     taskId?: string;
+    remoteModelText?: string;
   }) {
     const childId = '12345678-0000-1111-2222-333333333333';
     const binding = {
@@ -168,6 +169,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
                 ? { label: opts.remoteLabel }
                 : {}),
               modelText:
+                opts.remoteModelText ??
                 '<task-notification><task-id>x</task-id><status>completed</status><summary>s</summary><result>remote result</result></task-notification>',
               status: 'completed',
             },
@@ -218,7 +220,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       label: '12345678',
     });
     expect(pending.modelText).toContain(
-      '<summary>Sub-session &quot;12345678&quot; completed.</summary>',
+      '<summary>Sub-session "12345678" completed.</summary>',
     );
     expect(pending.modelText).toContain('kept result body');
     expect(JSON.stringify(pending)).not.toContain('SECRET');
@@ -759,11 +761,125 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     for (const n of [live, persisted, redelivered]) {
       expect(n.modelText.length).toBeLessThanOrEqual(32_768);
       expect(resultXml(n.modelText)).toBe(resultXml(live.modelText));
+      expect(
+        n.modelText.endsWith(' THE END</result></task-notification>'),
+      ).toBe(true);
     }
     expect(resultXml(live.modelText).length).toBeGreaterThan(30_000);
     await vi.waitFor(() =>
       expect(loadFresh(root, 'parent-1').pendingNotifications).toHaveLength(0),
     );
     restarted.launcher.stop();
+  });
+
+  it('keeps the first accepted delivery untruncated for a short auto title', async () => {
+    const root = makeTempRoot('ss-outbox-first-ack-');
+    const childId = '12345678-0000-1111-2222-333333333333';
+    const result = '&'.repeat(1000) + 'a'.repeat(27448) + ' THE END';
+    const fake = makeFakeBridge({
+      defaultMode: 'yolo',
+      resumable: [childId],
+      restoredCallerParents: { [childId]: 'parent-1' },
+      events: bodyEvents(result),
+    });
+    await fake.bridge.updateSessionMetadata(childId, {
+      displayName: 'X',
+      titleSource: 'auto',
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+      notifySentCompletion: true,
+    });
+    await launcher.launch({
+      callerSessionId: 'parent-1',
+      sessionId: childId,
+      prompt: 'follow up',
+      completion: 'sent',
+    });
+    await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
+    const delivered = fake.notifications[0]!.notification;
+    expect(delivered.label).toBe('X');
+    expect(delivered.modelText.length).toBeLessThanOrEqual(32_768);
+    expect(
+      delivered.modelText.endsWith(' THE END</result></task-notification>'),
+    ).toBe(true);
+    await vi.waitFor(() =>
+      expect(loadFresh(root, 'parent-1').pendingNotifications).toHaveLength(0),
+    );
+    launcher.stop();
+  });
+
+  it('preserves the same <result> across live, outbox, and redelivery for compact linked v1 titles', async () => {
+    const arms: Array<[string, boolean]> = [
+      ['&amp;'.repeat(1000) + 'a'.repeat(27542) + ' THE END', true],
+      ['&amp;'.repeat(1000) + 'a'.repeat(27600) + ' THE END', false],
+    ];
+    for (const [remoteResultXml, expectFullEnd] of arms) {
+      const root = makeTempRoot('ss-linked-compact-v1-');
+      const s = await startLinkedServer({
+        remoteLabel: 'X',
+        remoteModelText: `<task-notification><task-id>t</task-id><status>completed</status><summary>s</summary><result>${remoteResultXml}</result></task-notification>`,
+      });
+      const a = makeFakeBridge({
+        defaultMode: 'yolo',
+        notificationAcks: Array.from({ length: 100 }, () => false),
+      });
+      const enqueueSpy = vi.spyOn(a.bridge, 'enqueueBackgroundNotification');
+      const launcher = createSubSessionLauncher({
+        getBridge: () => a.bridge,
+        boundWorkspace: WS,
+        runtimeBaseDir: root,
+        isTrusted: () => true,
+        readDaemonLinks: () => [
+          { name: 'devbox', url: s.url, secret: 'good-secret', createdAt: '' },
+        ],
+      });
+      await launcher.launch({
+        prompt: 'linked compact task',
+        completion: 'sent',
+        daemon: 'devbox',
+        workspace: WS_B,
+        workspaceGeneration: 'gen-1',
+        callerSessionId: 'caller-c',
+      });
+      await vi.waitFor(() =>
+        expect(loadFresh(root, 'caller-c').pendingNotifications).toHaveLength(
+          1,
+        ),
+      );
+      const live = enqueueSpy.mock.calls[0]![1];
+      const persisted = loadFresh(root, 'caller-c').pendingNotifications[0]!
+        .notification;
+      expect(live.label).toBe('X');
+      expect(persisted.label).toBe('12345678');
+      launcher.stop();
+
+      const restarted = startRestarted(root);
+      await vi.waitFor(() =>
+        expect(restarted.fake.notifications).toHaveLength(1),
+      );
+      const redelivered = restarted.fake.notifications[0]!.notification;
+      const resultXml = (m: string) => m.slice(m.lastIndexOf('<result>'));
+      for (const n of [live, persisted, redelivered]) {
+        expect(n.modelText.length).toBeLessThanOrEqual(32_768);
+        expect(resultXml(n.modelText)).toBe(resultXml(live.modelText));
+      }
+      if (expectFullEnd) {
+        expect(
+          live.modelText.endsWith(' THE END</result></task-notification>'),
+        ).toBe(true);
+      } else {
+        expect(resultXml(live.modelText)).toContain('[…result truncated]');
+      }
+      await vi.waitFor(() =>
+        expect(loadFresh(root, 'caller-c').pendingNotifications).toHaveLength(
+          0,
+        ),
+      );
+      restarted.launcher.stop();
+    }
   });
 });

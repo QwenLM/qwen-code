@@ -50,6 +50,7 @@ import {
   buildSentCompletionPair,
   linkedCompletionNotification,
   readLinkedCompletionResult,
+  sentCompletionResultBudget,
   sentCompletionStatus,
   subSessionName,
   truncateUtf16,
@@ -4593,6 +4594,12 @@ export function createSubSessionLauncher(
               resultText,
               taskId,
               undefined,
+              {
+                compactSummary: true,
+                resultBudget: sentCompletionResultBudget(
+                  notification.modelText,
+                ),
+              },
             )
           : notification;
         record?.pendingNotification?.(pendingCopy);
