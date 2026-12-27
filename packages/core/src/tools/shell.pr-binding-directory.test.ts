@@ -28,6 +28,7 @@ import {
   vi,
 } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -141,7 +142,7 @@ describe.skipIf(process.platform === 'win32')(
     // missed completion edge surfaces as the helper's diagnostic, not a bare
     // vitest timeout or a vacuous pass.
     beforeAll(() => {
-      vi.setConfig({ testTimeout: 30_000 });
+      vi.setConfig({ testTimeout: isSlowTestHost() ? 60_000 : 30_000 });
     });
 
     beforeEach(() => {

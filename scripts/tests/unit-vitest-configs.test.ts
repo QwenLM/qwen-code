@@ -9,6 +9,12 @@ import { join, matchesGlob, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
+import {
+  collectTestFiles,
+  findPerTestTimeoutCaps,
+  findSetConfigTestTimeoutOverrides,
+  parseTestSource,
+} from './vitest-timeout-guard.js';
 
 import externalContextConfig from '../../integrations/external-context/vitest.config.js';
 import externalContextMem0Config from '../../integrations/external-context-mem0/vitest.config.js';
@@ -800,12 +806,16 @@ describe('scripts suite timeout', () => {
     // recording and the timeout surfaced as a content mismatch. The config
     // above owns testTimeout; a per-file override of it can only lower it.
     const tests = fileURLToPath(new URL('.', import.meta.url));
-    for (const file of readdirSync(tests)) {
-      if (!/\.test\.[jt]s$/.test(file)) continue;
+    for (const filePath of collectTestFiles(tests)) {
+      const sf = parseTestSource(readFileSync(filePath, 'utf8'), filePath);
       expect(
-        readFileSync(join(tests, file), 'utf8'),
-        `${file} overrides the suite testTimeout`,
-      ).not.toMatch(/vi\.setConfig\(\{[^}]*testTimeout/);
+        findSetConfigTestTimeoutOverrides(sf, filePath),
+        `${filePath} overrides the suite testTimeout via setConfig`,
+      ).toEqual([]);
+      expect(
+        findPerTestTimeoutCaps(sf, 90_000, filePath),
+        `${filePath} clamps a test below the 90s suite testTimeout`,
+      ).toEqual([]);
     }
     expect(
       readFileSync(join(tests, 'qwen-autofix-fixtures.js'), 'utf8'),
@@ -836,9 +846,9 @@ describe('autofix-gate per-file ceiling floor', () => {
     for (const file of guarded) {
       const src = readFileSync(join(root, file), 'utf8');
       expect(
-        src,
+        findSetConfigTestTimeoutOverrides(src, file),
         `${file} overrides the testTimeout the lane grants`,
-      ).not.toMatch(/vi\.setConfig\(\{[^}]*testTimeout/);
+      ).toEqual([]);
       // A describe-level `{ timeout }` outranks --testTimeout exactly like a
       // runtime setConfig (vitest resolves options.timeout ?? config.testTimeout),
       // so the floor must cover that spelling too (R5-1). Check every ceiling

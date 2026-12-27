@@ -387,6 +387,7 @@ import { useTerminalSize } from './hooks/useTerminalSize.js';
 import { useKeypress, type Key } from './hooks/useKeypress.js';
 import { ShellExecutionService } from '@qwen-code/qwen-code-core';
 import { clearCiEnv } from '../test-utils/ci-env.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 import { restorePromptStash } from '../services/prompt-stash.js';
 
 describe('AppContainer State Management', () => {
@@ -414,7 +415,9 @@ describe('AppContainer State Management', () => {
   // One test below runs the real config.initialize(), which warms the tool
   // registry; under heavy parallel CI load that can exceed the default
   // timeout without any real hang.
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs =
+    isSlowTestHost() || process.env['RUNNER_OS'] === 'macOS' ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   // That same initialize() creates a real ExtensionStore under the resolved
   // QWEN_HOME (~/.qwen when unset); some runners — including the

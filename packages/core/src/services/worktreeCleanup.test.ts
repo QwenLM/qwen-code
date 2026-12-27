@@ -21,6 +21,7 @@ import {
   __test__,
 } from './worktreeCleanup.js';
 import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
 const { isEphemeralSlug } = __test__;
 
@@ -89,7 +90,8 @@ describe('isEphemeralSlug', () => {
  * see.
  */
 describe('cleanupStaleAgentWorktrees', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   // Repo sits one level down so the worktrees dir and any siblings stay
   // inside a per-test parent that afterEach can remove wholesale.
@@ -748,7 +750,8 @@ describe('worktreeHasWork', () => {
 });
 
 describe('cleanupStaleAgentWorktreesWithStats enumeration completeness', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   let parent: string;
   let repoRoot: string;
@@ -808,7 +811,8 @@ describe('cleanupStaleAgentWorktreesWithStats enumeration completeness', () => {
 });
 
 describe('cleanupStaleAgentWorktreesWithStats protected-cwd canonicalization', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   let parent: string;
   let linkParent: string;
