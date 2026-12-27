@@ -194,6 +194,7 @@ import {
   resolveSlashCommandForSubmission,
   sameComposerTags,
   sameInputAnnotations,
+  withoutRestoredSnapshots,
   type ComposerSubmitCommit,
   type ComposerSubmitMetadata,
 } from './composer-submission';
@@ -4114,10 +4115,15 @@ export function useComposerCore(
             }))
         : [];
     const tags = forceSlash ? [] : (tagsOverride ?? composerTagsRef.current);
+    const restored =
+      textOverride === undefined ? restoredInputAnnotationsRef.current : [];
+    const hasSnapshot =
+      tags.some((tag) => tag.kind === 'table-selection') ||
+      restored.some(({ reference }) => reference.kind === 'table-selection');
     const isShellMode = !forceSlash && shellModeRef.current;
     const command =
       shellModeRef.current || shellModeInput.isCommandPrefix(rawText);
-    if (command && tags.some((tag) => tag.kind === 'table-selection')) {
+    if (command && hasSnapshot) {
       emitImageIngestionNotice('warning', selectionMessages[language].blocked);
       return true;
     }
@@ -4178,6 +4184,13 @@ export function useComposerCore(
         knownNames: handledSlashCommandNames,
         resolve: resolveSlashCommandRef.current,
       });
+    const restoredAnnotations = leadingTrimLength
+      ? restored.map((annotation) => ({
+          ...annotation,
+          start: annotation.start - leadingTrimLength,
+          end: annotation.end - leadingTrimLength,
+        }))
+      : restored;
     const submitted = quoteState.buildSubmission(
       text,
       asset ? [asset, ...tags] : tags,
@@ -4188,7 +4201,7 @@ export function useComposerCore(
       slashCommandHandled,
       shellModeEnabledRef.current,
       textOverride === undefined,
-      restoredInputAnnotationsRef.current,
+      restoredAnnotations,
       buildComposerPrompt,
     );
     if (submitted.exceeded) return true;
@@ -4199,10 +4212,13 @@ export function useComposerCore(
       draftReplyQuotes,
       quotesExpanded,
     } = submitted;
-    const historyText =
-      asset || tags.some((tag) => tag.kind === 'table-selection')
-        ? quoteState.encodeHistory(text, quotesExpanded)
-        : promptText;
+    const localHistoryOnly = Boolean(asset) || hasSnapshot;
+    const historyText = localHistoryOnly
+      ? quoteState.encodeHistory(
+          withoutRestoredSnapshots(text, restoredAnnotations),
+          quotesExpanded,
+        )
+      : promptText;
     const continuationReferenceId = continuationDraft?.reference.id;
     const continuationCommand =
       continuationReferenceId &&
@@ -4353,23 +4369,25 @@ export function useComposerCore(
         currentIdentity.draftStorageKey !== draftAssignment.storageKey ||
         currentIdentity.promptHistoryStorageKey !==
           submissionIdentity.promptHistoryStorageKey;
-      if (sourceChanged) {
-        if (isShellMode) {
-          if (text) shellHistoryActionsRef.current.push(text);
-        } else if (historyText) {
-          if (
-            currentIdentity.promptHistoryStorageKey ===
-            submissionIdentity.promptHistoryStorageKey
-          ) {
-            historyActionsRef.current.push(historyText);
-          } else {
-            pushInputHistoryEntry(
-              submissionIdentity.promptHistoryStorageKey,
-              historyText,
-              submissionIdentity.promptHistoryFallbackStorageKey,
-            );
-          }
+      if (isShellMode) {
+        if (text) shellHistoryActionsRef.current.push(text);
+      } else if (historyText) {
+        if (
+          currentIdentity.promptHistoryStorageKey ===
+          submissionIdentity.promptHistoryStorageKey
+        ) {
+          historyActionsRef.current.push(historyText, {
+            keepLocalOnRemoteMiss: localHistoryOnly,
+          });
+        } else {
+          pushInputHistoryEntry(
+            submissionIdentity.promptHistoryStorageKey,
+            historyText,
+            submissionIdentity.promptHistoryFallbackStorageKey,
+          );
         }
+      }
+      if (sourceChanged) {
         const key = draftAssignment.storageKey;
         if (
           !preserveDraft &&
@@ -4404,10 +4422,8 @@ export function useComposerCore(
         return;
       }
       if (isShellMode) {
-        if (text) shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
       } else {
-        if (historyText) historyActionsRef.current.push(historyText);
         historyActionsRef.current.reset();
         recordSlashHistory();
       }
@@ -6452,7 +6468,10 @@ export function useComposerCore(
   const saveDraftToHistory = useCallback(
     (kind: 'prompt' | 'shell', includeQuotes = kind === 'prompt') => {
       if (!composerMountedRef.current) return;
-      const text = getText().trim();
+      const text = withoutRestoredSnapshots(
+        getText(),
+        restoredInputAnnotationsRef.current,
+      );
       const entry = qRef.current.encodeHistory(text, includeQuotes);
       if (!entry.trim()) return;
       const history =

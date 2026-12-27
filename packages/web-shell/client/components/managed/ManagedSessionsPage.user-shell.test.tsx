@@ -606,7 +606,7 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
   });
 
-  it('replays snapshot chips for a queued pending while canSend is false', async () => {
+  it('restores queued snapshots before retry when session details load last', async () => {
     const tag = selectionTag(
       {
         source: 'data-result/v1',
@@ -644,21 +644,30 @@ describe('ManagedSessionsPage', () => {
     );
     const userMessages = {
       query: vi.fn().mockResolvedValue({ messages: [], paused: false }),
-      command: vi.fn(),
+      command: vi.fn().mockResolvedValue({}),
     };
     provider = { ...provider, userMessages: userMessages as never };
-    mocks.restoreEditorDraft.mockReturnValue(body);
-    mocks.client.getSession.mockResolvedValue(
-      summary('s1', {
-        capabilities: { canSend: false, canCancel: false },
-      }),
-    );
+    const gate = Promise.withResolvers<ManagedAgentSessionSummary>();
+    mocks.client.getSession.mockReturnValue(gate.promise);
     await render('s1');
+    expect(mocks.addTags).not.toHaveBeenCalled();
     await act(async () => {
+      gate.resolve(
+        summary('s1', {
+          capabilities: { canSend: false, canCancel: false },
+        }),
+      );
       await flush();
     });
     expect(container.querySelector('textarea')?.value).toBe(body);
+    expect(mocks.addTags).toHaveBeenCalledOnce();
     expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
+    await act(async () => mocks.messageListProps!.onRetryClick!());
+    expect(userMessages.command).toHaveBeenCalledWith(
+      's1',
+      { action: 'submit', input: [{ type: 'input_text', text }] },
+      expect.objectContaining({ idempotencyKey: 'queued-1' }),
+    );
   });
 
   it('refuses a table reference carried into shell mode without committing the draft', async () => {

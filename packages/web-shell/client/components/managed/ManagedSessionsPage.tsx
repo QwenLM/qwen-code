@@ -3370,6 +3370,7 @@ function ManagedSessionsContent({
   const restorePendingDraft = useRestorePendingDraft(
     pendingHere,
     !pendingElsewhereIntent.current &&
+      !snapshotsLoading &&
       !restoreBusy &&
       !busy &&
       !pendingRestoreFailed &&

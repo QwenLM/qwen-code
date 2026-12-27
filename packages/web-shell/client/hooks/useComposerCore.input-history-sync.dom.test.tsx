@@ -229,6 +229,38 @@ describe('useComposerCore cross-device input history sync', () => {
     expect(latest!.searchState.searchMatches).toEqual([]);
   });
 
+  it('keeps only the question across remote revisions after a table send', async () => {
+    const onSubmit = vi.fn();
+    let revision = 0;
+    const loadInputHistory = vi.fn(async () => ({
+      notModified: false,
+      kind: 'prompt',
+      entries: [],
+      revision: `rev${++revision}`,
+    }));
+    currentWorkspace = {
+      workspaceCwd: '/repo/primary',
+      capabilities: { features: ['workspace_input_history'] },
+      actions: { loadInputHistory },
+      client: makeFakeClient(),
+    };
+    await mount({ onSubmit });
+    act(() => {
+      latest!.handle.setText('compare');
+      latest!.handle.addTags([
+        { id: 'table-selection:a', kind: 'table-selection', serialized: 'a' },
+      ]);
+    });
+    await act(async () => latest!.submitText());
+    expect(onSubmit.mock.calls[0][0]).toBe('a\n\ncompare');
+    for (let i = 0; i < 3; i++) {
+      await act(async () => latest!.searchState.openHistorySearch());
+      expect(latest!.searchState.searchMatches).toEqual(['compare']);
+      act(() => latest!.searchState.closeSearch(true));
+    }
+    expect(loadInputHistory).toHaveBeenCalledTimes(4);
+  });
+
   it('stashes a shell-mode draft into shell history before editing a command', async () => {
     const recordInputHistory = vi.fn().mockResolvedValue(undefined);
     const loadInputHistory = vi.fn(async ({ kind }: { kind?: string }) => ({

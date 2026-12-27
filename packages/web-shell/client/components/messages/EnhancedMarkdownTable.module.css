@@ -602,7 +602,7 @@
   position: relative;
   container: table-scroller / inline-size;
   max-width: 100%;
-  max-height: min(75vh, 720px);
+  max-height: calc(min(75vh, 720px) - var(--statistics-space, 0px));
   overflow: auto;
   scroll-padding-block-start: calc(40px * var(--web-shell-font-scale, 1));
   scroll-padding-inline-start: calc(
@@ -939,9 +939,17 @@
   user-select: none;
 }
 
+/* Keep bottom-follow from pushing the selection offscreen when the bar
+   appears. Leave the grid at its original height during pointer drags. */
+.tableShell:not(.fullscreenTable):not(.dragging):has([data-table-statistics]) {
+  --statistics-offset: 48px;
+  --statistics-space: calc(var(--statistics-offset) + 3rem);
+  margin-bottom: var(--statistics-offset);
+}
+
 /* Leave room for the transcript's floating jump-to-bottom button. */
 .tableShell:not(.fullscreenTable) [data-table-statistics] {
-  bottom: 48px;
+  bottom: var(--statistics-offset);
 }
 
 .dragging [data-table-statistics] {
@@ -956,6 +964,7 @@ tr:hover .fillerCell {
 
 .selectedCell,
 tr:hover .selectedCell {
+  scroll-margin-bottom: var(--statistics-space, 0px);
   background: var(--card);
   box-shadow: inset 0 0 0 1px var(--table-selected-border);
 }

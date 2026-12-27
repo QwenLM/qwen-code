@@ -111,6 +111,51 @@ async function openFixture(
 for (const touch of [false, true]) {
   test.describe(touch ? 'touch' : 'mouse', () => {
     test.use({ hasTouch: touch, isMobile: touch });
+    test('keeps both ends of a compact keyboard selection visible', async ({
+      page,
+    }, testInfo) => {
+      await openFixture(page, testInfo, {
+        width: touch ? 390 : 1280,
+        theme: touch ? 'dark' : 'light',
+        markdown: [
+          '## Fullscreen table acceptance',
+          '',
+          '| Name | Category | Score |',
+          '| --- | --- | --- |',
+          ...Array.from({ length: 26 }, (_, i) => `| Item ${i} | A | ${i} |`),
+        ].join('\n'),
+      });
+      const density = page.getByRole('button', { name: 'Table density' });
+      await density.click();
+      await page
+        .getByRole('menuitemradio', { name: 'Compact', exact: true })
+        .click();
+      await expect(density).toBeFocused();
+      const grid = page.getByRole('table').locator('..');
+      await grid.press('Enter');
+      await grid.press('ArrowRight');
+      await grid.press('ArrowRight');
+      await grid.press('Shift+ArrowDown');
+      const bar = page.locator('[data-table-statistics]');
+      await expect(bar).toContainText('Selected 2');
+      const first = grid.locator(
+        'td[data-row-index="0"][data-column-index="2"]',
+      );
+      await expect(first).toBeInViewport({ ratio: 0.99 });
+      for (let i = 2; i < 26; i++) await grid.press('Shift+ArrowDown');
+      await expect(bar).toContainText('Selected 26');
+      const last = grid.locator(
+        'td[data-row-index="25"][data-column-index="2"]',
+      );
+      await expect(last).toBeInViewport();
+      await expect
+        .poll(async () => {
+          const cell = (await last.boundingBox())!;
+          return cell.y + cell.height - (await bar.boundingBox())!.y;
+        })
+        .toBeLessThanOrEqual(1);
+    });
+
     test('drags through the inline statistics bar and copies the exact range', async ({
       page,
       context,

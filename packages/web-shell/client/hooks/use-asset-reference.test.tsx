@@ -6,7 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { resultSelection } from '../components/table-selection/result';
 import { selectionTag } from '../components/table-selection/selection';
-import { ASSET_PREFIX } from '../utils/composerTag';
+import {
+  ASSET_PREFIX,
+  createInputAnnotationsFromComposerTags,
+} from '../utils/composerTag';
 import { replyQuote } from '../test/replyQuoteHelper';
 import { parseReplyQuotesFromMessage } from '../utils/reply-quote';
 import { assetTag, type AssetSource } from './use-asset-reference';
@@ -366,6 +369,39 @@ it('keeps reply quotes but not assets or snapshots in mixed input history', asyn
   expect(retry.quotes).toEqual([quote]);
   expect(retry.body).toBe('ask');
 });
+
+it.each(['submit', 'save', 'shell', 'slash'])(
+  'recognizes restored snapshot ranges on %s',
+  (action) => {
+    render(source);
+    const tag = snapshot('restored');
+    const body = `ask about literal text\n${tag.serialized}`;
+    const text = `${tag.serialized}\n\n${body}`;
+    const annotations = createInputAnnotationsFromComposerTags(text, [tag]);
+    act(() => {
+      core.handle.setText(text);
+      core.handle.restoreInputAnnotations?.(annotations);
+    });
+    if (action === 'shell' || action === 'slash') {
+      if (action === 'shell') act(() => core.setShellMode(true));
+      else act(() => core.setText('/test ', { prepend: true }));
+      act(() => core.submitText());
+      expect(submit).not.toHaveBeenCalled();
+      expect(core.getText()).toContain(text);
+      return;
+    }
+    act(() => core.setText('  ', { prepend: true }));
+    if (action === 'submit') {
+      act(() => core.submitText());
+      expect(submit.mock.calls[0][0]).toBe(text);
+      expect(submit.mock.calls[0][4].inputAnnotations).toEqual(annotations);
+    } else {
+      act(() => core.handle.saveCurrentDraftToHistory());
+    }
+    act(() => core.retryLast());
+    expect(submit.mock.calls.at(-1)?.[0]).toBe(body);
+  },
+);
 
 it('annotates a top tag after the same name in the asset prefix', async () => {
   await select();

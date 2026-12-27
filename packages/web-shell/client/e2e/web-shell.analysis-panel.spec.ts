@@ -391,6 +391,18 @@ for (const mobile of [false, true]) {
       ).toContainText('Limited snapshot');
       expect(daemon.promptRequests()).toHaveLength(0);
       expect(daemon.modelRequests()).toHaveLength(0);
+      await page.keyboard.press('Escape');
+      await page.locator('[data-web-shell-composer-submit]').click();
+      await expect.poll(() => daemon.promptRequests()).toHaveLength(1);
+      expect(daemon.promptRequests()[0].body).toMatchObject({
+        suppressInputHistory: true,
+        _meta: {
+          inputAnnotations: [
+            { reference: { kind: 'table-selection' } },
+            { reference: { kind: 'table-selection' } },
+          ],
+        },
+      });
     });
     const openChart = async (page: Page) => {
       await page.locator('[data-web-shell-table-chart-trigger]').click();
