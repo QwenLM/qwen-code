@@ -45,7 +45,7 @@ export function updateSettingsFilePreservingFormat(
   filePath: string,
   updates: Record<string, unknown>,
   sync = false,
-  replacePath: readonly string[] = [],
+  replacePath: readonly string[] | ReadonlyArray<readonly string[]> = [],
 ): boolean {
   if (!fs.existsSync(filePath)) {
     if (isPureDeletionObject(updates)) {
@@ -121,7 +121,7 @@ export function updateJsoncContent(
   content: string,
   updates: Record<string, unknown>,
   sync = false,
-  replacePath: readonly string[] = [],
+  replacePath: readonly string[] | ReadonlyArray<readonly string[]> = [],
 ): string {
   const bom = content.startsWith('\uFEFF') ? '\uFEFF' : '';
   const editableContent = stripBom(content);
@@ -163,10 +163,14 @@ export function applyUpdates(
   current: Record<string, unknown>,
   updates: Record<string, unknown>,
   sync = false,
-  replacePath: readonly string[] = [],
+  replacePath: readonly string[] | ReadonlyArray<readonly string[]> = [],
   currentPath: readonly string[] = [],
 ): Record<string, unknown> {
   const result = current;
+  const replacePaths: ReadonlyArray<readonly string[]> =
+    replacePath.length > 0 && Array.isArray(replacePath[0])
+      ? (replacePath as ReadonlyArray<readonly string[]>)
+      : [replacePath as readonly string[]];
 
   if (sync) {
     // Sync mode: remove keys from current that are not present in updates,
@@ -192,7 +196,7 @@ export function applyUpdates(
       value !== null &&
       !Array.isArray(value) &&
       Object.keys(value).length > 0;
-    if (pathsEqual(nextPath, replacePath)) {
+    if (replacePaths.some((rp) => pathsEqual(nextPath, rp))) {
       if (value === undefined) {
         delete result[key];
       } else {

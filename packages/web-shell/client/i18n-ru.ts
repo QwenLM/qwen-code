@@ -7,6 +7,7 @@
 import { MANAGED_LIFECYCLE_MESSAGES_RU } from './components/managed/managed-lifecycle-messages.js';
 import { MESSAGE_DELETION_MESSAGES_RU } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_RU } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_RU } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_RU } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_RU } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_RU } from './components/artifacts/token-usage-messages.js';
@@ -29,6 +30,7 @@ import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU } from './components/artifacts/w
 import { CONTEXT_COMPRESSION_UX_MESSAGES_RU } from './components/context-compression-ux-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_RU } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_RU } from './components/sidebar/pr-attention-messages.js';
+import { PR_DISCUSSION_MESSAGES_RU } from './components/pr/pr-discussion-messages.js';
 import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { BACKGROUND_STATUS_MESSAGES_RU } from './components/background-status-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_RU } from './components/sidebar/workspace-pagination-messages.js';
@@ -92,6 +94,7 @@ export const RU: Messages = {
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_RU,
   ...MESSAGE_DELETION_MESSAGES_RU,
   ...TURN_BOOKMARKS_MESSAGES_RU,
+  ...REPLY_QUOTE_MESSAGES_RU,
   ...BROWSER_NOTIFICATION_MESSAGES_RU,
   ...READ_ALOUD_MESSAGES_RU,
   ...MCP_APP_MESSAGES_RU,
@@ -112,6 +115,7 @@ export const RU: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_RU,
   ...ARCHIVED_SESSIONS_MESSAGES_RU,
   ...PR_ATTENTION_MESSAGES_RU,
+  ...PR_DISCUSSION_MESSAGES_RU,
   ...SESSION_STACK_MESSAGES_RU,
   ...(import.meta.env.MODE === 'transcript'
     ? {}

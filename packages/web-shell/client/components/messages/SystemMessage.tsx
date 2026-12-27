@@ -41,6 +41,7 @@ import { Markdown } from './Markdown';
 import { RecapCard } from './RecapCard';
 import { ManualRecap } from './manual-recap';
 import { UserMessage } from './UserMessage';
+import type { ReplyQuote } from '../../utils/reply-quote';
 import { Button } from '../ui/button';
 import styles from './SystemMessage.module.css';
 
@@ -65,6 +66,7 @@ interface SystemMessageProps {
     workspaceCwd: string,
   ) => void;
   onLocateBackgroundSource?: (messageId: string, callId?: string) => boolean;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
   /** Click an image to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: {
@@ -172,6 +174,7 @@ export const SystemMessage = memo(function SystemMessage({
   onShowContextDetail,
   onOpenMemoryFile,
   onLocateBackgroundSource,
+  onLocateReplyQuote,
   onImagePreview,
   onAttachmentPreview,
   showRetryHint = false,
@@ -394,6 +397,7 @@ export const SystemMessage = memo(function SystemMessage({
         files={files}
         onImagePreview={onImagePreview}
         onAttachmentPreview={onAttachmentPreview}
+        onLocateReplyQuote={onLocateReplyQuote}
       />
     );
   }

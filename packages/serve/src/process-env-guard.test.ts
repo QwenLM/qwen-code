@@ -537,6 +537,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/__tests__/create-parent-worktree-fixture.ts',
+    {
+      reason:
+        "The fixture builds a fake WorkspaceRuntime's effectiveEnv from the test process environment with QWEN_HOME overridden to a temp directory so settings lookups during session restore stay isolated; unlike the *.test.ts files that import it, this helper is inside the scanned roots.",
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/serve/src/__tests__/hosted-workspace-tool-turn-fixture.ts',
     {
       reason:
@@ -847,6 +855,17 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'precedence (GH_CONFIG_DIR, XDG_CONFIG_HOME, APPDATA, HOME) is ' +
         'process-scoped: it describes the daemon’s gh login, not any one ' +
         'workspace’s overlay.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/server/session-move-worktree.ts',
+    {
+      reason:
+        'Worktree migration git plumbing copies the daemon process environment once ' +
+        'and strips repository-locating GIT_* overrides while preserving user/system ' +
+        'git config pass-through (GIT_CONFIG_GLOBAL/GIT_CONFIG_NOSYSTEM), so its git ' +
+        'operations agree with core GitWorktreeService config behavior.',
       accesses: { whole: 1 },
     },
   ],

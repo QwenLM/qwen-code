@@ -9,6 +9,7 @@ import {
   ArchiveIcon,
   Columns2Icon,
   ExternalLinkIcon,
+  FolderSymlinkIcon,
   MoreHorizontalIcon,
   PowerOffIcon,
   Trash2Icon,
@@ -37,12 +38,14 @@ export interface OverviewMobileBatchBarProps {
   readonly batchBusy: boolean;
   readonly cancellableCount: number;
   readonly releasableCount: number;
+  readonly movableCount?: number;
   readonly canArchive: boolean;
   readonly canDelete: boolean;
   readonly canOpen: boolean;
   readonly modelControls?: ReactNode;
   readonly onStop: () => void;
   readonly onRelease: () => void;
+  readonly onMove?: () => void;
   readonly onArchive: () => void;
   readonly onDelete: () => void;
   readonly onOpenTab: () => void;
@@ -54,12 +57,14 @@ export function OverviewMobileBatchBar({
   batchBusy,
   cancellableCount,
   releasableCount,
+  movableCount = 0,
   canArchive,
   canDelete,
   canOpen,
   modelControls,
   onStop,
   onRelease,
+  onMove,
   onArchive,
   onDelete,
   onOpenTab,
@@ -255,6 +260,25 @@ export function OverviewMobileBatchBar({
                 },
                 onClick: onArchive,
               })}
+              {onMove &&
+                renderSheetButton({
+                  key: 'move',
+                  icon: (
+                    <FolderSymlinkIcon className="size-4" aria-hidden="true" />
+                  ),
+                  label: t('sidebar.moveToWorkspace'),
+                  disabled: batchBusy || movableCount === 0,
+                  title:
+                    movableCount > 0
+                      ? t('sessionsOverview.bulkMoveHint', {
+                          count: movableCount,
+                        })
+                      : t('sessionsOverview.actionUnavailable'),
+                  dataAttr: {
+                    'data-web-shell-overview-mobile-batch-move': '',
+                  },
+                  onClick: onMove,
+                })}
               {renderSheetButton({
                 key: 'delete',
                 icon: <Trash2Icon className="size-4" aria-hidden="true" />,

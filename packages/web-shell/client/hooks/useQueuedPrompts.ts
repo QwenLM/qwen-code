@@ -43,9 +43,12 @@ import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import { discardSubmittedPastedImages } from './pasted-image-uploads';
 import type { EditorHandle } from './useComposerCore';
 import type { PromptLinkSubmissionMeta } from './use-prompt-link-attribution';
-import { createPromptLinkFillToken } from '../utils/prompt-link-fill';
 import { onceCallback, removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
+import { MAX_REPLY_QUOTES_PER_MESSAGE } from '../utils/reply-quote';
+import { canAdoptQueuedPromptQuotes } from '../utils/queued-prompt-quote-restore';
+import { restoreQueuedPromptsIntoEditor } from '../utils/queued-prompt-editor-restore';
+export { mergeRestoredPromptText } from '../utils/queued-prompt-editor-restore';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { getTranslator } from '../i18n';
 import type {
@@ -246,21 +249,6 @@ function annotatedFile(filePath: string): PromptFile {
       normalizeTextMediaType('', name) ??
       'application/octet-stream',
   };
-}
-
-/**
- * Merge a restored prompt's text into the editor content. Restoration paths
- * (failed submits, failed mid-turn inserts, queue clears) prepend the prompt
- * above whatever the user is currently typing — but several of them can fire
- * for the same prompt across reconnects/refreshes, and a user retrying an
- * identical message produces the same text twice. Stacking those copies is
- * what #7128 reports as "inputs concatenated after refresh", so restoring
- * text that is already present at the top of the editor is a no-op.
- */
-export function mergeRestoredPromptText(current: string, text: string): string {
-  if (!current.trim()) return text;
-  if (current === text || current.startsWith(`${text}\n`)) return current;
-  return `${text}\n${current}`;
 }
 
 type RefreshPendingPromptsResult =
@@ -1783,14 +1771,28 @@ export function useQueuedPrompts({
     setQueuedPrompts(next);
   }, []);
 
+  const canRestorePromptQuotes = useCallback(
+    (prompts: readonly QueuedPrompt[]): boolean => {
+      const editor = editorRef.current;
+      return (
+        !editor?.getReplyQuotes ||
+        canAdoptQueuedPromptQuotes(editor.getReplyQuotes(), prompts)
+      );
+    },
+    [editorRef],
+  );
+
+  const reportQuoteLimit = useCallback(() => {
+    const message = t('replyQuote.limitReached', {
+      max: MAX_REPLY_QUOTES_PER_MESSAGE,
+    });
+    reportError(new Error(message), message);
+  }, [reportError, t]);
+
   const restoreQueuedPromptsToEditor = useCallback(
-    (
-      prompts: readonly QueuedPrompt[],
-      targetSessionId?: string,
-      expectedOwnerToken = ownerTokenRef.current,
-    ): boolean => {
+    (prompts: readonly QueuedPrompt[], targetSessionId?: string): boolean => {
       if (
-        !isCurrentOwnerTokenRef.current(expectedOwnerToken) ||
+        !isCurrentOwnerTokenRef.current(ownerTokenRef.current) ||
         (targetSessionId !== undefined &&
           latestSessionIdRef.current !== targetSessionId)
       ) {
@@ -1798,73 +1800,12 @@ export function useQueuedPrompts({
       }
       const editor = editorRef.current;
       if (!editor) return false;
-      const restorable = prompts.filter(
-        (prompt) =>
-          prompt.payloadCompleteness !== 'summary-only' &&
-          // Removing a queued answer reopens its card. Leave the draft alone.
-          !parseAsyncUserReply(prompt.text) &&
-          !restoredPromptIdsRef.current.has(prompt.id),
-      );
-      if (restorable.length === 0) return false;
-      const currentText = editor.getText();
-      const restoredText = restorable
-        .map((prompt) => prompt.text)
-        .filter(Boolean)
-        .join('\n');
-      const linkPrompt = [...restorable]
-        .reverse()
-        .find((prompt) => prompt.promptLink && prompt.text);
-      const fillToken = linkPrompt ? createPromptLinkFillToken() : undefined;
-      let textWasRestored = false;
-      if (restoredText) {
-        const nextText = mergeRestoredPromptText(currentText, restoredText);
-        if (nextText !== currentText) {
-          if (fillToken) {
-            editor.setText(nextText, { fillToken });
-          } else {
-            editor.setText(nextText);
-          }
-          textWasRestored = true;
-        }
-      }
-      const attachmentPrompts = restorable.filter(
-        (prompt) => !prompt.text || textWasRestored,
-      );
-      const images = attachmentPrompts.flatMap((prompt) => prompt.images ?? []);
-      if (images.length > 0) editor.restoreImages(images);
-      const files = attachmentPrompts.flatMap((prompt) => prompt.files ?? []);
-      if (files.length > 0) editor.restoreFiles(files);
-      let annotationOffset = 0;
-      const inputAnnotations: DaemonInputAnnotation[] = [];
-      for (const prompt of attachmentPrompts) {
-        if (!prompt.text) continue;
-        for (const annotation of prompt.inputAnnotations ?? []) {
-          inputAnnotations.push({
-            ...annotation,
-            start: annotation.start + annotationOffset,
-            end: annotation.end + annotationOffset,
-          });
-        }
-        annotationOffset += prompt.text.length + 1;
-      }
-      if (inputAnnotations.length > 0) {
-        editor.restoreInputAnnotations?.(inputAnnotations);
-      }
-      for (const prompt of restorable) {
-        restoredPromptIdsRef.current.add(prompt.id);
-      }
-      if (linkPrompt?.promptLink && fillToken) {
-        onRestorePromptLinkRef.current?.({
-          promptLink: linkPrompt.promptLink,
-          appliedText: linkPrompt.promptLink.promptLinkEdited
-            ? ''
-            : linkPrompt.text,
-          fillToken,
-          sessionId: linkPrompt.sessionId,
-        });
-      }
-      editor.focus();
-      return true;
+      return restoreQueuedPromptsIntoEditor({
+        editor,
+        prompts,
+        restoredPromptIds: restoredPromptIdsRef.current,
+        onRestorePromptLink: onRestorePromptLinkRef.current,
+      });
     },
     [editorRef],
   );
@@ -4626,6 +4567,10 @@ export function useQueuedPrompts({
         return;
       }
       if (target.isEditing || target.isRemoving || target.isInserting) return;
+      if (!canRestorePromptQuotes([target])) {
+        reportQuoteLimit();
+        return;
+      }
       if (target.midTurnState) {
         const removed = await removeMidTurnPromptForAction(
           target,
@@ -4633,7 +4578,7 @@ export function useQueuedPrompts({
           t('queue.editFailed'),
         );
         if (removed) {
-          restoreQueuedPromptsToEditor([target]);
+          restoreQueuedPromptsToEditor([target], undefined);
         }
         return;
       }
@@ -4644,7 +4589,7 @@ export function useQueuedPrompts({
           t('queue.editFailed'),
         );
         if (!removed) return;
-        restoreQueuedPromptsToEditor([target]);
+        restoreQueuedPromptsToEditor([target], undefined);
         return;
       }
       const popped = popQueuedPromptForEdit(id);
@@ -4652,9 +4597,11 @@ export function useQueuedPrompts({
       restoreQueuedPromptsToEditor([target], target.sessionId);
     },
     [
+      canRestorePromptQuotes,
       popQueuedPromptForEdit,
       removeMidTurnPromptForAction,
       removeServerPromptForAction,
+      reportQuoteLimit,
       restoreQueuedPromptsToEditor,
       t,
     ],
@@ -4681,6 +4628,10 @@ export function useQueuedPrompts({
       void editQueuedPrompt(target.id);
       return true;
     }
+    if (!canRestorePromptQuotes([target])) {
+      reportQuoteLimit();
+      return true;
+    }
     if (!target.serverPromptId) {
       const popped = popQueuedPromptForEdit(target.id);
       if (!popped) return false;
@@ -4689,23 +4640,26 @@ export function useQueuedPrompts({
     }
     if (target.serverState !== 'queued') return false;
     void (async () => {
+      if (!canRestorePromptQuotes([target])) return;
       const removed = await removeServerPromptForAction(
         target,
         { isEditing: true },
         t('queue.editFailed'),
       );
       if (removed) {
-        restoreQueuedPromptsToEditor([target]);
+        restoreQueuedPromptsToEditor([target], undefined);
       }
     })().catch((error: unknown) => {
       reportError(error, t('queue.editFailed'));
     });
     return true;
   }, [
+    canRestorePromptQuotes,
     popQueuedPromptForEdit,
     editQueuedPrompt,
     removeServerPromptForAction,
     reportError,
+    reportQuoteLimit,
     restoreQueuedPromptsToEditor,
     t,
   ]);

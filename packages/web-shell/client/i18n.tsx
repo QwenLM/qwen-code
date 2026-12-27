@@ -4,6 +4,7 @@ import { plural } from './utils/plural.js';
 import { ACTIVITY_MESSAGES_EN } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_EN } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_EN } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_EN } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
@@ -28,6 +29,7 @@ import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compres
 import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { PR_DISCUSSION_MESSAGES_EN } from './components/pr/pr-discussion-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { BACKGROUND_STATUS_MESSAGES_EN } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_EN } from './components/remote-access-approval-messages.js';
@@ -777,7 +779,7 @@ const EN: Messages = {
         'gitMode.worktreeBaseRefLabel': 'Base ref',
         'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
         'gitMode.worktreeHint':
-          'Optional — empty base uses current HEAD; empty branch stays detached',
+          'Leave the base blank to select it automatically, or enter HEAD for the current commit. Leave the branch blank for a detached checkout.',
         'gitMode.confirmWorktree': 'Create worktree',
       }),
   'gitMode.resetToCurrent': 'Reset to current branch',
@@ -1301,6 +1303,28 @@ const EN: Messages = {
   'approval.explanationThinking': 'Thinking…',
   'approval.explanationFailed': 'Explanation failed',
   'approval.reExplain': 'Explain again',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'approval.autoMode.external_read':
+          'Reads outside the workspace require manual approval in AUTO mode.',
+        'approval.autoMode.external_write':
+          'Writes outside the workspace require manual approval in AUTO mode.',
+        'approval.autoMode.external_directory':
+          'Commands outside the workspace require manual approval in AUTO mode.',
+        'approval.autoMode.safety_check':
+          'Rewriting a commit requires manual approval in AUTO mode.',
+        'approval.autoMode.classifier_blocked_retry':
+          'Auto mode previously blocked this exact action. Review it manually.',
+        'approval.autoMode.consecutive_block': (vars) =>
+          `Auto mode reached its consecutive denial limit on this action${vars?.['detail'] ?? ''}. Review it manually.`,
+        'approval.autoMode.total_denial': (vars) =>
+          `Auto mode reached its session denial limit${vars?.['detail'] ?? ''}. Review it manually.`,
+        'approval.autoMode.consecutive_unavailable':
+          'Auto mode could not classify consecutive actions. Review this action manually.',
+        'approval.autoMode.classifier_unavailable': (vars) =>
+          `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.`,
+      }),
   'approval.option.allowOnce': 'Yes, allow once',
   'approval.option.approvalScopes': 'Approval options',
   'approval.option.allowOnceAndSwitchToDefault':
@@ -3395,6 +3419,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
       : `${v?.count ?? 0} selected sessions and their conversation history will be permanently deleted. This cannot be undone.`,
   'sidebar.bulkDeleteIncludesCurrent':
     'Includes the current conversation, which will be closed after deletion.',
+  'sidebar.deleteUnavailable': 'Cannot delete',
+  'sidebar.deleteSkipped': 'Skipped',
+  'sidebar.deleteNotDirect': 'Not selected for direct deletion',
+  'sidebar.deleteCascadeNote':
+    'Sub-sessions in this group may still be deleted with their parent if idle at confirmation.',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     v?.count === 1
       ? '1 selected session is running or cannot be deleted and will be skipped.'
@@ -3404,6 +3433,33 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.moveToWorkspace': 'Move to workspace…',
   'sidebar.moveToWorkspaceHint':
     "The conversation continues in the chosen workspace and runs its tools there. It leaves this workspace's groups.",
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sidebar.moveToWorkspaceWorktreeHint':
+          'Worktree sessions move their branch and local changes when both workspaces share the same Git repository; across different repositories, only the conversation moves and any dirty source worktree is kept intact.',
+        'sidebar.moveToWorkspaceSearchPlaceholder': 'Filter workspaces…',
+        'sidebar.moveToWorkspaceNoMatches': 'No matching workspaces',
+        'sidebar.moveToWorkspaceBulkTitle': (v) =>
+          v?.count === 1
+            ? 'Move 1 session to workspace…'
+            : `Move ${v?.count ?? 0} sessions to workspace…`,
+        'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+          v?.count === 1
+            ? '1 selected session is running or cannot be moved and will be skipped.'
+            : `${v?.count ?? 0} selected sessions are running or cannot be moved and will be skipped.`,
+        'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+          `Moved ${v?.moved ?? 0} session(s); ${v?.failed ?? 0} could not be moved.`,
+        'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+          `Source worktree was kept at ${v?.path ?? ''}.`,
+        'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+          `Moved branch and local changes into the new worktree; source worktree was kept at ${v?.path ?? ''}.`,
+        'sidebar.bulkMove': 'Move',
+        'sessionsOverview.bulkMoveHint': (v) =>
+          v?.count === 1
+            ? 'Move 1 selected session to another workspace'
+            : `Move ${v?.count ?? 0} selected sessions to another workspace`,
+      } satisfies Messages)),
   'sidebar.moveToWorkspaceFailed': 'Could not move the session',
   'sidebar.moveRunningDisabled':
     'Wait for the session to finish before moving it',
@@ -5153,6 +5209,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'message.moreActions': 'More message actions',
   ...MESSAGE_DELETION_MESSAGES_EN,
   ...TURN_BOOKMARKS_MESSAGES_EN,
+  ...REPLY_QUOTE_MESSAGES_EN,
   'userMessage.editSubmit': 'Send',
   'userMessage.editSending': 'Sending…',
   'userMessage.editBusy': 'Wait for the current turn to finish before editing.',
@@ -5680,6 +5737,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Configure ${v?.platform ?? 'Channel'}`,
   'channels.status.stopped': 'Stopped',
   'channels.status.starting': 'Starting',
+  'channels.health.all': 'All',
+  'channels.health.filter': 'Filter by runtime status',
+  'channels.health.inbound': 'Last received',
+  'channels.health.outbound': 'Last sent',
+  'channels.health.poll': 'Last polled',
+  'channels.health.none': 'No matching send/receive or poll records',
+  'channels.health.noneTruncated':
+    'No matching send/receive or poll records in recent log window',
   'channels.status.connected': 'Connected',
   'channels.status.partial': 'Partially connected',
   'channels.status.error': 'Error',
@@ -5709,6 +5774,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.action.start': 'Start',
   'channels.action.stop': 'Stop',
   'channels.action.restart': 'Restart',
+  'channels.action.restartNamed': (v) => `Restart ${v?.name ?? 'Channel'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Connect when Qwen Code starts: ${v?.name ?? 'Channel'}`,
   'channels.action.retry': 'Retry',
   'channels.action.edit': 'Edit',
   'channels.action.editNamed': (v) => `Edit ${v?.name ?? 'Channel'}`,
@@ -5716,8 +5784,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `More actions for ${v?.name ?? 'Channel'}`,
   'channels.action.delete': 'Delete',
   'channels.action.deleteNamed': (v) => `Delete ${v?.name ?? 'Channel'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `Start ${v?.['name'] ?? ''} with serve`,
   'channels.delete.title': (v) => `Delete ${v?.name ?? 'Channel'}?`,
   'channels.delete.description':
     'The Channel will be stopped and removed from this workspace. This action cannot be undone.',
@@ -6293,6 +6359,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
+  ...PR_DISCUSSION_MESSAGES_EN,
   ...SESSION_STACK_MESSAGES_EN,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
@@ -6479,6 +6546,17 @@ export function normalizeLanguage(
   return 'en';
 }
 
+export function browserLanguage(): WebShellLanguage {
+  if (typeof navigator === 'undefined') return 'en';
+  // Try navigator.language before navigator.languages. normalizeLanguage folds
+  // unsupported tags into English, so stop only for an explicit English tag.
+  for (const tag of [navigator.language, ...(navigator.languages ?? [])]) {
+    const language = normalizeLanguage(tag);
+    if (language !== 'en' || /^en(?:[-_]|$)/i.test(tag)) return language;
+  }
+  return 'en';
+}
+
 export function languageSettingToWebShellLanguage(
   value: unknown,
 ): WebShellLanguage | undefined {
@@ -6486,9 +6564,7 @@ export function languageSettingToWebShellLanguage(
   const normalized = value.trim().toLowerCase().replace(/_/g, '-');
   if (!normalized) return undefined;
   if (normalized === 'auto') {
-    return normalizeLanguage(
-      typeof navigator !== 'undefined' ? navigator.language : undefined,
-    );
+    return browserLanguage();
   }
   if (
     isTraditionalChineseTag(normalized) ||
