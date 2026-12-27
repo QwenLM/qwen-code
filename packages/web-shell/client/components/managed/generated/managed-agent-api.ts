@@ -2954,6 +2954,8 @@ export interface components {
             /** Format: int64 */
             expiresAt: number;
             decisionReceiptId?: string;
+            /** @description Terminal failure code of the latest admitted response operation for this Action while the Action is still requested (for example action_response_delivery_failed or action_response_decision_expired). Omitted while no response has been admitted, while a response is still pending or running, or once the Action is no longer requested. */
+            responseFailureCode?: string;
             turnId?: string;
             functionCallId: string;
             toolName: string;
@@ -2977,6 +2979,8 @@ export interface components {
             /** Format: int64 */
             expiresAt: number;
             decisionReceiptId?: string;
+            /** @description Terminal failure code of the latest admitted response operation for this Action while the Action is still requested (for example action_response_delivery_failed or action_response_decision_expired). Omitted while no response has been admitted, while a response is still pending or running, or once the Action is no longer requested. */
+            responseFailureCode?: string;
             options: components["schemas"]["WebShellActionOption"][];
             turnId?: string;
             functionCallId: string;

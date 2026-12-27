@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createTableChartHarness } from '../../test/tableChartHarness';
 import { TableAnalysisPanel } from '../table-analysis/TableAnalysisPanel';
 import { type DataResult, parseDataResult } from './data-result';
-import { DataResultCard } from './DataResultCard';
+import { DataResultCard, SqlDraftSession } from './DataResultCard';
+import { McpAppSessionContext } from '../../mcpAppHostContext';
 
 const h = createTableChartHarness();
 beforeEach(() => {
@@ -45,6 +46,168 @@ async function click(selector: string) {
   const button = h.portal.querySelector<HTMLButtonElement>(selector)!;
   await act(async () => button.click());
 }
+
+it('only appends the displayed SQL to a live, writable, non-command draft', async () => {
+  let text = 'keep';
+  let current = true;
+  let shell = false;
+  const editor = h.target.editor.current!;
+  h.target.isCurrent = () => current;
+  editor.isShellMode = () => shell;
+  editor.getText = () => text;
+  editor.insertText = (s, options) => {
+    expect(options?.position).toBe('end');
+    expect(options?.suppressSessionSuggestion).toBe(true);
+    text += s;
+  };
+  const result = {
+    columns: [{ name: 'secret', type: 'text' }],
+    rows: [['private']],
+    truncated: false,
+    displaySql: '-- ***\nSELECT\u202e 1',
+  };
+  const render = (session?: string) =>
+    h.render(
+      <SqlDraftSession.Provider value={session}>
+        <McpAppSessionContext.Provider value="live">
+          <DataResultCard result={result} original="private original" />
+        </McpAppSessionContext.Provider>
+      </SqlDraftSession.Provider>,
+    );
+  const button = (label: string) =>
+    [...h.host.querySelectorAll('button')].find((b) => b.textContent === label);
+  const label = 'Draft explanation request';
+  await render();
+  act(() => button('SQL')!.click());
+  expect(button(label)).toBeUndefined();
+  await render('other');
+  expect(button(label)).toBeUndefined();
+  await render('live');
+  const press = () => act(() => button(label)!.click());
+  for (const command of [' /help', '!ls', '　！pwd']) {
+    text = command;
+    press();
+    expect(text).toBe(command);
+  }
+  text = 'keep\n';
+  shell = true;
+  press();
+  shell = false;
+  current = false;
+  press();
+  current = true;
+  h.target.enabled = false;
+  press();
+  h.target.enabled = true;
+  const scope = h.target.scope;
+  h.target.scope = 'another';
+  press();
+  h.target.scope = scope;
+  h.target.editor.current = null;
+  press();
+  h.target.editor.current = editor;
+  expect(text).toBe('keep\n');
+  press();
+  expect(text).toBe(
+    'keep\nExplain the following SQL without executing it:\n\n-- ***\nSELECT\\u202e 1',
+  );
+  expect(h.draft).not.toHaveBeenCalled();
+  await render('other');
+  expect(button(label)).toBeUndefined();
+});
+
+it('focuses the SQL draft when reveal ignores the callback and clears blocked status', async () => {
+  let text = '!ls';
+  const editor = h.target.editor.current!;
+  const focus = vi.mocked(editor.focus);
+  focus.mockClear();
+  const reveal = vi.fn();
+  h.target = { ...h.target, reveal };
+  editor.getText = () => text;
+  editor.isShellMode = () => false;
+  editor.insertText = vi.fn();
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    callback(0);
+    return 1;
+  });
+  const result: DataResult = {
+    columns: [{ name: 'secret', type: 'text' }],
+    rows: [['private']],
+    truncated: false,
+    displaySql: 'SELECT 1',
+  };
+  const render = () =>
+    h.render(
+      <SqlDraftSession.Provider value="live">
+        <McpAppSessionContext.Provider value="live">
+          <DataResultCard result={result} original="private original" />
+        </McpAppSessionContext.Provider>
+      </SqlDraftSession.Provider>,
+    );
+  const label = 'Draft explanation request';
+  const draftButton = () =>
+    [...h.host.querySelectorAll('button')].find(
+      (button) => button.textContent === label,
+    );
+  await render();
+  act(() => {
+    [...h.host.querySelectorAll('button')]
+      .find((button) => button.textContent === 'SQL')!
+      .click();
+  });
+  await act(async () => draftButton()!.click());
+  expect(document.activeElement).toBe(draftButton());
+  expect(h.host.textContent).toContain(
+    'Switch to a message draft to draft a SQL request.',
+  );
+  expect(editor.insertText).not.toHaveBeenCalled();
+  text = 'hello';
+  await act(async () => draftButton()!.blur());
+  expect(h.host.textContent).not.toContain(
+    'Switch to a message draft to draft a SQL request.',
+  );
+  await act(async () => draftButton()!.click());
+  expect(reveal).toHaveBeenCalledOnce();
+  expect(focus).toHaveBeenCalled();
+});
+
+it('escapes prompt-routing tokens when appending SQL', async () => {
+  let text = '';
+  const editor = h.target.editor.current!;
+  editor.getText = () => text;
+  editor.isShellMode = () => false;
+  editor.insertText = (s: string) => {
+    text += s;
+  };
+  const result: DataResult = {
+    columns: [{ name: 'n', type: 'int' }],
+    rows: [[1]],
+    truncated: false,
+    displaySql:
+      'SELECT @alice FROM t WHERE qty >= 10 AND qty <> 11 -- \u{e0061}\u{e0062}',
+  };
+  await h.render(
+    <SqlDraftSession.Provider value="live">
+      <McpAppSessionContext.Provider value="live">
+        <DataResultCard result={result} original="private original" />
+      </McpAppSessionContext.Provider>
+    </SqlDraftSession.Provider>,
+  );
+  act(() => {
+    [...h.host.querySelectorAll('button')]
+      .find((button) => button.textContent === 'SQL')!
+      .click();
+  });
+  const draft = [...h.host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Draft explanation request',
+  )!;
+  await act(async () => draft.click());
+  expect(text).toContain(
+    'SELECT \\u0040alice FROM t WHERE qty >= 10 AND qty <> 11',
+  );
+  expect(text).not.toContain('@alice');
+  expect(text).toContain('-- \\udb40\\udc61\\udb40\\udc62');
+});
 
 it('offers one chart action and profiles NULL separately from blank text', async () => {
   await show();
