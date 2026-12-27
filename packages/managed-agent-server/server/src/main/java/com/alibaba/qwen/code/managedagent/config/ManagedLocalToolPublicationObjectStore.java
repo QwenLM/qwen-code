@@ -24,10 +24,21 @@ import java.util.Set;
 import java.util.UUID;
 
 final class ManagedLocalToolPublicationObjectStore implements ToolPublicationObjectStore {
+    @FunctionalInterface
+    interface LinkCreator {
+        void create(Path link, Path probe) throws IOException;
+    }
+
     private final Path root;
+    private final LinkCreator linkCreator;
 
     ManagedLocalToolPublicationObjectStore(Path root) {
+        this(root, Files::createLink);
+    }
+
+    ManagedLocalToolPublicationObjectStore(Path root, LinkCreator linkCreator) {
         this.root = Objects.requireNonNull(root, "root").toAbsolutePath().normalize();
+        this.linkCreator = Objects.requireNonNull(linkCreator, "linkCreator");
         validateConfiguration();
         requireHardLinkSupport();
     }
@@ -39,10 +50,15 @@ final class ManagedLocalToolPublicationObjectStore implements ToolPublicationObj
         Path link = root.resolve(".tmp-" + UUID.randomUUID());
         try {
             Files.createFile(probe);
-            Files.createLink(link, probe);
-        } catch (IOException | UnsupportedOperationException error) {
+            linkCreator.create(link, probe);
+        } catch (UnsupportedOperationException error) {
             throw new IllegalStateException(
                     "Managed local tool publication directory does not support hard links: " + root, error);
+        } catch (IOException error) {
+            throw new IllegalStateException(
+                    "Hard link probe failed in managed local tool publication directory"
+                            + " (check directory permissions and disk space): " + root,
+                    error);
         } finally {
             try {
                 Files.deleteIfExists(link);

@@ -64,6 +64,29 @@ class ManagedLocalToolPublicationTest {
 
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
+    void hardLinkProbeIoFailureReportsDirectoryProbeRatherThanUnsupportedFilesystem(@TempDir Path root) throws Exception {
+        java.io.IOException ioCause = new java.io.IOException("simulated ENOSPC");
+        assertThatThrownBy(() -> new ManagedLocalToolPublicationObjectStore(root, (link, probe) -> {
+            throw ioCause;
+        }))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("probe failed")
+                .hasMessageContaining("permissions and disk space")
+                .hasMessageNotContaining("does not support hard links")
+                .hasCause(ioCause);
+        assertThatThrownBy(() -> new ManagedLocalToolPublicationObjectStore(root, (link, probe) -> {
+            throw new UnsupportedOperationException("hard links unsupported");
+        }))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("does not support hard links")
+                .hasCauseInstanceOf(UnsupportedOperationException.class);
+        try (var files = Files.list(root)) {
+            assertThat(files).isEmpty();
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void deletionGraceRejectsNullAndNegativeBeforeTouchingStagingFiles(@TempDir Path root) throws Exception {
         var store = new ManagedLocalToolPublicationObjectStore(root);
         Path fresh = Files.createFile(root.resolve(".tmp-" + UUID.randomUUID()));
