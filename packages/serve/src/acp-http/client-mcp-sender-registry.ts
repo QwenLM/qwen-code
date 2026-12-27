@@ -84,11 +84,9 @@ function currentSender(route?: SessionRoute): SessionSender | undefined {
  * by the bridge (read side, via {@link ClientMcpSenderRegistry.lookup}) and the
  * WS provider (write side).
  *
- * Server names are unique per daemon: the WS layer rejects a second
- * `mcp_register` for a name on the same connection (`already_registered`), and
- * the bridge's `addRuntimeMcpServer` reconciles a cross-connection collision by
- * replacing the runtime server. `set` therefore last-writer-wins; the matching
- * `addRuntimeMcpServer` already tore down the prior server's transport.
+ * A WS name can be workspace-wide or shared by independent sessions, never
+ * both at once. Within a scope, workspace senders are last-writer-wins and
+ * session replacements keep their predecessors until admission settles.
  *
  * Each entry remembers its OWNER (the registering connection's stable client
  * id). `delete` is ownership-scoped: a disconnecting connection only removes
@@ -106,6 +104,10 @@ export class ClientMcpSenderRegistry {
     Map<string, SessionRoute>
   >();
   private readonly sessionScopedServerNames = new Set<string>();
+  private readonly inFlight = new Map<
+    string,
+    { scope: 'workspace' | 'session'; count: number }
+  >();
 
   /**
    * Record a server's WS sender, owned by `owner` (the registering
@@ -130,6 +132,28 @@ export class ClientMcpSenderRegistry {
   /** Whether `owner` currently owns the entry for `serverName`. */
   owns(serverName: string, owner: string): boolean {
     return this.senders.get(serverName)?.owner === owner;
+  }
+
+  // Workspace adds fan out to every session. The child keys tools by name,
+  // so a mixed-scope add could redirect calls even during discovery. Keep
+  // the scope reserved across superseded adds and queued name-based removes
+  // even when there is no longer a sender to look up.
+  tryReserveScope(
+    serverName: string,
+    sessionId?: string,
+  ): (() => void) | undefined {
+    const scope = sessionId === undefined ? 'workspace' : 'session';
+    const active = this.inFlight.get(serverName) ?? { scope, count: 0 };
+    const conflict =
+      scope === 'workspace'
+        ? this.sessionSenders.has(serverName)
+        : this.senders.has(serverName);
+    if (conflict || active.scope !== scope) return undefined;
+    active.count++;
+    this.inFlight.set(serverName, active);
+    return () => {
+      if (--active.count === 0) this.inFlight.delete(serverName);
+    };
   }
 
   setSession(
@@ -380,6 +404,29 @@ export interface ClientMcpBridge {
   ): Promise<unknown>;
 }
 
+async function removeClientMcpServer(
+  registry: ClientMcpSenderRegistry,
+  bridge: ClientMcpBridge,
+  serverName: string,
+  owner: string,
+  sessionId?: string,
+): Promise<void> {
+  const release = registry.tryReserveScope(serverName, sessionId);
+  // Never remove a name now in use by the other scope.
+  if (!release) return;
+  try {
+    if (sessionId === undefined) {
+      await bridge.removeRuntimeMcpServer(serverName, owner);
+    } else {
+      await bridge.removeSessionRuntimeMcpServer(sessionId, serverName, owner);
+    }
+  } catch {
+    // Best effort when the bridge is already closed.
+  } finally {
+    release();
+  }
+}
+
 /**
  * Register a client-hosted server into ONE live session. Mirrors the channel
  * worker's production sequence (`serve/channel-worker-group.ts`): record the
@@ -436,9 +483,13 @@ async function registerSessionScopedClientMcpServer(
     { pending: true },
   );
   const remove = () =>
-    bridge
-      .removeSessionRuntimeMcpServer(sessionId, serverName, originatorClientId)
-      .catch(() => {});
+    removeClientMcpServer(
+      registry,
+      bridge,
+      serverName,
+      originatorClientId,
+      sessionId,
+    );
   if (events) {
     void (async () => {
       let current = events;
@@ -581,6 +632,12 @@ export function createClientMcpServerProvider(
       scope,
       onSessionClosed,
     ) {
+      const release = registry.tryReserveScope(serverName, scope?.sessionId);
+      if (!release) {
+        throw new Error(
+          `client MCP server '${serverName}' is already in use in another scope`,
+        );
+      }
       if (scope?.sessionId !== undefined) {
         return registerSessionScopedClientMcpServer(
           registry,
@@ -590,7 +647,7 @@ export function createClientMcpServerProvider(
           sendSdkMcpMessage,
           scope.sessionId,
           onSessionClosed,
-        );
+        ).finally(release);
       }
       // Record the sender FIRST so the child's discovery handshake — which the
       // bridge add triggers synchronously — can route `client_mcp/message`
@@ -634,38 +691,30 @@ export function createClientMcpServerProvider(
         // leak a dangling route.
         registry.delete(serverName, originatorClientId);
         throw err;
+      } finally {
+        release();
       }
     },
     async unregisterClientMcpServer(serverName, scope) {
       const sessionId = scope?.sessionId;
       if (sessionId !== undefined) {
-        // Owner-scoped for the same reason as the workspace path below: a peer
-        // that re-registered this (server, session) owns the live tools now.
+        // A peer that re-registered this (server, session) owns the tools now.
         if (
           !registry.deleteSession(serverName, sessionId, originatorClientId)
         ) {
           return;
         }
-        await bridge
-          .removeSessionRuntimeMcpServer(
-            sessionId,
-            serverName,
-            originatorClientId,
-          )
-          .catch(() => {});
-        return;
+      } else {
+        if (!registry.owns(serverName, originatorClientId)) return;
+        registry.delete(serverName, originatorClientId);
       }
-      // Only tear down if THIS connection still owns the route. A later
-      // connection may have re-registered the same name (last-writer-wins), and
-      // `Config.removeRuntimeMcpServer` is NOT owner-scoped — removing the
-      // child server by name alone would kill the newer owner's live tools.
-      if (!registry.owns(serverName, originatorClientId)) return;
-      registry.delete(serverName, originatorClientId);
-      // Best-effort: drop the child-side runtime server too. Idempotent on the
-      // bridge (`not_present` skip).
-      await bridge
-        .removeRuntimeMcpServer(serverName, originatorClientId)
-        .catch(() => {});
+      await removeClientMcpServer(
+        registry,
+        bridge,
+        serverName,
+        originatorClientId,
+        sessionId,
+      );
     },
   };
 }
