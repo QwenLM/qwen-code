@@ -107,6 +107,25 @@ export interface ComputeNodesMessages {
   workspaceProbeAllowed: (canonicalPath?: string) => string;
   workspaceProbeBlocked: (reason: string) => string;
   workspaceCreatedFeedback: (workspaceId: string, mountRoot: string) => string;
+  // Main workspace creation dialog personal-worker browser
+  locationLabel: string;
+  locationManagedHost: string;
+  locationNodeLabel: (
+    displayName: string,
+    platform: string,
+    status: string,
+  ) => string;
+  remoteDirectoryBrowseLoading: string;
+  remoteDirectoryBrowseEmpty: string;
+  remoteDirectoryBrowseTruncated: string;
+  remoteDirectoryBrowseUnsupported: string;
+  remoteDirectoryUp: string;
+  remoteDirectoryCurrent: string;
+  remoteDirectoryNodeOffline: string;
+  remoteDirectoryNoRoots: string;
+  remoteDirectoryWorkspaceUnavailable: string;
+  personalWorkerNodesRetryLabel: string;
+  existingWorkspaceDifferentIsolation: (existingLabel: string) => string;
   // Friendly error messages
   errDevicePairingDisabled: string;
   errInvalidPairingCode: string;
@@ -238,6 +257,28 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   workspaceProbeBlocked: (reason) => `Directory unavailable: ${reason}`,
   workspaceCreatedFeedback: (workspaceId, mountRoot) =>
     `Workspace created: ${workspaceId} (${mountRoot})`,
+  locationLabel: 'Location',
+  locationManagedHost: 'Managed host (this computer)',
+  locationNodeLabel: (displayName, platform, status) =>
+    platform
+      ? `${displayName} (${platform} · ${status})`
+      : `${displayName} (${status})`,
+  remoteDirectoryBrowseLoading: 'Loading remote directories…',
+  remoteDirectoryBrowseEmpty: 'No subdirectories in this folder.',
+  remoteDirectoryBrowseTruncated:
+    'Only part of the subdirectories are shown. Enter a path manually and probe to select it.',
+  remoteDirectoryBrowseUnsupported:
+    'Directory browsing is not supported by this worker or gateway. Enter a path and probe it instead.',
+  remoteDirectoryUp: 'Up',
+  remoteDirectoryCurrent: 'Current directory',
+  remoteDirectoryNodeOffline:
+    'This device is offline. Reconnect it before browsing or creating a workspace.',
+  remoteDirectoryNoRoots: 'This device has no allowed roots configured.',
+  remoteDirectoryWorkspaceUnavailable:
+    'Workspace was registered, but it is not yet ready for sessions.',
+  personalWorkerNodesRetryLabel: 'Retry',
+  existingWorkspaceDifferentIsolation: (existingLabel) =>
+    `This directory is already bound to a workspace using isolation "${existingLabel}". Select "${existingLabel}" to reuse it or choose another directory.`,
   errDevicePairingDisabled:
     'Device code pairing is disabled on this gateway. Use an enrollment token instead.',
   errInvalidPairingCode: 'Pairing code must contain 8 valid characters.',
@@ -366,6 +407,27 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   workspaceProbeBlocked: (reason) => `目录不可用：${reason}`,
   workspaceCreatedFeedback: (workspaceId, mountRoot) =>
     `外部工作区已创建：${workspaceId}（${mountRoot}）`,
+  locationLabel: '执行位置',
+  locationManagedHost: '本机托管主机（当前电脑）',
+  locationNodeLabel: (displayName, platform, status) =>
+    platform
+      ? `${displayName}（${platform} · ${status}）`
+      : `${displayName}（${status}）`,
+  remoteDirectoryBrowseLoading: '正在加载远端目录…',
+  remoteDirectoryBrowseEmpty: '该目录下没有子目录。',
+  remoteDirectoryBrowseTruncated:
+    '仅显示部分子目录，可手动输入路径并探测以选中目录。',
+  remoteDirectoryBrowseUnsupported:
+    '当前 Worker 或网关暂不支持目录浏览，可手动输入路径并探测。',
+  remoteDirectoryUp: '上一级',
+  remoteDirectoryCurrent: '当前目录',
+  remoteDirectoryNodeOffline:
+    '该设备当前离线，请重新连接后再浏览目录或创建工作区。',
+  remoteDirectoryNoRoots: '该设备未配置允许访问的根目录。',
+  remoteDirectoryWorkspaceUnavailable: '工作区已注册，但尚未就绪以创建会话。',
+  personalWorkerNodesRetryLabel: '重试',
+  existingWorkspaceDifferentIsolation: (existingLabel) =>
+    `此目录已有工作区。请选择“${existingLabel}”复用该工作区，或选择其他目录。`,
   errDevicePairingDisabled: '当前网关已关闭设备码配对，请改用一次性注册令牌。',
   errInvalidPairingCode: '配对码必须包含 8 位有效字符。',
   errPairingNotFound: '未找到该配对码或已过期。',
