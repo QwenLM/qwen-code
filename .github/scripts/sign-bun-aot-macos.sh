@@ -157,7 +157,7 @@ sign_macho() {
 notarize() {
   local zip_path="${work_dir}/notarize.zip"
   local notary_json="${work_dir}/notary-result.json"
-  /usr/bin/ditto -c -k --keepParent "$1" "$zip_path"
+  ditto -c -k --keepParent "$1" "$zip_path"
 
   local notary_exit=0
   xcrun notarytool submit "$zip_path" \

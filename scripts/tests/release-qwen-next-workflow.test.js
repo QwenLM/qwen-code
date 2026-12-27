@@ -436,10 +436,9 @@ esac`;
   });
 
   describe('--mode release', () => {
-    // To notarize, the script calls ditto by its path on macOS.
-    const notarizes = it.runIf(existsSync('/usr/bin/ditto'));
     const TEAM = 'TEAM123456';
-    function signRelease({ team = TEAM, status = 'Accepted', args } = {}) {
+    const ACCEPTED = `echo '{"status":"Accepted","id":"42"}'`;
+    function signRelease({ team = TEAM, submit = ACCEPTED, args } = {}) {
       const qwen = path.join(root, 'qwen');
       writeFileSync(qwen, 'x');
       args ??= ['--executable', qwen];
@@ -452,7 +451,8 @@ esac`;
           ),
           security:
             '[ "$1" != find-identity ] || echo \'1) ABC "Developer ID Application: Test"\'',
-          xcrun: `printf '%s\\n' "$*" >> "$RUNNER_TEMP/signed"; [ "$2" != submit ] || echo '{"status":"${status}","id":"42"}'`,
+          ditto: '',
+          xcrun: `printf '%s\\n' "$*" >> "$RUNNER_TEMP/signed"; [ "$2" != submit ] || { ${submit}; }`,
         },
         env: {
           MAC_CSC_LINK: 'Y2VydA==',
@@ -466,10 +466,10 @@ esac`;
     }
 
     const NOTARIZE = expect.stringMatching(
-      /^notarytool submit .*\.zip .*--wait /,
+      /^notarytool submit \S+\.zip --key \S+\/AuthKey_key\.p8 --key-id key --issuer issuer --wait --timeout 20m --output-format json$/,
     );
 
-    notarizes('signs with the Developer ID, then notarizes', () => {
+    it('signs with the Developer ID, then notarizes', () => {
       const result = signRelease();
       expect(result.output).toContain('(mode=release)');
       expect(result.status).toBe(0);
@@ -481,7 +481,7 @@ esac`;
       ]);
     });
 
-    notarizes('notarizes an archive, too, after signing all of it', () => {
+    it('notarizes an archive, too, after signing all of it', () => {
       const archive = packArchive(['lib/qwen-aot', 'bun/bin/bun']);
       const out = path.join(root, 'out');
       const result = signRelease({
@@ -499,11 +499,22 @@ esac`;
       expect(result.status).toBe(1);
     });
 
-    notarizes('fails with the log of Apple when it is not accepted', () => {
-      const result = signRelease({ status: 'Invalid' });
+    it('fails with the log of Apple when it is not accepted', () => {
+      const result = signRelease({
+        submit: `echo '{"status":"Invalid","id":"42"}'`,
+      });
       expect(result.output).toContain('notarization failed');
       expect(result.output).toContain('{"status":"Invalid","id":"42"}');
-      expect(signed().at(-1)).toMatch(/^notarytool log 42 /);
+      expect(signed().at(-1)).toMatch(
+        /^notarytool log 42 --key \S+\/AuthKey_key\.p8 --key-id key --issuer issuer$/,
+      );
+      expect(result.status).toBe(1);
+    });
+
+    it('says so when the submission itself fails', () => {
+      const result = signRelease({ submit: 'exit 7' });
+      expect(result.output).toContain('notarization failed');
+      expect(result.output).toContain('exit=7');
       expect(result.status).toBe(1);
     });
   });
