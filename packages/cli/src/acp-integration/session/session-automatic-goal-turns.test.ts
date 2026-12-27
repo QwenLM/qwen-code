@@ -132,6 +132,7 @@ function mockCronScheduler() {
 async function startGoal(
   runExclusive?: ConstructorParameters<typeof Session>[4],
   onSession?: () => void,
+  waitForFirstSend = true,
 ) {
   const runtime = createGoalRuntime({
     journal: {
@@ -167,9 +168,10 @@ async function startGoal(
   );
   onSession?.();
   await runtime.dispatch({ action: 'create', objective: 'ship' });
-  await vi.waitFor(() => {
-    expect(mockChat.sendMessageStream).toHaveBeenCalled();
-  });
+  if (waitForFirstSend)
+    await vi.waitFor(() =>
+      expect(mockChat.sendMessageStream).toHaveBeenCalled(),
+    );
   return { runtime, started, delivered };
 }
 
@@ -248,18 +250,21 @@ describe('Session automatic turns under a Goal', () => {
           .mockResolvedValueOnce(createEmptyStream())
           .mockImplementation(openStream);
       }
-      const starting = startGoal(undefined, () => {
-        if (mode !== 'paused') return;
-        const check = session.assertCanStartTurn.bind(session);
-        vi.spyOn(session, 'assertCanStartTurn')
-          .mockImplementationOnce(async () => {
-            entered.open();
-            await release.promise;
-            await check();
-          })
-          .mockImplementation(() => check());
-      });
-      void starting.catch(() => undefined);
+      const starting = startGoal(
+        undefined,
+        () => {
+          if (mode !== 'paused') return;
+          const check = session.assertCanStartTurn.bind(session);
+          vi.spyOn(session, 'assertCanStartTurn')
+            .mockImplementationOnce(async () => {
+              entered.open();
+              await release.promise;
+              await check();
+            })
+            .mockImplementation(() => check());
+        },
+        mode !== 'cancel',
+      );
       if (mode === 'paused') {
         await entered.promise;
       } else {
@@ -271,11 +276,14 @@ describe('Session automatic turns under a Goal', () => {
         );
       }
       if (mode === 'cancel') {
-        await expect(session.cancelPendingPrompt()).resolves.toBeUndefined();
+        const { runtime } = await starting;
+        await session.cancelPendingPrompt();
         releaseAdmission({ accepted: true });
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await vi.waitFor(() =>
+          expect(runtime.getSnapshot().goal?.status).toBe('paused'),
+        );
+        expect(runtime.getSnapshot().activity).toBe('idle');
         expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
-        await expect(starting).rejects.toThrow();
       } else {
         const userPrompt = session.prompt({
           sessionId: 'test-session-id',
