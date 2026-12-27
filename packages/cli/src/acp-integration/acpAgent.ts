@@ -15963,7 +15963,7 @@ class QwenAgent implements Agent {
           success &&
           liveConfig &&
           this.sessions.get(sessionId)?.getConfig() === liveConfig &&
-          liveConfig.getSessionId() === sessionId
+          normalizeSessionIdForLookup(liveConfig.getSessionId()) === sessionId
         ) {
           liveConfig.updateSessionRegistryName(title, 'manual');
         }

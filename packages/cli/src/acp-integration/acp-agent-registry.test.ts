@@ -156,11 +156,13 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       }
     });
 
-    it.each(['saved', 'failed', 'rotated', 'closed'])(
+    it.each(['saved', 'uppercase', 'failed', 'rotated', 'closed'])(
       'publishes a persisted rename without a recorder only to its live owner (%s)',
       async (outcome) => {
         const sessionId = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
-        const config = await setupSessionMocks(sessionId);
+        const persistedId =
+          outcome === 'uppercase' ? sessionId.toUpperCase() : sessionId;
+        const config = await setupSessionMocks(persistedId);
         vi.mocked(loadSettings).mockReturnValue(messagingOn());
         const { agent, agentPromise } =
           await bootInitializedAcpAgent(messagingOn());
@@ -192,8 +194,13 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             }),
           ).resolves.toEqual({ success: outcome !== 'failed' });
           expect(renameSession).toHaveBeenCalledWith(sessionId, 'renamed');
+          if (outcome === 'uppercase') {
+            expect(config.getSessionId()).toBe(persistedId);
+          }
           expect(publish.mock.calls).toEqual(
-            outcome === 'saved' ? [['renamed', 'manual']] : [],
+            outcome === 'saved' || outcome === 'uppercase'
+              ? [['renamed', 'manual']]
+              : [],
           );
         } finally {
           mockConnectionState.resolve();

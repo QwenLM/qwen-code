@@ -413,16 +413,36 @@ describe('session registry name lifecycle', () => {
     },
   );
 
-  it('keeps the directory handle on /clear after /cd has dropped an auto title', async () => {
+  it('ignores a stale manual title across repeated /cd after /rename --auto', async () => {
     const config = await registeredConfig();
     const patch = spyPatch().mockResolvedValue(true);
-    vi.spyOn(titles, 'manualSessionDisplayName').mockResolvedValue(undefined);
+    const lookup = vi
+      .spyOn(titles, 'manualSessionDisplayName')
+      .mockResolvedValue('old');
     config.updateSessionRegistryName('live', 'auto');
     const cwd = config.getTargetDir();
-    await config['refreshCurrentRuntimeStatus'](cwd);
+    const dirs = [path.join(cwd, 'next'), cwd];
+    for (const dir of dirs) {
+      await config['refreshCurrentRuntimeStatus'](dir);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    await config.whenSessionRegistered();
+    expect(patch.mock.calls.map(([p]) => p.name)).toEqual([
+      'live',
+      ...dirs.map((dir) =>
+        sessionRegistry.deriveSessionName(dir, config.getSessionId()),
+      ),
+    ]);
+
+    // /clear keeps the directory handle and allows the next session's own lookup.
     const sessionId = config.startNewSession();
     await config.whenSessionRegistered();
     expect(patch.mock.calls.at(-1)?.[0]).toEqual({ cwd, sessionId });
+    lookup.mockResolvedValue('other');
+    await config['refreshCurrentRuntimeStatus'](cwd);
+    await vi.waitFor(() =>
+      expect(patch.mock.calls.at(-1)?.[0].name).toBe('other'),
+    );
   });
 
   it('keeps the manual title seeded by /resume while the sidecar read stalls', async () => {

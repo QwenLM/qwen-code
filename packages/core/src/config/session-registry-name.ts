@@ -16,7 +16,7 @@ import { manualSessionDisplayName } from '../services/session-title-sidecar.js';
 /** The desired handle, including one whose last write to HOME failed. */
 export class SessionRegistryName {
   private name?: string;
-  private source?: TitleSource;
+  private source?: TitleSource | 'directory';
   private revision = 0;
 
   constructor(private readonly publish: (name: string) => void) {}
@@ -52,21 +52,22 @@ export class SessionRegistryName {
     );
     // A rename belongs to one conversation. Leave a plain directory handle
     // stable when switching between otherwise unnamed sessions.
-    if (!this.source) return {};
+    const previous = this.source;
     this.source = undefined;
+    if (!previous || previous === 'directory') return {};
     this.name = resolveSessionName({ cwd, sessionId });
     return this.patch;
   }
 
   move(cwd: string, sessionId: string, projectDir: string): string {
-    // The sidecar can lag behind a live rename after a failed write.
+    // A failed sidecar write can leave an older manual title on disk.
+    // After /rename --auto, keep ignoring it across moves of this session.
     this.observe(
-      this.source === 'manual'
+      this.source
         ? undefined
         : manualSessionDisplayName(path.join(projectDir, 'chats'), sessionId),
     );
-    // An explicit /rename --auto is live only. Restored handles must be manual.
-    if (this.source === 'auto') this.source = undefined;
+    if (this.source === 'auto') this.source = 'directory';
     this.name = resolveSessionName({
       cwd,
       sessionId,
