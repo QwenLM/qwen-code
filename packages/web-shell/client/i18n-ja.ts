@@ -5930,6 +5930,7 @@ ${v?.facts ?? ''}`,
   'channels.editor.section.access': 'アクセス制御',
   'channels.editor.section.access.description':
     'ダイレクトメッセージとグループのアクセスを個別に設定します。',
+  'channels.editor.draftPreview': '下書きのプレビュー',
   'channels.editor.section.advanced': '詳細設定',
   'channels.editor.section.advanced.description':
     '接続、ルーティング、セッション動作に関する、変更頻度の低い調整設定です。',

@@ -5623,6 +5623,7 @@ export const ZH: Messages = {
   'channels.editor.section.access': '访问控制',
   'channels.editor.section.access.description':
     '分别设置谁可以私聊，以及哪些群聊可以使用此频道。',
+  'channels.editor.draftPreview': '草稿预览',
   'channels.editor.section.advanced': '高级设置',
   'channels.editor.section.advanced.description':
     '连接、路由与会话行为的少改调优项。',

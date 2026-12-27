@@ -5972,6 +5972,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.editor.section.access': 'Access control',
   'channels.editor.section.access.description':
     'Configure direct-message and group access separately.',
+  'channels.editor.draftPreview': 'Draft preview',
   'channels.editor.section.advanced': 'Advanced settings',
   'channels.editor.section.advanced.description':
     'Rarely changed tuning for connection, routing, and session behavior.',

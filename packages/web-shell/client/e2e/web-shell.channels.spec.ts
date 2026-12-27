@@ -405,6 +405,12 @@ test('creates and deletes a typed Channel configuration @smoke', async ({
   await expect(
     page.getByRole('heading', { name: 'Conversation management' }),
   ).toBeVisible();
+  const sessions = editor.getByRole('button', {
+    name: 'Conversation management',
+  });
+  await expect(sessions).toHaveAttribute('aria-expanded', 'false');
+  await expect(editor.getByLabel('By user')).toBeHidden();
+  await sessions.press('Enter');
   await expect(page.getByText('By user', { exact: true })).toBeVisible();
   await expect(
     page.getByText('By chat or thread', { exact: true }),
@@ -457,6 +463,10 @@ test('creates and deletes a typed Channel configuration @smoke', async ({
     page.getByRole('heading', { name: 'Edit DingTalk' }),
   ).toBeVisible();
   await expect(page.getByLabel('By chat or thread')).toBeChecked();
+  const preview = editor.locator('output');
+  await expect(preview).toContainText('Draft');
+  await expect(preview).toContainText('By chat or thread');
+  await expect(preview).not.toContainText('ding-client');
   await expect(page.getByText('Ada', { exact: true })).toBeVisible();
   await expect(page.getByText('ABCD1234', { exact: true })).toBeVisible();
   await page
@@ -800,6 +810,10 @@ test('edits GitHub bound-session action templates on demand and toggles fullscre
   // On-demand rows: a fresh draft shows the add picker, not one input per
   // descriptor option.
   const addPicker = editor.getByLabel('Bound Session Actions');
+  await expect(addPicker).toBeHidden();
+  await editor
+    .getByRole('button', { name: 'PR-bound sessions' })
+    .press('Space');
   await expect(addPicker).toBeVisible();
   await expect(editor.locator('textarea')).toHaveCount(0);
 

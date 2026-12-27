@@ -14,7 +14,6 @@ import {
 } from 'react';
 import {
   CheckCircle2Icon,
-  ChevronDownIcon,
   ExpandIcon,
   KeyRoundIcon,
   ShrinkIcon,
@@ -37,11 +36,8 @@ import { extractErrorDetail } from '../../utils/errorDetail';
 import { workspaceLabel } from '../../utils/workspace';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import { Button } from '../ui/button';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../ui/collapsible';
+import { ChannelDraftPreview } from './ChannelDraftPreview';
+import { ChannelEditorPanel } from './ChannelEditorPanel';
 import {
   Dialog,
   DialogContent,
@@ -438,6 +434,9 @@ export function ChannelEditorDialog({
   const [submitError, setSubmitError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const [sessionOpen, setSessionOpen] = useState(Boolean(instance));
+  const [boundOpen, setBoundOpen] = useState(Boolean(instance));
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [scrollToErrorKey, setScrollToErrorKey] = useState<string>();
@@ -488,12 +487,28 @@ export function ChannelEditorDialog({
     tokenBeforeLocalGh.current = undefined;
     const fresh = createChannelEditorDraft(descriptor, instance);
     setDraft(fresh);
+    setSessionOpen(
+      Boolean(instance) ||
+        descriptor.fields.some(
+          (field) =>
+            SHARED_SESSION_FIELD_KEYS.has(field.key) &&
+            field.required &&
+            !fresh.values[field.key],
+        ),
+    );
+    setBoundOpen(
+      Boolean(instance) ||
+        descriptor.fields.some(
+          (field) => BOUND_SESSION_FIELD_KEYS.has(field.key) && field.required,
+        ),
+    );
     // Configured tuning must not hide behind a collapsed panel on open.
     setAdvancedOpen(
       descriptor.fields.some(
         (field) =>
           ADVANCED_FIELD_KEYS.has(field.key) &&
-          isAdvancedFieldConfigured(field, fresh.values[field.key]),
+          (field.required ||
+            isAdvancedFieldConfigured(field, fresh.values[field.key])),
       ),
     );
     setErrors({});
@@ -515,15 +530,17 @@ export function ChannelEditorDialog({
 
   useEffect(() => {
     if (!scrollToErrorKey) return;
-    // Runs after the forced-open panel content mounts (submit sets both in
-    // one batch); the id is the same one FieldShell renders, so the scroll
-    // lands on the erroring control. The optional call keeps jsdom (no
-    // scrollIntoView) from throwing.
-    document
-      .getElementById(`${formId}-${scrollToErrorKey}`)
-      ?.scrollIntoView?.({ block: 'center' });
+    const id = `${formId}-${scrollToErrorKey}`;
+    const field = Array.from(
+      formRef.current?.querySelectorAll<HTMLElement>('[id]') ?? [],
+    ).find((element) => element.id === id || element.id === `${id}-replace`);
+    const target =
+      field?.querySelector<HTMLElement>('input:enabled, [role="radio"]') ??
+      field;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: 'center' });
     setScrollToErrorKey(undefined);
-  }, [advancedOpen, scrollToErrorKey, formId]);
+  }, [scrollToErrorKey, formId]);
 
   const isFieldVisible = (field: DaemonChannelConfigFieldDescriptor) => {
     // A stored default route must stay repairable even with no routes left.
@@ -691,11 +708,14 @@ export function ChannelEditorDialog({
       // An error below the fold or on a collapsed field would otherwise be
       // invisible: open the advanced panel when needed and bring the first
       // erroring field — advanced or not — into view.
-      const advancedErrorKey = Object.keys(validation).find((key) =>
-        ADVANCED_FIELD_KEYS.has(key),
-      );
+      const keys = Object.keys(validation);
+      const advancedErrorKey = keys.find((key) => ADVANCED_FIELD_KEYS.has(key));
       if (advancedErrorKey) setAdvancedOpen(true);
-      setScrollToErrorKey(advancedErrorKey ?? Object.keys(validation)[0]);
+      if (boundSessionFields.some((field) => keys.includes(field.key)))
+        setBoundOpen(true);
+      if (sessionFields.some((field) => keys.includes(field.key)))
+        setSessionOpen(true);
+      setScrollToErrorKey(advancedErrorKey ?? keys[0]);
       setErrors(
         Object.fromEntries(
           Object.entries(validation).map(([key, code]) => [
@@ -787,6 +807,11 @@ export function ChannelEditorDialog({
               {operations.map((operation) => (
                 <Button
                   key={operation}
+                  id={
+                    error && !showInput && operation === 'replace'
+                      ? `${id}-replace`
+                      : undefined
+                  }
                   type="button"
                   size="xs"
                   variant={
@@ -1623,6 +1648,7 @@ export function ChannelEditorDialog({
           </div>
         </DialogHeader>
         <form
+          ref={formRef}
           className={
             fullscreen ? `${styles.form} ${styles.formFullscreen}` : styles.form
           }
@@ -1753,30 +1779,33 @@ export function ChannelEditorDialog({
             })}
 
             {!descriptor.outboundOnly && boundSessionFields.length > 0 ? (
-              <section className={styles.settingsPanel}>
-                <div className={styles.settingsPanelHeader}>
-                  <h3 className={styles.settingsPanelTitle}>
-                    {t('channels.editor.section.boundSessions')}
-                  </h3>
-                  <p className={styles.settingsPanelDescription}>
-                    {t('channels.editor.section.boundSessions.description')}
-                  </p>
-                </div>
+              <ChannelEditorPanel
+                title={t('channels.editor.section.boundSessions')}
+                open={boundOpen}
+                onOpenChange={setBoundOpen}
+                keepMounted
+              >
+                <p className={styles.settingsPanelDescription}>
+                  {t('channels.editor.section.boundSessions.description')}
+                </p>
                 {boundSessionFields.map(renderField)}
-              </section>
+              </ChannelEditorPanel>
             ) : null}
 
             {!descriptor.outboundOnly && sessionFields.length > 0 ? (
-              <section className={styles.settingsPanel}>
-                <h3 className={styles.settingsPanelTitle}>
-                  {t('channels.editor.section.session')}
-                </h3>
+              <ChannelEditorPanel
+                title={t('channels.editor.section.session')}
+                open={sessionOpen}
+                onOpenChange={setSessionOpen}
+                keepMounted
+              >
                 {sessionScopeField ? (
                   <div className={styles.sessionScopeField}>
                     <span className={styles.sessionScopeLabel}>
                       {t('channels.editor.session.isolation')}
                     </span>
                     <RadioGroup
+                      id={`${formId}-sessionScope`}
                       className={styles.sessionScopeControl}
                       value={String(draft.values[sessionScopeField.key] ?? '')}
                       aria-label={t('channels.editor.session.isolation')}
@@ -1834,7 +1863,7 @@ export function ChannelEditorDialog({
                   </div>
                 ) : null}
                 {remainingSessionFields.map(renderField)}
-              </section>
+              </ChannelEditorPanel>
             ) : null}
 
             {(() => {
@@ -1911,6 +1940,7 @@ export function ChannelEditorDialog({
                   {showRadioGroup ? (
                     <>
                       <RadioGroup
+                        id={`${formId}-privatePolicy`}
                         className={styles.policyGrid}
                         value={draft.privatePolicy}
                         aria-invalid={Boolean(errors['privatePolicy'])}
@@ -2104,44 +2134,32 @@ export function ChannelEditorDialog({
             })()}
 
             {advancedFields.length > 0 ? (
-              <Collapsible
+              <ChannelEditorPanel
+                title={t('channels.editor.section.advanced')}
                 open={advancedOpen}
                 onOpenChange={setAdvancedOpen}
-                className={styles.settingsPanel}
+                badge={
+                  advancedConfiguredCount > 0
+                    ? t('channels.editor.section.advanced.configuredCount', {
+                        count: advancedConfiguredCount,
+                      })
+                    : undefined
+                }
               >
-                {/* Heading outside the trigger: ARIA makes a button's
-                    descendants presentational, so a span-in-button title
-                    would be invisible to heading navigation. */}
-                <h3 className={styles.settingsPanelTitle}>
-                  <CollapsibleTrigger className={styles.advancedTrigger}>
-                    <ChevronDownIcon
-                      size={15}
-                      className={styles.advancedChevron}
-                      aria-hidden="true"
-                    />
-                    <span>{t('channels.editor.section.advanced')}</span>
-                    {!advancedOpen && advancedConfiguredCount > 0 ? (
-                      <span className={styles.advancedBadge}>
-                        {t('channels.editor.section.advanced.configuredCount', {
-                          count: advancedConfiguredCount,
-                        })}
-                      </span>
-                    ) : null}
-                  </CollapsibleTrigger>
-                </h3>
-                <CollapsibleContent className={styles.advancedContent}>
-                  <p className={styles.settingsPanelDescription}>
-                    {t(
-                      descriptor.type === 'generic-webhook'
-                        ? 'channels.editor.field.genericWebhook.networkDescription'
-                        : 'channels.editor.section.advanced.description',
-                    )}
-                  </p>
-                  {advancedFields.filter(isFieldVisible).map(renderField)}
-                </CollapsibleContent>
-              </Collapsible>
+                <p className={styles.settingsPanelDescription}>
+                  {t(
+                    descriptor.type === 'generic-webhook'
+                      ? 'channels.editor.field.genericWebhook.networkDescription'
+                      : 'channels.editor.section.advanced.description',
+                  )}
+                </p>
+                {advancedFields.filter(isFieldVisible).map(renderField)}
+              </ChannelEditorPanel>
             ) : null}
           </div>
+          {instance && !descriptor.outboundOnly ? (
+            <ChannelDraftPreview descriptor={descriptor} draft={draft} />
+          ) : null}
           <DialogFooter className="mt-4">
             <Button
               type="button"

@@ -1,0 +1,197 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { DaemonChannelTypeDescriptor } from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import {
+  ChannelEditorDialog,
+  type ChannelEditorDialogProps,
+} from './ChannelEditorDialog';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const descriptor: DaemonChannelTypeDescriptor = {
+  type: 'dingtalk',
+  displayName: 'DingTalk',
+  manageable: true,
+  fields: [
+    { key: 'clientSecret', kind: 'secret', label: 'Secret', required: true },
+    {
+      key: 'sessionScope',
+      kind: 'enum',
+      label: 'Scope',
+      required: true,
+      default: 'user',
+      options: [
+        { value: 'user', label: 'Custom' },
+        { value: 'single', label: 'Custom' },
+      ],
+    },
+    {
+      key: 'pollInterval',
+      kind: 'number',
+      label: 'Interval',
+      exclusiveMinimum: 0,
+    },
+  ],
+};
+const instance = {
+  name: 'private-name',
+  config: {
+    type: 'dingtalk',
+    privatePolicy: 'allowlist',
+    sessionScope: 'user',
+    allowedUsers: ['private-user'],
+  },
+  secrets: {},
+  startsWithServe: false,
+  runtime: { state: 'stopped' as const },
+};
+let root: Root;
+async function render(props: Partial<ChannelEditorDialogProps> = {}) {
+  root = createRoot(document.body.appendChild(document.createElement('div')));
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <ChannelEditorDialog
+          open
+          descriptor={descriptor}
+          expectedRevision="rev"
+          existingNames={[]}
+          workspaces={[]}
+          workspaceCwd="/work"
+          onWorkspaceChange={vi.fn()}
+          onOpenChange={vi.fn()}
+          onSave={onSave}
+          onReload={vi.fn()}
+          listPairingRequests={vi.fn()}
+          listPairingApprovals={vi.fn()}
+          approvePairingRequest={vi.fn()}
+          revokePairingApproval={vi.fn()}
+          {...props}
+        />
+      </I18nProvider>,
+    ),
+  );
+  return onSave;
+}
+afterEach(() => {
+  act(() => root.unmount());
+  document.body.replaceChildren();
+});
+function field(key: string) {
+  return document.querySelector<HTMLInputElement>(`[id$="-${key}"]`)!;
+}
+function button(name: string) {
+  return Array.from(document.querySelectorAll('button')).find(
+    (b) => b.textContent?.trim() === name,
+  )!;
+}
+async function fill(key: string, value: string) {
+  await act(async () => {
+    const input = field(key);
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+it('keeps required credentials visible and restores a collapsed error without changing the save payload', async () => {
+  const save = await render();
+  const session = button('Conversation management');
+  expect(session.getAttribute('aria-expanded')).toBe('false');
+  expect(field('clientSecret').closest('[data-slot="collapsible"]')).toBeNull();
+  expect(document.querySelector('output')).toBeNull();
+  await fill('name', 'bot');
+  await fill('clientSecret', 'sentinel');
+  await act(async () => session.click());
+  await act(async () => field('sessionScope-single').click());
+  await act(async () => session.click());
+  const advanced = button('Advanced settings');
+  await act(async () => advanced.click());
+  await fill('pollInterval', '0');
+  await act(async () => advanced.click());
+  await act(async () => button('Save').click());
+  expect(save).not.toHaveBeenCalled();
+  expect(advanced.getAttribute('aria-expanded')).toBe('true');
+  expect(document.activeElement).toBe(field('pollInterval'));
+  await fill('pollInterval', '42');
+  await act(async () => button('Save').click());
+  expect(save).toHaveBeenCalledExactlyOnceWith('bot', {
+    expectedRevision: 'rev',
+    config: {
+      type: 'dingtalk',
+      sessionScope: 'single',
+      privatePolicy: 'pairing',
+      pollInterval: 42,
+    },
+    secrets: { clientSecret: { operation: 'replace', value: 'sentinel' } },
+  });
+});
+
+it('previews only translated draft choices as they change, never custom labels, identifiers or secret input', async () => {
+  await render({ instance });
+  const preview = () => document.querySelector('output')?.textContent;
+  expect(preview()).toContain('Draft');
+  expect(preview()).toContain('Allowlist');
+  expect(preview()).toContain('By user');
+  await fill('clientSecret', 'sentinel');
+  await act(async () => field('sessionScope-single').click());
+  await act(async () =>
+    document
+      .querySelector<HTMLElement>('[role="radio"][value="open"]')!
+      .click(),
+  );
+  expect(preview()).toContain('Share all');
+  expect(preview()).toContain('Open');
+  expect(preview()).not.toMatch(/Allowlist|By user|sentinel|private-|Custom/);
+});
+
+it('omits unsupported scope and private access on repositories', async () => {
+  await render({
+    descriptor: { ...descriptor, type: 'github' },
+    instance: {
+      ...instance,
+      config: { ...instance.config, type: 'github', sessionScope: 'opaque' },
+    },
+  });
+  expect(document.querySelector('output')).toBeNull();
+});
+
+it('reveals the invalid watch gate even after re-collapsing it', async () => {
+  const save = await render({
+    descriptor: {
+      ...descriptor,
+      type: 'github',
+      fields: [
+        { key: 'token', label: 'Token', kind: 'secret' },
+        { key: 'requireBoundWatch', label: 'Watch', kind: 'boolean' },
+      ],
+    },
+    instance: {
+      ...instance,
+      config: { type: 'github', requireBoundWatch: true },
+      secrets: { token: { present: true, source: 'literal' } },
+    },
+  });
+  const panel = button('PR-bound sessions');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await act(async () => panel.click());
+    expect(panel.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => button('Save').click());
+    expect(panel.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(field('requireBoundWatch'));
+  }
+  expect(save).not.toHaveBeenCalled();
+});

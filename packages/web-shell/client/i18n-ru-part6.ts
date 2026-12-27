@@ -512,6 +512,7 @@ export const RU_PART6: Record<
   'channels.editor.section.access': 'Контроль доступа',
   'channels.editor.section.access.description':
     'Настройте доступ личных сообщений и групп отдельно.',
+  'channels.editor.draftPreview': 'Предпросмотр черновика',
   'channels.editor.section.advanced': 'Расширенные настройки',
   'channels.editor.section.advanced.description':
     'Редко меняемые параметры подключения, маршрутизации и поведения сессий.',
