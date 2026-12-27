@@ -343,6 +343,43 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     @Test
+    void sharedWorkspaceKeepsItsAllocationAcrossCachedAcquireAndPublishedLeaseRetry() {
+        try (var fixture = new Fixture(newDataSource(), "workspace")) {
+            var service = fixture.service;
+            var first = service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
+            assertEquals(List.of("runtime"), fixture.acquiredSessionIds);
+            var original = fixture.bindings.findActive(fixture.request());
+            assertEquals(RuntimeBindingRecord.State.READY, original.getState());
+            assertNotNull(original.getResourceHandle());
+            assertEquals(fixture.ensuredHandle, original.getResourceHandle());
+            assertTrue(original.hasSameLease(fixture.lease(original.getProvisionSeed())));
+
+            var cached = service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
+            assertEquals(List.of("runtime"), fixture.acquiredSessionIds);
+            fixture.insertSession("other-session");
+            var shared = service.acquire("other-session", "other-runtime", "bootstrap").toCompletableFuture().join();
+            assertEquals(List.of("runtime", "other-runtime"), fixture.acquiredSessionIds);
+            service.retryInitialWorkspaceRuntime("tenant", "harness").toCompletableFuture().join();
+            assertEquals(List.of("runtime", "other-runtime"), fixture.acquiredSessionIds);
+
+            for (var session : List.of(first, cached, shared, fixture.sessions.findById(fixture.scope, "runtime"),
+                    fixture.sessions.findById(fixture.scope, "other-runtime"))) {
+                assertEquals(original.getBindingId(), session.getBindingId());
+                assertEquals(original.getGeneration(), session.getRuntimeGeneration());
+            }
+            var current = fixture.bindings.findActive(fixture.request());
+            assertTrue(original.sameIdentity(current));
+            assertEquals(original.getResourceHandle(), current.getResourceHandle());
+            assertTrue(original.hasSameLease(current.getLease()));
+            assertEquals(1, current.getAttestationGeneration());
+            assertEquals(List.of("ensure", "provision", "attest"), fixture.events);
+            assertEquals(List.of(original.getProvisionSeed()), fixture.provisionedSeeds);
+            assertEquals(2, fixture.acquiredLeases.size());
+            fixture.acquiredLeases.forEach(lease -> assertTrue(original.hasSameLease(lease)));
+        }
+    }
+
+    @Test
     void explicitRetryReattestsTheOriginalWorkspaceBeforeItsFirstLease() throws Exception {
         verifyFirstLeaseRetry(newDataSource());
     }
@@ -1402,6 +1439,9 @@ class RuntimeExternalWorkspaceDrainTest {
         private volatile CompletableFuture<Void> pendingAttestation;
         private CompletableFuture<Void> attestationStarted = new CompletableFuture<>();
         private final List<RuntimeProvisionSeed> provisionedSeeds = new ArrayList<>();
+        private RuntimeResourceHandle ensuredHandle;
+        private final List<String> acquiredSessionIds = new ArrayList<>();
+        private final List<RuntimeLease> acquiredLeases = new ArrayList<>();
         private RuntimeBindingRecord stopped;
         private final JdbcRuntimeSessionRepository sessions;
         private final JdbcToolExecutionRepository executions;
@@ -1443,7 +1483,10 @@ class RuntimeExternalWorkspaceDrainTest {
                     RuntimeProvisionSeed seed, RuntimeResourceHandle handle) {
                 events.add("ensure");
                 if (pendingEnsure != null) return pendingEnsure;
-                return bootIdentity.ensureResource(request, seed, handle);
+                return bootIdentity.ensureResource(request, seed, handle).thenApply(resource -> {
+                    ensuredHandle = resource;
+                    return resource;
+                });
             }
             public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
                 events.add("provision");
@@ -1491,7 +1534,11 @@ class RuntimeExternalWorkspaceDrainTest {
                 }
                 return CompletableFuture.completedFuture(attestation);
             }
-            public CompletionStage<Void> acquire(RuntimeLease lease, RuntimeSession session) { return CompletableFuture.completedFuture(null); }
+            public CompletionStage<Void> acquire(RuntimeLease lease, RuntimeSession session) {
+                acquiredSessionIds.add(session.getRuntimeSessionId());
+                acquiredLeases.add(lease);
+                return CompletableFuture.completedFuture(null);
+            }
             public CompletionStage<Boolean> release(RuntimeLease lease, RuntimeSession session) {
                 events.add("detach");
                 return refuseDetach ? CompletableFuture.failedFuture(new RuntimeBrokerException(503,
