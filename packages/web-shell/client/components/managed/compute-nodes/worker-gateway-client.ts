@@ -227,7 +227,9 @@ export function resolveEffectiveNodeWorkspaceMode(
 
 export interface WorkerGatewayClient {
   readonly baseUrl: string;
-  getOpsPolicy?(signal?: AbortSignal): Promise<WorkerGatewayOpsPolicy | null>;
+  // No AbortSignal: the ops-policy promise is shared across callers, so one
+  // caller's abort must not cancel the others' fetch.
+  getOpsPolicy?(): Promise<WorkerGatewayOpsPolicy | null>;
   approveDeviceCode(
     request: DeviceCodeApproveRequest,
     signal?: AbortSignal,
@@ -758,6 +760,8 @@ export function createWorkerGatewayClient(
   const encodeNodePath = (nodeId: string, suffix = ''): string =>
     `${API_BASE_PATH}/nodes/${encodeURIComponent(nodeId)}${suffix}`;
 
+  // A non-null policy is cached for this client's lifetime; a remount (new
+  // client instance) refreshes it. A null result clears the cache so it retries.
   let opsPolicyCache: Promise<WorkerGatewayOpsPolicy | null> | undefined;
 
   const resolveManagedLocalGatewayOrigin = async (

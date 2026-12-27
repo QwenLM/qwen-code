@@ -598,13 +598,14 @@ export function mountManagedLocalWorkerManagement(
         managementToken,
       );
       if (!Array.isArray(result['workspaces'])) return;
-      const changed = (result['workspaces'] as unknown[])
-        .map((item) => parseWorkerWorkspace(item, tenantId, actorId))
-        .filter(
-          (ws) =>
-            ws.foregroundShellSupported !== undefined &&
-            synced.get(ws.workspaceId) !== ws.foregroundShellSupported,
-        );
+      const snapshot = (result['workspaces'] as unknown[]).map((item) =>
+        parseWorkerWorkspace(item, tenantId, actorId),
+      );
+      const changed = snapshot.filter(
+        (ws) =>
+          ws.foregroundShellSupported !== undefined &&
+          synced.get(ws.workspaceId) !== ws.foregroundShellSupported,
+      );
       const visible = await listBoundWorkspaces(
         java,
         tenantId,
@@ -614,6 +615,12 @@ export function mountManagedLocalWorkerManagement(
       );
       // A bind that completed during discovery has a fresher snapshot.
       if (signal.aborted || before !== writes) return;
+      // Prune cache entries for workspaces no longer in the snapshot so the map
+      // does not grow across bind/unbind churn over the daemon's lifetime.
+      const snapshotIds = new Set(snapshot.map((ws) => ws.workspaceId));
+      for (const id of synced.keys()) {
+        if (!snapshotIds.has(id)) synced.delete(id);
+      }
       for (const workspace of visible) {
         void syncCapability(workspace as WorkerWorkspace, signal);
       }

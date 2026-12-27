@@ -718,15 +718,8 @@ export class WorkerService {
    * bound workspaces on a node to match its latest reported `fg-shell/1`
    * capability. Uses a bounded single-flight runner + per-node dirty flag so
    * burst heartbeats coalesce and shutdown after `store.close()` never emits
-   * an unhandled rejection.
+   * an unhandled rejection. Driven by recordHeartbeat and bind confirmation.
    */
-  async syncNodeShellCapabilities(
-    tenantId: string,
-    nodeId: string,
-  ): Promise<void> {
-    await this.#scheduleNodeShellCapabilitySync(tenantId, nodeId);
-  }
-
   #scheduleNodeShellCapabilitySync(
     tenantId: string,
     nodeId: string,

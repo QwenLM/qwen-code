@@ -423,6 +423,63 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
     expect(callout?.textContent).toContain('session isolation');
   });
 
+  it('keeps the previous Shell policy visible while a reload re-fetches an unchanged policy', async () => {
+    const node = makeNode();
+    const policyBody = {
+      workerGateway: { enabled: true, externalShellEnabled: false },
+    };
+    const request1: WorkerGatewayRequester = vi.fn(async (path) => {
+      if (path === '/v1/personal-workers/nodes')
+        return jsonResponse({ nodes: [node] });
+      if (path === '/v1/personal-workers/workspaces')
+        return jsonResponse({ workspaces: [] });
+      if (path === '/managed/local/ops/status') return jsonResponse(policyBody);
+      return jsonResponse({ error: 'Not found' }, 404);
+    });
+
+    await renderInShell(<RemoteComputeNodesCard request={request1} />);
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector(
+          '[data-node-execution-mode="files-only-server-disabled"]',
+        ),
+      ).not.toBeNull();
+    });
+
+    // A remount (new client instance) re-fetches the policy. Hold it pending to
+    // observe the reload window: the badge must not flicker to unknown while
+    // the unchanged policy is still being fetched.
+    let resolvePolicy!: (response: Response) => void;
+    const request2: WorkerGatewayRequester = vi.fn(async (path) => {
+      if (path === '/v1/personal-workers/nodes')
+        return jsonResponse({ nodes: [node] });
+      if (path === '/v1/personal-workers/workspaces')
+        return jsonResponse({ workspaces: [] });
+      if (path === '/managed/local/ops/status') {
+        return new Promise<Response>((resolve) => {
+          resolvePolicy = resolve;
+        });
+      }
+      return jsonResponse({ error: 'Not found' }, 404);
+    });
+
+    await renderInShell(
+      <RemoteComputeNodesCard request={request2} refreshKey={1} />,
+    );
+    expect(
+      container.querySelector(
+        '[data-node-execution-mode="files-only-server-disabled"]',
+      ),
+    ).not.toBeNull();
+
+    await act(async () => resolvePolicy(jsonResponse(policyBody)));
+    expect(
+      container.querySelector(
+        '[data-node-execution-mode="files-only-server-disabled"]',
+      ),
+    ).not.toBeNull();
+  });
+
   it('omits effective execution badge for fg-shell/1 node when /managed/local/ops/status returns 404 (unknown policy)', async () => {
     const node = makeNode();
     const request: WorkerGatewayRequester = vi.fn(async (path) => {

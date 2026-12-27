@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sha256Hex } from './crypto-utils.js';
 import { GatewayError } from './errors.js';
 import type { JavaWorkspaceRegistrationClient } from './java-workspace-client.js';
@@ -91,7 +91,6 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
         isolationClass: 'session',
       });
     }
-    await service.syncNodeShellCapabilities('tenant-1', enrolled.nodeId);
 
     // Slow pass (~180ms over 3 workspaces) with unchanged heartbeats every 20ms.
     updaterDelayMs = 60;
@@ -113,12 +112,12 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
     }, 20);
     try {
       const before = updateCalls;
-      await Promise.race([
-        service.syncNodeShellCapabilities('tenant-1', enrolled.nodeId),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('sync livelock timeout')), 2000),
-        ),
-      ]);
+      // The heartbeat-triggered pass is fire-and-forget in production; observe
+      // its effect on the Java mock instead of awaiting a test-only wrapper.
+      await vi.waitFor(() => expect(updateCalls - before).toBe(3), {
+        timeout: 2000,
+        interval: 20,
+      });
       await new Promise((r) => setTimeout(r, 120));
       const settledCount = updateCalls;
       expect(settledCount - before).toBe(3);
@@ -133,7 +132,10 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
         capabilities: ['files/1', 'fg-shell/1'],
         allowedRoots: ['/Users/alice/projects'],
       });
-      await service.syncNodeShellCapabilities('tenant-1', enrolled.nodeId);
+      await vi.waitFor(() => expect(updateCalls - settledCount).toBe(3), {
+        timeout: 2000,
+        interval: 20,
+      });
       expect(updateCalls - settledCount).toBe(3);
     } finally {
       clearInterval(hbTimer);
@@ -400,15 +402,18 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
           allowedRoots: ['/Users/alice/projects'],
         });
       }
-      await service.syncNodeShellCapabilities('tenant-1', enrolled.nodeId);
-      await new Promise((r) => setTimeout(r, 60));
-
       const boundWs = [
         ...store
           .listWorkspacesByNode('tenant-1', enrolled.nodeId)
           .map((w) => w.workspaceId),
       ];
       expect(boundWs).toHaveLength(2);
+      await vi.waitFor(() => {
+        for (const id of boundWs) {
+          expect(javaCaps.get(id)).toBe(finalShell);
+        }
+      });
+      await new Promise((r) => setTimeout(r, 60));
       for (const id of boundWs) {
         expect(javaCaps.get(id)).toBe(finalShell);
       }
@@ -485,16 +490,14 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
       },
     });
     direct.recordHeartbeat(auth, heartbeat);
-    await direct.syncNodeShellCapabilities(tenantId, nodeId);
-    expect(calls).toEqual([false]);
+    await vi.waitFor(() => expect(calls).toEqual([false]));
     const rebound = await direct.registerWorkspace(params);
     expect(rebound.workspaceId).toBe(first.workspaceId);
     expect(rebound.foregroundShellSupported).toBeUndefined();
     expect(calls).toEqual([false, false]);
     registered = true;
     direct.recordHeartbeat(auth, heartbeat);
-    await direct.syncNodeShellCapabilities(tenantId, nodeId);
-    expect(calls).toEqual([false, false, false]);
+    await vi.waitFor(() => expect(calls).toEqual([false, false, false]));
     await direct.registerWorkspace(params);
     expect(calls).toHaveLength(3);
   });
@@ -627,8 +630,7 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
         isolationClass: 'session' as const,
       };
       const first = await service.registerWorkspace(params);
-      // Flush any in-flight background pass and ensure cache settled.
-      await service.syncNodeShellCapabilities('tenant-1', enrolled.nodeId);
+      // The bind already awaited capability sync, so the cache is settled.
       const callsAfterFirst = updateCalls;
       const second = await service.registerWorkspace(params);
       expect(second.workspaceId).toBe(first.workspaceId);
@@ -744,7 +746,8 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
       releaseHeld();
     }
 
-    await service.syncNodeShellCapabilities('tenant-1', nodeA.nodeId);
-    expect(updatesByWorkspace.get(firstA.workspaceId)).toEqual([false, true]);
+    await vi.waitFor(() =>
+      expect(updatesByWorkspace.get(firstA.workspaceId)).toEqual([false, true]),
+    );
   });
 });

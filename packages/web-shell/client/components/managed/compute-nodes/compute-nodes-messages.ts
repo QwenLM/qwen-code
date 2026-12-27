@@ -54,7 +54,7 @@ export interface ComputeNodesMessages {
   sessionModeExternalShell: string;
   sessionModeExternalShellTooltip: string;
   sessionModeExternalShellDisabled: string;
-  sessionModeExternalShellDisabledTooltip: string;
+  sessionModeExternalShellDisabledReason: string;
   // Placement preview
   placementTitle: string;
   placementDescription: string;
@@ -216,7 +216,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   sessionModeExternalShellTooltip:
     'This external workspace session supports files and foreground Shell commands (approval required).',
   sessionModeExternalShellDisabled: 'External · Shell unavailable',
-  sessionModeExternalShellDisabledTooltip:
+  sessionModeExternalShellDisabledReason:
     'This session cannot start a new turn while Shell is unavailable. Check the worker’s Shell capability and the server policy.',
   placementTitle: 'Placement preview',
   placementDescription:
@@ -396,7 +396,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   sessionModeExternalShellTooltip:
     '此外部工作区会话支持文件操作与前台 Shell 命令（需审批）。',
   sessionModeExternalShellDisabled: '外部工作区 · Shell 不可用',
-  sessionModeExternalShellDisabledTooltip:
+  sessionModeExternalShellDisabledReason:
     '当前会话无法使用 Shell，暂时无法提交新回合。请检查节点的 Shell 能力和服务端策略。',
   placementTitle: '容量选机预览',
   placementDescription:

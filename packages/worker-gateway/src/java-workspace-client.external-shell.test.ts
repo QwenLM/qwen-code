@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { sha256Hex } from './crypto-utils.js';
 import { createWorkerGateway } from './gateway-server.js';
@@ -351,8 +351,15 @@ describe('worker-gateway foregroundShellSupported storage registration', () => {
       capabilities: ['files/1'],
     });
 
-    // Wait for async heartbeat capability sync to reach mock Java server.
-    await gateway.workerService.syncNodeShellCapabilities('tenant-1', nodeId);
+    // The reconnect heartbeat drives capability sync in the background; wait
+    // for it to reach the mock Java server.
+    await vi.waitFor(() =>
+      expect(
+        javaServer.requests.filter((r) =>
+          r.path.includes('storage:update-capabilities'),
+        ),
+      ).toHaveLength(initialUpdateCount + 1),
+    );
     const updatesAfterDisable = javaServer.requests.filter((r) =>
       r.path.includes('storage:update-capabilities'),
     );
@@ -409,7 +416,13 @@ describe('worker-gateway foregroundShellSupported storage registration', () => {
       connectionId: 'conn-3',
       capabilities: ['files/1', 'fg-shell/1'],
     });
-    await gateway.workerService.syncNodeShellCapabilities('tenant-1', nodeId);
+    await vi.waitFor(() =>
+      expect(
+        javaServer.requests.filter((r) =>
+          r.path.includes('storage:update-capabilities'),
+        ),
+      ).toHaveLength(updatesAfterDisable.length + 1),
+    );
     const updatesAfterReenable = javaServer.requests.filter((r) =>
       r.path.includes('storage:update-capabilities'),
     );
@@ -528,7 +541,9 @@ describe('worker-gateway foregroundShellSupported storage registration', () => {
     expect(updates).toHaveLength(1);
     unblockFirst();
 
-    await service.syncNodeShellCapabilities('tenant-1', enrolled.nodeId);
+    // Let the fire-and-forget heartbeat pass settle; the coalesced burst must
+    // not trigger a redundant HTTP pass.
+    await new Promise((r) => setTimeout(r, 50));
     expect(maxInFlight).toBe(1);
     // Final capability matches initial pass, so coalesced burst needs no redundant HTTP pass.
     expect(updates).toHaveLength(1);
@@ -623,8 +638,7 @@ describe('worker-gateway foregroundShellSupported storage registration', () => {
       });
       store.close();
       unblock();
-      await service.syncNodeShellCapabilities('tenant-1', enrolled.nodeId);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => setTimeout(resolve, 50));
       expect(unhandled).toHaveLength(0);
     } finally {
       process.off('unhandledRejection', onUnhandled);
@@ -746,7 +760,7 @@ describe('worker-gateway foregroundShellSupported storage registration', () => {
     await new Promise((resolve) => setTimeout(resolve, 15));
     releaseSlowUpdate?.();
     const rebound = await rebindPromise;
-    await service.syncNodeShellCapabilities('tenant-1', enrolled.nodeId);
+    // The re-bind already awaited the in-flight capability pass to completion.
     expect(rebound.workspaceId).toBe(bound.workspaceId);
     expect(maxInFlightUpdates).toBe(1);
     expect(updates[updates.length - 1]!.foregroundShellSupported).toBe(true);

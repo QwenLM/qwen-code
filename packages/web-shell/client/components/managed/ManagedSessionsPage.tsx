@@ -3850,7 +3850,7 @@ function ManagedSessionsContent({
               >
                 {
                   getComputeNodesMessages(language)
-                    .sessionModeExternalShellDisabledTooltip
+                    .sessionModeExternalShellDisabledReason
                 }
               </p>
             )}

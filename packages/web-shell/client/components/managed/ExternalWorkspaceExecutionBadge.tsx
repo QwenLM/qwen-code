@@ -37,7 +37,7 @@ export const ExternalWorkspaceExecutionBadge = React.forwardRef<
     mode === 'external-shell'
       ? copy.sessionModeExternalShellTooltip
       : mode === 'external-shell-disabled'
-        ? copy.sessionModeExternalShellDisabledTooltip
+        ? copy.sessionModeExternalShellDisabledReason
         : copy.sessionModeExternalFilesTooltip;
   const variant =
     mode === 'external-shell'

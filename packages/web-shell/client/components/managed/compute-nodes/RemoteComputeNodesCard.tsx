@@ -334,15 +334,20 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       setSupported(true);
       setNodes(nodeResult.nodes);
 
-      // Optional diagnostics can take longer than workspace discovery.
-      setExternalShellEnabled(null);
-      void client.getOpsPolicy?.(controller.signal).then(
+      // Optional diagnostics can take longer than workspace discovery. Keep the
+      // previous policy visible until the new one resolves so an unchanged
+      // policy does not flicker the badge to unknown on reload.
+      void client.getOpsPolicy?.().then(
         (policy) => {
           if (!controller.signal.aborted) {
             setExternalShellEnabled(policy?.externalShellEnabled ?? null);
           }
         },
-        () => {},
+        (error) => {
+          // Expected failures resolve to null inside getOpsPolicy; anything
+          // reaching here is unexpected and worth surfacing.
+          console.warn('Failed to load worker gateway ops policy', error);
+        },
       );
       const result = await client
         .listWorkspaces(controller.signal)

@@ -368,6 +368,50 @@ it('reconciles changed standalone capabilities, retries failures and stops at sh
   }
 });
 
+it('prunes capability cache entries for workspaces that leave the gateway snapshot', async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  let present = true;
+  const updates: boolean[] = [];
+  const list = `${options.publicUrl}v1/personal-workers/workspaces`;
+  upstream.mockImplementation(async (url, init) => {
+    if (url === list) {
+      return Response.json({
+        workspaces: present
+          ? [{ ...workspace, foregroundShellSupported: true }]
+          : [],
+      });
+    }
+    if (url === updateUrl) {
+      updates.push(JSON.parse(String(init?.body)).foregroundShellSupported);
+      return Response.json({ updated: true });
+    }
+    return Response.json({ data: [workspace], hasMore: false });
+  });
+  try {
+    mountManagedLocalWorkerManagement(express(), {
+      ...options,
+      capabilitySyncSignal: shutdown.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updates).toEqual([true]);
+    // An unchanged snapshot reuses the cached entry without a redundant sync.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([true]);
+    // The workspace leaves the snapshot (unbind/remove): its entry is pruned.
+    present = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([true]);
+    // Re-binding the same workspace re-syncs because the stale entry was pruned.
+    present = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([true, true]);
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
+});
+
 it('never overlaps reconciliation ticks and waits 10s after completion', async () => {
   vi.useFakeTimers();
   const shutdown = new AbortController();
