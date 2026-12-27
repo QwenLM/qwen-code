@@ -92,6 +92,7 @@ describe.each(routes)('Headless managed memory write (%s)', (route) => {
       if (memoryKey) {
         incrementalRequests.push(body);
         const topic = {
+          kind: 'standalone',
           scope: 'project',
           type: 'project',
         };

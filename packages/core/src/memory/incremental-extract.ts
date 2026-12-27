@@ -17,12 +17,15 @@ import { getExtractTimeoutMs } from './extract-cadence.js';
 import { extractionStatements } from './extraction-statements.js';
 import type { AutoMemoryExtractionExecutionResult } from './extractionAgentPlanner.js';
 import {
+  claimKindInstruction,
   hasGroundedValue,
-  isExceptionSentence,
+  memoryClaimKinds,
+  omitsQualification,
   matchesTopic,
   MAX_PROPOSAL_KEYWORDS,
   selectIncrementalChanges,
   type Change,
+  type MemoryClaimKind,
 } from './incremental-selection.js';
 import { createMemoryScopedAgentConfig } from './memory-scoped-agent-config.js';
 import {
@@ -56,6 +59,7 @@ const instructions = [
   'Copy fact verbatim from one new statement, excluding the surrounding task. Supply a concise descriptive name and 2 to 6 distinct retrieval terms in the same language.',
   'Scope project for workspace rules, project facts and local references. Scope user only for explicit cross-project identity or preferences. Type user requires scope user, type project requires scope project.',
   ...WHAT_NOT_TO_SAVE_SECTION,
+  claimKindInstruction,
 ].join('\n');
 
 const MAX_FACT_LENGTH = 1200;
@@ -80,6 +84,7 @@ const schema = {
           'keywords',
           'fact',
           'evidence',
+          'kind',
         ],
         properties: {
           target: { type: 'integer', minimum: 0 },
@@ -95,6 +100,7 @@ const schema = {
           },
           fact: { type: 'string', minLength: 1, maxLength: MAX_FACT_LENGTH },
           evidence: { type: 'string', maxLength: MAX_FACT_LENGTH },
+          kind: { type: 'string', enum: memoryClaimKinds },
         },
       },
     },
@@ -155,7 +161,7 @@ const ruleSentences = new Intl.Segmenter('und', { granularity: 'sentence' });
 function hasCompleteBoundaries(statements: string[], fact: string): boolean {
   // 句末的 Markdown 或闭引号可能被分到下一句，只定位到正文末尾。
   const body = fact.replace(/[\p{Pe}\p{Pf}"'*`_]+$/u, '');
-  return statements.some((text) => {
+  return statements.some((text, index) => {
     // 分号和句点后的空白也能分隔独立指令。等长替换保留原文偏移，不拆小数和版本号。
     const sentences = ruleSentences.segment(
       text.replace(/[;；]|\.(?=\s)/gu, '\n'),
@@ -175,7 +181,7 @@ function hasCompleteBoundaries(statements: string[], fact: string): boolean {
       // 只允许略去包装符、更正标签或独立的当次任务，不能从条件中间截取。
       if (
         prefix &&
-        !/^(?:(?:correction|更正|纠正)\s*[:：]|(?:这次|本次|这回|今天)先[^，,]+[，,])$/iu.test(
+        !/^(?:(?:correction|更正|纠正)\s*[:：]|(?:请)?记住\s*[:：]|(?:please\s+)?remember that|(?:这次|本次|这回|今天)先[^，,]+[，,])$/iu.test(
           prefix,
         )
       )
@@ -183,10 +189,16 @@ function hasCompleteBoundaries(statements: string[], fact: string): boolean {
       const end = last.index + last.segment.length;
       const rest = text.slice(start + body.length, end);
       if (!/^[\s\p{Pe}\p{Pf}"'*`_.!?。！？;；]*$/u.test(rest)) continue;
-      const next = text.slice(end).search(/\S/u);
-      if (next < 0) return true;
-      const following = sentences.containing(end + next)?.segment;
-      if (!following || !isExceptionSentence(following)) return true;
+      if (
+        !omitsQualification(
+          statements,
+          index,
+          text.slice(0, first.index),
+          text.slice(end),
+          fact,
+        )
+      )
+        return true;
     }
     return false;
   });
@@ -397,7 +409,9 @@ export async function extractIncrementally(
   );
   const propose = async (requote: boolean) => {
     assertCurrent();
-    const response = await runSideQuery<{ changes: Change[] }>(config, {
+    const response = await runSideQuery<{
+      changes: Array<Change & { kind: MemoryClaimKind }>;
+    }>(config, {
       purpose: 'incremental-memory-extractor',
       systemInstruction: requote
         ? instructions +
@@ -417,7 +431,12 @@ export async function extractIncrementally(
       config: { maxOutputTokens: 4096 },
     });
     assertCurrent();
-    return groundedChanges(response.changes, statements);
+    if (response.changes.some((change) => change.kind === 'needs_context'))
+      return 'needs_context' as const;
+    return groundedChanges(
+      response.changes.filter((change) => change.kind === 'standalone'),
+      statements,
+    );
   };
   // 复用同一超时和原始输入，写入前校验整个批次。合法空结果不重复请求。
   const selected = await selectIncrementalChanges(
@@ -428,6 +447,7 @@ export async function extractIncrementally(
   );
   assertCurrent();
   const changes = selected ?? (await propose(false)) ?? (await propose(true));
+  if (changes === 'needs_context') return undefined;
   if (!changes) throw new Error('Invalid memory change or missing source.');
   // 未提供给提案模型的旧主题也可能是修改目标，新增前交由完整记忆代理判断。
   if (
