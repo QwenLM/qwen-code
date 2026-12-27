@@ -37,7 +37,12 @@ describe('registerPermissionsRestartNotice', () => {
     getPermissionManager: () => manager,
   } as unknown as Config;
 
-  const register = (startup: Settings = merged) => {
+  const register = (
+    startup: Settings = merged,
+    flags: Parameters<typeof registerPermissionsRestartNotice>[4] = {
+      allowedTools: ['Bash(from-argv *)'],
+    },
+  ) => {
     dispose?.();
     dispose = registerPermissionsRestartNotice(
       {
@@ -53,7 +58,7 @@ describe('registerPermissionsRestartNotice', () => {
       } as unknown as LoadedSettings,
       config,
       startup,
-      { allowedTools: ['Bash(from-argv *)'], excludeTools: undefined },
+      flags,
     );
   };
   // The watcher passes the settings from right before the edit.
@@ -131,6 +136,24 @@ describe('registerPermissionsRestartNotice', () => {
     expect(onNotice).not.toHaveBeenCalled();
   });
 
+  it.each(['allow', 'ask', 'deny'] as const)(
+    'stays silent when /permissions already applied an %s rule',
+    async (type) => {
+      const without = merged;
+      manager!.addPersistentRule('Bash(npm test)', type);
+      await edit({
+        allow: ['Bash(git *)'],
+        [type]: [
+          ...(type === 'allow' ? ['Bash(git *)'] : []),
+          'Bash(npm test)',
+        ],
+      });
+      manager!.removePersistentRule('Bash(npm test)', type);
+      await editSettings(without);
+      expect(onNotice).not.toHaveBeenCalled();
+    },
+  );
+
   it('stays silent when AUTO mode set the saved allow rule aside', async () => {
     manager!.stripDangerousRulesForAutoMode();
     manager!.addPersistentRule('Bash', 'allow');
@@ -189,6 +212,21 @@ describe('registerPermissionsRestartNotice', () => {
     await edit({ allow: ['Bash(git *)'] });
     expect(onNotice).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [['Bash(rm *)'], 0],
+    [undefined, 1],
+  ])(
+    'compares a removed deny rule with the flags: --exclude-tools %j',
+    async (excludeTools, notices) => {
+      merged = { permissions: { deny: ['Bash(rm *)'] } };
+      manager!.addPersistentRule('Bash(rm *)', 'deny');
+      register(merged, { excludeTools });
+      onNotice.mockClear();
+      await edit({});
+      expect(onNotice).toHaveBeenCalledTimes(notices);
+    },
+  );
 
   it.each([
     ['Bash(git *)', 'run_shell_command(git *)'],

@@ -691,7 +691,11 @@ describe('SettingsWatcher', () => {
           1,
         ],
       ),
+      // Removing a whole section that holds rules.
+      [{ permissions: { deny: ['Bash(rm *)'] } }, {}, 1],
       // Restart-required, but not a rule.
+      [{}, { tools: { core: ['Bash'] } }, 0],
+      [{}, { permissions: { autoMode: { hints: { softDeny: ['a'] } } } }, 0],
       [
         { permissions: { autoMode: { hints: { softDeny: ['a'] } } } },
         { permissions: { autoMode: { hints: { softDeny: ['b'] } } } },

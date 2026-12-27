@@ -68,19 +68,31 @@ function isRestartRequiredKey(changedPath: string): boolean {
   return false;
 }
 
+/** The settings that hold permission rules; the ones in `tools` are legacy. */
+const PERMISSION_RULE_KEYS = [
+  ['permissions', 'allow'],
+  ['permissions', 'ask'],
+  ['permissions', 'deny'],
+  ['tools', 'allowed'],
+  ['tools', 'exclude'],
+] as const;
+
 /**
- * The settings that hold permission rules; the ones in `tools` are legacy. A
- * section that is added or removed as a whole is reported by its name alone.
+ * Reads the rules themselves, because a section that is added or removed as a
+ * whole is one changed key, whatever it holds.
  */
-const PERMISSION_RULE_KEYS: ReadonlySet<string> = new Set([
-  'permissions',
-  'permissions.allow',
-  'permissions.ask',
-  'permissions.deny',
-  'tools',
-  'tools.allowed',
-  'tools.exclude',
-]);
+function permissionRulesChanged(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): boolean {
+  return PERMISSION_RULE_KEYS.some(([section, key]) => {
+    const read = (settings: Record<string, unknown>) => {
+      const value = settings[section];
+      return JSON.stringify(isPlainObject(value) ? value[key] : undefined);
+    };
+    return read(before) !== read(after);
+  });
+}
 
 export interface SettingsChangeEvent {
   scope: SettingScope;
@@ -426,9 +438,9 @@ export class SettingsWatcher {
       // only when at least one changed key is genuinely hot-reloadable.
       // Permission rules are the exception: a listener tells the user to restart.
       const hasHotReloadableChange = changedKeys.some(
-        (key) => !isRestartRequiredKey(key) || PERMISSION_RULE_KEYS.has(key),
+        (key) => !isRestartRequiredKey(key),
       );
-      if (!hasHotReloadableChange) {
+      if (!hasHotReloadableChange && !permissionRulesChanged(before, after)) {
         continue;
       }
 

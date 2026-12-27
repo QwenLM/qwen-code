@@ -1971,6 +1971,10 @@ describe('llm.tsx main function', () => {
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     const { relaunchAppInChildProcess } = await import('./utils/relaunch.js');
     const nonInteractiveModule = await import('./nonInteractiveCli.js');
+    const { registerPermissionsRestartNotice } = await import(
+      './config/hot-reload.js'
+    );
+    vi.mocked(registerPermissionsRestartNotice).mockClear();
     const processExitSpy = vi
       .spyOn(process, 'exit')
       .mockImplementation((code) => {
@@ -2035,6 +2039,7 @@ describe('llm.tsx main function', () => {
 
     expect(createMinimalSettings).toHaveBeenCalledOnce();
     expect(loadSettings).not.toHaveBeenCalled();
+    expect(registerPermissionsRestartNotice).not.toHaveBeenCalled();
     expect(loadCliConfig).toHaveBeenCalledWith(
       {},
       expect.objectContaining({ bare: true }),
@@ -3601,6 +3606,7 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
       mockStartOpenTuiUI.mockResolvedValue(true);
       const { loadCliConfig } = await import('./config/config.js');
       const { loadSettings } = await import('./config/settings.js');
+      const { parseArguments } = await import('./config/parse-arguments.js');
       const { registerPermissionsRestartNotice } = await import(
         './config/hot-reload.js'
       );
@@ -3619,6 +3625,12 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
         Object.assign(settings, { merged: { ...beforeStartup } });
         return config;
       });
+      const flags = {
+        ...(await vi.mocked(parseArguments)()),
+        allowedTools: ['Bash(ls *)'],
+        excludeTools: ['Bash(rm *)'],
+      };
+      vi.mocked(parseArguments).mockResolvedValue(flags);
       const dispose = () => {};
       vi.mocked(registerPermissionsRestartNotice)
         .mockClear()
@@ -3631,6 +3643,10 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
       const args = vi.mocked(registerPermissionsRestartNotice).mock.calls[0]!;
       expect(args[3]).toBe(beforeStartup);
       expect(args[3]).not.toBe(settings.merged);
+      expect(args[4]).toMatchObject({
+        allowedTools: ['Bash(ls *)'],
+        excludeTools: ['Bash(rm *)'],
+      });
       expect(cleanupModule.registerCleanup).toHaveBeenCalledWith(dispose);
     },
   );
