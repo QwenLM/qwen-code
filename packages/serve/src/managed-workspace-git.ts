@@ -7,12 +7,7 @@
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
-import type {
-  DaemonGitLog,
-  DaemonWorkspaceGitDiff,
-  DaemonWorkspaceGitDiffHunks,
-  DaemonWorkspaceGitStatus,
-} from '@qwen-code/sdk/daemon';
+import type { GitReader, Query } from './workspace-git-read.js';
 import {
   isPrivateWorkspaceSegment,
   isWorkspaceFilePath,
@@ -21,24 +16,14 @@ import {
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
 
-type Query =
-  | { operation: 'status' }
-  | { operation: 'diff' }
-  | { operation: 'diffFile'; path: string }
-  | { operation: 'log'; skip?: number; limit?: number };
-type Public<T> = Omit<T, 'workspaceCwd' | 'worktreeSupported'>;
-type Result =
-  | { operation: 'status'; data: Public<DaemonWorkspaceGitStatus> }
-  | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
-  | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
-  | { operation: 'log'; data: Public<DaemonGitLog> };
-type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
-
 const MAX_METADATA_ENTRIES = 20_000;
 const MAX_CACHE_ENTRIES = 100_000;
 const MAX_METADATA_DEPTH = 32;
+// Leave margin under Java's 30s worker kill so errors still return an envelope.
+const WORKER_DEADLINE_MS = 22_000;
 
 class MetadataLimitError extends Error {}
+class MetadataBudgetError extends Error {}
 
 function parseQuery(raw: unknown): Query | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
@@ -100,7 +85,8 @@ async function validDiffPath(
     file = path.join(file, segment);
     const info = await stat(file);
     if (!info || info.isFile()) return true;
-    if (!info.isDirectory()) return false;
+    if (!info.isDirectory() || (await stat(path.join(file, '.git'))))
+      return false;
   }
   return true;
 }
@@ -146,7 +132,37 @@ async function resolvePointer(baseDir: string, rawTarget: string) {
   return resolved;
 }
 
-async function metadataIdentity(common: string, git: string) {
+async function verifyReftableTables(...dirs: string[]) {
+  for (const base of new Set(dirs)) {
+    const reftableDir = path.join(base, 'reftable');
+    if (!(await stat(reftableDir))?.isDirectory()) continue;
+    const listPath = path.join(reftableDir, 'tables.list');
+    requireScope((await stat(listPath))?.isFile());
+    const handle = await fs.open(
+      listPath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const buffer = Buffer.allocUnsafe(1024 * 1024 + 1);
+      const { bytesRead } = await handle.read(buffer);
+      requireScope(bytesRead <= 1024 * 1024);
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(
+        buffer.subarray(0, bytesRead),
+      );
+      for (const raw of text.split('\n')) {
+        const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+        if (!line) continue;
+        requireScope(
+          line.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._-]*\.ref$/.test(line),
+        );
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+}
+
+async function metadataIdentity(common: string, git: string, deadline: number) {
   const hash = createHash('sha256');
   const hasReftable = Boolean(
     (await stat(path.join(common, 'reftable')))?.isDirectory(),
@@ -186,6 +202,7 @@ async function metadataIdentity(common: string, git: string) {
     name: string,
     budget = metadata,
   ): Promise<void> {
+    if (Date.now() > deadline) throw new MetadataBudgetError();
     const info = await stat(file);
     requireScope(info);
     if ((parent === common || parent === git) && /^sharedindex\./i.test(name)) {
@@ -217,13 +234,15 @@ async function metadataIdentity(common: string, git: string) {
     }
   }
   await visit(common, 0, '', '');
+  if (Date.now() > deadline) throw new MetadataBudgetError();
   return hash.digest('hex');
 }
 
 async function checkout(
   root: string,
   base: string,
-  scope?: SessionWorkspaceFileScope,
+  scope: SessionWorkspaceFileScope | undefined,
+  deadline: number,
 ) {
   const boundary = scope
     ? path.join(root, '.qwen-managed-worktrees', scope.worktreeId)
@@ -284,7 +303,8 @@ async function checkout(
       requireScope((await stat(path.join(git, name)))?.isFile());
     }
   }
-  identity.push(await metadataIdentity(common, git));
+  await verifyReftableTables(common, git);
+  identity.push(await metadataIdentity(common, git, deadline));
   return { repo, identity: JSON.stringify(identity) };
 }
 
@@ -299,6 +319,7 @@ export async function runManagedWorkspaceGit(
   const failure = (code: string) => ({ protocolVersion: 1, error: { code } });
   const query = parseQuery(rawRequest);
   if (!query) return failure('invalid_request');
+  const deadline = Date.now() + WORKER_DEADLINE_MS;
   try {
     const dirs = await workspaceFileDirectories(
       root,
@@ -307,7 +328,7 @@ export async function runManagedWorkspaceGit(
       sessionScope,
       true,
     );
-    const before = await checkout(root, dirs.base, sessionScope);
+    const before = await checkout(root, dirs.base, sessionScope, deadline);
     if (!before) return failure('workspace_git_not_repository');
     if (
       query.operation === 'diffFile' &&
@@ -316,7 +337,7 @@ export async function runManagedWorkspaceGit(
       return failure('invalid_request');
     let response: Record<string, unknown>;
     try {
-      const result = await read(before.repo, query);
+      const result = await read(before.repo, query, deadline);
       response =
         result.operation === query.operation
           ? {
@@ -337,13 +358,23 @@ export async function runManagedWorkspaceGit(
     await dirs.verify();
     requireScope(
       before.identity ===
-        (await checkout(root, dirs.base, sessionScope))?.identity,
+        (await checkout(root, dirs.base, sessionScope, deadline))?.identity,
     );
     if (query.operation === 'diffFile')
       requireScope(await validDiffPath(before.repo, query.path));
     return response;
   } catch (error) {
-    if (error instanceof MetadataLimitError)
+    if (
+      error instanceof MetadataLimitError ||
+      error instanceof MetadataBudgetError
+    )
+      return failure('workspace_git_unavailable');
+    const code =
+      error instanceof Error && 'code' in error ? error.code : undefined;
+    if (
+      typeof code === 'string' &&
+      /^(?:EACCES|EPERM|EIO|EMFILE|ENFILE)$/.test(code)
+    )
       return failure('workspace_git_unavailable');
     return failure('workspace_git_scope_invalid');
   }

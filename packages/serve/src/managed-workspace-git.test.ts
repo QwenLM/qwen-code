@@ -67,11 +67,11 @@ describe.skipIf(process.platform === 'win32')(
     });
     it('discovers only up to the authorized root and passes no transport fields', async () => {
       expect(await run()).toEqual({ protocolVersion: 1, ...result });
-      expect(read).toHaveBeenCalledWith(root, {
-        operation: 'log',
-        skip: 0,
-        limit: 50,
-      });
+      expect(read).toHaveBeenCalledWith(
+        root,
+        { operation: 'log', skip: 0, limit: 50 },
+        expect.any(Number),
+      );
       const sub = path.join(root, 'src');
       expect(
         await runManagedWorkspaceGit(
@@ -84,6 +84,20 @@ describe.skipIf(process.platform === 'win32')(
         ),
       ).toMatchObject({ error: { code: 'workspace_git_not_repository' } });
       expect(read).toHaveBeenCalledTimes(1);
+    });
+    it('stops before dispatch at a nested checkout marker', async () => {
+      await fs.writeFile(path.join(root, 'src', '.git'), 'gitdir: elsewhere');
+      expect(
+        await runManagedWorkspaceGit(
+          root,
+          '.',
+          { protocolVersion: 1, operation: 'diffFile', path: 'src/private' },
+          await identity(root),
+          undefined,
+          read,
+        ),
+      ).toMatchObject({ error: { code: 'invalid_request' } });
+      expect(read).not.toHaveBeenCalled();
     });
     it('reads a HEAD deletion when a file replaces its parent directory', async () => {
       const dir = path.join(root, 'dir');
@@ -121,7 +135,7 @@ describe.skipIf(process.platform === 'win32')(
           reader,
         ),
       ).toEqual({ protocolVersion: 1, operation: 'diffFile', data });
-      expect(reader).toHaveBeenCalledWith(root, query);
+      expect(reader).toHaveBeenCalledWith(root, query, expect.any(Number));
     });
     it('refuses invalid requests and symlinks before reading', async () => {
       await fs.symlink(os.tmpdir(), path.join(root, 'escape'));
@@ -290,7 +304,11 @@ describe.skipIf(process.platform === 'win32')(
         protocolVersion: 1,
         ...result,
       });
-      expect(read).toHaveBeenCalledWith(target, expect.anything());
+      expect(read).toHaveBeenCalledWith(
+        target,
+        expect.anything(),
+        expect.any(Number),
+      );
       const invalid = { error: { code: 'workspace_git_scope_invalid' } };
       const privateRefs = path.join(root, '.git/worktrees/one/refs/worktree');
       await fs.mkdir(privateRefs, { recursive: true });
