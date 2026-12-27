@@ -669,7 +669,12 @@ async function installLockedService(
       running = isLaunchdNotFound(post)
         ? false
         : parseLaunchctlPrint(post)?.running;
-      if (running === true || attempt >= POST_BOOTSTRAP_POLL_ATTEMPTS) break;
+      if (
+        running === true ||
+        signal.aborted ||
+        attempt >= POST_BOOTSTRAP_POLL_ATTEMPTS
+      )
+        break;
       await sleep(POST_BOOTSTRAP_POLL_MS);
     }
     return {

@@ -571,7 +571,9 @@ describe('personal-worker-service install, status, and log guards', () => {
         ),
       );
       expect((await fs.stat(target.servicePath)).size).toBeGreaterThan(0);
-      expect((await fs.stat(target.logDir!)).mode & 0o777).toBe(0o755);
+      if (process.platform !== 'win32') {
+        expect((await fs.stat(target.logDir!)).mode & 0o777).toBe(0o755);
+      }
     } finally {
       chmod.mockRestore();
       warn.mockRestore();

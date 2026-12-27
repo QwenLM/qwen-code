@@ -91,8 +91,9 @@ describe('worker service install real signal delivery', () => {
         });
       const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
       let inFlight = true;
+      let pending: Promise<unknown> | undefined;
       try {
-        const pending = yargs([
+        pending = yargs([
           'worker',
           'service',
           'install',
@@ -118,6 +119,9 @@ describe('worker service install real signal delivery', () => {
           }
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
+        if (!inFlight) {
+          await pending;
+        }
         expect(calls).toContain('daemon-reload');
         expect(inFlight).toBe(true);
         process.kill(process.pid, signal);
@@ -127,6 +131,7 @@ describe('worker service install real signal delivery', () => {
           'Installed personal worker service',
         );
       } finally {
+        await pending?.catch(() => {});
         stdoutSpy.mockRestore();
         stderrSpy.mockRestore();
       }

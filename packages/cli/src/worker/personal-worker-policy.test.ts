@@ -863,7 +863,7 @@ describe('personal-worker-policy', () => {
     const base = await makeTempDir('qwen-pw-raw-resolve-');
     const sub = path.join(base, 'sub');
     await fs.mkdir(sub, { recursive: true });
-    await fs.symlink(sub, path.join(base, 'alias'));
+    await fs.symlink(sub, path.join(base, 'alias'), 'junction');
     const linkDotDot = `${base}/alias/../worker.json`;
     // The raw helper keeps the pre-physical spelling callers need for
     // containment checks: trimmed explicit wins over env override/default.
