@@ -87,16 +87,21 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
   }
 
   async function selectMacLocation() {
-    const trigger = document.querySelector<HTMLButtonElement>(
-      '[data-testid="managed-workspace-location-select"]',
+    const remoteRadio = document.querySelector<HTMLButtonElement>(
+      '[data-testid="workspace-target-remote-worker"]',
     );
-    expect(trigger).not.toBeNull();
+    expect(remoteRadio).not.toBeNull();
     await act(async () => {
-      trigger!.click();
+      if (remoteRadio!.getAttribute('aria-checked') !== 'true') {
+        remoteRadio!.click();
+      }
       await flush();
     });
+    await act(flush);
     const option = [
-      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="workspace-remote-node-option"]',
+      ),
     ].find((item) => item.textContent?.includes('mac-office'));
     expect(option).toBeDefined();
     await act(async () => {
