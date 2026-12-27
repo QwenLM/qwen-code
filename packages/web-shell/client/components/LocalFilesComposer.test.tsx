@@ -65,6 +65,15 @@ describe('createLocalFileComposerTag', () => {
       },
     });
   });
+
+  it('uses the shared reference escaping for unsafe filename characters', () => {
+    const tag = createLocalFileComposerTag(
+      'my-project',
+      'docs/a@b:c.md',
+      'On device',
+    );
+    expect(tag.serialized).toBe('@local-files/docs/a\\@b\\:c.md');
+  });
 });
 
 describe('searchLocalFilesForAtMention', () => {

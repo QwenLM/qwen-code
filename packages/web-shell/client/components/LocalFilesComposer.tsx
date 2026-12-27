@@ -21,6 +21,10 @@ import type {
   WebShellAtProvider,
   WebShellComposerTag,
 } from '../customization';
+import {
+  escapeAtReferenceText,
+  sanitizeInsertText,
+} from '../hooks/useAtMentionSources';
 
 export interface LocalFilesBridgeApi {
   rootName: string;
@@ -55,17 +59,13 @@ export function claimsLocalFilesTypedQuery(query: string): boolean {
   );
 }
 
-function escapeLocalFileAtPath(path: string): string {
-  return path.replace(/([\\\s])/g, '\\$1');
-}
-
 export function createLocalFileComposerTag(
   rootName: string,
   path: string,
   deviceLabel: string,
 ): WebShellComposerTag {
   const display = `${rootName}/${path} · ${deviceLabel}`;
-  const serialized = `@local-files/${escapeLocalFileAtPath(path)}`;
+  const serialized = `@local-files/${escapeAtReferenceText(sanitizeInsertText(path))}`;
   return {
     id: `local-file:${rootName}:${path}`,
     kind: 'file',
