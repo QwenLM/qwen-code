@@ -2,17 +2,19 @@
 
 [English](managed-workspace-git.md) | [简体中文](managed-workspace-git.zh-CN.md)
 
-G0 · 2026-12-27 · 提案，已为并行 PR 冻结接口；尚未上线。
+2026-12-27 · 提案见 [#22682](https://github.com/QwenLM/qwen-code/pull/22682)，尚未上线。G0 是四个并行 PR 的设计基线，冻结 HTTP 与 worker 协议、检出隔离规则和凭据边界。内部方法签名仅供实现参考。
 
 ## 范围与现状
 
-为 Managed Workspace 或 Session 展示当前分支、状态、工作区相对 HEAD 的差异（含未跟踪文件）、单文件差异块和 HEAD 历史。不做 clone、联网 Git、切换分支、写索引或写仓库。凭据管理独立于读取。
+用户需要检查所选 Managed Workspace 或 Session，无需提供凭据，也不能误读父检出。A–C 展示当前分支、状态、工作区相对 HEAD 的差异（含未跟踪文件）、单文件差异块和 HEAD 历史。Git 读取不做 clone、不访问远端、不切换分支、不写索引或仓库。D 另提供独立对话框管理现有的工作区 GitHub 令牌，只写入凭据设置。
 
-`packages/serve/src/routes/` 下的 `workspace-git.ts`、`workspace-git-diff.ts` 和 `workspace-git-log.ts` 通过 GET `/workspace/git` 和 `/workspaces/:workspace/git` 提供状态；其他读取追加 `/diff`、`/diff/file` 或 `/log`。复用数据，不复用其运行时选择、缓存或 HTTP 处理器。Managed 必须先对所选目标授权，再在文件所在端运行 Git。
+`packages/serve/src/routes/` 下的 `workspace-git.ts`、`workspace-git-diff.ts` 和 `workspace-git-log.ts` 通过 GET `/workspace/git` 和 `/workspaces/:workspace/git` 提供状态。其他读取追加 `/diff`、`/diff/file` 或 `/log`。
+
+这些处理器选择 daemon 运行时并使用其本地状态。Managed 必须根据持久化绑定校验租户和操作者的权限，且检出可能位于 SSH 主机。沿用 Managed 文件 API 的 POST 方式，四种操作可共用同一套范围检查。专用的 `git` worker 请求在文件所在端执行，无需启动 daemon，不共享其缓存，也不继承 GitHub 认证信息。
 
 ## 冻结的读取契约
 
-POST `/api/agent/web-shell/v1/workspaces/git/read`，JSON 请求为 `Locator & Query`；HTTP 200 直接返回 `Result`。示例：`{"sessionId":"s1","operation":"diffFile","path":"src/a.ts"}`。以下是结构契约，不新增共享包。仅通过 **type-only** 从 `@qwen-code/sdk/daemon` 导入 daemon 类型（定义见 `packages/sdk-typescript/src/daemon/types.ts`）。
+POST `/api/agent/web-shell/v1/workspaces/git/read`，JSON 请求为 `Locator & Query`，例如 `{"sessionId":"s1","operation":"diffFile","path":"src/a.ts"}`。HTTP 200 直接返回 `Result`。使用结构类型，不新增共享包。仅通过 **type-only** 从 `@qwen-code/sdk/daemon` 导入 daemon 类型（定义见 `packages/sdk-typescript/src/daemon/types.ts`）。
 
 ```ts
 type Locator =
@@ -24,8 +26,21 @@ type Query =
   | { operation: 'diffFile'; path: string }
   | { operation: 'log'; skip?: number; limit?: number };
 type Public<T> = Omit<T, 'workspaceCwd' | 'worktreeSupported'>;
+type Status = Pick<
+  DaemonWorkspaceGitStatus,
+  'hasUpstream' | 'ahead' | 'behind' | 'stashCount' | 'operation' | 'computedAt'
+> & {
+  v: 2;
+  branch: string;
+  detached: boolean;
+  hasHead: boolean;
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  conflicted: number;
+};
 type Result =
-  | { operation: 'status'; data: Public<DaemonWorkspaceGitStatus> }
+  | { operation: 'status'; data: Status }
   | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
   | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
   | { operation: 'log'; data: Public<DaemonGitLog> };
@@ -33,7 +48,9 @@ type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 ```
 
 - 定位器必须二选一（工作区根为 `.`）；拒绝未知、混用、空值或不适用于当前操作的字段。`path` 是非空、按字面解释、以斜杠分隔的仓库相对路径；拒绝绝对路径、盘符、反斜杠、NUL、空段、`.` 或 `..` 段及符号链接逃逸。日志参数为整数：`skip` 0–10000（默认 0），`limit` 1–200（默认 50）；当 `hasMore` 且未越界时按返回条数推进。
-- 响应操作必须匹配。状态 `v: 2`：必填 `branch`、`detached`、`hasHead`、`staged`、`unstaged`、`untracked`、`conflicted`；分离时显示短 SHA。其余 `v: 1`：保留 SDK 总数、`hiddenCount`、截断和分页语义。尚无提交：显示分支名，`hasHead:false`，差异和日志均不可用。不可用表示 `available:false`、数组为空、总数为零、适用时 `hasMore:false`；未变化或二进制文件的差异块也如此。失败不得伪装成干净状态。
+- 响应操作必须与请求匹配。Managed 复用 SDK 数据结构，并遵循以下规则。已授权的普通目录找不到仓库时，`status`、`diff`、`diffFile` 和 `log` 均返回 HTTP 409 `workspace_git_not_repository`。这样界面可区分非仓库与没有差异的有效检出。非仓库绝不返回 `branch:null` 或 `available:false`。预期的 Session worktree 缺失属于范围错误。
+- `status` 成功时必须包含 `v: 2`、非空分支名或分离状态下的短 SHA、`detached`、`hasHead` 和四项计数。仅 `Pick` 选出的六个字段可选。未知的可选值省略，拒绝额外字段。
+- 其余成功响应使用 `v: 1`，保留 SDK 总数、`hiddenCount`、截断和分页语义。有效仓库尚无提交时，状态显示分支名和 `hasHead:false`，`diff`、`diffFile` 和 `log` 均不可用。合并、变基、拣选或还原操作进行中时，`diff` 和 `diffFile` 与 daemon 一样不可用。未变化、二进制或仅重命名的文件没有可用差异块。不可用表示 `available:false`、数组为空、总数为零、适用时 `hasMore:false`。执行失败不得返回成功响应。
 - HTTP 错误使用 `{error:{code,message}}` 加现有追踪元数据。保留 Managed 鉴权、功能开关与范围错误（含 404 `session_not_found`、409 `workspace_file_scope_changed`）。本接口映射：400 `invalid_request`；409 `workspace_git_unsupported`（存储或能力）、`workspace_git_scope_invalid`（检出失效）、`workspace_git_not_repository`（普通非仓库）；502 `workspace_git_unavailable`（执行失败、超时、超限、响应畸形）；503 `workspace_files_busy`。诊断不得包含原始 stderr、宿主绝对路径元数据或凭据。
 
 ## A — 共享读取引擎
@@ -41,6 +58,8 @@ type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 `packages/serve/src/workspace-git-read.ts` 导出 `Query`、`Result`、`GitReader`、`readWorkspaceGit: GitReader`。输入是已验证的检出根绝对路径，不是定位器。失败抛出带 `code` 的 `Error`（`invalid_request`、`workspace_git_not_repository`、`workspace_git_unavailable`）。安全时复用 `packages/core/src/utils/gitDiff.ts`（`getGitWorkingTreeStatus`、`fetchGitDiff`、`fetchGitDiffHunksForFile`、`fetchGitLog`）和 daemon 响应转换；否则复用解析器并限制执行环境。不启动 daemon，不改路由。
 
 使用固定参数、字面路径、有界读取和干净环境；禁用可选锁、交互提示、惰性拉取、外部 diff、textconv、钩子和可执行过滤器。不安全配置直接拒绝，不执行辅助程序。父检出不得读取保留的 `.qwen-managed-worktrees` 内容。不接收密钥，不查询凭据。
+
+`diffFile` 只接受当前 `path`。读取端在已验证的检出内使用与 `diff` 相同的规则识别重命名。若发生重命名，按相同的路径和范围规则校验推导出的 `oldPath`，再将新旧两个字面路径传到 `git diff -M HEAD --` 之后。仅传新路径会让整个文件看起来都是新增内容。只返回请求文件的差异块。
 
 ## B — 授权与 worker
 
@@ -64,9 +83,11 @@ type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 
 ## 集成与验收
 
+各自独立构建的读取引擎、校验逻辑和界面类型可能出现偏差，这是主要风险。集成时用同一组请求和预期响应对照读取引擎、两种传输、OpenAPI 和 Web Shell 客户端。
+
 A/B/C/D 均从 G0 分支独立构建，不导入其他并行 PR 的改动。测试替身仅限测试。接线前 B 不得宣告支持；能力缺失返回不支持。仅集成 PR 将 B 的本地类型替换为 A 的类型，在 `packages/serve/src/managed-runtime-bootstrap.ts` 绑定 `readWorkspaceGit`，前后核实 SSH 标记，宣告能力，并在 Managed 宿主挂载 C/D。禁止占位读取器、伪造成功或预埋模拟服务。
 
-- A：真实仓库、与 daemon 对拍、分离/无提交、混合变更、二进制、重命名、截断、分页、不安全路径及索引/引用不变。
-- B：两种传输、严格信封、派发前拒绝越权、派发后范围不符、父仓库有效但 worktree 已删除、旧 worker、超时及超大输出。断言无 `auth`。
+- A 使用真实仓库，在规定范围内对照 daemon，覆盖分离或无提交的 HEAD、混合变更、二进制文件、截断、分页、不安全路径及索引与引用不变。纯重命名时，`diff` 列出文件，`diffFile` 返回 `available:false` 和 `hunks:[]`。识别为重命名且替换一行时，列表与差异块均显示 `+1/-1`。
+- B 检查两种传输、严格信封、派发前拒绝越权、派发后范围不符、父仓库有效但 worktree 已删除、旧 worker、超时及超大输出。断言无 `auth`、非仓库的四种操作均返回 HTTP 409 `workspace_git_not_repository`，并拒绝 v1 或缺少必填字段的状态响应。
 - C/D：组件与请求测试覆盖精确请求体、过期响应、键盘访问、无 daemon 流量、读者/操作员分权、轮换、清除、回退和脱敏。
 - 每个 PR 运行相关测试及仓库构建/类型检查或适用的 Java 模块检查。集成使用真实 `LOCAL` 和 `SSH_LOCAL` 检出及不同 Session 分支验证两端，有无凭据各跑一次；要求读取一致、删除 worktree 后拒绝、无 Git 外连且 daemon 行为不变。
