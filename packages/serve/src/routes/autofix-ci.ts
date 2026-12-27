@@ -280,9 +280,7 @@ export async function readAutofixCiStatus(
     if (
       err instanceof AutofixCiRefusal &&
       err.code === 'invalid_config' &&
-      /Could not resolve GitHub owner\/repo|Invalid --repo|Invalid --host/.test(
-        err.message,
-      )
+      err.reason === 'unconfigured-remote'
     ) {
       return {
         v: 1,

@@ -12,56 +12,9 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
-import type { DaemonAutofixCiStatus } from '@qwen-code/sdk/daemon';
 import { MainCiGuardSection } from './MainCiGuardSection';
+import { makeCiGuardPr, makeCiGuardStatus } from './test-utils/ciGuardFixtures';
 afterEach(cleanup);
-const makePr = (
-  over: Partial<NonNullable<DaemonAutofixCiStatus['openFixPrs']>[number]> = {},
-) => ({
-  number: 42,
-  url: 'https://github.com/acme/demo/pull/42',
-  headRefName: 'autofix-ci/main-deadbeef-1234567',
-  sig12: 'deadbeef1234',
-  runId: 101,
-  baseSha: '1234567890ab',
-  createdAt: '2026-12-19T06:00:00Z',
-  strategy: 'fix' as const,
-  ...over,
-});
-function makeStatus(
-  overrides: Partial<DaemonAutofixCiStatus> = {},
-): DaemonAutofixCiStatus {
-  return {
-    v: 1,
-    available: true,
-    host: 'github.com',
-    owner: 'acme',
-    repo: 'demo',
-    branch: 'main',
-    health: 'healthy',
-    config: {
-      enabled: false,
-      branch: '',
-      workflows: [],
-      ignoreWorkflows: [],
-      pollIntervalMinutes: 10,
-      mode: 'draft_pr',
-      fixStrategy: 'fix_or_revert',
-      maxOpenFixPrs: 1,
-      maxChangedFiles: 10,
-      maxNetLines: 300,
-      protectedPaths: ['.github/workflows/**'],
-      autoRerunInfra: true,
-      infraFailurePatterns: [],
-      pushRemote: 'auto',
-      closeStaleDraftOnGreen: true,
-    },
-    lastProbe: null,
-    openFixPrs: [],
-    recentAttempts: [],
-    ...overrides,
-  };
-}
 describe('MainCiGuardSection', () => {
   const expectHealth = async (text: string) =>
     waitFor(() =>
@@ -78,9 +31,9 @@ describe('MainCiGuardSection', () => {
     );
     expect(container.firstChild).toBeNull();
     unmount();
-    const poisoned = makeStatus({
+    const poisoned = makeCiGuardStatus({
       health: 'failing',
-      openFixPrs: [makePr({ number: 99, url: 'javascript:alert(1)' })],
+      openFixPrs: [makeCiGuardPr({ number: 99, url: 'javascript:alert(1)' })],
     });
     render(
       <MainCiGuardSection
@@ -96,17 +49,23 @@ describe('MainCiGuardSection', () => {
     expect(screen.queryByText('Draft PR #99')).toBeNull();
   });
   it('loads workspace status, toggles enabled state, triggers probe, and exposes compact settings', async () => {
-    const initial = makeStatus({ health: 'failing', openFixPrs: [makePr()] });
-    const enabledStatus = makeStatus({
+    const initial = makeCiGuardStatus({
+      health: 'failing',
+      openFixPrs: [makeCiGuardPr()],
+    });
+    const enabledStatus = makeCiGuardStatus({
       ...initial,
       config: { ...initial.config, enabled: true },
     });
-    const probedStatus = makeStatus({
+    const probedStatus = makeCiGuardStatus({
       ...enabledStatus,
       health: 'healthy',
       openFixPrs: [],
     });
-    const getAutofixCiStatus = vi.fn().mockResolvedValue(initial);
+    const getAutofixCiStatus = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValue(initial);
     const updateAutofixCiConfig = vi.fn().mockResolvedValue(enabledStatus);
     const probeAutofixCi = vi.fn().mockResolvedValue({
       v: 1,
@@ -129,6 +88,11 @@ describe('MainCiGuardSection', () => {
         actions={{ getAutofixCiStatus, probeAutofixCi, updateAutofixCiConfig }}
       />,
     );
+    await screen.findByTestId('main-ci-guard-retry');
+    expect(
+      screen.getByText('Could not load branch CI guard status'),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId('main-ci-guard-retry'));
     await expectHealth('Failing');
     expect(getAutofixCiStatus).toHaveBeenCalledWith('ws-1');
     expect(screen.getByText('Draft PR #42').getAttribute('href')).toBe(

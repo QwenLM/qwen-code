@@ -6,19 +6,12 @@
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-} from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { CommandModule } from 'yargs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
-import { git, gitOpt } from '../review/lib/git.js';
+import { git, gitOpt, gitRaw } from '../review/lib/git.js';
 import { networkGit, untrustedGitfile } from '../autofix-pr/worktree.js';
 import { AutofixCiRefusal, withCiRefusalHandler } from './refusal.js';
 import {
@@ -236,6 +229,36 @@ function removeWorktreeSafely(root: string, worktreePath: string): void {
   pruneRegisteredWorktrees(root);
 }
 
+function worktreeRefusalReason(
+  safePath: string,
+  recordedBase: string | undefined,
+): string | null {
+  const head = gitOpt('-C', safePath, 'rev-parse', 'HEAD');
+  if (head === null) {
+    return `Existing worktree at ${safePath} could not be read; refusing to remove it.`;
+  }
+  if (recordedBase !== undefined) {
+    return head === recordedBase
+      ? null
+      : `Existing worktree at ${safePath} has commits that are not its prepared base; refusing to remove it and discard unfinished work.`;
+  }
+  const unkept = gitOpt(
+    '-C',
+    safePath,
+    'rev-list',
+    '--count',
+    'HEAD',
+    '--not',
+    '--branches',
+    '--remotes',
+    '--tags',
+  );
+  if (unkept === null || Number.parseInt(unkept, 10) > 0) {
+    return `Existing worktree at ${safePath} has commits that no branch keeps; refusing to remove it and discard unfinished work.`;
+  }
+  return null;
+}
+
 export async function runPrepare(options: {
   cwd?: string;
   repo?: string;
@@ -401,6 +424,13 @@ export async function runPrepare(options: {
           '--untracked-files=all',
         );
         if (dirty !== null && dirty.trim().length === 0) {
+          const refusal = worktreeRefusalReason(
+            safePrevious,
+            state.activeWorktree?.baseSha,
+          );
+          if (refusal) {
+            throw new AutofixCiRefusal('worktree_dirty', refusal, 'report');
+          }
           removeWorktreeSafely(root, safePrevious);
         }
       }
@@ -441,6 +471,14 @@ export async function runPrepare(options: {
           `Existing worktree at ${safeDestination} has uncommitted changes; refusing to remove it and discard unfinished work.`,
           'report',
         );
+      }
+      const recordedBase =
+        state.activeWorktree?.path === safeDestination
+          ? state.activeWorktree.baseSha
+          : undefined;
+      const refusal = worktreeRefusalReason(safeDestination, recordedBase);
+      if (refusal) {
+        throw new AutofixCiRefusal('worktree_dirty', refusal, 'report');
       }
       removeWorktreeSafely(root, safeDestination);
     }
@@ -688,7 +726,7 @@ async function resolvePushRemote(
   };
 }
 
-const VERIFICATION_TIMEOUT_MS = 5 * 60 * 1000;
+export const VERIFICATION_TIMEOUT_MS = 5 * 60 * 1000;
 
 interface CommandRunOutcome {
   status: number | null;
@@ -847,8 +885,8 @@ export function computeRevertTreeInDisposableWorktree(
     return gitOpt('-C', tempPath, 'write-tree');
   } finally {
     gitOpt('-C', worktreePath, 'worktree', 'remove', '--force', tempPath);
-    gitOpt('-C', worktreePath, 'worktree', 'prune');
     rmSync(tempPath, { recursive: true, force: true });
+    gitOpt('-C', worktreePath, 'worktree', 'prune');
   }
 }
 
@@ -1303,17 +1341,21 @@ export async function runPublish(options: {
       if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) {
         return null;
       }
-      const full = resolve(safeWorktreePath, rel);
-      if (
-        full !== safeWorktreePath &&
-        !full.startsWith(`${safeWorktreePath}${sep}`)
-      ) {
-        return null;
-      }
       try {
-        const stat = lstatSync(full);
-        if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return null;
-        return readFileSync(full, 'utf8');
+        const spec = `${candidateHead}:${rel}`;
+        const size = gitOpt('-C', safeWorktreePath, 'cat-file', '-s', spec);
+        if (size === null) return null;
+        const bytes = Number.parseInt(size, 10);
+        if (!Number.isFinite(bytes) || bytes > 2 * 1024 * 1024) return null;
+        const type = gitOpt('-C', safeWorktreePath, 'cat-file', '-t', spec);
+        if (type !== 'blob') return null;
+        return gitRaw(
+          '-C',
+          safeWorktreePath,
+          'cat-file',
+          'blob',
+          spec,
+        ).toString('utf8');
       } catch {
         return null;
       }
@@ -1323,18 +1365,16 @@ export async function runPublish(options: {
       if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) {
         return false;
       }
-      const full = resolve(safeWorktreePath, rel);
-      if (
-        full !== safeWorktreePath &&
-        !full.startsWith(`${safeWorktreePath}${sep}`)
-      ) {
-        return false;
-      }
-      try {
-        return lstatSync(full).isSymbolicLink();
-      } catch {
-        return false;
-      }
+      const mode = gitOpt(
+        '-C',
+        safeWorktreePath,
+        'ls-tree',
+        '--format=%(objectmode)',
+        candidateHead,
+        '--',
+        `:(literal)${rel}`,
+      );
+      return mode === '120000';
     });
     if (symlinkFiles.length > 0) {
       const msg = `Candidate diff contains symbolic link(s): ${symlinkFiles.join(', ')}; refusing to publish.`;
@@ -2192,7 +2232,6 @@ export async function runReconcile(options: {
       }
       const finalPrReason = prIneligibleReason(finalPr, initialMarker);
       if (finalPrReason) {
-        blockedDrafts.push(`#${pr.number} (${finalPrReason})`);
         skippedPrs.push({
           number: pr.number,
           url: pr.url,
@@ -2283,7 +2322,11 @@ export async function runReconcile(options: {
               : `Branch ${branch} is green at ${tipSha.slice(0, 12)} with no stale autofix-ci draft PRs open.`,
         };
         stateChanged = true;
-      } else if (state.lastProbe?.action === 'reconcile') {
+      } else if (
+        state.lastProbe?.action === 'reconcile' ||
+        (state.lastProbe?.action === 'healthy' &&
+          (tipMovedDuringClose || blockedDrafts.length > 0))
+      ) {
         // Never leave stale `reconcile` ("ready to close") behind, and do not
         // bump `checkedAt` or `lastGreenSha` when tipSha is unverified/unhealthy
         // so the next scheduled probe inspects tipSha immediately.
@@ -2396,7 +2439,13 @@ export async function runCleanup(options: {
       host: options.host,
     });
     defaultLocalBranch = detectLocalDefaultBranch(root, repoInfo.remote);
-  } catch {
+  } catch (err) {
+    if (
+      !(err instanceof AutofixCiRefusal) ||
+      err.reason !== 'unconfigured-remote'
+    ) {
+      throw err;
+    }
     defaultLocalBranch = detectLocalDefaultBranch(root, 'origin');
   }
   const branch = assertValidGitRefName(

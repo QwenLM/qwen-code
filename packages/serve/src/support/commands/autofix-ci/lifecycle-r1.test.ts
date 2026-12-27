@@ -303,7 +303,9 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       'https://git.example.org/bob/demo.git',
       otherBare,
     );
-    await expect(draftSetup(930).publish()).rejects.toMatchObject({
+    await expect(
+      draftSetup(930).publish({ host: 'github.com' }),
+    ).rejects.toMatchObject({
       code: 'push_failed',
     });
     expectNoRefs(otherBare);
@@ -384,6 +386,17 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       true,
     );
   });
+  it('refuses to replace a clean worktree whose HEAD advanced beyond its base', async () => {
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await prepare(repo, provider);
+    writeCalc(prepared.worktreePath, ADD, 'fix add');
+    const head = gitIn(prepared.worktreePath, 'rev-parse', 'HEAD');
+    await expect(prepare(repo, provider)).rejects.toMatchObject({
+      code: 'worktree_dirty',
+      next: 'report',
+    });
+    expect(gitIn(prepared.worktreePath, 'rev-parse', 'HEAD')).toBe(head);
+  });
   it('refuses publish before pushing when repro does not fail on base or verify fails on candidate', async () => {
     await prepareFix(repo, makeProvider(repo.brokenSha));
     for (const [n, overrides] of [
@@ -418,6 +431,31 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       readdirSync(paths.tmpDir).filter((name) => name.includes('-verify-')),
     ).toEqual([]);
     expect(gitIn(prepared.worktreePath, 'status', '--porcelain')).toBe('');
+  });
+  it('rejects a skip commit hidden from the worktree by assume-unchanged', async () => {
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await prepareFix(repo, provider);
+    const file = join(prepared.worktreePath, 'alias.test.js');
+    writeFileSync(
+      file,
+      "import { test as foo } from 'vitest';\nfoo.skip('x', () => {});\n",
+    );
+    gitIn(prepared.worktreePath, 'add', 'alias.test.js');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'skip');
+    writeFileSync(
+      file,
+      "import { test as foo } from 'vitest';\nfoo('keeps', () => {});\n",
+    );
+    gitIn(
+      prepared.worktreePath,
+      'update-index',
+      '--assume-unchanged',
+      'alias.test.js',
+    );
+    const { createDraftPr, publish } = draftSetup(94);
+    await expect(publish()).rejects.toMatchObject(SKIP_ERR);
+    expect(createDraftPr).not.toHaveBeenCalled();
+    expectNoAutofixBranches(repo);
   });
   it('rejects a forward commit adding a skipped test even when strategy is revert', async () => {
     const provider = makeProvider(repo.brokenSha);

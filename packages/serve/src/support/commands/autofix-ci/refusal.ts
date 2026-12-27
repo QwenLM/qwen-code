@@ -72,12 +72,19 @@ export function ciNextStep(code: CiRefusalCode): CiRefusalNext {
 export class AutofixCiRefusal extends Error {
   readonly code: CiRefusalCode;
   readonly next: CiRefusalNext;
+  readonly reason?: string;
 
-  constructor(code: CiRefusalCode, message: string, next?: CiRefusalNext) {
+  constructor(
+    code: CiRefusalCode,
+    message: string,
+    next?: CiRefusalNext,
+    reason?: string,
+  ) {
     super(message);
     this.name = 'AutofixCiRefusal';
     this.code = code;
     this.next = next ?? ciNextStep(code);
+    this.reason = reason;
   }
 }
 
@@ -137,6 +144,12 @@ export function withCiRefusalHandler<T>(
     try {
       await handler(argv);
     } catch (err) {
+      if (!(err instanceof AutofixCiRefusal) && err instanceof Error) {
+        const frames = (err.stack ?? '')
+          .split('\n')
+          .filter((line) => /^\s+at /.test(line));
+        if (frames.length > 0) writeStderrLine(frames.join('\n'));
+      }
       reportCiRefusal(err);
     }
   };

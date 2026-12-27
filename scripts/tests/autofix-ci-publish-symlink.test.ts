@@ -185,6 +185,7 @@ describe('autofix-ci publish symlink guard', () => {
       "import {\n  test as check,\n  describe,\n} from 'node:test';\ncheck.skip('x', () => {});\n",
       "import check from 'node:test';\ncheck.skip('x', () => {});\n",
       "const { test: check } = require('node:test');\ncheck.skip('x', () => {});\n",
+      "const { test: check } =\nrequire('node:test');\ncheck.skip('x', () => {});\n",
     ]) {
       const repo = setupRepo();
       const provider = makeProvider(repo.brokenSha);

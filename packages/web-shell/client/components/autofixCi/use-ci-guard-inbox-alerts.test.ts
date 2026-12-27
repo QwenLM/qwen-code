@@ -1,39 +1,24 @@
+// @vitest-environment jsdom
 /**
  * @license
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { describe, expect, it } from 'vitest';
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import type { DaemonAutofixCiStatus } from '@qwen-code/sdk/daemon';
-import { mapCiGuardStatusToAlert } from './use-ci-guard-inbox-alerts';
-const BASE_CONFIG: DaemonAutofixCiStatus['config'] = {
-  enabled: true,
-  branch: '',
-  workflows: [],
-  ignoreWorkflows: [],
-  pollIntervalMinutes: 10,
-  mode: 'draft_pr',
-  fixStrategy: 'fix_or_revert',
-  maxOpenFixPrs: 1,
-  maxChangedFiles: 10,
-  maxNetLines: 300,
-  protectedPaths: ['.github/workflows/**'],
-  autoRerunInfra: true,
-  infraFailurePatterns: [],
-  pushRemote: 'auto',
-  closeStaleDraftOnGreen: true,
-};
+import {
+  CI_GUARD_ALERT_REFRESH_MS,
+  mapCiGuardStatusToAlert,
+  useCiGuardInboxAlerts,
+} from './use-ci-guard-inbox-alerts';
+import {
+  makeCiGuardConfig,
+  makeCiGuardStatus,
+} from './test-utils/ciGuardFixtures';
+const BASE_CONFIG = makeCiGuardConfig({ enabled: true });
 const makeStatus = (over: Partial<DaemonAutofixCiStatus> = {}) =>
-  ({
-    v: 1,
-    available: true,
-    health: 'healthy',
-    config: BASE_CONFIG,
-    lastProbe: null,
-    openFixPrs: [],
-    recentAttempts: [],
-    ...over,
-  }) as DaemonAutofixCiStatus;
+  makeCiGuardStatus({ config: BASE_CONFIG, ...over });
 describe('mapCiGuardStatusToAlert', () => {
   it('returns null for unavailable/disabled/healthy states and emits p0/p1 alerts on failures', () => {
     for (const status of [
@@ -112,5 +97,52 @@ describe('mapCiGuardStatusToAlert', () => {
       prNumber: 77,
       prUrl: 'https://github.com/acme/app/pull/77',
     });
+  });
+});
+
+describe('useCiGuardInboxAlerts', () => {
+  it('refreshes on cadence, skips hidden ticks, and reloads on visibility and focus', async () => {
+    vi.useFakeTimers();
+    const bad = { branch: 'main', health: 'failing', config: BASE_CONFIG };
+    const status = makeStatus(bad);
+    const restFetch = vi.fn(() =>
+      Promise.resolve({ ok: true, json: async () => status } as Response),
+    ) as unknown as typeof globalThis.fetch;
+    const targets = [{ id: 'ws-1', cwd: '/repo/alpha' }];
+    const { result, unmount } = renderHook(() =>
+      useCiGuardInboxAlerts({ enabled: true, targets, restFetch }),
+    );
+    const tick = (ms = 0, fn?: () => void) =>
+      act(async () => {
+        fn?.();
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    let visibility: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibility,
+    });
+    await tick();
+    expect(restFetch).toHaveBeenCalledTimes(1);
+    expect(result.current.alerts).toHaveLength(1);
+    await tick(CI_GUARD_ALERT_REFRESH_MS);
+    expect(restFetch).toHaveBeenCalledTimes(2);
+    restFetch.mockRejectedValueOnce(new Error('down'));
+    await tick(CI_GUARD_ALERT_REFRESH_MS);
+    expect(result.current.alerts).toHaveLength(1);
+    visibility = 'hidden';
+    await tick(CI_GUARD_ALERT_REFRESH_MS);
+    expect(restFetch).toHaveBeenCalledTimes(3);
+    visibility = 'visible';
+    await tick(0, () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(restFetch).toHaveBeenCalledTimes(4);
+    await tick(0, () => window.dispatchEvent(new Event('focus')));
+    expect(restFetch).toHaveBeenCalledTimes(5);
+    unmount();
+    await tick(CI_GUARD_ALERT_REFRESH_MS);
+    await tick(0, () => window.dispatchEvent(new Event('focus')));
+    expect(restFetch).toHaveBeenCalledTimes(5);
+    cleanup();
+    vi.useRealTimers();
   });
 });

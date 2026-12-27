@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { minimatch } from 'minimatch';
 import {
   AUTOFIX_CI_BRANCH_PREFIX,
   AUTOFIX_CI_MARKER_VERSION,
@@ -143,15 +144,15 @@ export function classifyInfraFailure(
       : sample;
   const customLines: string[] = [];
   for (const rawLine of customSample.split('\n').slice(-MAX_CUSTOM_LINES)) {
-    if (rawLine.length <= MAX_CUSTOM_LINE_CHARS) {
-      customLines.push(rawLine);
-      continue;
-    }
     const tabIdx = rawLine.indexOf('\t');
     const body = (tabIdx !== -1 ? rawLine.slice(tabIdx + 1) : rawLine).replace(
       /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+/,
       '',
     );
+    if (body.length <= MAX_CUSTOM_LINE_CHARS) {
+      customLines.push(body);
+      continue;
+    }
     customLines.push(
       body.slice(0, MAX_CUSTOM_LINE_CHARS),
       body.slice(-MAX_CUSTOM_LINE_CHARS),
@@ -477,8 +478,8 @@ export function prMatchesSignature(
 }
 
 /**
- * Simple linear-time glob matcher supporting `*`, `**`, and `?` over POSIX paths.
- * Avoids RegExp backtracking on untrusted file paths.
+ * Normalizes a POSIX-style path/glob and matches it with minimatch so brace
+ * sets, character classes, and globstars behave as users expect.
  */
 export function matchGlobPath(filePath: string, pattern: string): boolean {
   const normFile = filePath
@@ -491,57 +492,12 @@ export function matchGlobPath(filePath: string, pattern: string): boolean {
     .replace(/^(?:\.\/|\/)+/, '')
     .replace(/\/+/g, '/');
   if (!normPattern) return false;
-
-  const fileParts = normFile.split('/');
-  const patParts = normPattern.split('/');
-
-  const matchSegment = (seg: string, pat: string): boolean => {
-    let si = 0;
-    let pi = 0;
-    let starIdx = -1;
-    let matchIdx = 0;
-    while (si < seg.length) {
-      if (pi < pat.length && (pat[pi] === '?' || pat[pi] === seg[si])) {
-        si++;
-        pi++;
-      } else if (pi < pat.length && pat[pi] === '*') {
-        starIdx = pi;
-        matchIdx = si;
-        pi++;
-      } else if (starIdx !== -1) {
-        pi = starIdx + 1;
-        matchIdx++;
-        si = matchIdx;
-      } else {
-        return false;
-      }
-    }
-    while (pi < pat.length && pat[pi] === '*') pi++;
-    return pi === pat.length;
-  };
-
-  // Iterative DP over path segments to guarantee O(F * P) time.
-  const rows = patParts.length + 1;
-  const cols = fileParts.length + 1;
-  const dp = new Uint8Array(rows * cols);
-  dp[0] = 1;
-  for (let p = 1; p <= patParts.length; p++) {
-    if (patParts[p - 1] === '**') {
-      dp[p * cols] = dp[(p - 1) * cols]!;
-    }
-  }
-  for (let p = 1; p <= patParts.length; p++) {
-    const pat = patParts[p - 1]!;
-    for (let f = 1; f <= fileParts.length; f++) {
-      if (pat === '**') {
-        dp[p * cols + f] =
-          dp[(p - 1) * cols + f]! || dp[p * cols + (f - 1)]! ? 1 : 0;
-      } else if (matchSegment(fileParts[f - 1]!, pat)) {
-        dp[p * cols + f] = dp[(p - 1) * cols + (f - 1)]!;
-      }
-    }
-  }
-  return dp[patParts.length * cols + fileParts.length] === 1;
+  return minimatch(normFile, normPattern, {
+    dot: true,
+    nocase: true,
+    nonegate: true,
+    nocomment: true,
+  });
 }
 
 const UNDER_TEST_DIR_RE = /(?:^|\/)(?:__tests__|tests?|specs?)\//i;
@@ -867,7 +823,7 @@ const JS_SKIP_ALIAS_RE =
   /(?:^|[;\s{(=!:,&?>)[\]}])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|skipIf|runIf|fixme)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|suite|t|ctx|context|this)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite|t|ctx|context|this)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\]))(?!\s*\(\s*[+-]?(?:\d|\.\d))/;
 
 const JS_SKIP_ASSIGN_RE =
-  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf|fixme)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!\{[^;{}]*\})(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf|fixme)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!\{[^;{}]*\})(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^&|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
 
 const PENDING_TEST_ROOT_RE =
   /(?:^|[;\s{(=!:,&?>)[\]}])(?:it|test|describe|suite)(?:\s*\??\.\s*(?:concurrent|sequential|describe))*\s*\??\.?\s*$/;
@@ -1079,6 +1035,118 @@ function isSkipDestructuringParameter(line: string): boolean {
       line,
     )
   );
+}
+
+const DESTRUCTURED_CALLBACK_PARAMS_RE =
+  /(?:async\s+)?(?:\(\s*\{([^{}]*)\}\s*(?::[^)]*)?\)\s*(?::[^=;{}]*)?=>|function\b[^(]*\(\s*\{([^{}]*)\}\s*(?::[^)]*)?\))/g;
+const DESTRUCTURED_SKIP_ENTRY_RE =
+  /^\s*(?:\[\s*)?['"`]?(skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?\s*(?::\s*([A-Za-z_$][\w$]*))?/;
+
+function extractDestructuredCallbackSkipNames(line: string): string[] {
+  const names: string[] = [];
+  for (const match of line.matchAll(DESTRUCTURED_CALLBACK_PARAMS_RE)) {
+    const inner = match[1] ?? match[2] ?? '';
+    for (const part of inner.split(',')) {
+      const entry = DESTRUCTURED_SKIP_ENTRY_RE.exec(part.trim());
+      if (!entry?.[1]) continue;
+      const local = entry[2] ?? entry[1];
+      if (!names.includes(local)) names.push(local);
+    }
+  }
+  return names;
+}
+
+function hasDestructuredContextSkipCall(
+  scopes: Array<{ destructuredSkips?: string[]; shadows?: string[] }>,
+  lineShadows: string[],
+  line: string,
+): boolean {
+  const hidden = new Set<string>(lineShadows);
+  const visible: string[] = [];
+  for (let i = scopes.length - 1; i >= 0; i--) {
+    const scope = scopes[i]!;
+    if (scope.shadows) {
+      for (const name of scope.shadows) hidden.add(name);
+    }
+    for (const name of scope.destructuredSkips ?? []) {
+      if (!hidden.has(name) && !visible.includes(name)) visible.push(name);
+    }
+  }
+  for (const name of visible) {
+    if (
+      new RegExp(
+        `(?<![\\w$.])${escapeRegExp(name)}\\s*(?:\\?\\.)?\\s*(?:\\(|\`)`,
+      ).test(line)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isJsxAttributeAssignment(line: string, eqIndex: number): boolean {
+  for (
+    let start = line.indexOf('<');
+    start >= 0;
+    start = line.indexOf('<', start + 1)
+  ) {
+    if (!/[A-Za-z]/.test(line[start + 1] ?? '')) continue;
+    let depth = 0;
+    let quote: string | null = null;
+    for (let i = start + 1; i < line.length; i++) {
+      const ch = line[i]!;
+      if (quote) {
+        if (ch === quote && line[i - 1] !== '\\') quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '{') {
+        depth++;
+        continue;
+      }
+      if (ch === '}') {
+        depth = Math.max(0, depth - 1);
+        continue;
+      }
+      if (depth > 0) continue;
+      if (ch === '>') break;
+      if (i === eqIndex) return true;
+      if (i > eqIndex) break;
+    }
+  }
+  return false;
+}
+
+const STANDALONE_JSX_ATTRIBUTE_RE =
+  /^\s*[A-Za-z_$][\w$:-]*=\{\s*(?:skip|todo|skipIf|runIf|fixme)\s*\}\s*$/;
+
+function jsSkipShorthandLineHits(line: string): boolean {
+  if (STANDALONE_JSX_ATTRIBUTE_RE.test(line)) return false;
+  const re = new RegExp(JS_SKIP_SHORTHAND_LINE_RE.source, 'g');
+  for (const match of line.matchAll(re)) {
+    if (!isJsxAttributeAssignment(line, match.index)) return true;
+  }
+  return false;
+}
+
+function jsSkipAliasLineHits(line: string): boolean {
+  const re = new RegExp(JS_SKIP_ALIAS_RE.source, 'g');
+  for (const match of line.matchAll(re)) {
+    const text = match[0];
+    if (/\b(?:const|let|var)\s*\{/.test(text)) return true;
+    const before = line.slice(0, match.index + 1);
+    if (/=(?![=>])/.test(before)) return true;
+  }
+  return false;
+}
+
+function addedSkipPatternMatches(re: RegExp, line: string): boolean {
+  if (re === JS_SKIP_ALIAS_RE) return jsSkipAliasLineHits(line);
+  if (re === JS_SKIP_SHORTHAND_LINE_RE) return jsSkipShorthandLineHits(line);
+  return re.test(line);
 }
 
 function extractOpenAssignmentVar(line: string): string | null {
@@ -3007,6 +3075,7 @@ function detectJsTestSkipsInSource(
   const callbackContextScopes: Array<{
     names: string[];
     shadows?: string[];
+    destructuredSkips?: string[];
     depth: number;
     expressionBound?: boolean;
     parenDepthFloor?: number;
@@ -3217,15 +3286,19 @@ function detectJsTestSkipsInSource(
           lineCallbackNames = header;
           pendingCallbackCall = false;
           finishedCallbackHeader = true;
-          if (lineCallbackNames.length > 0) {
+          const destructuredSkips =
+            extractDestructuredCallbackSkipNames(sanitized);
+          if (lineCallbackNames.length > 0 || destructuredSkips.length > 0) {
             if (/\{\s*$/.test(sanitized)) {
               callbackContextScopes.push({
                 names: lineCallbackNames,
+                destructuredSkips,
                 depth: jsBraceDepth,
               });
             } else {
               callbackContextScopes.push({
                 names: lineCallbackNames,
+                destructuredSkips,
                 depth: jsBraceDepth,
                 expressionBound: true,
                 parenDepthFloor: Math.max(1, jsParenDepth),
@@ -3498,6 +3571,11 @@ function detectJsTestSkipsInSource(
         (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
         (prevContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
         (pendingSkipCall && PENDING_CALL_OPEN_RE.test(sanitized)) ||
+        hasDestructuredContextSkipCall(
+          callbackContextScopes,
+          lineCallbackShadows,
+          sanitized,
+        ) ||
         hasScopedNamedContextSkipAccess(
           callbackContextScopes,
           lineCallbackNames,
@@ -3683,7 +3761,7 @@ function detectJsTestSkipsInSource(
             continue;
           }
         }
-        if (re.test(sanitized)) hits.add(label);
+        if (addedSkipPatternMatches(re, sanitized)) hits.add(label);
       }
     }
     restoreOptionBindingsToDepth(optionBindings, jsBraceDepth);
@@ -3758,6 +3836,7 @@ export function detectAddedTestSkips(
   const callbackContextScopes: Array<{
     names: string[];
     shadows?: string[];
+    destructuredSkips?: string[];
     depth: number;
     expressionBound?: boolean;
     parenDepthFloor?: number;
@@ -4075,15 +4154,19 @@ export function detectAddedTestSkips(
             lineCallbackNames = header;
             pendingCallbackCall = false;
             finishedCallbackHeader = true;
-            if (lineCallbackNames.length > 0) {
+            const destructuredSkips =
+              extractDestructuredCallbackSkipNames(sanitized);
+            if (lineCallbackNames.length > 0 || destructuredSkips.length > 0) {
               if (/\{\s*$/.test(sanitized)) {
                 callbackContextScopes.push({
                   names: lineCallbackNames,
+                  destructuredSkips,
                   depth: jsBraceDepth,
                 });
               } else {
                 callbackContextScopes.push({
                   names: lineCallbackNames,
+                  destructuredSkips,
                   depth: jsBraceDepth,
                   expressionBound: true,
                   parenDepthFloor: Math.max(1, jsParenDepth),
@@ -4359,6 +4442,11 @@ export function detectAddedTestSkips(
           (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
           (prevContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
           (pendingSkipCall && PENDING_CALL_OPEN_RE.test(sanitized)) ||
+          hasDestructuredContextSkipCall(
+            callbackContextScopes,
+            lineCallbackShadows,
+            sanitized,
+          ) ||
           hasScopedNamedContextSkipAccess(
             callbackContextScopes,
             lineCallbackNames,
@@ -4547,7 +4635,7 @@ export function detectAddedTestSkips(
             continue;
           }
         }
-        if (re.test(sanitized)) {
+        if (addedSkipPatternMatches(re, sanitized)) {
           hits.add(label);
         }
       }

@@ -112,17 +112,13 @@ function pane(options?: {
   onLiveSessionChange?: ReturnType<typeof vi.fn>;
   onTerminalArchived?: ReturnType<typeof vi.fn>;
   cardOverride?: SessionCard;
-  itemOverride?: EventInboxItem;
-  language?: 'en' | 'zh-CN' | 'zh-TW' | 'ru' | 'ar';
 }) {
   const activeCard = options?.cardOverride ?? card;
-  const baseItem = options?.itemOverride ?? item;
-  const activeItem: EventInboxItem = options?.itemOverride
-    ? baseItem
-    : activeCard === card
-      ? baseItem
+  const activeItem: EventInboxItem =
+    activeCard === card
+      ? item
       : {
-          ...baseItem,
+          ...item,
           entityKey: `standalone\0${activeCard.sessionId}`,
           card: activeCard,
         };
@@ -131,7 +127,7 @@ function pane(options?: {
       ? relations
       : indexInboxRelations([activeCard], new Set([activeCard.workspaceCwd]));
   return (
-    <I18nProvider language={options?.language ?? 'en'}>
+    <I18nProvider language="en">
       <EventInboxSidePane
         relations={activeRelations}
         onPrChange={vi.fn()}

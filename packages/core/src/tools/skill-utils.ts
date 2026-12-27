@@ -337,10 +337,7 @@ export async function collectAvailableSkillEntries(
   skillManager: SkillManager,
   config: Config,
 ): Promise<CollectedAvailableSkills> {
-  const readAutofixCiActive = () =>
-    (
-      config as { isAutofixCiSessionActive?: () => boolean }
-    ).isAutofixCiSessionActive?.() === true;
+  const readAutofixCiActive = () => config.isAutofixCiSessionActive() === true;
   const autofixCiActive = readAutofixCiActive();
   const cached = collectCache.get(skillManager);
   if (
@@ -889,6 +886,7 @@ export async function applySkillSideEffects(
           | 'enableReviewWorkflow'
           | 'enableAutofixPrTool'
           | 'isWorkspaceAgentSession'
+          | 'isAutofixCiSessionActive'
         > &
         Partial<Pick<Config, 'enableAutofixCiTool'>>)
     | null
@@ -924,13 +922,7 @@ export async function applySkillSideEffects(
     } catch (error) {
       throw new AutofixCiActivationError(error);
     }
-    const configWithCi = config as {
-      isAutofixCiSessionActive?: () => boolean;
-    };
-    if (
-      typeof configWithCi.isAutofixCiSessionActive === 'function' &&
-      !configWithCi.isAutofixCiSessionActive()
-    ) {
+    if (!config.isAutofixCiSessionActive()) {
       return;
     }
   }

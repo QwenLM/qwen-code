@@ -20,7 +20,6 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
@@ -41,6 +40,7 @@ import {
   LoadedTrustedFolders,
 } from '@qwen-code/settings/config/trustedFolders.js';
 import { v1ToV2Migration } from '@qwen-code/settings/config/migration/versions/v1-to-v2.js';
+import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
 import { AutofixCiRefusal } from './refusal.js';
 import { isSafeCustomRegex } from './signature.js';
@@ -71,7 +71,7 @@ export interface AutofixCiPaths {
   logPath: string;
 }
 
-const INVALID_GIT_REF_CHARS_RE = /[\s~^:?*[\]\\]/;
+const INVALID_GIT_REF_CHARS_RE = /[\s~^:?*[\\]/;
 const VALID_REMOTE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
 function hasControlChar(value: string): boolean {
@@ -331,11 +331,7 @@ function readRegularTextFile(filePath: string): string | null {
 }
 
 function expandQwenHome(raw: string | undefined): string {
-  const trimmed = raw?.trim();
-  if (!trimmed) return join(homedir(), '.qwen');
-  if (trimmed === '~') return homedir();
-  if (trimmed.startsWith('~/')) return join(homedir(), trimmed.slice(2));
-  return resolve(trimmed);
+  return getGlobalQwenDirLite({ QWEN_HOME: raw });
 }
 
 export function parseSettingsJsonObject(
@@ -740,14 +736,17 @@ export function loadCiGuardConfig(
 
 const GIT_SHA_HEX_RE = /^[0-9a-f]{4,40}$/i;
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export function isValidGitSha(value: unknown): value is string {
   return typeof value === 'string' && GIT_SHA_HEX_RE.test(value);
 }
 
 export function readCiState(statePath: string): AutofixCiState | null {
   const raw = readRegularJsonFile(statePath);
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
+  if (!isPlainRecord(raw)) return null;
+  const obj = raw;
   if (obj['version'] !== 1) return null;
   if (
     typeof obj['host'] !== 'string' ||
@@ -757,8 +756,14 @@ export function readCiState(statePath: string): AutofixCiState | null {
   ) {
     return null;
   }
-  let lastProbe = obj['lastProbe'] as AutofixCiState['lastProbe'];
-  if (lastProbe && typeof lastProbe === 'object') {
+  let lastProbe: AutofixCiState['lastProbe'];
+  if (
+    isPlainRecord(obj['lastProbe']) &&
+    typeof obj['lastProbe']['action'] === 'string'
+  ) {
+    lastProbe = obj['lastProbe'] as unknown as NonNullable<
+      AutofixCiState['lastProbe']
+    >;
     const safeLastGreen = isValidGitSha(lastProbe.lastGreenSha)
       ? lastProbe.lastGreenSha
       : null;
@@ -774,11 +779,15 @@ export function readCiState(statePath: string): AutofixCiState | null {
       };
     }
   }
-  let activeWorktree = obj[
-    'activeWorktree'
-  ] as AutofixCiState['activeWorktree'];
-  if (activeWorktree && typeof activeWorktree === 'object') {
-    if (!isValidGitSha(activeWorktree.baseSha)) {
+  let activeWorktree: AutofixCiState['activeWorktree'];
+  if (isPlainRecord(obj['activeWorktree'])) {
+    activeWorktree = obj['activeWorktree'] as unknown as NonNullable<
+      AutofixCiState['activeWorktree']
+    >;
+    if (
+      typeof activeWorktree.path !== 'string' ||
+      !isValidGitSha(activeWorktree.baseSha)
+    ) {
       activeWorktree = undefined;
     } else if (
       activeWorktree.lastGreenSha !== null &&
@@ -797,15 +806,24 @@ export function readCiState(statePath: string): AutofixCiState | null {
     lastProbe,
     activeWorktree,
     rerunRunIds: Array.isArray(obj['rerunRunIds'])
-      ? (obj['rerunRunIds'] as number[]).filter(
-          (id) => typeof id === 'number' && Number.isSafeInteger(id),
+      ? (obj['rerunRunIds'] as unknown[]).filter(
+          (id): id is number =>
+            typeof id === 'number' && Number.isSafeInteger(id),
         )
       : [],
     attempts: Array.isArray(obj['attempts'])
-      ? (obj['attempts'] as AutofixCiState['attempts'])
+      ? (obj['attempts'] as unknown[]).filter(
+          (entry): entry is AutofixCiState['attempts'][number] =>
+            isPlainRecord(entry) &&
+            typeof entry['sig12'] === 'string' &&
+            typeof entry['at'] === 'string',
+        )
       : [],
     openFixPrs: Array.isArray(obj['openFixPrs'])
-      ? (obj['openFixPrs'] as AutofixCiState['openFixPrs'])
+      ? (obj['openFixPrs'] as unknown[]).filter(
+          (entry): entry is AutofixCiState['openFixPrs'][number] =>
+            isPlainRecord(entry) && typeof entry['number'] === 'number',
+        )
       : [],
   };
 }
@@ -1096,8 +1114,18 @@ export function resolveGitHubRepo(
   let hostMatched = false;
   for (const name of remoteCandidates) {
     const url = gitOpt('-C', root, 'remote', 'get-url', name);
-    if (!url) continue;
-    const parsed = parseGitHubRemoteUrl(url);
+    const rawUrls = (
+      gitOpt('-C', root, 'config', '--get-all', `remote.${name}.url`) ?? ''
+    )
+      .split('\n')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const parsed =
+      (url ? parseGitHubRemoteUrl(url) : null) ??
+      rawUrls
+        .map((value) => parseGitHubRemoteUrl(value))
+        .find((value) => value !== null) ??
+      null;
     if (!parsed) continue;
     parsedRemotes.push({ name, ...parsed });
     if (
@@ -1161,6 +1189,8 @@ export function resolveGitHubRepo(
     throw new AutofixCiRefusal(
       'invalid_config',
       'Could not resolve GitHub owner/repo from git remotes; pass --repo owner/repo',
+      undefined,
+      'unconfigured-remote',
     );
   }
   const host = requestedHost ?? fromRemote.host;

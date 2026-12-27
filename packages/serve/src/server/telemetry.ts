@@ -1334,6 +1334,27 @@ function computeDaemonTelemetryRoute(
   if (method === 'POST' && /^\/autofix-pr\/watches$/i.test(path)) {
     return { route: 'POST /autofix-pr/watches' };
   }
+  if (
+    method === 'GET' &&
+    (path === '/autofix-ci/status' ||
+      /^\/workspaces\/[^/]+\/autofix-ci\/status$/.test(path))
+  ) {
+    return { route: 'GET /workspaces/:workspace/autofix-ci/status' };
+  }
+  if (
+    method === 'POST' &&
+    (path === '/autofix-ci/probe' ||
+      /^\/workspaces\/[^/]+\/autofix-ci\/probe$/.test(path))
+  ) {
+    return { route: 'POST /workspaces/:workspace/autofix-ci/probe' };
+  }
+  if (
+    method === 'PUT' &&
+    (path === '/autofix-ci/config' ||
+      /^\/workspaces\/[^/]+\/autofix-ci\/config$/.test(path))
+  ) {
+    return { route: 'PUT /workspaces/:workspace/autofix-ci/config' };
+  }
   if (method === 'GET' && /^\/autofix-pr\/fleet$/i.test(path)) {
     return { route: 'GET /autofix-pr/fleet' };
   }

@@ -3,6 +3,7 @@
  * Copyright 2026 Qwen
  * SPDX-License-Identifier: Apache-2.0
  */
+
 import { describe, expect, it } from 'vitest';
 import type { Config } from '../config/config.js';
 import type { AnyDeclarativeTool } from './tools.js';
@@ -77,6 +78,7 @@ import {
   UpdateGoalTool,
 } from '../goals/goal-tools.js';
 import { OmniRecallMediaMemoryTool } from '../omni/recall-media-memory-tool.js';
+
 /**
  * Per-turn size budgets for the rest of the built-in tool surface (#12054).
  *
@@ -100,6 +102,7 @@ import { OmniRecallMediaMemoryTool } from '../omni/recall-media-memory-tool.js';
  * flipping from deferred to resident is the largest per-turn cost change a
  * one-line diff can make, and it should be a visible decision in review.
  */
+
 /**
  * The fewest config answers that let every tool below build its declaration.
  * Anything not listed returns `undefined`, which each constructor treats as
@@ -138,10 +141,13 @@ function minimalConfig(): Config {
     },
   ) as Config;
 }
+
 function declarationSize(tool: AnyDeclarativeTool): number {
   return JSON.stringify(tool.schema).length;
 }
+
 type Build = (config: Config) => AnyDeclarativeTool;
+
 /**
  * Tools whose schema is sent on every request whenever they are registered:
  * not deferred, or deferred but `alwaysLoad` (`exit_plan_mode` must stay
@@ -181,6 +187,7 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
   ['wait_for_user_input', (c) => new WaitForUserInputTool(c), 350],
   ['team_delete', (c) => new TeamDeleteTool(c), 300],
 ];
+
 /** Tools that stay out of the first request until `tool_search` loads them. */
 const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['get_goal', (c) => new GetGoalTool(c)],
@@ -217,6 +224,7 @@ const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['web_search', (c) => new WebSearchTool(c)],
   ['zoom_image', (c) => new ZoomImageTool(c)],
 ];
+
 /** Built-in tool names that are measured elsewhere, or not measurable here. */
 const NOT_BUDGETED_HERE: Readonly<Record<string, string>> = {
   [ToolNames.AGENT]: 'agent-description-budget.test.ts',
@@ -227,34 +235,40 @@ const NOT_BUDGETED_HERE: Readonly<Record<string, string>> = {
   [ToolNames.STRUCTURED_OUTPUT]: 'its schema is the user-supplied JSON Schema',
   [ToolNames.MEMORY]: 'legacy name, no longer registered as a tool',
 };
+
 /** Media-policy tools are generated from settings, so their size is not fixed. */
 function isMediaPolicyTool(name: string): boolean {
   return (
     name.startsWith('omni_') && name !== ToolNames.OMNI_RECALL_MEDIA_MEMORY
   );
 }
+
 describe('built-in tool surface budget (#12054)', () => {
   describe.each(RESIDENT)('%s', (_name, build, budget) => {
     it('is sent with every request', () => {
       const tool = build(minimalConfig());
       expect(tool.shouldDefer && !tool.alwaysLoad).toBe(false);
     });
+
     it(`declaration stays within ${budget} characters`, () => {
       expect(declarationSize(build(minimalConfig()))).toBeLessThanOrEqual(
         budget,
       );
     });
   });
+
   it.each(DEFERRED)('%s stays deferred', (_name, build) => {
     const tool = build(minimalConfig());
     expect(tool.shouldDefer).toBe(true);
     expect(tool.alwaysLoad).toBe(false);
   });
+
   it('keeps the deferred image_gen declaration within 600 characters', () => {
     expect(
       declarationSize(new ImageGenTool(minimalConfig())),
     ).toBeLessThanOrEqual(600);
   });
+
   it('places every built-in tool name', () => {
     const placed = new Set<string>([
       ...[...RESIDENT, ...DEFERRED].map(
@@ -265,9 +279,11 @@ describe('built-in tool surface budget (#12054)', () => {
     const unplaced = Object.values(ToolNames).filter(
       (name) => !placed.has(name) && !isMediaPolicyTool(name),
     );
+
     expect(unplaced).toEqual([]);
   });
 });
+
 /**
  * The other half of a budget: clauses a trim to meet one must not remove.
  * #12054 removed restatements from these descriptions; what remains is the

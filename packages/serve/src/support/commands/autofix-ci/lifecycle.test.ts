@@ -110,6 +110,8 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     provider: CiGuardProvider,
     overrides: Partial<Parameters<typeof runReconcile>[0]> = {},
   ) => runReconcile({ cwd: cloneDir, ...REPO, provider, ...overrides });
+  const lastAction = () =>
+    readCiState(autofixCiPaths(cloneDir, 'main').statePath)?.lastProbe?.action;
   async function expectRefusal(
     promise: Promise<unknown>,
     expected: { code: string; next?: string },
@@ -472,8 +474,14 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     expect(readyLate.closedPrs).toEqual([]);
     expect(closePrSpy).not.toHaveBeenCalled();
     expect(readyLate.skippedPrs[0]?.reason).toMatch(/no longer a draft/);
-    const state = readCiState(autofixCiPaths(cloneDir, 'main').statePath);
-    expect(state?.lastProbe?.action).not.toBe('healthy');
+    expect(lastAction()).toBe('healthy');
+    const freshLate = await reconcile({
+      ...base,
+      getPullRequest: async () => fixPr(70, 101, { isDraft: false }),
+    });
+    expect(freshLate.closedPrs).toEqual([]);
+    expect(closePrSpy).not.toHaveBeenCalled();
+    expect(lastAction()).toBe('healthy');
     let tipCalls = 0;
     const movedLate = await reconcile({
       ...base,
@@ -483,6 +491,7 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     expect(movedLate.closedPrs).toEqual([]);
     expect(closePrSpy).not.toHaveBeenCalled();
     expect(movedLate.skippedPrs[0]?.reason).toMatch(/during CI refresh/);
+    expect(lastAction()).not.toBe('healthy');
   });
   it('looks up the original workflow by marker run id before treating a same-name run as recovered', async () => {
     const tip = 'abababababababababababababababababababab';

@@ -9,7 +9,12 @@ import { dirname } from 'node:path';
 import type { CommandModule } from 'yargs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
-import { AutofixCiRefusal, withCiRefusalHandler } from './refusal.js';
+import {
+  AutofixCiRefusal,
+  ciRefusalLine,
+  withCiRefusalHandler,
+  type CiRefusalCode,
+} from './refusal.js';
 import {
   classifyInfraFailure,
   computeFailureSignature,
@@ -47,6 +52,7 @@ import {
 const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
 const GREEN_CONCLUSIONS = new Set(['success', 'neutral', 'skipped']);
 const LOG_FETCH_CONCURRENCY = 4;
+const GATE_TRANSIENT_REFUSALS = new Set<CiRefusalCode>(['busy']);
 
 export interface ProbeOptions {
   cwd?: string;
@@ -1518,8 +1524,15 @@ export const probeCommand: CommandModule<
     if (argv.gate) {
       try {
         await execute();
-      } catch {
-        // --gate is a cron probe: stay silent and exit 0 on transient errors.
+      } catch (err) {
+        // --gate is a cron probe: stay silent and exit 0 on transient errors,
+        // but surface permanent refusals so the next tick can report them.
+        if (
+          err instanceof AutofixCiRefusal &&
+          !GATE_TRANSIENT_REFUSALS.has(err.code)
+        ) {
+          writeStdoutLine(JSON.stringify(ciRefusalLine(err)));
+        }
       }
       return;
     }

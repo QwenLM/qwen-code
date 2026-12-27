@@ -1998,9 +1998,7 @@ export function EventInboxPanel({
                         <span className={styles.cardSessionTitle}>
                           {card
                             ? card.label
-                            : (item.ciGuardAlert?.reason ??
-                              item.daemonIssue?.message ??
-                              item.entityKey)}
+                            : (item.daemonIssue?.message ?? item.entityKey)}
                         </span>
                         {card && (
                           <InboxParent

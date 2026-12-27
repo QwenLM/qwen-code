@@ -1,0 +1,568 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  runCleanup,
+  runPrepare,
+  runPublish,
+} from '../../packages/serve/src/support/commands/autofix-ci/lifecycle.js';
+import { probeCommand } from '../../packages/serve/src/support/commands/autofix-ci/probe.js';
+import {
+  GitHubActionsCiProvider,
+  type CiGuardProvider,
+} from '../../packages/serve/src/support/commands/autofix-ci/provider.js';
+import { withCiRefusalHandler } from '../../packages/serve/src/support/commands/autofix-ci/refusal.js';
+import {
+  classifyInfraFailure,
+  detectAddedTestSkips,
+  isSafeCustomRegex,
+  matchGlobPath,
+} from '../../packages/serve/src/support/commands/autofix-ci/signature.js';
+import {
+  autofixCiPaths,
+  isOperatorCiGuardEnabledLockedOff,
+  isValidGitRefName,
+  readCiState,
+  resolveGitHubRepo,
+} from '../../packages/serve/src/support/commands/autofix-ci/state.js';
+import { registerAutofixCiRoutes } from '../../packages/serve/src/routes/autofix-ci.js';
+import { resolveDaemonTelemetryRoute } from '../../packages/serve/src/server/telemetry.js';
+
+const ADD = 'export const add = (a, b) => a + b;\n';
+const SUB = 'export const add = (a, b) => a - b;\n';
+const REPO = { repo: 'acme/demo', branch: 'main' } as const;
+const GITHUB_URL = 'https://github.com/acme/demo.git';
+const CALC_CHECK =
+  "node -e \"process.exit(require('fs').readFileSync('calc.js','utf8').includes('a + b')?0:1)\"";
+const roots: string[] = [];
+
+function gitIn(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+function writeCalc(dir: string, src: string, msg: string): string {
+  writeFileSync(join(dir, 'calc.js'), src);
+  gitIn(dir, 'add', 'calc.js');
+  gitIn(dir, 'commit', '-m', msg);
+  return gitIn(dir, 'rev-parse', 'HEAD');
+}
+
+function setupRepo() {
+  const root = mkdtempSync(join(tmpdir(), 'autofix-ci-hardening-'));
+  roots.push(root);
+  const bareDir = join(root, 'origin.git');
+  const cloneDir = join(root, 'work');
+  execFileSync('git', ['init', '--bare', bareDir], { stdio: 'ignore' });
+  execFileSync('git', ['clone', bareDir, cloneDir], { stdio: 'ignore' });
+  gitIn(cloneDir, 'config', 'core.hooksPath', '/dev/null');
+  gitIn(cloneDir, 'config', 'user.email', 'dev@example.com');
+  gitIn(cloneDir, 'config', 'user.name', 'Dev');
+  gitIn(cloneDir, 'checkout', '-b', 'main');
+  mkdirSync(join(cloneDir, '.qwen'), { recursive: true });
+  writeFileSync(
+    join(cloneDir, '.qwen', 'settings.json'),
+    JSON.stringify({ ciGuard: { enabled: true } }),
+  );
+  writeCalc(cloneDir, ADD, 'initial green');
+  const brokenSha = writeCalc(cloneDir, SUB, 'break add');
+  gitIn(cloneDir, 'push', '-u', 'origin', 'main');
+  gitIn(cloneDir, 'remote', 'set-url', 'origin', GITHUB_URL);
+  gitIn(cloneDir, 'config', `url.${bareDir}.insteadOf`, GITHUB_URL);
+  return { root, bareDir, cloneDir, brokenSha };
+}
+
+function makeProvider(
+  brokenSha: string,
+  over: Partial<CiGuardProvider> = {},
+): CiGuardProvider {
+  return {
+    getDefaultBranch: async () => 'main',
+    getBranchTipSha: async () => brokenSha,
+    listBranchRuns: async () => [
+      {
+        id: 501,
+        name: 'CI',
+        headBranch: 'main',
+        headSha: brokenSha,
+        event: 'push',
+        status: 'completed',
+        conclusion: 'failure',
+        runAttempt: 1,
+        htmlUrl: 'https://github.com/acme/demo/actions/runs/501',
+        createdAt: '2026-12-19T03:00:00Z',
+        updatedAt: '2026-12-19T03:00:00Z',
+      },
+    ],
+    listRunJobs: async () => [
+      {
+        id: 5011,
+        name: 'unit',
+        status: 'completed',
+        conclusion: 'failure',
+        htmlUrl: 'https://x/5011',
+        steps: [
+          {
+            name: 'Run tests',
+            status: 'completed',
+            conclusion: 'failure',
+            number: 1,
+          },
+        ],
+      },
+    ],
+    fetchJobLog: async () => 'unit\tFAIL src/calc.test.ts > adds',
+    listOpenPrs: async () => [],
+    rerunFailedJobs: async () => undefined,
+    createDraftPr: async () => ({
+      number: 77,
+      url: 'https://github.com/acme/demo/pull/77',
+    }),
+    commentAndClosePr: async () => undefined,
+    ...over,
+  };
+}
+
+const diffFor = (file: string, lines: string[]) =>
+  [
+    `diff --git a/${file} b/${file}`,
+    `--- a/${file}`,
+    `+++ b/${file}`,
+    `@@ -1,0 +1,${lines.length} @@`,
+    ...lines.map((line) => `+${line}`),
+    '',
+  ].join('\n');
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  for (const root of roots.splice(0)) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe('autofix-ci scanner and classifier hardening', () => {
+  it('catches destructured context skip calls, keeps reads benign, and stays linear on & chains', () => {
+    for (const lines of [
+      ['test("x", ({ skip }) => {', '  skip("flaky");', '});'],
+      ['test("x", ({ skip: s }) => {', '  s("flaky");', '});'],
+      ['test("x", ({ todo }) => {', '  todo("flaky");', '});'],
+    ]) {
+      expect(detectAddedTestSkips(diffFor('src/a.test.ts', lines))).toEqual([
+        'js_ts_test_skip',
+      ]);
+    }
+    for (const [file, lines] of [
+      ['src/a.test.tsx', ['const el = <Foo skip={skip} />;']],
+      ['src/a.test.ts', ['for (const it of items) { if (it.skip) {} }']],
+      ['src/a.test.ts', ['if (it.skip) {}']],
+    ] as const) {
+      expect(detectAddedTestSkips(diffFor(file, [...lines]))).toEqual([]);
+    }
+    const hostile = 'const check = 0 && ' + '&'.repeat(60) + '|';
+    const started = performance.now();
+    expect(detectAddedTestSkips(diffFor('src/a.test.ts', [hostile]))).toEqual(
+      [],
+    );
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('matches ECMAScript whitespace/escapes and normalizes short custom-pattern lines', () => {
+    expect(
+      classifyInfraFailure('fail\u00a0here', ['fail\\s+here']).isInfra,
+    ).toBe(true);
+    expect(
+      classifyInfraFailure('fail\u3000here', ['fail\\s+here']).isInfra,
+    ).toBe(true);
+    expect(isSafeCustomRegex('x\\cAy')).toBe(false);
+    expect(isSafeCustomRegex('[\\1]x')).toBe(false);
+    expect(isSafeCustomRegex('a\\.b')).toBe(true);
+    expect(
+      classifyInfraFailure('Unit\tBuild failed here', ['^Build failed'])
+        .isInfra,
+    ).toBe(true);
+    expect(
+      classifyInfraFailure('2026-12-19T00:00:00Z Build failed here', [
+        '^Build failed',
+      ]).isInfra,
+    ).toBe(true);
+    expect(
+      classifyInfraFailure('Build passed OK', ['^Build failed']).isInfra,
+    ).toBe(false);
+  });
+
+  it('matches protected-path braces and classes with minimatch', () => {
+    expect(matchGlobPath('src/a.ts', '**/*.{ts,tsx}')).toBe(true);
+    expect(matchGlobPath('src/a.js', '**/*.{ts,tsx}')).toBe(false);
+    expect(matchGlobPath('a.ts', '[ab].ts')).toBe(true);
+    expect(matchGlobPath('c.ts', '[ab].ts')).toBe(false);
+  });
+});
+
+describe('autofix-ci state, repo, and route hardening', () => {
+  it('resolves insteadOf-rewritten GitHub remotes, validates ref names, and rejects malformed state', async () => {
+    const repo = setupRepo();
+    expect(resolveGitHubRepo(repo.cloneDir)).toEqual({
+      host: 'github.com',
+      owner: 'acme',
+      repo: 'demo',
+      remote: 'origin',
+    });
+    expect(isValidGitRefName('release]v1')).toBe(true);
+    expect(isValidGitRefName('a]b/c')).toBe(true);
+    expect(isValidGitRefName('a[b')).toBe(false);
+    expect(isValidGitRefName('a\\b')).toBe(false);
+    const paths = autofixCiPaths(repo.cloneDir, 'main');
+    mkdirSync(paths.tmpDir, { recursive: true });
+    writeFileSync(
+      paths.statePath,
+      JSON.stringify({
+        version: 1,
+        host: 'github.com',
+        owner: 'acme',
+        repo: 'demo',
+        branch: 'main',
+        remote: 'origin',
+        rerunRunIds: [null, 5],
+        lastProbe: 'x',
+        activeWorktree: 'x',
+        attempts: [null, { sig12: 'a', at: 'b' }],
+        openFixPrs: [null, { number: 4 }],
+      }),
+    );
+    const state = readCiState(paths.statePath)!;
+    expect(state.lastProbe).toBeUndefined();
+    expect(state.activeWorktree).toBeUndefined();
+    expect(state.rerunRunIds).toEqual([5]);
+    expect(state.attempts).toEqual([{ sig12: 'a', at: 'b' }]);
+    expect(state.openFixPrs).toEqual([{ number: 4 }]);
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        reproCommand: CALC_CHECK,
+        verifyCommand: CALC_CHECK,
+        provider: makeProvider(repo.brokenSha),
+      }),
+    ).rejects.toMatchObject({ code: 'not_prepared' });
+  });
+
+  it('reads QWEN_HOME through the canonical settings resolver', () => {
+    const home = mkdtempSync(join(tmpdir(), 'autofix-ci-home-'));
+    const cwd = mkdtempSync(join(tmpdir(), 'autofix-ci-cwd-'));
+    roots.push(home, cwd);
+    const settingsDir = join(home, 'qwen-home');
+    mkdirSync(settingsDir, { recursive: true });
+    writeFileSync(
+      join(settingsDir, 'settings.json'),
+      JSON.stringify({ ciGuard: { enabled: false } }),
+    );
+    const oldCwd = process.cwd();
+    try {
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('QWEN_HOME', '~\\qwen-home');
+      expect(isOperatorCiGuardEnabledLockedOff()).toBe(true);
+      const relativeDir = join(cwd, 'relative-home');
+      mkdirSync(relativeDir, { recursive: true });
+      writeFileSync(
+        join(relativeDir, 'settings.json'),
+        JSON.stringify({ ciGuard: { enabled: false } }),
+      );
+      vi.stubEnv('QWEN_HOME', 'relative-home');
+      process.chdir(cwd);
+      expect(isOperatorCiGuardEnabledLockedOff()).toBe(true);
+    } finally {
+      process.chdir(oldCwd);
+    }
+  });
+
+  it('reads remote-less workspaces as unconfigured-remote and keeps cleanup strict about bad overrides', async () => {
+    const plain = mkdtempSync(join(tmpdir(), 'autofix-ci-plain-'));
+    roots.push(plain);
+    execFileSync('git', ['init', '-b', 'main', plain], { stdio: 'ignore' });
+    gitIn(plain, 'config', 'core.hooksPath', '/dev/null');
+    gitIn(plain, 'config', 'user.email', 'dev@example.com');
+    gitIn(plain, 'config', 'user.name', 'Dev');
+    writeFileSync(join(plain, 'README.md'), 'hi\n');
+    gitIn(plain, 'add', 'README.md');
+    gitIn(plain, 'commit', '-m', 'init');
+    mkdirSync(join(plain, '.qwen', 'tmp'), { recursive: true });
+    const app = express();
+    app.use(express.json());
+    registerAutofixCiRoutes(app, {
+      boundWorkspace: plain,
+      mutate: () => (_req, _res, next) => next(),
+    });
+    const server = createServer(app);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    try {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw new Error('bad address');
+      const res = await fetch(
+        `http://127.0.0.1:${addr.port}/autofix-ci/status`,
+      );
+      expect(await res.json()).toMatchObject({
+        v: 1,
+        available: false,
+        reason: 'unconfigured-remote',
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    const repo = setupRepo();
+    await expect(
+      runCleanup({ cwd: repo.cloneDir, repo: 'bad' }),
+    ).rejects.toMatchObject({ code: 'invalid_config' });
+    await expect(
+      runCleanup({ cwd: repo.cloneDir, host: 'bad host' }),
+    ).rejects.toMatchObject({ code: 'invalid_config' });
+    await expect(runCleanup({ cwd: plain })).resolves.toMatchObject({
+      branch: 'main',
+    });
+  });
+
+  it('maps legacy and workspace-scoped autofix-ci routes for telemetry', () => {
+    const route = (method: string, path: string) =>
+      resolveDaemonTelemetryRoute({ method, path } as never);
+    for (const [method, path, label] of [
+      [
+        'GET',
+        '/autofix-ci/status',
+        'GET /workspaces/:workspace/autofix-ci/status',
+      ],
+      [
+        'GET',
+        '/workspaces/ws-1/autofix-ci/status',
+        'GET /workspaces/:workspace/autofix-ci/status',
+      ],
+      [
+        'POST',
+        '/autofix-ci/probe',
+        'POST /workspaces/:workspace/autofix-ci/probe',
+      ],
+      [
+        'POST',
+        '/workspaces/ws-1/autofix-ci/probe',
+        'POST /workspaces/:workspace/autofix-ci/probe',
+      ],
+      [
+        'PUT',
+        '/autofix-ci/config',
+        'PUT /workspaces/:workspace/autofix-ci/config',
+      ],
+      [
+        'PUT',
+        '/workspaces/ws-1/autofix-ci/config',
+        'PUT /workspaces/:workspace/autofix-ci/config',
+      ],
+    ] as const) {
+      expect(route(method, path)).toEqual({ route: label });
+    }
+  });
+});
+
+describe('autofix-ci publish and process hardening', () => {
+  it('refuses to remove a clean worktree whose HEAD advanced beyond its prepared base', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeCalc(prepared.worktreePath, ADD, 'fix add');
+    await expect(
+      runPrepare({ cwd: repo.cloneDir, ...REPO, provider }),
+    ).rejects.toMatchObject({ code: 'worktree_dirty' });
+    expect(existsSync(join(prepared.worktreePath, 'calc.js'))).toBe(true);
+    const lintProvider = makeProvider(repo.brokenSha, {
+      listBranchRuns: async () => [
+        {
+          id: 602,
+          name: 'Lint',
+          headBranch: 'main',
+          headSha: repo.brokenSha,
+          event: 'push',
+          status: 'completed',
+          conclusion: 'failure',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/602',
+          createdAt: '2026-12-19T03:00:00Z',
+          updatedAt: '2026-12-19T03:00:00Z',
+        },
+      ],
+      fetchJobLog: async () => 'lint\tFAIL src/other.ts > unused',
+    });
+    await expect(
+      runPrepare({ cwd: repo.cloneDir, ...REPO, provider: lintProvider }),
+    ).rejects.toMatchObject({ code: 'worktree_dirty' });
+  });
+
+  it('reads guardrail sources and symlink modes from the candidate commit, not the worktree', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeCalc(prepared.worktreePath, ADD, 'fix add');
+    const testPath = join(prepared.worktreePath, 'alias.test.js');
+    writeFileSync(
+      testPath,
+      "import { test as foo } from 'vitest';\nfoo.skip('x', () => {});\n",
+    );
+    gitIn(prepared.worktreePath, 'add', 'calc.js', 'alias.test.js');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'skip');
+    writeFileSync(
+      testPath,
+      "import { test as foo } from 'vitest';\nfoo('keeps', () => {});\n",
+    );
+    gitIn(
+      prepared.worktreePath,
+      'update-index',
+      '--assume-unchanged',
+      'alias.test.js',
+    );
+    const publish = () =>
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        reproCommand: CALC_CHECK,
+        verifyCommand: CALC_CHECK,
+        provider,
+      });
+    await expect(publish()).rejects.toMatchObject({
+      code: 'test_skip_detected',
+    });
+    gitIn(
+      prepared.worktreePath,
+      'update-index',
+      '--no-assume-unchanged',
+      'alias.test.js',
+    );
+    rmSync(testPath);
+    symlinkSync('calc.js', testPath);
+    gitIn(prepared.worktreePath, 'add', 'alias.test.js');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'symlink');
+    rmSync(testPath);
+    writeFileSync(
+      testPath,
+      "import { test as foo } from 'vitest';\nfoo('keeps', () => {});\n",
+    );
+    gitIn(
+      prepared.worktreePath,
+      'update-index',
+      '--assume-unchanged',
+      'alias.test.js',
+    );
+    await expect(publish()).rejects.toMatchObject({
+      code: 'invalid_config',
+      message: expect.stringContaining('symbolic link'),
+    });
+  });
+
+  it('emits a permanent refusal for --gate runs and keeps unexpected-error stack frames', async () => {
+    const repo = setupRepo();
+    const cwd = process.cwd();
+    const out: string[] = [];
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(((
+      chunk: string | Uint8Array,
+    ) => {
+      out.push(String(chunk));
+      return true;
+    }) as never);
+    const prevExit = process.exitCode;
+    process.chdir(repo.cloneDir);
+    try {
+      await (probeCommand.handler as (argv: unknown) => Promise<void>)({
+        gate: true,
+        branch: '--bad',
+      });
+      expect(process.exitCode ?? 0).toBe(0);
+      expect(out.join('')).toContain('"refused":"invalid_config"');
+    } finally {
+      stdoutSpy.mockRestore();
+      process.chdir(cwd);
+      process.exitCode = prevExit;
+    }
+    const err: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((
+      chunk: string | Uint8Array,
+    ) => {
+      err.push(String(chunk));
+      return true;
+    }) as never);
+    try {
+      const handler = withCiRefusalHandler(async () => {
+        throw new Error('kaboom');
+      });
+      await handler({} as never);
+      const text = err.join('');
+      expect(text).toMatch(/^\s+at /m);
+      const lines = text.trim().split('\n');
+      expect(JSON.parse(lines[lines.length - 1]!)).toMatchObject({
+        refused: 'failed',
+        message: 'kaboom',
+      });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      stderrSpy.mockRestore();
+      process.exitCode = prevExit;
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps the tail of oversized gh stdout',
+    async () => {
+      const bin = mkdtempSync(join(tmpdir(), 'autofix-ci-gh-'));
+      roots.push(bin);
+      const gh = join(bin, 'gh');
+      writeFileSync(
+        gh,
+        [
+          '#!/bin/sh',
+          "printf 'HEAD_MARKER\\n'",
+          "head -c 68000000 /dev/zero | tr '\\0' x",
+          "printf '\\nTAIL_MARKER\\n'",
+          '',
+        ].join('\n'),
+      );
+      chmodSync(gh, 0o755);
+      const prevPath = process.env['PATH'] ?? '';
+      process.env['PATH'] = `${bin}:${prevPath}`;
+      try {
+        const log = await new GitHubActionsCiProvider().fetchJobLog({
+          host: 'github.com',
+          owner: 'acme',
+          repo: 'demo',
+          jobId: 1,
+          jobName: 'unit',
+          maxLines: 500,
+        });
+        expect(log.includes('TAIL_MARKER')).toBe(true);
+        expect(log.includes('HEAD_MARKER')).toBe(false);
+      } finally {
+        process.env['PATH'] = prevPath;
+      }
+    },
+  );
+});

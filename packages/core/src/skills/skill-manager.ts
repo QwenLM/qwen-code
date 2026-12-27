@@ -76,12 +76,7 @@ import {
   isBundledAutofixPr,
   watchStateConfirmsTask,
 } from '../tools/autofix-pr-grants.js';
-
-function isBundledAutofixCi(
-  skill: { level?: string; name: string } | undefined,
-): boolean {
-  return skill?.level === 'bundled' && skill.name === 'autofix-ci';
-}
+import { isBundledAutofixCi } from '../tools/skill-utils.js';
 
 const debugLogger = createDebugLogger('SKILL_MANAGER');
 const SKILLS_CONFIG_DIR = 'skills';
@@ -635,10 +630,7 @@ export class SkillManager {
       return this.hasAutofixPrWatch();
     }
     if (isBundledAutofixCi(skill)) {
-      const configWithCi = (callerConfig ?? this.config) as {
-        isAutofixCiSessionActive?: () => boolean;
-      };
-      return configWithCi.isAutofixCiSessionActive?.() === true;
+      return (callerConfig ?? this.config).isAutofixCiSessionActive() === true;
     }
     if (!skill.paths || skill.paths.length === 0) return true;
     return this.activationRegistry?.isActivated(skill.name) ?? false;

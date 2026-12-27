@@ -44,6 +44,7 @@ interface Copy {
   loadFailed: string;
   probeFailed: string;
   saveFailed: string;
+  retry: string;
 }
 
 const EN_COPY: Copy = {
@@ -78,6 +79,7 @@ const EN_COPY: Copy = {
   loadFailed: 'Could not load branch CI guard status',
   probeFailed: 'Branch CI check failed',
   saveFailed: 'Could not update branch CI guard settings',
+  retry: 'Retry',
 };
 
 const ZH_COPY: Copy = {
@@ -112,6 +114,7 @@ const ZH_COPY: Copy = {
   loadFailed: '加载主干 CI 守护状态失败',
   probeFailed: '检查主干 CI 状态失败',
   saveFailed: '保存主干 CI 守护配置失败',
+  retry: '重试',
 };
 
 const ZH_TW_COPY: Copy = {
@@ -146,6 +149,7 @@ const ZH_TW_COPY: Copy = {
   loadFailed: '載入主幹 CI 守護狀態失敗',
   probeFailed: '檢查主幹 CI 狀態失敗',
   saveFailed: '儲存主幹 CI 守護設定失敗',
+  retry: '重試',
 };
 
 const JA_COPY: Copy = {
@@ -180,6 +184,7 @@ const JA_COPY: Copy = {
   loadFailed: 'ブランチ CI ガードの状態を読み込めませんでした',
   probeFailed: 'ブランチ CI の確認に失敗しました',
   saveFailed: 'ブランチ CI ガードの設定を更新できませんでした',
+  retry: '再試行',
 };
 
 const RU_COPY: Copy = {
@@ -214,6 +219,7 @@ const RU_COPY: Copy = {
   loadFailed: 'Не удалось загрузить состояние защиты CI ветки',
   probeFailed: 'Не удалось проверить CI ветки',
   saveFailed: 'Не удалось сохранить настройки защиты CI ветки',
+  retry: 'Повторить',
 };
 
 const AR_COPY: Copy = {
@@ -248,6 +254,7 @@ const AR_COPY: Copy = {
   loadFailed: 'تعذر تحميل حالة حماية CI للفرع',
   probeFailed: 'فشل فحص CI للفرع',
   saveFailed: 'تعذر تحديث إعدادات حماية CI للفرع',
+  retry: 'إعادة المحاولة',
 };
 
 function copyForLocale(locale?: string): Copy {
@@ -316,6 +323,7 @@ export function MainCiGuardSection({
   const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [intervalResetNonce, setIntervalResetNonce] = useState(0);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const requestEpochRef = useRef(0);
   const probeEpochRef = useRef(0);
   const saveEpochRef = useRef(0);
@@ -363,7 +371,7 @@ export function MainCiGuardSection({
     return () => {
       cancelled = true;
     };
-  }, [actions, canQuery, copy.loadFailed, onError, workspaceId]);
+  }, [actions, canQuery, copy.loadFailed, onError, reloadNonce, workspaceId]);
 
   if (!canQuery) return null;
 
@@ -445,9 +453,23 @@ export function MainCiGuardSection({
           </span>
         ) : (
           !loading && (
-            <span className="text-muted-foreground">
-              {loadError ? copy.loadFailed : copy.unavailable}
-            </span>
+            <>
+              <span className="text-muted-foreground">
+                {loadError ? copy.loadFailed : copy.unavailable}
+              </span>
+              {loadError && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2 text-xs"
+                  data-testid="main-ci-guard-retry"
+                  onClick={() => setReloadNonce((n) => n + 1)}
+                >
+                  {copy.retry}
+                </Button>
+              )}
+            </>
           )
         )}
         {status?.available && (
@@ -599,7 +621,10 @@ export function MainCiGuardSection({
             />
           </label>
           {status.lastProbe?.reason && (
-            <p className="w-full truncate text-[11px] text-muted-foreground">
+            <p
+              className="w-full break-words text-[11px] text-muted-foreground"
+              title={status.lastProbe.reason}
+            >
               {status.lastProbe.reason}
             </p>
           )}

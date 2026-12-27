@@ -42,12 +42,18 @@ const isWordCode = (code: number): boolean =>
   code === 95;
 const isWsCode = (code: number): boolean =>
   code === 32 ||
-  code === 9 ||
-  code === 10 ||
-  code === 13 ||
-  code === 12 ||
-  code === 11;
+  (code >= 9 && code <= 13) ||
+  code === 0xa0 ||
+  code === 0x1680 ||
+  (code >= 0x2000 && code <= 0x200a) ||
+  code === 0x2028 ||
+  code === 0x2029 ||
+  code === 0x202f ||
+  code === 0x205f ||
+  code === 0x3000 ||
+  code === 0xfeff;
 const isDigitCode = (code: number): boolean => code >= 48 && code <= 57;
+const IDENTITY_ESCAPES = new Set('^$\\.*+?()[]{}|/'.split(''));
 
 const isWordChar = (ch: string | undefined): boolean =>
   ch !== undefined && isWordCode(ch.charCodeAt(0));
@@ -93,8 +99,10 @@ function escapeCharPred(
   else if (esc === 't') ch = '\t';
   else if (esc === 'f') ch = '\f';
   else if (esc === 'v') ch = '\v';
-  else if (esc === '0') ch = '\0';
-  else if (esc === 'x') {
+  else if (esc === '0') {
+    if (/[0-9]/.test(pattern[pos + 1] ?? '')) return null;
+    ch = '\0';
+  } else if (esc === 'x') {
     const hex = pattern.slice(pos + 1, pos + 3);
     if (!/^[0-9a-fA-F]{2}$/.test(hex)) return null;
     ch = String.fromCharCode(Number.parseInt(hex, 16));
@@ -104,7 +112,7 @@ function escapeCharPred(
     if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
     ch = String.fromCharCode(Number.parseInt(hex, 16));
     nextPos = pos + 5;
-  } else if (!inClass && /[1-9]/.test(esc)) {
+  } else if (!IDENTITY_ESCAPES.has(esc) && !(inClass && esc === '-')) {
     return null;
   }
   const canon = ecmascriptCanonical(ch);
@@ -249,7 +257,11 @@ function compileLinearNfa(pattern: string): LinearNfa | null {
     }
     if (ch === '.') {
       i++;
-      return { kind: 'pred', test: (c) => c !== '\n' && c !== '\r' };
+      return {
+        kind: 'pred',
+        test: (c) =>
+          c !== '\n' && c !== '\r' && c !== '\u2028' && c !== '\u2029',
+      };
     }
     if (ch === '[') return parseCharClass();
     if (ch === '(') {

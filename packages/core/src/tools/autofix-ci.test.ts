@@ -8,6 +8,7 @@ import { ApprovalMode } from '../config/approval-mode.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { ShellExecutionService } from '../services/shellExecutionService.js';
 import {
+  AUTOFIX_CI_TIMEOUT_MS,
   AutofixCiTool,
   buildAutofixCiArgs,
   type AutofixCiParams,
@@ -33,6 +34,9 @@ describe('AutofixCiTool', () => {
     expect(
       validate({ command: 'probe', branch: 'main', gate: true }),
     ).toBeNull();
+    expect(validate({ command: 'status', gate: false })).toBeNull();
+    expect(validate({ command: 'ci-log', run_id: 7, force: false })).toBeNull();
+    expect(AUTOFIX_CI_TIMEOUT_MS).toBeGreaterThan(15 * 60 * 1000);
     expect(
       validate({
         command: 'cleanup',

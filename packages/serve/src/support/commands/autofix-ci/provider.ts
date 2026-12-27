@@ -162,10 +162,21 @@ function runGhOnceAsync(
     }, GH_TIMEOUT_MS);
 
     child.stdout?.on('data', (chunk: Buffer) => {
-      if (stdoutBytes >= GH_MAX_STDOUT_BYTES) return;
-      const keep = chunk.subarray(0, GH_MAX_STDOUT_BYTES - stdoutBytes);
-      stdoutChunks.push(keep);
-      stdoutBytes += keep.length;
+      stdoutChunks.push(chunk);
+      stdoutBytes += chunk.length;
+      let excess = stdoutBytes - GH_MAX_STDOUT_BYTES;
+      while (excess > 0 && stdoutChunks.length > 0) {
+        const first = stdoutChunks[0]!;
+        if (first.length <= excess) {
+          excess -= first.length;
+          stdoutBytes -= first.length;
+          stdoutChunks.shift();
+        } else {
+          stdoutChunks[0] = first.subarray(excess);
+          stdoutBytes -= excess;
+          excess = 0;
+        }
+      }
     });
     child.stderr?.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString('utf8')).slice(-32 * 1024);

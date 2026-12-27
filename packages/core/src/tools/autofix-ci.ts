@@ -99,7 +99,7 @@ const READ_ONLY_COMMANDS = new Set<AutofixCiCommand>([
   'status',
 ]);
 
-const AUTOFIX_CI_TIMEOUT_MS = 10 * 60 * 1000;
+export const AUTOFIX_CI_TIMEOUT_MS = 25 * 60 * 1000;
 const OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
 const STDERR_CAP_CHARS = 32 * 1024;
 
@@ -521,7 +521,7 @@ export class AutofixCiTool extends BaseDeclarativeTool<
     }
     const allowed = new Set<string>(ALLOWED_OPTIONS[params.command]);
     for (const [key, value] of Object.entries(params)) {
-      if (key === 'command' || value === undefined) continue;
+      if (key === 'command' || value === undefined || value === false) continue;
       if (!allowed.has(key)) {
         return `Option "${key}" is not allowed for autofix-ci ${params.command}.`;
       }
