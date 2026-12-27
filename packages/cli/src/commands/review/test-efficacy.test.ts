@@ -1088,6 +1088,7 @@ describe('safeRmWithin', () => {
 
 const FAILED_ASSERTION = {
   status: 'failed',
+  meta: { qwenBodyAssertion: true },
   failureMessages: ['AssertionError: expected 1 to be 2'],
 };
 

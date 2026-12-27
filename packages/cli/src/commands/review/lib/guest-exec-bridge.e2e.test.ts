@@ -276,7 +276,7 @@ const results = files.map((f) => {
   try {
     if (fs.readFileSync(f, 'utf8').includes('QWEN-REVIEW-POSITIVE-CONTROL')) failed = true;
   } catch { failed = true; }
-  return { name: path.resolve(f), assertionResults: [{ status: failed ? 'failed' : 'passed', failureMessages: failed ? ['AssertionError: expected probe to pass'] : [] }] };
+  return { name: path.resolve(f), assertionResults: [{ status: failed ? 'failed' : 'passed', meta: { qwenBodyAssertion: failed }, failureMessages: failed ? ['AssertionError: expected probe to pass'] : [] }] };
 });
 process.stdout.write(JSON.stringify({ success: results.every((r) => r.assertionResults[0].status === 'passed'), testResults: results }));
 process.exit(results.every((r) => r.assertionResults[0].status === 'passed') ? 0 : 1);

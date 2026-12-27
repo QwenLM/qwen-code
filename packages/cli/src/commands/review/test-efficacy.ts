@@ -1162,14 +1162,57 @@ export function fitsAnotherMutantRun(
 }
 
 function inconclusiveDetail(subject: string, perFile: ProbeResult[]): string {
-  const probe = perFile.find((entry) => entry.verdict === 'inconclusive');
-  const cause = probe ? ` — ${REASON_PHRASE[probe.reason]}` : '';
-  return `${subject} produced no clean verdict${cause}`;
+  const causes = perFile.flatMap((entry) => {
+    if (entry.verdict !== 'inconclusive') return [];
+    // Only this detail is independent of whether the source was reverted.
+    const why =
+      entry.reason === 'non-assertion-failure'
+        ? entry.detail
+        : REASON_PHRASE[entry.reason];
+    return [inertPath(entry.file) + ': ' + why];
+  });
+  const detail = causes.length ? ' — ' + causes.sort().join(' | ') : '';
+  return `${subject} produced no clean verdict${detail}`;
 }
+
+// Vitest's JSON includes test metadata but flattens errors to strings. Supply
+// the same small reporter to the direct, container and guest runners without
+// writing an executable into the reviewed tree or depending on a host path.
+export const PROBE_REPORTER =
+  '--reporter=data:text/javascript,' +
+  encodeURIComponent(String.raw`
+export default class {
+  pending = new WeakMap();
+  onHookStart({entity, name}) {
+    if (!this.pending.has(entity)) this.pending.set(entity, name);
+  }
+  onHookEnd({entity, name}) {
+    if (this.pending.get(entity) === name) this.pending.delete(entity);
+  }
+  onTestCaseResult(test) {
+    const {state, errors} = test.result();
+    if (state !== 'failed') return;
+    // Vitest 3 skips onHookEnd on throw. A failed beforeEach precludes the
+    // body. A failed afterEach appends its error after any body error.
+    const pending = this.pending.get(test);
+    test.meta().qwenBodyAssertion = errors.some((error, index) => {
+      if (pending === 'beforeEach') return false;
+      if (pending === 'afterEach' && index === errors.length - 1) return false;
+      // Cleanup callbacks have no hook events. Exclude known runner frames.
+      if (/\bat (?:async )?call(?:Cleanup|Test|Suite)Hooks?\b.*@vitest[\\/]runner/.test(error.stack)) return false;
+      return error.name === 'AssertionError' ||
+        error.name === 'TestingLibraryElementError' ||
+        (error.name === 'Error' && 'expected' in error && 'actual' in error &&
+          /^Snapshot \x60.+\x60 mismatched$/.test(error.message));
+    });
+  }
+}
+`);
 
 interface VitestAssertion {
   status?: string;
   failureMessages?: string[];
+  meta?: { qwenBodyAssertion?: boolean };
 }
 interface VitestFileResult {
   /** Absolute path of the test file this result belongs to. */
@@ -1265,15 +1308,8 @@ export function classifyProbeRun(
     });
     const assertions = result?.assertionResults ?? [];
     const failed = assertions.filter((a) => a.status === 'failed');
-    const assertionFailures = failed.filter((a) =>
-      a.failureMessages?.some(
-        (message) =>
-          /^AssertionError(?::| \[)/.test(message) ||
-          /^Error: Snapshot `.+` mismatched(?:\r?\n|$)/.test(message) ||
-          /^TestingLibraryElementError: (?:Unable to find|Found multiple) /.test(
-            message,
-          ),
-      ),
+    const assertionFailures = failed.filter(
+      (a) => a.meta?.qwenBodyAssertion === true,
     ).length;
     const passed = assertions.filter((a) => a.status === 'passed').length;
 
@@ -1308,7 +1344,7 @@ export function classifyProbeRun(
       const message = failed[0]?.failureMessages?.[0] || result.message;
       const why =
         typeof message === 'string'
-          ? message.slice(0, 300).split(/[\r\n]/, 1)[0]
+          ? inertPath(message.slice(0, 300).split(/[\r\n]/, 1)[0])
           : '';
       return {
         file,
@@ -1866,6 +1902,8 @@ export function runProbeSuite(
   exposed: { linked: number; failed: number };
 } {
   const started = now();
+  const probeArgs = [PROBE_REPORTER, ...probes];
+  const quotedArgs = probeArgs.map(shellQuotePath).join(' ');
   const timeout =
     deadlineAt !== undefined
       ? Math.max(1, Math.min(PROBE_RUN_TIMEOUT_MS, deadlineAt - started))
@@ -1996,7 +2034,7 @@ export function runProbeSuite(
       }
     }
 
-    const guestSuite = `npx --no-install vitest run --reporter=json ${probes.map(shellQuotePath).join(' ')}`;
+    const guestSuite = `npx --no-install vitest run --reporter=json ${quotedArgs}`;
     const bridgeResult = executeViaGuestBridgeSync(probeVerdict.socketPath, {
       command: guestSuite,
       kind: 'test',
@@ -2042,7 +2080,7 @@ export function runProbeSuite(
   // bin path DOES resolve, because it lives under the mounted temp dir.
   const suite = `node ${shellQuotePath(
     findVitestBin(farmRoot),
-  )} run --reporter=json ${probes.map(shellQuotePath).join(' ')}`;
+  )} run --reporter=json ${quotedArgs}`;
   const boxed = probeContainer(suite, probeTree, trustContext);
   const r = boxed
     ? spawnSync(boxed.file, boxed.args, {
@@ -2066,7 +2104,7 @@ export function runProbeSuite(
       })
     : spawnSync(
         process.execPath,
-        [findVitestBin(dependencyRoot), 'run', '--reporter=json', ...probes],
+        [findVitestBin(dependencyRoot), 'run', '--reporter=json', ...probeArgs],
         {
           cwd: probeTree,
           encoding: 'utf8',

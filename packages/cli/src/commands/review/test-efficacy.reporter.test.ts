@@ -15,7 +15,11 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { classifyProbeRun, findVitestBin } from './test-efficacy.js';
+import {
+  classifyProbeRun,
+  findVitestBin,
+  PROBE_REPORTER,
+} from './test-efficacy.js';
 
 const cases = [
   {
@@ -40,6 +44,48 @@ const cases = [
     name: 'missing element',
     file: 'missing-element.test.js',
     body: "// @vitest-environment jsdom\nimport { it } from 'vitest'; import { screen } from '@testing-library/react'; it('missing', () => screen.getByText('missing text'));",
+    verdict: 'gated',
+  },
+  {
+    name: 'unassociated label',
+    file: 'label.test.js',
+    body: "// @vitest-environment jsdom\nimport { it } from 'vitest'; import { screen } from '@testing-library/react'; it('label',()=>{document.body.innerHTML='<label>Email</label>'; screen.getByLabelText('Email');});",
+    verdict: 'gated',
+  },
+  {
+    name: 'ambiguous query',
+    file: 'duplicate.test.js',
+    body: "// @vitest-environment jsdom\nimport { it } from 'vitest'; import { screen } from '@testing-library/react'; it('duplicate',()=>{document.body.innerHTML='<p>name</p><p>name</p>'; screen.getByText('name');});",
+    verdict: 'gated',
+  },
+  {
+    name: 'beforeEach assertion',
+    file: 'before-each-assert.test.js',
+    body: "import { beforeEach, afterEach, it, expect } from 'vitest'; beforeEach(()=>expect(1).toBe(2)); afterEach(()=>{}); it('never runs',()=>{});",
+    verdict: 'inconclusive',
+  },
+  {
+    name: 'afterEach assertion',
+    file: 'after-each-assert.test.js',
+    body: "import { afterEach, it, expect } from 'vitest'; afterEach(()=>expect(1).toBe(2)); it('passes',()=>{});",
+    verdict: 'inconclusive',
+  },
+  {
+    name: 'cleanup assertion',
+    file: 'cleanup.test.js',
+    body: "import { beforeEach, it, expect } from 'vitest'; beforeEach(()=>()=>expect(1).toBe(2)); it('passes',()=>{});",
+    verdict: 'inconclusive',
+  },
+  {
+    name: 'body and teardown assertions',
+    file: 'both.test.js',
+    body: "import { afterEach, it, expect } from 'vitest'; afterEach(()=>expect(3).toBe(4)); it('fails',()=>expect(1).toBe(2));",
+    verdict: 'gated',
+  },
+  {
+    name: 'Node assertion between hooks',
+    file: 'node.test.js',
+    body: "import { beforeEach, afterEach, it } from 'vitest'; import assert from 'node:assert/strict'; beforeEach(()=>{}); afterEach(()=>{}); it('fails',()=>assert.strictEqual(1,2));",
     verdict: 'gated',
   },
   {
@@ -107,6 +153,7 @@ describe('classifyProbeRun with real Vitest reporter output', () => {
         '--config',
         join(root, 'vitest.config.mjs'),
         '--reporter=json',
+        PROBE_REPORTER,
         '--outputFile',
         report,
       ],
@@ -141,6 +188,7 @@ describe('classifyProbeRun', () => {
   it.each([
     { failureMessages: undefined },
     { failureMessages: [] },
+    { failureMessages: ['AssertionError: unverified origin'] },
     { failureMessages: ['Error: Snapshot store unavailable'] },
     { failureMessages: ['Error: TestingLibraryElementError: missing'] },
     { failureMessages: ['Error: fixture setup failed'] },
@@ -166,6 +214,36 @@ describe('classifyProbeRun', () => {
       );
       expect(got.verdict).toBe('inconclusive');
       expect(reasonOf(got)).toBe('non-assertion-failure');
+    },
+  );
+
+  it.each(['suite', 'test'])(
+    'flattens the %s diagnostic before reporting it',
+    (kind) => {
+      const message = 'TypeError: \u202e\u2028`x`\u2029 tail\nprivate stack';
+      const got = only(
+        classifyProbeRun(
+          1,
+          json({
+            testResults: [
+              {
+                name: 'a.test.ts',
+                status: 'failed',
+                message: kind === 'suite' ? message : undefined,
+                assertionResults:
+                  kind === 'suite'
+                    ? [{ status: 'passed' }]
+                    : [{ status: 'failed', failureMessages: [message] }],
+              },
+            ],
+          }),
+          ['a.test.ts'],
+        ),
+      );
+      expect(got.detail).toContain('TypeError:');
+      expect(got.detail).toContain('tail');
+      expect(got.detail).not.toMatch(/[\u202e\u2028\u2029`]/);
+      expect(got.detail).not.toContain('private stack');
     },
   );
 
@@ -211,6 +289,7 @@ describe('classifyProbeRun', () => {
               assertionResults: [
                 {
                   status: 'failed',
+                  meta: { qwenBodyAssertion: true },
                   failureMessages: ['AssertionError [ERR_ASSERTION]: mismatch'],
                 },
                 {

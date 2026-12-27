@@ -132,7 +132,7 @@ function vitestScript(): string {
  * Swap the fake runner for one that reports every test file as FAILED. Used to
  * drive the unmutated baseline red, so the mutant phase must skip wholesale.
  */
-function installFailingVitest(message: string): void {
+function installFailingVitest(message: string, emptyFile?: string): void {
   writeFileSync(
     vitestScript(),
     `#!/usr/bin/env node
@@ -143,7 +143,11 @@ process.stdout.write(JSON.stringify({
   numFailedTests: files.length,
   testResults: files.map((f) => ({
     name: path.resolve(f),
-    assertionResults: [{ status: 'failed', failureMessages: [${JSON.stringify(message)}] }],
+    assertionResults: f === ${JSON.stringify(emptyFile)} ? [] : [{
+      status: 'failed',
+      meta: { qwenBodyAssertion: ${message.startsWith('AssertionError:')} },
+      failureMessages: [${JSON.stringify(message)}],
+    }],
   })),
 }));
 `,
@@ -172,7 +176,7 @@ const st = (f) => {
 process.stdout.write(JSON.stringify({
   testResults: files.map((f) => ({
     name: path.resolve(f),
-    assertionResults: [{ status: st(f), failureMessages: st(f) === 'failed' ? ['AssertionError: expected probe to pass'] : [] }],
+    assertionResults: [{ status: st(f), meta: { qwenBodyAssertion: st(f) === 'failed' }, failureMessages: st(f) === 'failed' ? ['AssertionError: expected probe to pass'] : [] }],
   })),
 }));
 `,
@@ -225,7 +229,7 @@ beforeEach(() => {
 import path from 'node:path';
 import fs from 'node:fs';
 const args = process.argv.slice(2);
-if (args[0] !== 'run' || args[1] !== '--reporter=json') {
+if (args[0] !== 'run' || args[1] !== '--reporter=json' || !args[2]?.startsWith('--reporter=data:text/javascript,')) {
   process.stderr.write('unexpected vitest argv: ' + JSON.stringify(args));
   process.exit(1);
 }
@@ -244,7 +248,7 @@ const st = (f) => {
 };
 const results = files.map((f) => ({
   name: path.resolve(f),
-  assertionResults: [{ status: st(f), failureMessages: st(f) === 'failed' ? ['AssertionError: expected probe to pass'] : [] }],
+  assertionResults: [{ status: st(f), meta: { qwenBodyAssertion: st(f) === 'failed' }, failureMessages: st(f) === 'failed' ? ['AssertionError: expected probe to pass'] : [] }],
 }));
 const failed = results.filter((r) => r.assertionResults[0].status === 'failed').length;
 process.stdout.write(JSON.stringify({
@@ -658,7 +662,7 @@ import fs from 'node:fs';
 const files = process.argv.slice(2).filter((a) => a.includes('.test.'));
 const st = (f) => {
   try {
-    if (fs.readFileSync(f, 'utf8').includes('QWEN-REVIEW-POSITIVE-CONTROL')) return [{ status: 'failed', failureMessages: ['AssertionError: expected probe to pass'] }];
+    if (fs.readFileSync(f, 'utf8').includes('QWEN-REVIEW-POSITIVE-CONTROL')) return [{ status: 'failed', meta: { qwenBodyAssertion: true }, failureMessages: ['AssertionError: expected probe to pass'] }];
   } catch {}
   return path.basename(f) === 'price.test.ts' ? [] : [{ status: 'passed' }];
 };
@@ -885,7 +889,7 @@ process.stdout.write(JSON.stringify({
   numFailedTests: failed ? files.length : 0,
   testResults: files.map((f) => ({
     name: path.resolve(f),
-    assertionResults: [{ status: failed ? 'failed' : 'passed', failureMessages: failed ? ['AssertionError: expected probe to pass'] : [] }],
+    assertionResults: [{ status: failed ? 'failed' : 'passed', meta: { qwenBodyAssertion: failed }, failureMessages: failed ? ['AssertionError: expected probe to pass'] : [] }],
   })),
 }));
 `,
@@ -1235,7 +1239,7 @@ const st = (f) => {
 };
 const results = files.map((f) => ({
   name: path.resolve(f),
-  assertionResults: [{ status: st(f), failureMessages: st(f) === 'failed' ? ['AssertionError: expected probe to pass'] : [] }],
+  assertionResults: [{ status: st(f), meta: { qwenBodyAssertion: st(f) === 'failed' }, failureMessages: st(f) === 'failed' ? ['AssertionError: expected probe to pass'] : [] }],
 }));
 const nf = results.filter((r) => r.assertionResults[0].status === 'failed').length;
 process.stdout.write(JSON.stringify({
@@ -1449,7 +1453,7 @@ const status = (f) => {
 };
 const results = files.map((f) => ({
   name: path.resolve(f),
-  assertionResults: [{ status: status(f), failureMessages: status(f) === 'failed' ? ['AssertionError: expected probe to pass'] : [] }],
+  assertionResults: [{ status: status(f), meta: { qwenBodyAssertion: status(f) === 'failed' }, failureMessages: status(f) === 'failed' ? ['AssertionError: expected probe to pass'] : [] }],
 }));
 const failed = results.filter((r) => r.assertionResults[0].status === 'failed').length;
 process.stdout.write(JSON.stringify({
@@ -2551,32 +2555,51 @@ describe('per-hunk probes against real git', () => {
     );
   });
 
-  it('keeps test errors distinct from collection failures for hunks and mutants', () => {
-    installFailingVitest('TypeError: setup failed');
-    const [first] = hunkPatches();
-    const probes = ['src/x.test.ts'];
-    const hunk = runOneHunkProbe(
-      repo,
-      {
-        file: FILE,
-        index: 0,
-        header: first.header,
-        startLine: first.startLine,
-        patch: first.patch,
-      },
-      probes,
-    );
-    const mutant = runOneMutant(
-      repo,
-      { file: FILE, line: 2, statement: 'line2_CHANGED;' },
-      probes,
-    );
-    for (const result of [hunk, mutant]) {
-      expect(result.verdict).toBe('inconclusive');
-      expect(result.detail).toContain('without a confirmed assertion failure');
-      expect(result.detail).not.toContain('compile or import error');
-    }
-  });
+  it.each([false, true])(
+    'keeps test errors distinct for hunks and mutants (empty peer: %s)',
+    (emptyPeer) => {
+      installFailingVitest(
+        'TypeError: setup failed\nprivate stack',
+        'src/empty.test.ts',
+      );
+      const [first] = hunkPatches();
+      const probes = emptyPeer
+        ? ['src/empty.test.ts', 'src/x.test.ts']
+        : ['src/x.test.ts'];
+      const hunk = runOneHunkProbe(
+        repo,
+        {
+          file: FILE,
+          index: 0,
+          header: first.header,
+          startLine: first.startLine,
+          patch: first.patch,
+        },
+        probes,
+      );
+      const mutant = runOneMutant(
+        repo,
+        { file: FILE, line: 2, statement: 'line2_CHANGED;' },
+        probes,
+      );
+      for (const result of [hunk, mutant]) {
+        expect(result.verdict).toBe('inconclusive');
+        expect(result.detail).toContain(
+          'without a confirmed assertion failure',
+        );
+        if (emptyPeer) {
+          expect(result.detail).toContain(
+            'src/empty.test.ts: it collected no tests',
+          );
+        } else {
+          expect(result.detail).not.toContain('compile or import error');
+        }
+        expect(result.detail).toContain('src/x.test.ts: test failed');
+        expect(result.detail).toContain('TypeError: setup failed');
+        expect(result.detail).not.toContain('private stack');
+      }
+    },
+  );
 
   it('restores the file after the run, verdict notwithstanding', () => {
     const [first] = hunkPatches();
