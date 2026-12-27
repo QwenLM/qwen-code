@@ -983,11 +983,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Re-track with the same 713 / 1,713 margins.
 // PR #22582's transcript-side parsing (AST-backed trailing Answer JSON
 // stripping, shell command gate, and secondary transcript readers) measures
-// 2,177,873 injected JS bytes on Node 22.23.4 and Node 26.12.1 (component CSS
-// 2,064,246), +16,049 over the 2,161,824 shared-tree baseline. The
+// 2,179,491 injected JS bytes on Node 22.23.4 and Node 26.12.1 (component CSS
+// 2,064,246), +17,667 over the 2,161,824 shared-tree baseline. The
 // forbidden-input guard passes and third-party inputs are unchanged; re-track
 // with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_177_873;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_179_491;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -330,6 +330,7 @@ describe('sessionUsesAutofixPr', () => {
       "env -S 'qwen autofix-pr' status 42",
       "env -iS'qwen autofix-pr status 42'",
       "env -iS 'qwen autofix-pr status 42'",
+      "env -iS='qwen autofix-pr status 42'",
       "env -S 'FOO=1' qwen autofix-pr status 42",
       'sudo qwen autofix-pr status 42',
       '$(qwen autofix-pr status 42)',
@@ -644,6 +645,20 @@ describe('sessionUsesAutofixPr', () => {
             status: 'completed',
             args: { command: "env -uS 'qwen autofix-pr status 12'" },
           },
+          {
+            callId: 'c6',
+            toolName: 'run_shell_command',
+            status: 'completed',
+            args: {
+              command: "env -S 'echo' '$(qwen autofix-pr status 42)'",
+            },
+          },
+          {
+            callId: 'c7',
+            toolName: 'run_shell_command',
+            status: 'completed',
+            args: { command: "env -S 'qwen autofix-pr' 'status 42'" },
+          },
         ],
       },
     ];
@@ -838,8 +853,13 @@ describe('sessionUsesAutofixPr', () => {
         ],
       },
     ];
-    const longNonLetterFlag = `bash -${'c'.repeat(100_000)}! autofix-pr`;
+    const longNonLetterFlag = `bash -${'c'.repeat(100_000)}! 'qwen autofix-pr status 42'`;
     expect(sessionUsesAutofixPr(commandMessage(longNonLetterFlag))).toBe(false);
+
+    const manyEnvSplitGroups = "env -S 'a' ".repeat(2_000) + 'echo autofix-pr';
+    expect(sessionUsesAutofixPr(commandMessage(manyEnvSplitGroups))).toBe(
+      false,
+    );
 
     const nestedSubstitution = (padding: number) => {
       const pad = ' '.repeat(padding);

@@ -914,18 +914,84 @@ function envCombinedSplitString(word: string): string | null {
   return null;
 }
 
+interface EnvTrailingWordsInfo {
+  safeFrom: boolean[];
+  autofixFrom: boolean[];
+  lengthFrom: number[];
+}
+
+function isSafeEnvTrailingWord(word: string): boolean {
+  if (word.length === 0 || word[0] === '#') return false;
+  for (let i = 0; i < word.length; i++) {
+    const ch = word[i]!;
+    if (
+      ch === ' ' ||
+      ch === '\t' ||
+      ch === '\r' ||
+      ch === '\n' ||
+      ch === ';' ||
+      ch === '&' ||
+      ch === '|' ||
+      ch === '(' ||
+      ch === ')' ||
+      ch === '<' ||
+      ch === '>' ||
+      ch === '\\' ||
+      ch === "'" ||
+      ch === '"' ||
+      ch === '$' ||
+      ch === '`'
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildEnvTrailingWordsInfo(
+  words: readonly string[],
+): EnvTrailingWordsInfo {
+  const safeFrom = new Array<boolean>(words.length + 1).fill(true);
+  const autofixFrom = new Array<boolean>(words.length + 1).fill(false);
+  const lengthFrom = new Array<number>(words.length + 1).fill(0);
+  for (let i = words.length - 1; i >= 0; i--) {
+    const word = words[i]!;
+    safeFrom[i] = safeFrom[i + 1]! && isSafeEnvTrailingWord(word);
+    autofixFrom[i] = autofixFrom[i + 1]! || word.includes('autofix-pr');
+    lengthFrom[i] =
+      word.length + (i + 1 < words.length ? 1 + lengthFrom[i + 1]! : 0);
+  }
+  return { safeFrom, autofixFrom, lengthFrom };
+}
+
 function envSplitStringInvokesAutofixPr(
   splitValue: string,
-  trailingWords: readonly string[],
+  words: readonly string[],
+  trailingStart: number,
+  trailingInfo: EnvTrailingWordsInfo,
   depth: number,
   budget: ShellWorkBudget,
 ): boolean {
+  if (budget.remaining <= 0) return false;
   if (isAutofixPrCliCommandInternal(splitValue, depth + 1, budget)) {
     return true;
   }
-  if (trailingWords.length === 0) return false;
+  if (budget.remaining <= 0 || trailingStart >= words.length) return false;
+  if (
+    !trailingInfo.safeFrom[trailingStart] ||
+    (!splitValue.includes('autofix-pr') &&
+      !trailingInfo.autofixFrom[trailingStart])
+  ) {
+    return false;
+  }
+  const combinedLength =
+    splitValue.length + 1 + trailingInfo.lengthFrom[trailingStart]!;
+  if (combinedLength > budget.remaining) {
+    budget.remaining = -1;
+    return false;
+  }
   return isAutofixPrCliCommandInternal(
-    `${splitValue} ${trailingWords.join(' ')}`,
+    `${splitValue} ${words.slice(trailingStart).join(' ')}`,
     depth + 1,
     budget,
   );
@@ -937,6 +1003,9 @@ function commandWordsInvokeAutofixPr(
   budget: ShellWorkBudget,
 ): boolean {
   let idx = 0;
+  let envTrailingInfo: EnvTrailingWordsInfo | undefined;
+  const getEnvTrailingInfo = () =>
+    (envTrailingInfo ??= buildEnvTrailingWordsInfo(words));
   while (idx < words.length) {
     const current = words[idx]!;
     if (SHELL_COMMAND_PREFIX_KEYWORDS.has(current)) {
@@ -968,7 +1037,9 @@ function commandWordsInvokeAutofixPr(
             if (
               envSplitStringInvokesAutofixPr(
                 splitValue,
-                words.slice(idx),
+                words,
+                idx,
+                getEnvTrailingInfo(),
                 depth,
                 budget,
               )
@@ -984,7 +1055,9 @@ function commandWordsInvokeAutofixPr(
           if (
             envSplitStringInvokesAutofixPr(
               splitValue,
-              words.slice(idx),
+              words,
+              idx,
+              getEnvTrailingInfo(),
               depth,
               budget,
             )
@@ -1000,7 +1073,9 @@ function commandWordsInvokeAutofixPr(
           if (
             envSplitStringInvokesAutofixPr(
               splitValue,
-              words.slice(idx),
+              words,
+              idx,
+              getEnvTrailingInfo(),
               depth,
               budget,
             )
@@ -1020,7 +1095,9 @@ function commandWordsInvokeAutofixPr(
           if (
             envSplitStringInvokesAutofixPr(
               splitValue,
-              words.slice(idx),
+              words,
+              idx,
+              getEnvTrailingInfo(),
               depth,
               budget,
             )
