@@ -109,7 +109,11 @@ function Preferences({
     localForStale?.reasoningEffort &&
     staleLocalModel &&
     !staleLocalModel.reasoningEfforts?.includes(localForStale.reasoningEffort)
-      ? `${workspaceId}:${localForStale.modelId}:${localForStale.reasoningEffort}`
+      ? JSON.stringify([
+          workspaceId,
+          localForStale.modelId,
+          localForStale.reasoningEffort,
+        ])
       : undefined;
   useEffect(() => {
     setDraftDirty?.(Boolean(draft));

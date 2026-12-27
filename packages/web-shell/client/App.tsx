@@ -29739,15 +29739,17 @@ export function App({
                   onOpenLive={
                     liveSidebarEnabled
                       ? () => {
-                          closeMobileDrawer();
-                          openPanel('live');
-                          // Leaving split view for a section column restores
-                          // the rail column just like the Home entry does.
-                          if (splitFoldedSidebarRef.current) {
-                            handleSidebarCollapsedChange(false, {
-                              exitFoldBand: true,
-                            });
-                          }
+                          guardLeave(() => {
+                            closeMobileDrawer();
+                            openPanel('live');
+                            // Leaving split view for a section column restores
+                            // the rail column just like the Home entry does.
+                            if (splitFoldedSidebarRef.current) {
+                              handleSidebarCollapsedChange(false, {
+                                exitFoldBand: true,
+                              });
+                            }
+                          });
                         }
                       : undefined
                   }
@@ -29755,44 +29757,54 @@ export function App({
                   onOpenAgents={
                     collaborationAvailable
                       ? (view = 'agents') => {
-                          setAgentsNav((current) => ({
-                            view,
-                            request: current.request + 1,
-                          }));
-                          closeMobileDrawer();
-                          setAgentsCreateScope(null);
-                          openPanel('agents');
+                          guardLeave(() => {
+                            setAgentsNav((current) => ({
+                              view,
+                              request: current.request + 1,
+                            }));
+                            closeMobileDrawer();
+                            setAgentsCreateScope(null);
+                            openPanel('agents');
+                          });
                         }
                       : undefined
                   }
                   onOpenPlugins={() => {
-                    setPluginInitialTab('extensions');
-                    closeMobileDrawer();
-                    openPanel('plugins');
+                    guardLeave(() => {
+                      setPluginInitialTab('extensions');
+                      closeMobileDrawer();
+                      openPanel('plugins');
+                    });
                   }}
                   onOpenChannels={() => {
-                    closeMobileDrawer();
-                    openPanel('channels');
-                    if (
-                      splitFoldedSidebarRef.current &&
-                      channelSidebarEnabled
-                    ) {
-                      handleSidebarCollapsedChange(false, {
-                        exitFoldBand: true,
-                      });
-                    }
+                    guardLeave(() => {
+                      closeMobileDrawer();
+                      openPanel('channels');
+                      if (
+                        splitFoldedSidebarRef.current &&
+                        channelSidebarEnabled
+                      ) {
+                        handleSidebarCollapsedChange(false, {
+                          exitFoldBand: true,
+                        });
+                      }
+                    });
                   }}
                   onOpenChannelEvents={
                     channelNavigationEnabled
                       ? () => {
-                          closeMobileDrawer();
-                          openPanel('channel-events');
+                          guardLeave(() => {
+                            closeMobileDrawer();
+                            openPanel('channel-events');
+                          });
                         }
                       : undefined
                   }
                   onOpenEventInbox={() => {
-                    closeMobileDrawer();
-                    openPanel('event-inbox');
+                    guardLeave(() => {
+                      closeMobileDrawer();
+                      openPanel('event-inbox');
+                    });
                   }}
                   onOpenManagedSessions={
                     managedAgentProvider
@@ -29807,22 +29819,30 @@ export function App({
                   }
                   onOpenDaemonStatus={handleOpenDaemonStatus}
                   onOpenScheduledTasks={() => {
-                    closeMobileDrawer();
-                    openScheduledTasks();
+                    guardLeave(() => {
+                      closeMobileDrawer();
+                      openScheduledTasks();
+                    });
                   }}
                   onOpenWorkflows={() => {
-                    closeMobileDrawer();
-                    openWorkflows();
+                    guardLeave(() => {
+                      closeMobileDrawer();
+                      openWorkflows();
+                    });
                   }}
                   onOpenGoals={() => {
-                    closeMobileDrawer();
-                    openGoals();
+                    guardLeave(() => {
+                      closeMobileDrawer();
+                      openGoals();
+                    });
                   }}
                   {...(workspaceArtifactLibraryAvailable
                     ? {
                         onOpenArtifacts: () => {
-                          closeMobileDrawer();
-                          openArtifacts();
+                          guardLeave(() => {
+                            closeMobileDrawer();
+                            openArtifacts();
+                          });
                         },
                       }
                     : {})}
