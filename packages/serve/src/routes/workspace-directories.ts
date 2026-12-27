@@ -51,11 +51,13 @@ function resolveWorkspaceDirectory(
   }
 }
 
-/** Extra directories persisted at workspace scope. */
-export function readWorkspaceDirectories(
+function readConfiguredDirectories(
   workspaceCwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted: boolean,
+  pick: (
+    settings: ReturnType<typeof readSettingsSnapshot>,
+  ) => string[] | undefined,
 ): string[] {
   // Read through the selected runtime's environment, not the daemon's: a
   // variable defined only in the workspace's `.env` reaches the ACP child and
@@ -66,12 +68,104 @@ export function readWorkspaceDirectories(
     environment,
     workspaceTrusted,
   });
-  const configured = settings.workspace.settings.context?.includeDirectories;
+  const configured = pick(settings);
   return Array.isArray(configured)
     ? configured
         .filter((entry): entry is string => typeof entry === 'string')
         .map((entry) => resolveWorkspaceDirectory(workspaceCwd, entry))
     : [];
+}
+
+/** Extra directories persisted at workspace scope. */
+export function readWorkspaceDirectories(
+  workspaceCwd: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  workspaceTrusted: boolean,
+): string[] {
+  return readConfiguredDirectories(
+    workspaceCwd,
+    environment,
+    workspaceTrusted,
+    (settings) => settings.workspace.settings.context?.includeDirectories,
+  );
+}
+
+/**
+ * Settings files whose change can alter the effective extra-directory
+ * list. Used only as a cache stamp; the snapshot itself remains the
+ * authority for which layers exist and how they merge.
+ */
+function settingsStamp(
+  workspaceCwd: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+): string {
+  const userSettings = environment['QWEN_HOME']
+    ? path.join(environment['QWEN_HOME'], 'settings.json')
+    : environment['HOME']
+      ? path.join(environment['HOME'], '.qwen', 'settings.json')
+      : '';
+  return [path.join(workspaceCwd, '.qwen', 'settings.json'), userSettings]
+    .map((file) => {
+      if (!file) return 'none';
+      try {
+        const stat = fs.statSync(file);
+        return `${file}:${stat.mtimeMs}:${stat.size}`;
+      } catch {
+        return `${file}:missing`;
+      }
+    })
+    .join('|');
+}
+
+const EFFECTIVE_DIRECTORIES_CACHE_LIMIT = 64;
+const effectiveDirectoriesCache = new WeakMap<
+  Readonly<NodeJS.ProcessEnv>,
+  Map<string, { stamp: string; directories: string[] }>
+>();
+
+/**
+ * Extra directories from the merged settings layers — the same
+ * `context.includeDirectories` value agent tools use, where the key
+ * merges with CONCAT across user and workspace scope. The directories
+ * endpoint above deliberately stays workspace-scope only, because it
+ * manages the persisted workspace entries.
+ *
+ * Read routes call this on requests that may leave the primary root,
+ * and a file browser issues those in bursts, so the resolved list is
+ * memoized per runtime environment and invalidated by the settings
+ * files' mtime/size stamp. A retargeted symlink entry can therefore
+ * serve its previous canonical path until a settings file changes;
+ * entries that appear, disappear, or stop being directories are still
+ * re-checked when the roots are merged into a factory.
+ */
+export function readEffectiveWorkspaceDirectories(
+  workspaceCwd: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  workspaceTrusted: boolean,
+): string[] {
+  const stamp = settingsStamp(workspaceCwd, environment);
+  const key = `${workspaceTrusted ? 'trusted' : 'untrusted'}\0${workspaceCwd}`;
+  let byWorkspace = effectiveDirectoriesCache.get(environment);
+  const cached = byWorkspace?.get(key);
+  if (cached && cached.stamp === stamp) return cached.directories;
+  const directories = readConfiguredDirectories(
+    workspaceCwd,
+    environment,
+    workspaceTrusted,
+    (settings) => settings.merged.context?.includeDirectories,
+  );
+  if (!byWorkspace) {
+    byWorkspace = new Map();
+    effectiveDirectoriesCache.set(environment, byWorkspace);
+  }
+  byWorkspace.delete(key);
+  byWorkspace.set(key, { stamp, directories });
+  while (byWorkspace.size > EFFECTIVE_DIRECTORIES_CACHE_LIMIT) {
+    const oldest = byWorkspace.keys().next().value;
+    if (oldest === undefined) break;
+    byWorkspace.delete(oldest);
+  }
+  return directories;
 }
 
 function readBridgeErrorKind(error: unknown): string | undefined {

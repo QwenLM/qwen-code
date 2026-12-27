@@ -14,7 +14,10 @@ import {
   sendBridgeError as sendBridgeErrorResponse,
   type SendBridgeError,
 } from '../server/error-response.js';
-import { registerWorkspaceDirectoriesRoutes } from './workspace-directories.js';
+import {
+  readEffectiveWorkspaceDirectories,
+  registerWorkspaceDirectoriesRoutes,
+} from './workspace-directories.js';
 
 let scratch: string;
 let workspace: string;
@@ -350,5 +353,41 @@ describe('DELETE /workspaces/:workspace/directories', () => {
     const res = await request(app).delete('/workspaces/ws-1/directories');
     expect(res.status).toBe(400);
     expect(res.body.code).toBe('invalid_path');
+  });
+});
+
+describe('readEffectiveWorkspaceDirectories', () => {
+  it('memoizes until a settings file changes', async () => {
+    const first = path.join(scratch, 'aaaa');
+    const second = path.join(scratch, 'bbbb');
+    await fsp.mkdir(first);
+    await fsp.mkdir(second);
+    await writeWorkspaceSettings([first]);
+    const settingsFile = path.join(workspace, '.qwen', 'settings.json');
+    const stampTime = new Date('2026-01-01T00:00:00.000Z');
+    await fsp.utimes(settingsFile, stampTime, stampTime);
+    const before = await fsp.stat(settingsFile);
+    // A fresh environment object per test keeps the per-environment
+    // cache from leaking across cases.
+    const environment = { ...process.env };
+
+    expect(
+      readEffectiveWorkspaceDirectories(workspace, environment, true),
+    ).toEqual([first]);
+
+    // Same stamp (mtime and size restored): the cached list is served
+    // without re-reading the snapshot.
+    await writeWorkspaceSettings([second]);
+    await fsp.utimes(settingsFile, before.atime, before.mtime);
+    expect(
+      readEffectiveWorkspaceDirectories(workspace, environment, true),
+    ).toEqual([first]);
+
+    // A changed stamp invalidates the cache.
+    const later = new Date(before.mtimeMs + 60_000);
+    await fsp.utimes(settingsFile, later, later);
+    expect(
+      readEffectiveWorkspaceDirectories(workspace, environment, true),
+    ).toEqual([second]);
   });
 });

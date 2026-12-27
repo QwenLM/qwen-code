@@ -21,9 +21,11 @@ import { RecordArtifactTool } from '@qwen-code/qwen-code-core/tools/record-artif
 import { Ignore } from '@qwen-code/qwen-code-core/utils/filesearch/ignore.js';
 import { createServeApp } from '../server.js';
 import {
+  registerWorkspaceFileReadRoutes,
   registerWorkspaceQualifiedFileReadRoutes,
   workspaceRelative,
 } from './workspace-file-read.js';
+import { registerWorkspaceQualifiedFileWriteRoutes } from './workspace-file-write.js';
 import {
   canonicalizeWorkspace,
   createWorkspaceFileSystemFactory,
@@ -966,6 +968,9 @@ describe('qualified file-read routes with extra workspace directories', () => {
   let workspace: string;
   let extra: string;
 
+  // Response paths always use POSIX separators, even on Windows.
+  const posix = (p: string) => p.split(path.sep).join('/');
+
   beforeEach(async () => {
     scratch = await fsp.realpath(
       await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-extra-dirs-')),
@@ -983,10 +988,19 @@ describe('qualified file-read routes with extra workspace directories', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await fsp.rm(scratch, { recursive: true, force: true });
   });
 
-  function makeQualifiedApp(trusted = true) {
+  function makeQualifiedApp(
+    trusted = true,
+    effectiveEnv: NodeJS.ProcessEnv = process.env,
+  ) {
+    const factory = createWorkspaceFileSystemFactory({
+      boundWorkspaces: [workspace],
+      trusted,
+      emit: () => {},
+    });
     const runtime = {
       workspaceId: 'ws-1',
       workspaceCwd: workspace,
@@ -994,13 +1008,9 @@ describe('qualified file-read routes with extra workspace directories', () => {
       env: {
         mode: 'runtime-overlay',
         overlayKeys: [],
-        effectiveEnv: process.env,
+        effectiveEnv,
       },
-      routeFileSystemFactory: createWorkspaceFileSystemFactory({
-        boundWorkspaces: [workspace],
-        trusted,
-        emit: () => {},
-      }),
+      routeFileSystemFactory: factory,
     };
     const entry = {
       workspaceId: 'ws-1',
@@ -1018,11 +1028,28 @@ describe('qualified file-read routes with extra workspace directories', () => {
         cwd === workspace ? entry : undefined,
       listEntries: () => [entry],
       getEntryByWorkspaceIdOrCwd: () => entry,
+      primaryEntry: entry,
     };
     const app = express();
+    app.use(express.json());
+    // Mirror createServeApp's locals so the legacy primary routes see
+    // the same factory, bound workspace, and registry.
+    app.locals['fsFactory'] = factory;
+    app.locals['boundWorkspace'] = workspace;
+    app.locals['workspaceRegistry'] = registry;
+    registerWorkspaceFileReadRoutes(app, {
+      parseClientId: () => undefined,
+    });
     registerWorkspaceQualifiedFileReadRoutes(app, {
       workspaceRegistry: registry as never,
       parseClientId: () => undefined,
+    });
+    registerWorkspaceQualifiedFileWriteRoutes(app, {
+      workspaceRegistry: registry as never,
+      bridge: {} as never,
+      mutate: () => (_req, _res, next) => next(),
+      parseClientId: () => undefined,
+      safeBody: (req) => req.body as Record<string, unknown>,
     });
     return app;
   }
@@ -1035,28 +1062,145 @@ describe('qualified file-read routes with extra workspace directories', () => {
       .get('/workspaces/ws-1/stat')
       .query({ path: target });
     expect(stat.status).toBe(200);
-    expect(stat.body).toMatchObject({ kind: 'stat', path: target });
+    expect(stat.body).toMatchObject({ kind: 'stat', path: posix(target) });
 
     const file = await request(app)
       .get('/workspaces/ws-1/file')
       .query({ path: stat.body.path });
     expect(file.status).toBe(200);
-    expect(file.body).toMatchObject({ path: target, content: 'extra plan\n' });
+    expect(file.body).toMatchObject({
+      path: posix(target),
+      content: 'extra plan\n',
+    });
 
     const bytes = await request(app)
       .get('/workspaces/ws-1/file/bytes')
       .query({ path: target });
     expect(bytes.status).toBe(200);
-    expect(bytes.body.path).toBe(target);
+    expect(bytes.body.path).toBe(posix(target));
 
     const list = await request(app)
       .get('/workspaces/ws-1/list')
       .query({ path: extra });
     expect(list.status).toBe(200);
-    expect(list.body.path).toBe(extra);
+    expect(list.body.path).toBe(posix(extra));
     expect(list.body.entries).toContainEqual(
       expect.objectContaining({ name: 'plan.md' }),
     );
+  });
+
+  it('serves extra directories on the legacy primary routes', async () => {
+    const app = makeQualifiedApp();
+    const target = path.join(extra, 'plan.md');
+
+    const stat = await request(app).get('/stat').query({ path: target });
+    expect(stat.status).toBe(200);
+    expect(stat.body).toMatchObject({ kind: 'stat', path: posix(target) });
+
+    const file = await request(app).get('/file').query({ path: target });
+    expect(file.status).toBe(200);
+    expect(file.body).toMatchObject({
+      path: posix(target),
+      content: 'extra plan\n',
+    });
+  });
+
+  it('globs an extra directory named through cwd', async () => {
+    await fsp.writeFile(path.join(extra, 'other.md'), 'other\n');
+    const app = makeQualifiedApp();
+
+    const res = await request(app)
+      .get('/workspaces/ws-1/glob')
+      .query({ pattern: '*.md', cwd: extra });
+    expect(res.status).toBe(200);
+    expect(res.body.matches).toEqual(
+      expect.arrayContaining([
+        posix(path.join(extra, 'plan.md')),
+        posix(path.join(extra, 'other.md')),
+      ]),
+    );
+
+    const absolutePattern = await request(app)
+      .get('/workspaces/ws-1/glob')
+      .query({ pattern: posix(path.join(extra, '*.md')) });
+    expect(absolutePattern.status).toBe(400);
+    expect(absolutePattern.body.errorKind).toBe('parse_error');
+  });
+
+  it('reads through a symlinked spelling into an extra directory', async () => {
+    await fsp.symlink(extra, path.join(workspace, 'notes-link'), 'dir');
+    const app = makeQualifiedApp();
+    const target = path.join(extra, 'plan.md');
+
+    const absolute = await request(app)
+      .get('/workspaces/ws-1/file')
+      .query({ path: path.join(workspace, 'notes-link', 'plan.md') });
+    expect(absolute.status).toBe(200);
+    expect(absolute.body).toMatchObject({
+      path: posix(target),
+      content: 'extra plan\n',
+    });
+
+    const relative = await request(app)
+      .get('/workspaces/ws-1/file')
+      .query({ path: path.join('notes-link', 'plan.md') });
+    expect(relative.status).toBe(200);
+    expect(relative.body.content).toBe('extra plan\n');
+  });
+
+  it('keeps checkout metadata under extra roots off-limits', async () => {
+    await fsp.mkdir(path.join(extra, '.git'), { recursive: true });
+    await fsp.writeFile(path.join(extra, '.git', 'config'), 'secret\n');
+    await fsp.writeFile(path.join(extra, '.qwen-session'), 'secret\n');
+    await fsp.mkdir(path.join(workspace, '.git'), { recursive: true });
+    await fsp.writeFile(path.join(workspace, '.git', 'config'), 'primary\n');
+    const app = makeQualifiedApp();
+
+    const file = await request(app)
+      .get('/workspaces/ws-1/file')
+      .query({ path: path.join(extra, '.git', 'config') });
+    expect(file.status).toBe(400);
+    expect(file.body.errorKind).toBe('path_outside_workspace');
+    expect(file.body.content).toBeUndefined();
+
+    const list = await request(app)
+      .get('/workspaces/ws-1/list')
+      .query({ path: extra, includeIgnored: '1' });
+    expect(list.status).toBe(200);
+    const names = (list.body.entries as Array<{ name: string }>).map(
+      (entry) => entry.name,
+    );
+    expect(names).toContain('plan.md');
+    expect(names).not.toContain('.git');
+    expect(names).not.toContain('.qwen-session');
+
+    // Unscoped primary-root behavior is unchanged.
+    const primary = await request(app)
+      .get('/workspaces/ws-1/file')
+      .query({ path: path.join('.git', 'config') });
+    expect(primary.status).toBe(200);
+    expect(primary.body.content).toBe('primary\n');
+  });
+
+  it('serves a user-scope includeDirectories entry', async () => {
+    await fsp.writeFile(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ context: { includeDirectories: [] } }),
+    );
+    const qwenHome = path.join(scratch, 'qwen-home');
+    await fsp.mkdir(qwenHome);
+    await fsp.writeFile(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({ context: { includeDirectories: [extra] } }),
+    );
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    const app = makeQualifiedApp(true, { ...process.env, QWEN_HOME: qwenHome });
+
+    const res = await request(app)
+      .get('/workspaces/ws-1/file')
+      .query({ path: path.join(extra, 'plan.md') });
+    expect(res.status).toBe(200);
+    expect(res.body.content).toBe('extra plan\n');
   });
 
   it('still rejects paths outside the primary and extra directories', async () => {
@@ -1067,7 +1211,8 @@ describe('qualified file-read routes with extra workspace directories', () => {
     const res = await request(app)
       .get('/workspaces/ws-1/file')
       .query({ path: outside });
-    expect(res.status).not.toBe(200);
+    expect(res.status).toBe(400);
+    expect(res.body.errorKind).toBe('path_outside_workspace');
     expect(res.body.content).toBeUndefined();
   });
 
@@ -1080,7 +1225,8 @@ describe('qualified file-read routes with extra workspace directories', () => {
     const res = await request(app)
       .get('/workspaces/ws-1/file')
       .query({ path: path.join(extra, 'leak.txt') });
-    expect(res.status).not.toBe(200);
+    expect(res.status).toBe(400);
+    expect(res.body.errorKind).toBe('symlink_escape');
     expect(res.body.content).toBeUndefined();
   });
 
@@ -1112,12 +1258,48 @@ describe('qualified file-read routes with extra workspace directories', () => {
   });
 
   it('does not extend the boundary for an untrusted workspace', async () => {
-    const app = makeQualifiedApp(false);
+    // A user-scope entry stays visible in merged settings even when the
+    // workspace is untrusted, so this pins the trust gate itself rather
+    // than the workspace layer being skipped.
+    await fsp.writeFile(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ context: { includeDirectories: [] } }),
+    );
+    const qwenHome = path.join(scratch, 'qwen-home');
+    await fsp.mkdir(qwenHome);
+    await fsp.writeFile(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({ context: { includeDirectories: [extra] } }),
+    );
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    const app = makeQualifiedApp(false, {
+      ...process.env,
+      QWEN_HOME: qwenHome,
+    });
 
     const res = await request(app)
       .get('/workspaces/ws-1/file')
       .query({ path: path.join(extra, 'plan.md') });
-    expect(res.status).not.toBe(200);
+    expect(res.status).toBe(400);
+    expect(res.body.errorKind).toBe('path_outside_workspace');
     expect(res.body.content).toBeUndefined();
+
+    const legacy = await request(app)
+      .get('/file')
+      .query({ path: path.join(extra, 'plan.md') });
+    expect(legacy.status).toBe(400);
+    expect(legacy.body.errorKind).toBe('path_outside_workspace');
+  });
+
+  it('keeps write routes primary-only', async () => {
+    const app = makeQualifiedApp();
+    const target = path.join(extra, 'new.md');
+
+    const res = await request(app)
+      .post('/workspaces/ws-1/file/write')
+      .send({ path: target, content: 'nope\n', mode: 'create' });
+    expect(res.status).toBe(400);
+    expect(res.body.errorKind).toBe('path_outside_workspace');
+    await expect(fsp.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

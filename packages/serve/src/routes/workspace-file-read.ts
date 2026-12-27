@@ -11,8 +11,10 @@ import {
   FsError,
   MAX_READ_BYTES,
   MAX_TEXT_CURSOR_CHARS,
-  canonicalizeWorkspace,
+  canonicalizeBoundWorkspaceCached,
   isFsError,
+  type ResolvedPath,
+  type WorkspaceFileSystem,
   type WorkspaceFileSystemFactory,
 } from '../fs/index.js';
 import {
@@ -23,7 +25,7 @@ import {
 } from '../workspace-route-runtime.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { resolveFileScope } from './workspace-file-scope.js';
-import { readWorkspaceDirectories } from './workspace-directories.js';
+import { readEffectiveWorkspaceDirectories } from './workspace-directories.js';
 
 /**
  * Hard cap on entries returned from `GET /list`. The boundary probes
@@ -195,74 +197,139 @@ const extraRootsByRequest = new WeakMap<Request, readonly string[]>();
 
 function hintMayEscapePrimary(hint: string, primary: string): boolean {
   if (!path.isAbsolute(hint)) return hint.split(/[\\/]/).includes('..');
-  const rel = path.relative(primary, hint);
-  return (
-    rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)
-  );
+  return isOutsideWorkspaceRelative(path.relative(primary, hint));
+}
+
+interface FsFactorySelection {
+  factory: WorkspaceFileSystemFactory;
+  /**
+   * Lazily widen to the configured extra directories. Set only when
+   * the request spelling stays inside the primary root, so ordinary
+   * reads never pay a settings read; a `symlink_escape` from the base
+   * factory (a symlinked spelling whose canonical target sits in an
+   * extra directory) retries through the widened factory instead of
+   * letting the spelling decide admission.
+   */
+  widenOnSymlinkEscape?: () => WorkspaceFileSystemFactory | null;
+}
+
+interface WideningSource {
+  base: WorkspaceFileSystemFactory;
+  workspaceCwd: string;
+  environment: Readonly<NodeJS.ProcessEnv>;
+  widen: (extra: string[]) => WorkspaceFileSystemFactory | undefined;
+}
+
+/**
+ * Build the widening closure for one request, or `null` when this
+ * workspace may not widen: untrusted, SSH, a worktree file scope
+ * (whose isolation stays intact), or a factory without the optional
+ * widening method. Capability is checked before any settings read.
+ * Write routes never come through here and stay primary-only.
+ */
+function makeWidening(
+  req: Request,
+  source: WideningSource & { eligible: boolean },
+): (() => WorkspaceFileSystemFactory | null) | null {
+  if (!source.eligible) return null;
+  let attempted = false;
+  let widened: WorkspaceFileSystemFactory | null = null;
+  return () => {
+    if (attempted) return widened;
+    attempted = true;
+    let extra: string[];
+    try {
+      extra = readEffectiveWorkspaceDirectories(
+        source.workspaceCwd,
+        source.environment,
+        true,
+      );
+    } catch (err) {
+      writeStderrLine(
+        `qwen serve: could not read extra workspace directories for ${source.workspaceCwd}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return null;
+    }
+    if (extra.length === 0) return null;
+    const candidate = source.widen(extra);
+    if (!candidate || candidate === source.base) return null;
+    extraRootsByRequest.set(req, extra);
+    widened = candidate;
+    return widened;
+  };
+}
+
+function selectFsFactory(
+  hint: string | undefined,
+  base: WorkspaceFileSystemFactory,
+  primaryCwd: string,
+  widening: (() => WorkspaceFileSystemFactory | null) | null,
+): FsFactorySelection {
+  if (hint && widening && hintMayEscapePrimary(hint, primaryCwd)) {
+    const widened = widening();
+    if (widened && widened !== base) return { factory: widened };
+    return { factory: base };
+  }
+  return {
+    factory: base,
+    ...(hint && widening ? { widenOnSymlinkEscape: widening } : {}),
+  };
 }
 
 function getFsFactory(
   req: Request,
   res: Response,
   hint?: string,
-): WorkspaceFileSystemFactory | null {
+): FsFactorySelection | null {
   const context = getWorkspaceRouteContext(req);
   if (context) {
     const base =
       context.fileScope?.factory ?? context.runtime.routeFileSystemFactory;
     const { runtime } = context;
     // Read routes also serve the workspace's configured extra
-    // directories (`context.includeDirectories`), matching agent
-    // tools. Only for a trusted, non-SSH workspace, only when the
-    // requested path could actually leave the primary root (so
-    // ordinary relative reads never pay a settings read), and never
-    // inside a worktree file scope, whose isolation stays intact.
-    // Write routes keep the primary-only factory.
-    if (
-      !hint ||
-      !runtime.trusted ||
-      runtime.routeFileSystemFactory.sshWorkspace ||
-      !hintMayEscapePrimary(hint, runtime.workspaceCwd)
-    ) {
-      return base;
-    }
+    // directories (merged `context.includeDirectories`), matching
+    // agent tools. Only for a trusted, non-SSH workspace, and never
+    // inside a worktree file scope.
+    let scopeEligible = true;
     if (context.fileScope) {
-      let primaryCwd: string;
       try {
-        primaryCwd = canonicalizeWorkspace(runtime.workspaceCwd);
+        scopeEligible =
+          context.fileScope.cwd ===
+          canonicalizeBoundWorkspaceCached(runtime.workspaceCwd);
       } catch {
-        return base;
+        scopeEligible = false;
       }
-      if (context.fileScope.cwd !== primaryCwd) return base;
     }
-    let extra: string[];
-    try {
-      extra = readWorkspaceDirectories(
-        runtime.workspaceCwd,
-        runtime.env.effectiveEnv ?? {},
-        runtime.trusted,
-      );
-    } catch (err) {
-      writeStderrLine(
-        `qwen serve: could not read extra workspace directories for ${runtime.workspaceCwd}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-      return base;
-    }
-    if (extra.length === 0) return base;
-    const widened = context.fileScope
-      ? runtime.routeFileSystemFactory.forFileScope?.(
-          context.fileScope.cwd,
-          extra,
-        )
-      : runtime.routeFileSystemFactory.forAdditionalRoots?.(extra);
-    if (!widened || widened === base) return base;
-    extraRootsByRequest.set(req, extra);
-    return widened;
+    const widening = makeWidening(req, {
+      base,
+      workspaceCwd: runtime.workspaceCwd,
+      environment: runtime.env.effectiveEnv ?? {},
+      eligible:
+        runtime.trusted &&
+        !runtime.routeFileSystemFactory.sshWorkspace &&
+        scopeEligible &&
+        (context.fileScope
+          ? typeof runtime.routeFileSystemFactory.forFileScope === 'function'
+          : typeof runtime.routeFileSystemFactory.forAdditionalRoots ===
+            'function'),
+      widen: (extra) =>
+        context.fileScope
+          ? runtime.routeFileSystemFactory.forFileScope?.(
+              context.fileScope.cwd,
+              extra,
+            )
+          : runtime.routeFileSystemFactory.forAdditionalRoots?.(extra),
+    });
+    return selectFsFactory(hint, base, runtime.workspaceCwd, widening);
   }
-  const factory = (req.app.locals as { fsFactory?: WorkspaceFileSystemFactory })
-    .fsFactory;
+  const locals = req.app.locals as {
+    fsFactory?: WorkspaceFileSystemFactory;
+    boundWorkspace?: string;
+    workspaceRegistry?: WorkspaceRegistry;
+  };
+  const factory = locals.fsFactory;
   if (!factory) {
     applyReadHeaders(res);
     res.status(500).json({
@@ -272,7 +339,66 @@ function getFsFactory(
     });
     return null;
   }
-  return factory;
+  // Legacy routes serve the primary workspace, so they widen against
+  // the primary runtime's trust and environment (Web Shell's primary
+  // preview actions use these routes). A custom embed without a
+  // workspace registry has no trust/environment source and stays
+  // primary-only rather than guessing from the daemon process.
+  const primaryEntry = locals.workspaceRegistry?.primaryEntry;
+  const runtime =
+    primaryEntry?.state === 'active'
+      ? primaryEntry.current?.runtime
+      : undefined;
+  if (!runtime) return { factory };
+  const widening = makeWidening(req, {
+    base: factory,
+    workspaceCwd: runtime.workspaceCwd,
+    environment: runtime.env.effectiveEnv ?? {},
+    eligible:
+      runtime.trusted &&
+      !factory.sshWorkspace &&
+      !runtime.routeFileSystemFactory.sshWorkspace &&
+      typeof factory.forAdditionalRoots === 'function',
+    widen: (extra) => factory.forAdditionalRoots?.(extra),
+  });
+  return selectFsFactory(hint, factory, runtime.workspaceCwd, widening);
+}
+
+/**
+ * Resolve a read path, retrying once through the widened factory when
+ * the base factory rejects a symlinked spelling with
+ * `symlink_escape`. A target outside every configured root fails the
+ * retry with the same error kind.
+ */
+async function resolveReadPath(
+  selection: FsFactorySelection,
+  clientId: string | undefined,
+  route: string,
+  input: string,
+  intent: Parameters<WorkspaceFileSystem['resolve']>[1],
+): Promise<{ fs: WorkspaceFileSystem; resolved: ResolvedPath }> {
+  const fs = selection.factory.forRequest({
+    originatorClientId: clientId,
+    route,
+  });
+  try {
+    return { fs, resolved: await fs.resolve(input, intent) };
+  } catch (err) {
+    if (
+      !selection.widenOnSymlinkEscape ||
+      !isFsError(err) ||
+      err.kind !== 'symlink_escape'
+    ) {
+      throw err;
+    }
+    const widened = selection.widenOnSymlinkEscape();
+    if (!widened || widened === selection.factory) throw err;
+    const widenedFs = widened.forRequest({
+      originatorClientId: clientId,
+      route,
+    });
+    return { fs: widenedFs, resolved: await widenedFs.resolve(input, intent) };
+  }
 }
 
 interface RegisterDeps {
@@ -296,8 +422,8 @@ async function handleGetFile(
   if (clientId === null) return;
   const queryPath = requireStringQuery(res, req.query['path'], 'path', ROUTE);
   if (queryPath === null) return;
-  const factory = getFsFactory(req, res, queryPath);
-  if (!factory) return;
+  const selection = getFsFactory(req, res, queryPath);
+  if (!selection) return;
   const maxBytes = parseIntInRange(req.query['maxBytes'], 1, 256 * 1024);
   if (maxBytes === null) {
     applyReadHeaders(res);
@@ -344,12 +470,14 @@ async function handleGetFile(
     return;
   }
   const cursor = rawCursor as string | undefined;
-  const fs = factory.forRequest({
-    originatorClientId: clientId ?? undefined,
-    route: ROUTE,
-  });
   try {
-    const resolved = await fs.resolve(queryPath, 'read');
+    const { fs, resolved } = await resolveReadPath(
+      selection,
+      clientId ?? undefined,
+      ROUTE,
+      queryPath,
+      'read',
+    );
     const out = await fs.readText(resolved, {
       maxBytes,
       line,
@@ -389,8 +517,8 @@ async function handleGetFileBytes(
   if (clientId === null) return;
   const queryPath = requireStringQuery(res, req.query['path'], 'path', ROUTE);
   if (queryPath === null) return;
-  const factory = getFsFactory(req, res, queryPath);
-  if (!factory) return;
+  const selection = getFsFactory(req, res, queryPath);
+  if (!selection) return;
   const offset = parseIntInRange(
     req.query['offset'],
     0,
@@ -415,12 +543,14 @@ async function handleGetFileBytes(
     });
     return;
   }
-  const fs = factory.forRequest({
-    originatorClientId: clientId ?? undefined,
-    route: ROUTE,
-  });
   try {
-    const resolved = await fs.resolve(queryPath, 'read');
+    const { fs, resolved } = await resolveReadPath(
+      selection,
+      clientId ?? undefined,
+      ROUTE,
+      queryPath,
+      'read',
+    );
     const out = await fs.readBytesWindow(resolved, {
       offset: offset ?? 0,
       maxBytes: maxBytes ?? DEFAULT_FILE_BYTES_MAX_BYTES,
@@ -451,14 +581,16 @@ async function handleGetStat(
   if (clientId === null) return;
   const queryPath = requireStringQuery(res, req.query['path'], 'path', ROUTE);
   if (queryPath === null) return;
-  const factory = getFsFactory(req, res, queryPath);
-  if (!factory) return;
-  const fs = factory.forRequest({
-    originatorClientId: clientId ?? undefined,
-    route: ROUTE,
-  });
+  const selection = getFsFactory(req, res, queryPath);
+  if (!selection) return;
   try {
-    const resolved = await fs.resolve(queryPath, 'stat');
+    const { fs, resolved } = await resolveReadPath(
+      selection,
+      clientId ?? undefined,
+      ROUTE,
+      queryPath,
+      'stat',
+    );
     const st = await fs.stat(resolved);
     applyReadHeaders(res);
     res.status(200).json({
@@ -483,15 +615,17 @@ async function handleGetList(
   if (clientId === null) return;
   const queryPath = requireStringQuery(res, req.query['path'], 'path', ROUTE);
   if (queryPath === null) return;
-  const factory = getFsFactory(req, res, queryPath);
-  if (!factory) return;
+  const selection = getFsFactory(req, res, queryPath);
+  if (!selection) return;
   const includeIgnored = parseBoolFlag(req.query['includeIgnored']);
-  const fs = factory.forRequest({
-    originatorClientId: clientId ?? undefined,
-    route: ROUTE,
-  });
   try {
-    const resolved = await fs.resolve(queryPath, 'list');
+    const { fs, resolved } = await resolveReadPath(
+      selection,
+      clientId ?? undefined,
+      ROUTE,
+      queryPath,
+      'list',
+    );
     const entries = await fs.list(resolved, {
       includeIgnored,
       maxEntries: MAX_LIST_ENTRIES + 1,
@@ -548,12 +682,8 @@ async function handleGetGlob(
   const cwdRaw = req.query['cwd'];
   const cwdString =
     typeof cwdRaw === 'string' && cwdRaw.length > 0 ? cwdRaw : undefined;
-  const factory = getFsFactory(req, res, cwdString ?? pattern);
-  if (!factory) return;
-  const fs = factory.forRequest({
-    originatorClientId: clientId ?? undefined,
-    route: ROUTE,
-  });
+  const selection = getFsFactory(req, res, cwdString ?? pattern);
+  if (!selection) return;
   const start = performance.now();
   try {
     // Resolve `cwd` with `intent: 'list'` rather than `'glob'`. The
@@ -566,9 +696,22 @@ async function handleGetGlob(
     // `'list'` is the right semantic shape (cwd is a directory we
     // intend to walk) and the trust + path-resolution behavior is
     // identical (both are read-shaped intents under `policy.ts`).
-    const cwdResolved = cwdString
-      ? await fs.resolve(cwdString, 'list')
+    const cwdSelection = cwdString
+      ? await resolveReadPath(
+          selection,
+          clientId ?? undefined,
+          ROUTE,
+          cwdString,
+          'list',
+        )
       : undefined;
+    const fs =
+      cwdSelection?.fs ??
+      selection.factory.forRequest({
+        originatorClientId: clientId ?? undefined,
+        route: ROUTE,
+      });
+    const cwdResolved = cwdSelection?.resolved;
     // Probe with `cap + 1` so `truncated` reflects whether the
     // boundary actually had more results to give. Inferring
     // truncation purely from `length === cap` false-positives when
@@ -627,7 +770,10 @@ export function workspaceRelative(req: Request, resolved: string): string {
   let rel = path.relative(boundWorkspace, resolved);
   if (isOutsideWorkspaceRelative(rel)) {
     try {
-      rel = path.relative(canonicalizeWorkspace(boundWorkspace), resolved);
+      rel = path.relative(
+        canonicalizeBoundWorkspaceCached(boundWorkspace),
+        resolved,
+      );
     } catch {
       throw new FsError(
         'path_outside_workspace',
