@@ -35,6 +35,31 @@ class WorkspaceGitProtocolTest {
     }
 
     @Test
+    void diffRejectsUnqueryableCurrentAndPreviousPaths() {
+        var query = WorkspaceGitProtocol.request(Map.of("operation", "diff"));
+        var file = new HashMap<String, Object>(Map.of("path", "new.txt", "oldPath", "old.txt",
+                "isBinary", false, "isUntracked", false, "isDeleted", false, "truncated", false));
+        var data = Map.of("v", 1, "available", true, "filesCount", 1, "linesAdded", 0,
+                "linesRemoved", 0, "hiddenCount", 0, "files", List.of(file));
+        var reply = Map.<String, Object>of("qwenVersion", "test", "git",
+                Map.of("protocolVersion", 1, "operation", "diff", "data", data));
+        String longest = "d/".repeat(511) + "📄";
+        for (String key : List.of("path", "oldPath")) {
+            file.put(key, longest);
+            assertThat(WorkspaceGitProtocol.result(query, reply)).containsEntry("operation", "diff");
+            for (String invalid : List.of("a\nb", "a\u0085b", longest + "x")) {
+                file.put(key, invalid);
+                assertThatThrownBy(() -> WorkspaceGitProtocol.result(query, reply))
+                        .as(key).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                            assertThat(error.getStatus()).isEqualTo(502);
+                            assertThat(error.getCode()).isEqualTo("workspace_git_unavailable");
+                        });
+            }
+            file.put(key, "valid.txt");
+        }
+    }
+
+    @Test
     void validatesClosedResponsesAndRedactsWorkerErrors() {
         var query = WorkspaceGitProtocol.request(Map.of("operation", "status"));
         var data = Map.of("v", 2, "branch", "main", "hasHead", true, "detached", false, "staged", 0,

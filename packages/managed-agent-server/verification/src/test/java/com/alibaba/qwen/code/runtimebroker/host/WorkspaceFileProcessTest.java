@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -265,21 +266,43 @@ class WorkspaceFileProcessTest {
                         assertThat(error.getStatusCode()).isEqualTo(409);
                     });
         }
-        assertThat(WorkspaceFileProcess.gitResult(new HostCommandRunner.Result(0,
-                "{\"protocolVersion\":1,\"ok\":true,\"result\":{\"a\":\"ok\"}}"
-                        .getBytes(java.nio.charset.StandardCharsets.UTF_8))))
-                .containsEntry("a", "ok");
-        assertThatThrownBy(() -> WorkspaceFileProcess.gitResult(new HostCommandRunner.Result(0,
-                "{\"protocolVersion\":1,\"ok\":true,\"result\":{\"n\":Infinity}}"
-                        .getBytes(java.nio.charset.StandardCharsets.UTF_8))))
-                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
-                    assertThat(error.getStatusCode()).isEqualTo(502);
-                    assertThat(error.getCode()).isEqualTo("workspace_git_unavailable");
-                    assertThat(error.isRetryable()).isTrue();
-                });
+    }
+
+    @Test
+    void conflictingGitCapabilitiesDoNotAuthorizeDispatch() {
+        String help = """
+                {"protocolVersion":1,"capabilities":{"workspaceGit":0,"workspaceGit":1}}
+                """;
+        var probe = new HostCommandRunner.Result(0, help.getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> WorkspaceFileProcess.requireCapability(probe, "workspaceGit"))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+    }
+
+    @Test
+    void gitRequiresOneStrictJsonObjectWithUniqueKeys() {
+        String valid = """
+                {"protocolVersion":1,"ok":true,"result":{"git":{"operation":"log"}}}
+                """;
+        assertThat(WorkspaceFileProcess.gitResult(new HostCommandRunner.Result(0, valid.getBytes(StandardCharsets.UTF_8))))
+                .containsEntry("git", Map.of("operation", "log"));
+        for (String bad : List.of(valid.replace('"', '\''), valid.stripTrailing() + " {}", valid.replace("}}}", "}},}"),
+                valid.replace("true", "false,\"ok\":true"), valid.replace("\"log\"", "\"diff\",\"operation\":\"log\""),
+                valid.replace("\"log\"", "Infinity"))) {
+            assertThatThrownBy(() -> WorkspaceFileProcess.gitResult(new HostCommandRunner.Result(0, bad.getBytes(StandardCharsets.UTF_8))))
+                    .as(bad).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                        assertThat(error.getStatusCode()).isEqualTo(502);
+                        assertThat(error.getCode()).isEqualTo("workspace_git_unavailable");
+                        assertThat(error.isRetryable()).isTrue();
+                    });
+        }
+    }
+
+    @Test
+    void gitRejectsMalformedUtf8() {
         byte[] prefix = "{\"protocolVersion\":1,\"ok\":true,\"result\":{\"a\":\""
-                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] suffix = "\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] suffix = "\"}}".getBytes(StandardCharsets.UTF_8);
         byte[] badUtf8 = new byte[prefix.length + 1 + suffix.length];
         System.arraycopy(prefix, 0, badUtf8, 0, prefix.length);
         badUtf8[prefix.length] = (byte) 0xFF;
@@ -393,11 +416,15 @@ class WorkspaceFileProcessTest {
         assertThat(live.exitCode()).isZero();
         assertThat(identity.exitCode()).isZero();
         assertThat(identity.stdout()).isEqualTo(live.stdout());
-            var keysRun = HostCommandRunner.runGitIdentity(
-                List.of(nodePath(), "-p", "Object.keys(process.env).sort().join(',')"), input);
+        // Node on macOS adds __CF_USER_TEXT_ENCODING even with an empty environment.
+        var keysCommand = System.getProperty("os.name").startsWith("Mac")
+                ? List.of("/usr/bin/env")
+                : List.of(nodePath(), "-p", "Object.keys(process.env).join('\\n')");
+        var keysRun = HostCommandRunner.runGitIdentity(keysCommand, new byte[0]);
         assertThat(keysRun.exitCode()).isZero();
         var allowedKeys = java.util.Set.of("path", "home", "systemroot");
-        for (String key : new String(keysRun.stdout(), java.nio.charset.StandardCharsets.UTF_8).trim().split(",")) {
+        for (String line : new String(keysRun.stdout(), StandardCharsets.UTF_8).lines().toList()) {
+            String key = line.split("=", 2)[0];
             assertThat(allowedKeys.contains(key.toLowerCase(java.util.Locale.ROOT))).as("env key %s", key).isTrue();
         }
     }

@@ -24,11 +24,10 @@ final class WorkspaceGitProtocol {
                 yield Map.of("protocolVersion", 1, "operation", operation);
             }
             case "diffFile" -> {
-                if (query.size() != 2 || !(query.get("path") instanceof String file) || file.length() > 1024
-                        || file.codePoints().anyMatch(Character::isISOControl) || !path(file)) {
+                if (query.size() != 2 || !path(query.get("path"))) {
                     throw invalid();
                 }
-                yield Map.of("protocolVersion", 1, "operation", operation, "path", file);
+                yield Map.of("protocolVersion", 1, "operation", operation, "path", query.get("path"));
             }
             case "log" -> {
                 var skip = BrokerValues.exactLong(query.getOrDefault("skip", 0));
@@ -44,8 +43,9 @@ final class WorkspaceGitProtocol {
     }
 
     private static boolean path(Object value) {
-        if (!(value instanceof String file) || file.indexOf('\\') >= 0 || file.indexOf(0) >= 0
-                || file.matches("(?s)^[a-zA-Z]:.*") || file.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE)) {
+        if (!(value instanceof String file) || file.length() > 1024 || file.indexOf('\\') >= 0
+                || file.matches("(?s)^[a-zA-Z]:.*")
+                || file.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE)) {
             return false;
         }
         for (String part : file.toLowerCase(Locale.ROOT).split("/", -1)) {

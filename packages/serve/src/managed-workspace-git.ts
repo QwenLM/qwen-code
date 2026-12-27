@@ -35,6 +35,7 @@ type Result =
 type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 
 const MAX_METADATA_ENTRIES = 20_000;
+const MAX_CACHE_ENTRIES = 100_000;
 const MAX_METADATA_DEPTH = 32;
 
 class MetadataLimitError extends Error {}
@@ -162,7 +163,10 @@ async function metadataIdentity(common: string, git: string) {
   const worktreesDir = path.join(common, 'worktrees');
   const commonIndex = path.join(common, 'index');
   const commonLogsHead = path.join(common, 'logs', 'HEAD');
-  let count = 0;
+  const lfsDir = path.join(common, 'lfs');
+  const modulesPrefix = path.join(common, 'modules') + path.sep;
+  const metadata = { remaining: MAX_METADATA_ENTRIES };
+  const caches = { remaining: MAX_CACHE_ENTRIES };
 
   function skipSignature(file: string): boolean {
     if (file === worktreesDir) return true;
@@ -180,6 +184,7 @@ async function metadataIdentity(common: string, git: string) {
     depth: number,
     parent: string,
     name: string,
+    budget = metadata,
   ): Promise<void> {
     const info = await stat(file);
     requireScope(info);
@@ -193,15 +198,22 @@ async function metadataIdentity(common: string, git: string) {
     if (info.isFile() && depth > 0 && !directories.has(file)) return;
     requireScope(info.isDirectory() && (await fs.realpath(file)) === file);
     if (depth > MAX_METADATA_DEPTH) throw new MetadataLimitError();
+    // LFS and submodule objects still need the same link and identity checks.
+    if (
+      name === 'objects' &&
+      (parent === lfsDir || parent.startsWith(modulesPrefix))
+    ) {
+      budget = caches;
+    }
     const names: string[] = [];
     for await (const entry of await fs.opendir(file)) {
-      if (++count > MAX_METADATA_ENTRIES) throw new MetadataLimitError();
+      if (--budget.remaining < 0) throw new MetadataLimitError();
       // A lossy UTF-8 name could make lstat inspect a different entry.
       requireScope(!entry.name.includes('\uFFFD'));
       names.push(entry.name);
     }
     for (const child of names.sort()) {
-      await visit(path.join(file, child), depth + 1, file, child);
+      await visit(path.join(file, child), depth + 1, file, child, budget);
     }
   }
   await visit(common, 0, '', '');

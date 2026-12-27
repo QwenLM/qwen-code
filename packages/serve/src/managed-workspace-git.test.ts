@@ -172,57 +172,70 @@ describe.skipIf(process.platform === 'win32')(
       });
       expect(read).not.toHaveBeenCalled();
     });
-    it.each(['objects/ab/loose', 'objects/pack/test.idx', 'refs/heads/main'])(
-      'discards reads when %s changes in place',
-      async (relative) => {
-        const entry = path.join(root, '.git', relative);
-        await fs.mkdir(path.dirname(entry), { recursive: true });
-        await fs.writeFile(entry, 'before');
-        read.mockImplementationOnce(async () => {
-          await fs.writeFile(entry, 'changed');
-          return result;
-        });
-        expect(await run()).toMatchObject({
-          error: { code: 'workspace_git_scope_invalid' },
-        });
-        expect(read).toHaveBeenCalledTimes(1);
-      },
-    );
-    it('stops at the metadata depth limit before dispatch', async () => {
-      await fs.mkdir(path.join(root, '.git/refs', 'd/'.repeat(33)), {
-        recursive: true,
+    it.each([
+      'objects/ab/loose',
+      'objects/pack/test.idx',
+      'refs/heads/main',
+      'lfs/objects/aa/bb/file',
+      'modules/sub/objects/aa/file',
+    ])('discards reads when %s changes in place', async (relative) => {
+      const entry = path.join(root, '.git', relative);
+      await fs.mkdir(path.dirname(entry), { recursive: true });
+      await fs.writeFile(entry, 'before');
+      read.mockImplementationOnce(async () => {
+        await fs.writeFile(entry, 'changed');
+        return result;
       });
+      expect(await run()).toMatchObject({
+        error: { code: 'workspace_git_scope_invalid' },
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+    it('counts directory depth from the common Git directory', async () => {
+      const dir = path.join(root, '.git/refs', 'd/'.repeat(31));
+      await fs.mkdir(dir, { recursive: true });
+      expect(await run()).toEqual({ protocolVersion: 1, ...result });
+      await fs.mkdir(path.join(dir, 'next'));
       expect(await run()).toMatchObject({
         error: { code: 'workspace_git_unavailable' },
       });
-      expect(read).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(1);
     });
-    it('stops at the metadata entry limit before dispatch', async () => {
-      const target = path.join(root, '.git/refs/tags');
-      const realOpendir = fsPromises.opendir.bind(fsPromises);
-      const spy = vi
-        .spyOn(fsPromises, 'opendir')
-        .mockImplementation(async (dirPath, options) => {
-          if (String(dirPath) !== target) {
-            return realOpendir(dirPath, options);
-          }
-          return {
-            async *[Symbol.asyncIterator]() {
-              for (let i = 0; i < 20_001; i++) {
-                yield { name: `tag-${i}` };
-              }
-            },
-          } as unknown as Awaited<ReturnType<typeof fsPromises.opendir>>;
-        });
-      try {
-        expect(await run()).toMatchObject({
-          error: { code: 'workspace_git_unavailable' },
-        });
-        expect(read).not.toHaveBeenCalled();
-      } finally {
-        spy.mockRestore();
-      }
-    });
+    it.each([
+      ['.', 20_001, 'workspace_git_unavailable'],
+      ['refs/tags', 20_001, 'workspace_git_unavailable'],
+      ['objects/aa', 20_001, 'workspace_git_unavailable'],
+      ['lfs/objects/aa/bb', 20_001, 'workspace_git_scope_invalid'],
+      ['modules/sub/objects/aa', 20_001, 'workspace_git_scope_invalid'],
+      ['lfs/objects/aa/bb', 100_001, 'workspace_git_unavailable'],
+    ] as const)(
+      'checks the scan budget and links in %s with %i entries',
+      async (relative, count, code) => {
+        const target = path.join(root, '.git', relative);
+        await fs.mkdir(target, { recursive: true });
+        // Within budget the scan must reach and reject this first entry.
+        await fs.symlink(path.join(root, '.git/HEAD'), path.join(target, '0'));
+        const realOpendir = fsPromises.opendir.bind(fsPromises);
+        const spy = vi
+          .spyOn(fsPromises, 'opendir')
+          .mockImplementation(async (dirPath, options) => {
+            if (String(dirPath) !== target) {
+              return realOpendir(dirPath, options);
+            }
+            return {
+              async *[Symbol.asyncIterator]() {
+                for (let i = 0; i < count; i++) yield { name: String(i) };
+              },
+            } as unknown as Awaited<ReturnType<typeof fsPromises.opendir>>;
+          });
+        try {
+          expect(await run()).toMatchObject({ error: { code } });
+          expect(read).not.toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+      },
+    );
     it('rejects redirected metadata and object stores', async () => {
       const marker = path.join(root, '.git');
       const invalid = { error: { code: 'workspace_git_scope_invalid' } };
@@ -743,32 +756,6 @@ describe.skipIf(process.platform === 'win32')(
         expect(lsFilesReader).not.toHaveBeenCalled();
       } finally {
         await fs.rm(victim, { recursive: true, force: true });
-      }
-    });
-    it('stops at the .git top-level entry limit before dispatch', async () => {
-      const target = path.join(root, '.git');
-      const realOpendir = fsPromises.opendir.bind(fsPromises);
-      const spy = vi
-        .spyOn(fsPromises, 'opendir')
-        .mockImplementation(async (dirPath, options) => {
-          if (String(dirPath) !== target) {
-            return realOpendir(dirPath, options);
-          }
-          return {
-            async *[Symbol.asyncIterator]() {
-              for (let i = 0; i < 20_001; i++) {
-                yield { name: `entry-${i}` };
-              }
-            },
-          } as unknown as Awaited<ReturnType<typeof fsPromises.opendir>>;
-        });
-      try {
-        expect(await run()).toMatchObject({
-          error: { code: 'workspace_git_unavailable' },
-        });
-        expect(read).not.toHaveBeenCalled();
-      } finally {
-        spy.mockRestore();
       }
     });
     it('refuses symlinked info/exclude, shallow or info directory links while allowing regular or missing exclude files', async () => {

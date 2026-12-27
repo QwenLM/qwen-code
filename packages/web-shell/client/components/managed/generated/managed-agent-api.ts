@@ -3687,18 +3687,18 @@ export interface components {
             workspaceId: string;
             cwdRelative: string;
         }) & ({
-            /** @enum {string} */
+            /** @constant */
             operation: "status";
         } | {
-            /** @enum {string} */
+            /** @constant */
             operation: "diff";
         } | {
-            /** @enum {string} */
+            /** @constant */
             operation: "diffFile";
             /** @description Literal repository-relative file path. */
             path: string;
         } | {
-            /** @enum {string} */
+            /** @constant */
             operation: "log";
             /** @default 0 */
             skip?: number;
@@ -3706,84 +3706,91 @@ export interface components {
             limit?: number;
         });
         WebShellWorkspaceGitReadResponse: {
-            /** @enum {string} */
+            /** @constant */
             operation: "status";
-            data: {
-                /** @enum {integer} */
-                v: 2;
-                branch: string;
-                detached: boolean;
-                hasHead: boolean;
-                staged: number;
-                unstaged: number;
-                untracked: number;
-                conflicted: number;
-                hasUpstream?: boolean;
-                ahead?: number;
-                behind?: number;
-                stashCount?: number;
-                computedAt?: number;
-                /** @enum {string} */
-                operation?: "merge" | "rebase" | "cherry-pick" | "revert" | "bisect";
-            };
+            data: components["schemas"]["WebShellGitStatus"];
         } | {
-            /** @enum {string} */
+            /** @constant */
             operation: "diff";
-            data: {
-                /** @enum {integer} */
-                v: 1;
-                available: boolean;
-                filesCount: number;
-                linesAdded: number;
-                linesRemoved: number;
-                hiddenCount: number;
-                files: {
-                    path: string;
-                    oldPath?: string;
-                    added?: number;
-                    removed?: number;
-                    isBinary: boolean;
-                    isUntracked: boolean;
-                    isDeleted: boolean;
-                    truncated: boolean;
-                }[];
-            };
+            data: components["schemas"]["WebShellGitDiff"];
         } | {
-            /** @enum {string} */
+            /** @constant */
             operation: "diffFile";
-            data: {
-                /** @enum {integer} */
-                v: 1;
-                available: boolean;
-                path: string;
-                truncated?: boolean;
-                hunks: {
-                    oldStart: number;
-                    oldLines: number;
-                    newStart: number;
-                    newLines: number;
-                    lines: string[];
-                }[];
-            };
+            data: components["schemas"]["WebShellGitFileDiff"];
         } | {
-            /** @enum {string} */
+            /** @constant */
             operation: "log";
-            data: {
-                /** @enum {integer} */
-                v: 1;
-                available: boolean;
-                hasMore: boolean;
-                entries: {
-                    sha: string;
-                    shortSha: string;
-                    authorName: string;
-                    authorEmail: string;
-                    authorDate: number;
-                    subject: string;
-                    refs?: string;
-                    parents: string[];
-                }[];
-            };
+            data: components["schemas"]["WebShellGitLog"];
+        };
+        WebShellGitFile: {
+            path: string;
+            oldPath?: string;
+            added?: number;
+            removed?: number;
+            isBinary: boolean;
+            isUntracked: boolean;
+            isDeleted: boolean;
+            truncated: boolean;
+        };
+        WebShellGitHunk: {
+            oldStart: number;
+            oldLines: number;
+            newStart: number;
+            newLines: number;
+            lines: string[];
+        };
+        WebShellGitCommit: {
+            sha: string;
+            shortSha: string;
+            authorName: string;
+            authorEmail: string;
+            authorDate: number;
+            subject: string;
+            refs?: string;
+            parents: string[];
+        };
+        WebShellGitStatus: {
+            /** @constant */
+            v: 2;
+            branch: string;
+            detached: boolean;
+            hasHead: boolean;
+            staged: number;
+            unstaged: number;
+            untracked: number;
+            conflicted: number;
+            hasUpstream?: boolean;
+            ahead?: number;
+            behind?: number;
+            stashCount?: number;
+            computedAt?: number;
+            /** @enum {string} */
+            operation?: "merge" | "rebase" | "cherry-pick" | "revert" | "bisect";
+        };
+        WebShellGitDiff: {
+            /** @constant */
+            v: 1;
+            available: boolean;
+            filesCount: number;
+            linesAdded: number;
+            linesRemoved: number;
+            hiddenCount: number;
+            files: components["schemas"]["WebShellGitFile"][];
+        };
+        WebShellGitFileDiff: {
+            /** @constant */
+            v: 1;
+            available: boolean;
+            path: string;
+            truncated?: boolean;
+            hunks: components["schemas"]["WebShellGitHunk"][];
+        };
+        WebShellGitLog: {
+            /** @constant */
+            v: 1;
+            available: boolean;
+            hasMore: boolean;
+            entries: components["schemas"]["WebShellGitCommit"][];
         };
         WebShellWorkspaceGitHubPrListRequest: {
             workspaceId: string;

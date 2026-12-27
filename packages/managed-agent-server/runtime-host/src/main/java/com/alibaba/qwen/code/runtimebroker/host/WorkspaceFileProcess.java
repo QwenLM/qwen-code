@@ -4,11 +4,13 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFile
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectReader;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -25,6 +27,11 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
     public static final int MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
     public static final int MAX_UPLOAD_REQUEST_BYTES = 12 * 1024 * 1024;
     public static final int MAX_GITHUB_RESPONSE_BYTES = 2 * 1024 * 1024;
+    private static final ObjectReader GIT_JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build().readerForMapOf(Object.class);
     private static volatile Capability cachedCapability;
 
     private record FileIdentity(String configured, Path resolved, Object key, long size,
@@ -57,21 +64,24 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
                 input, Duration.ofSeconds(30), MAX_GITHUB_RESPONSE_BYTES));
     }
 
+    private static Map<String, Object> gitDocument(byte[] bytes) throws IOException {
+        String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        return GIT_JSON.readValue(text);
+    }
+
     public static Map<String, Object> gitResult(HostCommandRunner.Result exchange) {
         byte[] stdout = exchange.stdout();
         if (exchange.exitCode() == 0 && stdout.length <= MAX_GITHUB_RESPONSE_BYTES) {
             try {
-                StandardCharsets.UTF_8.newDecoder()
-                        .onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT)
-                        .decode(ByteBuffer.wrap(stdout));
-                var envelope = JsonCodec.parseObject(stdout, "Workspace Git response");
-                if (envelope.size() == 3 && Integer.valueOf(1).equals(envelope.get("protocolVersion"))
+                var envelope = gitDocument(stdout);
+                if (envelope != null && envelope.size() == 3 && Integer.valueOf(1).equals(envelope.get("protocolVersion"))
                         && Boolean.TRUE.equals(envelope.get("ok"))
                         && envelope.get("result") instanceof Map<?, ?> result) {
-                    return JsonCodec.parseObject(JsonCodec.encode(result), "Workspace Git result");
+                    @SuppressWarnings("unchecked")
+                    var data = (Map<String, Object>) result;
+                    return BrokerValues.immutableMap(data);
                 }
-            } catch (CharacterCodingException | RuntimeException ignored) {
+            } catch (IOException | IllegalArgumentException ignored) {
                 // Fall through to 502 workspace_git_unavailable for malformed, non-UTF-8, or non-finite JSON replies.
             }
         }
@@ -306,13 +316,14 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
             if (help.exitCode() != 0 || help.stdout().length > 65536) {
                 throw unsupported();
             }
-            var document = JsonCodec.parseObject(help.stdout(), "Workspace file capability");
-            if (!Long.valueOf(1).equals(BrokerValues.exactLong(document.get("protocolVersion")))
+            var document = "workspaceGit".equals(capability) ? gitDocument(help.stdout())
+                    : JsonCodec.parseObject(help.stdout(), "Workspace file capability");
+            if (document == null || !Long.valueOf(1).equals(BrokerValues.exactLong(document.get("protocolVersion")))
                     || !(document.get("capabilities") instanceof Map<?, ?> capabilities)
                     || !Long.valueOf(1).equals(BrokerValues.exactLong(capabilities.get(capability)))) {
                 throw unsupported();
             }
-        } catch (RuntimeException error) {
+        } catch (IOException | RuntimeException error) {
             throw unsupported();
         }
     }
