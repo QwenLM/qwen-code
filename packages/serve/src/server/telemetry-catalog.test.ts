@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { registerA2uiActionRoutes } from '../routes/a2ui-action.js';
 import { registerPermissionRoutes } from '../routes/permission.js';
 import { registerSessionCatalogRoutes } from '../routes/session-catalog.js';
+import { registerSessionSwarmRoutes } from '../routes/session-swarm.js';
 import { registerSessionRoutes } from '../routes/session.js';
 import { registerSseEventsRoutes } from '../routes/sse-events.js';
 import { legacySessionTelemetryRoutes } from './telemetry.js';
@@ -73,6 +74,12 @@ describe('legacy session telemetry route drift guard', () => {
       sendBridgeError: vi.fn(),
       sessionShellCommandEnabled: true,
       languageCodes: [],
+    });
+    registerSessionSwarmRoutes(app, {
+      workspaceRegistry: {} as Parameters<
+        typeof registerSessionSwarmRoutes
+      >[1]['workspaceRegistry'],
+      mutate,
     });
     registerPermissionRoutes(app, {
       bridge: {} as Parameters<typeof registerPermissionRoutes>[1]['bridge'],
