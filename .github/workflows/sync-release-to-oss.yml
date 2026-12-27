@@ -11,7 +11,7 @@ on:
         type: 'string'
 
 concurrency:
-  group: 'sync-release-to-oss'
+  group: 'sync-release-to-oss-${{ github.event.release.tag_name || inputs.tag }}'
   cancel-in-progress: false
 
 jobs:
@@ -143,6 +143,12 @@ jobs:
     runs-on: 'ubuntu-latest'
     if: |-
       ${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')) }}
+    # Stable syncs overwrite shared `installation/*` and `latest/VERSION`
+    # paths and verify them immediately after upload. Serialize only stable
+    # sync jobs while keeping skipped and prerelease tags isolated per tag.
+    concurrency:
+      group: "${{ needs.prepare.result == 'success' && needs.prepare.outputs.is_stable == 'true' && 'sync-release-to-oss-stable' || format('sync-release-to-oss-sync-{0}', github.event.release.tag_name || inputs.tag) }}"
+      cancel-in-progress: false
     environment:
       name: 'production-release'
     permissions:

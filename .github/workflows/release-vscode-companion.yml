@@ -31,7 +31,16 @@ on:
         default: false
 
 concurrency:
-  group: '${{ github.workflow }}'
+  group: >-
+    ${{
+      inputs.dry_run && format('release-vscode-companion-dry-{0}', github.run_id) ||
+      format(
+        'release-vscode-companion-{0}',
+        github.event.release.tag_name ||
+        (inputs.version && (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version))) ||
+        inputs.ref
+      )
+    }}
   cancel-in-progress: false
 
 jobs:

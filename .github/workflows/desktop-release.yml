@@ -75,9 +75,10 @@ permissions:
   contents: 'read'
 
 concurrency:
-  # Draft and clobber dispatches both write `desktop-v<version>`, so every
-  # release-writing run shares one group; only verification is isolated.
-  group: "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || 'publish' }}"
+  # Draft, clobber, and release-event runs for the same version all write
+  # `desktop-v<version>`, so normalize the version (with a leading `v`) to
+  # serialize them without letting unrelated release tags cancel each other.
+  group: "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || format('publish-{0}', github.event.release.tag_name || (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version))) }}"
   cancel-in-progress: false
 
 env:
