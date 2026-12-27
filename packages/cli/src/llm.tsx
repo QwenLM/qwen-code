@@ -39,7 +39,6 @@ import {
   PRIVATE_EXTERNAL_TOOL_GUARD_ENV,
   PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV,
 } from '@qwen-code/acp-bridge/externalToolGuard';
-import { createHash } from 'node:crypto';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -49,6 +48,7 @@ import { validateAuthMethod } from './config/auth.js';
 import * as cliConfig from './config/config.js';
 import {
   processBootLoaderEnv,
+  REPORTED_MIGRATIONS_ENV,
   scrubAndReportInheritedLoaderEnv,
 } from './config/shared-env-keys.js';
 import { QWEN_CODE_SERVE_ENV } from './config/acp-channel-fallback.js';
@@ -117,6 +117,7 @@ import {
 } from './utils/relaunch.js';
 import { start_sandbox } from '@qwen-code/serve/sandbox.js';
 import { getStartupWarnings } from './utils/startupWarnings.js';
+import { StartupDiagnostics } from './config/startup-diagnostics.js';
 import { getUserStartupWarnings } from './utils/userStartupWarnings.js';
 import { getInterruptedWorkflowRunsNotice } from './utils/interrupted-workflow-runs.js';
 import { initializeWarningHandler } from './utils/warningHandler.js';
@@ -445,9 +446,17 @@ function installInteractiveSignalHandlers(wasRaw: boolean): () => void {
 
 export { persistRunUsageOnExit };
 
-const REPORTED_MIGRATIONS_ENV = 'QWEN_CODE_PRIVATE_REPORTED_MIGRATIONS';
-
 export async function main() {
+  const diagnostics = new StartupDiagnostics();
+  try {
+    await runCli(diagnostics);
+  } catch (error) {
+    diagnostics.flushSettings();
+    throw error;
+  }
+}
+
+async function runCli(diagnostics: StartupDiagnostics) {
   profileCheckpoint('main_entry');
   // First thing, before any child can be spawned: an inherited messaging
   // address/token names the ANCESTOR's inbox, and handing that pair on
@@ -613,6 +622,10 @@ export async function main() {
     settings = loadSettings();
   }
   markAcpStartup('settingsLoadEnd');
+  // Settings loads must never supply launcher provenance.
+  delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
+  delete process.env[REPORTED_MIGRATIONS_ENV];
+  const migrationEnv = diagnostics.loaded(settings, reportedMigrations);
   const executionSandboxSettings = validateExecutionSandboxSelection(
     settings.merged,
     argv,
@@ -628,11 +641,6 @@ export async function main() {
       'tools.executionSandbox does not yet support worktree management, LSP, MCP or extensions.',
     );
   }
-  // A user-level .env or settings reload may have reintroduced the marker;
-  // the accepted value already lives in immutable local state.
-  delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
-  delete process.env[REPORTED_MIGRATIONS_ENV];
-
   // Propagate corruption state to child process via env vars so
   // relaunchAppInChildProcess() doesn't lose the marker.
   if (settings.corruptedPath) {
@@ -643,35 +651,11 @@ export async function main() {
   // Performance checkpoint
   profileCheckpoint('after_load_settings');
 
-  const emittedStartupWarnings = new Set<string>();
-  const writeStartupWarnings = (warnings: readonly string[]) => {
-    for (const warning of warnings) {
-      if (emittedStartupWarnings.has(warning)) continue;
-      emittedStartupWarnings.add(warning);
-      writeStderrLine(warning);
-    }
-  };
-  // A migration can rename a file before the child reads it. Pass only
-  // fingerprints so the child can still report new warnings without
-  // putting paths or other diagnostic text in its environment.
-  const migrations = getSettingsWarnings(settings, { migrationOnly: true });
-  const migrationIds = migrations.map((warning) => {
-    const id = createHash('sha256').update(warning).digest('base64url');
-    if (reportedMigrations.has(id)) emittedStartupWarnings.add(warning);
-    return id;
-  });
-  const relaunchChildEnv = migrationIds.length
-    ? {
-        ...privateAcpChildEnv,
-        [REPORTED_MIGRATIONS_ENV]: migrationIds.join(','),
-      }
+  const relaunchChildEnv = migrationEnv
+    ? { ...privateAcpChildEnv, ...migrationEnv }
     : privateAcpChildEnv;
   const pipedInteractive = argv.promptInteractive && !process.stdin.isTTY;
-  writeStartupWarnings(
-    argv.listExtensions || pipedInteractive
-      ? getSettingsWarnings(settings)
-      : migrations,
-  );
+  if (argv.listExtensions || pipedInteractive) diagnostics.flushSettings();
   // Corruption notification no longer goes through migrationWarnings —
   // check corruptedPath directly to keep stderr visible in relaunch.
   if (settings.corruptedPath) {
@@ -762,17 +746,7 @@ export async function main() {
       );
       return shouldRelaunch ? updateCompleteExitCode : 0;
     };
-    async function withSandboxWarnings<T>(step: () => Promise<T>): Promise<T> {
-      try {
-        return await step();
-      } catch (error) {
-        writeStartupWarnings(getSettingsWarnings(settings));
-        throw error;
-      }
-    }
-    const sandboxConfig = await withSandboxWarnings(() =>
-      loadSandboxConfig(settings.merged, argv),
-    );
+    const sandboxConfig = await loadSandboxConfig(settings.merged, argv);
     const npmBunHandoff = selectNpmBunHandoff({
       interactive:
         isInteractiveInvocation(argv) && Boolean(process.stdout.isTTY),
@@ -817,31 +791,29 @@ export async function main() {
     // another way to decouple refreshAuth from requiring a config.
 
     if (sandboxConfig) {
-      const partialConfig = await withSandboxWarnings(() =>
-        loadCliConfig(
-          settings.merged,
-          argv,
-          undefined,
-          [],
-          // Pass separated hooks for proper source attribution
-          getSeparatedHookSettings(settings),
-          buildDisabledSkillNamesProvider(settings),
-          undefined,
-          undefined,
-          undefined,
-          {
-            lspDisabled: true,
-            ...(privateAcpParentCapability === undefined
-              ? {
-                  workflowAncestorTrustProvider:
-                    createLocalWorkflowAncestorTrustProvider(
-                      getOperatorTrustSettings(settings),
-                    ),
-                }
-              : {}),
-          },
-          buildEnabledSkillNamesProvider(settings),
-        ),
+      const partialConfig = await loadCliConfig(
+        settings.merged,
+        argv,
+        undefined,
+        [],
+        // Pass separated hooks for proper source attribution
+        getSeparatedHookSettings(settings),
+        buildDisabledSkillNamesProvider(settings),
+        undefined,
+        undefined,
+        undefined,
+        {
+          lspDisabled: true,
+          ...(privateAcpParentCapability === undefined
+            ? {
+                workflowAncestorTrustProvider:
+                  createLocalWorkflowAncestorTrustProvider(
+                    getOperatorTrustSettings(settings),
+                  ),
+              }
+            : {}),
+        },
+        buildEnabledSkillNamesProvider(settings),
       );
 
       if (!settings.merged.security?.auth?.useExternal) {
@@ -859,7 +831,7 @@ export async function main() {
             await partialConfig.refreshAuth(authType);
           }
         } catch (err) {
-          writeStartupWarnings(getSettingsWarnings(settings));
+          diagnostics.flushSettings();
           writeStderrLine(`Error authenticating: ${err}`);
           process.exit(1);
         }
@@ -958,26 +930,23 @@ export async function main() {
           SettingScope.System,
           SettingScope.SystemDefaults,
         ]) {
-          writeStartupWarnings(
-            getHookTimeoutWarnings(settings.forScope(scope)),
-          );
+          diagnostics.write(getHookTimeoutWarnings(settings.forScope(scope)));
         }
       }
 
       await relaunchOnExitCode(
         () =>
-          withSandboxWarnings(() =>
-            start_sandbox(
-              sandboxConfig,
-              memoryArgs,
-              partialConfig,
-              sandboxArgs,
-              relaunchChildEnv,
-              standbyBind ? { forwardStdin: true } : undefined,
-            ),
+          start_sandbox(
+            sandboxConfig,
+            memoryArgs,
+            partialConfig,
+            sandboxArgs,
+            relaunchChildEnv,
+            standbyBind ? { forwardStdin: true } : undefined,
           ),
         {
           onUpdateRelaunch,
+          onLaunchError: diagnostics.flushSettings,
         },
       );
       process.exit(0);
@@ -995,7 +964,7 @@ export async function main() {
       // Nothing to add to this process's flags, and no env-file values that
       // already-loaded modules missed, so a relaunch would only load the whole
       // CLI a second time. Restarts re-exec in place instead.
-      superviseInProcess(onUpdateRelaunch);
+      superviseInProcess(onUpdateRelaunch, migrationEnv);
     } else {
       // Interactive and streaming modes keep a supervisor for in-session
       // restarts. A one-shot prompt can replace this already-loaded process.
@@ -1009,6 +978,7 @@ export async function main() {
         },
         environmentChangedSinceBoot: hasLoadedEnvironmentValues(),
         onUpdateRelaunch,
+        onLaunchError: diagnostics.flushSettings,
         replaceProcess:
           !isAcpMode &&
           argv.inputFormat !== InputFormat.STREAM_JSON &&
@@ -1022,7 +992,7 @@ export async function main() {
 
   // The supervisor has handed off at this point. Emit settings diagnostics
   // here even for ACP and other commands that skip UI initialization.
-  writeStartupWarnings(getSettingsWarnings(settings));
+  diagnostics.flushSettings();
 
   if (isAcpMode && process.env[QWEN_CODE_SERVE_ENV] === '1') {
     // A daemon-spawned ACP child hosts sessions for arbitrary workspaces.
@@ -1569,7 +1539,7 @@ export async function main() {
     // unaware that their settings were reset. Writing to stderr before
     // the TUI takes over ensures the message is visible in the terminal
     // scrollback. In non-interactive mode this is the *only* channel.
-    writeStartupWarnings(startupWarnings);
+    diagnostics.write(startupWarnings);
 
     // Render UI, passing necessary config values. Check that there is no command line question.
     profileCheckpoint('before_render');
@@ -1739,7 +1709,7 @@ export async function main() {
     if (inputFormat !== InputFormat.STREAM_JSON) {
       profileCheckpoint('config_initialize_start');
       await config.initialize();
-      writeStartupWarnings(config.getWarnings());
+      diagnostics.write(config.getWarnings());
       profileCheckpoint('config_initialize_end');
 
       // Non-interactive paths feed a prompt to the model immediately after

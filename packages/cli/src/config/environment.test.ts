@@ -26,7 +26,10 @@ import {
   LoadedHookApprovals,
   type ProjectHooksApproval,
 } from './hook-approvals.js';
-import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from './shared-env-keys.js';
+import {
+  PRIVATE_RELAUNCH_ENV_PROVENANCE,
+  REPORTED_MIGRATIONS_ENV,
+} from './shared-env-keys.js';
 import {
   NPM_RUNTIME_CONTEXT,
   RELAUNCH_SUPERVISED_ENV,
@@ -119,6 +122,8 @@ const TRACKED_ENV = [
   'QWEN_HOME',
   PRIVATE_RELAUNCH_ENV_PROVENANCE,
   PRIVATE_RELAUNCH_ENV_PROVENANCE.toLowerCase(),
+  REPORTED_MIGRATIONS_ENV,
+  REPORTED_MIGRATIONS_ENV.toLowerCase(),
   RELAUNCH_SUPERVISED_ENV,
   NPM_RUNTIME_CONTEXT,
   NPM_RUNTIME_CONTEXT.toLowerCase(),
@@ -543,27 +548,31 @@ describe('relaunch environment provenance', () => {
   });
 
   it.each(['project .env', 'home .env', 'settings.env'])(
-    'never sets the relaunch supervision marker from %s',
+    'never sets private supervision or migration markers from %s',
     (source) => {
       const workspace = makeWorkspace();
       const settings = testSettings({ advanced: { excludedEnvVars: [] } });
+      const markers = [
+        RELAUNCH_SUPERVISED_ENV,
+        REPORTED_MIGRATIONS_ENV,
+        REPORTED_MIGRATIONS_ENV.toLowerCase(),
+      ];
       if (source === 'settings.env') {
-        settings.env = { [RELAUNCH_SUPERVISED_ENV]: '1' };
+        settings.env = Object.fromEntries(markers.map((key) => [key, '1']));
       } else {
         fs.writeFileSync(
           path.join(source === 'home .env' ? os.homedir() : workspace, '.env'),
-          `${RELAUNCH_SUPERVISED_ENV}=1\n`,
+          markers.map((key) => `${key}=1\n`).join(''),
         );
       }
       loadEnvironment(settings, workspace);
-      expect(process.env[RELAUNCH_SUPERVISED_ENV]).toBeUndefined();
+      for (const key of markers) expect(process.env[key]).toBeUndefined();
       reloadEnvironment(settings, workspace);
-      expect(process.env[RELAUNCH_SUPERVISED_ENV]).toBeUndefined();
-      expect(
-        buildRuntimeEnvironment(settings, workspace, {}).effectiveEnv[
-          RELAUNCH_SUPERVISED_ENV
-        ],
-      ).toBeUndefined();
+      const { effectiveEnv } = buildRuntimeEnvironment(settings, workspace, {});
+      for (const key of markers) {
+        expect(process.env[key]).toBeUndefined();
+        expect(effectiveEnv[key]).toBeUndefined();
+      }
     },
   );
 

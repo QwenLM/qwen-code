@@ -139,13 +139,29 @@ describe('relaunchOnExitCode', () => {
   it('should handle runner errors', async () => {
     const error = new Error('Runner failed');
     const runner = vi.fn().mockRejectedValue(error);
+    const onLaunchError = vi.fn();
 
-    await expect(relaunchOnExitCode(runner)).rejects.toThrow(
+    await expect(relaunchOnExitCode(runner, { onLaunchError })).rejects.toThrow(
       'PROCESS_EXIT_CALLED',
     );
 
+    expect(onLaunchError).toHaveBeenCalledOnce();
     expect(runner).toHaveBeenCalledTimes(1);
     expect(stdinResumeSpy).toHaveBeenCalled();
+    expect(processExitSpy).toHaveBeenCalledWith(1);
+  });
+
+  it('does not repeat launch diagnostics after a child has already run', async () => {
+    const runner = vi
+      .fn()
+      .mockResolvedValueOnce(RELAUNCH_EXIT_CODE)
+      .mockRejectedValueOnce(new Error('restart failed'));
+    const onLaunchError = vi.fn();
+    await expect(relaunchOnExitCode(runner, { onLaunchError })).rejects.toThrow(
+      'PROCESS_EXIT_CALLED',
+    );
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(onLaunchError).not.toHaveBeenCalled();
     expect(processExitSpy).toHaveBeenCalledWith(1);
   });
 });
@@ -306,14 +322,17 @@ describe('relaunchAppInChildProcess', () => {
         if (failure === 'spawn') throw new Error('spawn failed');
         return child;
       });
+      const onLaunchError = vi.fn();
       const promise = relaunchAppInChildProcess([], [], {
         interpreter: { command: '/installed/bun', runtime: 'bun' },
+        onLaunchError,
         afterSpawn: () => {
           if (failure === 'afterSpawn') throw new Error('afterSpawn failed');
         },
       });
       if (failure === 'error') child.emit('error', new Error('spawn error'));
       await expect(promise).rejects.toThrow('PROCESS_EXIT_CALLED');
+      expect(onLaunchError).toHaveBeenCalledOnce();
       expect(process.listeners('SIGINT')).toEqual(before);
       if (failure === 'afterSpawn') expect(child.kill).toHaveBeenCalledOnce();
     },

@@ -24,6 +24,7 @@ export const DEFAULT_EXCLUDED_ENV_VARS = ['DEBUG', 'DEBUG_MODE'];
 
 export const ENV_CORRUPTED_PATH = 'QWEN_CODE_SETTINGS_CORRUPTED_PATH';
 export const ENV_WAS_RECOVERED = 'QWEN_CODE_SETTINGS_WAS_RECOVERED';
+export const REPORTED_MIGRATIONS_ENV = 'QWEN_CODE_PRIVATE_REPORTED_MIGRATIONS';
 
 // Retired switches nothing reads. Loading one from any `.env` file, the
 // home-level ones included, or from `settings.env` would only relaunch the
@@ -359,6 +360,7 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // unbound-durable-task skip onto sessions the contract does not cover).
   PRIVATE_CONVERSATIONS_RUNTIME_ENV,
   PRIVATE_RELAUNCH_ENV_PROVENANCE,
+  REPORTED_MIGRATIONS_ENV,
   // Only a relaunch supervisor marks its child; a forged marker would make a
   // piped, one-shot run exit as if its supervisor had gone.
   RELAUNCH_SUPERVISED_ENV,
@@ -430,6 +432,7 @@ export function isRetiredEnvKey(key: string): boolean {
 const PRIVATE_PROVENANCE_ENV_KEYS: ReadonlySet<string> = new Set([
   PRIVATE_CONVERSATIONS_RUNTIME_ENV.toLowerCase(),
   PRIVATE_RELAUNCH_ENV_PROVENANCE.toLowerCase(),
+  REPORTED_MIGRATIONS_ENV.toLowerCase(),
   RELAUNCH_SUPERVISED_ENV.toLowerCase(),
   NPM_RUNTIME_CONTEXT.toLowerCase(),
   'sandbox',

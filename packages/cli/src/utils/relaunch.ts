@@ -35,6 +35,8 @@ const ORPHAN_GRACE_MS = 120_000;
 interface RelaunchOptions {
   interpreter?: JsInterpreterCommand;
   afterSpawn?: () => void;
+  /** Flush pending launcher diagnostics if no child has returned an exit code. */
+  onLaunchError?: () => void;
   childEnv?: Readonly<Record<string, string>>;
   onUpdateRelaunch?: (relaunchOnFailure: boolean) => Promise<number> | number;
   replaceProcess?: boolean;
@@ -48,11 +50,13 @@ interface RelaunchOptions {
 
 export async function relaunchOnExitCode(
   runner: () => Promise<number>,
-  options?: Pick<RelaunchOptions, 'onUpdateRelaunch'>,
+  options?: Pick<RelaunchOptions, 'onUpdateRelaunch' | 'onLaunchError'>,
 ) {
+  let childCompleted = false;
   while (true) {
     try {
       const exitCode = await runner();
+      childCompleted = true;
 
       if (exitCode === UPDATE_RELAUNCH_EXIT_CODE && options?.onUpdateRelaunch) {
         const updatedExitCode = await options.onUpdateRelaunch(true);
@@ -64,6 +68,7 @@ export async function relaunchOnExitCode(
       }
     } catch (error) {
       process.stdin.resume();
+      if (!childCompleted) options?.onLaunchError?.();
       writeStderrLine('Fatal error: Failed to relaunch the CLI process.');
       writeStderrLine(error instanceof Error ? error.message : String(error));
       process.exit(1);

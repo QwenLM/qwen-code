@@ -1804,15 +1804,24 @@ describe('llm.tsx main function', () => {
         } as never);
 
         let route: 'in-process' | boolean | undefined;
+        const stopAtHandoff = (env?: Readonly<Record<string, string>>) => {
+          expect(env?.['QWEN_CODE_PRIVATE_REPORTED_MIGRATIONS']).toMatch(
+            /^[\w-]{43}$/,
+          );
+          expect(mockWriteStderrLine).not.toHaveBeenCalledWith(
+            expect.stringContaining(timeoutKey),
+          );
+          throw new Error('stop after routing check');
+        };
         vi.mocked(relaunchAppInChildProcess).mockImplementation(
           async (_memoryArgs, _extraArgs, options) => {
             route = options?.replaceProcess;
-            throw new Error('stop after routing check');
+            stopAtHandoff(options?.childEnv);
           },
         );
-        vi.mocked(superviseInProcess).mockImplementation(() => {
+        vi.mocked(superviseInProcess).mockImplementation((_, env) => {
           route = 'in-process';
-          throw new Error('stop after routing check');
+          stopAtHandoff(env);
         });
 
         mockWriteStderrLine.mockClear();
@@ -1831,9 +1840,7 @@ describe('llm.tsx main function', () => {
         expect(mockWriteStderrLine).toHaveBeenCalledWith(
           'Warning: migrated settings',
         );
-        expect(mockWriteStderrLine).not.toHaveBeenCalledWith(
-          expect.stringContaining(timeoutKey),
-        );
+        expectOneHookWarning();
         expect(route).toBe(expected);
       },
     );
@@ -2855,6 +2862,7 @@ describe('llm.tsx main function', () => {
 
     expect(start_sandbox).toHaveBeenCalledOnce();
     expect(relaunchOnExitCode).toHaveBeenCalledWith(expect.any(Function), {
+      onLaunchError: expect.any(Function),
       onUpdateRelaunch: expect.any(Function),
     });
     return vi.mocked(start_sandbox).mock.calls[0]![3]!;

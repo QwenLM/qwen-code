@@ -9,6 +9,7 @@ import type { Config } from '@qwen-code/qwen-code-core';
 import { start_sandbox } from '@qwen-code/serve/sandbox.js';
 import { type CliArgs, loadCliConfig } from './config/config.js';
 import { parseArguments } from './config/parse-arguments.js';
+import { REPORTED_MIGRATIONS_ENV } from './config/shared-env-keys.js';
 import { loadSandboxConfig } from './config/sandboxConfig.js';
 import {
   LoadedSettings,
@@ -17,6 +18,7 @@ import {
   type SettingsFile,
 } from './config/settings.js';
 import { main } from './llm.js';
+import { cleanupCheckpoints } from './utils/cleanup.js';
 import { relaunchAppInChildProcess } from './utils/relaunch.js';
 import { writeStderrLine } from './utils/stdioHelpers.js';
 
@@ -83,6 +85,7 @@ beforeEach(() => {
   delete process.env['QWEN_CODE_SIMPLE'];
   delete process.env['SANDBOX'];
   delete process.env['QWEN_SANDBOX_IMAGE'];
+  delete process.env[REPORTED_MIGRATIONS_ENV];
   Object.defineProperty(process.stdin, 'isTTY', {
     value: false,
     configurable: true,
@@ -152,7 +155,7 @@ it.each(['piped prompt', 'sandbox auth failure'])(
   },
 );
 
-function expectAllWarningsOnce() {
+function expectAllWarningsOnce(migrationCount = 1) {
   expect(warnings()).toHaveLength(4);
   for (const scope of Object.values(SettingScope)) {
     expect(warnings()).toContainEqual(
@@ -163,8 +166,23 @@ function expectAllWarningsOnce() {
     vi
       .mocked(writeStderrLine)
       .mock.calls.filter(([line]) => line === 'Warning: migrated settings'),
-  ).toHaveLength(1);
+  ).toHaveLength(migrationCount);
 }
+
+it('reports settings before rejecting the execution sandbox selection', async () => {
+  process.env['QWEN_SANDBOX'] = 'bwrap';
+  await expect(main()).rejects.toThrow('Whole-CLI bwrap has been removed');
+  expect(loadSandboxConfig).not.toHaveBeenCalled();
+  expectAllWarningsOnce();
+});
+
+it('preserves the original error if a preflight step fails', async () => {
+  const error = new Error('checkpoint cleanup failed');
+  vi.mocked(cleanupCheckpoints).mockRejectedValueOnce(error);
+  await expect(main()).rejects.toBe(error);
+  expect(loadSandboxConfig).not.toHaveBeenCalled();
+  expectAllWarningsOnce();
+});
 
 it.each(['sandbox config', 'CLI config', 'sandbox launch'])(
   'flushes warnings before propagating a %s failure',
@@ -188,17 +206,18 @@ it.each(['sandbox config', 'CLI config', 'sandbox launch'])(
 
 it('only skips migrations already reported by the supervising parent', async () => {
   vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
-  vi.mocked(relaunchAppInChildProcess).mockRejectedValueOnce(
-    new Error('handoff'),
-  );
+  vi.mocked(relaunchAppInChildProcess).mockImplementationOnce(async () => {
+    expect(warnings()).toHaveLength(0);
+    throw new Error('handoff');
+  });
   await expect(main()).rejects.toThrow('handoff');
-  expect(writeStderrLine).toHaveBeenCalledWith('Warning: migrated settings');
-  expect(warnings()).toHaveLength(0);
+  expectAllWarningsOnce();
 
   const [, , options] = vi.mocked(relaunchAppInChildProcess).mock.calls[0];
-  const marker = 'QWEN_CODE_PRIVATE_REPORTED_MIGRATIONS';
+  const marker = REPORTED_MIGRATIONS_ENV;
   expect(options?.childEnv?.[marker]).toBeTruthy();
   expect(options?.childEnv?.[marker]).not.toContain('migrated settings');
+  vi.mocked(writeStderrLine).mockClear();
   Object.assign(process.env, options?.childEnv);
   process.env['QWEN_CODE_NO_RELAUNCH'] = 'true';
   migrationWarnings.push('child migration');
@@ -206,7 +225,7 @@ it('only skips migrations already reported by the supervising parent', async () 
   await expect(main()).rejects.toThrow('stop');
   expect(process.env[marker]).toBeUndefined();
   expect(writeStderrLine).toHaveBeenCalledWith('Warning: child migration');
-  expectAllWarningsOnce();
+  expectAllWarningsOnce(0);
 });
 
 it('reports migrations when the user opts out of relaunch', async () => {
@@ -223,7 +242,9 @@ it.each(['docker', 'podman', 'sandbox-exec'] as const)(
       command,
       image: 'fixture',
     });
-    vi.mocked(start_sandbox).mockImplementationOnce(async () => {
+    vi.mocked(start_sandbox).mockImplementationOnce(async (...args) => {
+      expect(args[4]?.[REPORTED_MIGRATIONS_ENV]).toMatch(/^[\w-]{43}$/);
+      expect(process.env[REPORTED_MIGRATIONS_ENV]).toBeUndefined();
       expect(warnings()).toEqual(
         command === 'sandbox-exec'
           ? []
@@ -238,3 +259,32 @@ it.each(['docker', 'podman', 'sandbox-exec'] as const)(
     expect(start_sandbox).toHaveBeenCalledOnce();
   },
 );
+
+it('scrubs reintroduced markers after settings and sandbox authentication', async () => {
+  const settings = loadSettings();
+  migrationWarnings.length = 0;
+  vi.mocked(loadSettings).mockImplementationOnce(() => {
+    process.env[REPORTED_MIGRATIONS_ENV] = 'from-settings';
+    return settings;
+  });
+  vi.mocked(loadSandboxConfig).mockImplementationOnce(async () => {
+    expect(process.env[REPORTED_MIGRATIONS_ENV]).toBeUndefined();
+    return { command: 'sandbox-exec', image: 'fixture' };
+  });
+  vi.mocked(loadCliConfig).mockResolvedValueOnce({
+    getModelsConfig: () => ({
+      getCurrentAuthType: () => {
+        process.env[REPORTED_MIGRATIONS_ENV] = 'from-auth';
+        return null;
+      },
+    }),
+    getSessionId: () => undefined,
+  } as unknown as Config);
+  vi.mocked(start_sandbox).mockImplementationOnce(async (...args) => {
+    expect(process.env[REPORTED_MIGRATIONS_ENV]).toBeUndefined();
+    expect(args[4]?.[REPORTED_MIGRATIONS_ENV]).toBeUndefined();
+    return 0;
+  });
+  await expect(main()).rejects.toThrow('exit 0');
+  expect(start_sandbox).toHaveBeenCalledOnce();
+});

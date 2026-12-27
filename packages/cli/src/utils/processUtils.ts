@@ -57,7 +57,7 @@ type UpdateRelaunchHandler = (
 ) => Promise<number> | number;
 
 let inProcessUpdateRelaunch: UpdateRelaunchHandler | undefined;
-let supervisedInProcess = false;
+let inProcessRestartEnv: Readonly<Record<string, string>> | undefined;
 let updateOnExitRequested = false;
 let updatingOnExit = false;
 
@@ -65,9 +65,12 @@ let updatingOnExit = false;
  * Marks this process as running without a supervising parent: restarts
  * re-exec this process in place and updates run here instead of in a parent.
  */
-export function superviseInProcess(onUpdateRelaunch: UpdateRelaunchHandler) {
-  supervisedInProcess = true;
+export function superviseInProcess(
+  onUpdateRelaunch: UpdateRelaunchHandler,
+  restartEnv?: Readonly<Record<string, string>>,
+) {
   inProcessUpdateRelaunch = onUpdateRelaunch;
+  inProcessRestartEnv = restartEnv;
 }
 
 /**
@@ -91,17 +94,26 @@ export async function relaunchApp(): Promise<void> {
   await runExitCleanup();
   // Read loosely: some workspaces' @types/node predate process.execve.
   const proc = process as typeof process & {
-    execve?: (file: string, args: string[]) => never;
+    execve?: (file: string, args: string[], env?: NodeJS.ProcessEnv) => never;
   };
-  if (supervisedInProcess && proc.execve) {
-    proc.execve(process.execPath, [
+  if (inProcessUpdateRelaunch && proc.execve) {
+    const args = [
       process.execPath,
       ...cliInvocationArgs(
         getRelaunchExecArgv(),
         process.argv[1]!,
         process.argv.slice(2),
       ),
-    ]);
+    ];
+    // Keep private restart markers out of the running session and its tools.
+    if (inProcessRestartEnv) {
+      proc.execve(process.execPath, args, {
+        ...process.env,
+        ...inProcessRestartEnv,
+      });
+    } else {
+      proc.execve(process.execPath, args);
+    }
   }
   process.exit(RELAUNCH_EXIT_CODE);
 }
