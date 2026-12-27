@@ -2,17 +2,19 @@
 
 [English](managed-workspace-git.md) | [简体中文](managed-workspace-git.zh-CN.md)
 
-G0 · 2026-12-27 · Proposed, interfaces frozen for parallel PRs; not shipped.
+2026-12-27 · Proposed in [#22682](https://github.com/QwenLM/qwen-code/pull/22682), not yet shipped. G0 is the design baseline for the four parallel PRs. It freezes the HTTP and worker protocols, checkout isolation and credential boundaries. Internal signatures are implementation guidance.
 
 ## Scope and precedent
 
-Show the current branch, status, working tree versus HEAD (including untracked files), per-file hunks and HEAD history for a Managed Workspace or Session. No clone, network Git, branch switching, index or repository writes. Credential management is separate.
+Users need to inspect the selected Managed Workspace or Session without seeing its parent checkout or supplying credentials. A–C show the current branch, status, working tree versus HEAD (including untracked files), per-file hunks and HEAD history. Git reads never clone, contact a remote, switch branches or write the index or repository. D also provides a separate dialog to manage the existing Workspace GitHub token. It only writes credential settings.
 
-Under `packages/serve/src/routes/`, `workspace-git.ts`, `workspace-git-diff.ts` and `workspace-git-log.ts` serve GET `/workspace/git` and `/workspaces/:workspace/git` for status; append `/diff`, `/diff/file` or `/log` for the other reads. Reuse their data, not their runtime selection, caches or HTTP handlers. Managed must authorize the selection before running Git where the files live.
+Under `packages/serve/src/routes/`, `workspace-git.ts`, `workspace-git-diff.ts` and `workspace-git-log.ts` serve GET `/workspace/git` and `/workspaces/:workspace/git` for status. Append `/diff`, `/diff/file` or `/log` for the other reads.
+
+Those handlers select a daemon runtime and use its local state. Managed must authorize the tenant and actor against a persisted binding, and the checkout may be on an SSH host. A single POST follows the Managed file API and lets all four operations share the same scope checks. A dedicated `git` worker request runs where the files live without starting a daemon, sharing its caches or inheriting GitHub authentication.
 
 ## Frozen read contract
 
-POST `/api/agent/web-shell/v1/workspaces/git/read` with JSON `Locator & Query`; HTTP 200 returns `Result` directly. Example: `{"sessionId":"s1","operation":"diffFile","path":"src/a.ts"}`. The following are structural contracts, not a new shared package. Import daemon types **type-only** from `@qwen-code/sdk/daemon` (definitions in `packages/sdk-typescript/src/daemon/types.ts`).
+POST `/api/agent/web-shell/v1/workspaces/git/read` with JSON `Locator & Query`, for example `{"sessionId":"s1","operation":"diffFile","path":"src/a.ts"}`. HTTP 200 returns `Result` directly. Use structural types without a new shared package. Import daemon types **type-only** from `@qwen-code/sdk/daemon` (definitions in `packages/sdk-typescript/src/daemon/types.ts`).
 
 ```ts
 type Locator =
@@ -24,8 +26,21 @@ type Query =
   | { operation: 'diffFile'; path: string }
   | { operation: 'log'; skip?: number; limit?: number };
 type Public<T> = Omit<T, 'workspaceCwd' | 'worktreeSupported'>;
+type Status = Pick<
+  DaemonWorkspaceGitStatus,
+  'hasUpstream' | 'ahead' | 'behind' | 'stashCount' | 'operation' | 'computedAt'
+> & {
+  v: 2;
+  branch: string;
+  detached: boolean;
+  hasHead: boolean;
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  conflicted: number;
+};
 type Result =
-  | { operation: 'status'; data: Public<DaemonWorkspaceGitStatus> }
+  | { operation: 'status'; data: Status }
   | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
   | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
   | { operation: 'log'; data: Public<DaemonGitLog> };
@@ -33,7 +48,9 @@ type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 ```
 
 - Exactly one locator (`.` for workspace root); reject unknown, mixed, null or operation-inapplicable fields. `path` is a nonempty literal repo-relative slash path; reject absolute/drive paths, backslashes, NUL, empty, `.` or `..` segments and symlink escapes. Log integers: `skip` 0–10000 (default 0), `limit` 1–200 (default 50); advance by returned entries while `hasMore` and within bounds.
-- Match the operation. Status `v: 2`: require `branch`, `detached`, `hasHead`, `staged`, `unstaged`, `untracked`, `conflicted`; detached shows short SHA. Others `v: 1`: retain SDK totals, `hiddenCount`, truncation and pagination semantics. Unborn: named branch, `hasHead:false`, unavailable diff and log. Unavailable means `available:false`, empty arrays, zero totals and `hasMore:false` where applicable; also use for unchanged/binary hunks. Never turn failures into clean results.
+- Match the requested operation. Managed reuses SDK data shapes with the following rules. For an authorized ordinary directory with no repository, `status`, `diff`, `diffFile` and `log` all return HTTP 409 `workspace_git_not_repository`. This lets the UI distinguish a non-repository from a valid checkout with no diff. Never return `branch:null` or `available:false` for a non-repository. A missing expected Session worktree is a scope failure.
+- Successful `status` requires `v: 2`, a nonempty branch name or detached short SHA, `detached`, `hasHead` and all four counts. Only the six fields selected by `Pick` are optional. Omit them when unknown and reject extra fields.
+- Other successes use `v: 1` with SDK totals, `hiddenCount`, truncation and pagination. Within a valid repository, an unborn HEAD yields a named branch with `hasHead:false` and unavailable `diff`, `diffFile` and `log`. During a merge, rebase, cherry-pick or revert in progress, `diff` and `diffFile` are unavailable as in the daemon. Unchanged, binary and rename-only files have unavailable hunks. Unavailable results use `available:false`, empty arrays, zero totals and `hasMore:false` where applicable. Never turn execution failures into successful responses.
 - HTTP failures use `{error:{code,message}}` plus existing trace metadata. Preserve Managed auth, feature and scope errors (including 404 `session_not_found`, 409 `workspace_file_scope_changed`). New mapping: 400 `invalid_request`; 409 `workspace_git_unsupported` (storage/capability), `workspace_git_scope_invalid` (invalid checkout), `workspace_git_not_repository` (ordinary non-repo); 502 `workspace_git_unavailable` (execution, timeout, overflow, malformed reply); 503 `workspace_files_busy`. No raw stderr, absolute host metadata or credentials in diagnostics.
 
 ## A — shared reader
@@ -41,6 +58,8 @@ type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 `packages/serve/src/workspace-git-read.ts` exports `Query`, `Result`, `GitReader`, `readWorkspaceGit: GitReader`. Input is a verified absolute checkout root, never a locator. Reject with `Error` carrying `code` (`invalid_request`, `workspace_git_not_repository`, `workspace_git_unavailable`). Reuse `packages/core/src/utils/gitDiff.ts` (`getGitWorkingTreeStatus`, `fetchGitDiff`, `fetchGitDiffHunksForFile`, `fetchGitLog`) and daemon projections where safe; otherwise reuse parsers with guarded execution. No daemon startup or route changes.
 
 Use fixed argv, literal paths, bounded reads and a clean environment; disable optional locks, prompts, lazy fetch, external diff, textconv, hooks and executable filters. Reject unsafe configurations rather than executing helpers. Never read reserved `.qwen-managed-worktrees` content from the parent checkout. No secrets or credential lookup.
+
+`diffFile` accepts only the current `path`. Resolve renames inside the verified checkout using the same detection as `diff`. For a rename, validate the derived `oldPath` under the same path and scope rules and pass both literal paths after `git diff -M HEAD --`. Restricting Git to the new path alone makes the whole file appear added. Return only the requested file’s hunks.
 
 ## B — authorization and worker
 
@@ -64,9 +83,11 @@ Reuse POST `/api/agent/web-shell/v1/workspaces/github/credentials/` + `status` (
 
 ## Integration and acceptance
 
+The main risk is drift between independently built readers, validators and UI types. At integration, compare the same requests and expected responses across the reader, both transports, OpenAPI and the Web Shell client.
+
 A/B/C/D each branch from G0, build alone, and import no sibling changes. Test doubles only in tests. B must not advertise support before wiring; missing capability returns unsupported. Only integration replaces B's local types with A's, binds `readWorkspaceGit` in `packages/serve/src/managed-runtime-bootstrap.ts`, verifies SSH markers before/after, advertises capability and mounts C/D in the Managed host. No dummy reader, fabricated success or dormant mock service.
 
-- A: real repos, daemon parity, detached/unborn, mixed changes, binary, rename, truncation, pagination, unsafe paths and unchanged index/refs.
-- B: both transports, strict envelopes, denied access before dispatch, mismatched scope after dispatch, removed worktree under a valid parent, old worker, timeout and oversized output. Assert no `auth`.
+- A covers real repos, daemon parity where specified, detached/unborn HEAD, mixed changes, binary files, truncation, pagination, unsafe paths and unchanged index/refs. For a pure rename, `diff` lists the file and `diffFile` returns `available:false` and `hunks:[]`. For a detected rename with one line replaced, both the list and hunks show `+1/-1`.
+- B checks both transports, strict envelopes, denied access before dispatch, mismatched scope after dispatch, removed worktree under a valid parent, old worker, timeout and oversized output. Assert no `auth`, HTTP 409 `workspace_git_not_repository` for all four operations outside a repository, and rejection of v1 or incomplete status replies.
 - C/D: component and request tests for exact bodies, stale responses, keyboard access, no daemon traffic, reader/operator separation, rotation, clearing, fallback and redaction.
 - Each PR runs affected tests and repository build/typecheck or applicable Java module checks. Integration runs both stacks against real `LOCAL` and `SSH_LOCAL` checkouts with distinct Session branches, with and without credentials; require identical reads, refusal after worktree removal, no outbound Git traffic and unchanged daemon behavior.
