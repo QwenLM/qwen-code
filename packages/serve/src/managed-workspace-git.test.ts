@@ -759,5 +759,228 @@ describe.skipIf(process.platform === 'win32')(
         await fs.rm(victim, { recursive: true, force: true });
       }
     });
+    it('stops at the .git top-level entry limit before dispatch', async () => {
+      const target = path.join(root, '.git');
+      const realOpendir = fsPromises.opendir.bind(fsPromises);
+      const spy = vi
+        .spyOn(fsPromises, 'opendir')
+        .mockImplementation(async (dirPath, options) => {
+          if (String(dirPath) !== target) {
+            return realOpendir(dirPath, options);
+          }
+          return {
+            async *[Symbol.asyncIterator]() {
+              for (let i = 0; i < 20_001; i++) {
+                yield { name: `entry-${i}` };
+              }
+            },
+          } as unknown as Awaited<ReturnType<typeof fsPromises.opendir>>;
+        });
+      try {
+        expect(await run()).toMatchObject({
+          error: { code: 'workspace_git_unavailable' },
+        });
+        expect(read).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    it('refuses symlinked info/exclude, shallow or info directory links while allowing regular or missing exclude files', async () => {
+      const victim = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'managed-git-exclude-victim-')),
+      );
+      try {
+        await fs.writeFile(path.join(root, 'kept.txt'), 'k\n');
+        git('add', 'kept.txt');
+        git(
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@e',
+          'commit',
+          '-qm',
+          'base',
+        );
+        await fs.writeFile(path.join(root, 'hidden-by-victim.txt'), 'u\n');
+        await fs.writeFile(
+          path.join(victim, 'victim-exclude'),
+          'hidden-by-victim.txt\n',
+        );
+        await fs.symlink(
+          path.join(victim, 'victim-exclude'),
+          path.join(root, '.git/info/exclude') + '.link',
+        );
+        await fs.rm(path.join(root, '.git/info/exclude'));
+        await fs.rename(
+          path.join(root, '.git/info/exclude') + '.link',
+          path.join(root, '.git/info/exclude'),
+        );
+
+        const realStatusReader = vi.fn(async (repoRoot: string) => {
+          const out = execFileSync(
+            'git',
+            [
+              '--no-optional-locks',
+              'status',
+              '--porcelain=v1',
+              '--untracked-files=all',
+            ],
+            {
+              cwd: repoRoot,
+              encoding: 'utf8',
+              env: {
+                PATH: process.env['PATH'],
+                HOME: root,
+                GIT_CONFIG_NOSYSTEM: '1',
+                GIT_CONFIG_GLOBAL: '/dev/null',
+              },
+            },
+          );
+          const untracked = out
+            .split('\n')
+            .filter((l) => l.startsWith('??')).length;
+          return {
+            operation: 'status' as const,
+            data: {
+              v: 2 as const,
+              branch: 'main',
+              detached: false,
+              hasHead: true,
+              staged: 0,
+              unstaged: 0,
+              untracked,
+              conflicted: 0,
+            },
+          };
+        });
+        expect(
+          await runManagedWorkspaceGit(
+            root,
+            'src',
+            { protocolVersion: 1, operation: 'status' },
+            await identity(root),
+            undefined,
+            realStatusReader,
+          ),
+        ).toEqual({
+          protocolVersion: 1,
+          error: { code: 'workspace_git_scope_invalid' },
+        });
+        expect(realStatusReader).not.toHaveBeenCalled();
+
+        await fs.rm(path.join(root, '.git/info/exclude'));
+        expect(await run()).toEqual({ protocolVersion: 1, ...result });
+
+        const shallowVictim = path.join(victim, 'shallow');
+        await fs.writeFile(shallowVictim, '0'.repeat(40) + '\n');
+        await fs.symlink(shallowVictim, path.join(root, '.git/shallow'));
+        expect(await run()).toEqual({
+          protocolVersion: 1,
+          error: { code: 'workspace_git_scope_invalid' },
+        });
+        await fs.rm(path.join(root, '.git/shallow'));
+
+        await fs.rm(path.join(root, '.git/info'), {
+          recursive: true,
+          force: true,
+        });
+        await fs.symlink(victim, path.join(root, '.git/info'));
+        expect(await run()).toEqual({
+          protocolVersion: 1,
+          error: { code: 'workspace_git_scope_invalid' },
+        });
+      } finally {
+        await fs.rm(victim, { recursive: true, force: true });
+      }
+    });
+    it('refuses symlinked info/attributes and logs/refs/stash, binds attributes in place, and returns invalid_request for FIFO path segments', async () => {
+      const victim = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'managed-git-attr-victim-')),
+      );
+      try {
+        await fs.writeFile(path.join(root, 'a.txt'), 'one\n');
+        git('add', 'a.txt');
+        git(
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@e',
+          'commit',
+          '-qm',
+          'base',
+        );
+        await fs.writeFile(path.join(root, 'a.txt'), 'two\n');
+        const extAttr = path.join(victim, 'attributes');
+        await fs.writeFile(extAttr, '*.txt -diff\n');
+        await fs.symlink(extAttr, path.join(root, '.git/info/attributes'));
+        expect(await run()).toEqual({
+          protocolVersion: 1,
+          error: { code: 'workspace_git_scope_invalid' },
+        });
+        expect(read).not.toHaveBeenCalled();
+
+        await fs.rm(path.join(root, '.git/info/attributes'));
+        await fs.writeFile(
+          path.join(root, '.git/info/attributes'),
+          '*.bin binary\n',
+        );
+        expect(await run()).toEqual({ protocolVersion: 1, ...result });
+
+        read.mockImplementationOnce(async () => {
+          await fs.writeFile(
+            path.join(root, '.git/info/attributes'),
+            '*.txt -diff\n',
+          );
+          return result;
+        });
+        expect(await run()).toEqual({
+          protocolVersion: 1,
+          error: { code: 'workspace_git_scope_invalid' },
+        });
+
+        git(
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@e',
+          'stash',
+          'push',
+          '-qm',
+          'wip',
+        );
+        expect(await run()).toEqual({ protocolVersion: 1, ...result });
+
+        const extStash = path.join(victim, 'stash');
+        await fs.writeFile(extStash, '0'.repeat(40) + '\n');
+        await fs.rm(path.join(root, '.git/logs/refs/stash'));
+        await fs.symlink(extStash, path.join(root, '.git/logs/refs/stash'));
+        expect(await run()).toEqual({
+          protocolVersion: 1,
+          error: { code: 'workspace_git_scope_invalid' },
+        });
+        await fs.rm(path.join(root, '.git/logs/refs/stash'));
+
+        execFileSync('mkfifo', [path.join(root, 'pipe')]);
+        expect(
+          await runManagedWorkspaceGit(
+            root,
+            'src',
+            {
+              protocolVersion: 1,
+              operation: 'diffFile',
+              path: 'pipe/child.txt',
+            },
+            await identity(root),
+            undefined,
+            read,
+          ),
+        ).toEqual({
+          protocolVersion: 1,
+          error: { code: 'invalid_request' },
+        });
+      } finally {
+        await fs.rm(victim, { recursive: true, force: true });
+      }
+    });
   },
 );

@@ -6,6 +6,10 @@ import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -54,11 +58,21 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
     }
 
     public static Map<String, Object> gitResult(HostCommandRunner.Result exchange) {
-        if (exchange.exitCode() == 0 && exchange.stdout().length <= MAX_GITHUB_RESPONSE_BYTES) {
-            var envelope = JsonCodec.parseObject(exchange.stdout(), "Workspace Git response");
-            if (envelope.size() == 3 && Integer.valueOf(1).equals(envelope.get("protocolVersion"))
-                    && Boolean.TRUE.equals(envelope.get("ok")) && envelope.get("result") instanceof Map<?, ?> result) {
-                return JsonCodec.parseObject(JsonCodec.encode(result), "Workspace Git result");
+        byte[] stdout = exchange.stdout();
+        if (exchange.exitCode() == 0 && stdout.length <= MAX_GITHUB_RESPONSE_BYTES) {
+            try {
+                StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(stdout));
+                var envelope = JsonCodec.parseObject(stdout, "Workspace Git response");
+                if (envelope.size() == 3 && Integer.valueOf(1).equals(envelope.get("protocolVersion"))
+                        && Boolean.TRUE.equals(envelope.get("ok"))
+                        && envelope.get("result") instanceof Map<?, ?> result) {
+                    return JsonCodec.parseObject(JsonCodec.encode(result), "Workspace Git result");
+                }
+            } catch (CharacterCodingException | RuntimeException ignored) {
+                // Fall through to 502 workspace_git_unavailable for malformed, non-UTF-8, or non-finite JSON replies.
             }
         }
         throw new RuntimeBrokerException(502, "workspace_git_unavailable", "Workspace Git operation failed.", true);
