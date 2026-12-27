@@ -978,6 +978,7 @@ export class HostedWorkspaceBroker {
             `${path}:start`,
             { payloadJson, publicationId, publicationToken },
             BROKER_CLAIM_WAIT_MS,
+            cancellationSent ? undefined : signal,
           );
         }
         resumable = false;

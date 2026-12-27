@@ -396,6 +396,22 @@ it('hands its grant to the next Broker of a running publication tool', async () 
   expect(ended.at).toBeLessThan(3_000);
 });
 
+it('cancels a tool whose repeated start is still refused', async () => {
+  slow = true;
+  answers = 'executing';
+  resumable = 1;
+  const abort = new AbortController();
+  // The first start is answered, and its repeat meets a claim.
+  setTimeout(() => (heldUntil.start = 150_000), 50);
+  setTimeout(() => abort.abort(), 5_000);
+
+  const ended = await outcome(executeV3(abort.signal));
+
+  expect(reachedCount('start')).toBe(1);
+  expect(ended.value).toMatchObject({ executionStatus: 'cancelled' });
+  expect(firstAsked.cancel).toBeLessThan(6_000);
+});
+
 const deduplicated = [
   ['prepare', 'a reservation', prepare],
   ['prepare', 'a publication reservation', prepareV3],

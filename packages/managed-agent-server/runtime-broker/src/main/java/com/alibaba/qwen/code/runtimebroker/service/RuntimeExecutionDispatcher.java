@@ -336,7 +336,7 @@ final class RuntimeExecutionDispatcher {
             boolean started) {
         if (!provisioner.isUsable(context.lease())) {
             bindingRegistry.invalidateBinding(context.binding());
-            executionState.markUnknown(executing);
+            markUnknown(context, executing);
             return CompletableFuture.completedFuture(null);
         }
         // A dispatch this process did not start (the recovery arm) arrives
@@ -352,7 +352,7 @@ final class RuntimeExecutionDispatcher {
         try {
             renewal.start();
         } catch (RuntimeException | Error exception) {
-            executionState.markUnknown(executing);
+            markUnknown(context, executing);
             throw exception;
         }
         invocations.add(executing.getExecutionCallId());
