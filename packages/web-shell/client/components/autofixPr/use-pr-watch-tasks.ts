@@ -33,6 +33,7 @@ interface TaskSlot {
 interface InFlightTaskRead {
   actions: TaskActions;
   workspaceIdsKey: string;
+  workspaceEpoch: number;
   reloadAfter: boolean;
 }
 
@@ -73,13 +74,9 @@ export function usePrWatchTasks(
     () => JSON.parse(workspaceIdsKey) as string[],
     [workspaceIdsKey],
   );
+  const [workspaceEpoch, setWorkspaceEpoch] = useState(0);
   const workspaceEpochRef = useRef(0);
   const lastWorkspaceKeyRef = useRef(workspaceIdsKey);
-  if (lastWorkspaceKeyRef.current !== workspaceIdsKey) {
-    lastWorkspaceKeyRef.current = workspaceIdsKey;
-    workspaceEpochRef.current += 1;
-  }
-  const workspaceEpoch = workspaceEpochRef.current;
   const [state, setState] = useState<{
     actions: TaskActions;
     workspaceIdsKey: string;
@@ -88,7 +85,7 @@ export function usePrWatchTasks(
   }>(() => ({
     actions,
     workspaceIdsKey,
-    workspaceEpoch,
+    workspaceEpoch: 0,
     slots: new Map(),
   }));
   const [reloadTick, setReloadTick] = useState(0);
@@ -110,6 +107,12 @@ export function usePrWatchTasks(
   }, []);
 
   useEffect(() => {
+    if (lastWorkspaceKeyRef.current !== workspaceIdsKey) {
+      lastWorkspaceKeyRef.current = workspaceIdsKey;
+      workspaceEpochRef.current += 1;
+      setWorkspaceEpoch(workspaceEpochRef.current);
+    }
+    const epoch = workspaceEpochRef.current;
     const activeKeys = new Set(ids);
     const inFlight = inFlightRef.current;
     const explicitRefresh = reloadTick !== lastReloadTickRef.current;
@@ -118,7 +121,8 @@ export function usePrWatchTasks(
       if (
         !activeKeys.has(key) ||
         entry.actions !== actions ||
-        entry.workspaceIdsKey !== workspaceIdsKey
+        entry.workspaceIdsKey !== workspaceIdsKey ||
+        entry.workspaceEpoch !== epoch
       ) {
         inFlight.delete(key);
       }
@@ -134,7 +138,7 @@ export function usePrWatchTasks(
         const sameContext =
           prev.actions === actions &&
           prev.workspaceIdsKey === workspaceIdsKey &&
-          prev.workspaceEpoch === workspaceEpoch;
+          prev.workspaceEpoch === epoch;
         const slots = new Map(sameContext ? prev.slots : undefined);
         const prior = slots.get(key);
         if (outcome.ok) {
@@ -150,13 +154,14 @@ export function usePrWatchTasks(
             settled: true,
           });
         }
-        return { actions, workspaceIdsKey, workspaceEpoch, slots };
+        return { actions, workspaceIdsKey, workspaceEpoch: epoch, slots };
       });
     };
     const startRead = (key: string) => {
       const entry: InFlightTaskRead = {
         actions,
         workspaceIdsKey,
+        workspaceEpoch: epoch,
         reloadAfter: false,
       };
       inFlight.set(key, entry);
@@ -191,7 +196,7 @@ export function usePrWatchTasks(
       }
       startRead(key);
     }
-  }, [actions, ids, lists, reloadTick, workspaceEpoch, workspaceIdsKey]);
+  }, [actions, ids, lists, reloadTick, workspaceIdsKey]);
 
   return useMemo(() => {
     const current =
@@ -260,10 +265,7 @@ export function usePrWatchCatalogVersion(
   );
 
   useEffect(() => {
-    if (
-      !client ||
-      typeof subscribeSessionCatalogWorkspacePages !== 'function'
-    ) {
+    if (!client) {
       return;
     }
     const uniqueCwds = JSON.parse(cwdsKey) as string[];

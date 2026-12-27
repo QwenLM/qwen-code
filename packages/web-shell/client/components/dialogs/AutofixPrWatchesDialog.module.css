@@ -98,7 +98,7 @@
 }
 
 .lifecycleWorkspace {
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }

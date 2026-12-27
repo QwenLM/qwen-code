@@ -66,6 +66,7 @@ import {
   partitionVerifyLifecycleItems,
   stripHostFromCanonicalPrKey,
 } from '../autofixPr/pr-watch-lifecycle';
+import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './workspace-prs-s2-messages';
 import { AutofixPrWatchesDialog } from './AutofixPrWatchesDialog';
 
 const NOW = '2026-12-26T00:00:00Z';
@@ -880,13 +881,18 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       ...collectMessageStrings(WATCH_FIX_ROUND_MESSAGES['zh-TW']),
       ...collectMessageStrings(EVENT_INBOX_MESSAGES_ZH_TW),
       ...collectMessageStrings(getAutofixPrSettingsMessages('zh-TW')),
+      ...collectMessageStrings(WORKSPACE_PRS_S2_MESSAGES_ZH_TW),
     ];
     for (const text of traditionalSamples) {
       expect(text).not.toContain('看守');
       expect(text).not.toContain('監聽');
+      expect(text).not.toContain('監看');
     }
     expect(watchDiagnostics['zh-CN'].summaryPrefix).toBe('监视诊断：');
     expect(watchRefresh['zh-CN'].refreshAria).toBe('刷新 PR 监视列表');
+    expect(watchReliability['zh-TW'].tasksLoadFailed).toContain('定時任務');
+    expect(watchReliability['zh-TW'].ownerUnknown).toContain('定時任務');
+    expect(watchReliability['zh-TW'].ownerPending).toContain('定時任務');
   });
 
   it('rejects a missing zh-CN sample key instead of scanning the string "undefined"', () => {

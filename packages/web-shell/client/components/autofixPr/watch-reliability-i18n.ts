@@ -44,11 +44,11 @@ export const watchReliability: Record<WebShellLanguage, typeof en> = {
   },
   'zh-TW': {
     tasksLoadFailed:
-      '有 {count} 個工作區的排程任務讀取失敗，工作階段歸屬與 Verify 控制可能不完整，請重新整理重試。',
+      '有 {count} 個工作區的定時任務讀取失敗，工作階段歸屬與 Verify 控制可能不完整，請重新整理重試。',
     ownerUnknown:
-      '無法讀取排程任務狀態，暫時無法確認所屬工作階段，請重新整理後重試。',
+      '無法讀取定時任務狀態，暫時無法確認所屬工作階段，請重新整理後重試。',
     ownerPending:
-      '正在讀取排程任務以確認工作階段歸屬，完成前暫不提供監視操作。',
+      '正在讀取定時任務以確認工作階段歸屬，完成前暫不提供監視操作。',
     unavailable: '暫時無法讀取目前工作區的 PR 監視，請稍後重試。',
     unavailableNotGit: '目前工作區不是 Git 儲存庫，無法使用 PR 監視。',
   },

@@ -685,9 +685,9 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   ...briefingMessages(2),
   ...preferenceMessages(2),
   ...outcomeMessages(2),
-  'eventInbox.watchOverdue': '監看檢查已逾期',
+  'eventInbox.watchOverdue': '監視檢查已逾期',
   'eventInbox.watchReadOnly':
-    '唯讀：請重新整理 PR 監看並檢查所屬工作階段和工作區權限。',
+    '唯讀：請重新整理 PR 監視並檢查所屬工作階段和工作區權限。',
   'eventInbox.dismissUnavailable': '暫不支援永久忽略。',
   'eventInbox.navTitle': '事件收件匣',
   'eventInbox.navAttention': (v) =>
@@ -763,7 +763,7 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.agent.status.succeeded': '已執行',
   'eventInbox.agent.status.skipped_stale': '已略過（狀態已變更）',
   'eventInbox.agent.status.skipped_busy': '已略過（工作階段忙碌）',
-  'eventInbox.agent.status.skipped_watching': '已略過（監看執行中）',
+  'eventInbox.agent.status.skipped_watching': '已略過（監視執行中）',
   'eventInbox.agent.status.failed': '失敗',
   'eventInbox.agent.status.undone': '已復原',
   'eventInbox.agent.auditTitle': (v) => `已執行紀錄 (${v?.['count'] ?? 0})`,

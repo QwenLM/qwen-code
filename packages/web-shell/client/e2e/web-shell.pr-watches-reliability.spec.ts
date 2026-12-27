@@ -369,7 +369,7 @@ async function setupReliabilityScenario(
   };
 }
 
-test('protects unknown ownership on task error, recovers via coordinated refresh, merges verify controls, and opens catalog-only sessions', async ({
+test('protects unknown ownership on task error, recovers via coordinated refresh, merges verify controls, and opens catalog-only sessions @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 860 });
@@ -440,7 +440,7 @@ test('protects unknown ownership on task error, recovers via coordinated refresh
   }
 });
 
-test('renders non-git unavailable state cleanly without misleading add-watch button', async ({
+test('renders non-git unavailable state cleanly without misleading add-watch button @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 860 });
