@@ -156,9 +156,21 @@ class HostedMonitorRunFaultGatesIT {
                 "fg8-cases", letter);
         deleteRecursively(casesRoot);
         Files.createDirectories(casesRoot);
+        casesRoot = casesRoot.toRealPath();
         String tenant = UUID.randomUUID().toString();
         Path cli = cliEntry();
         String node = System.getProperty("node.executable");
+        String workerNode = node;
+        if (cases.contains("cancel-status-unavailable")) {
+            Path proxyScript = repoRoot().resolve(
+                    "integration-tests/helpers/hosted-worker-status-proxy.mjs")
+                    .toRealPath();
+            assertThat(proxyScript)
+                    .as("FG8d Broker->Worker status proxy fixture")
+                    .isRegularFile();
+            workerNode = writeWorkerProxyWrapper(temporary, node, proxyScript)
+                    .toString();
+        }
         Files.createDirectory(temporary.resolve("runtime"));
         // The publication service base-url must name the public connector
         // before boot, so the port is pinned rather than ephemeral.
@@ -191,7 +203,8 @@ class HostedMonitorRunFaultGatesIT {
                         + temporary.resolve("runtime"),
                 "--qwen.managed-agent.runtime-broker.credential-key-id=test",
                 "--qwen.managed-agent.runtime-broker.credential-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-                "--qwen.managed-agent.runtime-broker.node-executable=" + node,
+                "--qwen.managed-agent.runtime-broker.node-executable="
+                        + workerNode,
                 "--qwen.managed-agent.runtime-broker.worker-entry=" + cli,
                 // SQL polling outside the receive window forces the live hub
                 // to carry delivery, like FG6e.
@@ -1010,9 +1023,65 @@ class HostedMonitorRunFaultGatesIT {
                         .isEqualTo("exited");
                 assertThat(record.path("exitCode").asInt()).isZero();
             }
-            case "drain-release", "cancel-during-capture",
-                    "cancel-status-unavailable" -> {
+            case "drain-release", "cancel-during-capture" -> {
                 assertProcessRows(jdbc, sessionId, name, 1);
+                assertThat(record.path("stopRequested").asBoolean())
+                        .as(name + " carried the stop marker").isTrue();
+                assertThat(record.path("run").path("state").asText())
+                        .as(name + " settles cancelled").isEqualTo(
+                                "cancelled");
+                assertThat(record.path("stopReason").asText())
+                        .isEqualTo("stop_requested");
+            }
+            case "cancel-status-unavailable" -> {
+                assertProcessRows(jdbc, sessionId, name, 1);
+                // Under the Broker->Worker shell-status outage the drain's
+                // status read times out at HttpRuntimeTransport.REQUEST_TIMEOUT
+                // (30 s), suppresses shell-terminate, fabricates nothing, and
+                // answers 409 runtime_session_busy.
+                JsonNode outage = report.path("outage");
+                assertThat(outage.path("drainStatus").asInt())
+                        .as(name + ": drain refused under status outage")
+                        .isEqualTo(409);
+                assertThat(outage.path("drainCode").asText())
+                        .as(name + ": drain refusal code under outage")
+                        .isEqualTo("runtime_session_busy");
+                assertThat(outage.path("drainElapsedMs").asLong())
+                        .as(name + ": status read waited out REQUEST_TIMEOUT")
+                        .isGreaterThanOrEqualTo(25_000);
+                assertThat(outage.path("parkedShellStatusCount").asInt())
+                        .as(name + ": worker wrapper witnessed parked"
+                                + " shell-status")
+                        .isGreaterThanOrEqualTo(1);
+                assertThat(outage.path("terminateCount").asInt())
+                        .as(name + ": no shell-terminate reached the worker"
+                                + " during the outage")
+                        .isZero();
+                assertThat(outage.path("recordState").asText())
+                        .as(name + ": record stays running under outage")
+                        .isEqualTo("running");
+                assertThat(outage.path("stopReason").isNull())
+                        .as(name + ": no stopReason fabricated under outage")
+                        .isTrue();
+                assertThat(outage.path("stopRequested").asBoolean())
+                        .as(name + ": stopRequested stays false under outage")
+                        .isFalse();
+                assertThat(outage.path("processRow").asText())
+                        .as(name + ": :process row stays PREPARED under outage")
+                        .isEqualTo("PREPARED");
+                // After restoring the Broker->Worker link, a drain sends
+                // shell-terminate and settles cancelled / stop_requested.
+                JsonNode postRestore = report.path("postRestore");
+                assertThat(postRestore.path("drainStatus").asInt())
+                        .as(name + ": post-restore drain succeeds")
+                        .isEqualTo(200);
+                assertThat(postRestore.path("released").asBoolean())
+                        .as(name + ": post-restore drain released session")
+                        .isTrue();
+                assertThat(postRestore.path("terminateCount").asInt())
+                        .as(name + ": post-restore drain delivered"
+                                + " shell-terminate to the worker")
+                        .isGreaterThanOrEqualTo(1);
                 assertThat(record.path("stopRequested").asBoolean())
                         .as(name + " carried the stop marker").isTrue();
                 assertThat(record.path("run").path("state").asText())
@@ -1500,6 +1569,22 @@ class HostedMonitorRunFaultGatesIT {
                 .toList()) {
             Files.delete(entry);
         }
+    }
+
+    static Path writeWorkerProxyWrapper(Path directory, String node,
+            Path proxyScript) throws java.io.IOException {
+        Path wrapper = directory.resolve("worker-status-proxy.sh");
+        String script = proxyScript.toString();
+        for (String value : List.of(node, script)) {
+            assertThat(value)
+                    .as("wrapper paths must not contain a single quote or newline")
+                    .doesNotContain("'").doesNotContain("\n");
+        }
+        Files.writeString(wrapper, "#!/bin/sh\nexec '" + node + "' '" + script
+                + "' '" + node + "' \"$@\"\n", StandardCharsets.UTF_8);
+        assertThat(wrapper.toFile().setExecutable(true))
+                .as("mark worker status proxy wrapper executable").isTrue();
+        return wrapper;
     }
 
     private static Path cliEntry() {

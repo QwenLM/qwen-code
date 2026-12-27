@@ -289,6 +289,8 @@ import type { GoalRecoveryRecord } from '../goals/goal-persistence.js';
 import { GOAL_DEFAULT_TOKEN_BUDGET } from '../goals/goal-protocol.js';
 import { createGoalVerifier } from '../goals/goal-verifier.js';
 import type { ToolInvocationGuard } from '../core/tool-invocation-guard.js';
+import type { ToolOutputReferenceResolver } from '../tools/tool-response-finalizer.js';
+export type { ToolOutputReferenceResolver };
 import {
   createAgentHostToolInvocationGuard,
   createAgentToolInvocationGuard,
@@ -1205,6 +1207,11 @@ export interface ConfigParameters {
   toolInvocationGuard?: ToolInvocationGuard;
   /** Host policy: register no local tools, because the host supplies them all. */
   localToolsDisabled?: boolean;
+  /**
+   * Host policy: resolves a model-usable reference for a tool result truncated
+   * by `finalizeToolResponses` instead of persisting it to the local disk.
+   */
+  toolOutputReferenceResolver?: ToolOutputReferenceResolver;
   /**
    * Host policy: read model streams in batches and join text that is already
    * decoded; the host shows text in windows.
@@ -2783,6 +2790,9 @@ export class Config {
   private bundledGeneratedUiStatus?: BundledGeneratedUiStatus;
   private permissionManager: PermissionManager | null = null;
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
+  private readonly toolOutputReferenceResolver:
+    | ToolOutputReferenceResolver
+    | undefined;
   private readonly localToolsDisabled: boolean;
   private readonly streamReadBatching: boolean;
   private readonly cacheSafeParamsCaptureDisabled: boolean;
@@ -3430,6 +3440,7 @@ export class Config {
     this.permissionsAllowOnly = params.permissions?.allowOnly || [];
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
+    this.toolOutputReferenceResolver = params.toolOutputReferenceResolver;
     this.localToolsDisabled = params.localToolsDisabled === true;
     this.streamReadBatching = params.streamReadBatching === true;
     this.cacheSafeParamsCaptureDisabled =
@@ -13256,6 +13267,10 @@ export class Config {
     }
 
     return this.toolOutputBatchBudget;
+  }
+
+  getToolOutputReferenceResolver(): ToolOutputReferenceResolver | undefined {
+    return this.toolOutputReferenceResolver;
   }
 
   trackToolResultBytes(n: number): void {

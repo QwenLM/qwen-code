@@ -1403,6 +1403,58 @@ describe('QwenAgent loadSession / resumeSession', () => {
     },
   );
 
+  it.each(['load', 'resume'] as const)(
+    'cold %s restores the recorded session reasoning effort',
+    async (action) => {
+      const innerConfig = bindRestoreMocks({
+        sessionExists: true,
+        resumedConversation: {
+          messages: [
+            {
+              uuid: 'model-1',
+              type: 'system',
+              subtype: 'session_model',
+              systemPayload: {
+                modelId: 'qwen3-coder-plus',
+                authType: 'openai',
+                reasoningEffort: 'max',
+              },
+            },
+          ],
+        },
+      });
+      innerConfig.switchModel.mockImplementation(
+        async (authType: AuthType, modelId: string) => {
+          innerConfig.getAuthType.mockReturnValue(authType);
+          innerConfig.getModel.mockReturnValue(modelId);
+        },
+      );
+      const { agent, agentPromise } = await spawnAgent();
+      const request = {
+        cwd: '/tmp',
+        sessionId: 'persisted-1',
+        mcpServers: [],
+      };
+
+      if (action === 'load') {
+        await agent.loadSession(request);
+      } else {
+        await agent.resumeSession(request);
+      }
+
+      expect(
+        lastSessionMock?.restoreSessionReasoningSelection,
+      ).toHaveBeenCalledWith('max');
+      expect(innerConfig.switchModel.mock.invocationCallOrder[0]).toBeLessThan(
+        lastSessionMock!.restoreSessionReasoningSelection.mock
+          .invocationCallOrder[0]!,
+      );
+
+      mockConnectionState.resolve();
+      await agentPromise;
+    },
+  );
+
   it('cold resume still succeeds when restoring the session model fails', async () => {
     const innerConfig = bindRestoreMocks({
       sessionExists: true,
@@ -1415,6 +1467,7 @@ describe('QwenAgent loadSession / resumeSession', () => {
             systemPayload: {
               modelId: 'missing-model',
               authType: 'openai',
+              reasoningEffort: 'max',
             },
           },
         ],
@@ -1434,6 +1487,10 @@ describe('QwenAgent loadSession / resumeSession', () => {
         models: expect.any(Object),
       }),
     );
+
+    expect(
+      lastSessionMock?.restoreSessionReasoningSelection,
+    ).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();
     await agentPromise;
