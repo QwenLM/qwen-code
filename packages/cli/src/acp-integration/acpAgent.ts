@@ -10968,6 +10968,7 @@ class QwenAgent implements Agent {
         this.managedShuttingDown = true;
         this.shutdownPrepared = true;
         for (const owner of this.sessions.values()) {
+          owner.closeMovedShellReason = 'daemon_shutdown';
           owner
             .getConfig()
             .getBackgroundShellRegistry()

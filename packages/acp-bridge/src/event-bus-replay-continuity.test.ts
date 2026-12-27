@@ -3,11 +3,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it } from 'vitest';
 import { EventBus } from './eventBus.js';
 import { TurnBoundaryCompactionEngine } from './replay/compactionEngine.js';
-
 function publishChunk(bus: EventBus, text: string): void {
   bus.publish({
     type: 'session_update',
@@ -31,7 +29,6 @@ describe('EventBus replay continuity', () => {
     bus.close();
     expect(bus.canReplayFrom(1)).toBe(false);
   });
-
   it('rejects cursors whose replay exceeds the budget', () => {
     const bus = new EventBus(10, undefined, undefined, {
       maxRingBytes: 1024 * 1024,

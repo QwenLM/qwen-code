@@ -2258,7 +2258,7 @@ export class Session implements SessionContext {
   // on a session whose registries are already unregistered.
   private disposed = false;
   private closing = false;
-  private closeMovedShellReason = movedShellReasonForCloseMode();
+  closeMovedShellReason = movedShellReasonForCloseMode();
   private closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
   private historyMutationActive = false;
   private pendingDeletedApiPromptIds: Set<string> | undefined;
@@ -4718,11 +4718,9 @@ export class Session implements SessionContext {
     if (this.disposed) {
       throw RequestError.invalidParams(undefined, 'Session has been disposed');
     }
-    if (this.closing) {
-      if (mode === 'shutdown') this.closeMovedShellReason = 'daemon_shutdown';
-      return null;
-    }
-    return this.beginClose(mode);
+    if (!this.closing) return this.beginClose(mode);
+    if (mode === 'shutdown') this.closeMovedShellReason = 'daemon_shutdown';
+    return null;
   }
 
   waitForCloseGateToRelease(): Promise<void> {
@@ -11190,6 +11188,10 @@ export class Session implements SessionContext {
       }
     }
     this.notificationQueue.push(item);
+    const displayOnlyRecord =
+      this.disposed ||
+      this.closeMovedShellReason === 'daemon_shutdown' ||
+      (this.closing && this.closeMovedShellReason !== undefined);
     this.config.getChatRecordingService()?.recordBackgroundTaskCompleted?.({
       displayText: item.displayText,
       backgroundTask: {
@@ -11198,7 +11200,7 @@ export class Session implements SessionContext {
         status: item.status,
         kind: item.kind,
         toolUseId: item.toolUseId,
-        ...(this.disposed || this.closing ? { displayOnly: true } : {}),
+        ...(displayOnlyRecord ? { displayOnly: true } : {}),
         ...item.structured,
       },
     });

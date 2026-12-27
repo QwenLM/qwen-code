@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +17,6 @@ import {
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
-
 describe('interrupted shell bridging and ownership', () => {
   setupSessionTests();
   let temp: string;
@@ -32,14 +30,12 @@ describe('interrupted shell bridging and ownership', () => {
   afterEach(async () => {
     await rm(temp, { recursive: true, force: true });
   });
-
   async function reportInterruptedShellsForTest() {
     for (const notice of await collectInterruptedShells(mockConfig)) {
       recordInterruptedShellNotice(mockConfig, notice);
       await session.sendUpdate(notice.update);
     }
   }
-
   async function seed(
     id: string,
     status: string,
@@ -60,7 +56,6 @@ describe('interrupted shell bridging and ownership', () => {
       }),
     );
   }
-
   it('anchors tool_call-bridged shell launches by outer call id', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_outer_receipt',
@@ -113,7 +108,6 @@ describe('interrupted shell bridging and ownership', () => {
     );
     expect(reportedIds.sort()).toEqual(['bg_aaaa0001', 'bg_aaaa0002']);
   });
-
   it('ignores tool_call-bridged non-shell receipts after rewind', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_rewound',
@@ -155,7 +149,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('anchors case-variant bridged shell launches', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_variant',
@@ -200,7 +193,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
-
   it('does not anchor a rewound shell through a pending foreground call', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_qwen_1',
@@ -224,7 +216,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('does not carry a prompt id into a prompt-less turn when call id is reused', async () => {
     const ownerAgentId = 'general-purpose-call_agent';
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
@@ -276,7 +267,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('anchors a bridged shell that reuses an earlier non-shell call id', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_reuse',
@@ -350,7 +340,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
-
   it('keeps the turn prompt id across an in-turn notification record', async () => {
     const ownerAgentId = 'general-purpose-call_agent';
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
@@ -388,7 +377,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
-
   it('resets the prompt id on a delivered notification turn', async () => {
     const ownerAgentId = 'general-purpose-call_agent';
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
@@ -427,7 +415,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('anchors a workflow subagent shell through its workflow call', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_shell',
@@ -459,7 +446,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
-
   it('resets the prompt id when a pre-persisted notification turn is delivered', async () => {
     const ownerAgentId = 'general-purpose-call_agent';
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
@@ -503,7 +489,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it.each(['notification', 'cron'])(
     'checks the delegating record in a %s turn without a user prompt id',
     async (subtype) => {
@@ -555,7 +540,6 @@ describe('interrupted shell bridging and ownership', () => {
       );
     },
   );
-
   it('checks the original delegation even when a later turn reuses both call ids', async () => {
     const owner = {
       ownerAgentId: 'general-purpose-agent_0',
@@ -598,7 +582,6 @@ describe('interrupted shell bridging and ownership', () => {
     const notices = await collectInterruptedShells(mockConfig);
     expect(notices.map((notice) => notice.taskId)).toEqual(['bg_aaaa0001']);
   });
-
   it('ignores a delegated shell from another branch with the same ids', async () => {
     const ownerAgentId = 'general-purpose-call_agent';
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
@@ -633,7 +616,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('anchors a delegated shell when its delegating record is still active', async () => {
     const ownerAgentId = 'general-purpose-call_agent';
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
@@ -668,7 +650,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
-
   it('anchors a delegated shell without a saved prompt id by its record UUID', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_shell',
@@ -701,7 +682,6 @@ describe('interrupted shell bridging and ownership', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
   });
-
   it('still rejects a legacy sidecar without a record UUID when prompts are missing', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_shell',

@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import type { ClientSideConnection } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -14,9 +13,7 @@ import {
   ackShellsOnSubscribe,
   includeRecoveredShellNotices,
 } from './recovered-shell-ack.js';
-
 const ackMethod = SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered;
-
 function notice(id: number, taskId: string, flat = false): BridgeEvent {
   const update = {
     sessionUpdate: 'agent_message_chunk' as const,
@@ -33,7 +30,6 @@ function notice(id: number, taskId: string, flat = false): BridgeEvent {
     data: flat ? update : { update },
   } satisfies BridgeEvent;
 }
-
 function fakeEntry(
   overrides: {
     connection?: ClientSideConnection;
@@ -52,7 +48,6 @@ function fakeEntry(
   };
   return { entry, extMethod };
 }
-
 describe('recovered shell ack helpers', () => {
   it('clears a previous deferred ack when a later load returns no notices', async () => {
     const { entry, extMethod } = fakeEntry();
@@ -64,10 +59,8 @@ describe('recovered shell ack helpers', () => {
     );
     await ackLoadedShells(entry, 'load', {}, true);
     await ackDeferredShells(entry);
-
     expect(extMethod).not.toHaveBeenCalled();
   });
-
   it('orders folded notices before newer live events', () => {
     const modLog = {
       id: 9,
@@ -83,7 +76,6 @@ describe('recovered shell ack helpers', () => {
       ).map((event) => event.id),
     ).toEqual([3, 8, 9]);
   });
-
   it('recognizes flat persisted notices and acks their task ids', async () => {
     const { entry, extMethod } = fakeEntry();
     const page = notice(2, 'bg_aaaa0001', true);
@@ -96,7 +88,6 @@ describe('recovered shell ack helpers', () => {
       taskIds: ['bg_aaaa0001'],
     });
   });
-
   it('clears impossible cursor-0 replay and uses the resuming connection', async () => {
     const blocked = fakeEntry({
       resumeFromZero: true,
@@ -109,7 +100,6 @@ describe('recovered shell ack helpers', () => {
     );
     expect(blocked.entry.resumeFromZero).toBe(false);
     expect(blocked.extMethod).not.toHaveBeenCalled();
-
     const resumeExt = vi.fn(async () => ({}));
     const resumeConnection = {
       extMethod: resumeExt,
@@ -121,13 +111,21 @@ describe('recovered shell ack helpers', () => {
       { lastEventId: 0 },
       (async function* () {
         yield notice(1, 'bg_aaaa0001');
+        yield {
+          v: 1,
+          type: 'replay_complete',
+          data: {},
+        } satisfies BridgeEvent;
       })(),
     );
+    const iterator = armed[Symbol.asyncIterator]();
+    await iterator.next();
     expect(resumeExt).not.toHaveBeenCalled();
-    await armed[Symbol.asyncIterator]().next();
+    await iterator.next();
     await vi.waitFor(() =>
       expect(resumeExt).toHaveBeenCalledWith(ackMethod, {
         sessionId: 'sess-1',
+        taskIds: ['bg_aaaa0001'],
       }),
     );
   });

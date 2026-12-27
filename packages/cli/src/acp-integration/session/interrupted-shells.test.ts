@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +18,6 @@ import {
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
-
 describe('interrupted shell restore', () => {
   setupSessionTests();
   let temp: string;
@@ -33,14 +31,12 @@ describe('interrupted shell restore', () => {
   afterEach(async () => {
     await rm(temp, { recursive: true, force: true });
   });
-
   async function reportInterruptedShellsForTest() {
     for (const notice of await collectInterruptedShells(mockConfig)) {
       recordInterruptedShellNotice(mockConfig, notice);
       await session.sendUpdate(notice.update);
     }
   }
-
   async function seed(
     id: string,
     status: string,
@@ -61,7 +57,6 @@ describe('interrupted shell restore', () => {
       }),
     );
   }
-
   function launchReceipt(id: string, callId = 'call-launch') {
     return {
       type: 'tool_result',
@@ -80,7 +75,6 @@ describe('interrupted shell restore', () => {
       },
     };
   }
-
   it('does not infer interruptions from unmarked, invalid or failed records', async () => {
     await seed('bg_aaaa0000', 'cancelled');
     await seed('bg_aaaa0001', 'failed', 'daemon_shutdown');
@@ -91,7 +85,6 @@ describe('interrupted shell restore', () => {
     expect(recorder.readActiveTranscriptChain).not.toHaveBeenCalled();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('reports only new interruptions once without enqueueing a model turn', async () => {
     const id = 'bg_aaaa0001';
     await seed(id, 'cancelled', 'session_dispose');
@@ -137,7 +130,6 @@ describe('interrupted shell restore', () => {
     expect(recorder.recordNotification).not.toHaveBeenCalled();
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
   });
-
   it('skips interruptions rewound before launch while keeping anchored siblings', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown');
     await seed('bg_aaaa0002', 'cancelled', 'session_dispose');
@@ -149,7 +141,6 @@ describe('interrupted shell restore', () => {
     expect(
       recorder.recordBackgroundTaskCompleted.mock.calls[0][0].backgroundTask,
     ).toMatchObject({ taskId: 'bg_aaaa0002', displayOnly: true });
-
     recorder.recordBackgroundTaskCompleted.mockClear();
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       { type: 'assistant', message: { parts: [{ text: 'After rewind' }] } },
@@ -171,7 +162,6 @@ describe('interrupted shell restore', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('refuses a reused call id after rewind and keeps only the new launch', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_qwen_1',
@@ -211,7 +201,6 @@ describe('interrupted shell restore', () => {
     ]);
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
-
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       launchReceipt('bg_aaaa0002', 'call_qwen_1'),
     ]);
@@ -222,7 +211,6 @@ describe('interrupted shell restore', () => {
         .taskId,
     ).toBe('bg_aaaa0002');
   });
-
   it('uses the promoted receipt tail instead of an id embedded in the command', async () => {
     const output = [
       `Foreground command "grep -F 'line1" was moved to the background as bg_11111111, without being interrupted, so that a message from the user could reach you.`,
@@ -258,7 +246,6 @@ describe('interrupted shell restore', () => {
         .taskId,
     ).toBe('bg_22222222');
   });
-
   it('reports daemon shutdown and session close with their own reasons', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown');
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
@@ -278,7 +265,6 @@ describe('interrupted shell restore', () => {
       recorder.recordBackgroundTaskCompleted.mock.calls[0][0].displayText,
     ).toContain('session close');
   });
-
   it('restores truncated and hook-replaced receipts from resultDisplay', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call-trunc',
@@ -332,7 +318,6 @@ describe('interrupted shell restore', () => {
     expect(
       payloads.map((payload) => payload.backgroundTask.taskId).sort(),
     ).toEqual(['bg_aaaa0001', 'bg_aaaa0002']);
-
     recorder.recordBackgroundTaskCompleted.mockClear();
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       ...chain,
@@ -344,7 +329,6 @@ describe('interrupted shell restore', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('ignores non-shell tools when rechecking a rewound shell', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_qwen_1',
@@ -366,7 +350,6 @@ describe('interrupted shell restore', () => {
     ]);
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
-
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       {
         type: 'assistant',
@@ -398,7 +381,6 @@ describe('interrupted shell restore', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('requires receipt call ids to match the sidecar toolUseId', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call-old',
@@ -425,7 +407,6 @@ describe('interrupted shell restore', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('anchors a launch without receipt text through its toolUseId', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call-1',
@@ -453,7 +434,6 @@ describe('interrupted shell restore', () => {
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('ignores foreground shell_result stdout shaped like a launch receipt', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call_qwen_1',
@@ -499,7 +479,6 @@ describe('interrupted shell restore', () => {
     }
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('reports a delegated shell once while its agent call stays active', async () => {
     const ownerAgentId = 'general-purpose-call_agent';
     const ownerPromptId = `${mockConfig.getSessionId()}########2`;
@@ -538,7 +517,6 @@ describe('interrupted shell restore', () => {
       status: 'cancelled',
       displayOnly: true,
     });
-
     recorder.recordBackgroundTaskCompleted.mockClear();
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       ...activeChain,
@@ -546,12 +524,10 @@ describe('interrupted shell restore', () => {
     ]);
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
-
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([]);
     await reportInterruptedShellsForTest();
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
-
   it('ignores a delegated shell when a new turn reuses the root call id', async () => {
     const ownerAgentId = 'general-purpose-call_agent';
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {

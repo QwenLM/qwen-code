@@ -10017,7 +10017,7 @@ export function createSessionControlPlane(
             !deferArtifactWorkspace &&
             (restoredArtifactSnapshot === undefined || artifactRestoreFailed),
         });
-        for (const event of pendingLiveEvents) entry.events.publish(event);
+        for (const event of pendingLiveEvents) entry.events.retain(event);
         await seedUpdates;
         if (
           historyPageSize !== undefined &&

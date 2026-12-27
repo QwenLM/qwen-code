@@ -940,6 +940,17 @@ export class EventBus {
    * behavior. Don't add new try/catch wrappers around `publish()`.
    */
   publish(input: Omit<BridgeEvent, 'id' | 'v'>): BridgeEvent | undefined {
+    return this.retainEvent(input, true);
+  }
+
+  retain(input: Omit<BridgeEvent, 'id' | 'v'>): BridgeEvent | undefined {
+    return this.retainEvent(input, false);
+  }
+
+  private retainEvent(
+    input: Omit<BridgeEvent, 'id' | 'v'>,
+    fanout: boolean,
+  ): BridgeEvent | undefined {
     // Publishing against a closed bus is a no-op rather than a throw.
     // The shutdown path closes per-session buses *before* awaiting
     // `channel.kill()`, which leaves a small window where the agent can
@@ -1082,6 +1093,7 @@ export class EventBus {
     ) {
       this.rescheduleOversizedExpiryTimer(publishedAt);
     }
+    if (!fanout) return event;
     const getEventBytes = () => eventBytes;
     // Snapshot the subscribers so an in-loop `this.subs.delete(sub)`
     // (the new immediate-eviction cleanup below) doesn't mutate the

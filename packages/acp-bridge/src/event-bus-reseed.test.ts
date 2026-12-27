@@ -3,11 +3,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it } from 'vitest';
 import { EventBus } from './eventBus.js';
 import { TurnBoundaryCompactionEngine } from './replay/compactionEngine.js';
-
 describe('EventBus retained events for reseed', () => {
   it('restores skill detail bodies when re-publishing retained events after seed', () => {
     const bus = new EventBus(

@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +20,6 @@ import {
   shellOwnerIdentity,
   shellOwnerIdentityBase,
 } from './shell-owner-identity.js';
-
 describe('shellOwnerIdentity', () => {
   it('resolves synchronous owner fields without reading the transcript', async () => {
     const projectDir = await mkdtemp(join(tmpdir(), 'shell-owner-'));
@@ -54,7 +52,34 @@ describe('shellOwnerIdentity', () => {
       await rm(projectDir, { recursive: true, force: true });
     }
   });
-
+  it('falls back to the legacy workflow agent id when toolUseId is absent', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'shell-owner-'));
+    try {
+      const agentId = 'workflow-agent-0123456789abcdef-call_agent';
+      writeAgentMeta(getAgentMetaPath(projectDir, 'sess-1', agentId), {
+        agentId,
+        agentType: 'workflow',
+        description: 'legacy',
+        parentSessionId: 'sess-1',
+        rootPromptId: 'sess-1########2',
+        parentAgentId: null,
+        createdAt: new Date().toISOString(),
+        workflowOwner: { pid: 1, hostname: 'legacy' },
+      });
+      const config = {
+        getSessionId: () => 'sess-1',
+        storage: { getProjectDir: () => projectDir },
+      } as unknown as Config;
+      const identity = await runWithAgentContext(agentId, () =>
+        runWithAgentLaunchPromptId('sess-1', 'sess-1########2', () =>
+          Promise.resolve(shellOwnerIdentityBase(config)),
+        ),
+      );
+      expect(identity.ownerCallId).toBe('call_agent');
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
   it('captures the delegating assistant record uuid', async () => {
     const projectDir = await mkdtemp(join(tmpdir(), 'shell-owner-'));
     try {
@@ -121,7 +146,6 @@ describe('shellOwnerIdentity', () => {
       await rm(projectDir, { recursive: true, force: true });
     }
   });
-
   it('prefers the delegation record whose turn matches the launch prompt id', async () => {
     const projectDir = await mkdtemp(join(tmpdir(), 'shell-owner-'));
     try {
@@ -177,7 +201,6 @@ describe('shellOwnerIdentity', () => {
       await rm(projectDir, { recursive: true, force: true });
     }
   });
-
   it('captures the delegation when no launch prompt id is set', async () => {
     const projectDir = await mkdtemp(join(tmpdir(), 'shell-owner-'));
     try {
@@ -226,7 +249,6 @@ describe('shellOwnerIdentity', () => {
       await rm(projectDir, { recursive: true, force: true });
     }
   });
-
   it('never throws when owner lookup fails before shell registration', async () => {
     const config = {
       getSessionId: () => 'sess-1',
@@ -241,7 +263,6 @@ describe('shellOwnerIdentity', () => {
     );
     expect(identity).toEqual({ ownerAgentId: 'agent-a' });
   });
-
   it('falls back to the owner agent id when session lookup itself throws', async () => {
     const config = {
       getSessionId: () => {

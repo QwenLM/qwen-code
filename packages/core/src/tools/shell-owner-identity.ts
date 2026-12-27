@@ -5,7 +5,11 @@
  */
 
 import type { Config } from '../config/config.js';
-import { getAgentMetaPath, readAgentMeta } from '../agents/agent-transcript.js';
+import {
+  getAgentMetaPath,
+  readAgentMeta,
+  rootAgentLaunchCallId,
+} from '../agents/agent-transcript.js';
 import {
   getAgentLaunchPromptId,
   getCurrentAgentId,
@@ -122,9 +126,7 @@ function resolveRootAgentCallId(
       return undefined;
     }
     if (meta.parentAgentId === null) {
-      return typeof meta.toolUseId === 'string' && meta.toolUseId
-        ? meta.toolUseId
-        : undefined;
+      return rootAgentLaunchCallId(meta);
     }
     if (typeof meta.parentAgentId !== 'string' || !meta.parentAgentId) {
       return undefined;

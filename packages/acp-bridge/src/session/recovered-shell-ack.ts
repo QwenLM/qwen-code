@@ -125,7 +125,7 @@ async function sendRecoveredShellAck(
         SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
         {
           sessionId,
-          ...(taskIds?.length ? { taskIds } : {}),
+          ...(taskIds !== undefined ? { taskIds } : {}),
         },
       ),
       RECOVERED_SHELL_ACK_TIMEOUT_MS,
@@ -206,24 +206,34 @@ export function ackShellsOnSubscribe(
     return raw;
   }
   let armed = true;
-  async function* ackOnFirstEvent(): AsyncIterableIterator<BridgeEvent> {
+  const deliveredTaskIds = new Set<string>();
+  async function* ackOnReplayComplete(): AsyncIterableIterator<BridgeEvent> {
     for await (const event of raw) {
       if (armed) {
-        armed = false;
-        if (entry.resumeFromZero === true) {
-          if (event.type === 'state_resync_required') {
-            entry.resumeFromZero = false;
-          } else {
+        if (event.type === 'state_resync_required') {
+          armed = false;
+          entry.resumeFromZero = false;
+          restoreAckConnections.delete(entry);
+        } else if (event.type === 'replay_complete') {
+          armed = false;
+          if (entry.resumeFromZero === true) {
             entry.resumeFromZero = false;
             const connection =
               restoreAckConnections.get(entry) ?? entry.connection;
             restoreAckConnections.delete(entry);
-            void sendRecoveredShellAck(connection, entry.sessionId);
+            if (deliveredTaskIds.size > 0) {
+              void sendRecoveredShellAck(connection, entry.sessionId, [
+                ...deliveredTaskIds,
+              ]);
+            }
           }
+        } else {
+          const taskId = recoveredShellNoticeTaskId(event);
+          if (taskId) deliveredTaskIds.add(taskId);
         }
       }
       yield event;
     }
   }
-  return { [Symbol.asyncIterator]: ackOnFirstEvent };
+  return { [Symbol.asyncIterator]: ackOnReplayComplete };
 }

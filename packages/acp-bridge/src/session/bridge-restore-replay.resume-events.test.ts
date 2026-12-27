@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, it, expect, vi } from 'vitest';
 import { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
@@ -11,9 +10,8 @@ import type { ChannelFactory } from '../channel/channel.js';
 import { createInMemoryChannel } from '../channel/inMemoryChannel.js';
 import { FakeAgent, makeBridge, WS_A } from '../internal/testUtils.js';
 import { deferred } from '../internal/bridge-test-helpers.js';
-
+import { SessionArtifactStore } from './sessionArtifacts.js';
 const ackMethod = SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered;
-
 function makeConnectedFactory(
   handleSetup: (conn: AgentSideConnection, agent: FakeAgent) => void,
   agentOpts: ConstructorParameters<typeof FakeAgent>[0] = {},
@@ -34,7 +32,6 @@ function makeConnectedFactory(
     };
   };
 }
-
 function makeTestBridge(factory: ChannelFactory) {
   return makeBridge({
     sessionScope: 'thread',
@@ -42,7 +39,6 @@ function makeTestBridge(factory: ChannelFactory) {
     channelFactory: factory,
   });
 }
-
 function noticeUpdate(sessionId: string, text: string, taskId?: string) {
   return {
     sessionId,
@@ -60,11 +56,9 @@ function noticeUpdate(sessionId: string, text: string, taskId?: string) {
     },
   };
 }
-
 function ackCalls(agent: FakeAgent) {
   return agent.extMethodCalls.filter((call) => call.method === ackMethod);
 }
-
 async function firstEvent(
   bridge: ReturnType<typeof makeBridge>,
   sessionId: string,
@@ -87,7 +81,6 @@ async function firstEvent(
   await iterator.return?.();
   return next.value;
 }
-
 describe('createAcpSessionBridge — resume restore-time event delivery', () => {
   it('keeps cursor 0 on resume retry until a cursor subscriber attaches', async () => {
     let conn!: AgentSideConnection;
@@ -99,13 +92,14 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       },
       {
         resumeSessionImpl: async (p) => {
-          await conn.sessionUpdate(noticeUpdate(p.sessionId, 'retry notice'));
+          await conn.sessionUpdate(
+            noticeUpdate(p.sessionId, 'retry notice', 'bg_aaaa0001'),
+          );
           return { modes: null };
         },
       },
     );
     const bridge = makeTestBridge(factory);
-
     const first = await bridge.resumeSession({
       sessionId: 'retry-resume',
       workspaceCwd: WS_A,
@@ -113,21 +107,18 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     expect(first.attached).toBe(false);
     expect(first.lastEventId).toBe(0);
     expect(ackCalls(fakeAgent)).toHaveLength(0);
-
     const highCursor = bridge
       .subscribeEvents(first.sessionId, { lastEventId: 1 })
       [Symbol.asyncIterator]();
     await highCursor.next();
     await highCursor.return?.();
     expect(ackCalls(fakeAgent)).toHaveLength(0);
-
     const retry = await bridge.resumeSession({
       sessionId: 'retry-resume',
       workspaceCwd: WS_A,
     });
     expect(retry.attached).toBe(true);
     expect(retry.lastEventId).toBe(0);
-
     const aborted = new AbortController();
     aborted.abort();
     const abortedIterator = bridge
@@ -145,24 +136,24 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       [Symbol.asyncIterator]();
     await staleEpochIterator.next();
     expect(ackCalls(fakeAgent)).toHaveLength(0);
-
-    const event = await firstEvent(
-      bridge,
-      retry.sessionId,
-      retry.lastEventId ?? 0,
-    );
-    expect(event.type).toBe('session_update');
-    expect(event.data).toMatchObject({
+    const replayIterator = bridge
+      .subscribeEvents(retry.sessionId, { lastEventId: 0 })
+      [Symbol.asyncIterator]();
+    const firstReplay = await replayIterator.next();
+    expect(firstReplay.value.data).toMatchObject({
       sessionId: 'retry-resume',
       update: { content: { text: 'retry notice' } },
     });
+    expect(ackCalls(fakeAgent)).toHaveLength(0);
+    const completed = await replayIterator.next();
+    expect(completed.value.type).toBe('replay_complete');
+    await replayIterator.return?.();
     await vi.waitFor(() => {
       expect(fakeAgent.extMethodCalls).toContainEqual({
         method: ackMethod,
-        params: { sessionId: 'retry-resume' },
+        params: { sessionId: 'retry-resume', taskIds: ['bg_aaaa0001'] },
       });
     });
-
     const third = await bridge.resumeSession({
       sessionId: 'retry-resume',
       workspaceCwd: WS_A,
@@ -170,7 +161,6 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     expect(third.lastEventId).toBeGreaterThan(0);
     await bridge.shutdown();
   });
-
   it('transfers restore-time events emitted before the racing entry registered', async () => {
     let conn!: AgentSideConnection;
     const updateSent = deferred<void>();
@@ -192,7 +182,6 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       },
     );
     const bridge = makeTestBridge(factory);
-
     const restoring = bridge.resumeSession({
       sessionId: 'raced-early-resume',
       workspaceCwd: WS_A,
@@ -203,11 +192,9 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       sessionScope: 'thread',
     });
     releaseResume.resolve();
-
     const restored = await restoring;
     expect(restored.attached).toBe(true);
     expect(restored.lastEventId).toBe(0);
-
     const event = await firstEvent(
       bridge,
       restored.sessionId,
@@ -220,7 +207,6 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     });
     await bridge.shutdown();
   });
-
   it('transfers recovered-shell notices for a raced stream load', async () => {
     let conn!: AgentSideConnection;
     let fakeAgent!: FakeAgent;
@@ -244,7 +230,6 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       },
     );
     const bridge = makeTestBridge(factory);
-
     const restoring = bridge.loadSession({
       sessionId: 'raced-stream-load',
       workspaceCwd: WS_A,
@@ -255,7 +240,6 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       sessionScope: 'thread',
     });
     releaseLoad.resolve();
-
     const restored = await restoring;
     expect(restored.attached).toBe(true);
     expect(JSON.stringify(restored.liveJournal)).toContain(
@@ -270,7 +254,6 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     });
     await bridge.shutdown();
   });
-
   it('defers load shell acknowledgements until the caller confirms delivery', async () => {
     let conn!: AgentSideConnection;
     let fakeAgent!: FakeAgent;
@@ -289,7 +272,6 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       },
     );
     const bridge = makeTestBridge(factory);
-
     const loaded = await bridge.loadSession({
       sessionId: 'deferred-ack-load',
       workspaceCwd: WS_A,
@@ -308,7 +290,6 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     ]);
     await bridge.shutdown();
   });
-
   it('acks only the recovered notices a warm load actually returns', async () => {
     let conn!: AgentSideConnection;
     let fakeAgent!: FakeAgent;
@@ -327,7 +308,6 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       },
     );
     const bridge = makeTestBridge(factory);
-
     await bridge.resumeSession({
       sessionId: 'warm-ack-load',
       workspaceCwd: WS_A,
@@ -341,5 +321,72 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       params: { sessionId: 'warm-ack-load', taskIds: ['bg_aaaa0001'] },
     });
     await bridge.shutdown();
+  });
+  it('retains pending live events during reseed without replaying them twice', async () => {
+    let conn!: AgentSideConnection;
+    const restoreStarted = deferred<void>();
+    const releaseRestore = deferred<void>();
+    const restoreSpy = vi
+      .spyOn(SessionArtifactStore.prototype, 'restore')
+      .mockImplementationOnce(async () => {
+        restoreStarted.resolve();
+        await releaseRestore.promise;
+        return [];
+      });
+    const factory = makeConnectedFactory(
+      (connected) => {
+        conn = connected;
+      },
+      {
+        loadSessionImpl: async (p) => {
+          await conn.sessionUpdate(
+            noticeUpdate(p.sessionId, 'reseed notice', 'bg_aaaa0001'),
+          );
+          return {
+            _meta: {
+              'qwen.session.loadReplay': {
+                v: 1,
+                updates: [
+                  {
+                    sessionUpdate: 'agent_message_chunk',
+                    content: { type: 'text', text: 'history' },
+                  },
+                ],
+              },
+            },
+          };
+        },
+      },
+    );
+    const bridge = makeTestBridge(factory);
+    try {
+      const loading = bridge.loadSession({
+        sessionId: 'reseed-live-sub',
+        workspaceCwd: WS_A,
+        historyReplay: 'response',
+      });
+      await restoreStarted.promise;
+      const iterator = bridge
+        .subscribeEvents('reseed-live-sub', { lastEventId: 0 })
+        [Symbol.asyncIterator]();
+      await iterator.next();
+      const complete = await iterator.next();
+      expect(complete.value.type).toBe('replay_complete');
+      releaseRestore.resolve();
+      const restored = await loading;
+      expect(
+        restored.liveJournal?.filter((e) => e.type === 'session_update'),
+      ).toHaveLength(1);
+      const extra = await Promise.race([
+        iterator.next().then(() => 'frame'),
+        new Promise<string>((resolve) => setTimeout(() => resolve('none'), 50)),
+      ]);
+      expect(extra).toBe('none');
+      await iterator.return?.();
+    } finally {
+      releaseRestore.resolve();
+      restoreSpy.mockRestore();
+      await bridge.shutdown();
+    }
   });
 });

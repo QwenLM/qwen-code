@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,7 +24,6 @@ import {
   appendRecoveredShellsToReplay,
   restoreBackgroundAgentsOnResume,
 } from './acp-agent-load-replay.js';
-
 const launchTranscript = () => [
   {
     type: 'tool_result',
@@ -45,7 +43,6 @@ const launchTranscript = () => [
     },
   },
 ];
-
 async function writeInterruptedSidecar(temp: string): Promise<string> {
   const dir = join(temp, 'background-shells', 'persisted-1');
   await mkdir(dir, { recursive: true });
@@ -64,7 +61,6 @@ async function writeInterruptedSidecar(temp: string): Promise<string> {
   );
   return dir;
 }
-
 describe('cold load replay with recovered shells', () => {
   async function setupInterruptedShell(recordCount = 1, inherited = 0) {
     const messages = Array.from({ length: recordCount }, (_, i) => ({
@@ -95,7 +91,6 @@ describe('cold load replay with recovered shells', () => {
     });
     return { temp, dir, innerConfig, recordBackgroundTaskCompleted };
   }
-
   it('carries a recovered shell interruption in the first bulk replay', async () => {
     const { temp, recordBackgroundTaskCompleted } =
       await setupInterruptedShell();
@@ -133,7 +128,6 @@ describe('cold load replay with recovered shells', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
-
   it('keeps a full replay loadable and delivers the notice live', async () => {
     const { temp, dir, innerConfig, recordBackgroundTaskCompleted } =
       await setupInterruptedShell();
@@ -193,7 +187,6 @@ describe('cold load replay with recovered shells', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
-
   function replayOneUpdatePerRecord() {
     mockHistoryReplay.mockImplementation(
       async (
@@ -209,7 +202,6 @@ describe('cold load replay with recovered shells', () => {
       },
     );
   }
-
   it.each([
     { count: 9999, inherited: 0, hide: false, persist: true },
     { count: 10000, inherited: 0, hide: false, persist: false },
@@ -261,7 +253,6 @@ describe('cold load replay with recovered shells', () => {
       }
     },
   );
-
   it('keeps the complete non-inherited replay loadable after resume', async () => {
     const { temp, dir, recordBackgroundTaskCompleted } =
       await setupInterruptedShell(10005, 5);
@@ -280,7 +271,6 @@ describe('cold load replay with recovered shells', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
-
   it('avoids a transcript write when full history cannot be measured', async () => {
     const { temp, dir, recordBackgroundTaskCompleted } =
       await setupInterruptedShell(3);
@@ -310,7 +300,6 @@ describe('cold load replay with recovered shells', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
-
   it('keeps an overflow notice retryable until live delivery succeeds', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'shell-replay-retry-'));
     const dir = await writeInterruptedSidecar(temp);
@@ -348,7 +337,6 @@ describe('cold load replay with recovered shells', () => {
       );
       expect(staged.liveNotices).toHaveLength(1);
       expect(recordBackgroundTaskCompleted).not.toHaveBeenCalled();
-
       await restoreBackgroundAgentsOnResume(
         innerConfig,
         sessionArg(async () => {
@@ -360,7 +348,6 @@ describe('cold load replay with recovered shells', () => {
         readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
       ).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(collect()).resolves.toHaveLength(1);
-
       const sendUpdate = vi.fn(async () => {});
       await restoreBackgroundAgentsOnResume(
         innerConfig,
@@ -381,7 +368,6 @@ describe('cold load replay with recovered shells', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
-
   it('keeps a full resume from overflowing the next cold load', async () => {
     const { temp, dir, innerConfig, recordBackgroundTaskCompleted } =
       await setupInterruptedShell();
@@ -416,7 +402,6 @@ describe('cold load replay with recovered shells', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
-
   it('records a resumed shell interruption when the replay page has room', async () => {
     const { temp, dir, recordBackgroundTaskCompleted } =
       await setupInterruptedShell();
@@ -435,7 +420,6 @@ describe('cold load replay with recovered shells', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
-
   it('records a resumed notice through a recent replay page when the full chain overflows', async () => {
     const { temp, dir, recordBackgroundTaskCompleted } =
       await setupInterruptedShell();
@@ -465,7 +449,6 @@ describe('cold load replay with recovered shells', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
-
   it('defers the reported marker until the acknowledging client confirms restore', async () => {
     const { temp, dir, innerConfig } = await setupInterruptedShell(3);
     mockHistoryReplay
@@ -492,7 +475,6 @@ describe('cold load replay with recovered shells', () => {
       await expect(readFile(marker, 'utf8')).rejects.toMatchObject({
         code: 'ENOENT',
       });
-
       await (
         agent as unknown as {
           extMethod: (
@@ -503,7 +485,6 @@ describe('cold load replay with recovered shells', () => {
       ).extMethod(SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered, {
         sessionId: 'persisted-1',
       });
-
       await expect(readFile(marker, 'utf8')).resolves.toContain('1');
       await expect(
         collectInterruptedShells(
