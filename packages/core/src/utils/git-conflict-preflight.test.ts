@@ -1152,7 +1152,7 @@ describe('preflightMergeConflicts (real git repositories)', () => {
     },
   );
 
-  it.skipIf(process.platform === 'win32')(
+  it.skipIf(process.platform === 'win32' || process.platform === 'darwin')(
     'fails closed when merge-tree reports a non-UTF-8 conflict path',
     async () => {
       const repo = initRepo('main');

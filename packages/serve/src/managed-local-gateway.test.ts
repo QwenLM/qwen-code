@@ -765,6 +765,25 @@ describe('managed-local pure gateway', () => {
     });
   });
 
+  it('rejects a mismatched expected bound address before publishing discovery', async () => {
+    const stdoutWrites: string[] = [];
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      stdoutWrites.push(String(chunk));
+      return true;
+    });
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+    await expect(startGateway({ expectedBoundAddress: '::1' })).rejects.toThrow(
+      'trusted-local could not confirm the bound loopback address.',
+    );
+    expect(readDaemonDiscoveries(discoveryDir).entries).toEqual([]);
+    expect(stdoutWrites.join('')).not.toContain('WebShell:');
+    expect(stderrWrites.join('')).not.toContain('WebShell:');
+  });
+
   it('publishes sanitized MySQL metadata in daemon discovery without leaking secrets', async () => {
     gateway = await startGateway({
       managedLocalWeb: {

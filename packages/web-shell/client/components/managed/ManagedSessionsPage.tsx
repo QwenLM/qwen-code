@@ -102,6 +102,7 @@ import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedSessionProgress } from './ManagedSessionProgress';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
+import { ManagedPendingInbox } from './ManagedPendingInbox';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
   ManagedGatewayContext,
@@ -126,6 +127,10 @@ import {
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
+import {
+  ManagedStandaloneWorkspaceBinding,
+  useManagedSessionHeaderWorkspaceDisplay,
+} from './ManagedSessionWorkspaceBadges';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
 import { useManagedGitHubPrs } from './use-managed-github-prs';
@@ -157,6 +162,7 @@ import {
   findRetryableManagedTurnError,
   markRetryableManagedTurnError,
 } from './managed-turn-retry';
+import { ManagedInboxStatusPanel } from './ManagedInboxStatusPanel';
 import { ManagedPendingActionsHeader } from './ManagedPendingActionsHeader';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
 import { ManagedDeliverablePanel } from './ManagedDeliverablePanel';
@@ -1542,7 +1548,13 @@ function ManagedSessionsContent({
     detail.summary ? detail.summary.capabilities.actions === true : undefined,
     detail.events,
     publicChildren,
+    !detail.summary && Boolean(detail.signals?.session?.final),
+    detail.summary?.activeTurnId,
   );
+  const hasPendingActions =
+    approvals.actions.length > 0 || approvals.inboxStatus === 'loading';
+  const hasPendingActionsRef = useRef(false);
+  hasPendingActionsRef.current = hasPendingActions;
   const childApprovalSessions = useMemo(
     () =>
       new Set(
@@ -1619,6 +1631,7 @@ function ManagedSessionsContent({
       !encoding.current &&
       !detail.loading &&
       !pendingRef.current &&
+      !hasPendingActions &&
       !approvals.action &&
       !modelChange.isBlocked() &&
       !approvalChange.isBlocked() &&
@@ -1638,6 +1651,7 @@ function ManagedSessionsContent({
     !busy &&
     !compression.blocked &&
     !active &&
+    !hasPendingActions &&
     !approvals.action &&
     !pendingRestoreFailed &&
     !lifecycle.blocked(sessionId) &&
@@ -1733,6 +1747,7 @@ function ManagedSessionsContent({
     chatController.pendingApprovals[0]?.request ??
     chatController.pendingQuestions[0]?.request ??
     null;
+  const pendingActionsBlocked = hasPendingActions || Boolean(pendingApproval);
   // The reason line below is mounted exactly when this holds, so the dialog can
   // point at it without ever leaving a dangling IDREF. A latch-only render has
   // no `alert` node and no operable option left, so this line is the only place
@@ -1793,6 +1808,7 @@ function ManagedSessionsContent({
   // MessageItem compares this prop by identity, so an inline arrow would
   // re-render every visible message row on each page render.
   const retryMessage = useCallback(() => {
+    if (hasPendingActionsRef.current) return;
     if (pendingHereRef.current) {
       void submitRef.current();
       return;
@@ -1841,7 +1857,7 @@ function ManagedSessionsContent({
       !hasRetryAction ||
       busy ||
       compression.blocked ||
-      pendingApproval
+      pendingActionsBlocked
     )
       return;
     const retry = (event: KeyboardEvent) => {
@@ -1883,7 +1899,7 @@ function ManagedSessionsContent({
     hasRetryAction,
     busy,
     compression.blocked,
-    pendingApproval,
+    pendingActionsBlocked,
     retryMessage,
     portalRoot,
   ]);
@@ -2342,6 +2358,7 @@ function ManagedSessionsContent({
     metadata?: ComposerSubmitMetadata,
     options?: { retryTurn?: boolean },
   ) {
+    if (hasPendingActionsRef.current) return;
     const retryTurn = options?.retryTurn === true;
     composerStatus.clear();
     if (
@@ -2894,7 +2911,7 @@ function ManagedSessionsContent({
     canCancel: canCancelActiveTurn,
     blocked:
       !interactive ||
-      Boolean(pendingApproval) ||
+      pendingActionsBlocked ||
       busy ||
       Boolean(
         confirmation ||
@@ -2991,6 +3008,7 @@ function ManagedSessionsContent({
   discardPendingRef.current = discardPending;
 
   function newSession() {
+    approvals.cancelInboxFocus();
     onSelectSession(undefined);
     setText('');
     setError(undefined);
@@ -3002,6 +3020,7 @@ function ManagedSessionsContent({
   }
 
   function openSession(id: string, targetWorkspaceId?: string) {
+    approvals.cancelInboxFocus();
     if (gateway) {
       setSidebarOpen(false);
       setTitleQuery(undefined);
@@ -3020,6 +3039,7 @@ function ManagedSessionsContent({
   const {
     navigationSessions,
     workspaceLabelMap,
+    workspaceSearchLabels,
     handleKnownWorkspacesChange,
     managedWorkspaceFilterId,
   } = useManagedSidebarBridge({
@@ -3039,6 +3059,11 @@ function ManagedSessionsContent({
     onRetrySearch: retrySearch,
     onSearchScopeChange: setNavSearchScope,
     activeWorkspaceId: activeManagedWorkspaceId,
+  });
+  const headerWorkspaceDisplay = useManagedSessionHeaderWorkspaceDisplay({
+    summary,
+    workspaceLabelMap,
+    showManagedSessionHeader,
   });
 
   const navigation = (
@@ -3654,7 +3679,9 @@ function ManagedSessionsContent({
                   </span>
                 }
                 hideWorkspaceIcon={!showManagedSessionHeader}
-                workspaceName={summary.workspace?.workspaceId}
+                workspaceName={headerWorkspaceDisplay.workspaceName}
+                workspacePath={headerWorkspaceDisplay.workspacePath}
+                workspaceRemote={headerWorkspaceDisplay.workspaceRemote}
                 onOpenFiles={
                   panelFiles
                     ? () =>
@@ -3664,27 +3691,7 @@ function ManagedSessionsContent({
                         })
                     : undefined
                 }
-                location={
-                  showManagedSessionHeader
-                    ? (() => {
-                        const phaseLabel = `${t(`managed.phase.${summary.phase}`)}${
-                          summary.lifecycleStatus &&
-                          summary.lifecycleStatus !== 'active'
-                            ? ` · ${t(`managed.sessionState.${summary.lifecycleStatus}`)}`
-                            : ''
-                        }`;
-                        return (
-                          <Badge
-                            variant="secondary"
-                            className="min-w-0 max-w-full shrink"
-                            title={phaseLabel}
-                          >
-                            <span className="truncate">{phaseLabel}</span>
-                          </Badge>
-                        );
-                      })()
-                    : undefined
-                }
+                location={headerWorkspaceDisplay.location}
                 environmentOpen={taskPanelOpen}
                 environmentAvailable={Boolean(
                   provider.tasks &&
@@ -3849,23 +3856,11 @@ function ManagedSessionsContent({
               </span>
             ))}
           {summary?.workspace && !home && (
-            <div
+            <ManagedStandaloneWorkspaceBinding
+              summary={summary}
+              workspaceLabelMap={workspaceLabelMap}
               className={`rounded-md border px-3 py-2 text-sm ${pageStyles.standaloneSecondaryChrome} ${pendingApproval ? pageStyles.decisionActiveChrome : ''}`}
-              data-managed-workspace-binding
-            >
-              <p>
-                {t('managed.workspaceBound')}: {summary.workspace.workspaceId}
-              </p>
-              <p>
-                {t('managed.workspaceDirectory')}:{' '}
-                {summary.workspace.cwdRelative}
-              </p>
-              {!summary.capabilities.workspaceTurns && (
-                <p className="text-muted-foreground">
-                  {t('managed.workspaceExecutionUnavailable')}
-                </p>
-              )}
-            </div>
+            />
           )}
           {summary?.worktree &&
             (!home || summary.worktree.state !== 'ready') && (
@@ -3965,6 +3960,7 @@ function ManagedSessionsContent({
               {t('managed.todo.loadedWindow')}
             </p>
           )}
+          <ManagedInboxStatusPanel inbox={approvals} session={sessionId} />
           {!sessionId && provider.workspaceBinding && pendingElsewhereBanner}
           {!(!sessionId && provider.workspaceBinding) && (
             <ToolDetailsContext.Provider value={loadToolDetails}>
@@ -3997,6 +3993,7 @@ function ManagedSessionsContent({
                     (Boolean(pendingHere) ||
                       Boolean(requestFailure) ||
                       Boolean(retryableTurnTarget)) &&
+                    !hasPendingActions &&
                     !busy &&
                     !compression.blocked,
                   onRetryClick: retryMessage,
@@ -4147,6 +4144,7 @@ function ManagedSessionsContent({
                 }}
                 askUserSubmitDisabled={questionTooLarge}
                 hideComposerWhenCardActive={true}
+                pendingActionsActive={hasPendingActions}
                 onError={() => {
                   /* Managed surfaces render action and cancel errors in dedicated status lines. */
                 }}
@@ -4459,7 +4457,7 @@ function ManagedSessionsContent({
                     compression.isBlocked() ||
                     busy ||
                     Boolean(active) ||
-                    Boolean(pendingApproval) ||
+                    pendingActionsBlocked ||
                     Boolean(pending) ||
                     modelChange.isBlocked() ||
                     approvalChange.options.approvalRevision !==
@@ -4471,7 +4469,7 @@ function ManagedSessionsContent({
                             !busy &&
                             !encoding.current &&
                             !active &&
-                            !pendingApproval &&
+                            !pendingActionsBlocked &&
                             !pendingRef.current &&
                             !modelChange.isBlocked() &&
                             !compression.isBlocked()
@@ -4494,7 +4492,7 @@ function ManagedSessionsContent({
                     approvalChange.blocked ||
                     compression.blocked ||
                     busy ||
-                    ((Boolean(active) || Boolean(pendingApproval)) &&
+                    ((Boolean(active) || pendingActionsBlocked) &&
                       !approvalChange.options.liveSupported) ||
                     summary?.phase === 'cancelling' ||
                     Boolean(pending) ||
@@ -4509,7 +4507,7 @@ function ManagedSessionsContent({
                           busy ||
                           encoding.current ||
                           pendingRef.current ||
-                          ((active || pendingApproval) &&
+                          ((active || pendingActionsBlocked) &&
                             !approvalChange.options?.liveSupported) ||
                           summary?.phase === 'cancelling' ||
                           modelChange.isBlocked() ||
@@ -4679,7 +4677,7 @@ function ManagedSessionsContent({
                             modelChange.isBlocked() ||
                             busy ||
                             Boolean(active) ||
-                            Boolean(pendingApproval) ||
+                            pendingActionsBlocked ||
                             Boolean(pending) ||
                             approvalChange.options.approvalRevision !==
                               (summary?.approvalRevision ?? 0)
@@ -4825,7 +4823,7 @@ function ManagedSessionsContent({
               />
             </ToolDetailsContext.Provider>
           )}
-          {!composerVisible && !pendingApproval && cancelButton && (
+          {!composerVisible && !pendingActionsBlocked && cancelButton && (
             <div className="flex shrink-0 justify-end">{cancelButton}</div>
           )}
           {interactive &&
@@ -5019,6 +5017,20 @@ function ManagedSessionsContent({
   return gateway ? (
     <ManagedStandaloneSidebar
       navigation={navigation}
+      pendingInbox={
+        provider.actions && (
+          <ManagedPendingInbox
+            provider={provider}
+            clientId={clientId}
+            onOpenSession={(item) => {
+              if (item.ownerSessionId !== sessionId)
+                openSession(item.ownerSessionId);
+              else setSidebarOpen(false);
+              approvals.focusInboxAction(item);
+            }}
+          />
+        )
+      }
       busy={busy}
       onNew={newSession}
       onRefresh={refresh}
@@ -5043,6 +5055,7 @@ function ManagedSessionsContent({
       searchTruncated={searchState.truncated}
       contentSearch={Boolean(provider.contentSearch || supportsContentSearch)}
       workspaceLabelMap={workspaceLabelMap}
+      workspaceSearchLabels={workspaceSearchLabels}
       archiveState={provider.lifecycle ? archiveState : undefined}
       onArchiveStateChange={provider.lifecycle ? setArchiveState : undefined}
       searchError={listError}
