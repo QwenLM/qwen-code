@@ -62,11 +62,23 @@ it('exports standalone geometry and full histogram edges without controls', () =
   );
 });
 
-it('delegates SVG downloads to the shared blob helper', () => {
+it('delegates SVG downloads to the shared blob helper', async () => {
   downloadChart('<svg/>');
   expect(triggerBlobDownload).toHaveBeenCalledOnce();
   const [blob, filename] = vi.mocked(triggerBlobDownload).mock.calls[0]!;
   expect(filename).toBe('chart.svg');
   expect(blob).toBeInstanceOf(Blob);
   expect(blob.type).toBe('image/svg+xml');
+  const text =
+    typeof blob.text === 'function'
+      ? await blob.text()
+      : await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () =>
+            resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () =>
+            reject(reader.error ?? new Error('Failed to read chart blob'));
+          reader.readAsText(blob);
+        });
+  expect(text).toBe('<svg/>');
 });

@@ -11,7 +11,7 @@ export function hasTablePreview(text: string): boolean {
   // Edits can remove the banner or either end of the serialized preview.
   return (
     text.includes(TABLE_PREVIEW_PREFIX + '{') ||
-    text.includes('"rowBasis":"') ||
+    (text.includes('"rowBasis":"') && text.includes('"columns":[')) ||
     text.includes('"omitted":{"rows":')
   );
 }

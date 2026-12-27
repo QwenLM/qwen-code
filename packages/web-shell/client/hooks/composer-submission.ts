@@ -68,6 +68,57 @@ export function shiftAnnotations(
   }));
 }
 
+interface PreviewScanState {
+  depth: number;
+  inString: boolean;
+  escaped: boolean;
+  started: boolean;
+}
+
+// Find the end of the serialized preview object without treating braces inside
+// string values or a trailing question as structural closes.
+function advancePreviewScan(
+  line: string,
+  from: number,
+  state: PreviewScanState,
+): { tail: string } | null {
+  for (let i = from; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (!state.started) {
+      if (ch === '{') {
+        state.started = true;
+        state.depth = 1;
+      }
+      continue;
+    }
+    if (state.inString) {
+      if (state.escaped) {
+        state.escaped = false;
+      } else if (ch === '\\') {
+        state.escaped = true;
+      } else if (ch === '"') {
+        state.inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      state.inString = true;
+    } else if (ch === '{') {
+      state.depth += 1;
+    } else if (ch === '}') {
+      state.depth -= 1;
+      if (state.depth > 0) continue;
+      const tail = line.slice(i + 1).trim();
+      if (tail && /^[,:"\]}{]/.test(tail)) {
+        state.depth = 1;
+        continue;
+      }
+      return { tail };
+    }
+  }
+  return null;
+}
+
 // Cancelled and queued prompts restore their references as ranges in the text.
 export function withoutRestoredSnapshots(
   text: string,
@@ -97,20 +148,44 @@ export function withoutRestoredSnapshots(
   const lines: string[] = [];
   let inPreview = false;
   let afterPreview = false;
+  let scan: PreviewScanState | null = null;
   for (const line of remaining.split('\n')) {
     if (inPreview || (hasTablePreview(line) && !removed.has(line))) {
-      const close = line.lastIndexOf('}}');
-      if (close < 0) {
-        inPreview = true;
+      let result: { tail: string } | null = null;
+      if (!inPreview) {
+        const start = line.indexOf('{');
+        if (start < 0) {
+          inPreview = true;
+          afterPreview = true;
+          scan = null;
+          continue;
+        }
+        scan = { depth: 0, inString: false, escaped: false, started: false };
+        result = advancePreviewScan(line, start, scan);
+        if (result) {
+          scan = null;
+        } else {
+          inPreview = true;
+          afterPreview = true;
+          continue;
+        }
+      } else if (scan) {
+        result = advancePreviewScan(line, 0, scan);
+        if (result) {
+          scan = null;
+          inPreview = false;
+        } else {
+          afterPreview = true;
+          continue;
+        }
+      } else {
         afterPreview = true;
         continue;
       }
-      inPreview = false;
       afterPreview = true;
-      const tail = line.slice(close + 2).trim();
-      if (tail) {
+      if (result.tail) {
         afterPreview = false;
-        lines.push(tail);
+        lines.push(result.tail);
       }
       continue;
     }

@@ -83,8 +83,12 @@ it('recognizes an edited preview prefix from the remaining table data', async ()
 
 it.each([
   ['"rows":[{"row":1,"values":["sample"]}],"omitted":{"rows":0}}', true],
-  ['"rowBasis":"worksheet","rowCount":1,"rows":[{"row":1}]}', true],
+  [
+    '"rowBasis":"worksheet","rowCount":1,"columns":[{"column":"A","name":"heading"}],"rows":[{"row":1}]}',
+    true,
+  ],
   [`What does "${TABLE_PREVIEW_PREFIX}" mean?`, false],
+  ['What does "rowBasis":"worksheet" 1-based mean?', false],
 ] as const)('checks the history policy for %s', async (text, suppress) => {
   const session = createMockSession('session-a');
   const { actions } = createActionsHarness({ session });

@@ -55,7 +55,7 @@ Mark the existing analysis-panel report/export cases as `@smoke` so the PR smoke
 
 ### Restored-preview marker boundaries
 
-Require the serialized table-preview marker to include its structural value prefix rather than matching any quoted `"rowBasis":` substring. Preserve recognition of intact previews and the existing omitted-row fallback, and add tests for a quoted marker in an ordinary question. In `withoutRestoredSnapshots`, close a preview line at its `}}` token and preserve any trailing question on that line; keep questions after a normally closed preview unchanged.
+Require the serialized table-preview marker to include its structural value prefix and structural neighbour (`"columns":[`) rather than matching any quoted `"rowBasis":` substring. Preserve recognition of intact previews and the existing omitted-row fallback, and add tests for quoted prose in an ordinary question. In `withoutRestoredSnapshots`, track JSON string/escape/brace depth across preview lines so a cell value containing `}}` cannot end the preview early, and preserve a trailing question on the closing line even when the question itself contains `}}`; malformed previews with no structural close remain conservatively skipped.
 
 ## Files
 
@@ -94,7 +94,7 @@ Require the serialized table-preview marker to include its structural value pref
 2. A syncing transcript has no SQL draft action; the action returns after replay completes.
 3. Chart-image tests cover horizontal truncation and multiline captions, and SVG download uses `triggerBlobDownload`.
 4. Report/download analysis cases run under `@smoke` and pass offline.
-5. A user question quoting `"rowBasis":` is not treated as a restored table preview, while intact previews remain recognized; a question on a closed preview line survives restore filtering.
+5. A user question quoting `"rowBasis":` or `"rowBasis":"worksheet"` is not treated as a restored table preview, while intact previews remain recognized; a question on or after a structurally closed preview line survives restore filtering, including questions containing `}}` and edited previews whose sample values contain braces.
 6. Focused tests, typecheck, build, production Web Shell build, and browser smoke/regression checks pass.
 
 ## Open questions
