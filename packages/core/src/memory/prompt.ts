@@ -56,8 +56,7 @@ function buildAutoMemoryTierLines(
 // Spell out the tier count so a future 4th tier never silently reads "two".
 const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four'] as const;
 
-export const MEMORY_METADATA_ITEM_BOUNDS =
-  'Keep each keyword and usage_scenario at most 64 characters, and keywords unique case-insensitively; double-quote every keyword and usage_scenario value, so YAML never misparses it.';
+export const MEMORY_METADATA_ITEM_BOUNDS = `Keep each keyword and usage_scenario at most 64 characters, and keywords unique case-insensitively; double-quote every keyword and usage_scenario value, so YAML never misparses it. Keep description to a single line of at most ${MAX_MEMORY_DESCRIPTION_CHARS} characters; put details in the body.`;
 
 export const MEMORY_FRONTMATTER_EXAMPLE: readonly string[] = [
   '```markdown',
