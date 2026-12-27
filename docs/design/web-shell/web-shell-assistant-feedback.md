@@ -84,36 +84,29 @@ view.
 
 - Storage key: `qwen-web-shell-assistant-feedback`, one versioned JSON payload
   `{ v: 1, <sessionId>: { <promptId>: 'up' | 'down' } }`.
-  At capacity the empty key `""` lists the session IDs evicted by that write.
-  An empty list means no evictions, even if a retry filled a slot freed by a
-  clear. Older readers ignore the empty key. For older writes without that
-  key, tabs treat missing sessions between two full stores as evictions.
+  Readers ignore the empty key emitted by some earlier builds. New writes
+  contain only the version and session entries.
 - The mark is keyed by the turn's admitted prompt id, not by a transcript block
   id. See "Turn identity" below for why that is the only value that survives a
   reload, and what happens when a turn has none.
-- Local storage keeps the last `MAX_ASSISTANT_FEEDBACK_SESSIONS` (10) edited
-  sessions. All panes on the page share a cache of up to ten sessions.
-  When it fills up, discard the oldest eviction history before a pending
-  edit. If all ten entries are pending, keep the ten most recent.
-  - If storage evicts a session, editing it again can restore its marks.
-    A replacement session in storage supersedes the whole eviction snapshot,
-    including marks omitted from the replacement. A pending local edit
-    still retries whether the write failed before or after eviction.
-    A delayed event can identify an eviction after a second write. Until it
-    arrives, a local clear still takes precedence and editing another session
-    does not acknowledge a failed write to the missing session. If a sibling
-    refills the session and then clears it, retire the old snapshot even when
-    both writes finished before their events arrived.
-  - If a write fails, the next edit retries only the changes whose stored
-    values still match their original values. Check the current store when
-    a storage event arrives. An observed change to a turn retires its retry,
-    but a queued intermediate value can predate the click. When a session
-    is evicted, the retry keeps the original value for comparison if the
-    session returns. This includes a failed clear of the last mark. Retry
-    the clear only against the original mark. A different mark wins.
-    A new local click takes precedence over a retry.
-  - Clearing storage or removing the feedback key in another tab invalidates
-    both kinds of snapshots. Reloading the page also drops the cache.
+- Storage keeps the last `MAX_ASSISTANT_FEEDBACK_SESSIONS` (10) edited sessions.
+  Eviction is final. A mounted pane may still display an old mark, but its next
+  edit starts with the current stored session or an empty one. Reconstructing
+  missing marks would also bring back turns cleared in another tab.
+- Each click reads storage, merges pending edits shared across the page, then
+  applies the clicked turn last. A failed read leaves the existing payload
+  untouched. The retry queue holds individual edits for up to ten sessions,
+  with the oldest pending session dropped first.
+  - A storage event prompts a fresh read. Its queued payload may predate the
+    click. A different value on a present turn wins. A replacement session
+    that omits an existing turn supersedes a failed switch on that turn.
+  - While a session is absent, only explicitly edited turns can be retried.
+    Writing a payload that still omits the session cannot confirm a clear.
+    The pane supplies the mark it displayed so a later retry can remove that
+    mark without deleting a different rating. The comparison value is never
+    written back as a rating.
+  - Clearing storage or removing the feedback key in another tab discards
+    pending edits. Reloading the page also drops the queue.
 - Clearing the last mark of a session removes that session's entry.
 
 Storage is best effort. A private or embedded context can refuse `localStorage`
@@ -223,10 +216,9 @@ marks on answers that still show Copy.
 - The mark is keyed by session and turn, so it requires both. A transcript
   without a session id is not offered the marks rather than accepting clicks that
   could not be stored.
-- Two tabs, or two panes, do not synchronize live. Each write merges the pane's
-  pending marks and clears onto the freshest persisted store, so either survives
-  another pane's write. A cross-tab read-modify-write can still race, and a failed
-  write is retried by that pane's next mark.
+- Panes and tabs do not synchronize live. The next click in any pane retries
+  pending edits against fresh storage. Simultaneous cross-tab reads and writes
+  can still race because local storage has no atomic read-modify-write.
 - Deleting, rewinding, or forking a session can leave marks in local storage
   or a page snapshot. They are never shown for a different session.
 
@@ -264,17 +256,19 @@ Unit tests:
   that never throws, pruning and re-ordering, mark/switch/clear, the offer
   predicate's five cases, the prompt summary (tail length, trimming, the
   attachment and image placeholders, an unknown prompt), and the notification
-  helper's throw containment. The storage cases also cover queued evictions,
-  refills and removals, failed clears before and after eviction, malformed
-  eviction metadata, retry priority at capacity and listener cleanup.
+  helper's throw containment. The storage cases cover the session limit,
+  retry order, malformed metadata, read failures and listener cleanup.
+- `utils/assistantFeedback.delivery.test.ts` covers delayed events from older
+  writers, a sibling clearing an absent session, and a failed clear followed
+  by another clear and a refill with matching or conflicting marks.
 - `adapters/transcriptToMessages.test.ts`: the prompt-id pass stamps the messages
   built from stamped blocks, and invents no id for a block that has none.
 - `hooks/useAssistantFeedback.test.tsx`: marks immediately without a host
   handler, notifies with `previousRating`, clears on a repeat click, restores the
   mark after a remount, and keeps marks per session. Concurrency cases preserve
   two panes and distinct turns, do not resurrect a clear, retry a failed write
-  without dropping another pane's edit, and keep a mounted pane's earlier marks
-  after storage ages its session out. They also cover conflicting failed
+  without dropping another pane's edit, and discard untouched marks when
+  storage ages a session out. They also cover conflicting failed
   updates, session replacement, eviction by another tab, and a cross-tab
   clear followed by a refill. The storage listener stays active while a
   second pane is mounted.

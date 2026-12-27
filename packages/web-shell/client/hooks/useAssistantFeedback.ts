@@ -39,9 +39,12 @@ export function useAssistantFeedback(
   const rate = useCallback(
     (turnId: string, rating: AssistantFeedbackRating | null) => {
       if (!sessionId || !turnId) return;
-      // Adopt the merged store even on a failed write: the module's replay,
-      // not this pane's possibly stale copy, is the shared truth.
-      setStore(saveAssistantFeedbackRating(sessionId, turnId, rating).store);
+      // A pane can still display a mark after its session ages out. Use that
+      // one mark only to guard a clear if another pane later refills it.
+      const displayed = storeRef.current[sessionId]?.[turnId];
+      setStore(
+        saveAssistantFeedbackRating(sessionId, turnId, rating, displayed).store,
+      );
     },
     [sessionId],
   );

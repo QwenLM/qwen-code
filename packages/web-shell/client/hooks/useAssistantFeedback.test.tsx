@@ -400,6 +400,32 @@ describe('useAssistantFeedback through the answer footer', () => {
     }
   });
 
+  it('only retries a clear against the mark the pane displayed before eviction', () => {
+    writeAssistantFeedbackStore(
+      atCapacity({ 'shared-session': { 'turn-a': 'up', 'turn-b': 'up' } }),
+    );
+    mountPair('shared-session', 'shared-session');
+    try {
+      writeFromAnotherTab(atCapacity());
+      failNextWrite();
+      rateInPane('first', 'Satisfied');
+      rateInPane('second', 'Satisfied');
+      writeFromAnotherTab({
+        'shared-session': { 'turn-a': 'down', 'turn-b': 'up', other: 'up' },
+      });
+      renderPairTurns('turn-c', 'turn-b');
+      rateInPane('first', 'Satisfied');
+
+      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
+        'turn-a': 'down',
+        other: 'up',
+        'turn-c': 'up',
+      });
+    } finally {
+      unmount();
+    }
+  });
+
   it('keeps a failed clear cleared when another pane restores the session', () => {
     const stored = atCapacity({
       'shared-session': { 'turn-a': 'up', 'turn-b': 'down' },
@@ -412,8 +438,7 @@ describe('useAssistantFeedback through the answer footer', () => {
         'session-10': { 'turn-1': 'up' },
       });
       expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
-      // A real storage failure, so the write path's own snapshot bookkeeping
-      // runs — mocking the write function would skip exactly that code.
+      // Fail at the storage boundary so the retry path still runs.
       const setItem = failNextWrite();
       rateInPane('first', 'Satisfied');
       expect(setItem).toHaveBeenCalledOnce();
@@ -424,7 +449,6 @@ describe('useAssistantFeedback through the answer footer', () => {
       rateInPane('first', 'Not satisfied');
 
       expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-        'turn-b': 'down',
         'turn-c': 'up',
         'turn-d': 'down',
       });
@@ -557,14 +581,13 @@ describe('useAssistantFeedback through the answer footer', () => {
     },
   );
 
-  it('keeps marks evicted by another tab while the pane is mounted', () => {
+  it('does not reinsert marks evicted by another tab while the pane is mounted', () => {
     writeAssistantFeedbackStore(atCapacity({ shared: { old: 'up' } }));
     mountPair('shared', 'other');
     try {
       writeFromAnotherTab(atCapacity());
       rateInPane('first', 'Not satisfied');
       expect(readAssistantFeedbackStore()['shared']).toEqual({
-        old: 'up',
         'turn-a': 'down',
       });
     } finally {
@@ -572,7 +595,7 @@ describe('useAssistantFeedback through the answer footer', () => {
     }
   });
 
-  it('retires an eviction snapshot on a remote refill, even if removed again', () => {
+  it('does not resurrect a remote refill removed before the next click', () => {
     writeAssistantFeedbackStore({
       'shared-session': { old: 'up' },
       ...atCapacity(),
@@ -707,10 +730,10 @@ describe('useAssistantFeedback through the answer footer', () => {
     try {
       failNextWrite();
       rateInPane('first', 'Satisfied');
-      writeAssistantFeedbackStore(
-        { ...readAssistantFeedbackStore(), other: { turn: 'up' } },
-        new Set(['other']),
-      );
+      writeAssistantFeedbackStore({
+        ...readAssistantFeedbackStore(),
+        other: { turn: 'up' },
+      });
       expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
       rateInPane('second', 'Satisfied');
       expect(readAssistantFeedbackStore()['shared-session']).toEqual({
@@ -751,7 +774,7 @@ describe('useAssistantFeedback through the answer footer', () => {
     }
   });
 
-  it('replays a queued edit over its pruned base', () => {
+  it('retries a queued edit after its session ages out', () => {
     writeAssistantFeedbackStore({
       'shared-session': { 'turn-a': 'up' },
     });
@@ -851,7 +874,7 @@ describe('useAssistantFeedback through the answer footer', () => {
     }
   });
 
-  it("keeps a mounted pane's earlier marks after storage ages its session out", () => {
+  it('starts fresh after storage ages a mounted session out', () => {
     const stored = atCapacity();
     stored['session-0'] = {
       'turn-1': 'up',
@@ -872,9 +895,6 @@ describe('useAssistantFeedback through the answer footer', () => {
 
       const persisted = readAssistantFeedbackStore();
       expect(persisted['session-0']).toEqual({
-        'turn-1': 'up',
-        'turn-2': 'up',
-        'turn-3': 'up',
         'turn-4': 'up',
       });
       expect(Object.keys(persisted)).toHaveLength(
@@ -885,7 +905,7 @@ describe('useAssistantFeedback through the answer footer', () => {
     }
   });
 
-  it('restores the ratings that were actually evicted, not a mount snapshot', () => {
+  it('discards both the mount snapshot and subsequent evicted marks', () => {
     const stored = atCapacity({
       'session-0': { 'turn-1': 'up', 'turn-2': 'up' },
     });
@@ -902,8 +922,6 @@ describe('useAssistantFeedback through the answer footer', () => {
       act(() => button('Satisfied')?.click());
 
       expect(readAssistantFeedbackStore()['session-0']).toEqual({
-        'turn-1': 'down',
-        'turn-3': 'up',
         'turn-4': 'up',
       });
     } finally {

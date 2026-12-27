@@ -13,7 +13,6 @@ import {
   feedbackUserMessageOf,
   notifyAssistantFeedback,
   readAssistantFeedbackStore,
-  readPrunedAssistantFeedbackSession,
   resetAssistantFeedbackCacheForTests,
   saveAssistantFeedbackRating,
   setAssistantFeedbackRating,
@@ -100,20 +99,21 @@ describe('readAssistantFeedbackStore', () => {
     ['invalid JSON', 'not json'],
     ['a non-object', '42'],
     ['a future version', JSON.stringify({ v: 2 })],
-  ])('forgets pruned sessions after reading %s', (_label, payload) => {
+  ])('does not import old marks after reading %s', (_label, payload) => {
     writeAssistantFeedbackStore(
       storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS + 1)),
     );
-    expect(readPrunedAssistantFeedbackSession('session-0')).toEqual({
-      'turn-1': 'up',
-    });
+    expect(readAssistantFeedbackStore()['session-0']).toBeUndefined();
     window.localStorage.setItem(ASSISTANT_FEEDBACK_STORAGE_KEY, payload);
 
     expect(readAssistantFeedbackStore()).toEqual({});
-    expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
+    saveAssistantFeedbackRating('session-0', 'fresh', 'down');
+    expect(readAssistantFeedbackStore()).toEqual({
+      'session-0': { fresh: 'down' },
+    });
   });
 
-  it('keeps evicted ratings when the last stored mark is cleared', () => {
+  it('does not restore evicted ratings after clearing the remaining sessions', () => {
     writeAssistantFeedbackStore(
       storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS + 1)),
     );
@@ -123,7 +123,6 @@ describe('readAssistantFeedbackStore', () => {
     expect(readAssistantFeedbackStore()).toEqual({});
     saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
     expect(readAssistantFeedbackStore()['session-0']).toEqual({
-      'turn-1': 'up',
       'turn-2': 'down',
     });
   });
@@ -143,12 +142,8 @@ describe('readAssistantFeedbackStore', () => {
     failNextWrite();
     saveAssistantFeedbackRating('s', 'y', 'down');
     localStorage.clear();
-    expect(
-      readPrunedAssistantFeedbackSession(
-        's',
-        readAssistantFeedbackStore()['s'],
-      ),
-    ).toEqual({ y: 'down' });
+    saveAssistantFeedbackRating('other', 'new', 'up');
+    expect(readAssistantFeedbackStore()['s']).toEqual({ y: 'down' });
   });
 
   it('keeps a pending retry when a delayed event describes an already-read write', () => {
@@ -165,14 +160,14 @@ describe('readAssistantFeedbackStore', () => {
     expect(readAssistantFeedbackStore()).toEqual({ s: { t: 'up', u: 'down' } });
   });
 
-  it('prefers a refilled session to the snapshot captured at eviction', () => {
+  it('keeps only the marks in a refilled session and the new click', () => {
     writeAssistantFeedbackStore({
       s: { x: 'up', y: 'down' },
       ...storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS)),
     });
-    expect(readPrunedAssistantFeedbackSession('s', { y: 'down' })).toEqual({
-      y: 'down',
-    });
+    writeAssistantFeedbackStore({ s: { y: 'down' } });
+    saveAssistantFeedbackRating('s', 'z', 'up');
+    expect(readAssistantFeedbackStore()['s']).toEqual({ y: 'down', z: 'up' });
   });
 
   it('retries failed edits when the next click edits another session', () => {
@@ -221,14 +216,17 @@ describe('readAssistantFeedbackStore', () => {
     },
   );
 
-  it('bounds eviction snapshots without reviving expired turns', () => {
+  it('never restores old marks beyond the ten-session limit', () => {
     for (const id of sessionIds(2 * MAX_ASSISTANT_FEEDBACK_SESSIONS + 1)) {
       saveAssistantFeedbackRating(id, 'turn', 'up');
     }
-    expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
-    expect(readPrunedAssistantFeedbackSession('session-1')).toEqual({
-      turn: 'up',
-    });
+    expect(Object.keys(readAssistantFeedbackStore())).toHaveLength(
+      MAX_ASSISTANT_FEEDBACK_SESSIONS,
+    );
+    const payload = JSON.parse(
+      localStorage.getItem(ASSISTANT_FEEDBACK_STORAGE_KEY)!,
+    );
+    expect(Object.keys(payload)).not.toContain('');
     saveAssistantFeedbackRating('session-0', 'new', 'down');
     expect(readAssistantFeedbackStore()['session-0']).toEqual({ new: 'down' });
   });
@@ -237,9 +235,7 @@ describe('readAssistantFeedbackStore', () => {
     writeAssistantFeedbackStore(
       storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS + 1)),
     );
-    expect(readPrunedAssistantFeedbackSession('session-0')).toEqual({
-      'turn-1': 'up',
-    });
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
     const getItem = vi
       .spyOn(Storage.prototype, 'getItem')
       .mockImplementation(() => {
@@ -249,8 +245,20 @@ describe('readAssistantFeedbackStore', () => {
     // Positive control: without this the assertion above passes on an empty
     // localStorage even if the spy never intercepts.
     expect(getItem).toHaveBeenCalled();
+    expect(saveAssistantFeedbackRating('s', 'fresh', 'down')).toEqual({
+      persisted: false,
+      store: { s: { fresh: 'down' } },
+    });
+    expect(setItem).not.toHaveBeenCalled();
     getItem.mockRestore();
-    expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
+    saveAssistantFeedbackRating('s', 'next', 'up');
+    expect(readAssistantFeedbackStore()['session-9']).toEqual({
+      'turn-1': 'up',
+    });
+    expect(readAssistantFeedbackStore()['s']).toEqual({
+      fresh: 'down',
+      next: 'up',
+    });
   });
 });
 
@@ -286,7 +294,7 @@ describe('feedback across tabs at capacity', () => {
     },
   );
 
-  it('restores a session evicted behind one that moved to the end', () => {
+  it('edits an evicted session without bringing back its old marks', () => {
     const before = localStorage.getItem(key);
     failNextWrite();
     saveAssistantFeedbackRating('new', 'turn', 'up');
@@ -295,10 +303,9 @@ describe('feedback across tabs at capacity', () => {
 
     resetAssistantFeedbackCacheForTests();
     receiveWrite(before);
-    expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
+    expect(readAssistantFeedbackStore()['session-0']?.['other']).toBe('down');
     saveAssistantFeedbackRating('session-1', 'turn-2', 'down');
     expect(readAssistantFeedbackStore()['session-1']).toEqual({
-      'turn-1': 'up',
       'turn-2': 'down',
     });
   });
@@ -308,9 +315,7 @@ describe('feedback across tabs at capacity', () => {
     saveAssistantFeedbackRating('new', 'turn', 'up');
     resetAssistantFeedbackCacheForTests();
     receiveWrite(before);
-    expect(readPrunedAssistantFeedbackSession('session-0')).toEqual({
-      'turn-1': 'up',
-    });
+    expect(readAssistantFeedbackStore()['session-0']).toBeUndefined();
     failNextWrite();
     saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
     const evicted = localStorage.getItem(key);
@@ -334,7 +339,7 @@ describe('feedback across tabs at capacity', () => {
     ['turn-2', true],
     ['turn-1', true],
   ] as const)(
-    'retries a failed edit to %s after another tab evicts the session (refill: %s)',
+    'retries only uncontradicted edits to %s after eviction (refill: %s)',
     (turn, refill) => {
       const before = localStorage.getItem(key)!;
       saveAssistantFeedbackRating('new', 'turn', 'up');
@@ -356,8 +361,9 @@ describe('feedback across tabs at capacity', () => {
 
       saveAssistantFeedbackRating('session-8', 'other', 'up');
       expect(readAssistantFeedbackStore()['session-0']).toEqual({
-        ...(refill ? { replacement: 'up' } : { 'turn-1': 'up' }),
-        [turn]: 'down',
+        ...(refill ? { replacement: 'up' } : {}),
+        // A refill that omits an existing turn supersedes a failed switch.
+        ...(!refill || turn !== 'turn-1' ? { [turn]: 'down' } : {}),
       });
     },
   );
@@ -374,7 +380,7 @@ describe('feedback across tabs at capacity', () => {
   }
 
   it.each(['remote', 'local'])(
-    'keeps evicted marks through another %s write before delivery',
+    'does not replay evicted marks through another %s write before delivery',
     (writer) => {
       const session = { 'turn-1': 'up', 'turn-2': 'up' } as const;
       writeAssistantFeedbackStore({
@@ -402,7 +408,6 @@ describe('feedback across tabs at capacity', () => {
 
       saveAssistantFeedbackRating('session-0', 'turn-3', 'down');
       expect(readAssistantFeedbackStore()['session-0']).toEqual({
-        ...session,
         'turn-3': 'down',
       });
     },
@@ -412,16 +417,13 @@ describe('feedback across tabs at capacity', () => {
     const before = localStorage.getItem(key);
     const eviction = evictFirstSession();
     receiveWrite(before);
-    expect(readPrunedAssistantFeedbackSession('session-0')).toEqual({
-      'turn-1': 'up',
-    });
+    expect(readAssistantFeedbackStore()['session-0']).toBeUndefined();
     const refill = JSON.stringify({ v: 1, 'session-0': { fresh: 'down' } });
     localStorage.setItem(key, refill);
     localStorage.setItem(key, JSON.stringify({ v: 1 }));
     receiveWrite(eviction, refill);
     receiveWrite(refill);
 
-    expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
     saveAssistantFeedbackRating('session-0', 'other', 'up');
     expect(readAssistantFeedbackStore()['session-0']).toEqual({ other: 'up' });
   });
@@ -433,7 +435,8 @@ describe('feedback across tabs at capacity', () => {
       const clear = () => {
         failNextWrite();
         expect(
-          saveAssistantFeedbackRating('session-0', 'turn-1', null).persisted,
+          saveAssistantFeedbackRating('session-0', 'turn-1', null, 'up')
+            .persisted,
         ).toBe(false);
       };
       if (when === 'before') clear();
@@ -499,7 +502,10 @@ describe('feedback across tabs at capacity', () => {
       const eviction = JSON.parse(evictFirstSession());
       localStorage.setItem(key, JSON.stringify({ ...eviction, '': metadata }));
       receiveWrite(before);
-      expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
+      saveAssistantFeedbackRating('session-0', 'fresh', 'down');
+      expect(readAssistantFeedbackStore()['session-0']).toEqual({
+        fresh: 'down',
+      });
     },
   );
 
@@ -518,7 +524,6 @@ describe('feedback across tabs at capacity', () => {
       receiveWrite(before, eviction);
       saveAssistantFeedbackRating(session, 'fresh', 'up');
       expect(readAssistantFeedbackStore()[session]).toEqual({
-        keep: 'down',
         fresh: 'up',
       });
     },
@@ -581,7 +586,7 @@ describe('feedback across tabs at capacity', () => {
     },
   );
 
-  it('retries an omitted turn when a refill lands before the eviction event', () => {
+  it('respects an omitted turn when a refill lands before the eviction event', () => {
     const before = localStorage.getItem(key);
     failNextWrite();
     saveAssistantFeedbackRating('session-0', 'turn-1', 'down');
@@ -596,11 +601,10 @@ describe('feedback across tabs at capacity', () => {
     saveAssistantFeedbackRating('other', 'turn', 'up');
     expect(readAssistantFeedbackStore()['session-0']).toEqual({
       replacement: 'up',
-      'turn-1': 'down',
     });
   });
 
-  it('uses a delayed eviction to recover an edit across an unrelated remote write', () => {
+  it('retries an explicit edit across an unrelated remote write', () => {
     const before = localStorage.getItem(key);
     failNextWrite();
     saveAssistantFeedbackRating('session-0', 'turn-1', 'down');
@@ -661,7 +665,7 @@ describe('feedback across tabs at capacity', () => {
     });
   });
 
-  it('keeps evicted marks through repeated failures', () => {
+  it('keeps only explicit edits through repeated failures', () => {
     saveAssistantFeedbackRating('new', 'turn', 'up');
     failNextWrite();
     saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
@@ -669,7 +673,6 @@ describe('feedback across tabs at capacity', () => {
     saveAssistantFeedbackRating('session-0', 'turn-3', 'up');
     saveAssistantFeedbackRating('other', 'turn', 'up');
     expect(readAssistantFeedbackStore()['session-0']).toEqual({
-      'turn-1': 'up',
       'turn-2': 'down',
       'turn-3': 'up',
     });
@@ -734,7 +737,7 @@ describe('storage listener lifecycle', () => {
     const oldValue = localStorage.getItem(key)!;
     failNextWrite();
     saveAssistantFeedbackRating('s', 't1', null);
-    localStorage.setItem(key, JSON.stringify({ v: 1 }));
+    localStorage.setItem(key, JSON.stringify({ v: 1, s: { other: 'up' } }));
     receiveWrite(oldValue);
     const remove = vi.spyOn(window, 'removeEventListener');
     stop();
@@ -799,7 +802,6 @@ describe('storage listener lifecycle', () => {
       } else {
         deliver(JSON.stringify({ v: 1, 'session-0': { 'turn-1': 'down' } }));
       }
-      expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
       expect(remove).toHaveBeenCalledWith('storage', expect.any(Function));
     },
   );
