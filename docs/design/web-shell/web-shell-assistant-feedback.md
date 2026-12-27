@@ -98,8 +98,11 @@ view.
     including marks omitted from the replacement. A pending local edit
     still retries whether the write failed before or after eviction.
   - If a write fails, the next edit retries only the changes whose stored
-    values still match their original values. An edit in another tab retires
-    the retry for that turn. A new local click takes precedence over a retry.
+    values still match their original values. Check the current store when
+    a storage event arrives. An observed change to a turn retires its retry,
+    but a queued intermediate value can predate the click. When a session
+    is evicted, the retry keeps the original value for comparison if the
+    session returns. A new local click takes precedence over a retry.
   - Clearing storage or removing the feedback key in another tab invalidates
     both kinds of snapshots. Reloading the page also drops the cache.
 - Clearing the last mark of a session removes that session's entry.
