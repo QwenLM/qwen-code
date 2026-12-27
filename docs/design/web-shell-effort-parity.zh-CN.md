@@ -26,6 +26,8 @@
 - `SessionStartupConfig` 结构本身保持只用于创建的契约不变；独立会话、显式非持久化草稿 `startupConfig` 以及未传 `persistReasoningPreference` 的调用方均保持不落盘。
 - 显式 `persist: true` 保持严格持久化语义（失败时回滚并报错），在可解析模型路由键时写入 `model.preferences[routeKey].reasoning`，否则回退旧 `model.reasoningEffort`。既有 `persistIfUnset: true` 保留兼容。未受信任工作区与 SSH 工作区会忽略全部持久化标志（`persist`、`persistIfUnset`、`persistModelPreference`）。
 
+工作区 daemon 会话还会把会话级显式选择记录在最新 `session_model` 记录的 `reasoningEffort` 字段中：保存档位或 `none`，重置为 `default` 时移除字段；单独切换档位也会更新该记录。冷加载和恢复在发布控件前按恢复后的模型校验并应用记录的选择，同时保持禁用思考的限制，并在 `/clear` 时恢复模型请求级字段。没有该字段的旧记录沿用已有默认值。与模型记录一致，记录不可用时变更仅在内存生效。
+
 ## 验证
 
 1. 在模型 A 上开启两个工作区会话：会话 1 通过选择器或 `/effort high` 选 `high`，确认写入 `model.preferences[routeA].reasoning.effort = 'high'`；会话 2 选 `low`，确认会话 1 仍保持 `high`、会话 2 为 `low`，新开会话 3 默认启动为 `low`。

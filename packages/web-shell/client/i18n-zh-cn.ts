@@ -2352,6 +2352,62 @@ export const ZH: Messages = {
   'scheduledTasks.never': '尚未运行',
   'scheduledTasks.repeats': '重复',
   'scheduledTasks.runsOnce': '仅一次',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'scheduledTasks.list.search': '名称、提示词、工作区或 PR 编号',
+        'scheduledTasks.list.filters': '筛选',
+        'scheduledTasks.list.clear': '清除筛选',
+        'scheduledTasks.list.empty': '没有匹配的任务',
+        'scheduledTasks.list.all': '全部',
+        'scheduledTasks.list.enabled': '启用',
+        'scheduledTasks.list.paused': '暂停',
+        'scheduledTasks.list.attention': '需关注',
+        'scheduledTasks.list.mode': '会话模式',
+        'scheduledTasks.list.feature': '特性',
+        'scheduledTasks.list.gate': '闸门',
+        'scheduledTasks.list.webhook': 'Webhook',
+        'scheduledTasks.list.watch': 'PR 监视',
+        'scheduledTasks.list.created': '最新创建',
+        'scheduledTasks.list.next': '下次触发',
+        'scheduledTasks.list.recent': '最近触发',
+        'scheduledTasks.list.first': '异常优先',
+        'scheduledTasks.more': '更多任务操作',
+        'scheduledTasks.triggered': '已触发',
+        'scheduledTasks.noTrigger': '暂无触发记录',
+        'scheduledTasks.dispatchFailed': '派发失败 · 无会话',
+        'scheduledTasks.fallback': '已回退到任务会话',
+        'scheduledTasks.quiet': '闸门安静 · 未发送提示词',
+        'scheduledTasks.delivered': '闸门已投递',
+        'scheduledTasks.runDiag.withheld': '已跳过。请检查任务前置条件。',
+        'scheduledTasks.runDiag.gateFailed':
+          '闸门失败。请检查闸门命令及其依赖。',
+        'scheduledTasks.runDiag.gateBlocked':
+          '闸门被阻止。请检查工作区信任状态和命令权限。',
+        'scheduledTasks.runKind.catchUp': '补跑',
+        'scheduledTasks.runKind.manual': '手动',
+        'scheduledTasks.runKind.withheld': '已跳过',
+        'scheduledTasks.runKind.gateFailed': '闸门失败',
+        'scheduledTasks.runKind.gateBlocked': '闸门被阻止',
+        'scheduledTasks.runKind.sessionDispatchFailed':
+          '新建会话失败，未派发。请检查模型和分组后重试。',
+        'scheduledTasks.runKind.sessionDispatchFallback':
+          '新建会话失败，已回退到任务会话。重试前请先查看该会话。',
+        'scheduledTasks.summary': '配置摘要',
+        'scheduledTasks.advanced': '高级设置',
+        'scheduledTasks.sessionModel': '跟随会话模型',
+        'scheduledTasks.oneShotSchedule': (v) =>
+          `仅在下次匹配时运行一次（${v?.schedule}）`,
+        'scheduledTasks.previousCheck': (v) => `上次检查 · ${v?.result}`,
+        'scheduledTasks.confirmOneShot': (v) =>
+          `立即运行“${v?.name}”？这将用掉唯一一次运行机会，任务不会再按原定时间运行。`,
+        'scheduledTasks.nextRunLocal': (v) =>
+          `下次运行：${v?.when}（浏览器本地时间）`,
+        'scheduledTasks.dailyTriggers': (v) =>
+          `每天（24 小时）理论触发 ${v?.count} 次。`,
+        'scheduledTasks.gateTip':
+          '使用闸门命令（Gate）可在没有变化时跳过运行。',
+      }),
   'scheduledTasks.lastFired': (v) => `上次运行：${v?.when ?? ''}`,
   'scheduledTasks.lastChecked': (v) => `上次检查：${v?.when ?? ''}`,
   'scheduledTasks.runNow': '立即运行',
@@ -2387,12 +2443,6 @@ export const ZH: Messages = {
   'scheduledTasks.viewHistory': (v) => `查看对话（${v?.count ?? 0}）`,
   'scheduledTasks.viewHistoryEmpty': '查看对话',
   'scheduledTasks.viewHistoryHint': '打开该任务的会话查看运行详情',
-  'scheduledTasks.runKind.catchUp': '补跑',
-  'scheduledTasks.runKind.manual': '手动',
-  'scheduledTasks.runKind.withheld': '已跳过',
-  'scheduledTasks.runKind.sessionDispatchFailed': '新建会话失败，未运行',
-  'scheduledTasks.runKind.sessionDispatchFallback':
-    '新建会话失败，已在任务会话中运行',
   'scheduledTasks.openRunSession': '打开本次运行会话',
   'scheduledTasks.runContext.title': '定时任务运行',
   'scheduledTasks.runContext.taskId': '任务 ID',
@@ -2404,7 +2454,6 @@ export const ZH: Messages = {
   'scheduledTasks.error.oneShotConsumedButFailed':
     '任务已删除,但提示词未能送达——它没有运行。请重新创建后重试。',
   'scheduledTasks.dueNow': '即将运行',
-  'scheduledTasks.nextRunTooltip': (v) => `下次运行：${v?.when ?? ''}`,
   'scheduledTasks.dur.d': '天',
   'scheduledTasks.dur.h': '小时',
   'scheduledTasks.dur.m': '分',
@@ -2631,8 +2680,6 @@ export const ZH: Messages = {
   'scheduledTasks.gate.lastBlocked': '被阻止',
   'scheduledTasks.gate.status': (v) =>
     `安静 ×${v?.quiet ?? 0} · 上次投递 ${v?.delivered ?? '从未'} · 失败 ${v?.failures ?? 0} 次`,
-  'scheduledTasks.runKind.gateFailed': '闸门失败',
-  'scheduledTasks.runKind.gateBlocked': '闸门被阻止',
   'turnOutputs.filesEdited': (v) => `已编辑 ${v?.count ?? 0} 个文件`,
   'turnOutputs.imagePreview': '图片预览',
   'turnOutputs.viewChanges': '查看更改',
@@ -4551,6 +4598,7 @@ export const ZH: Messages = {
   'stats.toolTime': '工具耗时',
   'stats.total': '总计',
   'stats.totalReviewed': '已审核建议总数：',
+  'stats.unavailable': '当前会话无法读取用量。',
   'contextUsage.refresh': '刷新',
   'contextUsage.remaining': '剩余',
   'contextUsage.advanced': '高级 · 用量分类',

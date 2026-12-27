@@ -2287,7 +2287,6 @@ describe.skipIf(process.platform === 'win32')(
     ])(
       'revalidates the exact clean checkout after the last response for $name',
       async ({ trust }) => lateMutationWitness(trust),
-      20000,
     );
 
     it.each([
@@ -2296,7 +2295,6 @@ describe.skipIf(process.platform === 'win32')(
     ])(
       'rechecks the artifact canonical parent after the last response for $name',
       async ({ trust }) => lateMutationWitness(trust, true),
-      20000,
     );
 
     it.skipIf(!arePermissionBitsEnforced())(
@@ -2963,7 +2961,7 @@ describe.skipIf(process.platform === 'win32')(
           child.kill('SIGKILL');
         }
       }
-    }, 20000);
+    });
 
     it('refuses lock contention instead of treating the old approval as live', () => {
       const { dir, base, head } = makeRepo();

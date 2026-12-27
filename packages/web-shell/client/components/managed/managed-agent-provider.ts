@@ -20,6 +20,7 @@ import type {
   DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon';
 import type { components } from './generated/managed-agent-api';
+import type { WorkspaceGitReadClient } from './managed-workspace-git';
 import type {
   DirectoryListResult,
   PersonalWorkspaceRecord,
@@ -425,6 +426,7 @@ export interface ManagedAgentSessionSummary {
     sessionUnarchive?: boolean;
     sessionDelete?: boolean;
     actions?: boolean;
+    actionQueryBatch?: boolean;
     childAgents?: boolean;
     tasks?: boolean;
     diagnostics?: boolean;
@@ -432,6 +434,8 @@ export interface ManagedAgentSessionSummary {
     artifacts?: boolean;
     /** The caller may submit later Turns to this Workspace-bound Session. */
     workspaceTurns?: boolean;
+    /** Foreground Shell admission for a Workspace-bound Session; omitted for files-only or unbound Sessions. */
+    foregroundShell?: boolean;
     modelChange?: boolean;
     contextCompression?: boolean;
     approvalModeChange?: boolean;
@@ -572,6 +576,8 @@ interface ManagedAgentActionIdentity {
   policyRevision: string;
   createdAt?: number;
   expiresAt: number;
+  /** Terminal failure code of the latest response operation while still requested. */
+  responseFailureCode?: string;
 }
 
 export interface ManagedAgentPendingPermissionAction
@@ -835,6 +841,11 @@ export interface ManagedAgentProvider {
       sessionId: string,
       options: ManagedAgentRequestOptions & { includeChildren?: boolean },
     ): Promise<ManagedAgentPendingAction[]>;
+    /** Only complete targets are returned. Missing entries indicate failure. */
+    listPendingBatch?(
+      targets: Array<{ sessionId: string; includeChildren?: boolean }>,
+      options: ManagedAgentRequestOptions,
+    ): Promise<ReadonlyMap<string, ManagedAgentPendingAction[]>>;
     respond(
       action: ManagedAgentPendingAction,
       response: ManagedAgentActionResponse,
@@ -1080,6 +1091,7 @@ export interface ManagedAgentProvider {
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedSessionWorktree>;
   };
+  readonly workspaceGit?: WorkspaceGitReadClient;
   readonly githubPrs?: {
     bindSessionPr(
       request: {

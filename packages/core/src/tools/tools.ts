@@ -838,6 +838,8 @@ export interface AgentResultDisplay {
   taskDescription: string;
   taskPrompt: string;
   executionMode?: 'foreground' | 'background';
+  /** Which executor runs this subagent; `in-process` is an ordinary Qwen agent. */
+  executor?: 'acp' | 'codex' | 'in-process';
   /** Whether the registered subagent session is available for inspection. */
   subagentSessionReady?: boolean;
   status: 'running' | 'completed' | 'failed' | 'cancelled' | 'background';
