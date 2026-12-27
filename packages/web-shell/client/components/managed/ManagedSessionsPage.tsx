@@ -103,7 +103,12 @@ import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedSessionProgress } from './ManagedSessionProgress';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
+import {
+  buildManagedSessionHeaderLocation,
+  ExternalWorkspaceExecutionBadge,
+} from './ExternalWorkspaceExecutionBadge';
 import { ManagedPendingInbox } from './ManagedPendingInbox';
+import { getComputeNodesMessages } from './compute-nodes/compute-nodes-messages';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
   ManagedGatewayContext,
@@ -3712,7 +3717,11 @@ function ManagedSessionsContent({
                         })
                     : undefined
                 }
-                location={headerWorkspaceDisplay.location}
+                location={buildManagedSessionHeaderLocation({
+                  summary,
+                  language,
+                  baseLocation: headerWorkspaceDisplay.location,
+                })}
                 environmentOpen={taskPanelOpen}
                 environmentAvailable={Boolean(
                   provider.tasks &&
@@ -3856,6 +3865,10 @@ function ManagedSessionsContent({
                 <Badge variant="secondary">
                   {t(`managed.phase.${summary.phase}`)}
                 </Badge>
+                <ExternalWorkspaceExecutionBadge
+                  summary={summary}
+                  language={language}
+                />
                 {summary.phase !== 'created' && (
                   <span className="text-muted-foreground">
                     {t('managed.runtime')}:{' '}
@@ -3870,6 +3883,18 @@ function ManagedSessionsContent({
               </div>
             </div>
           )}
+          {summary?.workspace?.filesSupported === false &&
+            summary.capabilities.foregroundShell === false && (
+              <p
+                role="status"
+                className="px-3 py-1 text-xs text-muted-foreground"
+              >
+                {
+                  getComputeNodesMessages(language)
+                    .sessionModeExternalShellDisabledReason
+                }
+              </p>
+            )}
           {home &&
             Object.entries(taskCancel.states).map(([taskId, state]) => (
               <span key={taskId} role="status">

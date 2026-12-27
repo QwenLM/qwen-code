@@ -84,7 +84,6 @@ import {
   applySessionConfigContext,
   getPlanExecutionMode,
   mapProviderStatus,
-  mapSessionContextModels,
   mapReasoningControls,
   mapSessionContextReasoning,
   mapSupportedCommands,
@@ -96,6 +95,8 @@ import {
   resolveSwitchDisplayNameHint,
   selectGoalState,
   selectGoalStateFromRead,
+  resolveSessionModelRefresh,
+  applyUnavailableSessionContext,
 } from './mappers.js';
 import {
   formatPermissionResponseOutcome,
@@ -477,6 +478,7 @@ export function getConnectionAfterSessionClear(
     delete next.tokenCount;
     delete next.contextSummaryCount;
     delete next.goalState;
+    delete next.goalReadOnly;
     delete next.freshEmptySession;
     delete next.restoredArtifacts;
     delete next.restoredArtifactsSessionId;
@@ -857,6 +859,16 @@ export function createDaemonSessionActions({
       ).then((status) => {
         if (!isCurrent())
           throw new Error('Session changed before prompt submission');
+        if (status.unavailable) {
+          setConnection((current) =>
+            sessionRef.current === session
+              ? { ...current, supportedCommands: status }
+              : current,
+          );
+          throw new Error(
+            'Cannot classify slash command attachments because command metadata is unavailable.',
+          );
+        }
         const mapped = mapSupportedCommands(status);
         commands = mapped.commands;
         setConnection((current) =>
@@ -2707,14 +2719,15 @@ export function createDaemonSessionActions({
               'Unable to read the refreshed model list.',
           );
         }
-        const refreshed = mapSessionContextModels(status);
-        if (
-          status.sessionId !== session.sessionId ||
-          (!refreshed && providers.current?.authType)
-        ) {
-          throw new Error('Unable to read the refreshed session model list.');
-        }
-        const providerModels = mapProviderStatus(providers).models;
+        const { refreshed, providerModels, applyUnavailable } =
+          resolveSessionModelRefresh(
+            status,
+            session.sessionId,
+            getConnection().context,
+            providers,
+            readOnly,
+            modelCatalogWarning,
+          );
         const models = refreshed
           ? {
               ...refreshed,
@@ -2727,57 +2740,61 @@ export function createDaemonSessionActions({
             ? refreshed?.currentModel
             : undefined;
         setConnection((current) =>
-          isCurrent(current) && canApplyConfigRead()
-            ? {
-                ...current,
-                providers,
-                models: models.models,
-                ...(readOnly && current.context
-                  ? {
-                      context: {
-                        ...current.context,
-                        state: {
-                          ...current.context.state,
-                          _meta: {
-                            ...current.context.state._meta,
-                            authType: status.state._meta?.['authType'],
+          !isCurrent(current) || !canApplyConfigRead()
+            ? current
+            : applyUnavailable
+              ? applyUnavailable(current)
+              : {
+                  ...current,
+                  providers,
+                  models: models.models,
+                  ...(readOnly && current.context
+                    ? {
+                        context: {
+                          ...current.context,
+                          state: {
+                            ...current.context.state,
+                            _meta: {
+                              ...current.context.state._meta,
+                              authType: status.state._meta?.['authType'],
+                            },
+                            models: status.state.models,
                           },
-                          models: status.state.models,
                         },
-                      },
-                    }
-                  : {}),
-                contextWindow:
-                  models.models.find(
-                    (model) => model.id === current.currentModel,
-                  )?.contextWindow ?? current.contextWindow,
-                ...((readOnly ||
-                  (models.models.length === 0 &&
-                    !providers.current?.authType)) &&
-                priorModelMutation === modelMutationGeneration
-                  ? {
-                      currentModel,
-                      contextWindow:
-                        models.models.find((model) => model.id === currentModel)
-                          ?.contextWindow ??
-                        (current.currentModel === currentModel
-                          ? current.contextWindow
-                          : undefined),
-                      reasoning:
-                        current.currentModel === currentModel
-                          ? readOnly
-                            ? (mapReasoningControls(
-                                status.state.configOptions,
-                              ) ?? current.reasoning)
-                            : current.reasoning
-                          : undefined,
-                    }
-                  : {}),
-              }
-            : current,
+                      }
+                    : {}),
+                  contextWindow:
+                    models.models.find(
+                      (model) => model.id === current.currentModel,
+                    )?.contextWindow ?? current.contextWindow,
+                  ...((readOnly ||
+                    (models.models.length === 0 &&
+                      !providers.current?.authType)) &&
+                  priorModelMutation === modelMutationGeneration
+                    ? {
+                        currentModel,
+                        contextWindow:
+                          models.models.find(
+                            (model) => model.id === currentModel,
+                          )?.contextWindow ??
+                          (current.currentModel === currentModel
+                            ? current.contextWindow
+                            : undefined),
+                        reasoning:
+                          current.currentModel === currentModel
+                            ? readOnly
+                              ? (mapReasoningControls(
+                                  status.state.configOptions,
+                                ) ?? current.reasoning)
+                              : current.reasoning
+                            : undefined,
+                      }
+                    : {}),
+                },
         );
+        const nextModels = applyUnavailable ? providerModels : models.models;
         if (!readOnly && !modelCatalogWarning)
-          checkSubscriptionSelection(models.models);
+          checkSubscriptionSelection(nextModels);
       } else {
         const providers = await workspace.workspaceProviders();
         if (!isCurrent()) return;
@@ -2918,6 +2935,9 @@ export function createDaemonSessionActions({
               !configCurrent()
             ) {
               return current;
+            }
+            if (context?.unavailable) {
+              return applyUnavailableSessionContext(current, context);
             }
             const nextContextWindow =
               hasExpectedContextWindow &&
@@ -3734,11 +3754,12 @@ export function createDaemonSessionActions({
           'Refresh commands timed out',
         );
         if (sessionRef.current === session) {
-          const { commands, skills } = mapSupportedCommands(status);
+          const mapped = status.unavailable
+            ? undefined
+            : mapSupportedCommands(status);
           setConnection((current) => ({
             ...current,
-            commands,
-            skills,
+            ...mapped,
             supportedCommands: status,
           }));
         }
@@ -3780,6 +3801,9 @@ export function createDaemonSessionActions({
           }
           if (context.sessionId !== session.sessionId)
             return { ...current, workflowModeStatus: 'unknown' };
+          if (context.unavailable) {
+            return applyUnavailableSessionContext(current, context);
+          }
           const currentMode = getModeFromSessionContext(context);
           const modelUpdate = resolveSessionContextModelUpdate(
             current,
@@ -4708,8 +4732,13 @@ export function createDaemonSessionActions({
             response.snapshot,
             observedGoalId,
           );
-          if (goalState === current.goalState) return current;
-          return { ...current, goalState };
+          const goalReadOnly = response.readOnly === true ? true : undefined;
+          if (
+            goalState === current.goalState &&
+            goalReadOnly === current.goalReadOnly
+          )
+            return current;
+          return { ...current, goalState, goalReadOnly };
         });
         return response;
       } catch (error) {

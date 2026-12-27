@@ -176,6 +176,7 @@ export interface ComposerSubmitMetadata {
   slashCommandHandled?: boolean;
   draftText?: string;
   draftTags?: readonly WebShellComposerTag[];
+  codexTags?: readonly WebShellComposerTag[];
   draftReplyQuotes?: readonly ReplyQuote[];
   draftInputAnnotations?: DaemonInputAnnotation[];
 }

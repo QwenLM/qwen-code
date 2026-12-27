@@ -441,4 +441,48 @@ describe('GoalStatusStrip', () => {
     act(() => button!.click());
     expect(onOpenStages).toHaveBeenCalledOnce();
   });
+
+  it('hides edit, pause, resume, and clear controls when readOnly is true', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <GoalStatusStrip
+            snapshot={snapshot('paused')}
+            readOnly
+            onEdit={vi.fn()}
+            onPause={vi.fn()}
+            onResume={vi.fn()}
+            onClear={vi.fn()}
+            onOpenGoals={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="goal-open-goals"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Edit goal"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Pause goal"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Resume goal"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Clear goal"]'),
+    ).toBeNull();
+
+    render('paused');
+    expect(
+      container.querySelector('button[aria-label="Edit goal"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Resume goal"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Clear goal"]'),
+    ).not.toBeNull();
+  });
 });

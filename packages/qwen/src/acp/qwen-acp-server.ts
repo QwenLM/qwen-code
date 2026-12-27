@@ -54,6 +54,10 @@ import {
 } from './ext/session-approval-mode.js';
 import { handleSessionClose } from './ext/session-close.js';
 import { handleSessionContextUsage } from './ext/session-context-usage.js';
+import {
+  createSessionDataHandlers,
+  SessionRuntimeStatsTracker,
+} from './ext/session-data.js';
 import { handleSessionSupportedCommands } from './ext/session-supported-commands.js';
 import {
   handleSessionTitle,
@@ -134,6 +138,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly activePrompts = new Map<string, Set<ActivePromptRecord>>();
   private readonly executingPromptIds = new Map<string, string>();
   private readonly turnLedger = new SessionTurnLedger();
+  private readonly sessionStats = new SessionRuntimeStatsTracker();
   private readonly hookDecisionOverrides = new Map<
     string,
     HookDecisionOverride
@@ -216,6 +221,7 @@ export class QwenAcpServer extends AcpServer {
     });
     this.unsubscribeManager = this.manager.subscribe?.((event) => {
       if (event.type === 'sessionOpened') {
+        this.sessionStats.markOpened(event.sessionId, Date.now());
         this.attachSessionMcpListener(event.sessionId);
         void this.runtimeMcp.replayWorkspaceServersToSession(event.sessionId);
         const config = this.manager.get?.(event.sessionId)?.requireConfig?.();
@@ -494,6 +500,52 @@ export class QwenAcpServer extends AcpServer {
           }),
       ],
       [MID_TURN_SEND_NOW_METHOD, (request) => this.sendMidTurnNow(request)],
+      ...createSessionDataHandlers({
+        isLive: (sessionId) => this.manager.isLive(sessionId),
+        hasActivePrompt: (sessionId) =>
+          (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) >
+          0,
+        isTurnRunning: (sessionId) =>
+          this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
+        persistSessionCheckpoint: (sessionId) =>
+          this.manager.requireSession(sessionId).persistSessionCheckpoint(),
+        getLiveMessages: (sessionId) =>
+          this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
+        getSessionWorkspaceCwd: (sessionId) => {
+          const config = this.manager.get?.(sessionId)?.requireConfig?.();
+          return config?.getWorkingDir?.() ?? config?.getTargetDir?.();
+        },
+        getSessionProjectRoot: (sessionId) =>
+          this.manager
+            .get?.(sessionId)
+            ?.requireConfig?.()
+            ?.getSessionArtifactProjectRoot?.(),
+        getDefaultWorkspaceCwd: () => {
+          for (const id of this.manager.getActiveSessionIds?.() ?? []) {
+            const config = this.manager.get?.(id)?.requireConfig?.();
+            const dir =
+              config?.getSessionArtifactProjectRoot?.() ??
+              config?.getWorkingDir?.() ??
+              config?.getTargetDir?.();
+            if (dir) return dir;
+          }
+          return process.cwd();
+        },
+        getSessionTranscriptPath: (projectRoot, sessionId) =>
+          getSessionTranscriptPath(projectRoot, sessionId),
+        getLiveTranscriptPath: (sessionId) =>
+          this.manager
+            .get?.(sessionId)
+            ?.requireConfig?.()
+            ?.getActiveSessionTranscriptPath?.(),
+        getFileHistoryManager: (sessionId) =>
+          this.manager
+            .get?.(sessionId)
+            ?.requireConfig?.()
+            ?.getFileHistoryManager?.(),
+        getSessionRuntimeStats: (sessionId) =>
+          this.sessionStats.snapshot(sessionId),
+      }),
       ...createWorkspaceStatusHandlers({
         getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
         getSessionConfig: (sessionId) =>
@@ -905,6 +957,7 @@ export class QwenAcpServer extends AcpServer {
     const sessionKey = normalizeSessionId(sessionId);
     this.options.midTurn?.onThreadEvent(sessionId, event);
     this.options.updateMeta?.onThreadEvent(sessionId, event);
+    this.sessionStats.onThreadEvent(sessionId, event);
     if (event.notice?.kind === 'commandsChanged') {
       // Active sessions already emit via AcpSessionHost.handleNotice; cover
       // freshly-opened pre-prompt sessions with the same ACP-filtered sender.
@@ -1189,6 +1242,7 @@ export class QwenAcpServer extends AcpServer {
     this.activePrompts.delete(key);
     this.executingPromptIds.delete(key);
     this.turnLedger.clearSession(key);
+    this.sessionStats.clearSession(key);
     this.runtimeMcp.cleanupSession(key);
     this.options.updateMeta?.clearSession(key);
   }
