@@ -564,6 +564,25 @@ describe('ManagedFleetSection components', () => {
     expect(onOpenSession).toHaveBeenCalledWith('child-99', 'ws-1');
   });
 
+  it('preserves the remaining sibling action when a same-ID action disappears', () => {
+    const sibling = { ...samplePending[0]!, actionSessionId: 'child-100' };
+    const renderQueue = (items: ManagedFleetPendingItem[]) =>
+      renderWithProviders(
+        <ManagedFleetPendingQueue
+          items={items}
+          searchQuery=""
+          statusFilter="all"
+          onOpenSession={vi.fn()}
+        />,
+      );
+    renderQueue([...samplePending, sibling]);
+    const selector = '[data-web-shell-managed-pending-open]';
+    const buttons = container.querySelectorAll(selector);
+    expect(buttons).toHaveLength(2);
+    renderQueue([sibling]);
+    expect(container.querySelector(selector)).toBe(buttons[1]);
+  });
+
   it('shows distinct accessible names for Managed tab attention and Respond buttons', () => {
     const secondPending: ManagedFleetPendingItem = {
       ...samplePending[0]!,
