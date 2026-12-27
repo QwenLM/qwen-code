@@ -786,4 +786,54 @@ describe('sub-session completion notification titles', () => {
     );
     launcher.stop();
   });
+
+  it('keeps a known manual title when /send target becomes unreadable before completion', async () => {
+    const childId = '12345678-0000-1111-2222-333333333333';
+    const titles: Record<string, string> = { [childId]: 'Audit reports' };
+    let releaseTurn!: () => void;
+    const waitTurn = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
+    const fake = makeFakeBridge({
+      titles,
+      resumable: [childId],
+      restoredCallerParents: { [childId]: 'parent-1' },
+      events: (pid) => [chunk('reply'), turnComplete(pid)],
+      beforeQueuedDispatch: () => waitTurn,
+    });
+    fake.bridge.updateSessionMetadata(childId, {
+      displayName: 'Audit reports',
+      titleSource: 'manual',
+    });
+    const origSummary = fake.bridge.getSessionSummary.bind(fake.bridge);
+    let unreadable = false;
+    vi.spyOn(fake.bridge, 'getSessionSummary').mockImplementation(
+      (id: string) => {
+        if (id === childId && unreadable) {
+          throw new SessionNotFoundError(id);
+        }
+        return origSummary(id);
+      },
+    );
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+    });
+    await launcher.launchForPerson({
+      callerSessionId: 'parent-1',
+      sessionId: childId,
+      prompt: 'check reports',
+    });
+    unreadable = true;
+    releaseTurn();
+    await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
+    expect(fake.notifications[0]!.notification.label).toBe(
+      'ws · Audit reports',
+    );
+    expect(fake.notifications[0]!.notification.displayText).toContain(
+      '[Audit reports (12345678)]',
+    );
+    launcher.stop();
+  });
 });

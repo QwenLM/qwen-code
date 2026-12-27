@@ -3024,7 +3024,10 @@ export function createSubSessionLauncher(
         // person what the target said, named by where it came from.
         const notify = reportsBack;
         const resolveCompletionTitles = () => {
-          const live = cleanedSessionTitleInfo(bridge, sessionId);
+          // Fall back to the launch-time title snapshot if the live summary is
+          // no longer readable (e.g. lost contact), so known manual titles stay.
+          const live =
+            cleanedSessionTitleInfo(bridge, sessionId) ?? existingTitleInfo;
           const liveTitle = live?.title;
           // Only admit a person /send title when it is manual (including a
           // rename during the turn) or a pre-existing auto title that was

@@ -183,28 +183,31 @@ const BACKTICK = String.fromCharCode(96);
 // CommonMark: backslash escapes do not apply inside code spans.
 const MD_LINK_CODE_SPAN =
   '(?:' + BACKTICK + '[^' + BACKTICK + ']*' + BACKTICK + ')';
+// Plain paired brackets not followed by `(` (so real inner links win).
+const MD_LINK_BRACKET_CHUNK = String.raw`\[(?:\\.|[^[\]\\])*\](?!\()`;
 const MD_LINK_LABEL_BODY =
-  String.raw`(?:\\.|[^[\]\\` +
-  BACKTICK +
-  String.raw`]|` +
+  String.raw`(?:\\.|` +
   MD_LINK_CODE_SPAN +
-  String.raw`)`;
+  '|' +
+  MD_LINK_BRACKET_CHUNK +
+  String.raw`|[^[\]\\` +
+  BACKTICK +
+  String.raw`])`;
 const MD_LINK_URL_BODY = String.raw`(?:[^()]|\([^()]*\))*`;
 
 /**
  * Inline link pattern allowing one level of balanced parens in the URL
- * group so `[wiki](https://en.wikipedia.org/wiki/Foo_(bar))` isn't truncated
- * at the inner `)`, and CommonMark backslash escapes plus inline code spans
- * inside the label. Labels never cross an unescaped `[` or `]`, so inner
- * links are not swallowed and unclosed `[` runs scan in linear time; odd
- * backslash runs before `[` mark an escaped bracket (inert in CommonMark) and
- * are skipped via negative lookbehind. Exposed for both the React markdown
- * renderer and the ANSI table renderer to keep them in lockstep.
+ * group, CommonMark escapes, inline code spans, and plain paired brackets
+ * inside the label (bounded to 256 tokens so scans stay linear). Alternation
+ * branches start with disjoint characters (`\`, backtick, `[`, other), so
+ * matching never branches exponentially and inner links are not swallowed.
+ * Odd backslash runs before `[` mark an escaped bracket (inert in CommonMark)
+ * and are skipped via negative lookbehind. Shared by all inline renderers.
  */
 export const MD_LINK_PATTERN =
   String.raw`(?<!(?:^|[^\\])(?:\\\\)*\\)\[` +
   MD_LINK_LABEL_BODY +
-  String.raw`*?\]\(` +
+  String.raw`{0,256}?\]\(` +
   MD_LINK_URL_BODY +
   String.raw`\)`;
 
@@ -216,7 +219,7 @@ export const MD_LINK_PATTERN =
 export const MD_LINK_CAPTURE = new RegExp(
   String.raw`^\[(` +
     MD_LINK_LABEL_BODY +
-    String.raw`*?)\]\(` +
+    String.raw`{0,256}?)\]\(` +
     String.raw`(` +
     MD_LINK_URL_BODY +
     String.raw`)\)$`,

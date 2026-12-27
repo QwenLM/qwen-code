@@ -9,6 +9,7 @@ import stripAnsi from 'strip-ansi';
 import { renderWithProviders } from '../../test-utils/render.js';
 import { InfoMessage } from '../components/messages/StatusMessages.js';
 import { RenderInline } from './InlineMarkdownRenderer.js';
+import { TableRenderer } from './TableRenderer.js';
 import { unescapeMarkdownLinkLabel } from './inline-math.js';
 import {
   HYPERLINK_ENV_KEYS,
@@ -240,5 +241,61 @@ describe('inline markdown link label escape handling', () => {
     expect(frame).toContain('a]b');
     expect(frame).toContain('https://example.com');
     expect(frame).not.toContain('b`]');
+  });
+
+  it('keeps backslash escapes literal inside inline code link labels while unescaping outside', () => {
+    const BT = '\u0060';
+    expect(
+      unescapeMarkdownLinkLabel(
+        'Run ' + BT + '.\\_build.ps1' + BT + ' \\& \\[bug\\]',
+      ),
+    ).toBe('Run ' + BT + '.\\_build.ps1' + BT + ' & [bug]');
+
+    const { lastFrame } = renderWithProviders(
+      <RenderInline
+        text={
+          '[Run ' + BT + '.\\_build.ps1' + BT + ' \\& \\[bug\\]](./build.md)'
+        }
+      />,
+    );
+    const frame = stripAnsi(lastFrame() ?? '').replace(/\s+/g, ' ');
+    expect(frame).toContain('Run ' + BT + '.\\_build.ps1' + BT + ' & [bug]');
+    expect(frame).toContain('./build.md');
+
+    const table = renderWithProviders(
+      <TableRenderer
+        headers={['C']}
+        rows={[
+          [
+            '[Fix \\[CLI\\]](https://example.com/pr/42) ' +
+              BT +
+              '.\\_build.ps1' +
+              BT,
+          ],
+        ]}
+        contentWidth={120}
+      />,
+    );
+    const tFrame = stripAnsi(table.lastFrame() ?? '').replace(/\s+/g, ' ');
+    expect(tFrame).toContain('Fix [CLI]');
+    expect(tFrame).toContain('.\\_build.ps1');
+    expect(tFrame).not.toContain('._build.ps1');
+    expect(tFrame).not.toContain('\\[');
+  });
+
+  it('renders labels with one level of plain paired brackets while preferring inner links', () => {
+    const one = renderWithProviders(
+      <RenderInline text="[API [v2]](./api.md)" />,
+    );
+    const f1 = stripAnsi(one.lastFrame() ?? '').replace(/\s+/g, ' ');
+    expect(f1).toContain('API [v2] (./api.md)');
+    expect(f1).not.toContain('[API [v2]]');
+
+    const two = renderWithProviders(
+      <RenderInline text="[Fix [CLI] regression](https://example.com/pr/42)" />,
+    );
+    const f2 = stripAnsi(two.lastFrame() ?? '').replace(/\s+/g, ' ');
+    expect(f2).toContain('Fix [CLI] regression');
+    expect(f2).not.toContain('[Fix [CLI] regression]');
   });
 });

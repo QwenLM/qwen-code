@@ -45,7 +45,35 @@ export function unescapeMarkdownDollars(text: string): string {
 }
 
 export function unescapeMarkdownLinkLabel(text: string): string {
-  return text.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/g, '$1');
+  const punct = /^[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~]$/;
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '\\' && i + 1 < text.length) {
+      const next = text[i + 1]!;
+      if (punct.test(next)) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+    // CommonMark: backslash escapes do not apply inside code spans.
+    if (ch === '`') {
+      const end = text.indexOf('`', i + 1);
+      if (end !== -1) {
+        out += text.slice(i, end + 1);
+        i = end + 1;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 export function unescapeMarkdownBeforeMath(text: string): string {
