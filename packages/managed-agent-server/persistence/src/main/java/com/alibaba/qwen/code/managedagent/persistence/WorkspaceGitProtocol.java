@@ -193,7 +193,7 @@ final class WorkspaceGitProtocol {
         return value;
     }
 
-    private static ManagedAgentException invalid() {
+    static ManagedAgentException invalid() {
         return new ManagedAgentException(400, "invalid_request", "Invalid Git request.");
     }
 

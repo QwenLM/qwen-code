@@ -421,6 +421,9 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             }
             return WorkspaceGitProtocol.result(git, result);
         } catch (RuntimeBrokerException failure) {
+            if (failure.getStatusCode() == 400 && "invalid_request".equals(failure.getCode())) {
+                throw WorkspaceGitProtocol.invalid();
+            }
             throw "workspace_files_unsupported".equals(failure.getCode())
                     ? WorkspaceGitProtocol.unsupported() : WorkspaceGitProtocol.unavailable();
         } finally {

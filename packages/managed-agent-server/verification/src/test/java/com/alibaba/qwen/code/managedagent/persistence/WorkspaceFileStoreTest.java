@@ -44,6 +44,19 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void oversizedLocalGitProbeIsAnInvalidRequest() {
+        properties.getRuntimeBroker().setNodeExecutable("node");
+        properties.getRuntimeBroker().setWorkerEntry("unused.js");
+        var locator = new WorkspaceFileStore.Locator(null, workspace, ".");
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator,
+                Map.of("operation", "diffFile", "path", "a".repeat(65536))))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(400);
+                    assertThat(error.getCode()).isEqualTo("invalid_request");
+                });
+    }
+
+    @Test
     void gitRechecksReaderScopeAndNeverDispatchesAnUnverifiedSession() {
         var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
         files.configureLocalFiles(local);

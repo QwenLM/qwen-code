@@ -72,6 +72,8 @@ class SshConnectionManagerTest {
         };
         try (var manager = new SshConnectionManager(URI.create("http://127.0.0.1:8080"), controlDirectory, runner)) {
             Map<String, Object> request = Map.of("git", Map.of("protocolVersion", 1, "operation", "status"));
+            assertThrows(IllegalArgumentException.class, () -> manager.bootstrap(NODE,
+                    Map.of("git", Map.of("protocolVersion", 1, "operation", "diffFile", "path", "a".repeat(65536)))));
             assertEquals("workspace_files_unsupported", assertThrows(RuntimeBrokerException.class,
                     () -> manager.bootstrap(NODE, request)).getCode());
             assertEquals(0, calls.get());

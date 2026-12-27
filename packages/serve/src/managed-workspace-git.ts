@@ -207,7 +207,7 @@ export async function runManagedWorkspaceGit(
       for (const segment of query.path.split('/')) {
         file = path.join(file, segment);
         const info = await stat(file);
-        if (!info) break;
+        if (!info || info.isFile()) break;
         if (info.isSymbolicLink()) return failure('invalid_request');
       }
     }

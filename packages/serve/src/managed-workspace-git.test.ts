@@ -28,7 +28,8 @@ describe.skipIf(process.platform === 'win32')(
     };
     const read = vi.fn(async () => result);
     function git(...args: string[]) {
-      execFileSync('git', args, {
+      return execFileSync('git', args, {
+        encoding: 'utf8',
         cwd: root,
         env: {
           PATH: process.env['PATH'],
@@ -82,6 +83,44 @@ describe.skipIf(process.platform === 'win32')(
         ),
       ).toMatchObject({ error: { code: 'workspace_git_not_repository' } });
       expect(read).toHaveBeenCalledTimes(1);
+    });
+    it('reads a HEAD deletion when a file replaces its parent directory', async () => {
+      const dir = path.join(root, 'dir');
+      const file = 'dir/old.txt';
+      await fs.mkdir(dir);
+      await fs.writeFile(path.join(root, file), 'old\n');
+      git('add', file);
+      git(
+        '-c',
+        'user.name=test',
+        '-c',
+        'user.email=test@example.invalid',
+        'commit',
+        '-m',
+        'base',
+      );
+      await fs.rm(dir, { recursive: true });
+      await fs.writeFile(dir, 'replacement\n');
+      expect(
+        git('diff', '--no-renames', '--name-status', 'HEAD', '--', file),
+      ).toBe(`D\t${file}\n`);
+      const data = { v: 1 as const, available: true, path: file, hunks: [] };
+      const reader = vi.fn(async () => ({
+        operation: 'diffFile' as const,
+        data,
+      }));
+      const query = { operation: 'diffFile', path: file };
+      expect(
+        await runManagedWorkspaceGit(
+          root,
+          'src',
+          { protocolVersion: 1, ...query },
+          await identity(root),
+          undefined,
+          reader,
+        ),
+      ).toEqual({ protocolVersion: 1, operation: 'diffFile', data });
+      expect(reader).toHaveBeenCalledWith(root, query);
     });
     it('refuses invalid requests and symlinks before reading', async () => {
       await fs.symlink(os.tmpdir(), path.join(root, 'escape'));
