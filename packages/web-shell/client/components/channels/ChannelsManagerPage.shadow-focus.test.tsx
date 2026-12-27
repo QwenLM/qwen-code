@@ -266,6 +266,64 @@ it('preserves host-page focus when the shadow-root replacement catalog settles',
   }
 });
 
+it.each([
+  ['open', 'search'],
+  ['open', 'refresh'],
+  ['open', 'host'],
+  ['closed', 'search'],
+  ['closed', 'refresh'],
+  ['closed', 'host'],
+] as const)(
+  'tracks focus in %s shadow mode when setup is hidden after moving to %s',
+  async (mode, target) => {
+    host = document.createElement('div');
+    host.tabIndex = -1;
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode });
+    const root = createRoot(shadow);
+    const render = (channelSetupTypes?: string[]) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <ChannelsManagerPage channelSetupTypes={channelSetupTypes} />
+          </I18nProvider>,
+        );
+      });
+    try {
+      render();
+      const search = shadow.querySelector<HTMLInputElement>(
+        'input[type="search"]',
+      )!;
+      const refresh = Array.from(shadow.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'Refresh',
+      )!;
+      if (target === 'search') {
+        refresh.focus();
+        expect(shadow.activeElement).toBe(refresh);
+      }
+      search.focus();
+      await act(async () => setInputValue(search, 'ding'));
+      expect(shadow.activeElement).toBe(search);
+      if (target === 'refresh') refresh.focus();
+      if (target === 'host') host.focus();
+
+      // The host can hide setup before the next microtask.
+      render([]);
+      expect(search.isConnected).toBe(false);
+      if (target === 'search') {
+        expect(shadow.activeElement?.id).toBe('configured-channels');
+      } else if (target === 'host') {
+        expect(document.activeElement).toBe(host);
+        expect(shadow.activeElement).toBeNull();
+      } else {
+        expect(shadow.activeElement).toBe(refresh);
+      }
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);
+
 it('keeps platform and configured heading fallbacks inside a closed shadow root', async () => {
   channelState.current.catalog.push({
     type: 'github',

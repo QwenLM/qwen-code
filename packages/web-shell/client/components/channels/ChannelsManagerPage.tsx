@@ -535,22 +535,6 @@ export function ChannelsManagerPage({
     if (!userMovedFocus) fallback?.focus();
   });
   const platformHadFocus = useRef(false);
-  useEffect(() => {
-    const trackPlatformFocus = () => {
-      platformHadFocus.current = hasPlatformFocus(platformSection.current);
-    };
-    const reconcilePlatformFocus = () => {
-      queueMicrotask(() => {
-        platformHadFocus.current = hasPlatformFocus(platformSection.current);
-      });
-    };
-    document.addEventListener('focusin', trackPlatformFocus);
-    document.addEventListener('focusout', reconcilePlatformFocus);
-    return () => {
-      document.removeEventListener('focusin', trackPlatformFocus);
-      document.removeEventListener('focusout', reconcilePlatformFocus);
-    };
-  }, []);
   useLayoutEffect(() => {
     if (!platformHadFocus.current) return;
     if (hasPlatformFocus(platformSection.current)) return;
@@ -1309,6 +1293,21 @@ export function ChannelsManagerPage({
             ref={platformSection}
             className={`${styles.section} ${styles.platformSection}`}
             aria-labelledby="channel-platforms"
+            onFocusCapture={() => {
+              platformHadFocus.current = true;
+            }}
+            onBlurCapture={(event) => {
+              if (event.relatedTarget) {
+                platformHadFocus.current = false;
+                return;
+              }
+              // A removed or disabled control can blur before the layout effect.
+              queueMicrotask(() => {
+                platformHadFocus.current = hasPlatformFocus(
+                  platformSection.current,
+                );
+              });
+            }}
           >
             <div className={styles.sectionHeader}>
               <h2
