@@ -650,7 +650,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       });
       store = created.store;
     } else {
-      // Mark previously non-killed workers as stopped on resume until woken
+      // A resumed worker's session is gone; only a newly added one is wakeable.
       await store.updateRoster((members) => {
         for (const m of members) {
           if (m.name !== SWARM_COORDINATOR_NAME && m.state !== 'killed') {
@@ -1175,13 +1175,19 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     member: SwarmMemberRecord,
     discard: boolean,
   ): Promise<{ worktreeRemoved?: boolean; worktreeError?: string }> {
-    if (!member.sessionId || !active.mcpOwners.has(member.sessionId)) return {};
-    active.eventStops.get(member.sessionId)?.abort();
-    active.eventStops.delete(member.sessionId);
-    await this.detachSwarmMcp(active, member.sessionId);
-    await this.runtime.bridge.cancelSession(member.sessionId).catch(() => {});
+    // A worker whose session ended (restart, session_died) keeps its checkout.
+    const sessionId =
+      member.sessionId && active.mcpOwners.has(member.sessionId)
+        ? member.sessionId
+        : undefined;
+    if (sessionId) {
+      active.eventStops.get(sessionId)?.abort();
+      active.eventStops.delete(sessionId);
+      await this.detachSwarmMcp(active, sessionId);
+      await this.runtime.bridge.cancelSession(sessionId).catch(() => {});
+    }
     try {
-      await this.runtime.bridge.closeSession(member.sessionId);
+      if (sessionId) await this.runtime.bridge.closeSession(sessionId);
       if (!member.worktreePath) return {};
       const checkout = workerWorktree(
         this.runtime,
@@ -1195,6 +1201,13 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         throw new Error('Worker checkout does not match its Swarm.');
       }
       await this.worktreeOps.removeWorktree({ ...checkout, discard });
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === member.name);
+        if (m) {
+          delete m.worktreePath;
+          delete m.worktreeBranch;
+        }
+      });
       return { worktreeRemoved: true };
     } catch (err) {
       return {
@@ -1303,6 +1316,14 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         if (target?.state === 'killed') {
           warnings.push(`Member @${mentioned} is permanently killed`);
         }
+      }
+    }
+    // A member with no live binding never receives this post; report it.
+    for (const member of roster) {
+      if (member.name === callerName || member.state === 'killed') continue;
+      if (!qualifiesForMember(post, member)) continue;
+      if (!member.sessionId || !active.mcpOwners.has(member.sessionId)) {
+        warnings.push(`Member @${member.name} has no live session`);
       }
     }
 

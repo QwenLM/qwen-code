@@ -616,4 +616,70 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     const persisted = await SwarmStore.readPersistedSnapshot(tmpDir, 'coord-1');
     expect(persisted.state).toBe('persisted');
   });
+
+  it('reports resumed workers as unreachable and still cleans their checkout on kill', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const worktreeRemoved: string[] = [];
+    const worktreeOps: SwarmWorktreeOperations = {
+      async createWorktree({ worktreePath }) {
+        await fs.mkdir(worktreePath, { recursive: true });
+      },
+      async removeWorktree({ worktreePath }) {
+        worktreeRemoved.push(worktreePath);
+        await fs.rm(worktreePath, { recursive: true, force: true });
+      },
+    };
+    const swarm = new SwarmOrchestrator(fake.runtime, {
+      stallWatchdogMs: 0,
+      worktreeOps,
+    });
+    const memberState = async (name: string) =>
+      (await swarm.getStatus('demo', 'coordinator')).members.find(
+        (m) => m.name === name,
+      )?.state;
+
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    for (const name of ['builder', 'reviewer']) {
+      await swarm.addWorkers('demo', 'coordinator', {
+        name,
+        brief: `Rotate tokens: ${name}`,
+        workspace: 'share',
+      });
+    }
+
+    // A died worker loses its MCP binding but keeps its isolated checkout.
+    fake.ensureStream('worker-session-1').push({
+      type: 'session_died',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(async () =>
+      expect(await memberState('builder')).toBe('stopped'),
+    );
+    expect(await swarm.killWorker('demo', 'coordinator', 'builder')).toEqual({
+      name: 'builder',
+      worktreeRemoved: true,
+    });
+    expect(worktreeRemoved).toHaveLength(1);
+
+    // Stop closes the surviving worker; the roster survives for the resume.
+    await swarm.stopSwarm('coord');
+    expect(worktreeRemoved).toHaveLength(2);
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+
+    const promptsBeforeWake = fake.prompts.length;
+    const posted = await swarm.postMessage('demo', 'coordinator', {
+      text: '@reviewer are you still there?',
+    });
+    expect(posted.warnings).toEqual(['Member @reviewer has no live session']);
+    expect(fake.prompts.slice(promptsBeforeWake)).toEqual([]);
+    await expect(
+      swarm.sendDirectMessageForSession('coord', {
+        memberName: 'reviewer',
+        text: 'ping',
+      }),
+    ).rejects.toThrow('no active daemon session');
+    // Its checkout went with the stop, so kill must not report a cleanup error.
+    expect(await swarm.killWorker('demo', 'coordinator', 'reviewer')).toEqual({
+      name: 'reviewer',
+    });
+  });
 });
