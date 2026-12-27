@@ -6,6 +6,10 @@
 
 import type { Dispatch, SetStateAction } from 'react';
 import {
+  recordChannelSample,
+  validChannelKey,
+} from '../../utils/model-channel.js';
+import {
   getSessionUpdatePayload,
   parseDaemonBackgroundTurn,
 } from '@qwen-code/sdk/daemon';
@@ -16,6 +20,7 @@ import type {
   DaemonSessionContextStatus,
   DaemonSessionSupportedCommandsStatus,
   DaemonWorkspaceGitStatus,
+  DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceProvidersStatus,
   DaemonWorkspaceSkillsStatus,
   GoalSnapshotV2,
@@ -51,13 +56,15 @@ export function mapProviderStatus(
   status:
     | Pick<
         DaemonWorkspaceProvidersStatus,
-        'current' | 'approvalMode' | 'providers'
+        'current' | 'approvalMode' | 'providers' | 'newSessionPolicy'
       >
     | undefined,
   preferredCurrentModel?: string,
 ): {
   models: DaemonModelInfo[];
   currentModel?: string;
+  policyModel?: string;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   currentMode?: string;
   contextWindow?: number;
 } {
@@ -92,6 +99,7 @@ export function mapProviderStatus(
           : undefined;
       models.push({
         id: model.modelId,
+        channelKey: validChannelKey(model.channelKey),
         baseModelId: model.baseModelId,
         label: model.name || model.modelId,
         ...(description ? { description } : {}),
@@ -119,7 +127,22 @@ export function mapProviderStatus(
     }
   }
 
-  return { models, currentModel, currentMode, contextWindow };
+  const newSessionPolicy = status.newSessionPolicy;
+  const policyModel =
+    newSessionPolicy?.modelMode === 'pinned' &&
+    newSessionPolicy.modelId &&
+    models.some((model) => model.id === newSessionPolicy.modelId)
+      ? newSessionPolicy.modelId
+      : undefined;
+
+  return {
+    models,
+    currentModel,
+    currentMode,
+    contextWindow,
+    ...(policyModel !== undefined ? { policyModel } : {}),
+    ...(newSessionPolicy !== undefined ? { newSessionPolicy } : {}),
+  };
 }
 
 export function mapSessionContextModels(
@@ -179,6 +202,7 @@ export function mapSessionContextModels(
       );
       models.push({
         id: modelId,
+        channelKey: validChannelKey(meta?.['channelKey']),
         baseModelId:
           getString(meta, 'baseModelId') ??
           getString(model, 'baseModelId') ??
@@ -624,6 +648,7 @@ export function updateConnectionFromDaemonEvent(
       update?.['sessionUpdate'] === 'session_info_update' &&
       meta?.['parentToolCallId'] === undefined
     ) {
+      recordChannelSample(getRecord(meta?.['modelChannel']));
       const count = getNumber(meta, 'contextSummaryCount');
       if (count !== undefined && Number.isSafeInteger(count) && count >= 0) {
         setConnection((current) => ({

@@ -218,13 +218,16 @@ describe.each([
 
 describe('managed-host and transcript isolation invariant', () => {
   const dir = dirname(fileURLToPath(import.meta.url));
-  it.each(['pr-link.ts', 'pr-tab-persistence.ts', 'pr-add-to-chat.ts'])(
-    '%s has zero daemon imports',
-    (filename) => {
-      const source = readFileSync(resolve(dir, filename), 'utf8');
-      expect(source).not.toMatch(/@qwen-code\/sdk\/daemon/);
-      expect(source).not.toMatch(/@qwen-code\/web-shell\/daemon-react-sdk/);
-      expect(source).not.toMatch(/from\s+['"][^'"]*daemon/);
-    },
-  );
+  it.each([
+    'pr-link.ts',
+    'pr-tab-persistence.ts',
+    'pr-add-to-chat.ts',
+    'pr-file-diff-types.ts',
+    'PrPanelFileDiff.tsx',
+  ])('%s has zero daemon imports', (filename) => {
+    const source = readFileSync(resolve(dir, filename), 'utf8');
+    expect(source).not.toMatch(/@qwen-code\/sdk\/daemon/);
+    expect(source).not.toMatch(/@qwen-code\/web-shell\/daemon-react-sdk/);
+    expect(source).not.toMatch(/from\s+['"][^'"]*daemon/);
+  });
 });

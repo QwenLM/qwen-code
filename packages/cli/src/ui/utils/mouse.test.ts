@@ -12,6 +12,8 @@ import {
   isIncompleteMouseSequence,
   enableMouseEvents,
   disableMouseEvents,
+  supportsWindowsVtMouseInput,
+  getWindowsUnsupportedMouseTrackingWarning,
 } from './mouse.js';
 
 const ESC = '\x1b';
@@ -164,5 +166,72 @@ describe('enableMouseEvents / disableMouseEvents', () => {
     writes.length = 0;
     disableMouseEvents(stdout, 'any');
     expect(writes).toEqual([`${ESC}[?1006l${ESC}[?1003l`]);
+  });
+});
+
+describe('supportsWindowsVtMouseInput', () => {
+  it('returns true on non-Windows platforms regardless of Node version', () => {
+    expect(supportsWindowsVtMouseInput('linux', { node: '20.18.1' })).toBe(
+      true,
+    );
+    expect(supportsWindowsVtMouseInput('darwin', { node: '20.18.1' })).toBe(
+      true,
+    );
+  });
+
+  it('returns true on Windows under Bun', () => {
+    expect(
+      supportsWindowsVtMouseInput('win32', { node: '20.18.1', bun: '1.3.0' }),
+    ).toBe(true);
+  });
+
+  it.each([
+    '20.18.1',
+    '20.20.0',
+    '22.0.0',
+    '22.16.0',
+    '23.11.1',
+    '24.0.0',
+    '24.1.0',
+  ])(
+    'returns false on Windows with Node %s (lacks UV_TTY_MODE_RAW_VT)',
+    (node) => {
+      expect(supportsWindowsVtMouseInput('win32', { node })).toBe(false);
+    },
+  );
+
+  it.each(['22.17.0', '22.23.2', '24.2.0', '24.22.3', '25.0.0', '26.0.0'])(
+    'returns true on Windows with Node %s (enables ENABLE_VIRTUAL_TERMINAL_INPUT)',
+    (node) => {
+      expect(supportsWindowsVtMouseInput('win32', { node })).toBe(true);
+    },
+  );
+
+  it('fails open when node version is absent or unparseable', () => {
+    expect(supportsWindowsVtMouseInput('win32', {})).toBe(true);
+    expect(supportsWindowsVtMouseInput('win32', { node: 'unknown' })).toBe(
+      true,
+    );
+  });
+});
+
+describe('getWindowsUnsupportedMouseTrackingWarning', () => {
+  it('returns null when VT mouse input is supported', () => {
+    expect(
+      getWindowsUnsupportedMouseTrackingWarning('win32', { node: '22.17.0' }),
+    ).toBeNull();
+    expect(
+      getWindowsUnsupportedMouseTrackingWarning('linux', { node: '20.18.1' }),
+    ).toBeNull();
+  });
+
+  it('returns an actionable upgrade warning on unsupported Windows Node versions', () => {
+    const warning = getWindowsUnsupportedMouseTrackingWarning('win32', {
+      node: '20.18.1',
+    });
+    expect(warning).toContain('Node.js 20.18.1');
+    expect(warning).toContain('ENABLE_VIRTUAL_TERMINAL_INPUT');
+    expect(warning).toContain('>=22.17.0');
+    expect(warning).toContain('>=24.2.0');
   });
 });

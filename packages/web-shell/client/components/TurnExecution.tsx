@@ -340,22 +340,40 @@ export function getTurnLayout(width: number): 'wide' | 'phone' | 'compact' {
   return 'compact';
 }
 
-const shortActions: Partial<
-  Record<WebShellLanguage, Partial<Record<ToolSummaryKind, string>>>
+const SHORT_ACTION_LABELS: Record<
+  WebShellLanguage,
+  Record<ToolSummaryKind, string | readonly [singular: string, plural: string]>
 > = {
   'zh-CN': {
     editedFiles: '编辑',
     ranCommands: '命令',
     readFiles: '读取',
     searched: '搜索',
+    ranAgents: '智能体',
+    updatedTodos: '任务',
+    askedQuestions: '提问',
+    otherTools: '其他工具',
   },
   'zh-TW': {
     editedFiles: '編輯',
     ranCommands: '命令',
     readFiles: '讀取',
     searched: '搜尋',
+    ranAgents: '智慧體',
+    updatedTodos: '任務',
+    askedQuestions: '提問',
+    otherTools: '其他工具',
   },
-  en: { updatedTodos: 'Task list updates' },
+  en: {
+    editedFiles: ['edit', 'edits'],
+    ranCommands: ['command', 'commands'],
+    readFiles: ['read', 'reads'],
+    searched: ['search', 'searches'],
+    ranAgents: ['agent', 'agents'],
+    updatedTodos: ['task update', 'task updates'],
+    askedQuestions: ['question', 'questions'],
+    otherTools: ['other call', 'other calls'],
+  },
   ru: {
     editedFiles: 'Правки',
     ranCommands: 'Команды',
@@ -376,56 +394,139 @@ const shortActions: Partial<
     askedQuestions: 'أسئلة',
     otherTools: 'استدعاءات أخرى',
   },
+
+  ja: {
+    editedFiles: '編集',
+    ranCommands: 'コマンド',
+    readFiles: '読み取り',
+    searched: '検索',
+    ranAgents: 'エージェント',
+    updatedTodos: 'タスク更新',
+    askedQuestions: '質問',
+    otherTools: 'その他',
+  },
 };
+
+function formatDesktopActionText(
+  stat: TurnStatItem,
+  language: WebShellLanguage,
+): string {
+  if (stat.kind === 'total') return stat.label;
+  const entry = SHORT_ACTION_LABELS[language][stat.kind];
+  if (typeof entry === 'string') return `${entry} ${stat.count}`;
+  return `${stat.count} ${stat.count === 1 ? entry[0] : entry[1]}`;
+}
 
 function DesktopActions({
   summary,
   compact,
+  tooltipEnabled,
+  rowFocusVisible,
 }: {
   summary: TurnExecutionSummary;
   compact: boolean;
+  tooltipEnabled: boolean;
+  rowFocusVisible: boolean;
 }) {
   const { t, language } = useI18n();
   const { stats, singleEdit } = summary;
-  function actionText({ kind, count, label }: TurnStatItem) {
-    if (singleEdit || kind === 'total') return label;
-    const short = shortActions[language]?.[kind];
-    if (compact && short) return `${short} ${count}`;
-    return compact || summary.hasFailure
-      ? label
-      : t(`toolGroup.summary.${kind}`, { count });
+  const mode = compact ? 'compact' : 'labeled';
+
+  if (singleEdit) {
+    return (
+      <span
+        data-turn-execution
+        data-turn-execution-mode={mode}
+        data-turn-stat="editedFiles"
+        className={`${turnCollapseStyles.desktopStat} ${turnCollapseStyles.desktopSingleEdit}`}
+        aria-label={singleEdit.label}
+      >
+        <TurnStatIcon kind="editedFiles" />
+        <span
+          className={turnCollapseStyles.editName}
+          onMouseEnter={(event) => {
+            const el = event.currentTarget;
+            if (el.scrollWidth > el.clientWidth) {
+              el.title = singleEdit.label;
+            } else if (el.hasAttribute('title')) {
+              el.removeAttribute('title');
+            }
+          }}
+        >
+          {singleEdit.label}
+        </span>
+      </span>
+    );
   }
-  const separator = compact
-    ? ' · '
-    : language.startsWith('zh')
-      ? '，'
-      : language === 'ar'
-        ? '، '
-        : ', ';
+
+  const maxVisible = compact ? 2 : 3;
+  const visibleStats = stats.slice(0, maxVisible);
+  const hiddenStats = stats.slice(maxVisible);
+  const hiddenCount = hiddenStats.length;
+  const hiddenDetailText =
+    hiddenCount > 0
+      ? hiddenStats
+          .map((stat) => formatDesktopActionText(stat, language))
+          .join(' · ')
+      : '';
+  const useRichMoreTooltip =
+    tooltipEnabled && typeof __QWEN_HTML_EXPORT__ === 'undefined';
+  const moreBadge =
+    hiddenCount > 0 ? (
+      <span
+        className={turnCollapseStyles.desktopMoreKinds}
+        data-turn-more-kinds
+        aria-label={hiddenDetailText}
+        title={useRichMoreTooltip ? undefined : hiddenDetailText}
+      >
+        {t('toolGroup.moreKinds', { count: hiddenCount }).trim()}
+      </span>
+    ) : null;
+
   return (
     <span
       data-turn-execution
-      data-turn-execution-mode={compact ? 'compact' : 'prose'}
-      className={turnCollapseStyles.desktopActions}
+      data-turn-execution-mode={mode}
+      className={
+        compact
+          ? `${turnCollapseStyles.desktopActions} ${turnCollapseStyles.desktopActionsCompact}`
+          : turnCollapseStyles.desktopActions
+      }
     >
-      {stats.slice(0, 2).map((stat, index) => (
+      {visibleStats.map((stat, index) => (
         <Fragment key={stat.kind}>
-          {index > 0 && separator}
-          <span data-turn-stat={stat.kind} aria-label={stat.label}>
-            {actionText(stat)}
+          {index > 0 && ' '}
+          <span
+            data-turn-stat={stat.kind}
+            className={turnCollapseStyles.desktopStat}
+            aria-label={stat.label}
+          >
+            <TurnStatIcon kind={stat.kind} />
+            <span>{formatDesktopActionText(stat, language)}</span>
           </span>
         </Fragment>
       ))}
-      {stats.length > 2 &&
-        t('toolGroup.moreKinds', { count: stats.length - 2 })}
+      {moreBadge && (
+        <>
+          {' '}
+          {useRichMoreTooltip ? (
+            <TurnSummaryTooltip
+              text={hiddenDetailText}
+              forceOpen={rowFocusVisible}
+            >
+              {moreBadge}
+            </TurnSummaryTooltip>
+          ) : (
+            moreBadge
+          )}
+        </>
+      )}
     </span>
   );
 }
 
 export interface DesktopTurnSummaryData {
   executionSummary: TurnExecutionSummary | undefined;
-  executionDetailText: string;
-  metricsDetailText: string;
   fallbackTitle: string | undefined;
 }
 
@@ -454,8 +555,8 @@ export function deriveDesktopTurnSummary(
   ) {
     for (const stat of executionSummary.stats) {
       if (stat.kind === 'total') continue;
-      const neutral = shortActions[language]?.[stat.kind];
-      if (neutral) stat.label = `${neutral} ${stat.count}`;
+      if (language === 'en' && stat.kind !== 'updatedTodos') continue;
+      stat.label = formatDesktopActionText(stat, language);
     }
   }
   const executionDetailText =
@@ -474,8 +575,6 @@ export function deriveDesktopTurnSummary(
     undefined;
   return {
     executionSummary,
-    executionDetailText,
-    metricsDetailText,
     fallbackTitle,
   };
 }
@@ -547,12 +646,7 @@ export function TurnCollapseLabel({
     );
   }
 
-  const {
-    executionSummary,
-    executionDetailText,
-    metricsDetailText,
-    fallbackTitle,
-  } =
+  const { executionSummary, fallbackTitle } =
     desktopSummaryData ??
     deriveDesktopTurnSummary(
       tools,
@@ -561,25 +655,19 @@ export function TurnCollapseLabel({
       t,
       language,
     );
-  const hasDetailText = Boolean(executionDetailText || metricsDetailText);
-  const useRichTooltip =
-    tooltipEnabled &&
-    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
-    hasDetailText;
-  const standaloneFocusable = useRichTooltip && !interactiveParent;
+
+  const desktopTokenMetric = tokenMetricText(turnCollapse, t, true);
+  const hasDesktopMetrics = Boolean(desktopTokenMetric || displayDuration);
 
   const desktopSummary = (
     <span
-      className={turnCollapseStyles.desktopSummaryTrigger}
-      data-turn-summary-trigger
-      tabIndex={standaloneFocusable ? 0 : undefined}
+      className={turnCollapseStyles.desktopSummary}
       aria-description={!interactiveParent ? fallbackTitle : undefined}
     >
       {!actionFirst && (
         <span className={turnCollapseStyles.statusSegment}>
           <span className={turnCollapseStyles.summaryItem}>
             {isLive ? t('turn.processing') : t('turn.processed')}
-            {displayDuration && ` ${displayDuration}`}
           </span>
           {tools.length > 0 && (
             <span className={turnCollapseStyles.itemSep} aria-hidden="true">
@@ -588,44 +676,56 @@ export function TurnCollapseLabel({
           )}
         </span>
       )}
+      {/* Tested inline: through a variable, the export bundle keeps the
+          desktop branch and outgrows its size limit. */}
       {executionSummary &&
-        (isLive || typeof __QWEN_HTML_EXPORT__ !== 'undefined' ? (
-          renderTurnExecutionSummary(executionSummary, true, useRichTooltip)
+        (typeof __QWEN_HTML_EXPORT__ !== 'undefined' ? (
+          renderTurnExecutionSummary(executionSummary, true, false)
         ) : (
-          <DesktopActions summary={executionSummary} compact={compact} />
+          <DesktopActions
+            summary={executionSummary}
+            compact={compact}
+            tooltipEnabled={tooltipEnabled}
+            rowFocusVisible={rowFocusVisible}
+          />
         ))}
-      {actionFirst && displayDuration && (
-        <>
-          <span className={turnCollapseStyles.itemSep} aria-hidden="true">
-            {' · '}
-          </span>
-          <span
-            className={turnCollapseStyles.desktopDuration}
-            data-turn-duration
-          >
-            {displayDuration}
-          </span>
-        </>
-      )}
     </span>
   );
+
+  const desktopMetrics = hasDesktopMetrics ? (
+    <span className={turnCollapseStyles.desktopMetrics}>
+      {desktopTokenMetric && (
+        <span
+          className={turnCollapseStyles.desktopTokenMetric}
+          data-turn-token-metric
+        >
+          {desktopTokenMetric}
+        </span>
+      )}
+      {desktopTokenMetric && displayDuration && (
+        <span className={turnCollapseStyles.itemSep} aria-hidden="true">
+          {' · '}
+        </span>
+      )}
+      {displayDuration && (
+        <span className={turnCollapseStyles.desktopDuration} data-turn-duration>
+          {displayDuration}
+        </span>
+      )}
+    </span>
+  ) : null;
 
   return (
     <span
       className={turnCollapseStyles.processedLabel}
-      title={useRichTooltip ? undefined : fallbackTitle}
+      title={
+        typeof __QWEN_HTML_EXPORT__ !== 'undefined' ? fallbackTitle : undefined
+      }
     >
-      {useRichTooltip ? (
-        <TurnSummaryTooltip
-          executionDetailText={executionDetailText}
-          metricsDetailText={metricsDetailText}
-          forceOpen={rowFocusVisible}
-        >
-          {desktopSummary}
-        </TurnSummaryTooltip>
-      ) : (
-        desktopSummary
-      )}
+      <span className={turnCollapseStyles.desktopPrimaryRow}>
+        {desktopSummary}
+        {desktopMetrics && <> {desktopMetrics}</>}
+      </span>
     </span>
   );
 }

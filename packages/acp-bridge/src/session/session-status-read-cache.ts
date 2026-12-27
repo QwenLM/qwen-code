@@ -13,6 +13,10 @@ import {
   BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS as control,
 } from '../status.js';
+import {
+  PERMISSIONS_SET_RULES_METHOD,
+  SESSION_SOURCES_METHODS,
+} from '@qwen-code/acp-protocol/child/methods.js';
 import { withTimeout } from '../utils/with-timeout.js';
 
 export const SESSION_CONTEXT_CACHE_TTL_MS = 2_000;
@@ -50,7 +54,7 @@ const workspaceChanges = new Set<string>([
   control.workspaceMcpRuntimeAdd,
   control.workspaceMcpRuntimeRemove,
   control.workspaceExtensionsRefresh,
-  'qwen/permissions/setRules',
+  PERMISSIONS_SET_RULES_METHOD,
 ]);
 export function isWorkspaceContextInvalidatingMethod(method: string): boolean {
   return workspaceChanges.has(method);
@@ -59,8 +63,8 @@ export function sessionStatusMutationKindsForControlMethod(
   method: string,
 ): readonly Kind[] | undefined {
   switch (method) {
-    case 'qwen/session/sources/upsert':
-    case 'qwen/session/sources/remove':
+    case SESSION_SOURCES_METHODS.upsert:
+    case SESSION_SOURCES_METHODS.remove:
       return ['sources'];
     case control.sessionModelUsage:
     case control.sessionLiveTranscript:

@@ -22,8 +22,10 @@ import {
   toManagedWorkspaceFilterValue,
   type ManagedSidebarWorkspaceOption,
 } from '../managed/managed-sidebar-bridge';
+import { WorkspaceExecutionPill } from '../managed/compute-nodes/PersonalWorkerWorkspaceBadge';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuRadioGroup,
@@ -35,7 +37,12 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 
-export { sessionSortStamp } from './session-display-options';
+export {
+  SESSION_FOLD_WORKING_STORAGE_KEY,
+  readFoldWorkingSessions,
+  sessionSortStamp,
+  writeFoldWorkingSessions,
+} from './session-display-options';
 
 export function readSessionSort(
   host: string,
@@ -155,6 +162,8 @@ export function writeWorkspaceFilter(
 export function SessionSortMenu({
   detailed,
   onDetailedChange,
+  foldWorking = false,
+  onFoldWorkingChange,
   value,
   onChange,
   workspaceValue,
@@ -173,6 +182,8 @@ export function SessionSortMenu({
 }: {
   detailed: boolean;
   onDetailedChange: (next: boolean) => void;
+  foldWorking?: boolean;
+  onFoldWorkingChange?: (next: boolean) => void;
   value: SessionSort;
   onChange: (value: SessionSort) => void;
   workspaceValue: WorkspaceFilter;
@@ -249,6 +260,8 @@ export function SessionSortMenu({
         createdAtEnabled={createdAtEnabled}
         detailed={detailed}
         onDetailedChange={onDetailedChange}
+        foldWorking={foldWorking}
+        onFoldWorkingChange={onFoldWorkingChange}
         currentWorkspaceLabel={currentWorkspaceLabel}
         triggerClassName={triggerClassName}
       />
@@ -394,9 +407,24 @@ export function SessionSortMenu({
                 <DropdownMenuRadioItem
                   key={`managed:${workspace.workspaceId}`}
                   value={toManagedWorkspaceFilterValue(workspace.workspaceId)}
+                  title={workspace.title ?? workspace.label}
+                  data-workspace-execution={
+                    workspace.remoteWorker
+                      ? 'remote-worker'
+                      : workspace.executionLabel
+                        ? 'local'
+                        : undefined
+                  }
                 >
-                  <span className="min-w-0 truncate" title={workspace.label}>
-                    {workspace.label}
+                  <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                    <span className="min-w-0 truncate">{workspace.label}</span>
+                    {workspace.executionLabel && (
+                      <WorkspaceExecutionPill
+                        remote={Boolean(workspace.remoteWorker)}
+                      >
+                        {workspace.executionLabel}
+                      </WorkspaceExecutionPill>
+                    )}
                   </span>
                 </DropdownMenuRadioItem>
               ))}
@@ -426,6 +454,14 @@ export function SessionSortMenu({
             </DropdownMenuRadioGroup>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        {onFoldWorkingChange && (
+          <DropdownMenuCheckboxItem
+            checked={foldWorking}
+            onCheckedChange={(checked) => onFoldWorkingChange(checked === true)}
+          >
+            {t('sidebar.foldWorking')}
+          </DropdownMenuCheckboxItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() =>
@@ -434,6 +470,7 @@ export function SessionSortMenu({
               onWorkspaceChange,
               onChange,
               onDetailedChange,
+              onFoldWorkingChange,
               recencyEnabled,
             })
           }

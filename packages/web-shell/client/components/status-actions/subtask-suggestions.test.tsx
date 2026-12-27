@@ -186,6 +186,10 @@ const noAssumedCommitsByLanguage: Record<
     inspect: 'دون افتراض وجود التزامات أو تغييرات',
     retry: 'لا تفترض أن المحاولات السابقة أنشأت التزامات أو تغييرات',
   },
+  ja: {
+    inspect: 'コミットや変更が存在すると仮定せずに',
+    retry: '以前の試行でコミットや変更が作成されたとは仮定せず',
+  },
 };
 
 it.each(WEB_SHELL_LANGUAGES)(

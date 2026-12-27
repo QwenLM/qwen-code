@@ -31,18 +31,22 @@ describe('AOT serve worker pool', () => {
     vi.unstubAllGlobals();
   });
 
-  it('replaces only the server and consumes its own default before spawning tools', () => {
-    configureAotServePool();
-    expect(execve).toHaveBeenCalledWith(binary, [binary, ...args], {
-      HOME: '/test',
-      UV_THREADPOOL_SIZE: '16',
-      QWEN_CODE_PRIVATE_AOT_POOL_PID: String(process.pid),
-    });
-    process.env = { ...execve.mock.calls[0][2] };
-    configureAotServePool();
-    expect(execve).toHaveBeenCalledTimes(1);
-    expect(process.env).toEqual({ HOME: '/test' });
-  });
+  it.each(['x64', 'arm64'])(
+    'replaces only the linux %s server and consumes its own default before spawning tools',
+    (arch) => {
+      Object.assign(process, { arch });
+      configureAotServePool();
+      expect(execve).toHaveBeenCalledWith(binary, [binary, ...args], {
+        HOME: '/test',
+        UV_THREADPOOL_SIZE: '16',
+        QWEN_CODE_PRIVATE_AOT_POOL_PID: String(process.pid),
+      });
+      process.env = { ...execve.mock.calls[0][2] };
+      configureAotServePool();
+      expect(execve).toHaveBeenCalledTimes(1);
+      expect(process.env).toEqual({ HOME: '/test' });
+    },
+  );
 
   it('keeps the original environment when execve is unavailable', () => {
     Object.assign(process, { execve: undefined });
@@ -62,7 +66,8 @@ describe('AOT serve worker pool', () => {
 
   it.each([
     { platform: 'darwin' },
-    { arch: 'arm64' },
+    { platform: 'darwin', arch: 'arm64' },
+    { arch: 'ia32' },
     { versions: { node: '22' } },
     { execPath: '/bin/bun' },
     { argv: ['bun', 'cli.js', '--acp'] },

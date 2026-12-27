@@ -35,7 +35,7 @@ When managing pull requests from the Qwen Code Daemon Web Shell (on desktop and 
 
 ### 1. Context-Based Opener & Entry Compatibility (V1)
 
-- `SessionPrBadge.tsx` exports `PrConsoleOpenerContext`, `usePrConsoleOpener`, and `PrConsoleOpenRequest` (`number`, `url`, `workspaceCwd`, `gitCwd`, `gitSessionId`). Handlers returning `false` explicitly signal fallback to opening the external GitHub URL.
+- `SessionPrBadge.tsx` exports `PrConsoleOpenerContext`, `usePrConsoleOpener`, and `PrConsoleOpenRequest` (`number`, `url`, `workspaceCwd`). Handlers returning `false` explicitly signal fallback to opening the external GitHub URL.
 - `App.tsx` provides `PrConsoleOpenerContext.Provider` once near the root, avoiding deep prop drilling and keeping `App.tsx` net line growth within the repository file-size ratchet (+29 lines).
 - **Mobile preservation & focus handoff:** Where `onActivate` is passed (mobile sidebar compact badge and compact header summary), tapping continues to open the mobile ActionSheet (`aria-expanded` preserved), whose PR detail row opens `PrDecisionConsole` in-app while retaining a 44px touch-target external link icon. `SidebarActionSheet` exposes a `dismissForHandoff` callback to its `details` renderer (`SessionActionSheet` → `SessionDetailsContent`) so dismissing the sheet on dialog handoff suppresses returning focus to the background trigger button.
 - **Hover dismissal:** Clicking a desktop badge or header PR button dismisses any active hover tooltip/popover (`dismissSelf` / `dismissSessionDetailsHover`) so floating popovers never overlap `GitDialog`.

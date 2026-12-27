@@ -5,6 +5,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { CliApplicationContext } from './contexts/CliApplicationContext.js';
+import { FoldStateProvider } from './contexts/FoldStateContext.js';
+import { SettingsContext } from './contexts/SettingsContext.js';
+import { KeypressProvider } from './contexts/KeypressContext.js';
+import { AppFocusProvider } from './state/AppFocusContext.js';
+import { KeyboardContextProvider } from './contexts/KeyboardContextRegistry.js';
+import { ActionHandlerRegistryProvider } from './contexts/ActionHandlerRegistry.js';
+import { OverflowProvider } from './contexts/OverflowContext.js';
+import { I18nTestProvider as UiI18nProvider } from '../test-utils/I18nTestProvider.js';
 import {
   describe,
   it,
@@ -33,7 +42,7 @@ vi.mock('../startup/applyStartupModel.js', () => ({
   createStartupModelApplier: () => startupModelMocks.apply,
 }));
 import { ConfigContext, useModel } from './contexts/ConfigContext.js';
-import { CliApplicationContext } from './contexts/CliApplicationContext.js';
+
 import type { SessionUiBinding } from './session/prepareSessionUi.js';
 import {
   LocalTuiSessionAdapter,
@@ -42,11 +51,8 @@ import {
 import { testProviderModel } from '../../../core/src/test-utils/model-resolution.js';
 import type { SessionSettings } from '../session/session.js';
 import type { LocalSessionHandle } from '../session/localSession.js';
-import {
-  FoldStateProvider,
-  useFoldState,
-} from './contexts/FoldStateContext.js';
-import { SettingsContext } from './contexts/SettingsContext.js';
+import { useFoldState } from './contexts/FoldStateContext.js';
+
 import { type TrackedToolCall } from './hooks/useToolScheduler.js';
 import { EMPTY_EXTERNAL_IMPORT_STATE } from './hooks/localSession.shared.js';
 import type { SessionBrowserOpenOptions } from './hooks/useSessionBrowser.js';
@@ -195,17 +201,10 @@ import {
   UIActionsContext,
   type UIActions,
 } from './contexts/UIActionsContext.js';
-import { KeypressProvider } from './contexts/KeypressContext.js';
-import { AppFocusProvider } from './state/AppFocusContext.js';
-import {
-  KeyboardContextProvider,
-  useKeyboardContextRegistry,
-} from './contexts/KeyboardContextRegistry.js';
-import {
-  ActionHandlerRegistryProvider,
-  useActionHandlerRegistry,
-} from './contexts/ActionHandlerRegistry.js';
-import { OverflowProvider } from './contexts/OverflowContext.js';
+
+import { useKeyboardContextRegistry } from './contexts/KeyboardContextRegistry.js';
+import { useActionHandlerRegistry } from './contexts/ActionHandlerRegistry.js';
+
 import {
   useOverflowActions,
   type OverflowActions,
@@ -409,7 +408,7 @@ import { useSessionStats } from './contexts/SessionContext.js';
 import { useTextBuffer } from './components/shared/text-buffer.js';
 import { useLogger } from './hooks/useLogger.js';
 import { useLoadingIndicator } from './hooks/useLoadingIndicator.js';
-import { I18nTestProvider as UiI18nProvider } from '../test-utils/I18nTestProvider.js';
+
 import { useInputHistoryStore } from './hooks/useInputHistoryStore.js';
 import { useSuspend } from './hooks/useSuspend.js';
 import { disableMouseEvents } from '@qwen-code/core';
@@ -2629,6 +2628,7 @@ describe('AppContainer State Management', () => {
       expect(pending).toHaveBeenCalledWith(
         mockSettings,
         '/original-project',
+        true,
         mockConfig.getProcessMcpManager(),
       );
       unmount();
@@ -6318,6 +6318,115 @@ describe('AppContainer State Management', () => {
         FoldLevel.GroupExpandedToolCollapsed,
       );
       expect(capturedToolActions.isExpanded('test-call')).toBe(false);
+
+      unmount();
+    });
+
+    it('activates Transcript Ctrl+E toggle on main screen and resets showAllInTranscript when exiting', async () => {
+      const ctrlOKey = {
+        name: 'o',
+        shift: false,
+        alt: false,
+        ctrl: true,
+        cmd: false,
+        insertable: false,
+        sequence: '\x0f',
+      };
+      const ctrlEKey = {
+        name: 'e',
+        shift: false,
+        alt: false,
+        ctrl: true,
+        cmd: false,
+        insertable: false,
+        sequence: '\x05',
+      };
+
+      // Also guard the screen-reader main-screen fallback: useAlternateBuffer=true
+      // with screenReader=true renders on main screen, so Transcript must stay active.
+      vi.spyOn(mockConfig, 'getUseAlternateBuffer').mockReturnValue(true);
+      vi.spyOn(mockConfig, 'getScreenReader').mockReturnValue(true);
+
+      const { unmount } = await act(async () => renderAppContainer());
+      await waitFor(() => {
+        expect(
+          capturedActionRegistry?.getActionsForContext('Global'),
+        ).toContain('app:showMoreLines');
+      });
+
+      expect(capturedKeyboardContextRegistry?.isActive('Transcript')).toBe(
+        false,
+      );
+      expect(capturedUIState.showAllInTranscript).toBe(false);
+
+      // Enter detailed transcript via Ctrl+O.
+      act(() => {
+        capturedActionRegistry?.invokeAction(
+          'Global',
+          'app:showMoreLines',
+          ctrlOKey,
+        );
+      });
+
+      await waitFor(() => {
+        expect(capturedUIState.conversationScreen).toBe('transcript');
+        expect(capturedKeyboardContextRegistry?.isActive('Transcript')).toBe(
+          true,
+        );
+      });
+      expect(
+        capturedActionRegistry?.getActionsForContext('Transcript'),
+      ).toContain('transcript:toggleShowAll');
+
+      // Toggle showAllInTranscript via Ctrl+E -> true -> false -> true.
+      act(() => {
+        capturedActionRegistry?.invokeAction(
+          'Transcript',
+          'transcript:toggleShowAll',
+          ctrlEKey,
+        );
+      });
+      await waitFor(() => {
+        expect(capturedUIState.showAllInTranscript).toBe(true);
+      });
+
+      act(() => {
+        capturedActionRegistry?.invokeAction(
+          'Transcript',
+          'transcript:toggleShowAll',
+          ctrlEKey,
+        );
+      });
+      await waitFor(() => {
+        expect(capturedUIState.showAllInTranscript).toBe(false);
+      });
+
+      act(() => {
+        capturedActionRegistry?.invokeAction(
+          'Transcript',
+          'transcript:toggleShowAll',
+          ctrlEKey,
+        );
+      });
+      await waitFor(() => {
+        expect(capturedUIState.showAllInTranscript).toBe(true);
+      });
+
+      // Exiting detailed transcript resets showAllInTranscript and deactivates Transcript.
+      act(() => {
+        capturedActionRegistry?.invokeAction(
+          'Global',
+          'app:showMoreLines',
+          ctrlOKey,
+        );
+      });
+      await waitFor(() => {
+        expect(capturedUIState.conversationScreen).toBe('prompt');
+        expect(capturedUIState.showAllInTranscript).toBe(false);
+        expect(capturedKeyboardContextRegistry?.isActive('Transcript')).toBe(
+          false,
+        );
+      });
 
       unmount();
     });

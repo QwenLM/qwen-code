@@ -1,0 +1,161 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
+import type { WebShellComposerTag } from '../customization';
+import type { ReplyQuote } from '../utils/reply-quote';
+import { SLASH_COMMAND_PATTERN } from '../utils/slash-command-action';
+
+export function sameComposerTags(
+  left: readonly WebShellComposerTag[],
+  right: readonly WebShellComposerTag[],
+): boolean {
+  return (
+    left === right ||
+    (left.length === right.length &&
+      left.every(
+        (tag, index) =>
+          tag.id === right[index]!.id &&
+          tag.kind === right[index]!.kind &&
+          tag.value === right[index]!.value &&
+          tag.serialized === right[index]!.serialized,
+      ))
+  );
+}
+
+export function sameInputAnnotations(
+  left: readonly DaemonInputAnnotation[],
+  right: readonly DaemonInputAnnotation[],
+): boolean {
+  return (
+    left === right ||
+    (left.length === right.length &&
+      left.every(
+        (annotation, index) =>
+          annotation.start === right[index]!.start &&
+          annotation.end === right[index]!.end &&
+          annotation.text === right[index]!.text &&
+          annotation.reference.id === right[index]!.reference.id,
+      ))
+  );
+}
+
+export function mapRestoredInputAnnotationsAfterTextChange(
+  annotations: readonly DaemonInputAnnotation[],
+  previousText: string,
+  nextText: string,
+): DaemonInputAnnotation[] {
+  if (previousText === nextText) return [...annotations];
+  if (previousText && nextText.endsWith(`\n${previousText}`)) {
+    const offset = nextText.length - previousText.length;
+    return annotations.map((annotation) => ({
+      ...annotation,
+      start: annotation.start + offset,
+      end: annotation.end + offset,
+    }));
+  }
+
+  let from = 0;
+  while (
+    from < previousText.length &&
+    from < nextText.length &&
+    previousText[from] === nextText[from]
+  ) {
+    from += 1;
+  }
+  let previousTo = previousText.length;
+  let nextTo = nextText.length;
+  while (
+    previousTo > from &&
+    nextTo > from &&
+    previousText[previousTo - 1] === nextText[nextTo - 1]
+  ) {
+    previousTo -= 1;
+    nextTo -= 1;
+  }
+  const delta = nextTo - previousTo;
+
+  return annotations.flatMap((annotation) => {
+    let start = annotation.start;
+    let end = annotation.end;
+    if (previousTo <= start) {
+      start += delta;
+      end += delta;
+    } else if (from < end) {
+      return [];
+    }
+    if (nextText.slice(start, end) !== annotation.text) return [];
+    return [{ ...annotation, start, end }];
+  });
+}
+
+export type ComposerSubmitCommit = () => void;
+
+export interface ComposerSubmitMetadata {
+  retainDraftDuringSessionCreation?: (
+    operation: (
+      onSessionAllocated: (sessionId: string) => void,
+    ) => Promise<unknown>,
+  ) => Promise<unknown>;
+  isCurrentDraft?: (options?: { allowSessionAssignment?: boolean }) => boolean;
+  inputAnnotations?: DaemonInputAnnotation[];
+  shellMode?: boolean;
+  continuationCommand?: { text: string; referenceId: string };
+  slashCommandResolved?: boolean;
+  slashCommandHandled?: boolean;
+  draftText?: string;
+  draftTags?: readonly WebShellComposerTag[];
+  draftReplyQuotes?: readonly ReplyQuote[];
+  draftInputAnnotations?: DaemonInputAnnotation[];
+}
+
+export function resolveSlashCommandForSubmission(params: {
+  basePromptText: string;
+  isShellMode: boolean;
+  forceSlash: boolean;
+  hasActiveQuotes: boolean;
+  knownNames: ReadonlySet<string>;
+  resolve?: (input: string) => boolean;
+}): { resolved: boolean; handled: boolean } {
+  if (
+    !params.resolve ||
+    params.isShellMode ||
+    params.forceSlash ||
+    !params.hasActiveQuotes
+  ) {
+    return { resolved: false, handled: false };
+  }
+  const name = SLASH_COMMAND_PATTERN.exec(
+    params.basePromptText.trimStart(),
+  )?.[1];
+  if (!name || params.knownNames.has(name.toLowerCase())) {
+    return { resolved: false, handled: false };
+  }
+  return {
+    resolved: true,
+    handled: params.resolve(params.basePromptText) === true,
+  };
+}
+
+export function resolveComposerSubmission(
+  submitted: string,
+  metadata?: ComposerSubmitMetadata,
+) {
+  const text = metadata?.continuationCommand?.text ?? submitted;
+  const annotations = metadata?.inputAnnotations;
+  return {
+    text,
+    prefix: submitted.slice(0, submitted.length - text.length),
+    promptAnnotations: (prompt: string) =>
+      metadata?.continuationCommand && annotations && prompt !== submitted
+        ? mapRestoredInputAnnotationsAfterTextChange(
+            annotations,
+            submitted,
+            prompt,
+          )
+        : annotations,
+  };
+}

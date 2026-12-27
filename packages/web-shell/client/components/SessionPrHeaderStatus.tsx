@@ -459,8 +459,6 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
           number: pr.number,
           url: pr.url,
           workspaceCwd: session.workspaceCwd,
-          gitCwd: session.worktree?.path,
-          gitSessionId: session.worktree ? session.sessionId : undefined,
         })
     : undefined;
   const handleSummaryClick = (event: {
@@ -505,6 +503,7 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
         .filter(Boolean)
         .join(' ')}
       data-web-shell-session-pr-summary=""
+      data-has-autofix-badge={watch?.signal ? 'true' : undefined}
       data-pr-summary-terminal={isTerminal ? '' : undefined}
       data-pr-attention-tone={compactDot?.tone}
       aria-label={ariaLabel}
@@ -701,3 +700,44 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
     </>
   );
 });
+
+export function renderSessionPrHeaderStatus(
+  session: DaemonSessionSummary | null | undefined,
+  label: string,
+  compact: boolean,
+  onOpen: () => void,
+  actionClassName?: string,
+  extras?: {
+    hidePrSummary?: boolean;
+    standalone?: boolean;
+    readOnly?: boolean;
+    capabilityFeatures?: readonly string[];
+    prActions?: SessionPrActionHandlers;
+    prDetails?: SessionDetailsContentProps['details'];
+    onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
+    onSendSyncFollowUp?: (
+      targetSessionId: string,
+      prompt: string,
+    ) => Promise<void>;
+  },
+) {
+  if (!session) return undefined;
+  return (
+    <SessionPrHeaderStatus
+      key={session.sessionId}
+      session={session}
+      label={label}
+      compact={compact}
+      actionClassName={actionClassName}
+      standalone={extras?.standalone}
+      readOnly={extras?.readOnly}
+      capabilityFeatures={extras?.capabilityFeatures}
+      prActions={extras?.prActions}
+      onOpen={onOpen}
+      onRefreshPr={extras?.onRefreshPr}
+      prDetails={extras?.prDetails}
+      hidePrSummary={extras?.hidePrSummary}
+      onSendSyncFollowUp={extras?.onSendSyncFollowUp}
+    />
+  );
+}

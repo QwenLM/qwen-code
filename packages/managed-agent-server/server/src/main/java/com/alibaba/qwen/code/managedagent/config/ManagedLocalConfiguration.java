@@ -36,6 +36,7 @@ public class ManagedLocalConfiguration {
     static final String MYSQL_DRIVER = "com.mysql.cj.jdbc.Driver";
 
     private static final List<String> MYSQL_URL_PREFIXES = List.of("jdbc:mysql://", "jdbc:mysql+srv://");
+    private static final String H2_DATABASE = "database/managed";
     private static final Set<String> SYSTEM_CATALOGS =
             Set.of("mysql", "sys", "information_schema", "performance_schema");
     static final Set<String> DISALLOWED_MYSQL_QUERY_PARAMS = Set.of(
@@ -176,13 +177,20 @@ public class ManagedLocalConfiguration {
             dataSource.setInitialSize(1);
             dataSource.setMinIdle(1);
             dataSource.setKeepAlive(true);
+            if (properties.getTelemetry().isMetricsExportEnabled()) {
+                dataSource.getProxyFilters().add(new ManagedLocalDbDiagnostics(h2File(directory)));
+            }
         }
         return dataSource;
     }
 
     static String jdbcUrl(Path directory) {
-        return "jdbc:h2:file:" + directory.resolve("database/managed")
+        return "jdbc:h2:file:" + directory.resolve(H2_DATABASE)
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_ON_EXIT=FALSE;WRITE_DELAY=0";
+    }
+
+    private static Path h2File(Path directory) {
+        return directory.resolve(H2_DATABASE + ".mv.db");
     }
 
     static boolean isMySqlUrlPrefix(String url) {
@@ -305,9 +313,13 @@ public class ManagedLocalConfiguration {
                     + " because Connector/J decodes it as a space; use %2B for a literal plus");
         }
         String decoded = decodePercentStrict(rawCatalog, "database name");
-        if (decoded.isEmpty() || decoded.indexOf('/') >= 0 || containsControlOrWhitespace(decoded)) {
+        if (decoded.isEmpty()
+                || decoded.indexOf('/') >= 0
+                || decoded.indexOf('?') >= 0
+                || decoded.indexOf('#') >= 0
+                || containsControlOrWhitespace(decoded)) {
             throw new IllegalStateException(
-                    "Managed local MySQL URL database name cannot be empty or contain '/', whitespace, or control characters");
+                    "Managed local MySQL URL database name cannot be empty or contain '/', '?', '#', whitespace, or control characters");
         }
         if (SYSTEM_CATALOGS.contains(decoded.toLowerCase(Locale.ROOT))) {
             throw new IllegalStateException("Managed local MySQL URL cannot target a MySQL system catalog");
@@ -317,7 +329,7 @@ public class ManagedLocalConfiguration {
     private static boolean containsControlOrWhitespace(String value) {
         for (int i = 0; i < value.length(); i++) {
             char ch = value.charAt(i);
-            if (ch <= 0x20 || ch == 0x7F) {
+            if (ch <= 0x20 || (ch >= 0x7F && ch <= 0x9F)) {
                 return true;
             }
         }

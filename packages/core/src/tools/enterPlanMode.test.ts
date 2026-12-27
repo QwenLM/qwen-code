@@ -220,6 +220,16 @@ describe('EnterPlanModeTool', () => {
       expect(result.llmContent).toBe(getPlanModeSystemReminder(false));
     });
 
+    it('stays out of plan mode when no stream-json host can approve the plan', async () => {
+      vi.mocked(mockConfig.isInteractive).mockReturnValue(false);
+      vi.mocked(mockConfig.getInputFormat).mockReturnValue('stream-json');
+      const invocation = tool.build({});
+      const result = await invocation.execute(new AbortController().signal);
+
+      expect(mockConfig.setApprovalMode).not.toHaveBeenCalled();
+      expect(result.llmContent).toContain('Cannot enter plan mode');
+    });
+
     it('should return plan-only guidance in SDK mode', async () => {
       (mockConfig.getSdkMode as ReturnType<typeof vi.fn>).mockReturnValue(true);
       const invocation = tool.build({});

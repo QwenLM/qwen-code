@@ -263,6 +263,45 @@ describe('Session automatic turns under a Goal', () => {
     expect(runtime.getSnapshot().goal?.status).toBe('active');
   });
 
+  it("shows a background result's answer before the Goal finishes the turn", async () => {
+    const first = gate();
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(gatedStream(first.promise))
+      .mockResolvedValueOnce(
+        createStreamWithChunks([
+          {
+            type: core.StreamEventType.CHUNK,
+            value: {
+              candidates: [{ content: { parts: [{ text: 'Result answer' }] } }],
+            },
+          },
+        ]),
+      )
+      .mockImplementation(openStream);
+    const { runtime, started } = await startGoal();
+    const finishTurn = vi.spyOn(runtime, 'finishTurn');
+
+    notify();
+    first.open();
+    await vi.waitFor(() => {
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
+    });
+
+    const updates = vi.mocked(mockClient.sessionUpdate).mock;
+    const shown = updates.calls.findIndex(([{ update }]) =>
+      JSON.stringify(update).includes('Result answer'),
+    );
+    const finished = finishTurn.mock.calls.findIndex(
+      ([permit]) => permit.turnId === started[1].turnId,
+    );
+    expect(shown).toBeGreaterThanOrEqual(0);
+    expect(finished).toBeGreaterThanOrEqual(0);
+    expect(updates.invocationCallOrder[shown]).toBeLessThan(
+      finishTurn.mock.invocationCallOrder[finished]!,
+    );
+  });
+
   it("stamps a background result's tool calls with the Goal turn it took", async () => {
     mockConfig.getApprovalMode = vi
       .fn()

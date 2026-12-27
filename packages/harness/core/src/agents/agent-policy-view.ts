@@ -9,6 +9,8 @@
 export interface AgentListingEntry {
   name: string;
   description: string;
+  /** Configured tool selection, not the final invocation's effective registry. */
+  toolPolicy?: string;
 }
 
 /**

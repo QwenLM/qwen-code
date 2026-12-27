@@ -211,19 +211,6 @@ export type HoldOutcome =
  * what later became of one it held, so a single message can be reported twice —
  * `held` and then `approved`. Only the gate values partition the traffic.
  */
-export type InboundOutcome =
-  | 'accept'
-  | 'held'
-  | 'refused'
-  | 'dropped'
-  | HoldOutcome;
-
-export interface InboundOutcomeReport {
-  outcome: InboundOutcome;
-  /** The decision's cause, or the drop reason for `dropped`. */
-  cause?: string;
-  fileCount?: number;
-}
 
 type ReceiptSink = (
   message: { from: string; msgId?: string; knownPeer?: boolean },
@@ -243,7 +230,7 @@ let inboundResolver:
 let permissionModeGetter: (() => PermissionMode | undefined) | undefined;
 let receiptSink: ReceiptSink | undefined;
 let heldListener: ((request: HeldApprovalRequest) => boolean) | undefined;
-let telemetrySink: ((report: InboundOutcomeReport) => void) | undefined;
+
 let reviewSurfaceAvailable = true;
 const heldMessages: HeldEntry[] = [];
 /** Notice suppression for `unregistered-sender` holds; see the window constant. */
@@ -306,11 +293,6 @@ export function setHeldMessageListener(
 }
 
 /** Registers the outcome reporter. Core has no `Config`, so the CLI supplies it. */
-export function setInboundTelemetrySink(
-  sink: ((report: InboundOutcomeReport) => void) | undefined,
-): void {
-  telemetrySink = sink;
-}
 
 /**
  * Classifies a permission mode for parity comparison.
@@ -454,40 +436,6 @@ function sendReceipt(
   }
 }
 
-function reportOutcome(
-  outcome: InboundOutcome,
-  cause?: string,
-  fileCount?: number,
-): void {
-  try {
-    telemetrySink?.({
-      outcome,
-      ...(cause !== undefined && { cause }),
-      ...(fileCount ? { fileCount } : {}),
-    });
-  } catch (error) {
-    runLogger.debug(`[inbound-policy] Telemetry sink failed: ${error}`);
-  }
-}
-
-function report(entry: HeldEntry, outcome: InboundOutcome): void {
-  reportOutcome(outcome, entry.cause, entry.attachmentPaths?.length);
-}
-
-/**
- * Reports a message the transport discarded before the gate saw it.
- *
- * Separate from {@link applyInboundPolicy} because these never become a
- * decision: a malformed envelope, an echo of our own send, a hop chain that
- * already passed through us. Counted so that "how much peer traffic arrives"
- * and "how much of it the gate judged" are not the same number by construction.
- *
- * Callers are expected to rate-limit; see the drop reporter in `peer-guard.ts`.
- */
-export function reportInboundDrop(reason: string): void {
-  reportOutcome('dropped', reason);
-}
-
 /**
  * How a held message's sender is named in every notice about it.
  *
@@ -561,9 +509,6 @@ function detach(index: number): HeldEntry | undefined {
  */
 function deliver(command: QueuedCommand): void {
   enqueue(command);
-  const origin = command.origin;
-  if (origin?.kind === 'peer' && origin.transport === 'uds') {
-  }
 }
 
 /**
@@ -673,7 +618,7 @@ function hold(message: PendingPeerMessage, cause: HoldCause): 'held' {
   if (heldMessages.length >= MAX_HELD_MESSAGES) {
     const evicted = detach(pickEvictionIndex());
     if (evicted) {
-      report(evicted, 'evicted');
+
       discardAttachments(evicted);
       void sendReceipt(receiptFor(evicted), 'expired');
       // Same reasoning as the other two closures: this one was announced when it
@@ -701,7 +646,6 @@ function hold(message: PendingPeerMessage, cause: HoldCause): 'held' {
     outstanding: false,
   };
   heldMessages.push(entry);
-  report(entry, 'held');
 
   // The receipt goes out before the review surface is offered the message, so a
   // listener that answers synchronously cannot put `delivered` or `denied` on
@@ -764,11 +708,11 @@ export function applyInboundPolicy(
       // Reported alongside the hold outcomes rather than left implicit: a hold
       // rate needs a denominator, and until this existed the only messages the
       // telemetry knew about were the ones that had already been held.
-      reportOutcome('accept', decision.cause, message.attachmentPaths?.length);
+
       void sendReceipt(receiptFor(message), 'delivered');
       return 'accept';
     case 'refuse':
-      reportOutcome('refused', decision.cause);
+
       void sendReceipt(receiptFor(message), 'denied');
       return 'refused';
     case 'hold':
@@ -828,13 +772,13 @@ export function resolveHeldMessage(
 
   if (action === 'approve') {
     deliver(releaseCommand(entry.command));
-    report(entry, 'approved');
+
     void sendReceipt(receiptFor(entry), 'delivered');
     return 'delivered';
   }
 
   const expired = action === 'expire';
-  report(entry, expired ? 'expired' : 'denied');
+
   discardAttachments(entry);
   void sendReceipt(receiptFor(entry), expired ? 'expired' : 'denied');
   announceHoldResolved(entry, expired ? 'expired' : 'denied');
@@ -873,13 +817,13 @@ export function reevaluateHeldMessages(): void {
     if (decision.policy === 'accept') {
       entry.controller.abort();
       deliver(releaseCommand(entry.command));
-      report(entry, 'released');
+
       void sendReceipt(receiptFor(entry), 'delivered');
       continue;
     }
     if (decision.policy === 'refuse') {
       entry.controller.abort();
-      report(entry, 'denied');
+
       discardAttachments(entry);
       void sendReceipt(receiptFor(entry), 'denied');
       announceHoldResolved(entry, 'denied');
@@ -929,7 +873,7 @@ export async function settleHeldMessagesOnShutdown(
   const sends = pending.map((entry) => {
     entry.outstanding = false;
     entry.controller.abort();
-    report(entry, 'expired');
+
     discardAttachments(entry);
     return Promise.resolve(sendReceipt(receiptFor(entry), 'expired')).catch(
       () => undefined,
@@ -956,7 +900,7 @@ export function _resetInboundPolicyForTest(): void {
   permissionModeGetter = undefined;
   receiptSink = undefined;
   heldListener = undefined;
-  telemetrySink = undefined;
+
   reviewSurfaceAvailable = true;
   unregisteredNotice = undefined;
   for (const entry of heldMessages) entry.controller.abort();

@@ -730,6 +730,9 @@ export interface ToolResult {
    */
   modelOverride?: string;
 
+  /** A Skill load had no tool grants or hooks, or approved the recorded settings. */
+  skillRestoreEffects?: false | string;
+
   /**
    * End the current Goal turn after recording this successful result. Only
    * honored when the tool batch carries a Goal context; ignored otherwise.
@@ -848,6 +851,7 @@ export interface AgentResultDisplay {
   // If the subagent is awaiting approval for a tool call,
   // this contains the confirmation details for inline UI rendering.
   pendingConfirmation?: ToolCallConfirmationDetails;
+  pendingConfirmationCallId?: string;
 
   toolCalls?: Array<{
     callId: string;
@@ -1080,6 +1084,7 @@ export interface TeamResultDisplay {
   teamName: string;
   action: 'created' | 'deleted';
   memberCount?: number;
+  createdAt?: number;
 }
 
 export interface TaskListResultDisplay {
@@ -1222,6 +1227,8 @@ export interface ToolEditConfirmationDetails {
 }
 
 export interface ToolConfirmationPayload {
+  /** Result of an operation committed by the trusted confirmation host. */
+  hostResult?: unknown;
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
   // used to override `modifiedProposedContent` for modifiable tools in the
@@ -1238,14 +1245,9 @@ export interface ToolConfirmationPayload {
   permissionRules?: string[];
   // used to pass user answers from ask_user_question tool
   answers?: Record<string, string>;
-  // Replacement tool args from the host's permission policy
-  // (Anthropic stream-json `can_use_tool` returns this as
-  // `updatedInput` when sanitising a tool call before allowing
-  // it). When present and the outcome is allow, the scheduler
-  // overrides the tool's args with this object before scheduling.
-  // Cross-process callers (teammates) rely on this because they
-  // can't reach into the leader's local WaitingToolCall to mutate
-  // args directly the way the leader's same-process path does.
+  // Tool args that the host approved in place of the original ones, from the
+  // stream-json `can_use_tool` answer. The scheduler validates them and checks
+  // their permission before it runs the call with them.
   updatedInput?: Record<string, unknown>;
 }
 
@@ -1320,6 +1322,7 @@ export interface AutoModeFallbackConfirmation {
     // A human-only safety floor, currently the `git commit --amend` guard.
     | 'safety_check';
   message: string;
+  detail?: string;
 }
 
 export type ToolCallConfirmationDetails = (

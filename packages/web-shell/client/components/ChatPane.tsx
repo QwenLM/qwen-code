@@ -86,6 +86,7 @@ import {
 } from '../customization';
 import {
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
+  SESSION_SHELL_COMMAND_FEATURE,
   SESSION_TRANSCRIPT_PAGINATION_FEATURE,
 } from '../constants/sessions';
 import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameTranscriptBlocks';
@@ -99,7 +100,7 @@ import {
 import { useAsyncUserQuestionTail } from './messages/AsyncUserQuestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
-import { isNamedSubSessionApproval } from '../adapters/toolClassification';
+import { requiresExplicitToolApproval } from '../adapters/toolClassification';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
 import type {
@@ -144,6 +145,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from '../utils/slash-command-action';
+import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
@@ -195,10 +197,11 @@ import type { MessageListHandle } from './MessageList';
 import { StreamingStatus } from './StreamingStatus';
 import type { ComposerToolbarAction } from './ChatEditor';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
+import { startsWithShellBang } from './composer/shell-mode-input';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
-import { SessionRecoveryBanner } from './SessionRecoveryBanner';
+import { useSessionRecovery } from './SessionRecoveryBanner';
 import { buildRecoveryModels } from './recoveryModels';
 import { ComposerStatusStack } from './ComposerStatusStack';
 import {
@@ -852,6 +855,8 @@ export function ChatPane({
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    onDismissFollowupItem,
+    followupGroupKey,
     followupSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
@@ -1023,13 +1028,14 @@ export function ChatPane({
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupList.suggestions,
-      groupSource: visibleModelSuggestions,
+      groupSource: followupGroupKey,
       primaryHidden: followupList.primaryHidden,
       hidden: hidePredictions,
       disabled: tailDisabled,
       onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
       onDismiss: onDismissFollowup,
+      onDismissItem: onDismissFollowupItem,
     });
   const artifactsByTurn = useMemo(
     () =>
@@ -1070,6 +1076,10 @@ export function ChatPane({
     true;
   const canInjectMidTurnMedia =
     connection.capabilities?.features.includes('session_attachments') === true;
+  const shellCommandEnabled =
+    connection.capabilities?.features.includes(
+      SESSION_SHELL_COMMAND_FEATURE,
+    ) === true;
   const {
     queuedPrompts,
     queuedTexts,
@@ -1101,6 +1111,7 @@ export function ChatPane({
     canQueryPendingPrompts:
       connection.capabilities?.features.includes('session_prompt') === true,
     canInjectMidTurnMedia,
+    shellCommandEnabled,
     workspaceFileActions: attachmentWorkspaceTarget?.actions,
     streamingState,
     sessionHasActivePrompt,
@@ -1303,7 +1314,7 @@ export function ChatPane({
           !enabled &&
           approval &&
           !isExitPlanApprovalRequest(approval) &&
-          !isNamedSubSessionApproval(approval) &&
+          !requiresExplicitToolApproval(approval) &&
           (modeId === 'yolo' ||
             (modeId === 'auto-edit' && approval.toolKind === 'edit'))
         ) {
@@ -1339,6 +1350,15 @@ export function ChatPane({
     ],
   );
 
+  const slashPolicy = slashQuotePolicy.useSlashQuotePolicy({
+    t,
+    connectionCommands: connection.commands,
+    composerSkills: connection.skills,
+    connectionRef,
+    onSlashCommandRef,
+    reportError,
+    blockWhileLoading: true,
+  });
   const handleSubmit = useCallback(
     (
       text: string,
@@ -1366,7 +1386,12 @@ export function ChatPane({
       if (subscriptionHandled !== undefined) return subscriptionHandled;
       if (
         trimmed &&
-        invokeSlashCommandHandler(text, onSlashCommandRef.current, reportError)
+        slashQuotePolicy.hostSlashCommandHandled(
+          metadata,
+          text,
+          onSlashCommandRef,
+          reportError,
+        )
       ) {
         return true;
       }
@@ -1594,6 +1619,46 @@ export function ChatPane({
           goalState: connection.goalState,
         });
       if (commandBlockedByGoal) return false;
+      if (
+        connectionRef.current.capabilities?.features.includes(
+          SESSION_SHELL_COMMAND_FEATURE,
+        ) === true &&
+        startsWithShellBang(text) &&
+        (metadata?.shellMode === true || !/[\r\n]/.test(text))
+      ) {
+        const command = text.slice(1).trim();
+        if (!command) return false;
+        if (
+          (images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (inputAnnotations?.length ?? 0) > 0
+        ) {
+          const message = t('composerShell.attachmentsUnsupported');
+          reportError(new Error(message), message);
+          return false;
+        }
+        if (
+          streamingStateRef.current !== 'idle' ||
+          sessionHasActivePromptRef.current
+        ) {
+          const message = t('composerShell.busy');
+          reportError(new Error(message), message);
+          return false;
+        }
+        const owner = sessionOwnerGuard.capture();
+        void actions
+          .sendShellCommand(command)
+          .catch((error: unknown) => {
+            if (!owner.isCurrent()) return;
+            reportError(error, 'Failed to execute shell command');
+          })
+          .finally(() => {
+            if (catalogOwnerCwd) {
+              sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+            }
+          });
+        return true;
+      }
       if (
         streamingStateRef.current === 'idle' &&
         !sessionHasActivePromptRef.current
@@ -2289,6 +2354,7 @@ export function ChatPane({
     () =>
       (connection.models ?? []).filter(isVisibleComposerModel).map((model) => ({
         id: model.id,
+        channelKey: model.channelKey,
         label: getModelDisplayName(model.label || model.id),
         ...(model.description ? { description: model.description } : {}),
         ...(model.reasoningPreview
@@ -2317,6 +2383,12 @@ export function ChatPane({
       workspace.client,
     ],
   );
+  const sessionRecovery = useSessionRecovery({
+    t,
+    recoveryModels,
+    recoveryLock,
+    blocked: readOnly || approvalActive || sessionHasActivePrompt,
+  });
   const handleSelectMode = useCallback(
     (modeId: string) => {
       if (
@@ -2390,7 +2462,7 @@ export function ChatPane({
       const model = connectionRef.current.currentModel;
       try {
         await actions.setReasoningEffort(value, {
-          persistIfUnset:
+          persistModelPreference:
             connectionRef.current.sessionContext?.kind !== 'standalone',
         });
         return (
@@ -3074,6 +3146,7 @@ export function ChatPane({
                               queued={{
                                 prompts: queuedPrompts,
                                 t,
+                                shellCommandEnabled,
                                 canMutateMidTurn,
                                 canInsertMidTurn:
                                   streamingState !== 'idle' ||
@@ -3113,24 +3186,48 @@ export function ChatPane({
                             !queuedPrompts.length &&
                             !connection.context?.recovery?.canContinue &&
                             renderTurnRecovery?.(recoveryModels, blocks)}
-                          <SessionRecoveryBanner
-                            recoveryModels={recoveryModels}
-                            recoveryLock={recoveryLock}
-                            blocked={
-                              readOnly ||
-                              approvalActive ||
-                              sessionHasActivePrompt
-                            }
-                          />
+                          {sessionRecovery?.banner}
                         </>
+                      }
+                      tableComposer={
+                        connection.sessionId &&
+                        !readOnly &&
+                        !hidden &&
+                        parentSurfaceVisible &&
+                        (!explicitSessionId ||
+                          explicitSessionId === connection.sessionId) &&
+                        (!workspaceCwd ||
+                          workspaceCwd === connection.workspaceCwd)
+                          ? {
+                              scope: JSON.stringify([
+                                connection.workspaceCwd,
+                                connection.sessionId,
+                              ]),
+                              editor: editorRef,
+                              enabled:
+                                !tailDisabled &&
+                                !composerShellMode &&
+                                !connection.loadingTranscript &&
+                                !connection.catchingUp,
+                              isCurrent: sessionOwnerGuard.capture().isCurrent,
+                            }
+                          : undefined
                       }
                       composerEditorVisible={!readOnly}
                       composerRef={editorRef}
                       onComposerSubmit={handleSubmit}
                       composerProps={{
+                        continueAction: sessionRecovery?.continueAction,
                         sessionId: connection.sessionId,
+                        shellModeEnabled: shellCommandEnabled,
+                        oneShotShellMode: true,
                         isRunning: isResponding || sessionHasActivePrompt,
                         skills,
+                        reservedSlashCommandNames:
+                          slashPolicy.reservedSlashCommandNames,
+                        resolveSlashCommand: onSlashCommand
+                          ? slashPolicy.resolveSlashCommand
+                          : undefined,
                         queuedMessages: queuedTexts,
                         onPopQueuedMessages: editLastQueuedPrompt,
                         onClearQueuedMessages: clearQueuedPrompts,
@@ -3198,6 +3295,7 @@ export function ChatPane({
                         onShellModeChange: setComposerShellMode,
                         onImageIngestionNotice,
                         onImagePreview: handleImagePreview,
+                        draftImagePreviewInComposer: true,
                         onAttachmentPreview: handleAttachmentPreview,
                         placeholderText: t('splitView.composerPlaceholder'),
                       }}

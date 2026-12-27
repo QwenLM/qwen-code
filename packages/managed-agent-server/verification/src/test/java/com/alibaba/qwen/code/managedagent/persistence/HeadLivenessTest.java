@@ -219,6 +219,7 @@ public class HeadLivenessTest {
     }
 
     private Placement place() {
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
         return tx.execute(status -> placements.claim(TENANT, SESSION,
                 new Placement(TENANT, SESSION, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a").placement());
     }

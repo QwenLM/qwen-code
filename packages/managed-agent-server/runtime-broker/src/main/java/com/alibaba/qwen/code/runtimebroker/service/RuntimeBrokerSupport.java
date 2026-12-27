@@ -338,6 +338,20 @@ final class RuntimeBrokerSupport {
         }
     }
 
+    static RuntimeProvisionRequest provisionExternalWorkspaceRequest(
+            RuntimeProvisioner provisioner, RuntimeScope scope) {
+        RuntimeProvisionRequest request = provisionRequest(provisioner, scope, null);
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                || !scope.equals(request.getScope())
+                || !"workspace".equals(request.getScope().getIsolationClass())
+                || request.getIsolationKey() != null
+                || !scope.getWorkspaceId().equals(request.getStorageId())) {
+            throw conflict("workspace_unavailable",
+                    "External Workspace placement is unavailable.");
+        }
+        return request;
+    }
+
     static CompletionStage<RuntimeBindingRegistry.BindingContext> selectBinding(
             RuntimeBindingProvisioning bindingProvisioning, RuntimeBindingRegistry bindingRegistry,
             RuntimeProvisionRequest request, RuntimeBindingRecord pinned) {
@@ -355,12 +369,12 @@ final class RuntimeBrokerSupport {
     }
 
     static ScheduledExecutorService newRenewalScheduler() {
-        // Renewals run their synchronous JDBC on their own pool, so a stalled
-        // tick no longer occupies the coordination thread, and a second thread
-        // absorbs one slow call. That is not isolation: the tick holds its
-        // claim's monitor while parked, and the fence and settlement paths take
-        // that monitor from coordination tasks, so a long stall can still block
-        // coordination behind it (#13275).
+        // Renewals run their synchronous JDBC on their own pool, keeping lease
+        // refreshes isolated from coordination virtual threads while absorbing
+        // one slow call on the second thread. The tick still holds its claim's
+        // monitor while parked, so a stalled renewal can delay the fence or
+        // settlement for that same binding (#13275) without blocking unrelated
+        // bindings.
         ScheduledThreadPoolExecutor executor =
                 new ScheduledThreadPoolExecutor(2,
                         runnable -> {

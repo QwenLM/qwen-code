@@ -80,9 +80,10 @@ export interface LoadedSettingsHost {
     local: Settings,
     flag: Settings,
   ): MergedSettings;
-  runtimeValues(original: Settings): Settings;
+  runtimeValues(original: Settings, project: boolean): Settings;
   normalizeOriginal(original: Record<string, unknown>): void;
-  resolveEnvironment(settings: Settings): Settings;
+  resolveEnvironment(settings: Settings, project: boolean): Settings;
+  projectEnvironment?: () => Readonly<Record<string, string>>;
   normalizeDisplaySettings(settings: Settings): void;
   readFile(
     path: string,
@@ -98,6 +99,7 @@ export interface LoadedSettingsHost {
   resolveTrust?(user: Settings): boolean;
   /** Raw command views predate the session's hidden-project view. */
   hideUntrustedProject?: boolean;
+  projectWriteRoot?: string;
   onChanged?(): void;
   onPersisted?(): void;
   onReload?(): void;
@@ -173,6 +175,11 @@ export class LoadedSettings {
   /** The service that resolved or was attached to this settings projection. */
   getSettingsService(): SettingsService | undefined {
     return this.settingsService;
+  }
+
+  /** Session-local values for project tools. Never persisted in settings. */
+  get projectEnvironment(): Readonly<Record<string, string>> | undefined {
+    return this.isTrusted ? this.host.projectEnvironment?.() : undefined;
   }
 
   /** Refresh a projection resolved before its service had validation rules. */
@@ -420,10 +427,6 @@ export class LoadedSettings {
     return { editor, changed: () => didChange, touchedPaths };
   }
 
-  private runtimeSettingsFromOriginal(original: Settings): Settings {
-    return this.host.runtimeValues(original);
-  }
-
   private applyTouchedRuntimePaths(
     target: LoadedSettingsFile,
     runtimeSource: Settings,
@@ -478,6 +481,7 @@ export class LoadedSettings {
     }
 
     try {
+      const userScope = scope === SettingScope.User || scope === 'user';
       let touchedPaths: SettingsPath[] = [];
       const result = mutateSettingsFile(
         settingsFile.path,
@@ -490,9 +494,12 @@ export class LoadedSettings {
           return editorState.changed();
         },
         {
-          ...(scope === SettingScope.User || scope === 'user'
+          ...(userScope
             ? { newFileMode: 0o600 }
-            : {}),
+            : {
+                writeRoot: this.host.projectWriteRoot,
+                protectedPaths: this.user.path ? [this.user.path] : undefined,
+              }),
           onInfrastructureError: this.host.onInfrastructureError,
         },
       );
@@ -501,12 +508,11 @@ export class LoadedSettings {
       this.host.normalizeOriginal(finalOriginal);
       settingsFile.originalSettings = finalOriginal as Settings;
       settingsFile.rawJson = result.rawJson;
-      if (scope === SettingScope.User || scope === 'user')
-        this._userSettingsLoadRejected = false;
+      if (userScope) this._userSettingsLoadRejected = false;
 
       const runtimeChanged = this.applyTouchedRuntimePaths(
         settingsFile,
-        this.runtimeSettingsFromOriginal(finalOriginal as Settings),
+        this.host.runtimeValues(finalOriginal as Settings, settingsFile !== this.user),
         touchedPaths,
       );
       if (result.changed) {
@@ -697,7 +703,7 @@ export class LoadedSettings {
         if (rejectInvalid && result.loadRejected) {
           throw new Error(`Failed to reload settings from ${file.path}`);
         }
-        const settings = this.host.resolveEnvironment(result.settings);
+        const settings = this.host.resolveEnvironment(result.settings, file !== this.user);
         if (file === this.user || file === this._projectFile) {
           this.host.normalizeDisplaySettings(settings);
         }

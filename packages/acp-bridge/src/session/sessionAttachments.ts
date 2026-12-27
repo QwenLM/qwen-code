@@ -15,6 +15,13 @@ import {
 } from '../bridgeTypes.js';
 import { getSpecificMimeType } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
 import {
+  type HistoryAttachmentRoot,
+  HistoryAttachmentUnsafeError,
+  listHistoryFiles,
+  readHistoryFile,
+} from './history-attachment-files.js';
+export { HistoryAttachmentUnsafeError };
+import {
   SessionAttachmentUploads,
   SessionAttachmentUploadError,
 } from './session-attachment-uploads.js';
@@ -266,6 +273,96 @@ function mimeTypeForName(name: string): string {
 
 function isSupportedImageMimeType(mimeType: string): boolean {
   return SUPPORTED_IMAGE_MIME_TYPES.has(mimeType);
+}
+
+export async function listHistoryAttachments(
+  root: HistoryAttachmentRoot,
+  sessionIds: readonly string[],
+  fallback?: HistoryAttachmentRoot,
+): Promise<SessionAttachmentReference[]> {
+  const seen = new Set<string>();
+  const attachments: SessionAttachmentReference[] = [];
+  for (const id of new Set(sessionIds)) {
+    const found: Array<{
+      reference: SessionAttachmentReference;
+      mtimeMs: number;
+    }> = [];
+    let directoryRead = false;
+    let directoryError: unknown;
+    for (const location of fallback ? [root, fallback] : [root]) {
+      let files;
+      try {
+        files = await listHistoryFiles(
+          location,
+          id,
+          SESSION_ATTACHMENT_MAX_ITEM_BYTES,
+          (name) => !seen.has(name) && safeAttachmentName(name) === name,
+        );
+      } catch (error) {
+        if (error instanceof HistoryAttachmentUnsafeError) throw error;
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          directoryError ??= error;
+        }
+        continue;
+      }
+      if (!files) continue;
+      directoryRead = true;
+      for (const [name, stat] of files) {
+        const mimeType = mimeTypeForName(name);
+        found.push({
+          reference: {
+            type: isSupportedImageMimeType(mimeType) ? 'image' : 'resource',
+            attachmentId: name,
+            mimeType,
+            size: Number(stat.size),
+          },
+          mtimeMs: Number(stat.mtimeNs) / 1e6,
+        });
+        seen.add(name);
+      }
+    }
+    if (!directoryRead && directoryError !== undefined) {
+      throw new Error('Session attachment storage unavailable');
+    }
+    found.sort(
+      (a, b) =>
+        a.mtimeMs - b.mtimeMs ||
+        a.reference.attachmentId.localeCompare(b.reference.attachmentId),
+    );
+    for (const { reference } of found) attachments.push(reference);
+  }
+  return attachments;
+}
+
+export async function readHistoryAttachment(
+  root: HistoryAttachmentRoot,
+  sessionIds: readonly string[],
+  attachmentId: string,
+  fallback?: HistoryAttachmentRoot,
+): Promise<{ data: Buffer; mimeType: string } | undefined> {
+  if (safeAttachmentName(attachmentId) !== attachmentId) return undefined;
+  for (const id of new Set(sessionIds)) {
+    for (const location of fallback ? [root, fallback] : [root]) {
+      try {
+        const data = await readHistoryFile(
+          location,
+          id,
+          attachmentId,
+          SESSION_ATTACHMENT_MAX_ITEM_BYTES,
+        );
+        if (data) return { data, mimeType: mimeTypeForName(attachmentId) };
+      } catch (error) {
+        if (error instanceof HistoryAttachmentUnsafeError) throw error;
+        if (
+          (!fallback || location === fallback) &&
+          (error as NodeJS.ErrnoException).code !== 'ENOENT'
+        ) {
+          throw new Error('Session attachment storage unavailable');
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 function isTextMimeType(mimeType: string): boolean {

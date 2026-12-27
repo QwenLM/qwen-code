@@ -13,9 +13,9 @@ afterEach(() => {
 
 function metadataWithSdkRoot(included) {
   const inputs = {
-    'packages/cli/src/serve/fast-path.ts': { bytesInOutput: 1 },
-    'packages/cli/src/serve/fast-path-settings.ts': { bytesInOutput: 1 },
-    'packages/cli/src/serve/run-qwen-serve.ts': { bytesInOutput: 1 },
+    'packages/serve/src/fast-path.ts': { bytesInOutput: 1 },
+    'packages/serve/src/fast-path-settings.ts': { bytesInOutput: 1 },
+    'packages/serve/src/run-qwen-serve.ts': { bytesInOutput: 1 },
   };
   if (included) inputs[included] = { bytesInOutput: 1 };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-sdk-root-guard-'));

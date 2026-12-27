@@ -4,10 +4,8 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { queryFactRecorder as activeTelemetry } from '../test-utils/query-fact-recorder.js';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { EVENT_NAMES } from '../telemetry/eventNames.js';
 import {
   buildTaskEndedAttributes,
   type TaskEndedReportParams,
@@ -30,6 +28,7 @@ import {
 import type { TurnStepResult, TurnStepStream } from './turn-hooks.js';
 import type { ModelRequestRunnerEvent } from '../model-request/types.js';
 import { QueryTurn } from './query-turn.js';
+import { getTurnEpilogue } from './turn-epilogue-store.js';
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
 import type { QueuedCommand } from '../services/messageQueueManager.js';
 import type { ToolResultBlock } from './tool-result.js';
@@ -192,27 +191,6 @@ describe('unified task reporting', () => {
       denied_tool_names: [],
     });
     const next = new TaskTelemetryAccumulator(config, 'session');
-    next.reportInputPrompt({
-      task_id: 'next',
-      previous_task_id: 'task',
-      prompt_id: 'next-prompt',
-      user_message_id: 'message',
-      prompt_index: 2,
-      prompt_length: 10,
-      is_negative: false,
-      is_keep_going: false,
-      is_wakeup: false,
-      classifier_version: 'test',
-    });
-    expect(activeTelemetry.record).toHaveBeenCalledWith(
-      EVENT_NAMES.INPUT_PROMPT,
-      expect.objectContaining({
-        task_id: 'next',
-        previous_task_id: 'task',
-        previous_turn_terminal_reason: 'abort',
-        previous_turn_had_denial: false,
-      }),
-    );
     expect(next.taskFields().steer_count).toBe(0);
     expect(next.toolErrorCount).toBe(0);
   });
@@ -226,33 +204,15 @@ describe('unified task reporting', () => {
         terminal_reason: 'abort',
       }),
     );
-    telemetry.reportInputPrompt({
-      task_id: 'next',
-      previous_task_id: 'task',
-      prompt_id: 'next-prompt',
-      user_message_id: 'message',
-      prompt_index: 2,
-      prompt_length: 10,
-      is_negative: false,
-      is_keep_going: false,
-      is_wakeup: false,
-      classifier_version: 'test',
-    });
-    expect(
-      vi
-        .mocked(activeTelemetry.record)
-        .mock.calls.filter(
-          ([eventName]) => eventName === EVENT_NAMES.INPUT_PROMPT,
-        ),
-    ).toHaveLength(0);
   });
 
   it.each(['scheduled', 'continuation', 'workflow', 'subagent'] as const)(
     'does not record %s reporting as a human terminal',
     (trigger) => {
-      const telemetry = new TaskTelemetryAccumulator({} as never, 'session');
+      const config = {} as never;
+      const telemetry = new TaskTelemetryAccumulator(config, 'session');
       telemetry.reportTaskEnded(trigger, ended);
-      expect(telemetry.previousTurnFields('task')).toEqual({});
+      expect(getTurnEpilogue(config, 'session')).toBeUndefined();
     },
   );
 });

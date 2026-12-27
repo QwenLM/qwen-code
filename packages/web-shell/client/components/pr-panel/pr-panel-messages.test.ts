@@ -21,6 +21,13 @@ const VARS: Record<string, string | number> = {
   passing: 5,
   failing: 2,
   pending: 1,
+  cachedSha: '1111111',
+  headSha: '2222222',
+  stops: 3,
+  files: 7,
+  current: 1,
+  total: 3,
+  title: 'Core schema',
 };
 const evalEntry = (
   e: string | ((v?: Record<string, string | number>) => string),
@@ -35,6 +42,7 @@ describe('pr-panel-messages i18n pack', () => {
       ['ZH_TW', realMessages.PR_PANEL_MESSAGES_ZH_TW],
       ['RU', realMessages.PR_PANEL_MESSAGES_RU],
       ['AR', realMessages.PR_PANEL_MESSAGES_AR],
+      ['JA', realMessages.PR_PANEL_MESSAGES_JA],
     ] as const) {
       expect(Object.keys(pack).sort()).toEqual(enKeys);
       for (const k of enKeys) {

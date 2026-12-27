@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MCPOAuthTokenStorage } from '../../oauth-token-storage.js';
 import type { OAuthToken } from '../../token-storage/types.js';
 import { MCPOAuthProvider } from './provider.js';
@@ -30,6 +30,10 @@ function storageHolding(token: OAuthToken | undefined) {
 }
 
 describe('McpOAuthTokenProvider.tokens', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('uses the token a refresh just returned, even when storage still has the old one', async () => {
     const refreshed: OAuthToken = {
       accessToken: 'A2',

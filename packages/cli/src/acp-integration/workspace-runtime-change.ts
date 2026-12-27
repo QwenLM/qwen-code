@@ -7,6 +7,7 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { RequestError } from '@agentclientprotocol/sdk';
+import type { WorkspaceChangeResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 
@@ -146,7 +147,7 @@ export async function applyWorkspaceRuntimeChange(
   params: Record<string, unknown>,
   sessions: readonly WorkspaceRuntimeConfigOwner[],
   options: WorkspaceRuntimeChangeOptions = {},
-): Promise<Record<string, unknown>> {
+): Promise<WorkspaceChangeResult> {
   const kind = params['kind'];
   if (
     (kind === 'directories' || kind === 'mcpManage') &&
@@ -187,7 +188,7 @@ export async function applyWorkspaceRuntimeChange(
     }
     return {
       v: 1,
-      revision: params['revision'],
+      revision: params['revision'] as number,
       acknowledged: true,
       ...(warnings.length > 0 ? { warnings } : {}),
     };
@@ -246,7 +247,7 @@ export async function applyWorkspaceRuntimeChange(
     );
     return {
       v: 1,
-      revision: params['revision'],
+      revision: params['revision'] as number,
       acknowledged: true,
     };
   }

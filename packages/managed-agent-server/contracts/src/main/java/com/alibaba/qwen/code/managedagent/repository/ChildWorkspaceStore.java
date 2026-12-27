@@ -47,7 +47,8 @@ public interface ChildWorkspaceStore {
             String baseCommit, String resultCommit, String parentTree, String mergedTree,
             String state, String finishRequest, String outcomeCode, List<String> conflictPaths,
             String lastError, String claimedBy, Long claimedUntil, long claimGeneration,
-            int attempts, long nextRetryAt, long createdAt, long updatedAt, String workspaceMode) {
+            int attempts, long nextRetryAt, long createdAt, long updatedAt, String workspaceMode,
+            boolean due) {
         /** Whether the row is a read-only snapshot, whose every finish is a discard. */
         public boolean snapshot() {
             return SNAPSHOT.equals(workspaceMode);
@@ -62,7 +63,7 @@ public interface ChildWorkspaceStore {
 
     public Row find(String tenantId, String parentSessionId, String childRunId);
 
-    public List<Row> findDue(long now, int limit);
+    public List<Row> findDue(int limit);
 
     public Row claim(Row row, String owner, long now, long leaseMillis);
 
@@ -72,9 +73,9 @@ public interface ChildWorkspaceStore {
 
     public boolean childSessionsClosed(Row row);
 
-    public boolean retry(Row claimed, String owner, boolean countAttempt, long nextRetryAt, String error, long now);
+    public boolean retry(Row claimed, String owner, boolean countAttempt, long retryDelayMillis, String error, long now);
 
-    public boolean renew(Row claimed, String owner, long until, long now);
+    public boolean renew(Row claimed, String owner, long leaseMillis, long now);
 
     public void release(Row claimed, String owner, long now);
 

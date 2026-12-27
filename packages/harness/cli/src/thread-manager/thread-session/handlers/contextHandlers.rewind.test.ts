@@ -39,6 +39,7 @@ it.each([false, true])(
         getTargetDir: () => '/project',
       }),
       peekQueryRunner: () => undefined,
+      runFileRewindWhenIdle: (operation: () => Promise<unknown>) => operation(),
     } as unknown as ThreadSessionInternals;
     const result = await rewindFiles(session, {} as ThreadCallContext, {
       userMessageId: 'checkpoint',
@@ -53,6 +54,26 @@ it.each([false, true])(
     expect(cache.size).toBe(dryRun ? 2 : 0);
   },
 );
+
+it('rejects a legacy file rewind while an active turn owns the workspace', async () => {
+  const rewindDetailed = vi.fn();
+  const session = {
+    requireConfig: () => ({
+      getFileHistoryManager: () => ({ canRewind: () => true, rewindDetailed }),
+    }),
+    runFileRewindWhenIdle: async () => undefined,
+  } as unknown as ThreadSessionInternals;
+
+  expect(
+    await rewindFiles(session, {} as ThreadCallContext, {
+      userMessageId: 'checkpoint',
+    }),
+  ).toMatchObject({
+    canRewind: false,
+    error: expect.stringContaining('idle session'),
+  });
+  expect(rewindDetailed).not.toHaveBeenCalled();
+});
 
 it('seedReadState keeps the SDK number mtime contract and truncates to integer', async () => {
   const cache = { set: vi.fn() };

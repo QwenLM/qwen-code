@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.TurnExecutionStore;
@@ -136,8 +137,12 @@ class ManagedActionStoreTest {
         assertThat(stringColumn("receipt_id", operationId)).isEqualTo(receipt);
     }
 
-    @Test
-    void decidedActionFillsSettledAtAndMergesApprovalWaitIntoPersistedToolExecution() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void decidedActionFillsSettledAtAndMergesApprovalWaitOnlyWhenPhaseTimingsPersist(boolean persist) {
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getDiagnostics().setPhaseTimingsPersistenceEnabled(persist);
+        actions.configureDiagnostics(properties);
         bindWorkspace();
         JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(
                 fixture.source(), new AesGcmSecretProtector("test", new byte[32]));
@@ -161,6 +166,7 @@ class ManagedActionStoreTest {
         options.putArray("options").addObject().put("id", "allow").put("label", "Allow");
         options.withArray("options").addObject().put("id", "deny").put("label", "Deny");
 
+        trace.clear();
         project("requested", null, 1, options);
         assertThat(jdbc.queryForObject("SELECT settled_at FROM ma_session_record"
                 + " WHERE tenant_id=? AND session_id=? AND record_kind='ACTION' AND action_id=?",
@@ -172,7 +178,9 @@ class ManagedActionStoreTest {
                 + " WHERE tenant_id=? AND session_id=? AND record_kind='ACTION' AND action_id=?",
                 Long.class, TENANT, SESSION, ACTION)).isEqualTo(2500L);
         assertThat(executions.findPhaseDiagnostics("exec-approval").orElseThrow().phaseTimings())
-                .isEqualTo(new ToolPhaseTimings(1500L, null, null, null));
+                .isEqualTo(persist ? new ToolPhaseTimings(1500L, null, null, null) : null);
+        assertThat(trace.events()).filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED
+                && event.sql().contains("phase_timings_json")).hasSize(persist ? 2 : 0);
     }
 
     @Test

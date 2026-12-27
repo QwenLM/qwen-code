@@ -1343,6 +1343,10 @@ export async function loadCliConfig(
     lspDisabled?: true;
     /** A host that supplies every tool the model sees; see `ConfigParameters`. */
     localToolsDisabled?: true;
+    /** A host that publishes text in windows; see `ConfigParameters`. */
+    streamReadBatching?: true;
+    /** A host that never reuses a finished turn; see `ConfigParameters`. */
+    cacheSafeParamsCaptureDisabled?: true;
     sessionRestore?: {
       projectionSource: (
         sessionId: string,
@@ -1374,6 +1378,7 @@ export async function loadCliConfig(
       advisorModel: undefined,
       visionModel: undefined,
       imageModel: undefined,
+      videoModel: undefined,
       modelFallbacks: undefined,
     };
   }
@@ -1778,6 +1783,7 @@ export async function loadCliConfig(
     return false;
   };
 
+  const allowOnlyTools: string[] = [];
   // In non-interactive mode, tools that require a user prompt are denied unless
   // the caller has explicitly allowed them. Stream-JSON input is excluded from
   // this logic because approval can be sent programmatically via JSON messages.
@@ -1794,25 +1800,39 @@ export async function loadCliConfig(
       }
     };
 
+    // Not a deny rule: that would also override the allowance the file tools
+    // have for managed memory folders (#15597). `edit` covers every file tool,
+    // so an allow rule for `write_file` alone admits only the calls it matches.
+    const requireAllowForWrites = (): void => {
+      const editAllowed = isExplicitlyAllowed(ToolNames.EDIT as ToolName);
+      if (!editAllowed) {
+        allowOnlyTools.push(ToolNames.EDIT, ToolNames.NOTEBOOK_EDIT);
+      }
+      if (
+        !editAllowed ||
+        !isExplicitlyAllowed(ToolNames.WRITE_FILE as ToolName)
+      ) {
+        allowOnlyTools.push(ToolNames.WRITE_FILE);
+      }
+    };
+
     switch (approvalMode) {
       case ApprovalMode.PLAN:
       case ApprovalMode.DEFAULT:
-        // Deny all write/execute tools unless explicitly allowed.
+        // Deny execute tools, and refuse writes, unless explicitly allowed.
         denyUnlessAllowed(ToolNames.SHELL as ToolName);
         denyUnlessAllowed(ToolNames.MONITOR as ToolName);
-        denyUnlessAllowed(ToolNames.EDIT as ToolName);
-        denyUnlessAllowed(ToolNames.WRITE_FILE as ToolName);
+        requireAllowForWrites();
         break;
       case ApprovalMode.AUTO:
         // AUTO uses an LLM classifier to gate Shell/Monitor/Edit/WriteFile at
         // call time; but non-interactive mode has no UI for the classifier's
-        // fallback path, so apply the same denylist as DEFAULT to keep parity
+        // fallback path, so apply the same limits as DEFAULT to keep parity
         // with the interactive AUTO safety guarantees (no zero-denial drift
         // toward YOLO behavior).
         denyUnlessAllowed(ToolNames.SHELL as ToolName);
         denyUnlessAllowed(ToolNames.MONITOR as ToolName);
-        denyUnlessAllowed(ToolNames.EDIT as ToolName);
-        denyUnlessAllowed(ToolNames.WRITE_FILE as ToolName);
+        requireAllowForWrites();
         break;
       case ApprovalMode.AUTO_EDIT:
         // Shell-like execute tools still require a prompt in auto-edit mode.
@@ -2298,6 +2318,9 @@ export async function loadCliConfig(
     sessionRestoreProjectionSource: boundSessionRestoreProjectionSource,
     sessionExecutionEngine: hostPolicy?.executionEngine,
     localToolsDisabled: hostPolicy?.localToolsDisabled === true,
+    streamReadBatching: hostPolicy?.streamReadBatching === true,
+    cacheSafeParamsCaptureDisabled:
+      hostPolicy?.cacheSafeParamsCaptureDisabled === true,
     managedRuntimeEnvironment: hostPolicy?.managedRuntimeEnvironment,
     onManagedEngineQuarantine: hostPolicy?.onManagedEngineQuarantine,
     embeddingModel: DEFAULT_QWEN_EMBEDDING_MODEL,
@@ -2389,6 +2412,7 @@ export async function loadCliConfig(
       allow: mergedAllow.length > 0 ? mergedAllow : undefined,
       ask: mergedAsk.length > 0 ? mergedAsk : undefined,
       deny: mergedDeny.length > 0 ? mergedDeny : undefined,
+      allowOnly: allowOnlyTools,
       autoMode:
         bareMode || safeMode ? undefined : settings.permissions?.autoMode,
     },
@@ -2515,6 +2539,7 @@ export async function loadCliConfig(
     cronEnabled: settings.experimental?.cron ?? true,
     cronRecurringMaxAgeDays: settings.experimental?.cronRecurringMaxAgeDays,
     sessionWorkflowEnabled: settings.experimental?.sessionWorkflow ?? false,
+    goalStagesEnabled: settings.experimental?.goalStages === true,
     lsToolEnabled: settings.tools?.listDirectory?.enabled === true,
     todoWriteEnabled: settings.tools?.todoWrite?.enabled === true,
     agentTeamEnabled: settings.experimental?.agentTeam ?? false,
@@ -2619,6 +2644,7 @@ export async function loadCliConfig(
     modelProposedGoals: normalizeModelProposedGoals(
       settings.goals?.modelProposed,
     ),
+    mcpEvents: settings.experimental?.mcpEvents,
     shouldUseNodePtyShell:
       settings.tools?.shell?.enableInteractiveShell ??
       (isExplicitOneShotPrompt ? false : undefined),
@@ -2682,6 +2708,7 @@ export async function loadCliConfig(
     visionModel: settings.visionModel || undefined,
     compactionModel: settings.compactionModel || undefined,
     imageModel: settings.imageModel || undefined,
+    videoModel: settings.videoModel || undefined,
     visionBridgeTimeoutMs: settings.visionBridgeTimeoutMs,
     modelFallbacks: modelConfiguration
       ? []
@@ -2763,6 +2790,7 @@ export async function loadCliConfig(
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
     configParams.sessionWorkflowEnabled = false;
+    configParams.goalStagesEnabled = false;
     configParams.fileCheckpointingEnabled = false;
     configParams.cronEnabled = false;
     configParams.artifactEnabled = false;
@@ -2785,6 +2813,7 @@ export async function loadCliConfig(
     configParams.mcpServers = {};
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
+    configParams.goalStagesEnabled = false;
     configParams.enableManagedAutoMemory = false;
     configParams.enableManagedAutoDream = false;
     configParams.enableTeamMemory = false;

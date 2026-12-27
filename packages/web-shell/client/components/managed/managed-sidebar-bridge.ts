@@ -12,15 +12,27 @@ import {
   useRef,
   useState,
 } from 'react';
+import { valuesEqual } from './use-managed-user-messages';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
   ManagedAgentWorkspace,
   ManagedSessionSearchMatch,
+  ManagedSessionSearchResult,
 } from './managed-agent-provider';
+import {
+  hasWorkerWorkspaceContext,
+  usePersonalWorkerCatalog,
+} from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  formatPersonalWorkerBadgeText,
+  formatPersonalWorkerTooltip,
+} from './compute-nodes/personal-worker-workspace-meta';
+import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 
 export const MANAGED_WORKSPACE_FILTER_PREFIX = 'managed:';
 export const MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS = 300;
+export const EMPTY_MANAGED_SESSIONS: ManagedAgentSessionSummary[] = [];
 export const EMPTY_MANAGED_SEARCH_MATCHES: ReadonlyMap<
   string,
   ManagedSessionSearchMatch
@@ -76,6 +88,9 @@ export interface ManagedSidebarWorkspaceOption {
   readonly workspaceId: string;
   readonly label: string;
   readonly count?: number;
+  readonly executionLabel?: string;
+  readonly remoteWorker?: boolean;
+  readonly title?: string;
 }
 
 export interface ManagedSidebarSearchCandidate {
@@ -83,6 +98,7 @@ export interface ManagedSidebarSearchCandidate {
   readonly title: string;
   readonly workspaceId?: string;
   readonly workspaceLabel?: string;
+  readonly workspaceSearchText?: string;
   readonly updatedAt?: number;
   readonly snippet?: string;
   readonly matchStart?: number;
@@ -100,6 +116,28 @@ export interface ManagedSidebarSnapshot {
   readonly onRetrySearch?: () => void;
   readonly onSearchScopeChange?: (scope: ManagedNavigationSearchScope) => void;
   readonly activeWorkspaceId?: string;
+}
+
+export function collectManagedSearchHits(
+  result: Pick<ManagedSessionSearchResult, 'hits' | 'truncated'>,
+): {
+  sessions: ManagedAgentSessionSummary[];
+  searchMatches: ReadonlyMap<string, ManagedSessionSearchMatch>;
+  truncated: boolean;
+} {
+  const matches = new Map<string, ManagedSessionSearchMatch>();
+  const sessions: ManagedAgentSessionSummary[] = [];
+  for (const hit of result.hits) {
+    if (!matches.has(hit.session.sessionId)) {
+      sessions.push(hit.session);
+      matches.set(hit.session.sessionId, hit.match);
+    }
+  }
+  return {
+    sessions: sessions.length === 0 ? EMPTY_MANAGED_SESSIONS : sessions,
+    searchMatches: matches.size === 0 ? EMPTY_MANAGED_SEARCH_MATCHES : matches,
+    truncated: result.truncated,
+  };
 }
 
 export async function fetchManagedSessionCatalogOrSearch(
@@ -137,17 +175,9 @@ export async function fetchManagedSessionCatalogOrSearch(
       limit: options.limit,
       signal: options.signal,
     });
-    const matches = new Map<string, ManagedSessionSearchMatch>();
-    const sessions: ManagedAgentSessionSummary[] = [];
-    for (const hit of result.hits) {
-      sessions.push(hit.session);
-      matches.set(hit.session.sessionId, hit.match);
-    }
     return {
-      sessions,
+      ...collectManagedSearchHits(result),
       nextCursor: undefined,
-      searchMatches: matches,
-      truncated: result.truncated,
     };
   }
   const page = await provider.listSessions({
@@ -165,6 +195,20 @@ export async function fetchManagedSessionCatalogOrSearch(
   };
 }
 
+// Only sessions/query projects attention, independently of session updatedAt.
+export function withManagedListAttention(
+  detail: ManagedAgentSessionSummary,
+  list: ManagedAgentSessionSummary,
+): ManagedAgentSessionSummary {
+  if (detail.workspace?.workspaceId !== list.workspace?.workspaceId)
+    return detail;
+  const { pendingApproval, pendingQuestion } = list;
+  return detail.pendingApproval === pendingApproval &&
+    detail.pendingQuestion === pendingQuestion
+    ? detail
+    : { ...detail, pendingApproval, pendingQuestion };
+}
+
 export function replaceManagedSessionCatalog(
   current: readonly ManagedAgentSessionSummary[],
   page: readonly ManagedAgentSessionSummary[],
@@ -172,8 +216,10 @@ export function replaceManagedSessionCatalog(
   const known = new Map(current.map((session) => [session.sessionId, session]));
   return page.map((session) => {
     const previous = known.get(session.sessionId);
-    return previous && previous.updatedAt >= session.updatedAt
-      ? previous
+    return previous &&
+      previous.updatedAt >= session.updatedAt &&
+      previous.workspace?.workspaceId === session.workspace?.workspaceId
+      ? withManagedListAttention(previous, session)
       : session;
   });
 }
@@ -232,10 +278,10 @@ export function syncManagedSessionSummary(
   allowAppend: boolean,
 ): ManagedAgentSessionSummary[] {
   const previous = rows.find((row) => row.sessionId === summary.sessionId);
-  if (previous === summary || (!allowAppend && !previous)) return rows;
-  return previous
-    ? rows.map((row) => (row.sessionId === summary.sessionId ? summary : row))
-    : [...rows, summary];
+  if (!previous) return allowAppend ? [...rows, summary] : rows;
+  const next = withManagedListAttention(summary, previous);
+  if (valuesEqual(previous, next)) return rows;
+  return rows.map((row) => (row === previous ? next : row));
 }
 
 export interface ManagedSidebarHostFilters {
@@ -274,28 +320,77 @@ export function buildManagedWorkspaceLabelMap(
   return map;
 }
 
+function isSingleCodePoint(value: string): boolean {
+  if (value.length === 1) return true;
+  if (value.length !== 2) return false;
+  const high = value.charCodeAt(0);
+  const low = value.charCodeAt(1);
+  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
+}
+
+export function foldManagedSearchCase(value: string): string {
+  let hasNonAscii = false;
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) >= 0x80) {
+      hasNonAscii = true;
+      break;
+    }
+  }
+  if (!hasNonAscii) return value.toLowerCase();
+
+  let folded = '';
+  for (const character of value) {
+    const firstUnit = character.charCodeAt(0);
+    if (firstUnit < 0x80) {
+      folded +=
+        firstUnit >= 65 && firstUnit <= 90
+          ? String.fromCharCode(firstUnit + 32)
+          : character;
+      continue;
+    }
+    // The server matches with simple Unicode case folding; JS full lowercase
+    // expands U+0130 and leaves final sigma, long s and symbol variants
+    // unpaired with their fold equivalents, which would drop server hits.
+    // Each mapping keeps one code point, so folded indexes stay aligned with
+    // the original snippet for highlighting.
+    const lower = character === '\u0130' ? 'i' : character.toLowerCase();
+    const upper = character.toUpperCase();
+    const upperLower = upper.toLowerCase();
+    folded +=
+      isSingleCodePoint(lower) &&
+      isSingleCodePoint(upper) &&
+      isSingleCodePoint(upperLower)
+        ? upperLower
+        : lower;
+  }
+  return folded;
+}
+
 export function matchesManagedSearchQuery(
   candidate: {
     sessionId: string;
     title: string;
     workspaceId?: string;
     workspaceLabel?: string;
+    workspaceSearchText?: string;
     snippet?: string;
   },
   query: string,
 ): boolean {
-  const normalized = query.trim().toLocaleLowerCase();
+  const normalized = foldManagedSearchCase(query.trim());
   if (!normalized) return true;
   if (
-    `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`
-      .toLocaleLowerCase()
-      .includes(normalized)
+    foldManagedSearchCase(
+      `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''} ${candidate.workspaceSearchText ?? ''}`,
+    ).includes(normalized)
   ) {
     return true;
   }
   if (!candidate.snippet) return false;
   const collapsed = normalized.replace(/\s+/g, ' ');
-  return candidate.snippet.toLocaleLowerCase().includes(collapsed);
+  return foldManagedSearchCase(candidate.snippet)
+    .replace(/\s+/g, ' ')
+    .includes(collapsed);
 }
 
 export function filterManagedArchivedSessions(
@@ -304,6 +399,7 @@ export function filterManagedArchivedSessions(
     searchQuery?: string;
     workspaceFilter?: string;
     workspaceNames?: ReadonlyMap<string, string>;
+    searchMatches?: ReadonlyMap<string, ManagedSessionSearchMatch>;
   },
 ): ManagedAgentSessionSummary[] {
   const filter = options.workspaceFilter ?? 'all';
@@ -322,6 +418,12 @@ export function filterManagedArchivedSessions(
       return false;
     }
     if (!query) return true;
+    // Server search results in `searchMatches` already matched the active
+    // query (including providers that omit `snippet`); only cached rows merged
+    // from the unfiltered archive list need local text matching.
+    if (options.searchMatches?.has(session.sessionId)) {
+      return true;
+    }
     const wsLabel = wsId
       ? (options.workspaceNames?.get(wsId) ?? wsId)
       : undefined;
@@ -452,6 +554,34 @@ export function useManagedSidebarBridge({
     () => buildManagedWorkspaceLabelMap(knownWorkspaces),
     [knownWorkspaces],
   );
+  const personalWorkerCatalog = usePersonalWorkerCatalog();
+  const workspaceSearchLabels = useMemo(() => {
+    if (!personalWorkerCatalog.workspaces.length) return workspaceLabelMap;
+    const labels = new Map(workspaceLabelMap);
+    const nodes = new Map(
+      personalWorkerCatalog.nodes.map((node) => [
+        node.nodeId,
+        node.displayName,
+      ]),
+    );
+    for (const {
+      workspaceId,
+      displayName,
+      nodeId,
+      canonicalRoot,
+    } of personalWorkerCatalog.workspaces) {
+      const name = workspaceLabelMap.get(workspaceId) ?? displayName;
+      labels.set(
+        workspaceId,
+        `${name} · ${nodes.get(nodeId)?.trim() || nodeId} · ${canonicalRoot}`,
+      );
+    }
+    return labels;
+  }, [
+    workspaceLabelMap,
+    personalWorkerCatalog.nodes,
+    personalWorkerCatalog.workspaces,
+  ]);
   const handleKnownWorkspacesChange = useCallback(
     (next: ManagedAgentWorkspace[]) => {
       setKnownWorkspaces(next);
@@ -464,7 +594,7 @@ export function useManagedSidebarBridge({
     const localMatches = filterManagedNavigationSessionsForQuery(
       unfilteredSessions,
       listTitleQuery,
-      workspaceLabelMap,
+      workspaceSearchLabels,
     );
     const merged = new Map<string, ManagedAgentSessionSummary>();
     for (const s of sessions) merged.set(s.sessionId, s);
@@ -477,7 +607,7 @@ export function useManagedSidebarBridge({
     navigationSummaries,
     sessions,
     unfilteredSessions,
-    workspaceLabelMap,
+    workspaceSearchLabels,
   ]);
   const callbackRef = useRef(onSidebarSnapshotChange);
   callbackRef.current = onSidebarSnapshotChange;
@@ -498,14 +628,41 @@ export function useManagedSidebarBridge({
     },
     [],
   );
-  const workspaces = useMemo(
-    () =>
-      knownWorkspaces.map((ws) => ({
+  const workerCopy = useWorkerWorkspaceMessages();
+  const workspaces = useMemo(() => {
+    const hasWorkerContext = hasWorkerWorkspaceContext(
+      personalWorkerCatalog,
+      knownWorkspaces,
+    );
+    return knownWorkspaces.map((ws): ManagedSidebarWorkspaceOption => {
+      const label = ws.displayName || ws.workspaceId;
+      const workerMeta = personalWorkerCatalog.getWorkspaceMeta(ws.workspaceId);
+      if (workerMeta) {
+        return {
+          workspaceId: ws.workspaceId,
+          label,
+          remoteWorker: true,
+          executionLabel: formatPersonalWorkerBadgeText(workerMeta, workerCopy),
+          title: formatPersonalWorkerTooltip(
+            label,
+            workerMeta,
+            workerCopy,
+            ws.defaultCwdRelative,
+          ),
+        };
+      }
+      return {
         workspaceId: ws.workspaceId,
-        label: ws.displayName || ws.workspaceId,
-      })),
-    [knownWorkspaces],
-  );
+        label,
+        ...(hasWorkerContext
+          ? {
+              executionLabel: workerCopy.localBadge,
+              title: workerCopy.tooltipLocal(label),
+            }
+          : {}),
+      };
+    });
+  }, [knownWorkspaces, personalWorkerCatalog, workerCopy]);
   const searchCandidates = useMemo(() => {
     const map = new Map<string, ManagedAgentSessionSummary>();
     for (const s of unfilteredSessions) map.set(s.sessionId, s);
@@ -537,6 +694,9 @@ export function useManagedSidebarBridge({
           workspaceLabel: wsId
             ? (workspaceLabelMap.get(wsId) ?? wsId)
             : undefined,
+          workspaceSearchText: wsId
+            ? workspaceSearchLabels.get(wsId)
+            : undefined,
           updatedAt: s.updatedAt,
           ...contentSnippet,
           onSelect: () => selectRef.current(s.sessionId, wsId),
@@ -549,6 +709,7 @@ export function useManagedSidebarBridge({
     searchMatches,
     unfilteredSessions,
     workspaceLabelMap,
+    workspaceSearchLabels,
   ]);
   const hasCallback = onSidebarSnapshotChange !== undefined;
   useEffect(() => {
@@ -585,6 +746,7 @@ export function useManagedSidebarBridge({
   return {
     navigationSessions,
     workspaceLabelMap,
+    workspaceSearchLabels,
     handleKnownWorkspacesChange,
     managedWorkspaceFilterId,
   };

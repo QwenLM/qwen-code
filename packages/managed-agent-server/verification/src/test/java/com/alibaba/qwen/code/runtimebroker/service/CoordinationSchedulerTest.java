@@ -338,6 +338,162 @@ class CoordinationSchedulerTest {
 
     @Test
     @Timeout(30)
+    void cancelTrueRacesNaturalCompletionAndStartupWindowConsistently() throws Exception {
+        CoordinationScheduler scheduler = new CoordinationScheduler("test-coord-cancel-both-directions");
+        try {
+            // Phase 1: race cancel(true) against prompt natural completion without a started gate
+            // so both cancel==false (completion won) and cancel==true (cancel won) occur and are verified.
+            int completionWins = 0;
+            int cancelWins = 0;
+            for (int index = 0; index < 2_000; index++) {
+                int id = index;
+                AtomicBoolean entered = new AtomicBoolean();
+                AtomicBoolean completed = new AtomicBoolean();
+                AtomicBoolean interrupted = new AtomicBoolean();
+                CountDownLatch exited = new CountDownLatch(1);
+                ScheduledFuture<String> future = scheduler.schedule(() -> {
+                    entered.set(true);
+                    try {
+                        if (Thread.currentThread().isInterrupted()) {
+                            interrupted.set(true);
+                        }
+                        completed.set(true);
+                        return "ok-" + id;
+                    } finally {
+                        exited.countDown();
+                    }
+                }, 0, TimeUnit.MILLISECONDS);
+                long jitterNanos = (index % 16) * 20_000L;
+                if (jitterNanos > 0L) {
+                    spinWaitNanos(jitterNanos);
+                }
+                boolean cancelled = future.cancel(true);
+                if (!cancelled) {
+                    completionWins++;
+                    assertFalse(future.isCancelled(), "losing cancel must not mark future cancelled");
+                    assertEquals("ok-" + id, future.get(5, TimeUnit.SECONDS));
+                    assertTrue(exited.await(5, TimeUnit.SECONDS));
+                    assertTrue(entered.get(), "losing cancel implies callback ran");
+                    assertTrue(completed.get(), "losing cancel implies callback completed");
+                    assertFalse(interrupted.get(), "losing cancel must never interrupt running callback");
+                } else {
+                    cancelWins++;
+                    assertTrue(future.isCancelled());
+                    assertThrows(CancellationException.class, () -> future.get(1, TimeUnit.SECONDS));
+                    if (entered.get()) {
+                        assertTrue(exited.await(5, TimeUnit.SECONDS));
+                    }
+                }
+            }
+            assertTrue(completionWins > 0, "expected at least one natural completion win in race");
+            assertTrue(cancelWins > 0, "expected at least one cancel win in race");
+
+            // Phase 2: race cancel(true) across the dispatch -> runningThread-capture startup window
+            // with a blocking body (no started gate): every callback that enters sleep must observe
+            // the interrupt and exit promptly rather than stranding for 5s.
+            AtomicInteger activeBlocking = new AtomicInteger();
+            AtomicInteger enteredBlocking = new AtomicInteger();
+            AtomicInteger interruptedBlocking = new AtomicInteger();
+            AtomicInteger completedWithoutInterrupt = new AtomicInteger();
+            for (int index = 0; index < 1_000; index++) {
+                ScheduledFuture<Void> future = scheduler.schedule(() -> {
+                    activeBlocking.incrementAndGet();
+                    enteredBlocking.incrementAndGet();
+                    try {
+                        Thread.sleep(5_000);
+                        completedWithoutInterrupt.incrementAndGet();
+                    } catch (InterruptedException caught) {
+                        interruptedBlocking.incrementAndGet();
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        activeBlocking.decrementAndGet();
+                    }
+                    return null;
+                }, 0, TimeUnit.MILLISECONDS);
+                long jitterNanos = (index % 8) * 15_000L;
+                if (jitterNanos > 0L) {
+                    spinWaitNanos(jitterNanos);
+                }
+                boolean cancelled = future.cancel(true);
+                assertTrue(cancelled, "cancel(true) must win before 5s sleep completes on iteration " + index);
+                assertTrue(future.isCancelled());
+                assertThrows(CancellationException.class, () -> future.get(1, TimeUnit.SECONDS));
+            }
+            await().atMost(Duration.ofSeconds(2)).until(() -> activeBlocking.get() == 0);
+            assertEquals(0, completedWithoutInterrupt.get(),
+                    "blocking callback must never finish without interrupt after cancel(true)");
+            assertEquals(enteredBlocking.get(), interruptedBlocking.get(),
+                    "every callback that entered during startup window must observe interrupt");
+        } finally {
+            scheduler.shutdownNow();
+            assertTrue(scheduler.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    // Avoid LockSupport.parkNanos for sub-millisecond jitter: Windows rounds short parks up to
+    // the ~15.6 ms system clock tick, pushing 2,750 jittered iterations past the 30s timeout.
+    private static void spinWaitNanos(long durationNanos) {
+        long deadline = System.nanoTime() + durationNanos;
+        while (System.nanoTime() - deadline < 0L) {
+            Thread.onSpinWait();
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void fixedDelayDoesNotOverlapWhileCallbackBlocksAcrossMultiplePeriods() throws Exception {
+        CoordinationScheduler scheduler = new CoordinationScheduler("test-coord-fixed-delay-slow");
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch resumedThreeTicks = new CountDownLatch(3);
+        AtomicInteger entries = new AtomicInteger();
+        AtomicBoolean active = new AtomicBoolean();
+        AtomicBoolean overlapDetected = new AtomicBoolean();
+        try {
+            ScheduledFuture<?> periodic = scheduler.scheduleWithFixedDelay(() -> {
+                if (!active.compareAndSet(false, true)) {
+                    overlapDetected.set(true);
+                }
+                try {
+                    int count = entries.incrementAndGet();
+                    if (count == 1) {
+                        firstEntered.countDown();
+                        try {
+                            releaseFirst.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    resumedThreeTicks.countDown();
+                } finally {
+                    active.set(false);
+                }
+            }, 0, 10, TimeUnit.MILLISECONDS);
+
+            assertTrue(firstEntered.await(5, TimeUnit.SECONDS), "first fixed-delay tick did not enter");
+            // Hold the first callback across ~20 periods (200ms vs 10ms delay): reschedule must wait
+            // until command.run() finishes, so entry count must remain strictly 1.
+            Thread.sleep(200);
+            assertEquals(1, entries.get(), "fixed-delay re-entered before first callback returned");
+            assertFalse(overlapDetected.get(), "concurrent overlap detected in fixed-delay task");
+
+            releaseFirst.countDown();
+            assertTrue(resumedThreeTicks.await(5, TimeUnit.SECONDS),
+                    "fixed-delay did not resume scheduling after slow callback finished");
+            assertTrue(periodic.cancel(false));
+            assertFalse(overlapDetected.get());
+            int countAfterCancel = entries.get();
+            Thread.sleep(60);
+            assertTrue(entries.get() <= countAfterCancel + 1);
+        } finally {
+            releaseFirst.countDown();
+            scheduler.shutdownNow();
+            assertTrue(scheduler.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    @Timeout(30)
     void dispatchedOneShotTasksDoNotStartAfterShutdownNowReturns(@TempDir Path tempDir) throws Exception {
         String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         Path outputFile = tempDir.resolve("dispatched-shutdown-probe.log");
