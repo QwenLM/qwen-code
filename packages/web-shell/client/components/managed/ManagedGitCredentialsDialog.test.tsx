@@ -3,7 +3,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, loadLanguage, type WebShellLanguage } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { JavaManagedAgentClient } from './java-managed-agent-client';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
@@ -49,10 +49,14 @@ describe('ManagedGitCredentialsDialog', () => {
     vi.unstubAllGlobals();
   });
 
-  async function render(workspaceId = 'one') {
+  async function render(
+    workspaceId = 'one',
+    language: WebShellLanguage = 'en',
+  ) {
+    await loadLanguage(language);
     await act(async () => {
       root.render(
-        <I18nProvider language="en">
+        <I18nProvider language={language}>
           <WebShellPortalRootContext.Provider value={portal}>
             <ManagedGitCredentialsDialog
               client={client}
@@ -136,6 +140,16 @@ describe('ManagedGitCredentialsDialog', () => {
     ]);
   });
 
+  it('localizes the dialog and the full fallback label', async () => {
+    fetch.mockResolvedValueOnce(Response.json({ ...saved, source: 'channel' }));
+    await render('one', 'ja');
+    expect(portal.textContent).toContain('Git HTTPS 認証情報');
+    expect(portal.textContent).toContain('プルリクエスト');
+    expect(portal.querySelector('[role="status"]')?.textContent).toBe(
+      '代替認証：GitHub チャネルトークン (ghe.example.com)',
+    );
+  });
+
   it('clears on submit before the response, preserves operator errors and suppresses echoed tokens', async () => {
     const network = vi.fn();
     vi.stubGlobal('fetch', network);
@@ -152,7 +166,11 @@ describe('ManagedGitCredentialsDialog', () => {
       .mockRejectedValueOnce(new Error('unexpected: second-test-value'));
     await render();
     await type('token', 'reader-test-value');
+    button('Save')!.focus();
     await click('Save');
+    expect(document.activeElement).toBe(
+      portal.querySelector('[role="status"]'),
+    );
     expect(input('token').value).toBe('');
     expect(input('token').disabled).toBe(true);
     expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({
@@ -170,6 +188,7 @@ describe('ManagedGitCredentialsDialog', () => {
     expect(portal.querySelector('[role="alert"]')?.textContent).toBe(
       'Operator required',
     );
+    expect(document.activeElement).toBe(input('token'));
     expect(button('Save')!.disabled).toBe(true);
     await type('token', 'second-test-value');
     await click('Save');
@@ -182,6 +201,25 @@ describe('ManagedGitCredentialsDialog', () => {
         '-test-value',
       );
     }
+  });
+
+  it('keeps focus on Close if the user moved there while saving', async () => {
+    const pending = Promise.withResolvers<Response>();
+    fetch
+      .mockResolvedValueOnce(Response.json(empty))
+      .mockReturnValueOnce(pending.promise);
+    await render();
+    await type('token', 'synthetic-test-value');
+    await click('Save');
+    const closeButton = portal.querySelector<HTMLButtonElement>(
+      '[data-dialog-close]',
+    )!;
+    closeButton.focus();
+    await act(async () => pending.reject(new Error('Save failed')));
+    expect(portal.querySelector('[role="alert"]')?.textContent).toBe(
+      'Save failed',
+    );
+    expect(document.activeElement).toBe(closeButton);
   });
 
   it('drops late reads and writes after switching workspaces', async () => {

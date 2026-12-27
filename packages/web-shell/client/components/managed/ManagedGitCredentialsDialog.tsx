@@ -22,27 +22,15 @@ export function ManagedGitCredentialsDialog({
   workspaceId,
   onClose,
 }: CredentialProps & { onClose: () => void }) {
-  const { language } = useI18n();
-  const tw = language === 'zh-TW';
-  const zh = language === 'zh-CN' || tw;
+  const { t } = useI18n();
   return (
     <DialogShell
-      title={
-        zh
-          ? tw
-            ? 'Git HTTPS 憑證'
-            : 'Git HTTPS 凭据'
-          : 'Git HTTPS credentials'
-      }
+      title={t('managed.githubPrs.credential.title')}
       onClose={onClose}
     >
       <div className="flex flex-col gap-3">
         <p className="text-sm text-muted-foreground">
-          {tw
-            ? '此工作區的 GitHub HTTPS Token 也用於 GitHub PR。清除僅移除工作區 Token，不影響回退憑證。'
-            : zh
-              ? '此工作区的 GitHub HTTPS Token 也用于 GitHub PR。清除仅移除工作区 Token，不影响回退凭据。'
-              : 'Changing this workspace’s GitHub HTTPS token also affects GitHub PRs. Clearing it removes only the workspace token, not fallback credentials.'}
+          {t('managed.githubPrs.credential.description')}
         </p>
         <ManagedGitCredentialControls
           key={workspaceId}
@@ -57,18 +45,16 @@ export function ManagedGitCredentialsDialog({
 function sourceLabel(
   status: CredentialStatus | null,
   t: (key: string) => string,
-  zh: boolean,
 ): string {
   if (!status) return t('managed.githubPrs.credential.checking');
   const host = status.host ? ` (${status.host})` : '';
-  const fallback = zh ? '回退：' : 'Fallback: ';
   switch (status.source) {
     case 'workspace':
       return `${t('managed.githubPrs.credential.sourceWorkspace')}${host}`;
     case 'channel':
-      return `${fallback}${t('managed.githubPrs.credential.sourceChannel')}${host}`;
+      return `${t('managed.githubPrs.credential.sourceChannel')}${host}`;
     case 'local_gh':
-      return `${fallback}${t('managed.githubPrs.credential.sourceLocalGh')}`;
+      return t('managed.githubPrs.credential.sourceLocalGh');
     default:
       return t('managed.githubPrs.credential.sourceNone');
   }
@@ -79,11 +65,11 @@ export function ManagedGitCredentialControls({
   workspaceId,
   onChanged,
 }: CredentialProps & { onChanged?: () => void }) {
-  const { t, language } = useI18n();
-  const zh = language === 'zh-CN' || language === 'zh-TW';
+  const { t } = useI18n();
   const tRef = useRef(t);
   tRef.current = t;
   const [status, setStatus] = useState<CredentialStatus | null>(null);
+  const statusRef = useRef<HTMLSpanElement>(null);
   const [showForm, setShowForm] = useState(false);
   const [host, setHost] = useState('');
   const [hasToken, setHasToken] = useState(false);
@@ -127,10 +113,18 @@ export function ManagedGitCredentialControls({
     return () => request.abort();
   }, [client, workspaceId, retry]);
 
+  useEffect(() => {
+    if (error && !saving && statusRef.current?.matches(':focus')) {
+      token.current?.focus();
+    }
+  }, [error, saving]);
+
   async function update(clear: boolean) {
     const signal = controller.current?.signal;
     const value = clear ? '' : token.current?.value.trim();
     if (!status || saving || (!clear && !value)) return;
+    // Radix cannot restore focus to a disabled submit button.
+    statusRef.current?.focus({ preventScroll: true });
     if (token.current) token.current.value = '';
     setHasToken(false);
     setSaving(true);
@@ -172,8 +166,13 @@ export function ManagedGitCredentialControls({
         <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
           <KeyRoundIcon className="size-3.5 shrink-0" aria-hidden="true" />
           {(!error || status) && (
-            <span role="status" className="break-all">
-              {sourceLabel(status, t, zh)}
+            <span
+              ref={statusRef}
+              role="status"
+              tabIndex={-1}
+              className="break-all"
+            >
+              {sourceLabel(status, t)}
             </span>
           )}
         </div>
