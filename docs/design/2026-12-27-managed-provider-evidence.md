@@ -22,7 +22,7 @@ None of these facts independently establishes process, filesystem, credential or
 The deployment owner approves policy and designates an evidence issuer and verifier independent of the workload. The Broker makes the decision. The following are logical inputs, not new wire fields.
 
 1. **Before allocation:** match approved policy revision, workload trust requirements, provider identity, pool and deployment revision against independently verified coverage. Unknown trust cannot lower requirements. A match permits allocation only. If the target pool cannot be established before creation, deny allocation for the requested shared profile.
-2. **Before exposure:** bind observed resource and lease identity to that coverage and to the authorized tenant, session, applicable registered workspace and generation, isolation scope, binding and generation. Do not infer a registered workspace from a Store namespace. Until verified, withhold workload data and credentials. If bootstrap cannot be separated from delivery, that route is ineligible.
+2. **Before exposure:** bind observed resource and lease identity to that coverage and to the authorized tenant, session, applicable registered workspace and generation, isolation scope, binding and generation. Do not infer a registered workspace from a Store namespace. Withhold workload data and credentials until these checks pass and the Broker confirms that coverage is still valid and has not been revoked. If bootstrap cannot be separated from delivery, that route is ineligible.
 3. **Before each dispatch:** keep atomic `authorizeDispatch` and check policy, coverage, validity and revocation again at transport handoff. A lease, `READY` or an earlier decision cannot extend validity. Re-evaluate after changes or recovery. An uncertain send is not permission to replay.
 4. **Before reassignment:** require independently verifiable removal of prior transient data and credentials, preserving persistent workspace data. A continuing session need not erase its own active state. Expiry denies new work but not separately authorized stop and cleanup of the original generation.
 
@@ -37,6 +37,7 @@ Audit the decision, reason, policy revision, evidence reference, correlation ID 
 Use a controllable clock and recording provider and transport fixtures. Count creations, data and credential deliveries, dispatches, stops and cleanup independently.
 
 - Missing pool coverage: zero creations. Changed identity after creation: zero workload or credential deliveries and zero dispatches, even when creation succeeded.
+- After successful creation, keep the resource and lease identities unchanged. Apply a snapshot revoking pool coverage before the first delivery attempt. Repeat with the older, unexpired snapshot arriving between revocation and that attempt. The Broker must reject the older snapshot. Both runs must record zero workload data deliveries, zero credential deliveries and zero dispatches.
 - Valid same-session reuse: one authorized dispatch, no extra allocation or evidence RPC. Change tenant, generation or policy, or revoke coverage while queued: no dispatch under the old decision and no fallback.
 - Expired evidence: separately authorized cleanup targets only the original generation. Missing stop or cleanup evidence prevents reassignment. A persistent workspace marker survives successful cleanup.
 
