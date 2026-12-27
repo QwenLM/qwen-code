@@ -6,7 +6,9 @@
 
 import { execFileSync } from 'node:child_process';
 import {
+  accessSync,
   chmodSync,
+  constants,
   mkdirSync,
   mkdtempSync,
   promises as fsPromises,
@@ -16,16 +18,28 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runManagedWorkspaceGit } from './managed-workspace-git.js';
 import { readWorkspaceGit, type Query } from './workspace-git-read.js';
 
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+function realGit() {
+  for (const dir of (process.env['PATH'] ?? '').split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, 'git');
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // Continue searching PATH.
+    }
+  }
+  return 'git';
+}
 
 let root: string;
 function gitEnv(env: Record<string, string>, ...args: string[]) {
-  return execFileSync(REAL_GIT, args, {
+  return execFileSync('git', args, {
     cwd: root,
     encoding: 'utf8',
     input: undefined,
@@ -197,7 +211,7 @@ describe.skipIf(process.platform === 'win32')(
     it('trims a single oversized commit subject into one Java-valid entry', async () => {
       const tree = git('write-tree');
       const sha = execFileSync(
-        REAL_GIT,
+        'git',
         ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit-tree', tree],
         {
           cwd: root,
@@ -225,7 +239,7 @@ for a in "$@"; do
     exec perl -e '$SIG{TERM}="IGNORE"; sleep 60'
   fi
 done
-exec "${REAL_GIT}" "$@"
+exec "${realGit()}" "$@"
 `;
       writeFileSync(join(fakeBin, 'git'), script);
       chmodSync(join(fakeBin, 'git'), 0o755);
@@ -250,7 +264,7 @@ exec "${REAL_GIT}" "$@"
       const u = join(root, 'unborn-u2028');
       mkdirSync(u);
       const branch = 'a\u2028b';
-      execFileSync(REAL_GIT, ['init', '-qb', branch], {
+      execFileSync('git', ['init', '-qb', branch], {
         cwd: u,
         env: { PATH: process.env['PATH'], HOME: u },
       });
@@ -282,16 +296,12 @@ exec "${REAL_GIT}" "$@"
     it('fails closed instead of returning a false terminal page when one entry cannot fit the log budget', async () => {
       const tree = git('write-tree');
       const mk = (parents: string[], authorName: string, subject: string) =>
-        execFileSync(
-          REAL_GIT,
-          ['hash-object', '-t', 'commit', '-w', '--stdin'],
-          {
-            cwd: root,
-            input: `tree ${tree}\n${parents.map((p) => 'parent ' + p).join('\n') + (parents.length ? '\n' : '')}author ${authorName} <a@b> 1700000000 +0000\ncommitter T <t@e> 1700000000 +0000\n\n${subject}\n`,
-            encoding: 'utf8',
-            env: { PATH: process.env['PATH'], HOME: root },
-          },
-        ).trim();
+        execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
+          cwd: root,
+          input: `tree ${tree}\n${parents.map((p) => 'parent ' + p).join('\n') + (parents.length ? '\n' : '')}author ${authorName} <a@b> 1700000000 +0000\ncommitter T <t@e> 1700000000 +0000\n\n${subject}\n`,
+          encoding: 'utf8',
+          env: { PATH: process.env['PATH'], HOME: root },
+        }).trim();
       const tip = git('rev-parse', 'HEAD');
       const huge = mk([tip], 'A'.repeat(2_200_000), 'huge-middle');
       const top = mk([huge], 'T', 'newest-normal');
@@ -341,6 +351,56 @@ exec "${REAL_GIT}" "$@"
         protocolVersion: 1,
         error: { code: 'workspace_git_unavailable' },
       });
+    });
+
+    it('rejects reftable tables.list path traversal before dispatch while reading valid reftable repos', async () => {
+      const rt = join(root, 'rt');
+      mkdirSync(rt);
+      execFileSync('git', ['init', '-qb', 'main', '--ref-format=reftable'], {
+        cwd: rt,
+        env: { PATH: process.env['PATH'], HOME: rt },
+      });
+      writeFileSync(join(rt, 'f.txt'), 'rt-content\n');
+      const env = {
+        PATH: process.env['PATH'],
+        HOME: rt,
+        GIT_CONFIG_NOSYSTEM: '1',
+      };
+      execFileSync('git', ['add', '.'], { cwd: rt, env });
+      execFileSync(
+        'git',
+        ['-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '-qm', 'rt'],
+        { cwd: rt, env },
+      );
+      const st = await identity(rt);
+      const call = (read = readWorkspaceGit) =>
+        runManagedWorkspaceGit(
+          rt,
+          '.',
+          { protocolVersion: 1, operation: 'log', limit: 5 },
+          st,
+          undefined,
+          read,
+        );
+      expect(await call()).toMatchObject({
+        operation: 'log',
+        data: { available: true },
+      });
+
+      const listPath = join(rt, '.git', 'reftable', 'tables.list');
+      for (const bad of [
+        '../../../../outside.ref\n',
+        'sub/inner.ref\n',
+        '.hidden.ref\n',
+      ]) {
+        writeFileSync(listPath, bad);
+        const spy = vi.fn(readWorkspaceGit);
+        expect(await call(spy)).toEqual({
+          protocolVersion: 1,
+          error: { code: 'workspace_git_scope_invalid' },
+        });
+        expect(spy).not.toHaveBeenCalled();
+      }
     });
 
     it('maps filesystem errno failures to unavailable rather than scope_invalid', async () => {
