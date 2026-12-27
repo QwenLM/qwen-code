@@ -1303,6 +1303,28 @@ const EN: Messages = {
   'approval.explanationThinking': 'Thinking…',
   'approval.explanationFailed': 'Explanation failed',
   'approval.reExplain': 'Explain again',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'approval.autoMode.external_read':
+          'Reads outside the workspace require manual approval in AUTO mode.',
+        'approval.autoMode.external_write':
+          'Writes outside the workspace require manual approval in AUTO mode.',
+        'approval.autoMode.external_directory':
+          'Commands outside the workspace require manual approval in AUTO mode.',
+        'approval.autoMode.safety_check':
+          'Rewriting a commit requires manual approval in AUTO mode.',
+        'approval.autoMode.classifier_blocked_retry':
+          'Auto mode previously blocked this exact action. Review it manually.',
+        'approval.autoMode.consecutive_block': (vars) =>
+          `Auto mode reached its consecutive denial limit on this action${vars?.['detail'] ?? ''}. Review it manually.`,
+        'approval.autoMode.total_denial': (vars) =>
+          `Auto mode reached its session denial limit${vars?.['detail'] ?? ''}. Review it manually.`,
+        'approval.autoMode.consecutive_unavailable':
+          'Auto mode could not classify consecutive actions. Review this action manually.',
+        'approval.autoMode.classifier_unavailable': (vars) =>
+          `Auto Mode couldn't classify this action${vars?.['detail'] ?? ''}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.`,
+      }),
   'approval.option.allowOnce': 'Yes, allow once',
   'approval.option.approvalScopes': 'Approval options',
   'approval.option.allowOnceAndSwitchToDefault':
@@ -6524,6 +6546,17 @@ export function normalizeLanguage(
   return 'en';
 }
 
+export function browserLanguage(): WebShellLanguage {
+  if (typeof navigator === 'undefined') return 'en';
+  // Try navigator.language before navigator.languages. normalizeLanguage folds
+  // unsupported tags into English, so stop only for an explicit English tag.
+  for (const tag of [navigator.language, ...(navigator.languages ?? [])]) {
+    const language = normalizeLanguage(tag);
+    if (language !== 'en' || /^en(?:[-_]|$)/i.test(tag)) return language;
+  }
+  return 'en';
+}
+
 export function languageSettingToWebShellLanguage(
   value: unknown,
 ): WebShellLanguage | undefined {
@@ -6531,9 +6564,7 @@ export function languageSettingToWebShellLanguage(
   const normalized = value.trim().toLowerCase().replace(/_/g, '-');
   if (!normalized) return undefined;
   if (normalized === 'auto') {
-    return normalizeLanguage(
-      typeof navigator !== 'undefined' ? navigator.language : undefined,
-    );
+    return browserLanguage();
   }
   if (
     isTraditionalChineseTag(normalized) ||

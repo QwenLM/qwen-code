@@ -1043,6 +1043,24 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'approval.execQuestion': (v) => `السماح بتنفيذ: '${v?.['tool'] ?? ''}'؟`,
   'approval.changeQuestion': 'تطبيق هذا التغيير؟',
   'approval.launchAgentQuestion': 'تشغيل هذا الوكيل؟',
+  'approval.autoMode.external_read':
+    'تتطلب القراءة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'approval.autoMode.external_write':
+    'تتطلب الكتابة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'approval.autoMode.external_directory':
+    'يتطلب تنفيذ الأوامر خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'approval.autoMode.safety_check':
+    'تتطلب إعادة كتابة التزام Git موافقة يدوية في الوضع التلقائي.',
+  'approval.autoMode.classifier_blocked_retry':
+    'سبق أن حظر الوضع التلقائي هذا الإجراء نفسه. راجعه يدويًا.',
+  'approval.autoMode.consecutive_block': (vars) =>
+    `بلغ الوضع التلقائي الحد الأقصى لمرات الرفض المتتالية لهذا الإجراء${vars?.['detail'] ?? ''}. راجعه يدويًا.`,
+  'approval.autoMode.total_denial': (vars) =>
+    `بلغ الوضع التلقائي الحد الأقصى لمرات الرفض في هذه الجلسة${vars?.['detail'] ?? ''}. راجع الإجراء يدويًا.`,
+  'approval.autoMode.consecutive_unavailable':
+    'تعذّر على الوضع التلقائي تصنيف عدة إجراءات متتالية. راجع هذا الإجراء يدويًا.',
+  'approval.autoMode.classifier_unavailable': (vars) =>
+    `تعذّر على الوضع التلقائي تصنيف هذا الإجراء${vars?.['detail'] ?? ''}. راجعه يدويًا. نوصي بالتبديل إلى الوضع الافتراضي للمتابعة دون المصنّف.`,
   'approval.option.allowOnce': 'نعم، السماح مرة واحدة',
   'approval.option.allowOnceAndSwitchToDefault':
     'السماح مرة واحدة والتبديل إلى الوضع الافتراضي',
