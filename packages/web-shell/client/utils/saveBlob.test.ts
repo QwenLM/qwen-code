@@ -470,6 +470,49 @@ describe('saveBlob', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      reason: 'a missing comma',
+      href: () => 'data:image/png',
+      message: 'Invalid download data.',
+    },
+    {
+      reason: 'an oversized base64 payload',
+      href: () =>
+        'data:text/plain;base64,' + 'A'.repeat(16 * 1024 * 1024 * 4 + 4),
+      message:
+        'Android downloads are limited to 16 MiB. Use a browser for this file.',
+    },
+  ])(
+    'rejects data URLs with $reason before decoding or saving',
+    async ({ href, message }) => {
+      vi.stubGlobal('Blob', NodeBlob);
+      const { bridge } = installBridge();
+      const anchor = document.createElement('a');
+      // Avoid parsing the large payload through jsdom's URL setter.
+      vi.spyOn(anchor, 'href', 'get').mockImplementation(href);
+      const decode = vi.fn(() => {
+        throw new Error('Unexpected base64 decoding.');
+      });
+      const fetch = vi.fn();
+      vi.stubGlobal('atob', decode);
+      vi.stubGlobal('fetch', fetch);
+      const onError = vi.fn();
+      const preventDefault = vi.fn();
+
+      handleNativeDownload({ currentTarget: anchor, preventDefault }, onError);
+
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ message }),
+      );
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(decode).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(bridge.postMessage).not.toHaveBeenCalled();
+    },
+  );
+
   it('decodes image data locally without a CSP-blocked data URL fetch', async () => {
     vi.stubGlobal('Blob', NodeBlob);
     const { bridge, frames } = installBridge();
