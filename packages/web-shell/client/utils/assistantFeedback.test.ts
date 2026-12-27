@@ -400,6 +400,52 @@ describe('feedback across tabs at capacity', () => {
     },
   );
 
+  it.each([null, key])(
+    'honors a storage reset followed by an unrelated refill before delivery (key %s)',
+    (removedKey) => {
+      failNextWrite();
+      saveAssistantFeedbackRating('new-session', 'pending', 'down');
+      const oldValue = localStorage.getItem(key);
+      if (removedKey === null) localStorage.clear();
+      else localStorage.removeItem(key);
+      localStorage.setItem(
+        key,
+        JSON.stringify({ v: 1, other: { keep: 'up' } }),
+      );
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: removedKey,
+          oldValue: removedKey === null ? null : oldValue,
+          storageArea: localStorage,
+        }),
+      );
+      receiveWrite(null);
+      saveAssistantFeedbackRating('other', 'fresh', 'down');
+      expect(readAssistantFeedbackStore()).toEqual({
+        other: { keep: 'up', fresh: 'down' },
+      });
+    },
+  );
+
+  it('retries an omitted turn when a refill lands before the eviction event', () => {
+    const before = localStorage.getItem(key);
+    failNextWrite();
+    saveAssistantFeedbackRating('session-0', 'turn-1', 'down');
+    const eviction = evictFirstSession();
+    localStorage.setItem(
+      key,
+      JSON.stringify({ v: 1, 'session-0': { replacement: 'up' } }),
+    );
+    receiveWrite(before, eviction);
+    receiveWrite(eviction);
+
+    saveAssistantFeedbackRating('other', 'turn', 'up');
+    expect(readAssistantFeedbackStore()['session-0']).toEqual({
+      replacement: 'up',
+      'turn-1': 'down',
+    });
+  });
+
   it('uses a delayed eviction to recover an edit across an unrelated remote write', () => {
     const before = localStorage.getItem(key);
     failNextWrite();

@@ -108,6 +108,7 @@ export function resetAssistantFeedbackCacheForTests(): void {
 export function readPrunedAssistantFeedbackSession(
   sessionId: string,
   latest?: Ratings,
+  evicted?: Ratings,
 ): Readonly<Ratings> | undefined {
   const snapshot = prunedSessions.get(sessionId);
   if (!snapshot) return undefined;
@@ -123,10 +124,13 @@ export function readPrunedAssistantFeedbackSession(
   ])) {
     const rating = intended[turn];
     if (rating === base[turn]) continue;
-    // A refill may restore the exact value we edited before the eviction.
+    // A refill may restore the original mark or omit it. In the latter
+    // case a delayed eviction event still identifies the mark we edited.
+    const currentMark = latest?.[turn];
     if (
-      latest?.[turn] !== base[turn] &&
-      (!snapshot.inherited || latest?.[turn] !== snapshot.inherited[turn])
+      currentMark !== base[turn] &&
+      !(snapshot.inherited && currentMark === snapshot.inherited[turn]) &&
+      !(currentMark === undefined && evicted?.[turn] === base[turn])
     )
       continue;
     merged ??= { ...current };
@@ -246,7 +250,9 @@ function onFeedbackStorage(event: StorageEvent): void {
     discardEvictionSnapshots();
     return;
   }
-  if (raw === null) {
+  // A reset invalidates the cache even when a sibling has already
+  // written a different session by the time the reset event arrives.
+  if (raw === null || event.key === null || event.newValue === null) {
     prunedSessions.clear();
     updateStorageListener();
     return;
@@ -285,7 +291,11 @@ function onFeedbackStorage(event: StorageEvent): void {
       if (current) prunedSessions.delete(id);
       continue;
     }
-    const merged = readPrunedAssistantFeedbackSession(id, current);
+    const merged = readPrunedAssistantFeedbackSession(
+      id,
+      current,
+      removed.includes(id) ? before[id] : undefined,
+    );
     if (!merged || merged === current) prunedSessions.delete(id);
     else
       prunedSessions.set(id, failedWriteSnapshot(merged, current, undefined));

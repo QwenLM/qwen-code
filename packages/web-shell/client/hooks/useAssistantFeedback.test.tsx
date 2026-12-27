@@ -178,6 +178,21 @@ afterEach(() => {
 });
 
 describe('useAssistantFeedback through the answer footer', () => {
+  it('removes its storage listener when the last transcript unmounts', () => {
+    function Pane() {
+      useAssistantFeedback('session');
+      return null;
+    }
+    const add = vi.spyOn(window, 'addEventListener');
+    const pane = createRoot(document.createElement('div'));
+    act(() => pane.render(<Pane />));
+    const registration = add.mock.calls.find(([type]) => type === 'storage');
+    const remove = vi.spyOn(window, 'removeEventListener');
+    act(() => pane.unmount());
+    expect(registration).toBeDefined();
+    expect(remove).toHaveBeenCalledWith('storage', registration?.[1]);
+  });
+
   it('marks the answer immediately, without a host handler', () => {
     mount();
     act(() => button('Satisfied')?.click());
@@ -334,35 +349,13 @@ describe('useAssistantFeedback through the answer footer', () => {
       failNextWrite();
       rateInPane('first', 'Satisfied');
       expect(isLitInPane('first', 'Satisfied')).toBe(true);
-      act(() => {
-        root.render(
-          <I18nProvider language="en">
-            <section data-pane="first">
-              <Transcript sessionId="shared-session" turnId="turn-a" />
-            </section>
-            <section data-pane="second">
-              <Transcript sessionId="shared-session" turnId="turn-a" />
-            </section>
-          </I18nProvider>,
-        );
-      });
+      renderPairTurns('turn-a', 'turn-a');
       rateInPane('second', 'Not satisfied');
       expect(readAssistantFeedbackStore()).toEqual({
         'shared-session': { 'turn-a': 'down' },
       });
 
-      act(() => {
-        root.render(
-          <I18nProvider language="en">
-            <section data-pane="first">
-              <Transcript sessionId="shared-session" turnId="turn-c" />
-            </section>
-            <section data-pane="second">
-              <Transcript sessionId="shared-session" turnId="turn-b" />
-            </section>
-          </I18nProvider>,
-        );
-      });
+      renderPairTurns('turn-c', 'turn-b');
       rateInPane('first', 'Satisfied');
 
       expect(readAssistantFeedbackStore()).toEqual({
@@ -803,18 +796,7 @@ describe('useAssistantFeedback through the answer footer', () => {
       expect(write).toHaveBeenCalledOnce();
       rateInPane('second', 'Not satisfied');
 
-      act(() => {
-        root.render(
-          <I18nProvider language="en">
-            <section data-pane="first">
-              <Transcript sessionId="session-a" turnId="turn-c" />
-            </section>
-            <section data-pane="second">
-              <Transcript sessionId="session-a" turnId="turn-b" />
-            </section>
-          </I18nProvider>,
-        );
-      });
+      renderPairTurns('turn-c', 'turn-b', 'session-a', 'session-a');
       rateInPane('first', 'Not satisfied');
 
       expect(readAssistantFeedbackStore()).toEqual({
