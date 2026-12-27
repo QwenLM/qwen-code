@@ -619,6 +619,7 @@ export function useAgentChatEntry({
             metadata.inputAnnotations?.some(
               ({ reference }) => reference.id !== chip.id,
             ) ||
+            metadata.assetReference ||
             metadata.shellMode ||
             !hasCodexRequestBody(text, codexOffset, () => false)))
       ) {

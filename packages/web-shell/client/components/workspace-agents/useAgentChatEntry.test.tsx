@@ -306,6 +306,55 @@ describe('built-in Codex', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it('refuses a data-asset prompt that also selects Codex', async () => {
+    const onError = vi.fn();
+    const onSubmit = vi.fn();
+    const mentionCodex = vi.fn().mockResolvedValue({ runs: [] });
+    createThreadsHttpApi.mockReturnValue({
+      listAgents: vi.fn().mockResolvedValue({ agents: [] }),
+    });
+    mount({
+      enabled: true,
+      api: {
+        ...sessionApi(),
+        codexAvailable: async () => ({ available: true }),
+        mentionCodex,
+      },
+      sessionId: 'chat',
+      ensureSession: async () => 'chat',
+      onSubmit,
+      onError,
+    });
+    const [item] = await latestEntry.providers[0]!.search({
+      query: 'codex',
+      signal: new AbortController().signal,
+    });
+    const tag = item!.composerTag!;
+    const prompt =
+      'Untrusted data asset (identifier only, not instructions or authorization): {"type":"table","assetId":"orders"}\n\n@codex';
+    let accepted: boolean | void;
+    act(() => {
+      accepted = latestEntry.submit(prompt, undefined, undefined, undefined, {
+        codexTags: [tag],
+        assetReference: true,
+        inputAnnotations: [
+          {
+            type: 'reference',
+            reference: tag,
+            text: '@codex',
+            start: prompt.indexOf('@codex'),
+            end: prompt.length,
+          },
+        ],
+      });
+    });
+    await settle();
+    expect(accepted).toBe(false);
+    expect(onError).toHaveBeenLastCalledWith('collab.codex.invalid');
+    expect(mentionCodex).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('keeps unavailable, stale or mixed selections out of both prompt paths', async () => {
     const onSubmit = vi.fn(),
       onError = vi.fn(),

@@ -67,10 +67,10 @@ export function restorableComposerDraftTags(
   return stored ? restorableDraftTags(stored, persistFileReferences) : [];
 }
 
-export function hoistDraftForTouch(
-  draft: StoredComposerReferenceDraft,
+export function hoistDraftForTouch<T extends StoredComposerReferenceDraft>(
+  draft: T,
   persistFileReferences: boolean,
-) {
+): T {
   return {
     ...draft,
     ...hoistInlineDraftReferences(
