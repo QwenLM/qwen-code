@@ -16861,6 +16861,12 @@
             "minLength": 1,
             "maxLength": 128
           },
+          "response_failure_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Terminal failure code of the latest admitted response operation for this Action while the Action is still requested (for example action_response_delivery_failed or action_response_decision_expired). Omitted while no response has been admitted, while a response is still pending or running, or once the Action is no longer requested."
+          },
           "options": {
             "type": "array",
             "minItems": 1,
@@ -16963,6 +16969,12 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "response_failure_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Terminal failure code of the latest admitted response operation for this Action while the Action is still requested (for example action_response_delivery_failed or action_response_decision_expired). Omitted while no response has been admitted, while a response is still pending or running, or once the Action is no longer requested."
           },
           "turn_id": {
             "type": "string",
@@ -17879,6 +17891,12 @@
             "minLength": 1,
             "maxLength": 128
           },
+          "responseFailureCode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Terminal failure code of the latest admitted response operation for this Action while the Action is still requested (for example action_response_delivery_failed or action_response_decision_expired). Omitted while no response has been admitted, while a response is still pending or running, or once the Action is no longer requested."
+          },
           "turnId": {
             "type": "string",
             "minLength": 1,
@@ -17978,6 +17996,12 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "responseFailureCode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Terminal failure code of the latest admitted response operation for this Action while the Action is still requested (for example action_response_delivery_failed or action_response_decision_expired). Omitted while no response has been admitted, while a response is still pending or running, or once the Action is no longer requested."
           },
           "options": {
             "type": "array",
