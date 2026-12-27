@@ -1547,6 +1547,80 @@ describe('daemon log redaction escape boundaries', () => {
       redactDaemonLogText('spawn qwen --password "cliQuotedFlagSecret value"'),
     ).toBe('spawn qwen --password "[REDACTED]"');
     expect(
+      redactDaemonLogText(
+        String.raw`spawn qwen --password \"escapedQuotedFlagSecret\" status=200`,
+      ),
+    ).toBe(String.raw`spawn qwen --password \"[REDACTED]\" status=200`);
+    expect(
+      redactDaemonLogText(String.raw`--api-key \'singleQuotedFlagSecret\'`),
+    ).toBe(String.raw`--api-key \'[REDACTED]\'`);
+    expect(
+      redactDaemonLogText(
+        String.raw`run: qwen serve --token \u0022unicodeFlagSecret\u0022`,
+      ),
+    ).toBe(String.raw`run: qwen serve --token \u0022[REDACTED]\u0022`);
+    expect(
+      redactDaemonLogText(
+        String.raw`--password \\"multiBackslashFlagSecret\\"`,
+      ),
+    ).toBe(String.raw`--password \\"[REDACTED]\\"`);
+    expect(
+      redactDaemonLogText(String.raw`--password \u0022unclosedFlagSecret`),
+    ).toBe(String.raw`--password \u0022[REDACTED]`);
+    expect(
+      redactDaemonLogText(String.raw`--password\tflaggedTabSecret status=200`),
+    ).toBe(String.raw`--password\t[REDACTED] status=200`);
+    expect(
+      redactDaemonLogText(
+        String.raw`cmd\n--password \"escapedNewlineBoundarySecret\"`,
+      ),
+    ).toBe(String.raw`cmd\n--password \"[REDACTED]\"`);
+    expect(
+      redactDaemonLogText(String.raw`--token\t\"tabSeparatedQuotedSecret\"`),
+    ).toBe(String.raw`--token\t\"[REDACTED]\"`);
+    expect(
+      redactDaemonLogText(
+        String.raw`spawn Bearer\tstandaloneTabSecret status=200`,
+      ),
+    ).toBe(String.raw`spawn Bearer\t[REDACTED] status=200`);
+    expect(
+      redactDaemonLogText(
+        String.raw`Sending Bearer\nfoldedBearerSecret status=200`,
+      ),
+    ).toBe(String.raw`Sending Bearer\n[REDACTED] status=200`);
+    expect(
+      redactDaemonLogText(
+        String.raw`error="Bearer\"innerQuotedBearerSecret\""`,
+      ),
+    ).toBe(String.raw`error="Bearer\"[REDACTED]\""`);
+    expect(
+      redactDaemonLogText(String.raw`{"note":"Bearer","status":401}`),
+    ).toBe(String.raw`{"note":"Bearer","status":401}`);
+    expect(
+      redactDaemonLogText(
+        String.raw`Bearer "standaloneQuotedBearerSecret" status=200`,
+      ),
+    ).toBe('Bearer "[REDACTED]" status=200');
+    expect(
+      redactDaemonLogText(String.raw`Bearer \"escapedBearerSecret\"`),
+    ).toBe(String.raw`Bearer \"[REDACTED]\"`);
+    expect(redactDaemonLogText(String.raw`Bearer\"gluedBearerSecret\"`)).toBe(
+      String.raw`Bearer\"[REDACTED]\"`,
+    );
+    expect(redactDaemonLogText(String.raw`Basic "base64QuotedSecret=="`)).toBe(
+      'Basic "[REDACTED]"',
+    );
+    expect(
+      redactDaemonLogText(
+        String.raw`x\nauthorization: OAuth escapedNewlineAuthSecret`,
+      ),
+    ).toBe(String.raw`x\nauthorization: [REDACTED]`);
+    expect(
+      redactDaemonLogText(
+        String.raw`x\tauthorization: Bearer escapedTabAuthSecret status=200`,
+      ),
+    ).toBe(String.raw`x\tauthorization: Bearer [REDACTED] status=200`);
+    expect(
       redactDaemonLogText(String.raw`{"password\":\"mixedQuoteKeySecret\"}`),
     ).not.toContain('mixedQuoteKeySecret');
     expect(
@@ -1620,6 +1694,22 @@ describe('daemon log redaction escape boundaries', () => {
       16000,
     );
     expect(output).toBe('password=[REDACTED]');
+  });
+
+  it('scans long backslash runs and repeated escaped Bearer tokens linearly', () => {
+    expect(
+      expectLinearRedaction((repeat) => `${bs(repeat)}"x `, 4000, 16000),
+    ).toBe(`${bs(16000)}"x `);
+    const bearerOutput = expectLinearRedaction(
+      (repeat) =>
+        Array.from({ length: repeat }, () => `Bearer ${rq(1)}x${rq(1)} `).join(
+          '',
+        ),
+      500,
+      2000,
+    );
+    expect(bearerOutput).not.toContain(`${rq(1)}x${rq(1)}`);
+    expect(bearerOutput).toContain(`Bearer ${rq(1)}[REDACTED]${rq(1)}`);
   });
 
   it('preserves diagnostic values in util.inspect object dumps', () => {

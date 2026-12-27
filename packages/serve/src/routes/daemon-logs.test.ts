@@ -344,6 +344,16 @@ describe('registerDaemonLogsRoutes', () => {
     expect(stackBody.returnedCount).toBe(1);
     expect(stackBody.entries[0]?.message).toContain('boom in worker');
 
+    // Combined level + search pair sent together by the Web Shell
+    const combinedRes = await fetch(
+      `${url}/daemon/logs?level=ERROR&search=${encodeURIComponent('crash')}`,
+    );
+    expect(combinedRes.status).toBe(200);
+    const combinedBody = (await combinedRes.json()) as DaemonLogsResponse;
+    expect(combinedBody.totalMatched).toBe(1);
+    expect(combinedBody.returnedCount).toBe(1);
+    expect(combinedBody.entries[0]?.message).toContain('acp crash');
+
     // tailLines slices from the end and sets truncated=true
     const slicedRes = await fetch(`${url}/daemon/logs?tailLines=2`);
     const slicedBody = (await slicedRes.json()) as DaemonLogsResponse;

@@ -54,6 +54,9 @@ const ESCAPED_QUOTED_VALUE =
   '(?:"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|\\\\?$)|\'(?:[^\'\\\\\\r\\n]|\\\\.)*(?:\'|\\\\?$))';
 const BEARER_OR_BASIC_RE =
   /\b(Bearer|Basic)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9._~+/=:-]*:[A-Za-z0-9._~+/=:-]+)/gi;
+const STANDALONE_BEARER_QUOTED_PREFIX_RE =
+  /\b(?:Bearer|Basic)((?:[ \t]|\\+[tnrf])*)/gi;
+const BEARER_UNQUOTED_TOKEN_RE = /[A-Za-z0-9._~+/=:-]+/y;
 // Bounded scheme length (RFC 3986 schemes are short) keeps worst-case matching
 // linear. The username charset excludes ':' while the greedy password charset
 // allows '@', so both userinfo fields stay linear and an embedded '@' in the
@@ -148,7 +151,7 @@ function redactAuthorizationHeaderQuotedValue(line: string): string {
 // literal scan), and `_`/`-` before it is accepted as a prefixed-name
 // boundary; any prefix text stays outside the replaced span.
 const AUTH_HEADER_PREFIX_SRC =
-  '(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27]))((?:proxy-)?authorization["\']?\\s*(?:[:=]|\\\\+u003a)\\s*)';
+  '(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))((?:proxy-)?authorization["\']?\\s*(?:[:=]|\\\\+u003a)\\s*)';
 const DIGEST_AUTH_RE = new RegExp(
   `${AUTH_HEADER_PREFIX_SRC}Digest\\s+[^\\r\\n]*`,
   'gi',
@@ -2277,16 +2280,19 @@ const SENSITIVE_SCHEME_VALUE_RE = new RegExp(
   `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*(?:[:=]|\\\\+u003a)\\s*)(?!(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))([A-Za-z][A-Za-z0-9!#$%&'*+.^_\`|~-]*)([ \\t]+)(?=\\S)`,
   'gi',
 );
+const CLI_FLAG_BOUNDARY_SRC =
+  '(?:^|(?<=[ \\t])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t)|(?<=\\\\f))';
+const CLI_FLAG_SEP_SRC = '(?:[ \\t]|\\\\+[tnrf])+';
 const CLI_SENSITIVE_FLAG_RE = new RegExp(
-  `((?:^|[ \\t])--(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)[ \\t]+)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])(?=\\S)`,
+  `(${CLI_FLAG_BOUNDARY_SRC}--(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)${CLI_FLAG_SEP_SRC})(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])(?=\\S)`,
   'gi',
 );
 const CLI_SENSITIVE_QUOTED_FLAG_RE = new RegExp(
-  `((?:^|[ \\t])--(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)[ \\t]+)(["'])`,
+  `(${CLI_FLAG_BOUNDARY_SRC}--(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)${CLI_FLAG_SEP_SRC})(["'])`,
   'gi',
 );
 const MIXED_QUOTED_SENSITIVE_PREFIX_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}(?:["']|\\\\+["'])?\\s*(?:[:=]|\\\\+u003a)\\s*)`,
+  `(?:["']?${SENSITIVE_KEY_ALT_FLEX}(?:["']|\\\\+["'])?\\s*(?:[:=]|\\\\+u003a)\\s*|${CLI_FLAG_BOUNDARY_SRC}--(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)${CLI_FLAG_SEP_SRC})`,
   'gi',
 );
 const REDACTED_MARKER_PREFIX_RE = new RegExp(
@@ -2416,11 +2422,7 @@ function redactEscapedQuotedSensitiveValues(line: string): string {
   let changed = false;
   while (match) {
     const valueStart = MIXED_QUOTED_SENSITIVE_PREFIX_RE.lastIndex;
-    if (
-      match.index < cursor ||
-      line[valueStart] !== '\\' ||
-      (line[valueStart + 1] !== '"' && line[valueStart + 1] !== "'")
-    ) {
+    if (match.index < cursor || line[valueStart] !== '\\') {
       match = MIXED_QUOTED_SENSITIVE_PREFIX_RE.exec(line);
       continue;
     }
@@ -2656,6 +2658,94 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
   return out ? out + line.slice(cursor) : line;
 }
 
+function redactStandaloneBearerQuotedCredentials(line: string): string {
+  STANDALONE_BEARER_QUOTED_PREFIX_RE.lastIndex = 0;
+  let match = STANDALONE_BEARER_QUOTED_PREFIX_RE.exec(line);
+  if (!match) return line;
+  let tokens: EscapedQuoteToken[] | null = null;
+  let out = '';
+  let cursor = 0;
+  let changed = false;
+  while (match) {
+    if (match.index < cursor) {
+      match = STANDALONE_BEARER_QUOTED_PREFIX_RE.exec(line);
+      continue;
+    }
+    const valueStart = STANDALONE_BEARER_QUOTED_PREFIX_RE.lastIndex;
+    const separator = match[1]!;
+    const first = line[valueStart];
+    if (
+      separator.length === 0 &&
+      (first === '"' || first === "'") &&
+      (line[match.index - 1] === '"' || line[match.index - 1] === "'")
+    ) {
+      match = STANDALONE_BEARER_QUOTED_PREFIX_RE.exec(line);
+      continue;
+    }
+    if (first === '"' || first === "'") {
+      const valueEnd = escapedQuotedValueEnd(line, valueStart);
+      if (valueEnd > valueStart) {
+        const closed =
+          valueEnd > valueStart + 1 && line[valueEnd - 1] === first;
+        out += `${line.slice(cursor, valueStart + 1)}[REDACTED]`;
+        cursor = closed ? valueEnd - 1 : line.length;
+        changed = true;
+        STANDALONE_BEARER_QUOTED_PREFIX_RE.lastIndex = closed
+          ? valueEnd
+          : line.length;
+        match = STANDALONE_BEARER_QUOTED_PREFIX_RE.exec(line);
+        continue;
+      }
+    } else if (first === '\\') {
+      if (tokens === null) tokens = collectEscapedQuoteTokens(line);
+      const tokenIndex = firstEscapedTokenAtOrAfter(tokens, valueStart);
+      const open = tokens[tokenIndex];
+      if (open && open.start === valueStart) {
+        const closeIndex = findClosingEscapedToken(tokens, tokenIndex);
+        const close = closeIndex >= 0 ? tokens[closeIndex] : undefined;
+        const content = close
+          ? line.slice(open.end, close.start)
+          : line.slice(open.end);
+        if (
+          (close && content === '[REDACTED]') ||
+          /^[\s,;:}\])]*$/.test(content) ||
+          (!close &&
+            separator.length === 0 &&
+            (line[match.index - 1] === '"' || line[match.index - 1] === "'"))
+        ) {
+          if (close && content === '[REDACTED]') {
+            STANDALONE_BEARER_QUOTED_PREFIX_RE.lastIndex = close.end;
+          }
+          match = STANDALONE_BEARER_QUOTED_PREFIX_RE.exec(line);
+          continue;
+        }
+        out += `${line.slice(cursor, open.end)}[REDACTED]`;
+        cursor = close ? close.start : line.length;
+        changed = true;
+        STANDALONE_BEARER_QUOTED_PREFIX_RE.lastIndex = close
+          ? close.end
+          : line.length;
+        match = STANDALONE_BEARER_QUOTED_PREFIX_RE.exec(line);
+        continue;
+      }
+    } else if (separator.includes('\\')) {
+      BEARER_UNQUOTED_TOKEN_RE.lastIndex = valueStart;
+      const token = BEARER_UNQUOTED_TOKEN_RE.exec(line);
+      if (token) {
+        const tokenEnd = valueStart + token[0].length;
+        out += `${line.slice(cursor, valueStart)}[REDACTED]`;
+        cursor = tokenEnd;
+        changed = true;
+        STANDALONE_BEARER_QUOTED_PREFIX_RE.lastIndex = tokenEnd;
+        match = STANDALONE_BEARER_QUOTED_PREFIX_RE.exec(line);
+        continue;
+      }
+    }
+    match = STANDALONE_BEARER_QUOTED_PREFIX_RE.exec(line);
+  }
+  return changed ? out + line.slice(cursor) : line;
+}
+
 function redactSingleLogLine(line: string): string {
   const withAuth = redactAuthorizationQuotedValues(
     redactAuthorizationHeaderQuotedValue(
@@ -2684,6 +2774,7 @@ function redactSingleLogLine(line: string): string {
   redacted = redactUnquotedTailAware(redacted, CLI_SENSITIVE_FLAG_RE);
   redacted = redactEscapedQuotedSensitiveValues(redacted);
   redacted = redactRedactedMarkerTails(redacted);
+  redacted = redactStandaloneBearerQuotedCredentials(redacted);
   return redacted
     .replace(SK_TOKEN_RE, '[REDACTED]')
     .replace(GITHUB_TOKEN_RE, '[REDACTED]')

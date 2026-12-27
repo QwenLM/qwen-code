@@ -499,6 +499,53 @@ describe('DaemonLogsViewerCard', () => {
     expect(container.textContent).toContain('复制当前日志');
   });
 
+  it('defers search commits during IME composition and only references the mounted panel', async () => {
+    vi.useFakeTimers();
+    const getDaemonLogs = vi.fn(async () => makeResponse());
+    await render(<DaemonLogsViewerCard client={{ getDaemonLogs }} />);
+
+    const collapsedToggle = clickButton('View recent logs');
+    expect(collapsedToggle.getAttribute('aria-controls')).toBeNull();
+
+    await act(async () => {
+      collapsedToggle.click();
+    });
+    const expandedToggle = clickButton('Hide logs');
+    const panelId = expandedToggle.getAttribute('aria-controls');
+    expect(panelId).toBeTruthy();
+    expect(container.querySelector(`#${panelId}`)).not.toBeNull();
+    expect(getDaemonLogs).toHaveBeenCalledTimes(1);
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    await act(async () => {
+      input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      setter.call(input, '崩溃');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(getDaemonLogs).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      input.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(getDaemonLogs).toHaveBeenCalledTimes(2);
+    expect(getDaemonLogs).toHaveBeenLastCalledWith(
+      { tailLines: 200, search: '崩溃' },
+      expect.any(AbortSignal),
+    );
+  });
+
   it('catches synchronous throws from getDaemonLogs and renders generic error notice', async () => {
     const getDaemonLogs = vi.fn(() => {
       throw new Error('sync client crash');

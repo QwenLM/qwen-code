@@ -129,6 +129,7 @@ export function DaemonLogsViewerCard({
 
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const composingRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -213,14 +214,26 @@ export function DaemonLogsViewerCard({
   const handleSearchChange = (nextValue: string): void => {
     setSearchInput(nextValue);
     clearDebounce();
+    if (composingRef.current) return;
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = undefined;
       setCommittedSearch(nextValue);
     }, SEARCH_DEBOUNCE_MS);
   };
 
+  const handleCompositionStart = (): void => {
+    composingRef.current = true;
+    clearDebounce();
+  };
+
+  const handleCompositionEnd = (nextValue: string): void => {
+    composingRef.current = false;
+    handleSearchChange(nextValue);
+  };
+
   const handleSearchSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
+    if (composingRef.current) return;
     clearDebounce();
     if (committedSearch !== searchInput) {
       setCommittedSearch(searchInput);
@@ -329,7 +342,7 @@ export function DaemonLogsViewerCard({
           type="button"
           className={styles.toggleButton}
           aria-expanded={expanded}
-          aria-controls={panelId}
+          aria-controls={expanded ? panelId : undefined}
           onClick={handleToggleExpanded}
         >
           {expanded
@@ -377,6 +390,10 @@ export function DaemonLogsViewerCard({
                 placeholder={t('daemon.logsViewer.searchPlaceholder')}
                 aria-label={t('daemon.logsViewer.searchAriaLabel')}
                 onChange={(e) => handleSearchChange(e.target.value)}
+                onCompositionStart={handleCompositionStart}
+                onCompositionEnd={(e) =>
+                  handleCompositionEnd(e.currentTarget.value)
+                }
               />
               {searchInput.length > 0 && (
                 <button
