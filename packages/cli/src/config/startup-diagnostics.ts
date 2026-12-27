@@ -28,8 +28,6 @@ function fingerprint(warning: string, settings: LoadedSettings): string {
 /** One invocation, including the interval before the final CLI takes over. */
 export class StartupDiagnostics {
   private readonly emitted = new Set<string>();
-  private pending?: LoadedSettings;
-  private reported: ReadonlySet<string> = new Set();
 
   write(warnings: readonly string[]): void {
     for (const warning of warnings) {
@@ -39,21 +37,13 @@ export class StartupDiagnostics {
     }
   }
 
-  loaded(settings: LoadedSettings, reported: ReadonlySet<string>) {
-    this.pending = settings;
-    this.reported = reported;
-    // Migration can rename a file before the child reads it. Report it now
-    // and pass only fingerprints, never paths or diagnostic text.
-    return this.report(
-      settings,
-      getSettingsWarnings(settings, { migrationOnly: true }),
-    );
-  }
-
-  private report(settings: LoadedSettings, warnings: readonly string[]) {
+  // A child can exit before it loads settings. Report them here and pass
+  // only fingerprints, never paths or diagnostic text, across restarts.
+  reportSettings(settings: LoadedSettings, reported: ReadonlySet<string>) {
+    const warnings = getSettingsWarnings(settings);
     const ids = warnings.slice(0, MAX_FORWARDED_WARNINGS).map((warning) => {
       const id = fingerprint(warning, settings);
-      if (this.reported.has(id)) this.emitted.add(warning);
+      if (reported.has(id)) this.emitted.add(warning);
       return id;
     });
     this.write(warnings);
@@ -61,16 +51,4 @@ export class StartupDiagnostics {
       ? { [REPORTED_MIGRATIONS_ENV]: ids.join(',') }
       : undefined;
   }
-
-  // The final process normally reports the full set. A launcher that fails
-  // before handoff must do it itself, including on an explicit exit.
-  flushSettings = (handoff?: 'container') => {
-    const settings = this.pending;
-    if (!settings) return;
-    this.pending = undefined;
-    const warnings = getSettingsWarnings(settings);
-    if (handoff || this.reported.size) return this.report(settings, warnings);
-    this.write(warnings);
-    return undefined;
-  };
 }

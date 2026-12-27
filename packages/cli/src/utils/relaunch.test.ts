@@ -139,29 +139,25 @@ describe('relaunchOnExitCode', () => {
   it('should handle runner errors', async () => {
     const error = new Error('Runner failed');
     const runner = vi.fn().mockRejectedValue(error);
-    const onLaunchError = vi.fn();
 
-    await expect(relaunchOnExitCode(runner, { onLaunchError })).rejects.toThrow(
+    await expect(relaunchOnExitCode(runner)).rejects.toThrow(
       'PROCESS_EXIT_CALLED',
     );
 
-    expect(onLaunchError).toHaveBeenCalledOnce();
     expect(runner).toHaveBeenCalledTimes(1);
     expect(stdinResumeSpy).toHaveBeenCalled();
     expect(processExitSpy).toHaveBeenCalledWith(1);
   });
 
-  it('does not repeat launch diagnostics after a child has already run', async () => {
+  it('exits with an error when the second launch fails', async () => {
     const runner = vi
       .fn()
       .mockResolvedValueOnce(RELAUNCH_EXIT_CODE)
       .mockRejectedValueOnce(new Error('restart failed'));
-    const onLaunchError = vi.fn();
-    await expect(relaunchOnExitCode(runner, { onLaunchError })).rejects.toThrow(
+    await expect(relaunchOnExitCode(runner)).rejects.toThrow(
       'PROCESS_EXIT_CALLED',
     );
     expect(runner).toHaveBeenCalledTimes(2);
-    expect(onLaunchError).not.toHaveBeenCalled();
     expect(processExitSpy).toHaveBeenCalledWith(1);
   });
 });
@@ -322,17 +318,14 @@ describe('relaunchAppInChildProcess', () => {
         if (failure === 'spawn') throw new Error('spawn failed');
         return child;
       });
-      const onLaunchError = vi.fn();
       const promise = relaunchAppInChildProcess([], [], {
         interpreter: { command: '/installed/bun', runtime: 'bun' },
-        onLaunchError,
         afterSpawn: () => {
           if (failure === 'afterSpawn') throw new Error('afterSpawn failed');
         },
       });
       if (failure === 'error') child.emit('error', new Error('spawn error'));
       await expect(promise).rejects.toThrow('PROCESS_EXIT_CALLED');
-      expect(onLaunchError).toHaveBeenCalledOnce();
       expect(process.listeners('SIGINT')).toEqual(before);
       if (failure === 'afterSpawn') expect(child.kill).toHaveBeenCalledOnce();
     },
@@ -776,24 +769,28 @@ describe('relaunchAppInChildProcess', () => {
       expect(processExitSpy).toHaveBeenCalledWith(UPDATE_COMPLETE_EXIT_CODE);
     });
 
-    it('does not replay launch diagnostics when an update fails after exit', async () => {
-      const onLaunchError = vi.fn();
-      const onUpdateRelaunch = vi
-        .fn()
-        .mockRejectedValue(new Error('update failed'));
-      const child = createMockChildProcess(0, false);
-      mockedSpawn.mockReturnValue(child);
-      const promise = relaunchAppInChildProcess([], [], {
-        onUpdateRelaunch,
-        onLaunchError,
-      });
-      child.emit('message', { type: UPDATE_ON_EXIT_MESSAGE });
-      child.emit('close', 0);
-      await expect(promise).rejects.toThrow('PROCESS_EXIT_CALLED');
-      expect(processExitSpy).toHaveBeenCalledWith(1);
-      expect(onUpdateRelaunch).toHaveBeenCalledExactlyOnceWith(false);
-      expect(onLaunchError).not.toHaveBeenCalled();
-    });
+    it.each(['throws', 'rejects'])(
+      'reports an error when the updater %s after exit',
+      async (failure) => {
+        const onUpdateRelaunch = vi.fn<
+          (relaunchOnFailure: boolean) => Promise<number>
+        >(() => {
+          const error = new Error('update failed');
+          if (failure === 'throws') throw error;
+          return Promise.reject(error);
+        });
+        const child = createMockChildProcess(0, false);
+        mockedSpawn.mockReturnValue(child);
+        const promise = relaunchAppInChildProcess([], [], {
+          onUpdateRelaunch,
+        });
+        child.emit('message', { type: UPDATE_ON_EXIT_MESSAGE });
+        child.emit('close', 0);
+        await expect(promise).rejects.toThrow('PROCESS_EXIT_CALLED');
+        expect(processExitSpy).toHaveBeenCalledWith(1);
+        expect(onUpdateRelaunch).toHaveBeenCalledExactlyOnceWith(false);
+      },
+    );
 
     it('does not carry an update request across relaunches', async () => {
       process.argv = ['/usr/bin/node', '/app/cli.js'];

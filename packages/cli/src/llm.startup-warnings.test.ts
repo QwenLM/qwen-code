@@ -20,7 +20,10 @@ import {
 import { main } from './llm.js';
 import { setupStartupWorktree } from './startup/worktreeStartup.js';
 import { cleanupCheckpoints } from './utils/cleanup.js';
-import { relaunchAppInChildProcess } from './utils/relaunch.js';
+import {
+  relaunchAppInChildProcess,
+  relaunchOnExitCode,
+} from './utils/relaunch.js';
 import { writeStderrLine } from './utils/stdioHelpers.js';
 
 vi.mock('./config/parse-arguments.js', () => ({ parseArguments: vi.fn() }));
@@ -31,8 +34,9 @@ vi.mock('./utils/cleanup.js', () => ({ cleanupCheckpoints: vi.fn() }));
 vi.mock('./utils/relaunch.js', () => ({
   exitWhenSupervisorExits: vi.fn(),
   relaunchAppInChildProcess: vi.fn(),
-  relaunchOnExitCode: async (run: () => Promise<number>) =>
+  relaunchOnExitCode: vi.fn(async (run: () => Promise<number>) =>
     process.exit(await run()),
+  ),
 }));
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
@@ -170,7 +174,7 @@ it.each(['piped prompt', 'sandbox auth failure'])(
   },
 );
 
-function expectAllWarningsOnce(migrationCount = 1) {
+function expectAllWarningsOnce() {
   expect(warnings()).toHaveLength(4);
   for (const scope of Object.values(SettingScope)) {
     expect(warnings()).toContainEqual(
@@ -181,7 +185,7 @@ function expectAllWarningsOnce(migrationCount = 1) {
     vi
       .mocked(writeStderrLine)
       .mock.calls.filter(([line]) => line === 'Warning: migrated settings'),
-  ).toHaveLength(migrationCount);
+  ).toHaveLength(1);
 }
 
 it('reports settings before rejecting the execution sandbox selection', async () => {
@@ -199,7 +203,7 @@ it('preserves the original error if a preflight step fails', async () => {
   expectAllWarningsOnce();
 });
 
-it.each(['sandbox config', 'CLI config', 'sandbox launch'])(
+it.each(['sandbox config', 'CLI config'])(
   'flushes warnings before propagating a %s failure',
   async (step) => {
     const error = new Error(step);
@@ -209,31 +213,50 @@ it.each(['sandbox config', 'CLI config', 'sandbox launch'])(
     });
     if (step === 'sandbox config') {
       vi.mocked(loadSandboxConfig).mockRejectedValueOnce(error);
-    } else if (step === 'CLI config') {
-      vi.mocked(loadCliConfig).mockRejectedValueOnce(error);
     } else {
-      vi.mocked(start_sandbox).mockRejectedValueOnce(error);
+      vi.mocked(loadCliConfig).mockRejectedValueOnce(error);
     }
     await expect(main()).rejects.toBe(error);
     expectAllWarningsOnce();
   },
 );
 
-it('only skips migrations already reported by the supervising parent', async () => {
+it.each(['docker', 'sandbox-exec'] as const)(
+  'reports settings before a rejected %s launch exits',
+  async (command) => {
+    const real = await vi.importActual<typeof import('./utils/relaunch.js')>(
+      './utils/relaunch.js',
+    );
+    vi.mocked(relaunchOnExitCode).mockImplementationOnce(
+      real.relaunchOnExitCode,
+    );
+    vi.spyOn(process.stdin, 'resume').mockReturnValue(process.stdin);
+    vi.mocked(loadSandboxConfig).mockResolvedValue({
+      command,
+      image: 'fixture',
+    });
+    vi.mocked(start_sandbox).mockRejectedValueOnce(new Error('launch failed'));
+    await expect(main()).rejects.toThrow('exit 1');
+    expect(writeStderrLine).toHaveBeenCalledWith('launch failed');
+    expectAllWarningsOnce();
+    expect(
+      vi.mocked(writeStderrLine).mock.invocationCallOrder.at(-1),
+    ).toBeLessThan(vi.mocked(process.exit).mock.invocationCallOrder[0]);
+  },
+);
+
+it('reports settings before a supervised exit and only new warnings on restart', async () => {
   vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
-  vi.mocked(relaunchAppInChildProcess).mockImplementationOnce(
-    async (_args, _extra, options) => {
-      expect(warnings()).toHaveLength(0);
-      expect(writeStderrLine).toHaveBeenCalledWith(
-        'Warning: migrated settings',
-      );
-      options?.onLaunchError?.();
-      expectAllWarningsOnce();
-      throw new Error('handoff');
-    },
+  vi.mocked(relaunchAppInChildProcess).mockImplementationOnce(async () =>
+    process.exit(9),
   );
-  await expect(main()).rejects.toThrow('handoff');
+  await expect(main()).rejects.toThrow('exit 9');
   expectAllWarningsOnce();
+  expect(
+    vi.mocked(writeStderrLine).mock.invocationCallOrder.at(-1),
+  ).toBeLessThan(
+    vi.mocked(relaunchAppInChildProcess).mock.invocationCallOrder[0],
+  );
 
   const [, , options] = vi.mocked(relaunchAppInChildProcess).mock.calls[0];
   const marker = REPORTED_MIGRATIONS_ENV;
@@ -247,7 +270,10 @@ it('only skips migrations already reported by the supervising parent', async () 
   await expect(main()).rejects.toThrow('stop');
   expect(process.env[marker]).toBeUndefined();
   expect(writeStderrLine).toHaveBeenCalledWith('Warning: child migration');
-  expectAllWarningsOnce(0);
+  expect(writeStderrLine).not.toHaveBeenCalledWith(
+    'Warning: migrated settings',
+  );
+  expect(warnings()).toEqual([]);
 });
 
 it('reports migrations when the user opts out of relaunch', async () => {
@@ -266,9 +292,13 @@ it('reports migrations when the user opts out of relaunch', async () => {
   expectAllWarningsOnce();
 });
 
-it.each(['docker', 'podman', 'sandbox-exec'] as const)(
-  'reports settings before %s takes ownership of startup',
-  async (command) => {
+it.each([
+  ['docker', 0],
+  ['podman', 0],
+  ['sandbox-exec', 127],
+] as const)(
+  'reports settings before %s starts even if the CLI never runs',
+  async (command, exitCode) => {
     vi.mocked(loadSandboxConfig).mockResolvedValue({
       command,
       image: 'fixture',
@@ -278,17 +308,10 @@ it.each(['docker', 'podman', 'sandbox-exec'] as const)(
         /^[\w-]{43}(,[\w-]{43})*$/,
       );
       expect(process.env[REPORTED_MIGRATIONS_ENV]).toBeUndefined();
-      expect(writeStderrLine).toHaveBeenCalledWith(
-        'Warning: migrated settings',
-      );
-      if (command === 'sandbox-exec') {
-        expect(warnings()).toEqual([]);
-      } else {
-        expectAllWarningsOnce();
-      }
-      return 0;
+      expectAllWarningsOnce();
+      return exitCode;
     });
-    await expect(main()).rejects.toThrow('exit 0');
+    await expect(main()).rejects.toThrow(`exit ${exitCode}`);
     expect(start_sandbox).toHaveBeenCalledOnce();
   },
 );
@@ -365,7 +388,10 @@ it.each([1500, 2500])(
       ...hookFile(SettingScope.User),
       path: '/container/user.json',
     };
-    const workspace = hookFile(SettingScope.Workspace, timeout, -1);
+    const workspace = {
+      ...hookFile(SettingScope.Workspace, timeout, -1),
+      path: '/container/workspace.json',
+    };
     vi.mocked(loadSettings).mockReturnValue(
       new LoadedSettings(
         blank,
@@ -396,8 +422,15 @@ it.each([1500, 2500])(
 );
 
 it('scrubs reintroduced markers after settings and sandbox authentication', async () => {
-  const settings = loadSettings();
-  migrationWarnings.length = 0;
+  const blank = { settings: {}, originalSettings: {}, path: '' };
+  const settings = new LoadedSettings(
+    blank,
+    blank,
+    blank,
+    blank,
+    true,
+    new Set(),
+  );
   vi.mocked(loadSettings).mockImplementationOnce(() => {
     process.env[REPORTED_MIGRATIONS_ENV] = 'from-settings';
     return settings;

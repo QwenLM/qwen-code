@@ -35,8 +35,6 @@ const ORPHAN_GRACE_MS = 120_000;
 interface RelaunchOptions {
   interpreter?: JsInterpreterCommand;
   afterSpawn?: () => void;
-  /** Flush pending launcher diagnostics if no child has returned an exit code. */
-  onLaunchError?: () => void;
   childEnv?: Readonly<Record<string, string>>;
   onUpdateRelaunch?: (relaunchOnFailure: boolean) => Promise<number> | number;
   replaceProcess?: boolean;
@@ -48,21 +46,13 @@ interface RelaunchOptions {
   environmentChangedSinceBoot?: boolean;
 }
 
-function relaunchFailure(error: unknown): number {
-  writeStderrLine('Fatal error: Failed to relaunch the CLI process.');
-  writeStderrLine(error instanceof Error ? error.message : String(error));
-  return 1;
-}
-
 export async function relaunchOnExitCode(
   runner: () => Promise<number>,
-  options?: Pick<RelaunchOptions, 'onUpdateRelaunch' | 'onLaunchError'>,
+  options?: Pick<RelaunchOptions, 'onUpdateRelaunch'>,
 ) {
-  let childCompleted = false;
   while (true) {
     try {
       const exitCode = await runner();
-      childCompleted = true;
 
       if (exitCode === UPDATE_RELAUNCH_EXIT_CODE && options?.onUpdateRelaunch) {
         const updatedExitCode = await options.onUpdateRelaunch(true);
@@ -74,8 +64,9 @@ export async function relaunchOnExitCode(
       }
     } catch (error) {
       process.stdin.resume();
-      if (!childCompleted) options?.onLaunchError?.();
-      process.exit(relaunchFailure(error));
+      writeStderrLine('Fatal error: Failed to relaunch the CLI process.');
+      writeStderrLine(error instanceof Error ? error.message : String(error));
+      process.exit(1);
     }
   }
 }
@@ -269,14 +260,9 @@ export async function relaunchAppInChildProcess(
           options?.onUpdateRelaunch
         ) {
           updateOnExitRequested = false;
-          // The child already ran. A failed update must not trigger the
-          // supervisor's fallback for a child that never launched.
+          // A synchronous update error must also reach relaunchOnExitCode.
           const update = options.onUpdateRelaunch;
-          resolve(
-            Promise.resolve()
-              .then(() => update(false))
-              .catch(relaunchFailure),
-          );
+          resolve(Promise.resolve().then(() => update(false)));
           return;
         }
         resolve(exitCode);

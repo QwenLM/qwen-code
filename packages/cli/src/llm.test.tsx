@@ -1418,7 +1418,9 @@ describe('llm.tsx main function', () => {
     } as unknown as CliArgs);
     vi.mocked(loadSettings).mockReturnValue(settingsWithHook());
     mockWriteStderrLine.mockClear();
-    mockHandleListExtensions.mockResolvedValue(undefined);
+    mockHandleListExtensions.mockImplementationOnce(async () => {
+      expectOneHookWarning();
+    });
 
     try {
       await main();
@@ -1804,13 +1806,12 @@ describe('llm.tsx main function', () => {
         } as never);
 
         let route: 'in-process' | boolean | undefined;
+        const key = 'QWEN_CODE_PRIVATE_REPORTED_MIGRATIONS';
+        let marker: string | undefined;
         const stopAtHandoff = (env?: Readonly<Record<string, string>>) => {
-          expect(env?.['QWEN_CODE_PRIVATE_REPORTED_MIGRATIONS']).toMatch(
-            /^[\w-]{43}$/,
-          );
-          expect(mockWriteStderrLine).not.toHaveBeenCalledWith(
-            expect.stringContaining(timeoutKey),
-          );
+          marker = env?.[key];
+          expect(marker).toMatch(/^[\w-]{43},[\w-]{43}$/);
+          expectOneHookWarning();
           throw new Error('stop after routing check');
         };
         vi.mocked(relaunchAppInChildProcess).mockImplementation(
@@ -1827,6 +1828,10 @@ describe('llm.tsx main function', () => {
         mockWriteStderrLine.mockClear();
         try {
           await expect(main()).rejects.toThrow('stop after routing check');
+          expect(route).toBe(expected);
+          vi.stubEnv(key, marker);
+          await expect(main()).rejects.toThrow('stop after routing check');
+          expect(process.env[key]).toBeUndefined();
         } finally {
           vi.mocked(hasLoadedEnvironmentValues).mockReturnValue(false);
           vi.unstubAllEnvs();
@@ -2862,7 +2867,6 @@ describe('llm.tsx main function', () => {
 
     expect(start_sandbox).toHaveBeenCalledOnce();
     expect(relaunchOnExitCode).toHaveBeenCalledWith(expect.any(Function), {
-      onLaunchError: expect.any(Function),
       onUpdateRelaunch: expect.any(Function),
     });
     return vi.mocked(start_sandbox).mock.calls[0]![3]!;

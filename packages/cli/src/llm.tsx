@@ -446,15 +446,6 @@ export { persistRunUsageOnExit };
 
 export async function main() {
   const diagnostics = new StartupDiagnostics();
-  try {
-    await runCli(diagnostics);
-  } catch (error) {
-    diagnostics.flushSettings();
-    throw error;
-  }
-}
-
-async function runCli(diagnostics: StartupDiagnostics) {
   profileCheckpoint('main_entry');
   // First thing, before any child can be spawned: an inherited messaging
   // address/token names the ANCESTOR's inbox, and handing that pair on
@@ -464,7 +455,7 @@ async function runCli(diagnostics: StartupDiagnostics) {
   // all of them. A session that does bind one re-exports its own pair.
   clearInheritedPeerMessagingEnv();
   exitWhenSupervisorExits();
-  const reportedMigrations = new Set(
+  const reportedWarnings = new Set(
     process.env[REPORTED_MIGRATIONS_ENV]?.split(','),
   );
   delete process.env[REPORTED_MIGRATIONS_ENV];
@@ -623,7 +614,7 @@ async function runCli(diagnostics: StartupDiagnostics) {
   // Settings loads must never supply launcher provenance.
   delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
   delete process.env[REPORTED_MIGRATIONS_ENV];
-  const migrationEnv = diagnostics.loaded(settings, reportedMigrations);
+  const warningEnv = diagnostics.reportSettings(settings, reportedWarnings);
   const executionSandboxSettings = validateExecutionSandboxSelection(
     settings.merged,
     argv,
@@ -649,11 +640,9 @@ async function runCli(diagnostics: StartupDiagnostics) {
   // Performance checkpoint
   profileCheckpoint('after_load_settings');
 
-  const relaunchChildEnv = migrationEnv
-    ? { ...privateAcpChildEnv, ...migrationEnv }
+  const relaunchChildEnv = warningEnv
+    ? { ...privateAcpChildEnv, ...warningEnv }
     : privateAcpChildEnv;
-  const pipedInteractive = argv.promptInteractive && !process.stdin.isTTY;
-  if (argv.listExtensions || pipedInteractive) diagnostics.flushSettings();
   // Corruption notification no longer goes through migrationWarnings —
   // check corruptedPath directly to keep stderr visible in relaunch.
   if (settings.corruptedPath) {
@@ -676,7 +665,7 @@ async function runCli(diagnostics: StartupDiagnostics) {
   }
 
   // Check for invalid input combinations early to prevent crashes
-  if (pipedInteractive) {
+  if (argv.promptInteractive && !process.stdin.isTTY) {
     writeStderrLine(
       'Error: The --prompt-interactive flag cannot be used when input is piped from stdin.',
     );
@@ -829,7 +818,6 @@ async function runCli(diagnostics: StartupDiagnostics) {
             await partialConfig.refreshAuth(authType);
           }
         } catch (err) {
-          diagnostics.flushSettings();
           writeStderrLine(`Error authenticating: ${err}`);
           process.exit(1);
         }
@@ -921,12 +909,6 @@ async function runCli(diagnostics: StartupDiagnostics) {
         process.env[MODEL_CATALOG_REFRESH_ENV] = 'off';
       }
 
-      // Containers cannot see host policy. Their exit code also cannot tell
-      // us whether the CLI started. Report here and let the child skip repeats.
-      const sandboxEnv = containerSandbox
-        ? { ...relaunchChildEnv, ...diagnostics.flushSettings('container') }
-        : relaunchChildEnv;
-
       await relaunchOnExitCode(
         () =>
           start_sandbox(
@@ -934,12 +916,11 @@ async function runCli(diagnostics: StartupDiagnostics) {
             memoryArgs,
             partialConfig,
             sandboxArgs,
-            sandboxEnv,
+            relaunchChildEnv,
             standbyBind ? { forwardStdin: true } : undefined,
           ),
         {
           onUpdateRelaunch,
-          onLaunchError: diagnostics.flushSettings,
         },
       );
       process.exit(0);
@@ -957,7 +938,7 @@ async function runCli(diagnostics: StartupDiagnostics) {
       // Nothing to add to this process's flags, and no env-file values that
       // already-loaded modules missed, so a relaunch would only load the whole
       // CLI a second time. Restarts re-exec in place instead.
-      superviseInProcess(onUpdateRelaunch, migrationEnv);
+      superviseInProcess(onUpdateRelaunch, warningEnv);
     } else {
       // Interactive and streaming modes keep a supervisor for in-session
       // restarts. A one-shot prompt can replace this already-loaded process.
@@ -971,7 +952,6 @@ async function runCli(diagnostics: StartupDiagnostics) {
         },
         environmentChangedSinceBoot: hasLoadedEnvironmentValues(),
         onUpdateRelaunch,
-        onLaunchError: diagnostics.flushSettings,
         replaceProcess:
           !isAcpMode &&
           argv.inputFormat !== InputFormat.STREAM_JSON &&
@@ -982,10 +962,6 @@ async function runCli(diagnostics: StartupDiagnostics) {
       });
     }
   }
-
-  // The supervisor has handed off at this point. Emit settings diagnostics
-  // here even for ACP and other commands that skip UI initialization.
-  diagnostics.flushSettings();
 
   if (isAcpMode && process.env[QWEN_CODE_SERVE_ENV] === '1') {
     // A daemon-spawned ACP child hosts sessions for arbitrary workspaces.

@@ -492,18 +492,13 @@ function getHookTimeoutWarnings(file: SettingsFile): string[] {
  * For `$version: 2` settings files, we do not apply implicit migrations.
  * Instead, we surface actionable, de-duplicated warnings in the terminal UI.
  */
-export function getSettingsWarnings(
-  loadedSettings: LoadedSettings,
-  options: { migrationOnly?: boolean } = {},
-): string[] {
+export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
   const warningSet = new Set<string>();
 
   // Add migration warnings first
   for (const warning of loadedSettings.migrationWarnings) {
     warningSet.add(`Warning: ${warning}`);
   }
-  // The parent can rename files before the relaunched CLI reads them.
-  if (options.migrationOnly) return [...warningSet];
 
   for (const scope of [SettingScope.User, SettingScope.Workspace]) {
     const settingsFile = loadedSettings.forScope(scope);

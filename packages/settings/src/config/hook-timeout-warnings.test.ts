@@ -119,14 +119,11 @@ describe('command hook timeout warnings', () => {
     );
   });
 
-  it('only reports migrations before a normal relaunch', () => {
+  it('lists migrations first alongside key and timeout warnings', () => {
     write(user, [command(1500)], { hideWindowTitle: true });
     const settings = load();
     settings.migrationWarnings.push('migrated settings');
 
-    expect(getSettingsWarnings(settings, { migrationOnly: true })).toEqual([
-      'Warning: migrated settings',
-    ]);
     expect(getSettingsWarnings(settings)).toEqual([
       'Warning: migrated settings',
       expect.stringContaining('hideWindowTitle'),
