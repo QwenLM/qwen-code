@@ -4626,6 +4626,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.platform.name.dingtalk': 'DingTalk',
   'channels.platform.name.feishu': 'Feishu',
   'channels.platform.name.wecom': 'WeCom',
+  'channels.platform.name.generic-webhook': 'Generic Webhook',
   'channels.method.title': (v) => `اختيار اتصال ${v?.['platform'] ?? 'القناة'}`,
   'channels.method.description': (v) =>
     `اختر كيفية اتصال هذه القناة بـ ${v?.['platform'] ?? 'المنصة'}.`,

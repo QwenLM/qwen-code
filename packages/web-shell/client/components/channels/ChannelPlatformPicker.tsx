@@ -170,9 +170,11 @@ export function ChannelMethodDetails({
       ? type === 'wecom-webhook'
         ? copy.push
         : copy.webhook
-      : type === 'wecom' || type === 'feishu' || type === 'dingtalk'
-        ? copy[type]
-        : undefined;
+      : type === 'wecom'
+        ? copy.wecom
+        : type === 'feishu'
+          ? copy.feishu
+          : copy.dingtalk;
   return (
     <>
       <span>{t(method)}</span>

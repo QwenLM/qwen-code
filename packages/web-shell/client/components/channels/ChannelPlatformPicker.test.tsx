@@ -38,11 +38,18 @@ const ding = {
     { ...descriptor('dingtalk-webhook'), displayName: 'Outgoing Hook' },
   ],
 };
-const others = ['github', 'generic-webhook'].map((type) => ({
-  type,
-  displayName: type,
-  methods: [descriptor(type)],
-}));
+const others = [
+  ...['github', 'gitlab', 'email'].map((type) => ({
+    type,
+    displayName: type,
+    methods: [descriptor(type)],
+  })),
+  {
+    type: 'generic-webhook',
+    displayName: 'Generic Webhook',
+    methods: [descriptor('generic-hook-method')],
+  },
+];
 
 function PickerHarness(
   props: Pick<
@@ -65,7 +72,11 @@ function render(disabled = false, methods = ding.methods) {
           platforms={[{ ...ding, methods }, ...others]}
           disabled={disabled}
           getPlatformName={(p) =>
-            p.type === 'dingtalk' ? '钉钉' : p.displayName
+            p.type === 'dingtalk'
+              ? '钉钉'
+              : p.type === 'generic-webhook'
+                ? 'Hook Label'
+                : p.displayName
           }
           onSelect={select}
         />
@@ -116,8 +127,8 @@ it('shows only matching categories and restores all groups and focus on clear', 
   expect(document.activeElement).toBe(input);
   expect(input.value).toBe('');
   expect(categoryPlatforms()).toEqual([
-    ['通信与邮件', ['channel-platform-dingtalk']],
-    ['代码仓库', ['channel-platform-github']],
+    ['通信与邮件', ['channel-platform-dingtalk', 'channel-platform-email']],
+    ['代码仓库', ['channel-platform-github', 'channel-platform-gitlab']],
     ['Webhook 集成', ['channel-platform-generic-webhook']],
   ]);
   search('webhook');
@@ -126,6 +137,20 @@ it('shows only matching categories and restores all groups and focus on clear', 
     ['Webhook 集成', ['channel-platform-generic-webhook']],
   ]);
 });
+
+it.each(['Generic Webhook', 'generic-webhook', 'Hook Label'])(
+  'matches platform identity %s',
+  (term) => {
+    render();
+    search(term);
+    const buttons =
+      container.querySelectorAll<HTMLButtonElement>('[data-testid]');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].getAttribute('data-testid')).toBe(
+      'channel-platform-generic-webhook',
+    );
+  },
+);
 
 it.each(['钉钉', 'DINGTALK-webhook', '应用机器人', 'Outgoing Hook'])(
   'keeps the full method list for %s',
@@ -189,4 +214,49 @@ it.each([
   expect(container.textContent).toContain(expected);
   if (type === 'wecom-webhook')
     expect(container.textContent).not.toContain('signing');
+});
+
+it('prefers explicit outboundOnly over type fallback', () => {
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <ChannelMethodDetails
+          descriptor={{ ...descriptor('dingtalk'), outboundOnly: true }}
+        />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain('Webhook (send only)');
+  expect(container.textContent).not.toContain('Stream mode');
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <ChannelMethodDetails
+          descriptor={{
+            ...descriptor('dingtalk-webhook'),
+            displayName: 'Explicit inbound',
+            outboundOnly: false,
+          }}
+        />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toBe('Explicit inbound');
+});
+
+it('renders only the display name for unmapped callback platforms', () => {
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <ChannelMethodDetails
+          descriptor={{
+            ...descriptor('wecom-callback'),
+            displayName: 'WeCom Callback',
+          }}
+        />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toBe('WeCom Callback');
+  expect(container.textContent).not.toContain('API-mode');
 });

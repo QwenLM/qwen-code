@@ -38,6 +38,7 @@ import {
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import {
@@ -158,14 +159,6 @@ function badgeVariant(
   return 'outline';
 }
 
-function deepActiveElement(): Element | null {
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) {
-    active = active.shadowRoot.activeElement;
-  }
-  return active;
-}
-
 export function ChannelsManagerPage({
   channelSetupTypes,
   onClose,
@@ -270,6 +263,7 @@ export function ChannelsManagerPage({
   const platformHeading = useRef<HTMLHeadingElement>(null);
   const configuredHeading = useRef<HTMLHeadingElement>(null);
   const editorReturnTrigger = useRef<HTMLButtonElement | null>(null);
+  const editorReturnSource = useRef<'platform' | 'configured'>('platform');
   const pendingEditorFocus = useRef(false);
   const getPlatformName = (platform: { type: string; displayName: string }) => {
     const key = `channels.platform.name.${platform.type}`;
@@ -288,7 +282,11 @@ export function ChannelsManagerPage({
     if (trigger?.isConnected && !trigger.disabled) {
       trigger.focus();
     } else {
-      (platformHeading.current ?? configuredHeading.current)?.focus();
+      const fallback =
+        editorReturnSource.current === 'configured'
+          ? (configuredHeading.current ?? platformHeading.current)
+          : (platformHeading.current ?? configuredHeading.current);
+      fallback?.focus();
     }
   }, [editor]);
   const activeWorkspaceCwd =
@@ -362,6 +360,11 @@ export function ChannelsManagerPage({
     if (initialWorkspaceCwd !== undefined) {
       setManagementWorkspaceCwd(initialWorkspaceCwd);
     }
+    editorReturnTrigger.current = null;
+    editorReturnSource.current = 'platform';
+    pendingEditorFocus.current = false;
+    methodTrigger.current = null;
+    setMethodPlatformType(undefined);
     setEditor(undefined);
     setDeleteTarget(undefined);
     setDeleteError(undefined);
@@ -380,6 +383,9 @@ export function ChannelsManagerPage({
       editor &&
       !registeredWorkspaces.some((entry) => entry.cwd === editor.workspaceCwd)
     ) {
+      editorReturnTrigger.current = null;
+      editorReturnSource.current = 'platform';
+      pendingEditorFocus.current = false;
       setEditor(undefined);
     }
   }, [editor, managementWorkspaceCwd, registeredWorkspaces]);
@@ -431,7 +437,7 @@ export function ChannelsManagerPage({
     };
     const reconcilePlatformFocus = () => {
       queueMicrotask(() => {
-        const active = deepActiveElement();
+        const active = getShadowAwareActiveElement(platformSection.current);
         platformHadFocus.current =
           active !== null &&
           active !== document.body &&
@@ -448,7 +454,7 @@ export function ChannelsManagerPage({
   }, []);
   useLayoutEffect(() => {
     if (!platformHadFocus.current) return;
-    const active = deepActiveElement();
+    const active = getShadowAwareActiveElement(platformSection.current);
     const focusInsidePlatforms =
       active !== null &&
       active !== document.body &&
@@ -892,8 +898,9 @@ export function ChannelsManagerPage({
                             aria-label={t('channels.action.editNamed', {
                               name: channel.name,
                             })}
-                            onClick={() => {
-                              editorReturnTrigger.current = null;
+                            onClick={(event) => {
+                              editorReturnTrigger.current = event.currentTarget;
+                              editorReturnSource.current = 'configured';
                               setEditor({
                                 workspaceCwd: activeWorkspaceCwd!,
                                 descriptor,
@@ -1046,6 +1053,7 @@ export function ChannelsManagerPage({
                   setMethodPlatformType(platform.type);
                 } else {
                   editorReturnTrigger.current = trigger;
+                  editorReturnSource.current = 'platform';
                   setEditor({
                     workspaceCwd: activeWorkspaceCwd!,
                     descriptor: platform.methods[0],
@@ -1091,6 +1099,7 @@ export function ChannelsManagerPage({
                 className="h-auto flex-col items-start gap-1 whitespace-normal py-3 text-start"
                 onClick={() => {
                   editorReturnTrigger.current = methodTrigger.current;
+                  editorReturnSource.current = 'platform';
                   setEditor({ workspaceCwd: activeWorkspaceCwd!, descriptor });
                   setMethodPlatformType(undefined);
                 }}

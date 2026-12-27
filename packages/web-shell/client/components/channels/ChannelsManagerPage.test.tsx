@@ -573,6 +573,9 @@ describe('ChannelsManagerPage', () => {
       '[data-testid="channel-platform-dingtalk"]',
     )!;
     trigger.focus();
+    const cardFocusEvents: string[] = [];
+    const recordFocus = () => cardFocusEvents.push('focused');
+    trigger.addEventListener('focus', recordFocus);
     await act(async () => trigger.click());
     const method = Array.from(
       document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
@@ -583,6 +586,11 @@ describe('ChannelsManagerPage', () => {
       expect(dialog?.textContent).toContain('Access control');
       expect(dialog?.contains(document.activeElement)).toBe(true);
     });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(cardFocusEvents).toEqual([]);
+    trigger.removeEventListener('focus', recordFocus);
     const cancel = Array.from(
       document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
     ).find((button) => button.textContent?.trim() === 'Cancel')!;
@@ -638,6 +646,100 @@ describe('ChannelsManagerPage', () => {
     await vi.waitFor(() => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(document.activeElement).toBe(card);
+    });
+  });
+
+  it('returns focus to a configured row Edit button after closing its editor', async () => {
+    await renderPage('en');
+    const edit = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find(
+      (button) => button.getAttribute('aria-label') === 'Edit DingTalk Bot',
+    )!;
+    edit.focus();
+    await act(async () => edit.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Edit DingTalk',
+      );
+    });
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(edit);
+    });
+  });
+
+  it('falls back to the configured heading when a row Edit button becomes unavailable', async () => {
+    await renderPage('en');
+    const edit = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find(
+      (button) => button.getAttribute('aria-label') === 'Edit DingTalk Bot',
+    )!;
+    edit.focus();
+    await act(async () => edit.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Edit DingTalk',
+      );
+    });
+    workspaceState.current.token = '';
+    await renderPage('en');
+    expect(edit.disabled).toBe(true);
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
+  });
+
+  it('closes the method dialog when navigation is requested', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => card.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await renderPage('en', { navigationRequest: 1 });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('falls back to the platform heading when authority is revoked before closing a direct editor', async () => {
+    await renderPage('en');
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    card.focus();
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current.token = '';
+    await renderPage('en');
+    expect(card.disabled).toBe(true);
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
     });
   });
 
