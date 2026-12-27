@@ -43,6 +43,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -223,6 +224,50 @@ class ExternalShellDispatchLaneTest {
         assertTrue(fixture.events.contains("drain"));
     }
 
+    @Test
+    @Timeout(15)
+    void resumedShellMovesItsCaptureWithoutStartingTheCommandAgain() {
+        var fixture = new Fixture();
+        fixture.statusAnswers.add(CompletableFuture.completedFuture(Map.of("state", "executing")));
+        fixture.statusAnswers.add(CompletableFuture.completedFuture(Map.of(
+                "state", "settled", "result", fixture.workerEnvelope())));
+        when(fixture.executions.adoptDispatch("execution", "broker", Fixture.LEASE))
+                .thenReturn(fixture.executing);
+        fixture.dispatcher.resumeExternalShell(fixture.context, fixture.executing, fixture.grant, null);
+        fixture.awaitOutcome();
+
+        assertEquals(List.of("begin", "status", "status", "drain", "published"), fixture.events);
+        assertEquals(fixture.publishedEnvelope(), fixture.settled.get());
+        assertNull(fixture.unknown.get());
+    }
+
+    @Test
+    void shellAnotherBrokerStillHoldsIsNotResumed() {
+        var fixture = new Fixture();
+        fixture.dispatcher.resumeExternalShell(fixture.context, fixture.executing, fixture.grant, null);
+
+        assertEquals(List.of(), fixture.events);
+        assertNull(fixture.settled.get());
+        assertNull(fixture.unknown.get());
+    }
+
+    @Test
+    @Timeout(15)
+    void aFailureWhileClosingLeavesTheShellToTheNextBroker() throws Exception {
+        var fixture = new Fixture();
+        fixture.holdExecute = true;
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD, fixture.grant, null, null);
+        assertTrue(fixture.shellStarted.await(5, TimeUnit.SECONDS));
+
+        fixture.closed.set(true);
+        fixture.dispatcher.releaseExternalShells();
+        verify(fixture.executions).renewDispatch("execution", "broker", 7L, Duration.ofMillis(1));
+        fixture.answer.completeExceptionally(new RuntimeBrokerException(409, "refused", "Refused", false));
+
+        assertNull(fixture.settled.get());
+        assertNull(fixture.unknown.get());
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> capture(Map<String, Object> envelope) {
         return (Map<String, Object>) envelope.get("capture");
@@ -275,6 +320,7 @@ class ExternalShellDispatchLaneTest {
                         "turnId", "turn", "executionCallId", "execution",
                         "bindingGeneration", "1", "captureId", "capture-a"),
                 Instant.parse("2026-11-01T01:00:00Z").toEpochMilli());
+        private final AtomicBoolean closed = new AtomicBoolean();
         private final RuntimeExecutionDispatcher dispatcher;
 
         private Fixture() {
@@ -367,7 +413,7 @@ class ExternalShellDispatchLaneTest {
                     executions, provisioner, transport, verifier(), "broker", LEASE,
                     Duration.ofMinutes(30),
                     Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
-                    scheduler, renewalScheduler, new AtomicBoolean());
+                    scheduler, renewalScheduler, closed);
         }
 
         /** The worker's own settled envelope: its manifest ref is worker-local. */
@@ -442,6 +488,10 @@ class ExternalShellDispatchLaneTest {
                 answer.complete(Map.of("state", "settled", "result", workerEnvelope()));
             }
             dispatcher.beginDispatch(context, prepared, PAYLOAD, grant, null, null);
+            awaitOutcome();
+        }
+
+        private void awaitOutcome() {
             // beginDispatch owns its stage and returns void, so the lane's own
             // terminal write is the only completion signal a caller has.
             long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();

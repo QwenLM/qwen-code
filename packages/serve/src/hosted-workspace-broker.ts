@@ -932,6 +932,8 @@ export class HostedWorkspaceBroker {
     let startUncertain = false;
     let startAttempts = 0;
     let preparedObservations = 0;
+    let resumable = false;
+    let resumedAt = 0;
     const definiteStartFailure = (failure: unknown): boolean =>
       failure instanceof HostedWorkspaceBrokerRejection &&
       ([400, 401, 403, 404, 409].includes(failure.status) ||
@@ -968,7 +970,17 @@ export class HostedWorkspaceBroker {
             {},
             BROKER_CLAIM_WAIT_MS,
           );
+        } else if (resumable) {
+          // The Broker that started the command is gone. Only this grant lets
+          // another one move the output; it never starts the command again.
+          resumedAt = Date.now();
+          response = await this.claimRequest(
+            `${path}:start`,
+            { payloadJson, publicationId, publicationToken },
+            BROKER_CLAIM_WAIT_MS,
+          );
         }
+        resumable = false;
         response ??= await this.pollExecution(
           path,
           BROKER_CLAIM_WAIT_MS,
@@ -1036,6 +1048,8 @@ export class HostedWorkspaceBroker {
         )
       )
         throw new Error('Tool v3 execution outcome is unknown.');
+      resumable =
+        response['resumable'] === true && Date.now() - resumedAt >= 2_000;
       response = undefined;
       await delay(100);
     }

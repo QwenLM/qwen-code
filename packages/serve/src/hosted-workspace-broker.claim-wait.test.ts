@@ -35,6 +35,8 @@ let state: 'prepared' | 'executing' | 'settled';
 let slow: boolean;
 /** What a status read of a running tool answers. */
 let answers: 'settled' | 'executing';
+/** How many repeated starts it takes to replace the lost Broker of a tool. */
+let resumable: number;
 
 const elapsed = () => Date.now() - begun;
 const reachedCount = (stage: Stage) =>
@@ -63,7 +65,10 @@ function answer(url: URL, method: string): Response | Promise<Response> {
     );
   reached.push(stage);
   if (stage === 'prepare') state = 'prepared';
-  if (stage === 'start') state = slow ? 'executing' : 'settled';
+  if (stage === 'start' && state === 'executing') {
+    resumable--;
+    if (resumable === 0) answers = 'settled';
+  } else if (stage === 'start') state = slow ? 'executing' : 'settled';
   const cancelled = stage === 'cancel';
   if (cancelled) state = 'settled';
   else if (stage === 'status' && state === 'executing') state = answers;
@@ -75,6 +80,7 @@ function answer(url: URL, method: string): Response | Promise<Response> {
     runtimeBindingId: 'binding',
     bindingGeneration: '1',
     acknowledged: true,
+    ...(stage === 'status' && resumable > 0 ? { resumable: true } : {}),
     status: {
       state,
       ...(state === 'settled'
@@ -139,6 +145,7 @@ beforeEach(() => {
   state = 'prepared';
   slow = false;
   answers = 'settled';
+  resumable = 0;
   vi.stubGlobal(
     'fetch',
     vi.fn<typeof fetch>(async (input, init) =>
@@ -373,6 +380,20 @@ it.each(tools)('sends the cancel of %s until it arrives', async (_, call) => {
   expect(ended.value).toMatchObject({ executionStatus: 'cancelled' });
   expect(ended.at).toBeLessThan(61_000);
   expect(reachedCount('cancel')).toBe(1);
+});
+
+it('hands its grant to the next Broker of a running publication tool', async () => {
+  slow = true;
+  answers = 'executing';
+  // The first repeat finds the claim of the lost Broker still held.
+  resumable = 2;
+
+  const ended = await outcome(executeV3());
+
+  expect(ended.value).toMatchObject({ executionStatus: 'success' });
+  expect(reachedCount('start')).toBe(3);
+  expect(ended.at).toBeGreaterThanOrEqual(2_000);
+  expect(ended.at).toBeLessThan(3_000);
 });
 
 const deduplicated = [
