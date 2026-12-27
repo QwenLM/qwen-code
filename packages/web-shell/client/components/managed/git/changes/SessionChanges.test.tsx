@@ -173,12 +173,63 @@ it('keeps an in-flight download alive when only call identity changes', async ()
   expect(button(1).getAttribute('aria-disabled')).toBe('false');
 });
 
-it('shows a generic error for a malformed changes reply', async () => {
-  call.mockResolvedValueOnce({
-    operation: 'changes',
-    data: {},
-  } as unknown as Result);
+it('shows a generic error for malformed changes replies', async () => {
+  const badPayloads = [
+    {},
+    { ...changes.data, baseCommit: undefined },
+    { ...changes.data, files: [{ path: 1, status: 'A' }] },
+    { ...changes.data, files: [null] },
+  ];
+  for (const [i, data] of badPayloads.entries()) {
+    call.mockResolvedValueOnce({
+      operation: 'changes',
+      data,
+    } as unknown as Result);
+    await render(`session-${i}`);
+    expect(host.querySelector('[role=alert]')).not.toBeNull();
+    expect(button(1).getAttribute('aria-disabled')).toBe('true');
+  }
+});
+
+it('drops late list and patch rejections after Session changes', async () => {
+  let rejectPatch!: (reason: unknown) => void;
+  let rejectList!: (reason: unknown) => void;
+  call
+    .mockResolvedValueOnce(result)
+    .mockImplementationOnce(
+      () => new Promise((_, reject) => (rejectPatch = reject)),
+    )
+    .mockImplementationOnce(
+      () => new Promise((_, reject) => (rejectList = reject)),
+    )
+    .mockResolvedValueOnce({
+      operation: 'changes',
+      data: { ...changes.data, files: [] },
+    });
+  await render('one');
+  await act(async () => button(1).click());
+  await render('two');
+  await render('three');
+  await act(async () => {
+    rejectPatch(new Error('late patch secret'));
+    rejectList(new Error('late list secret'));
+  });
+  expect(host.querySelector('[role=alert]')).toBeNull();
+  expect(host.textContent).toContain('No net changes');
+  expect(host.textContent).not.toContain('secret');
+});
+
+it('deduplicates downloads triggered within the same tick', async () => {
+  call
+    .mockResolvedValueOnce(result)
+    .mockImplementation(() => new Promise(() => {}));
   await render();
-  expect(host.querySelector('[role=alert]')).not.toBeNull();
-  expect(button(1).getAttribute('aria-disabled')).toBe('true');
+  await act(async () => {
+    button(1).click();
+    button(1).click();
+    button(1).click();
+  });
+  expect(
+    call.mock.calls.filter(([request]) => request.operation === 'patch'),
+  ).toHaveLength(1);
 });

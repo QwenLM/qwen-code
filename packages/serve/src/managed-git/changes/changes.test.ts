@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { run, type Context } from './changes.js';
+import { run, withinPathLimit, type Context } from './changes.js';
 
 let dir: string;
 let ctx: Context;
@@ -249,37 +250,93 @@ it.skipIf(process.platform === 'win32')(
   },
 );
 
-it('applies the 10,000 path cap per side without doubling tracked paths', async () => {
-  const env = {
-    PATH: process.env['PATH'],
-    HOME: dir,
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
-  };
+it('applies the 10,000 path cap independently to each side', () => {
+  expect(withinPathLimit(5050, 5050)).toBe(true);
+  expect(withinPathLimit(10000, 10000)).toBe(true);
+  expect(withinPathLimit(10000, 10001)).toBe(false);
+  expect(withinPathLimit(10001, 10000)).toBe(false);
+});
+
+it('rejects more than 10,000 current visible paths', async () => {
   const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
     cwd: ctx.root,
-    env,
-    input: 'x',
+    env: {
+      PATH: process.env['PATH'],
+      HOME: dir,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    },
+    input: 'y',
     encoding: 'utf8',
   }).trim();
   const lines =
-    Array.from({ length: 5050 }, (_, i) => `100644 ${blob} 0\tmany/f${i}`).join(
-      '\n',
-    ) + '\n';
+    Array.from(
+      { length: 10001 },
+      (_, i) => `100644 ${blob} 0\textra/u${i}`,
+    ).join('\n') + '\n';
   execFileSync('git', ['update-index', '--index-info'], {
     cwd: ctx.root,
-    env,
+    env: {
+      PATH: process.env['PATH'],
+      HOME: dir,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    },
     input: lines,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
-  git('commit', '-qm', 'many entries');
-  ctx.baseCommit = git('rev-parse', 'HEAD');
-  const result = await changes();
-  expect(result.files).toHaveLength(5050);
-  expect(new Set(result.files.map((file) => file.status))).toEqual(
-    new Set(['D']),
-  );
+  await expect(changes()).rejects.toMatchObject({ status: 409 });
 });
+
+it('rejects hard-linked files until their link count is one', async () => {
+  const outsideDir = mkdtempSync(join(tmpdir(), 'g6-hard-'));
+  const outside = join(outsideDir, 'outside');
+  writeFileSync(outside, 'external bytes\n');
+  linkSync(outside, join(dir, 'hard'));
+  try {
+    await expect(changes()).rejects.toMatchObject({ status: 409 });
+  } finally {
+    rmSync(outsideDir, { recursive: true, force: true });
+  }
+  expect((await changes()).files).toEqual([{ path: 'hard', status: 'A' }]);
+});
+
+it.skipIf(process.platform === 'win32')(
+  'rejects a patch when workspace bytes change during the export itself',
+  async () => {
+    write('edited', 'first-version\n');
+    const snapshot = (await changes()).snapshot;
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], {
+      encoding: 'utf8',
+    }).trim();
+    const bin = mkdtempSync(join(tmpdir(), 'g6-drift-bin-'));
+    writeFileSync(
+      join(bin, 'git'),
+      [
+        '#!/bin/sh',
+        'for arg do',
+        '  if [ "$arg" = --name-status ]; then',
+        `    printf 'mutated-during-export\\n' > ${JSON.stringify(join(dir, 'edited'))}`,
+        '    break',
+        '  fi',
+        'done',
+        `exec "${realGit}" "$@"`,
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+    const originalPath = process.env['PATH'];
+    process.env['PATH'] = `${bin}:${originalPath}`;
+    try {
+      await expect(patch(snapshot)).rejects.toMatchObject({ status: 409 });
+      expect(readFileSync(join(dir, 'edited'), 'utf8')).toBe(
+        'mutated-during-export\n',
+      );
+    } finally {
+      process.env['PATH'] = originalPath;
+      rmSync(bin, { recursive: true, force: true });
+    }
+  },
+);
 
 it.skipIf(process.platform === 'win32')(
   'fails closed rather than omitting an unsafe untracked path from export',

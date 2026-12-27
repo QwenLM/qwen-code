@@ -42,6 +42,10 @@ export type Output =
 const limit = 16 * 1024 * 1024;
 const replyLimit = 2 * 1024 * 1024;
 
+export function withinPathLimit(treePaths: number, currentPaths: number) {
+  return treePaths <= 10000 && currentPaths <= 10000;
+}
+
 export class PatchTooLarge extends Error {
   readonly status = 409;
 
@@ -210,7 +214,7 @@ async function inspect(
     const tree = names(await git(['ls-tree', '-rz', baseCommit])).filter(
       visibleEntry,
     );
-    if (tree.length > 10000 || paths.size > 10000) unavailable();
+    if (!withinPathLimit(tree.length, paths.size)) unavailable();
     const digest = createHash('sha256').update(
       JSON.stringify([scopeVersion, baseCommit, identity, index, others]),
     );

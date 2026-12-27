@@ -27,12 +27,14 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
   const [refresh, setRefresh] = useState(0);
   const [controller, setController] = useState<AbortController>();
   const callRef = useRef(call);
+  const downloadToken = useRef<symbol | null>(null);
   useLayoutEffect(() => {
     callRef.current = call;
   }, [call]);
   useLayoutEffect(() => {
     const request = new AbortController();
     const { signal } = request;
+    downloadToken.current = null;
     setController(request);
     setData(undefined);
     setError(false);
@@ -63,7 +65,10 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
       .finally(() => {
         if (!signal.aborted) setPending(false);
       });
-    return () => request.abort();
+    return () => {
+      downloadToken.current = null;
+      request.abort();
+    };
   }, [sessionId, refresh]);
 
   const binary = data?.files.some((file) => file.status === 'binary');
@@ -72,7 +77,10 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
   );
 
   async function download() {
-    if (!controller || !data || downloadDisabled) return;
+    if (!controller || !data || downloadDisabled || downloadToken.current)
+      return;
+    const token = Symbol();
+    downloadToken.current = token;
     const { signal } = controller;
     setExportError(false);
     setPending(true);
@@ -104,6 +112,7 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
     } catch {
       if (!signal.aborted) setExportError(true);
     } finally {
+      if (downloadToken.current === token) downloadToken.current = null;
       if (!signal.aborted) setPending(false);
     }
   }
