@@ -12,7 +12,9 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -416,16 +418,16 @@ class WorkspaceFileProcessTest {
         assertThat(live.exitCode()).isZero();
         assertThat(identity.exitCode()).isZero();
         assertThat(identity.stdout()).isEqualTo(live.stdout());
-        // Node on macOS adds __CF_USER_TEXT_ENCODING even with an empty environment.
-        var keysCommand = System.getProperty("os.name").startsWith("Mac")
-                ? List.of("/usr/bin/env")
-                : List.of(nodePath(), "-p", "Object.keys(process.env).join('\\n')");
-        var keysRun = HostCommandRunner.runGitIdentity(keysCommand, new byte[0]);
+        var keysRun = HostCommandRunner.runGitIdentity(
+                List.of(nodePath(), "-p", "Object.keys(process.env).sort().join(',')"), input);
         assertThat(keysRun.exitCode()).isZero();
-        var allowedKeys = java.util.Set.of("path", "home", "systemroot");
-        for (String line : new String(keysRun.stdout(), StandardCharsets.UTF_8).lines().toList()) {
-            String key = line.split("=", 2)[0];
-            assertThat(allowedKeys.contains(key.toLowerCase(java.util.Locale.ROOT))).as("env key %s", key).isTrue();
+        var allowedKeys = Set.of("path", "home", "systemroot");
+        for (String key : new String(keysRun.stdout(), StandardCharsets.UTF_8).trim().split(",")) {
+            // CoreFoundation adds this key even to a child started with an empty environment.
+            if (System.getProperty("os.name").startsWith("Mac") && key.equals("__CF_USER_TEXT_ENCODING")) {
+                continue;
+            }
+            assertThat(allowedKeys.contains(key.toLowerCase(Locale.ROOT))).as("env key %s", key).isTrue();
         }
     }
 
