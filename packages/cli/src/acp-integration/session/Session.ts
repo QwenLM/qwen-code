@@ -11198,6 +11198,7 @@ export class Session implements SessionContext {
         status: item.status,
         kind: item.kind,
         toolUseId: item.toolUseId,
+        ...(this.disposed || this.closing ? { displayOnly: true } : {}),
         ...item.structured,
       },
     });
