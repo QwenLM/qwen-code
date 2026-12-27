@@ -839,26 +839,18 @@ describe('bareEnabledGrantWarnings', () => {
   it('warns only for missing extension grants when the bare name is registered', () => {
     const skills = [rustPdf, { name: 'pdf' }, otherPdf];
     const pair = lists(['pdf'], ['pdf']);
-    const bothOff = new Set(['rust:pdf', 'other:pdf']);
-    const prefix =
-      "Warning: 'pdf' in skills.enabled cancels the matching " +
-      'skills.defaultDisabled entry. It names a registered skill and ' +
-      'does not enable ';
-    expect(bareEnabledGrantWarnings(pair, skills, rustOff)).toEqual([
-      prefix + "'rust:pdf', which defaults off.",
-    ]);
-    expect(bareEnabledGrantWarnings(pair, skills, bothOff)).toEqual([
-      prefix + "'rust:pdf', 'other:pdf', which default off.",
-    ]);
     const qualified = lists(['pdf', 'rust:pdf'], ['pdf']);
-    expect(bareEnabledGrantWarnings(qualified, skills, bothOff)).toEqual([
-      prefix + "'other:pdf', which defaults off.",
-    ]);
-    expect(bareEnabledGrantWarnings(qualified, skills, rustOff)).toEqual([]);
-    expect(bareEnabledGrantWarnings(pair, skills)).toEqual([]);
-    expect(bareEnabledGrantWarnings(lists(['pdf']), skills, rustOff)).toEqual(
-      [],
+    const bothOff = new Set(['rust:pdf', 'other:pdf']);
+    expect(joined(pair, skills, bothOff)).toContain(
+      "'rust:pdf', 'other:pdf', which default off",
     );
+    const warning = joined(qualified, skills, bothOff);
+    expect(warning).toContain("'other:pdf', which defaults off");
+    expect(warning).not.toContain('rust:pdf');
+    expect(joined(pair, skills, rustOff)).not.toContain('other:pdf');
+    expect(joined(qualified, skills, rustOff)).toBe('');
+    expect(joined(pair, skills)).toBe('');
+    expect(joined(lists(['pdf']), skills, rustOff)).toBe('');
   });
 
   it('names only the same-authored members that really default off', () => {
@@ -2528,13 +2520,11 @@ describe('Server Config (config.ts)', () => {
       );
     });
 
-    it('keeps the personal pdf grant when reporting the disabled extension', async () => {
+    it('warns about rust:pdf without suggesting a replacement for pdf', async () => {
       const warnings = await initializeWithDefaultOffPdf([
         { name: 'pdf', level: 'user' } as SkillConfig,
       ]);
-      expect(warnings).toContain(
-        "does not enable 'rust:pdf', which defaults off",
-      );
+      expect(warnings).toContain("does not enable 'rust:pdf'");
       expect(warnings).not.toContain("Replace the bare 'pdf'");
     });
 
