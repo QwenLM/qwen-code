@@ -101,9 +101,19 @@ describe('standalone managed GitHub identity worker', () => {
     const initial = success();
     git('remote', 'set-url', 'origin', 'git@github.com:example/project.git');
     expect(success()).toEqual(initial);
-    git('remote', 'set-url', 'origin', 'https://github.com/example/other.git');
-    expect(success()).not.toEqual(initial);
+    const other = 'https://github.com/example/other.git';
+    git('remote', 'set-url', 'origin', other);
+    const explicit = success();
+    expect(explicit).not.toEqual(initial);
     git('remote', 'set-url', 'origin', origin);
+
+    const rewrite = `url.${other}.insteadOf`;
+    git('config', '--global', rewrite, origin);
+    try {
+      expect(success()).toEqual(explicit);
+    } finally {
+      git('config', '--global', '--unset', rewrite);
+    }
     expect(success()).toEqual(initial);
     await fs.rename(path.join(repo, 'src'), path.join(repo, 'previous'));
     await fs.mkdir(path.join(repo, 'src'));

@@ -298,9 +298,16 @@ class WorkspaceFileProcessTest {
         assertThat(WorkspaceFileProcess.github(node, entry.toString(), request).get("github"))
                 .isEqualTo(Map.of("protocolVersion", 1, "kind", "ok", "key", "a".repeat(64)));
         assertThat(Files.readString(temp.resolve("called"))).isEqualTo("listIdentity");
-        Files.writeString(worker, "console.log(JSON.stringify({protocolVersion:1,ok:true,result:{github:{}}}))");
-        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
-                .isInstanceOf(RuntimeBrokerException.class);
+        for (String script : List.of("console.log('{')",
+                "console.log(JSON.stringify({protocolVersion:1,ok:true,result:{github:{}}}))",
+                "console.log(JSON.stringify({protocolVersion:1,ok:true,result:{github:{protocolVersion:1,kind:'ok',key:'xyz'}}}))")) {
+            Files.writeString(worker, script);
+            assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                        assertThat(error.getCode()).isEqualTo("workspace_files_unsupported");
+                        assertThat(error.getStatusCode()).isEqualTo(409);
+                    });
+        }
         Files.delete(worker);
         assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
                 .isInstanceOf(RuntimeBrokerException.class);

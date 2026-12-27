@@ -107,7 +107,12 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
             }
             var exchange = HostCommandRunner.runGitIdentity(List.of(node, worker.toString()), input);
             if (exchange.exitCode() == 0 && exchange.stdout().length <= 65536) {
-                var envelope = JsonCodec.parseObject(exchange.stdout(), "Workspace GitHub identity");
+                Map<String, Object> envelope;
+                try {
+                    envelope = JsonCodec.parseObject(exchange.stdout(), "Workspace GitHub identity");
+                } catch (RuntimeBrokerException failure) {
+                    throw unsupported();
+                }
                 if (envelope.size() == 3 && Boolean.TRUE.equals(envelope.get("ok"))
                         && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
                         && envelope.get("result") instanceof Map<?, ?> result && result.size() == 1
