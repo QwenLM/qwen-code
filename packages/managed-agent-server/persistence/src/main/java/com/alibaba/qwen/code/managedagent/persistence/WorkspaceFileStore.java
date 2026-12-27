@@ -43,7 +43,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -406,26 +405,17 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
                 return GitHubListResult.live(live.get(), limit);
             }
             var root = guard.fileRoot(before.binding());
-            var probed = new AtomicBoolean();
-            Supplier<String> local = () -> listIdentityKey(root, before, probed);
             Runnable verify = () -> {
                 requirePreviewScope(tenant, actor, locator, before, root);
                 if (!credential.equals(credentials.get())) {
                     throw changed();
                 }
             };
-            try {
-                return lists.read(owner, options, before.revision(), credential.generation(), local, verify,
-                        () -> localGitHub(root, before.binding(), null, Map.of("protocolVersion", 1, "operation", "listVerified", "auth",
-                                Map.of("mode", "token", "token", credential.token(), "host", "github.com"))), () -> GitHubListResult.live(live.get(), limit));
-            } catch (RuntimeException failure) {
-                // Only an executed probe failure falls back; probe-lane saturation or cancellation fails fast.
-                boolean busyLane = failure instanceof ManagedAgentException e && "workspace_files_busy".equals(e.getCode());
-                if (!probed.get() && !busyLane && !Thread.currentThread().isInterrupted()) {
-                    return GitHubListResult.live(live.get(), limit);
-                }
-                throw failure;
-            }
+            return lists.read(owner, options, before.revision(), credential.generation(),
+                    () -> listIdentityKey(root, before), verify,
+                    () -> localGitHub(root, before.binding(), null, Map.of("protocolVersion", 1, "operation", "listVerified",
+                            "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com"))),
+                    () -> GitHubListResult.live(live.get(), limit));
         });
     }
 
@@ -494,29 +484,34 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             throw new ManagedAgentException(503, "workspace_files_busy", "GitHub identity probe is busy; try again.");
         }
         try {
-            var result = localGitHub(root, scope.binding(), null, Map.of("protocolVersion", 1, "operation", "listIdentity"));
+            var result = probeGitHubIdentity(root, scope);
             if (result.get("github") instanceof Map<?, ?> identity && "ok".equals(identity.get("kind"))
                     && identity.get("key") instanceof String key && key.matches("[0-9a-f]{64}")) {
                 return key;
             }
             throw unavailable();
+        } finally {
+            previewProbes.release();
+        }
+    }
+
+    private Map<String, Object> probeGitHubIdentity(Map<String, String> root, Scope scope) {
+        try {
+            return localGitHub(root, scope.binding(), null, Map.of("protocolVersion", 1, "operation", "listIdentity"));
         } catch (RuntimeBrokerException failure) {
             // listIdentity reserves the retryable 503 for two different keys in a single probe.
             if (failure.getStatusCode() == 503 && failure.isRetryable() && "workspace_github_unavailable".equals(failure.getCode())) {
                 throw changed();
             }
             throw failure;
-        } finally {
-            previewProbes.release();
         }
     }
 
-    private String listIdentityKey(Map<String, String> root, Scope scope, AtomicBoolean probed) {
-        var result = localGitHub(root, scope.binding(), null, Map.of("protocolVersion", 1, "operation", "listIdentity"));
+    private String listIdentityKey(Map<String, String> root, Scope scope) {
+        var result = probeGitHubIdentity(root, scope);
         if (result.size() == 1 && result.get("github") instanceof Map<?, ?> i && i.size() == 3
                 && Integer.valueOf(1).equals(i.get("protocolVersion")) && "ok".equals(i.get("kind"))
                 && i.get("key") instanceof String key && key.matches("[0-9a-f]{64}")) {
-            probed.set(true);
             return key;
         }
         throw changed();

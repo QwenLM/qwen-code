@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExe
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -101,7 +102,7 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
     Map<String, Object> read(Owner owner, ListOptions options, String revision, String generation,
             Supplier<String> local, Runnable verify, Supplier<Map<String, Object>> fetch,
             Supplier<Map<String, Object>> live) {
-        String git;
+        String git = null;
         try {
             git = identity(local);
             verify.run();
@@ -110,6 +111,10 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
                 synchronized (this) {
                     invalidate(k -> k.owner().equals(owner) && k.scope().revision().equals(revision)
                             && k.scope().credentialGeneration().equals(generation));
+                }
+                // Only an unavailable initial probe can fall back. A changed identity rejects the request.
+                if (git == null && failure instanceof RuntimeBrokerException) {
+                    return live.get();
                 }
             }
             throw failure;
@@ -139,7 +144,7 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
         try {
             Entry entry = flight.task.get();
             if (!leader) {
-                if (entry == null || !entry.result().reusable()) {
+                if (!entry.result().reusable()) {
                     // Non-reusable rows belong only to the initiator; each waiter runs its own live read.
                     Map<String, Object> uncached = live.get();
                     if (!git.equals(identity(local))) {
@@ -163,13 +168,13 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
                 }
             }
             synchronized (this) {
-                if (entry != null && !entry.result().reusable() && leader) {
+                if (!entry.result().reusable() && leader) {
                     if (!flights.remove(key, flight) || Thread.currentThread().isInterrupted()) {
                         throw unavailable();
                     }
                     return entry.result().data();
                 }
-                if (entry == null || current(key) != entry) {
+                if (current(key) != entry) {
                     throw unavailable();
                 }
                 return response(key, entry, true, flight.timeout, options);
@@ -283,14 +288,12 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
         }
         if (result.data() == null) {
             Entry entry = current(key);
-            if (flight.proof != null && (entry == null || !flight.proof.equals(entry.result().proof()))) {
+            if (entry == null || flight.proof != null && !flight.proof.equals(entry.result().proof())) {
                 evict(key);
                 throw unavailable();
             }
-            if (entry != null) {
-                cooldown.put(key, clock.getAsLong() + TimeUnit.SECONDS.toNanos(30));
-                flight.timeout = true;
-            }
+            cooldown.put(key, clock.getAsLong() + TimeUnit.SECONDS.toNanos(30));
+            flight.timeout = true;
             return entry;
         }
         evict(key);

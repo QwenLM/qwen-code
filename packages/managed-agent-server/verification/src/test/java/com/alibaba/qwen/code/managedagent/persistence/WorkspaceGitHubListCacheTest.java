@@ -109,6 +109,36 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void coldTimeoutFailsAllJoinedReadersWithoutRetryingLive() throws Exception {
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                var leader = pool.submit(() -> read(OPEN, () -> {
+                    started.countDown();
+                    await(release);
+                    return Map.of("protocolVersion", 1, "kind", "listTimeout", "gitIdentity", GIT);
+                }));
+                await(started);
+                var follower = pool.submit(this::open);
+                waitUntil(() -> joinedFollowers(cache), 1);
+                release.countDown();
+                for (var reader : List.of(leader, follower)) {
+                    assertThatThrownBy(() -> reader.get(5, TimeUnit.SECONDS)).cause()
+                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                                assertThat(error.getStatus()).isEqualTo(502);
+                                assertThat(error.getCode()).isEqualTo("workspace_github_unavailable");
+                            });
+                }
+                assertThat(calls.get()).isOne();
+                assertThat(liveCalls.get()).isZero();
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
     void manualTimeoutExposesCooldownOnlyOnceTheEntryIsStale() {
         String id = (String) open().get("entryId");
         seconds.set(50);
@@ -561,6 +591,26 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         }
         assertThat(probes.get()).isEqualTo(2);
         assertThat(calls.get()).isZero();
+    }
+
+    @Test
+    void unstableInitialIdentityRejectsBothVerifiedAndLiveReads() {
+        var local = mock(LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
+        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> request = call.getArgument(2);
+            assertThat(((Map<?, ?>) request.get("github")).get("operation")).isEqualTo("listIdentity");
+            throw new RuntimeBrokerException(503, "workspace_github_unavailable", "Identity changed.", true);
+        });
+        var selection = new WorkspaceSelection(workspace, ".");
+        assertThatThrownBy(() -> files.list("tenant", "actor", selection, OPEN, true, 30,
+                () -> new WorkspaceToken("test", "one"), this::liveResult))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_file_scope_changed");
+                });
+        assertThat(liveCalls.get()).isZero();
     }
 
     @Test
