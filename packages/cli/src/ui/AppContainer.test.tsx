@@ -493,6 +493,26 @@ describe('AppContainer State Management', () => {
   let mockClearPendingState: Mock;
   const mockedRestorePromptStash = vi.mocked(restorePromptStash);
 
+  const renderWorktreeNotice = async (mockQueueMessage: Mock) => {
+    const startupNoticeSpy = vi
+      .spyOn(mockConfig, 'consumePendingStartupWorktreeNotice')
+      .mockReturnValue('The resumed session ran in worktree /tmp/wt-1.');
+    mockedUseMessageQueue.mockReturnValue({
+      ...mockedUseMessageQueue(),
+      addMessage: mockQueueMessage,
+    });
+    render(
+      <AppContainer
+        config={mockConfig}
+        settings={mockSettings}
+        version="1.0.0"
+        initializationResult={mockInitResult}
+      />,
+    );
+    await flushConfigInitialization();
+    expect(startupNoticeSpy).toHaveBeenCalled();
+  };
+
   // Shared helper to extract AppContainer's global keypress handler
   // (handleGlobalKeypress) from the useKeypress mock. The handler stringifies
   // to include TOGGLE_THINKING_EXPANDED, so that token is the stable
@@ -4315,43 +4335,7 @@ describe('AppContainer State Management', () => {
     // needs the same shell-mode guard as the recovered-agents notice.
     it('keeps the worktree reminder across shell mode and consumes it once in the same session', async () => {
       const mockQueueMessage = vi.fn();
-      const startupNoticeSpy = vi
-        .spyOn(mockConfig, 'consumePendingStartupWorktreeNotice')
-        .mockReturnValue('The resumed session ran in worktree /tmp/wt-1.');
-      mockedUseLlmStream.mockReturnValue({
-        streamingState: 'idle',
-        submitQuery: vi.fn(),
-        initError: null,
-        pendingHistoryItems: [],
-        thought: null,
-        cancelOngoingRequest: vi.fn(),
-        retryLastPrompt: vi.fn(),
-        streamingResponseLengthRef: { current: 0 },
-        isReceivingContent: false,
-      });
-      mockedUseMessageQueue.mockReturnValue({
-        removeGoalTurns: vi.fn().mockReturnValue([]),
-        messageQueue: [],
-        addMessage: mockQueueMessage,
-        clearQueue: vi.fn(),
-        getQueuedMessagesText: vi.fn().mockReturnValue(''),
-        popAllMessages: vi.fn().mockReturnValue(null),
-        drainQueue: vi.fn().mockReturnValue([]),
-        popNextTurn: vi.fn().mockReturnValue(null),
-      });
-
-      render(
-        <AppContainer
-          config={mockConfig}
-          settings={mockSettings}
-          version="1.0.0"
-          initializationResult={mockInitResult}
-        />,
-      );
-      // The startup effect arms pendingWorktreeNoticeRef from the consumed
-      // one-shot Config notice; wait for it before submitting.
-      await flushConfigInitialization();
-      expect(startupNoticeSpy).toHaveBeenCalled();
+      await renderWorktreeNotice(mockQueueMessage);
 
       act(() => {
         capturedUIActions.setShellModeActive(true);
@@ -4402,41 +4386,7 @@ describe('AppContainer State Management', () => {
       const sessionSpy = vi
         .spyOn(mockConfig, 'getSessionId')
         .mockReturnValue('session-a');
-      const startupNoticeSpy = vi
-        .spyOn(mockConfig, 'consumePendingStartupWorktreeNotice')
-        .mockReturnValue('The resumed session ran in worktree /tmp/wt-1.');
-      mockedUseLlmStream.mockReturnValue({
-        streamingState: 'idle',
-        submitQuery: vi.fn(),
-        initError: null,
-        pendingHistoryItems: [],
-        thought: null,
-        cancelOngoingRequest: vi.fn(),
-        retryLastPrompt: vi.fn(),
-        streamingResponseLengthRef: { current: 0 },
-        isReceivingContent: false,
-      });
-      mockedUseMessageQueue.mockReturnValue({
-        removeGoalTurns: vi.fn().mockReturnValue([]),
-        messageQueue: [],
-        addMessage: mockQueueMessage,
-        clearQueue: vi.fn(),
-        getQueuedMessagesText: vi.fn().mockReturnValue(''),
-        popAllMessages: vi.fn().mockReturnValue(null),
-        drainQueue: vi.fn().mockReturnValue([]),
-        popNextTurn: vi.fn().mockReturnValue(null),
-      });
-
-      render(
-        <AppContainer
-          config={mockConfig}
-          settings={mockSettings}
-          version="1.0.0"
-          initializationResult={mockInitResult}
-        />,
-      );
-      await flushConfigInitialization();
-      expect(startupNoticeSpy).toHaveBeenCalled();
+      await renderWorktreeNotice(mockQueueMessage);
 
       // /clear and /branch switch to a new session id without remounting;
       // the still-armed notice must not prefix the first prompt of the new session.
@@ -4452,7 +4402,6 @@ describe('AppContainer State Management', () => {
         'fresh prompt',
         false,
       );
-      sessionSpy.mockRestore();
     });
 
     it('preserves unchanged queue provenance across the input clear before submit', () => {
