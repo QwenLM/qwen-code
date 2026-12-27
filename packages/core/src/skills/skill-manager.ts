@@ -630,7 +630,9 @@ export class SkillManager {
       return this.hasAutofixPrWatch();
     }
     if (isBundledAutofixCi(skill)) {
-      return (callerConfig ?? this.config).isAutofixCiSessionActive() === true;
+      return (
+        (callerConfig ?? this.config).isAutofixCiSessionActive?.() === true
+      );
     }
     if (!skill.paths || skill.paths.length === 0) return true;
     return this.activationRegistry?.isActivated(skill.name) ?? false;

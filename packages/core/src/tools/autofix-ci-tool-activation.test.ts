@@ -112,6 +112,10 @@ describe('autofix_ci on-demand tool activation', () => {
     const off = { isAutofixCiSessionActive: () => false } as unknown as Config;
     expect(config.getSkillManager()!.isSkillActive(skill(), config)).toBe(true);
     expect(config.getSkillManager()!.isSkillActive(skill(), off)).toBe(false);
+    const legacy = {} as unknown as Config;
+    expect(config.getSkillManager()!.isSkillActive(skill(), legacy)).toBe(
+      false,
+    );
     const failingConfig = {
       getHookSystem: () => undefined,
       getSessionId: () => 's',

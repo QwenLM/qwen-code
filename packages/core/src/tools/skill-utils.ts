@@ -337,7 +337,8 @@ export async function collectAvailableSkillEntries(
   skillManager: SkillManager,
   config: Config,
 ): Promise<CollectedAvailableSkills> {
-  const readAutofixCiActive = () => config.isAutofixCiSessionActive() === true;
+  const readAutofixCiActive = () =>
+    config.isAutofixCiSessionActive?.() === true;
   const autofixCiActive = readAutofixCiActive();
   const cached = collectCache.get(skillManager);
   if (
@@ -922,7 +923,7 @@ export async function applySkillSideEffects(
     } catch (error) {
       throw new AutofixCiActivationError(error);
     }
-    if (!config.isAutofixCiSessionActive()) {
+    if (!config.isAutofixCiSessionActive?.()) {
       return;
     }
   }
