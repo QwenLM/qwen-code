@@ -90,15 +90,12 @@ function hasVerifiableInode(ino: number): boolean {
   return Number(ino) !== 0;
 }
 
-/**
- * Creates and accepts the daemon's scratch root, recording its identity so
- * later requests can fail closed if the path is replaced.
- */
-export function prepareManagedScratchRoot(
+/** Check both spellings before startup creates anything or restart stops a daemon. */
+function planScratchRoot(
   input: string,
   startupWorkspaceCwds: readonly string[],
   reservedRootFor?: (candidate: string) => string | undefined,
-): ManagedScratchRoot {
+) {
   const checkLocation = (candidate: string) => {
     const reserved = reservedRootFor?.(candidate);
     if (reserved !== undefined) {
@@ -123,8 +120,13 @@ export function prepareManagedScratchRoot(
   checkLocation(root);
   const projected = realpathNearestExisting(root);
   if (!isSamePath(projected, root)) checkLocation(projected);
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  const before = lstatSync(root);
+  return { root, checkLocation };
+}
+
+function inspectScratchRoot(
+  { root, checkLocation }: ReturnType<typeof planScratchRoot>,
+  before: Stats,
+): ManagedScratchRoot {
   validateRootStats(before);
   const canonicalRoot = realpathSync.native(root);
   const after = lstatSync(canonicalRoot);
@@ -145,12 +147,18 @@ export function prepareManagedScratchRoot(
   };
 }
 
-/** Validate an operator-supplied root before the daemon opens a listener. */
-export function prepareExplicitScratchRoot(
+/** Create a private directory and record its identity for later requests. */
+export function prepareManagedScratchRoot(
   input: string,
   startupWorkspaceCwds: readonly string[],
-  reservedRootFor: (candidate: string) => string | undefined,
+  reservedRootFor?: (candidate: string) => string | undefined,
 ): ManagedScratchRoot {
+  const plan = planScratchRoot(input, startupWorkspaceCwds, reservedRootFor);
+  mkdirSync(plan.root, { recursive: true, mode: 0o700 });
+  return inspectScratchRoot(plan, lstatSync(plan.root));
+}
+
+function validateExplicitPath(input: string): void {
   if (
     typeof input !== 'string' ||
     !isFullyQualifiedPath(input) ||
@@ -160,6 +168,27 @@ export function prepareExplicitScratchRoot(
       'Invalid --scratch-root: expected a fully qualified absolute path without NUL.',
     );
   }
+}
+
+/** Read-only preflight. Only the replacement daemon may create a missing root. */
+export function validateRestartScratchRoot(
+  input: string,
+  startupWorkspaceCwds: readonly string[],
+  reservedRootFor: (candidate: string) => string | undefined,
+): void {
+  validateExplicitPath(input);
+  const plan = planScratchRoot(input, startupWorkspaceCwds, reservedRootFor);
+  const before = lstatSync(plan.root, { throwIfNoEntry: false });
+  if (before) inspectScratchRoot(plan, before);
+}
+
+/** Validate an operator-supplied root before the daemon opens a listener. */
+export function prepareExplicitScratchRoot(
+  input: string,
+  startupWorkspaceCwds: readonly string[],
+  reservedRootFor: (candidate: string) => string | undefined,
+): ManagedScratchRoot {
+  validateExplicitPath(input);
   try {
     return prepareManagedScratchRoot(
       input,

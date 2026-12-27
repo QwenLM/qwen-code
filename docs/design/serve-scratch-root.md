@@ -29,8 +29,11 @@ existing behavior of disabling scratch creation if that default is unavailable.
 
 ## Lifetime and history
 
-Record the canonical path only for an explicit override. A local
-`qwen daemon restart` passes that path back to the new process for validation.
+Record the canonical path only for an explicit override. Before stopping a
+local daemon, `qwen daemon restart` checks the path against Conversations and
+the replayed startup workspaces and validates any existing directory. This check
+is read-only. The replacement process repeats validation and creates a missing
+directory. This applies to both ordinary and combined local deployments.
 A record without the optional field keeps the original default behavior.
 
 Check the accepted root's identity again before creating a scratch directory.

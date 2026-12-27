@@ -22,17 +22,22 @@ import {
   isManagedScratchChild,
   isScratchRootCompatible,
   prepareManagedScratchRoot,
+  validateRestartScratchRoot,
 } from './managed-scratch-workspace.js';
 
-// Lets a test pose as a volume that exposes no inode numbers: lstatSync
-// reports ino 0 while enabled, everything else delegates to the real thing.
-const inoZeroVolume = vi.hoisted(() => ({ enabled: false }));
+// Simulate unavailable inode numbers and a change of ownership while
+// keeping the real filesystem and process credentials intact.
+const volume = vi.hoisted(() => ({ noInodes: false, otherOwner: false }));
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
-  const lstatSync = ((filePath: string) => {
-    const stats = actual.lstatSync(filePath);
-    if (inoZeroVolume.enabled) stats.ino = 0;
+  const lstatSync = ((
+    filePath: string,
+    options?: { throwIfNoEntry?: boolean },
+  ) => {
+    const stats = actual.lstatSync(filePath, options);
+    if (stats && volume.noInodes) stats.ino = 0;
+    if (stats && volume.otherOwner) stats.uid += 1;
     return stats;
   }) as typeof actual.lstatSync;
   return { ...actual, lstatSync, default: { ...actual, lstatSync } };
@@ -126,6 +131,35 @@ describe('managed scratch workspace boundary', () => {
     );
   });
 
+  it('checks a missing restart root without creating it', async () => {
+    const parent = await mkdtemp(join(realpathSync.native(tmpdir()), 'qws-'));
+    cleanup.push(parent);
+    const root = join(parent, 'missing', 'scratch');
+    validateRestartScratchRoot(root, [], () => undefined);
+    await expect(lstat(join(parent, 'missing'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'checks the owner and permissions again at restart',
+    async () => {
+      const root = await mkdtemp(join(realpathSync.native(tmpdir()), 'qws-'));
+      cleanup.push(root);
+      const check = () => validateRestartScratchRoot(root, [], () => undefined);
+      expect(check).not.toThrow();
+      await chmod(root, 0o755);
+      expect(check).toThrow(/only to its owner/);
+      await chmod(root, 0o700);
+      volume.otherOwner = true;
+      try {
+        expect(check).toThrow(/owned by the daemon user/);
+      } finally {
+        volume.otherOwner = false;
+      }
+    },
+  );
+
   it('rejects a root that conflicts with a startup workspace', async () => {
     const parent = await mkdtemp(join(realpathSync.native(tmpdir()), 'qws-'));
     cleanup.push(parent);
@@ -143,13 +177,13 @@ describe('managed scratch workspace boundary', () => {
     cleanup.push(parent);
     const rootPath = join(parent, 'root');
     await mkdir(rootPath, { mode: 0o700 });
-    inoZeroVolume.enabled = true;
+    volume.noInodes = true;
     try {
       expect(() => prepareManagedScratchRoot(rootPath, [])).toThrow(
         /cannot be verified/,
       );
     } finally {
-      inoZeroVolume.enabled = false;
+      volume.noInodes = false;
     }
   });
 

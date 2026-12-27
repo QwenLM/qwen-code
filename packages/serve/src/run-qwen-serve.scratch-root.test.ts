@@ -115,9 +115,17 @@ describe('runQwenServe scratch root configuration', () => {
       fs.mkdirSync(home);
       vi.stubEnv('QWEN_HOME', path.join(home, '.qwen'));
       const defaultRoot = path.join(home, '.qwen', 'scratch-workspaces');
-      const selected = path.join(temporary, 'separate scratch');
+      const storage = path.join(temporary, 'storage');
+      const selected = path.join(storage, 'separate scratch');
       const root = source === 'explicit' ? selected : defaultRoot;
-      const running = await start(source === 'explicit' ? selected : undefined);
+      // Record the actual target, even when the caller uses a symlinked parent.
+      const alias = path.join(temporary, 'alias');
+      const viaAlias = path.join(alias, 'separate scratch');
+      if (source === 'explicit') {
+        fs.mkdirSync(storage);
+        fs.symlinkSync(storage, alias, 'junction');
+      }
+      const running = await start(source === 'explicit' ? viaAlias : undefined);
       const port = Number(new URL(running.url).port);
       const discovery = readDaemonDiscoveries().entries.find(
         (entry) => entry.record.port === port,
@@ -126,6 +134,9 @@ describe('runQwenServe scratch root configuration', () => {
       expect(discovery?.record.scratchRoot).toBe(
         source === 'explicit' ? fs.realpathSync.native(selected) : undefined,
       );
+      if (source === 'explicit') {
+        expect(discovery?.record.scratchRoot).not.toBe(viaAlias);
+      }
       const register = registerWorkspace(running);
       const existing = await register({ cwd: home });
       expect(existing.status).toBe(source === 'explicit' ? 201 : 409);

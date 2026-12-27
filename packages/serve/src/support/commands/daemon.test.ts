@@ -660,6 +660,49 @@ describe('qwen daemon command', () => {
         );
       });
 
+      it.each(['symlink', 'file', 'reserved', 'workspace', 'managed'])(
+        'keeps the daemon running when the recorded scratch root is invalid (%s)',
+        async (kind) => {
+          const dir = await fsp.mkdtemp(
+            path.join(os.tmpdir(), 'qwen-restart-'),
+          );
+          try {
+            const parent = path.join(dir, 'storage');
+            await fsp.mkdir(parent);
+            const root = path.join(parent, 'scratch');
+            const project = path.join(dir, 'project');
+            if (kind !== 'workspace') await fsp.mkdir(project);
+            if (kind === 'symlink' || kind === 'managed') {
+              const target = path.join(dir, 'target');
+              await fsp.mkdir(target, { mode: 0o700 });
+              await fsp.symlink(target, root, 'junction');
+            } else if (kind === 'file') {
+              await fsp.writeFile(root, '');
+            } else if (kind === 'workspace') {
+              // The old workspace now points at an ancestor of the root.
+              await fsp.symlink(parent, project, 'junction');
+            }
+            const record = recorded({
+              scratchRoot: root,
+              conversationsDir: kind === 'reserved' ? dir : undefined,
+              startupWorkspaces: [project],
+              managedLocal:
+                kind === 'managed'
+                  ? { enabled: true, dataDirectory: dir }
+                  : undefined,
+            });
+            const h = harness({
+              validateManagedDatabase: vi.fn(async () => undefined),
+            });
+            await expect(restart(h, record)).resolves.toBe(1);
+            expect(h.run).not.toHaveBeenCalled();
+            expect(h.output()).toMatch(/cannot restart: .*scratch root/i);
+          } finally {
+            await fsp.rm(dir, { recursive: true, force: true });
+          }
+        },
+      );
+
       it('refuses before stopping when the running daemon rejects the token', async () => {
         const record = bearer();
         const h = harness({ rejectsToken: vi.fn(async () => true) });

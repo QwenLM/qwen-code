@@ -48,7 +48,10 @@ import {
   type DaemonDiscoveryManagedLocalApprovalMode,
   type DaemonDiscoveryRecord,
 } from '../../daemon-discovery.js';
-import { isFullyQualifiedPath } from '@qwen-code/settings/config/storage-paths-lite.js';
+import {
+  isFullyQualifiedPath,
+  readEnvironmentVariable,
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isLoopbackBind } from '../../loopback-binds.js';
 import {
   ignoreBrokenPipe,
@@ -2133,8 +2136,8 @@ export async function runDaemonRestart(
     );
     return 1;
   }
-  if (record.managedLocal?.enabled) {
-    try {
+  try {
+    if (record.managedLocal?.enabled) {
       await (
         deps.validateManagedDatabase ??
         defaultRestartDeps.validateManagedDatabase!
@@ -2158,14 +2161,42 @@ export async function runDaemonRestart(
           }
         }
       }
-    } catch (error) {
-      writeStderrLine(
-        `qwen daemon: cannot restart: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-      return 1;
     }
+    // Both legacy and dual-track launches replay an explicit scratch root.
+    // Recheck the paths after all potentially slow token and database probes.
+    if (!record.managedLocal?.managedOnly && record.scratchRoot !== undefined) {
+      const { validateRestartScratchRoot } = await import(
+        '../../managed-scratch-workspace.js'
+      );
+      const { ConversationWorkspace } = await import(
+        '../../conversations/conversation-workspace.js'
+      );
+      const { canonicalizePathIfPresent, isReservedConversationWorkspacePath } =
+        await import('../../serve-option-validation.js');
+      const { rootPath } = new ConversationWorkspace({
+        rootPath:
+          record.conversationsDir ??
+          readEnvironmentVariable(
+            plan.env ?? process.env,
+            'QWEN_CONVERSATIONS_DIR',
+          ),
+      });
+      validateRestartScratchRoot(
+        record.scratchRoot,
+        (plan.workspaces ?? []).map(canonicalizePathIfPresent),
+        (candidate) =>
+          isReservedConversationWorkspacePath(candidate, rootPath)
+            ? rootPath
+            : undefined,
+      );
+    }
+  } catch (error) {
+    writeStderrLine(
+      `qwen daemon: cannot restart: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return 1;
   }
 
   // Preserve an opted-in persisted token across the instance change. The
