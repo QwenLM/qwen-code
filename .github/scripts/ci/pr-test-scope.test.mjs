@@ -5,6 +5,8 @@
  */
 
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -13,8 +15,115 @@ import { classifyPrTestScope } from './pr-test-scope.mjs';
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const mod = (filename) => ({ status: 'modified', filename });
 
+const DEFAULT_FIXTURE_WORKSPACES = {
+  'packages/core': {
+    name: '@qwen-code/qwen-code-core',
+    scripts: { 'test:ci': 'vitest run' },
+  },
+  'packages/acp-protocol': {
+    name: '@qwen-code/acp-protocol',
+    scripts: { 'test:ci': 'vitest run' },
+  },
+  'packages/acp-bridge': {
+    name: '@qwen-code/acp-bridge',
+    dependencies: { '@qwen-code/acp-protocol': 'workspace:*' },
+    scripts: { 'test:ci': 'vitest run' },
+  },
+  'packages/web-shell': {
+    name: '@qwen-code/web-shell',
+    dependencies: { '@qwen-code/acp-bridge': 'workspace:*' },
+    scripts: { 'test:ci': 'vitest run' },
+  },
+  'packages/channels/gitlab': {
+    name: '@qwen-code/channel-gitlab',
+    scripts: { 'test:ci': 'vitest run' },
+  },
+  'packages/serve': {
+    name: '@qwen-code/serve',
+    dependencies: {
+      '@qwen-code/acp-bridge': 'workspace:*',
+      '@qwen-code/channel-gitlab': 'workspace:*',
+      '@qwen-code/web-shell': 'workspace:*',
+    },
+    scripts: { 'test:ci': 'vitest run' },
+  },
+  'packages/cli': {
+    name: '@qwen-code/qwen-code',
+    dependencies: {
+      '@qwen-code/qwen-code-core': 'workspace:*',
+      '@qwen-code/serve': 'workspace:*',
+    },
+    scripts: { 'test:ci': 'vitest run' },
+  },
+  'packages/qwen': {
+    name: '@qwen-code/qwen-code-next',
+    dependencies: {
+      '@qwen-code/acp-protocol': 'workspace:*',
+      '@qwen-code/serve': 'workspace:*',
+    },
+    scripts: { 'test:ci': 'vitest run' },
+  },
+  'packages/vscode-ide-companion': {
+    name: 'qwen-code-vscode-ide-companion',
+    dependencies: { '@qwen-code/qwen-code': 'workspace:*' },
+    scripts: { 'test:ci': 'vitest run' },
+  },
+  'packages/worker-gateway': {
+    name: '@qwen-code/worker-gateway',
+    scripts: { 'test:ci': 'vitest run' },
+  },
+  'packages/sdk-typescript': {
+    name: '@qwen-code/sdk-typescript',
+    scripts: { 'test:ci': 'vitest run' },
+  },
+  'integrations/external-context-mem0': {
+    name: '@qwen-code/external-context-mem0',
+    scripts: { 'test:ci': 'vitest run' },
+  },
+};
+
+function createFixtureRepo(t, overrides = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'pr-test-scope-fixture-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const manifests = { ...DEFAULT_FIXTURE_WORKSPACES };
+  for (const [dir, patch] of Object.entries(overrides)) {
+    const base = manifests[dir] ?? {};
+    manifests[dir] = {
+      ...base,
+      ...patch,
+      dependencies: {
+        ...base.dependencies,
+        ...patch.dependencies,
+      },
+      scripts: {
+        ...base.scripts,
+        ...patch.scripts,
+      },
+    };
+  }
+
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify({
+      name: 'fixture-monorepo',
+      private: true,
+      workspaces: Object.keys(manifests).sort(),
+    }),
+  );
+
+  for (const [dir, pkg] of Object.entries(manifests)) {
+    const pkgDir = join(root, dir);
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify(pkg));
+  }
+
+  return root;
+}
+
 describe('classifyPrTestScope', () => {
-  it('fails closed on empty, malformed, or truncated file listings', () => {
+  it('fails closed on empty, malformed, or truncated file listings', (t) => {
+    const root = createFixtureRepo(t);
     const expected = {
       run_ci_meta_tests: true,
       affected_workspaces: [],
@@ -23,37 +132,35 @@ describe('classifyPrTestScope', () => {
       skip_no_ak_integration: false,
       unit_test_only: false,
     };
-    assert.deepEqual(classifyPrTestScope([], REPO_ROOT), expected);
+    assert.deepEqual(classifyPrTestScope([], root), expected);
     assert.deepEqual(
-      classifyPrTestScope(
-        Array(300).fill(mod('packages/cli/src/a.ts')),
-        REPO_ROOT,
-      ),
+      classifyPrTestScope(Array(300).fill(mod('packages/cli/src/a.ts')), root),
       expected,
     );
     assert.deepEqual(
       classifyPrTestScope(
         [{ status: 'unknown', filename: 'packages/cli/src/a.ts' }],
-        REPO_ROOT,
+        root,
       ),
       expected,
     );
     assert.deepEqual(
       classifyPrTestScope(
         [{ status: 'renamed', filename: 'packages/cli/src/a.ts' }],
-        REPO_ROOT,
+        root,
       ),
       expected,
     );
   });
 
-  it('scopes packages/cli production edits to cli + vscode-ide-companion and skips CI meta-tests', () => {
+  it('scopes packages/cli production edits to cli + vscode-ide-companion and skips CI meta-tests', (t) => {
+    const root = createFixtureRepo(t);
     const scope = classifyPrTestScope(
       [
         mod('packages/cli/src/ui/App.tsx'),
         mod('docs/design/2026-12-25-ui-note.md'),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.equal(scope.run_ci_meta_tests, false);
     assert.equal(scope.unit_test_only, false);
@@ -64,10 +171,11 @@ describe('classifyPrTestScope', () => {
     ]);
   });
 
-  it('scopes packages/serve production edits to serve + cli + qwen + vscode-ide-companion', () => {
+  it('scopes packages/serve production edits to serve + cli + qwen + vscode-ide-companion', (t) => {
+    const root = createFixtureRepo(t);
     const scope = classifyPrTestScope(
       [mod('packages/serve/src/routes/sessions.ts')],
-      REPO_ROOT,
+      root,
     );
     assert.equal(scope.run_ci_meta_tests, false);
     assert.equal(scope.skip_no_ak_integration, false);
@@ -79,10 +187,11 @@ describe('classifyPrTestScope', () => {
     ]);
   });
 
-  it('scopes channel adapter edits to the adapter and its consumers without core or web-shell', () => {
+  it('scopes channel adapter edits to the adapter and its consumers without core or web-shell', (t) => {
+    const root = createFixtureRepo(t);
     const scope = classifyPrTestScope(
       [mod('packages/channels/gitlab/src/adapter.ts')],
-      REPO_ROOT,
+      root,
     );
     assert.equal(scope.run_ci_meta_tests, false);
     assert.deepEqual(scope.affected_workspaces, [
@@ -94,23 +203,25 @@ describe('classifyPrTestScope', () => {
     ]);
   });
 
-  it('skips no-AK integration for isolated non-CLI leaves like worker-gateway and node-repl', () => {
+  it('skips no-AK integration for isolated non-CLI leaves like worker-gateway', (t) => {
+    const root = createFixtureRepo(t);
     const scope = classifyPrTestScope(
       [mod('packages/worker-gateway/src/index.ts')],
-      REPO_ROOT,
+      root,
     );
     assert.equal(scope.run_ci_meta_tests, false);
     assert.equal(scope.skip_no_ak_integration, true);
     assert.deepEqual(scope.affected_workspaces, ['packages/worker-gateway']);
   });
 
-  it('fast-paths pure unit-test-only edits to only touched workspaces and skips no-AK integration', () => {
+  it('fast-paths pure unit-test-only edits to only touched workspaces and skips no-AK integration', (t) => {
+    const root = createFixtureRepo(t);
     const scope = classifyPrTestScope(
       [
         mod('packages/core/src/core/client.test.ts'),
         mod('packages/serve/src/routes/sessions.test.ts'),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.equal(scope.run_ci_meta_tests, false);
     assert.equal(scope.unit_test_only, true);
@@ -121,17 +232,19 @@ describe('classifyPrTestScope', () => {
     ]);
   });
 
-  it('keeps full unit suite for packages/core production edits while still skipping CI meta-tests', () => {
+  it('keeps full unit suite for packages/core production edits while still skipping CI meta-tests', (t) => {
+    const root = createFixtureRepo(t);
     const scope = classifyPrTestScope(
       [mod('packages/core/src/tools/shell.ts')],
-      REPO_ROOT,
+      root,
     );
     assert.equal(scope.run_ci_meta_tests, false);
     assert.deepEqual(scope.affected_workspaces, []);
     assert.equal(scope.skip_no_ak_integration, false);
   });
 
-  it('keeps CI meta-tests enabled for .github, scripts, manifests, and CI-referenced product files', () => {
+  it('keeps CI meta-tests enabled for .github, scripts, manifests, and CI-referenced product files', (t) => {
+    const root = createFixtureRepo(t);
     for (const file of [
       '.github/workflows/ci.yml',
       'scripts/build.js',
@@ -142,15 +255,16 @@ describe('classifyPrTestScope', () => {
       'packages/cli/src/commands/review/run.ts',
       'integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.js',
     ]) {
-      const scope = classifyPrTestScope([mod(file)], REPO_ROOT);
+      const scope = classifyPrTestScope([mod(file)], root);
       assert.equal(scope.run_ci_meta_tests, true, file);
     }
   });
 
-  it('breaks web-shell -> core poison via targeted extra_tests (#21848)', () => {
+  it('breaks web-shell -> core poison via targeted extra_tests (#21848)', (t) => {
+    const root = createFixtureRepo(t);
     const scope = classifyPrTestScope(
       [mod('packages/acp-bridge/src/index.ts')],
-      REPO_ROOT,
+      root,
     );
     assert.equal(scope.run_ci_meta_tests, false);
     assert.equal(scope.skip_unit_tests, false);
@@ -165,13 +279,14 @@ describe('classifyPrTestScope', () => {
     ]);
   });
 
-  it('treats non-docs test-free Markdown as inert (#22377, #22367)', () => {
+  it('treats non-docs test-free Markdown as inert (#22377, #22367)', (t) => {
+    const root = createFixtureRepo(t);
     const webShell = classifyPrTestScope(
       [
         mod('packages/web-shell/client/App.tsx'),
         mod('packages/web-shell/README.md'),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.equal(webShell.run_ci_meta_tests, false);
     assert.ok(webShell.affected_workspaces.includes('packages/web-shell'));
@@ -185,7 +300,7 @@ describe('classifyPrTestScope', () => {
         mod('packages/serve/src/routes/sessions.ts'),
         mod('deploy/kubernetes/README.md'),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.equal(serveWithDeployReadme.run_ci_meta_tests, false);
     assert.deepEqual(serveWithDeployReadme.affected_workspaces, [
@@ -201,12 +316,13 @@ describe('classifyPrTestScope', () => {
         mod('packages/cli/src/ui/App.tsx'),
         mod('docs/users/configuration/settings.md'),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.deepEqual(poisoned.affected_workspaces, []);
   });
 
-  it('scopes mixed Java + TS PRs while keeping CI meta-tests enabled', () => {
+  it('scopes mixed Java + TS PRs while keeping CI meta-tests enabled', (t) => {
+    const root = createFixtureRepo(t);
     const mixed = classifyPrTestScope(
       [
         mod('packages/serve/src/routes/sessions.ts'),
@@ -214,7 +330,7 @@ describe('classifyPrTestScope', () => {
           'packages/managed-agent-server/server/src/main/java/com/alibaba/Foo.java',
         ),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.equal(mixed.run_ci_meta_tests, true);
     assert.equal(mixed.unit_test_only, false);
@@ -234,7 +350,7 @@ describe('classifyPrTestScope', () => {
           'packages/managed-agent-server/server/src/main/java/com/alibaba/Foo.java',
         ),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.equal(mixedUnit.run_ci_meta_tests, true);
     assert.equal(mixedUnit.unit_test_only, false);
@@ -253,7 +369,7 @@ describe('classifyPrTestScope', () => {
           'packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json',
         ),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.equal(mixedOpenApi.run_ci_meta_tests, true);
     assert.deepEqual(mixedOpenApi.affected_workspaces, []);
@@ -265,29 +381,35 @@ describe('classifyPrTestScope', () => {
         mod('packages/serve/src/routes/sessions.ts'),
         mod('packages/mobile-shell/gradle/wrapper/gradle-wrapper.jar'),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.equal(mixedGradleWrapper.run_ci_meta_tests, true);
     assert.deepEqual(mixedGradleWrapper.affected_workspaces, []);
   });
 
-  it('recognizes non-src workspace test/conformance/e2e dirs (#22418)', () => {
-    // #22418: acp-protocol/conformance/initialize-request.json is recognized as
-    // a workspace file (skips CI meta-tests) and, since packages/core depends
-    // on @qwen-code/acp-protocol, reaches FULL_SUITE_TRIGGER_WORKSPACES.
+  it('recognizes non-src workspace test/conformance/e2e dirs (#22418)', (t) => {
+    const root = createFixtureRepo(t);
+    // In a graph where packages/core does not depend on acp-protocol, editing
+    // acp-protocol/conformance/ scopes to acp-protocol + its consumers without core.
     const conformance = classifyPrTestScope(
       [mod('packages/acp-protocol/conformance/initialize-request.json')],
-      REPO_ROOT,
+      root,
     );
     assert.equal(conformance.run_ci_meta_tests, false);
     assert.equal(conformance.skip_unit_tests, false);
     assert.equal(conformance.skip_no_ak_integration, false);
-    assert.deepEqual(conformance.affected_workspaces, []);
-    assert.deepEqual(conformance.extra_tests, []);
+    assert.ok(
+      conformance.affected_workspaces.includes('packages/acp-protocol'),
+    );
+    assert.ok(conformance.affected_workspaces.includes('packages/acp-bridge'));
+    assert.ok(!conformance.affected_workspaces.includes('packages/core'));
+    assert.deepEqual(conformance.extra_tests, [
+      'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+    ]);
 
     const sdkUnit = classifyPrTestScope(
       [mod('packages/sdk-typescript/test/unit/client.test.ts')],
-      REPO_ROOT,
+      root,
     );
     assert.equal(sdkUnit.unit_test_only, true);
     assert.equal(sdkUnit.skip_no_ak_integration, true);
@@ -295,7 +417,7 @@ describe('classifyPrTestScope', () => {
 
     const mem0Test = classifyPrTestScope(
       [mod('integrations/external-context-mem0/test/index.test.ts')],
-      REPO_ROOT,
+      root,
     );
     assert.equal(mem0Test.unit_test_only, true);
     assert.deepEqual(mem0Test.affected_workspaces, [
@@ -307,7 +429,7 @@ describe('classifyPrTestScope', () => {
         mod('packages/qwen/e2e/smoke.test.ts'),
         mod('packages/cli/src/ui/a.test.ts'),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.equal(qwenE2e.unit_test_only, true);
     assert.deepEqual(qwenE2e.affected_workspaces, [
@@ -316,7 +438,28 @@ describe('classifyPrTestScope', () => {
     ]);
   });
 
-  it('skips workspace unit tests for integration-tests/**-only PRs', () => {
+  it('fails closed to full unit suite when packages/core depends on packages/acp-protocol', (t) => {
+    // Mirrors PR #22572 adding @qwen-code/acp-protocol to packages/core/package.json:
+    // touching packages/acp-protocol/conformance/* reaches packages/core in the
+    // reverse-dependency closure and must fail closed to affected_workspaces: [].
+    const root = createFixtureRepo(t, {
+      'packages/core': {
+        dependencies: { '@qwen-code/acp-protocol': 'workspace:*' },
+      },
+    });
+    const scope = classifyPrTestScope(
+      [mod('packages/acp-protocol/conformance/initialize-request.json')],
+      root,
+    );
+    assert.equal(scope.run_ci_meta_tests, false);
+    assert.equal(scope.skip_unit_tests, false);
+    assert.equal(scope.skip_no_ak_integration, false);
+    assert.deepEqual(scope.affected_workspaces, []);
+    assert.deepEqual(scope.extra_tests, []);
+  });
+
+  it('skips workspace unit tests for integration-tests/**-only PRs', (t) => {
+    const root = createFixtureRepo(t);
     // All integration-tests/** edits keep run_ci_meta_tests: true so
     // scripts/tests (budget/asset/workflow suites) and HELPER_TESTS still run
     // while all workspace unit suites are skipped.
@@ -326,7 +469,7 @@ describe('classifyPrTestScope', () => {
       'integration-tests/document-export-budget.ts',
       'integration-tests/terminal-capture/capture.test.ts',
     ]) {
-      const scope = classifyPrTestScope([mod(file)], REPO_ROOT);
+      const scope = classifyPrTestScope([mod(file)], root);
       assert.deepEqual(
         scope,
         {
@@ -342,10 +485,11 @@ describe('classifyPrTestScope', () => {
     }
   });
 
-  it('skips unit tests and no-AK for web-shell E2E-only PRs', () => {
+  it('skips unit tests and no-AK for web-shell E2E-only PRs', (t) => {
+    const root = createFixtureRepo(t);
     const specOnly = classifyPrTestScope(
       [mod('packages/web-shell/client/e2e/composer.spec.ts')],
-      REPO_ROOT,
+      root,
     );
     assert.deepEqual(specOnly, {
       run_ci_meta_tests: false,
@@ -363,7 +507,7 @@ describe('classifyPrTestScope', () => {
         mod('packages/web-shell/playwright.config.ts'),
         mod('packages/web-shell/client/e2e/composer.spec.ts'),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.deepEqual(configEdit, {
       run_ci_meta_tests: true,
@@ -381,7 +525,7 @@ describe('classifyPrTestScope', () => {
       'packages/web-shell/client/e2e/visuals/screenshots.spec.ts',
       'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
     ]) {
-      const scope = classifyPrTestScope([mod(file)], REPO_ROOT);
+      const scope = classifyPrTestScope([mod(file)], root);
       assert.deepEqual(
         scope,
         {
@@ -402,7 +546,7 @@ describe('classifyPrTestScope', () => {
         mod('packages/serve/src/routes/sessions.ts'),
         mod('packages/web-shell/client/e2e/sessions.spec.ts'),
       ],
-      REPO_ROOT,
+      root,
     );
     assert.equal(servePlusE2e.skip_unit_tests, false);
     assert.equal(servePlusE2e.skip_no_ak_integration, false);
@@ -412,5 +556,48 @@ describe('classifyPrTestScope', () => {
       'packages/serve',
       'packages/vscode-ide-companion',
     ]);
+  });
+
+  it('loads the live repository workspace graph cleanly without brittle topology assumptions', () => {
+    // Structural smoke check against REPO_ROOT: verifies real workspace
+    // discovery and core invariants without hardcoding which packages are
+    // outside packages/core's dependency graph.
+    const empty = classifyPrTestScope([], REPO_ROOT);
+    assert.equal(empty.run_ci_meta_tests, true);
+    assert.deepEqual(empty.affected_workspaces, []);
+
+    const coreProd = classifyPrTestScope(
+      [mod('packages/core/src/tools/shell.ts')],
+      REPO_ROOT,
+    );
+    assert.equal(coreProd.run_ci_meta_tests, false);
+    assert.equal(coreProd.skip_unit_tests, false);
+    assert.deepEqual(coreProd.affected_workspaces, []);
+
+    const unitOnly = classifyPrTestScope(
+      [
+        mod('packages/core/src/core/client.test.ts'),
+        mod('packages/serve/src/routes/sessions.test.ts'),
+      ],
+      REPO_ROOT,
+    );
+    assert.equal(unitOnly.run_ci_meta_tests, false);
+    assert.equal(unitOnly.unit_test_only, true);
+    assert.equal(unitOnly.skip_no_ak_integration, true);
+    assert.deepEqual(unitOnly.affected_workspaces, [
+      'packages/core',
+      'packages/serve',
+    ]);
+
+    const cliProd = classifyPrTestScope(
+      [mod('packages/cli/src/ui/App.tsx')],
+      REPO_ROOT,
+    );
+    assert.equal(cliProd.run_ci_meta_tests, false);
+    assert.equal(cliProd.skip_unit_tests, false);
+    assert.equal(cliProd.skip_no_ak_integration, false);
+    if (cliProd.affected_workspaces.length > 0) {
+      assert.ok(cliProd.affected_workspaces.includes('packages/cli'));
+    }
   });
 });

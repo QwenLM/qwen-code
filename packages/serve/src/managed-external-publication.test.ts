@@ -248,6 +248,13 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     ).rejects.toThrow('admission failed');
   });
 
+  it('uses an explicitly configured publication port', async () => {
+    const { worker } = await startWorker(4097);
+    expect(worker.ready.publication?.paths).toContain(
+      '/internal/managed-runtime/v2/publication:begin',
+    );
+  });
+
   it('rejects the reserved publication port before opening the external control listener', async () => {
     await descriptor();
     const parsed = await readManagedExternalBoot(
@@ -274,7 +281,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     );
   });
 
-  async function startWorker() {
+  async function startWorker(publicationPort = 43191) {
     const original = Server.prototype.listen;
     const listen = vi
       .spyOn(Server.prototype, 'listen')
@@ -290,12 +297,14 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       undefined,
       undefined,
       4096,
+      undefined,
+      publicationPort === 43191 ? undefined : { publicationPort },
     );
     closers.push(worker.close);
     expect(listen).toHaveBeenNthCalledWith(1, 4096, '0.0.0.0');
     expect(listen).toHaveBeenNthCalledWith(
       2,
-      43191,
+      publicationPort,
       '0.0.0.0',
       expect.any(Function),
     );
@@ -1249,6 +1258,49 @@ describe.skipIf(process.platform === 'win32')(
       expect(
         proof.channels.map(({ id: channelId }: { id: string }) => channelId),
       ).toEqual([id]);
+    });
+
+    it('releases the external channel when a V3 Shell is cancelled during lazy tool loading', async () => {
+      const call = shellCall(0, 'printf never-started');
+      const base = createManagedToolSet(root, 'runtime-session-a');
+      let entered!: () => void;
+      let releaseGate!: () => void;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      const racing = createExecutor(publication, async () => ({
+        ...base,
+        tools: new Map(),
+        resolveTool: async (name) => {
+          entered();
+          await gate;
+          return base.tools.get(name);
+        },
+      }));
+      const expiresAt = Date.now() + 60_000;
+      const id = await publication!.begin(call, expiresAt, captureId);
+      const pending = racing.executeV3(call);
+      pending.catch(() => undefined);
+      await enteredPromise;
+      expect(racing.cancelV3(call.reference)).toEqual({ state: 'unknown' });
+      releaseGate();
+      const result = await pending;
+      expect(result).toMatchObject({
+        state: 'settled',
+        result: { executionStatus: 'not_started', capture: null },
+      });
+      expect(publication!.hasExecution(call.capture.executionCallId)).toBe(
+        false,
+      );
+      const stopped = await publication!.stopDrained(racing);
+      expect(stopped.state).toBe('drained');
+      if (stopped.state === 'drained') {
+        expect(stopped.receipts).toEqual([]);
+      }
+      expect(id).toBeTruthy();
     });
 
     it('keeps the channel of a started foreground Shell that exits with an error', async () => {

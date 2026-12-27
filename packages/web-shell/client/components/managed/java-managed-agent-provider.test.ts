@@ -1651,12 +1651,17 @@ describe('createJavaManagedAgentProvider', () => {
     },
   );
 
-  it('maps the session list page, sends cursor and limit, and passes through nextCursor', async () => {
+  it.each([
+    { pendingApproval: true, pendingQuestion: false },
+    { pendingApproval: false, pendingQuestion: true },
+    { pendingApproval: undefined, pendingQuestion: undefined },
+  ])('maps list pagination and attention %o in one request', async (flags) => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
       jsonResponse({
         data: [
           {
             sessionId: 'list-1',
+            ...flags,
             status: 'ACTIVE',
             createdAt: 1,
             updatedAt: 2,
@@ -1679,9 +1684,11 @@ describe('createJavaManagedAgentProvider', () => {
     });
 
     expect(page.nextCursor).toBe('cursor-2');
+    expect(fetchImpl).toHaveBeenCalledOnce();
     expect(page.sessions).toHaveLength(1);
     expect(page.sessions[0]).toEqual(
       expect.objectContaining({
+        ...flags,
         sessionId: 'list-1',
         capabilities: expect.objectContaining({ canSend: true }),
       }),
