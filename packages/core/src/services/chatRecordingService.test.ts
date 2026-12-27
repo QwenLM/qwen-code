@@ -238,6 +238,7 @@ describe('ChatRecordingService', () => {
       getProjectRoot: returns('/test/project/root'),
       getCliVersion: returns('1.0.0'),
       storage: {
+        getRuntimeBaseDir: returns('/test/project/root/.gemini'),
         getProjectTempDir: returns('/test/project/root/.gemini/tmp/hash'),
         getProjectDir: returns(
           '/test/project/root/.gemini/projects/test-project',

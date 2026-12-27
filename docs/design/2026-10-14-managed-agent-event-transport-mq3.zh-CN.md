@@ -31,7 +31,7 @@ MQ2 列出的每一行都是对着单个应用跑的：H2 数据库，Harness �
 - **拓扑。** 每个节点都加入共享的唤醒 bootstrap 组，订阅唯一的 bootstrap lite topic；也都加入共享的 owner 组，订阅自己 Harness 写入的每个 Session 的 lite topic。监听器在完成 SQL 检查与认领之后返回（客户端随即确认），加载则排进一个小线程池。
 - **生产者。** 两条线都异步发送，并捕获一切失败。唯一的重试是客户端自带的（总共三次尝试，请求超时三秒）；没有应用层重试，也没有故障期缓冲。journal 的交接在提交线程上执行；公开事件的交接把批次复制进一个 1024 批的队列，同样在提交线程上。
 - **启动。** 能力探针、发送探针、owner 消费者和 bootstrap 订阅原先只要 broker 不可达就会让 Spring 上下文启动失败；此后已在 [2026-12-12-managed-agent-event-transport-soft-degrade](2026-12-12-managed-agent-event-transport-soft-degrade.zh-CN.md)（#14249）改为 broker 不可达时软降级启动并在后台重跑两项能力探针后自动重连，而有应答但拒绝 LiteTopic、LITE 主题类型或必需 LITE 消费组的 broker 仍保持启动快速失败。
-- **时钟。** 唤醒判断与 journal writer 租约读数据库时钟。Turn 调度租约与各 relay 账本的租约用 JVM 时钟打时间戳。Turn 调度租约此后已改用数据库时间（[2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.zh-CN.md)）。
+- **时钟。** 唤醒判断与 journal writer 租约读数据库时钟。Turn 调度租约与各 relay 账本的租约用 JVM 时钟打时间戳。两者此后都已改用数据库时间（[2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.zh-CN.md)、[2026-12-22-managed-claim-database-clock](2026-12-22-managed-claim-database-clock.zh-CN.md)）。
 - **围栏。** 唤醒不携带 epoch。在每个唤醒都要过的检查（Session 存在、workspace 与 journal 一致、序号已提交、Session 与 journal 未终结）之后，过期唤醒只会被活着的 writer 或认领水位拒绝。
 
 ## 设计：门禁

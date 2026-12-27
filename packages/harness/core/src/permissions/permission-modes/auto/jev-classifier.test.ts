@@ -121,7 +121,8 @@ function classify(
   );
 }
 
-// These tests exercise JEV decisions after the rollout gate has admitted them.
+// These tests exercise non-Bash legacy JEV decisions after the rollout gate has
+// admitted them. Bash hybrid decisions are covered in auto-hybrid.test.ts.
 
 function fixture(choice: unknown = 'allow') {
   const judge = vi.fn().mockResolvedValue({
@@ -138,7 +139,7 @@ function fixture(choice: unknown = 'allow') {
   const run = () =>
     classify(auto, 
       [{ role: 'user', content: 'Run tests' }],
-      'Bash',
+      'PowerShell',
       { command: 'npm test' },
       createEmptyToolLookup(),
       signal.signal,
@@ -194,10 +195,9 @@ describe('Jev auto classifier', () => {
       f.signal.abort();
       return { answers: { permission: { type: 'choice', choice: 'allow' } } };
     });
-    expect(await f.run()).toMatchObject({
-      shouldBlock: true,
-      unavailable: true,
-    });
+    await expect(f.run()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(f.judge).toHaveBeenCalledOnce();
+    expect(f.llm).not.toHaveBeenCalled();
   });
   it('marks context overflow and missing judges unavailable', async () => {
     const f = fixture();
@@ -233,7 +233,7 @@ describe('Jev auto classifier', () => {
     }
     const result = await classify(f.auto, 
       history,
-      'Bash',
+      'PowerShell',
       { command: 'npm test' },
       createEmptyToolLookup(),
       f.signal.signal,
@@ -296,9 +296,8 @@ describe('Jev auto classifier', () => {
       f.signal.abort();
       throw new JudgmentInputTooLongError();
     });
-    const result = await f.run();
-    expect(result.route).toBe('jev');
-    expect(result.fallbackReason).toBeUndefined();
+    await expect(f.run()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(f.judge).toHaveBeenCalledOnce();
     expect(f.llm).not.toHaveBeenCalled();
   });
   it('includes the failed Jev attempt in fallback duration', async () => {
@@ -328,7 +327,7 @@ describe('Jev auto classifier', () => {
     auto.setJudgeProvider(async () => undefined, '/workspace');
     const result = await classify(auto, 
       [],
-      'Bash',
+      'PowerShell',
       { command: 'npm test' },
       createEmptyToolLookup(),
       new AbortController().signal,
@@ -341,7 +340,7 @@ describe('Jev auto classifier', () => {
     const f = fixture();
     const result = await classify(f.auto, 
       [],
-      'Bash',
+      'PowerShell',
       {},
       { get: () => ({ toAutoClassifierInput: () => '' }) },
       f.signal.signal,
@@ -651,10 +650,8 @@ describe('Jev multi-question classifier', () => {
       f.signal.abort();
       return { answers: f.answers };
     });
-    expect(await f.run()).toMatchObject({
-      shouldBlock: true,
-      unavailable: true,
-    });
+    await expect(f.run()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(f.judge).toHaveBeenCalledOnce();
     expect(f.llm).not.toHaveBeenCalled();
   });
 });

@@ -41,6 +41,65 @@ export interface ToolResultDisplayProps {
   overflowDirection?: 'top' | 'bottom';
 }
 
+const MAX_PRETTY_JSON_INPUT_CHARS = 50_000;
+const MAX_JSON_DISPLAY_CHARS_CONSTRAINED = 20_000;
+const MAX_JSON_DISPLAY_CHARS_EXPANDED = 64_000;
+const MAX_JSON_DISPLAY_LINES_CONSTRAINED = 200;
+const MAX_JSON_DISPLAY_LINES_EXPANDED = 1000;
+
+function truncateJsonDisplayText(
+  text: string,
+  maxChars: number,
+  maxLines: number,
+): string {
+  let out = text;
+  let truncatedByChars = 0;
+  if (out.length > maxChars) {
+    truncatedByChars = out.length - maxChars;
+    out = out.slice(0, maxChars);
+  }
+
+  let newlineCount = 0;
+  let cutIndex = -1;
+  for (let i = 0; i < out.length; i++) {
+    if (out.charCodeAt(i) === 10) {
+      newlineCount++;
+      if (newlineCount >= maxLines) {
+        cutIndex = i;
+        break;
+      }
+    }
+  }
+
+  if (cutIndex !== -1) {
+    let extraLines = 1;
+    for (let i = cutIndex + 1; i < text.length; i++) {
+      if (text.charCodeAt(i) === 10) extraLines++;
+    }
+    return `${out.slice(0, cutIndex)}\n… [+${extraLines} more lines]`;
+  }
+
+  if (truncatedByChars > 0) {
+    return `${out}\n… [+${truncatedByChars} chars]`;
+  }
+
+  return out;
+}
+
+function safeFormatBoundedObjectJson(
+  value: object,
+  maxChars: number,
+  maxLines: number,
+): string {
+  try {
+    const serialized = JSON.stringify(value, null, 2);
+    if (typeof serialized !== 'string') return String(value);
+    return truncateJsonDisplayText(serialized, maxChars, maxLines);
+  } catch {
+    return String(value);
+  }
+}
+
 interface FileDiffResult {
   fileDiff: string;
   fileName: string;
@@ -150,12 +209,34 @@ export const ToolResultDisplay: React.FC<ToolResultDisplayProps> = ({
     );
   }
 
+  const constrainedMainScreen = constrainHeight && !isAlternateBuffer;
+  const effectiveDiffMaxLines = constrainedMainScreen
+    ? (maxLines ?? availableHeight)
+    : undefined;
+  const effectiveMarkdownHeight = constrainedMainScreen
+    ? (maxLines ?? availableHeight)
+    : undefined;
+  const jsonMaxChars = constrainedMainScreen
+    ? MAX_JSON_DISPLAY_CHARS_CONSTRAINED
+    : MAX_JSON_DISPLAY_CHARS_EXPANDED;
+  const jsonMaxLines = constrainedMainScreen
+    ? Math.max((maxLines ?? availableHeight ?? 20) * 2, MAX_JSON_DISPLAY_LINES_CONSTRAINED)
+    : MAX_JSON_DISPLAY_LINES_EXPANDED;
+
   const renderContent = (contentData: string | object | undefined) => {
-    // Check if string content is valid JSON and pretty-print it
+    // Check if string content is valid JSON and pretty-print it (bounded to
+    // avoid expanding multi-MB JSON into tens of thousands of Ink text lines).
     const prettyJSON =
-      typeof contentData === 'string' ? tryParseJSON(contentData) : null;
+      typeof contentData === 'string' &&
+      contentData.length <= MAX_PRETTY_JSON_INPUT_CHARS
+        ? tryParseJSON(contentData)
+        : null;
     const formattedJSON = prettyJSON
-      ? JSON.stringify(prettyJSON, null, 2)
+      ? truncateJsonDisplayText(
+          JSON.stringify(prettyJSON, null, 2),
+          jsonMaxChars,
+          jsonMaxLines,
+        )
       : null;
 
     let content: React.ReactNode;
@@ -204,6 +285,7 @@ export const ToolResultDisplay: React.FC<ToolResultDisplayProps> = ({
         <MarkdownDisplay
           text={contentData}
           terminalWidth={childWidth}
+          availableTerminalHeight={effectiveMarkdownHeight}
           renderMarkdown={renderMarkdown}
           isPending={false}
         />
@@ -220,6 +302,7 @@ export const ToolResultDisplay: React.FC<ToolResultDisplayProps> = ({
           <MarkdownDisplay
             text={contentData.summary}
             terminalWidth={childWidth}
+            availableTerminalHeight={effectiveMarkdownHeight}
             renderMarkdown={renderMarkdown}
             isPending={false}
           />
@@ -242,13 +325,14 @@ export const ToolResultDisplay: React.FC<ToolResultDisplayProps> = ({
           filePath={(contentData as FileDiffResult).fileName}
           terminalWidth={childWidth}
           isNewFile={(contentData as FileDiffResult).isNewFile}
+          maxLines={effectiveDiffMaxLines}
         />
       );
     } else if (typeof contentData === 'object' && contentData !== null) {
-      // Render as JSON for other non-null objects
+      // Render bounded JSON for other non-null objects
       content = (
         <Text wrap="wrap" color={theme.text.primary}>
-          {JSON.stringify(contentData, null, 2)}
+          {safeFormatBoundedObjectJson(contentData, jsonMaxChars, jsonMaxLines)}
         </Text>
       );
     } else {

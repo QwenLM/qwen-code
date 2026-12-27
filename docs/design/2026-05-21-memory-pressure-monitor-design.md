@@ -36,8 +36,9 @@ hit, even when the process is under memory pressure.
 
 - Do not add a background polling loop.
 - Do not request explicit GC outside the `critical` level. `global.gc()` only
-  exists when Node was started with `--expose-gc`; without it the step just
-  logs and does nothing, and `QWEN_MEMORY_ENABLE_GC=0` turns it off.
+  exists when Node was started with `--expose-gc`, and Bun runtimes fall back to
+  `Bun.gc(true)`; without either hook the step just logs and does nothing, and
+  `QWEN_MEMORY_ENABLE_GC=0` turns it off.
 - Do not change prior-read enforcement semantics. Cache eviction can remove old
   metadata, but it must not weaken stale-file checks for retained entries.
 
@@ -76,11 +77,12 @@ or container OOM killer does:
 - `cleanupCooldownMs = 5000`
 - `enableExplicitGC = true`
 
-`enableExplicitGC` only has an effect when Node exposes `global.gc`. For this
-reason the production entry `scripts/cli-entry.js` relaunches the interactive
-CLI with `--expose-gc` (its bootstrap fast paths run without it);
-`scripts/start.js` and `scripts/dev.js` also pass the flag, and `qwen review`
-forwards it to the subprocess it spawns.
+`enableExplicitGC` only has an effect when a garbage-collection hook exists:
+Node's `global.gc`, or `Bun.gc` on Bun runtimes, where `--expose-gc` does not
+exist. For this reason the production entry `scripts/cli-entry.js` relaunches
+the interactive CLI with `--expose-gc` (its bootstrap fast paths run without
+it); `scripts/start.js` and `scripts/dev.js` also pass the flag, and
+`qwen review` forwards it to the subprocess it spawns.
 
 Environment overrides:
 
@@ -107,8 +109,8 @@ Pressure levels map to increasingly strong cleanup:
 - `hard` (`moderate`): evict cache entries not accessed in 30 minutes, run
   microcompaction on old tool results and media, then clear the file-read
   cache.
-- `critical` (`aggressive`): run the `hard` steps, plus `global.gc()` when
-  `enableExplicitGC` is on.
+- `critical` (`aggressive`): run the `hard` steps, plus `global.gc()` — or
+  `Bun.gc(true)` on Bun — when `enableExplicitGC` is on.
 
 The monitor intentionally does not trigger model-involving summarizing
 compaction. That kind of compaction calls the model backend and rewrites

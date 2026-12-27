@@ -16,6 +16,7 @@ const LANGUAGES: readonly WebShellLanguage[] = [
   'zh-TW',
   'ru',
   'ar',
+  'ja',
 ];
 
 describe('autofix-pr-command-i18n', () => {

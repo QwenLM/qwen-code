@@ -80,6 +80,12 @@ abstract class DelegatingToolExecutionRepository
     }
 
     @Override
+    public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected,
+            String evidenceId, Instant time) {
+        return delegate.abandonFenced(expected, evidenceId, time);
+    }
+
+    @Override
     public ToolExecutionRecord settlePrepared(ToolExecutionRecord expected,
             Map<String, Object> result, Instant settlementTime) {
         return delegate.settlePrepared(expected, result, settlementTime);
@@ -164,8 +170,20 @@ abstract class DelegatingToolExecutionRepository
     }
 
     @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsBySession(
+            String tenantId, String harnessSessionId) {
+        return delegate.listPhaseDiagnosticsBySession(tenantId, harnessSessionId);
+    }
+
+    @Override
     public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
             String harnessSessionId, Collection<String> toolCallIds) {
         return delegate.listPhaseDiagnosticsByToolCalls(harnessSessionId, toolCallIds);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
+            String tenantId, String harnessSessionId, Collection<String> toolCallIds) {
+        return delegate.listPhaseDiagnosticsByToolCalls(tenantId, harnessSessionId, toolCallIds);
     }
 }

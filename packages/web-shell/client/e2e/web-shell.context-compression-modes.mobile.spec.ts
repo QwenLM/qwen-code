@@ -5,7 +5,7 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('mobile context ring opens a pinned popover with touch-sized compression actions @smoke', async ({
+test('mobile context ring opens a pinned popover with touch-sized compression actions', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

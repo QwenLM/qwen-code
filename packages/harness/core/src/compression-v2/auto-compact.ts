@@ -17,6 +17,7 @@ import { runLogger } from '../utils/runLogger.js';
 import { shouldExposeTokenUsage } from '../protocol/token-usage-visibility.js';
 import { coreEvents } from '../utils/events.js';
 import {
+  AUTO_COMPACT_MAX_CONSECUTIVE_RAPID_REFILLS,
   toPreCompactTrigger,
   type CompressionPipelineResult,
   type CompressionStageContext,
@@ -117,6 +118,12 @@ export async function runAutoCompactStage(
   // Only non-forced auto compaction is driven by this threshold. Manual and
   // reactive callers force compaction; forced auto calls also bypass the check.
   const isAutomaticCheck = input.trigger === 'auto' && !input.force;
+  if (
+    isAutomaticCheck &&
+    input.autoCompactTracking.turnsSinceLastAutoCompact !== undefined
+  ) {
+    input.autoCompactTracking.turnsSinceLastAutoCompact += 1;
+  }
   // Reuse the model already supplied to this threshold check. Do not resolve
   // another model, alter the compact router, or lower the real context window.
   const qcsCap = isAutomaticCheck
@@ -179,9 +186,10 @@ export async function runAutoCompactStage(
   }
 
   /**
-   * 步骤 3：设置自动压缩的阻断状态，两种情况都会阻断继续自动压缩
+   * 步骤 3：设置自动压缩的阻断状态，三种情况都会阻断继续自动压缩
    * 1. blockedReason !== undefined。只有自动压缩遇到额度耗尽、认证错误、本地错误或 Token 计数错误，才会设置它。普通网络失败不会立即阻断。
-   * 2. 当前用户请求内，自动压缩累计连续失败达到最大值，settigns.json 可以设置，默认 3 次。成功会清零；新用户请求会重新计数。
+   * 2. 当前用户请求内，自动压缩累计连续失败达到最大值，settings.json 可以设置，默认 3 次。成功会清零；新用户请求会重新计数。
+   * 3. 当前用户请求内，自动压缩在短轮次窗口内连续快速回填达到独立上限（AUTO_COMPACT_MAX_CONSECUTIVE_RAPID_REFILLS），防止高频无效重压。
    */
   const isConditionBlocked =
     input.autoCompactTracking.blockedReason !== undefined;
@@ -189,10 +197,16 @@ export async function runAutoCompactStage(
     input.trigger === 'auto' &&
     input.autoCompactTracking.consecutiveFailures >=
       config.autoCompact.maxConsecutiveFailures;
-  if (isConditionBlocked || isAutoCircuitOpen) {
+  const isRapidRefillCircuitOpen =
+    isAutomaticCheck &&
+    (input.autoCompactTracking.consecutiveRapidRefills ?? 0) >=
+      AUTO_COMPACT_MAX_CONSECUTIVE_RAPID_REFILLS;
+  if (isConditionBlocked || isAutoCircuitOpen || isRapidRefillCircuitOpen) {
     const breakerReason = input.autoCompactTracking.blockedReason
       ? `blocked_reason=${input.autoCompactTracking.blockedReason}`
-      : `consecutive_failures=${input.autoCompactTracking.consecutiveFailures}, max_failures=${config.autoCompact.maxConsecutiveFailures}`;
+      : isRapidRefillCircuitOpen
+        ? `consecutive_rapid_refills=${input.autoCompactTracking.consecutiveRapidRefills}, max_rapid_refills=${AUTO_COMPACT_MAX_CONSECUTIVE_RAPID_REFILLS}`
+        : `consecutive_failures=${input.autoCompactTracking.consecutiveFailures}, max_failures=${config.autoCompact.maxConsecutiveFailures}`;
     const lastFailure = input.autoCompactTracking.lastFailureReason
       ? `, last_failure=${input.autoCompactTracking.lastFailureReason}`
       : '';

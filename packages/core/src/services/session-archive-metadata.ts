@@ -5,7 +5,7 @@
  */
 
 import * as crypto from 'node:crypto';
-import nodeFs, { existsSync, lstatSync } from 'node:fs';
+import nodeFs, { lstatSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -42,6 +42,32 @@ const LOCK_OPTIONS: lockfile.LockOptions = {
 };
 
 const mutationQueue = new Map<string, Promise<unknown>>();
+
+interface PendingClearRequest {
+  normalizedId: string;
+  assertCanCommit?: () => void;
+  resolve: () => void;
+  reject: (error: unknown) => void;
+  settled: boolean;
+}
+
+interface PendingClearBatch {
+  requests: PendingClearRequest[];
+  closed: boolean;
+}
+
+const pendingClearBatches = new Map<string, PendingClearBatch>();
+
+function sealPendingClearBatch(
+  queueKey: string,
+  expected?: PendingClearBatch,
+): void {
+  const existing = pendingClearBatches.get(queueKey);
+  if (!existing) return;
+  if (expected !== undefined && existing !== expected) return;
+  existing.closed = true;
+  pendingClearBatches.delete(queueKey);
+}
 
 interface LedgerFileEntry {
   generation: number;
@@ -224,9 +250,13 @@ function listLedgerFilesSync(archiveChatsDir: string): LedgerFileEntry[] {
   return sortLedgerEntries(archiveChatsDir, names);
 }
 
-function hasAnyLedgerFileSync(archiveChatsDir: string): boolean {
-  if (existsSync(archiveMetadataPath(archiveChatsDir))) return true;
-  return listLedgerFilesSync(archiveChatsDir).length > 0;
+async function hasAnyLedgerFile(archiveChatsDir: string): Promise<boolean> {
+  try {
+    await fs.access(archiveMetadataPath(archiveChatsDir));
+    return true;
+  } catch {
+    return (await listLedgerFiles(archiveChatsDir)).length > 0;
+  }
 }
 
 // Read the size captured at open in bounded chunks. A compacted ledger is
@@ -480,22 +510,29 @@ async function withLedgerLock<T>(
   }
 }
 
-function enqueueLedgerMutation<T>(
+function enqueueQueueStep<T>(
   filePath: string,
-  run: (assertCanCommit: () => void) => Promise<T>,
-  assertWriter?: () => void,
+  step: () => Promise<T>,
 ): Promise<T> {
   const key = path.resolve(filePath);
   const previous = mutationQueue.get(key) ?? Promise.resolve();
-  const next = previous
-    .catch(() => undefined)
-    .then(() => withLedgerLock(filePath, run, assertWriter));
+  const next = previous.catch(() => undefined).then(step);
   mutationQueue.set(key, next);
   const cleanup = (): void => {
     if (mutationQueue.get(key) === next) mutationQueue.delete(key);
   };
   void next.then(cleanup, cleanup);
   return next;
+}
+
+function enqueueLedgerMutation<T>(
+  filePath: string,
+  run: (assertCanCommit: () => void) => Promise<T>,
+  assertWriter?: () => void,
+): Promise<T> {
+  return enqueueQueueStep(filePath, () =>
+    withLedgerLock(filePath, run, assertWriter),
+  );
 }
 
 async function tryRestrictPermissions(filePath: string): Promise<void> {
@@ -688,6 +725,7 @@ export async function recordSessionArchived(
     throw new Error(`Invalid archivedAt timestamp: ${archivedAt}`);
   }
   const lockBasePath = archiveMetadataPath(archiveChatsDir);
+  sealPendingClearBatch(path.resolve(lockBasePath));
 
   await enqueueLedgerMutation(
     lockBasePath,
@@ -750,6 +788,100 @@ export interface ClearSessionArchivedOptions {
   assertCanCommit?: () => void;
 }
 
+async function applyClearIdsUnderLock(
+  archiveChatsDir: string,
+  getNormalizedIds: () => readonly string[],
+  assertCanCommit: () => void,
+): Promise<void> {
+  assertCanCommit();
+  const parsed = await readLedgerState(archiveChatsDir);
+  if (!parsed) return;
+  assertCanCommit();
+  const presentIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of getNormalizedIds()) {
+    if (seen.has(id) || !parsed.entries.has(id)) continue;
+    seen.add(id);
+    presentIds.push(id);
+  }
+  if (presentIds.length === 0) {
+    return;
+  }
+  const targetPath = parsed.latestFile.filePath;
+  const prefix = `${parsed.needsNewline ? '\n' : ''}${
+    parsed.unclosedSnapshot
+      ? `${JSON.stringify({ v: 1, op: 'snapshot-abort' })}\n`
+      : ''
+  }`;
+  const lines = presentIds
+    .map((id) =>
+      JSON.stringify({
+        v: 1,
+        op: 'clear',
+        sessionId: id,
+      }),
+    )
+    .join('\n');
+  const payload = `${prefix}${lines}\n`;
+  await fs.appendFile(targetPath, payload, {
+    encoding: 'utf8',
+    mode: ARCHIVE_METADATA_FILE_MODE,
+  });
+  assertCanCommit();
+  for (const id of presentIds) {
+    parsed.entries.delete(id);
+  }
+  const totalLines = parsed.totalLines + presentIds.length;
+  const byteLength = parsed.byteLength + Buffer.byteLength(payload, 'utf8');
+  if (shouldCompactLedger(totalLines, parsed.entries.size, byteLength)) {
+    await compactLedgerUnderLock(
+      archiveChatsDir,
+      parsed.files,
+      parsed.entries,
+      assertCanCommit,
+    );
+  }
+}
+
+export async function clearSessionsArchived(
+  archiveChatsDir: string,
+  sessionIds: readonly string[],
+  options: ClearSessionArchivedOptions = {},
+): Promise<void> {
+  const normalizedIds: string[] = [];
+  const seen = new Set<string>();
+  for (const sessionId of sessionIds) {
+    const normalized = normalizeArchiveSessionId(sessionId);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    normalizedIds.push(normalized);
+  }
+  if (normalizedIds.length === 0) return;
+  options.assertCanCommit?.();
+  const lockBasePath = archiveMetadataPath(archiveChatsDir);
+  const queueKey = path.resolve(lockBasePath);
+  sealPendingClearBatch(queueKey);
+
+  // Reserve the queue slot synchronously before checking disk so a later
+  // recordSessionArchived cannot overtake an earlier clear in FIFO order.
+  await enqueueQueueStep(lockBasePath, async () => {
+    options.assertCanCommit?.();
+    if (!(await hasAnyLedgerFile(archiveChatsDir))) {
+      return;
+    }
+    await withLedgerLock(
+      lockBasePath,
+      (assertCanCommit) =>
+        applyClearIdsUnderLock(
+          archiveChatsDir,
+          () => normalizedIds,
+          assertCanCommit,
+        ),
+      options.assertCanCommit,
+    );
+  });
+}
+
 export async function clearSessionArchived(
   archiveChatsDir: string,
   sessionId: string,
@@ -757,54 +889,104 @@ export async function clearSessionArchived(
 ): Promise<void> {
   const normalizedId = normalizeArchiveSessionId(sessionId);
   if (!normalizedId) return;
+  options.assertCanCommit?.();
   const lockBasePath = archiveMetadataPath(archiveChatsDir);
-  if (
-    !hasAnyLedgerFileSync(archiveChatsDir) &&
-    !mutationQueue.has(path.resolve(lockBasePath))
-  ) {
-    return;
-  }
+  const queueKey = path.resolve(lockBasePath);
 
-  await enqueueLedgerMutation(
-    lockBasePath,
-    async (assertCanCommit) => {
-      assertCanCommit();
-      const parsed = await readLedgerState(archiveChatsDir);
-      if (!parsed) return;
-      if (!parsed.entries.has(normalizedId)) {
-        return;
+  return new Promise<void>((resolve, reject) => {
+    const request: PendingClearRequest = {
+      normalizedId,
+      assertCanCommit: options.assertCanCommit,
+      resolve,
+      reject,
+      settled: false,
+    };
+    const existing = pendingClearBatches.get(queueKey);
+    if (existing && !existing.closed) {
+      existing.requests.push(request);
+      return;
+    }
+
+    const batch: PendingClearBatch = { requests: [request], closed: false };
+    pendingClearBatches.set(queueKey, batch);
+
+    let lastFenceError: unknown;
+    const assertAnyWriter = (): void => {
+      const live: PendingClearRequest[] = [];
+      for (const req of batch.requests) {
+        if (req.settled) continue;
+        try {
+          req.assertCanCommit?.();
+          live.push(req);
+        } catch (error) {
+          lastFenceError = error;
+          req.settled = true;
+          req.reject(error);
+        }
       }
-      const targetPath = parsed.latestFile.filePath;
-      const prefix = `${parsed.needsNewline ? '\n' : ''}${
-        parsed.unclosedSnapshot
-          ? `${JSON.stringify({ v: 1, op: 'snapshot-abort' })}\n`
-          : ''
-      }`;
-      const line = `${prefix}${JSON.stringify({
-        v: 1,
-        op: 'clear',
-        sessionId: normalizedId,
-      })}\n`;
-      assertCanCommit();
-      await fs.appendFile(targetPath, line, {
-        encoding: 'utf8',
-        mode: ARCHIVE_METADATA_FILE_MODE,
-      });
-      assertCanCommit();
-      parsed.entries.delete(normalizedId);
-      const totalLines = parsed.totalLines + 1;
-      const byteLength = parsed.byteLength + Buffer.byteLength(line, 'utf8');
-      if (shouldCompactLedger(totalLines, parsed.entries.size, byteLength)) {
-        await compactLedgerUnderLock(
-          archiveChatsDir,
-          parsed.files,
-          parsed.entries,
-          assertCanCommit,
+      batch.requests = live;
+      if (live.length === 0) {
+        sealPendingClearBatch(queueKey, batch);
+        throw (
+          lastFenceError ??
+          new Error('All archive metadata clear writers fenced')
         );
       }
-    },
-    options.assertCanCommit,
-  );
+    };
+
+    void enqueueQueueStep(lockBasePath, async () => {
+      assertAnyWriter();
+      const requestCountBeforeProbe = batch.requests.length;
+      let hasLedger = await hasAnyLedgerFile(archiveChatsDir);
+      const joinedDuringProbe = batch.requests.length > requestCountBeforeProbe;
+      assertAnyWriter();
+      if (!hasLedger && joinedDuringProbe) {
+        // A late clear joined while an empty directory listing was in flight;
+        // another process may have created the ledger during that read.
+        sealPendingClearBatch(queueKey, batch);
+        hasLedger = await hasAnyLedgerFile(archiveChatsDir);
+        assertAnyWriter();
+      }
+      if (!hasLedger) {
+        sealPendingClearBatch(queueKey, batch);
+        return;
+      }
+      await withLedgerLock(
+        lockBasePath,
+        async (assertLockAndWriters) => {
+          sealPendingClearBatch(queueKey, batch);
+          await applyClearIdsUnderLock(
+            archiveChatsDir,
+            () =>
+              batch.requests
+                .filter((r) => !r.settled)
+                .map((r) => r.normalizedId),
+            assertLockAndWriters,
+          );
+        },
+        assertAnyWriter,
+      );
+    }).then(
+      () => {
+        sealPendingClearBatch(queueKey, batch);
+        for (const req of batch.requests) {
+          if (!req.settled) {
+            req.settled = true;
+            req.resolve();
+          }
+        }
+      },
+      (error) => {
+        sealPendingClearBatch(queueKey, batch);
+        for (const req of batch.requests) {
+          if (!req.settled) {
+            req.settled = true;
+            req.reject(error);
+          }
+        }
+      },
+    );
+  });
 }
 
 export async function attachOne<
@@ -870,6 +1052,27 @@ export async function syncBestEffort(
   }
 }
 
+async function syncClearManyBestEffort(
+  archiveChatsDir: string,
+  sessionIds: readonly string[],
+  warn: (message: string) => void,
+  assertCanCommit?: () => void,
+): Promise<void> {
+  if (sessionIds.length === 0) return;
+  try {
+    assertCanCommit?.();
+    await clearSessionsArchived(archiveChatsDir, sessionIds, {
+      assertCanCommit,
+    });
+  } catch (error) {
+    if (error instanceof SessionWriterError) throw error;
+    assertCanCommit?.();
+    warn(
+      `failed to clear archivedAt metadata for ${sessionIds.join(', ')}: ${error}`,
+    );
+  }
+}
+
 export function createSessionArchiveMetaHelper(
   getArchiveDir: () => string,
   warn: (message: string) => void,
@@ -912,6 +1115,17 @@ export function createSessionArchiveMetaHelper(
         'clear',
         getArchiveDir(),
         sessionId,
+        warn,
+        assertCanCommit,
+      );
+    },
+    delMany(
+      sessionIds: readonly string[],
+      assertCanCommit?: () => void,
+    ): Promise<void> {
+      return syncClearManyBestEffort(
+        getArchiveDir(),
+        sessionIds,
         warn,
         assertCanCommit,
       );

@@ -5,6 +5,8 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import type { GoalEvidenceRecord } from './goal-evidence.js';
+import type { GoalVerifier } from './goal-verifier.js';
 import type {
   GoalStateRecordPayloadV2,
   GoalTurnPermit,
@@ -79,5 +81,143 @@ describe('Goal runtime host integration', () => {
     expect(started).toHaveLength(1);
     await runtime.finishTurn(userPermit!);
     expect(started).toHaveLength(2);
+  });
+});
+
+describe('Goal completion interrupted by steering', () => {
+  async function setup() {
+    const records: GoalEvidenceRecord[] = [];
+    const turns: Array<Parameters<GoalTurnHost['startGoalTurn']>[0]> = [];
+    const hasPendingSteer = vi.fn(() => false);
+    const verifier = vi.fn<GoalVerifier>().mockResolvedValue({
+      decision: 'accept',
+      reason: 'Verified',
+      usage: { totalTokenCount: 37 },
+    });
+    const runtime = createGoalRuntime({
+      journal: journal(),
+      evidenceSource: {
+        flush: async () => {},
+        readActiveTranscriptChain: async () => records,
+      },
+      verifier,
+    });
+    runtime.bindHost({
+      hasPendingSteer,
+      isBackgroundShellRunning: (id) => id === 'bg_1',
+      async startGoalTurn(input) {
+        turns.push(input);
+      },
+      preemptGoalTurn: vi.fn(),
+    });
+    await runtime.dispatch({
+      action: 'create',
+      objective: 'Report the result',
+    });
+    records.push({
+      uuid: runtime.getSnapshot().goal!.evidenceCursor.recordId!,
+      type: 'system',
+      subtype: 'goal_state',
+    });
+    const first = turns[0]!.permit;
+    runtime.recordTerminalProposal(first, {
+      status: 'complete',
+      reason: 'Reported the result',
+    });
+    return { runtime, first, turns, hasPendingSteer, verifier, records };
+  }
+
+  it.each(['accept', 'reject'] as const)(
+    'reviews the user answer after a stale %s without another worker turn',
+    async (decision) => {
+      const { runtime, first, turns, hasPendingSteer, verifier, records } =
+        await setup();
+      verifier.mockImplementationOnce(async () => {
+        hasPendingSteer.mockReturnValue(true);
+        return {
+          decision,
+          reason: 'Old verdict',
+          usage: { totalTokenCount: 11 },
+        };
+      });
+      await runtime.finishTurn(first);
+      const user = turns[1]!.permit;
+      hasPendingSteer.mockReturnValue(false);
+      records.push(
+        {
+          uuid: 'follow-up',
+          type: 'user',
+          provenance: 'real_user',
+          goalContext: user,
+          message: { parts: [{ text: 'Report the failed case too' }] },
+        },
+        {
+          uuid: 'answer',
+          type: 'assistant',
+          provenance: 'assistant_output',
+          goalContext: user,
+          message: { parts: [{ text: 'OK-29 and P0-02' }] },
+        },
+      );
+      await runtime.finishTurn(user, { completedUserTurn: true });
+      expect(verifier).toHaveBeenCalledTimes(2);
+      expect(verifier.mock.lastCall![0]).toMatchObject({
+        currentTurnId: user.turnId,
+        recheckAfterSteer: true,
+        evidence: [
+          { proofKind: 'delivered_output' },
+          { proofKind: 'user_input' },
+        ],
+      });
+      expect(runtime.getSnapshot().goal).toMatchObject({
+        status: 'complete',
+        tokensUsed: 48,
+        turnCount: 2,
+      });
+      expect(turns).toHaveLength(2);
+    },
+  );
+
+  it('continues with missing evidence feedback and consumes the deferred check once', async () => {
+    const { runtime, first, turns, hasPendingSteer, verifier } = await setup();
+    hasPendingSteer.mockReturnValue(true);
+    await runtime.finishTurn(first);
+    hasPendingSteer.mockReturnValue(false);
+    verifier.mockResolvedValueOnce({
+      decision: 'reject',
+      reason: 'Missing the second file',
+    });
+    await runtime.finishTurn(turns[1]!.permit, { completedUserTurn: true });
+    expect(turns[2]?.verifierFeedback).toBe('Missing the second file');
+    await runtime.finishTurn(turns[2]!.permit, { completedUserTurn: true });
+    expect(verifier).toHaveBeenCalledOnce();
+  });
+
+  it('prefers an explicit shell wait over a deferred completion', async () => {
+    const { runtime, first, turns, hasPendingSteer, verifier } = await setup();
+    hasPendingSteer.mockReturnValue(true);
+    await runtime.finishTurn(first);
+    hasPendingSteer.mockReturnValue(false);
+    const user = turns[1]!.permit;
+    expect(runtime.requestShellWait?.(user, 'bg_1')).toBe(true);
+    await runtime.finishTurn(user, { completedUserTurn: true });
+    expect(turns[2]?.waitForShellId).toBe('bg_1');
+    expect(verifier).not.toHaveBeenCalled();
+  });
+
+  it('prefers a new proposal over a deferred completion', async () => {
+    const { runtime, first, turns, hasPendingSteer, verifier } = await setup();
+    hasPendingSteer.mockReturnValue(true);
+    await runtime.finishTurn(first);
+    hasPendingSteer.mockReturnValue(false);
+    const user = turns[1]!.permit;
+    runtime.recordTerminalProposal(user, {
+      status: 'blocked',
+      blockerKind: 'authority',
+      reason: 'Need approval',
+    });
+    await runtime.finishTurn(user, { completedUserTurn: true });
+    expect(verifier).toHaveBeenCalledOnce();
+    expect(runtime.getSnapshot().goal?.status).toBe('blocked');
   });
 });

@@ -120,6 +120,7 @@ export interface MobileComposerCollapseControllerOptions {
   workspaceContextActive: boolean;
   hasComposerAttachments: boolean | null;
   queuedPromptsCount: number;
+  queuedShellCommandsCount: number;
   liveVoiceSlot: HTMLDivElement | null;
   liveVoicePageSlot: HTMLDivElement | null;
   showBottomPanels: boolean;
@@ -163,6 +164,7 @@ export function useMobileComposerCollapseController({
   workspaceContextActive,
   hasComposerAttachments,
   queuedPromptsCount,
+  queuedShellCommandsCount,
   liveVoiceSlot,
   liveVoicePageSlot,
   showBottomPanels,
@@ -227,7 +229,8 @@ export function useMobileComposerCollapseController({
   const hasComposerDraft =
     hasComposerText ||
     Boolean(hasComposerAttachments) ||
-    queuedPromptsCount > 0;
+    queuedPromptsCount > 0 ||
+    queuedShellCommandsCount > 0;
   const collapsedComposerRunning =
     streamingState !== 'idle' || sessionHasActivePrompt;
   const collapsedComposerExpandLabelKey: CollapsedComposerExpandLabelKey =

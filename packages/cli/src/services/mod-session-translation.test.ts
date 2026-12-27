@@ -189,6 +189,9 @@ describe('Mod session display translation', () => {
     expect(setup().session).toBeInstanceOf(ModSession);
     expect(setup({ displayLanguage: 'off' }).session).toBeUndefined();
     expect(setup({ displayLanguage: 'fr' }).session).toBeUndefined();
+    expect(setup({ displayLanguage: 'ru' }).session).toBeInstanceOf(ModSession);
+    expect(setup({ displayLanguage: 'ja' }).session).toBeInstanceOf(ModSession);
+    expect(setup({ displayLanguage: 'ko' }).session).toBeInstanceOf(ModSession);
     // Headless output draws no rows.
     expect(
       ModSession.create(

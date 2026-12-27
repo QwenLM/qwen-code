@@ -56,6 +56,8 @@ class ManagedSqlPerformanceMySqlIT {
     private static final String TENANT = "sqlperf-tenant";
     private static final String OTHER = "sqlperf-other";
     private static final long NOW = 1_700_000_000_000L;
+    /** Not due for any run of this test: 2100-01-01. */
+    private static final long LATER = 4_102_444_800_000L;
     private static final int WARMUPS = 3;
     private static final int BATCH = 250;
     private static final List<String> TURN_SESSIONS = List.of("turn-a", "turn-b");
@@ -234,10 +236,10 @@ class ManagedSqlPerformanceMySqlIT {
                 var relay = new JdbcChildResultRelayStore(jdbc);
                 var normal = expectedRelay(size, false);
                 var debts = expectedRelay(size, true);
-                cases.add(measure("A09/pending/many-normal-and-debt", () -> relay.findPendingChildren("sqlperf-worker", NOW, 32),
+                cases.add(measure("A09/pending/many-normal-and-debt", () -> relay.findPendingChildren("sqlperf-worker", 32),
                         normal.subList(0, 32), measured, shapes));
                 jdbc.update("UPDATE ma_operation SET available_at = ? WHERE tenant_id = ?"
-                        + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id LIKE 'relay-start-%'", NOW + 10_000, TENANT);
+                        + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id LIKE 'relay-start-%'", LATER, TENANT);
                 var sparseNormal = normal.subList(normal.size() - 3, normal.size());
                 for (var candidate : sparseNormal) {
                     jdbc.update("UPDATE ma_operation SET available_at = 0 WHERE scope_kind = 'SESSION' AND scope_id = ?"
@@ -246,19 +248,19 @@ class ManagedSqlPerformanceMySqlIT {
                 }
                 List<PendingChild> mixed = new ArrayList<>(sparseNormal);
                 mixed.addAll(debts.subList(0, 29));
-                cases.add(measure("A09/pending/sparse-normal-many-debt", () -> relay.findPendingChildren("sqlperf-worker", NOW, 32),
+                cases.add(measure("A09/pending/sparse-normal-many-debt", () -> relay.findPendingChildren("sqlperf-worker", 32),
                         mixed, measured, shapes));
                 jdbc.update("UPDATE ma_operation SET available_at = ? WHERE tenant_id = ?"
-                        + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id LIKE 'relay-start-%'", NOW + 10_000, TENANT);
-                cases.add(measure("A09/pending/debt-only", () -> relay.findPendingChildren("sqlperf-worker", NOW, 32),
+                        + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id LIKE 'relay-start-%'", LATER, TENANT);
+                cases.add(measure("A09/pending/debt-only", () -> relay.findPendingChildren("sqlperf-worker", 32),
                         debts.subList(0, 32), measured, shapes));
                 jdbc.update("UPDATE ma_operation SET available_at = ? WHERE tenant_id = ?"
-                        + " AND operation_kind = 'CHILD_SESSION_CLOSE' AND operation_id LIKE 'relay-debt-%'", NOW + 10_000, TENANT);
-                cases.add(measure("A09/pending/empty-with-ineligible-history", () -> relay.findPendingChildren("sqlperf-worker", NOW, 32),
+                        + " AND operation_kind = 'CHILD_SESSION_CLOSE' AND operation_id LIKE 'relay-debt-%'", LATER, TENANT);
+                cases.add(measure("A09/pending/empty-with-ineligible-history", () -> relay.findPendingChildren("sqlperf-worker", 32),
                         List.of(), measured, shapes));
                 jdbc.update("UPDATE ma_operation SET available_at = CASE WHEN RIGHT(operation_id, 1) = '1' THEN ? ELSE 0 END"
                         + " WHERE tenant_id = ? AND ((operation_kind = 'CHILD_SESSION_START' AND operation_id LIKE 'relay-start-%')"
-                        + " OR (operation_kind = 'CHILD_SESSION_CLOSE' AND operation_id LIKE 'relay-debt-%'))", NOW + 10_000, TENANT);
+                        + " OR (operation_kind = 'CHILD_SESSION_CLOSE' AND operation_id LIKE 'relay-debt-%'))", LATER, TENANT);
 
                 List<ScheduleRow> readable = new ArrayList<>();
                 for (int i = 15; i >= 0; i--) {
@@ -652,10 +654,10 @@ class ManagedSqlPerformanceMySqlIT {
     }
 
     private static Object[] relayOperation(String kind, String run, String state, int mode, long created) {
-        Long until = mode == 6 ? null : mode == 2 || mode % 2 == 1 ? NOW + 30_000 : NOW - 1;
+        Long until = mode == 6 ? null : mode == 2 || mode % 2 == 1 ? LATER : NOW - 1;
         return new Object[] {ManagedIdentityRefs.operationRef(kind, TENANT, "SESSION", "ledger", run, run), "SESSION", "ledger",
                 TENANT, run, kind, run, state, "CHILD_SESSION_CLOSE".equals(kind) ? "CLOSING" : "BINDING",
-                mode == 2 ? "sqlperf-other-worker" : "sqlperf-worker", until, mode == 1 ? NOW + 10_000 : 0, created, created};
+                mode == 2 ? "sqlperf-other-worker" : "sqlperf-worker", until, mode == 1 ? LATER : 0, created, created};
     }
 
     private static List<PendingChild> expectedRelay(int size, boolean debt) {

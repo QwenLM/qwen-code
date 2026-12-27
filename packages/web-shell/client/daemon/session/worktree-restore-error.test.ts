@@ -19,6 +19,7 @@ import {
 import {
   WORKTREE_LOCK_MESSAGES_AR,
   WORKTREE_LOCK_MESSAGES_EN,
+  WORKTREE_LOCK_MESSAGES_JA,
   WORKTREE_LOCK_MESSAGES_RU,
   WORKTREE_LOCK_MESSAGES_ZH,
   WORKTREE_LOCK_MESSAGES_ZH_TW,
@@ -83,7 +84,7 @@ describe('worktree restore integrity errors in Web Shell', () => {
     expect(
       formatWorktreeRestoreIntegrityMessage(en, 'worktree_checkout_missing'),
     ).toContain('worktree no longer exists');
-    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
       await loadLanguage(language);
       const t = getTranslator(language);
       for (const code of CODES) {
@@ -104,6 +105,7 @@ describe('worktree restore integrity errors in Web Shell', () => {
       WORKTREE_LOCK_MESSAGES_ZH_TW,
       WORKTREE_LOCK_MESSAGES_RU,
       WORKTREE_LOCK_MESSAGES_AR,
+      WORKTREE_LOCK_MESSAGES_JA,
     ];
     for (const map of maps) {
       for (const key of MESSAGE_KEYS) {
@@ -115,7 +117,7 @@ describe('worktree restore integrity errors in Web Shell', () => {
     for (const key of MESSAGE_KEYS) {
       const english = en(key);
       expect(english).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         await loadLanguage(language);
         const translated = getTranslator(language)(key);
         expect(translated).not.toBe(key);

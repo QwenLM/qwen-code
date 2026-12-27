@@ -34,11 +34,6 @@ import {
   collectAvailableSkillEntries,
 } from '../tools/skill-utils.js';
 import { ToolNames } from '../tools/tool-names.js';
-import {
-  prepareTurnSkillSnapshot,
-  runWithTurnSkillSnapshot,
-  type TurnSkillSnapshotLease,
-} from './turn-skill-snapshot.js';
 
 const WATCH_GATE =
   '"${QWEN_CODE_CLI:-qwen}" autofix-pr snapshot 7 --gate --repo o/r ' +
@@ -64,7 +59,6 @@ const SANDBOX_HINT =
 describe('bundled autofix-pr skill listing gate', () => {
   let directory: string;
   const activeConfigs: Config[] = [];
-  const leases: TurnSkillSnapshotLease[] = [];
 
   beforeEach(() => {
     directory = mkdtempSync(path.join(os.tmpdir(), 'autofix-pr-listing-'));
@@ -78,7 +72,6 @@ describe('bundled autofix-pr skill listing gate', () => {
       }
       await config.getToolRegistry()?.stop();
     }
-    await Promise.all(leases.splice(0).map((lease) => lease.dispose()));
     resetUnattendedFixGrantsForTests();
     clearCollectedSkillEntriesCache();
     vi.restoreAllMocks();
@@ -778,17 +771,6 @@ describe('bundled autofix-pr skill listing gate', () => {
       expect(tool.validateToolParams({ skill: 'autofix-pr' })).toBe(
         SANDBOX_HINT,
       );
-
-      const lease = await prepareTurnSkillSnapshot([bundledAutofix(config)], {
-        baseDirectory: path.join(directory, 'snapshots-sandbox'),
-        skillManager: config.getSkillManager()!,
-      });
-      leases.push(lease);
-      expect(
-        runWithTurnSkillSnapshot(lease.snapshot, () =>
-          tool.validateToolParams({ skill: 'autofix-pr' }),
-        ),
-      ).toBe(SANDBOX_HINT);
     });
 
     it('names the disabled skill, not a watch, when the user disabled it', async () => {
@@ -849,40 +831,6 @@ describe('bundled autofix-pr skill listing gate', () => {
       expect(tool.validateToolParams({ skill: 'autofix-pr' })).toBe(
         CRON_DISABLED_HINT,
       );
-
-      const lease = await prepareTurnSkillSnapshot([bundledAutofix(config)], {
-        baseDirectory: path.join(directory, 'snapshots-cron-off'),
-        skillManager: config.getSkillManager()!,
-      });
-      leases.push(lease);
-
-      expect(
-        runWithTurnSkillSnapshot(lease.snapshot, () =>
-          tool.validateToolParams({ skill: 'autofix-pr' }),
-        ),
-      ).toBe(CRON_DISABLED_HINT);
-    });
-
-    it('names the same way in and allows watches on a pinned turn', async () => {
-      const config = await setupSession();
-      const lease = await prepareTurnSkillSnapshot([bundledAutofix(config)], {
-        baseDirectory: path.join(directory, 'snapshots'),
-        skillManager: config.getSkillManager()!,
-      });
-      leases.push(lease);
-
-      expect(
-        runWithTurnSkillSnapshot(lease.snapshot, () =>
-          skillTool(config).validateToolParams({ skill: 'autofix-pr' }),
-        ),
-      ).toBe(NO_WATCH_HINT);
-
-      confirmWatch(config);
-      expect(
-        runWithTurnSkillSnapshot(lease.snapshot, () =>
-          skillTool(config).validateToolParams({ skill: 'autofix-pr' }),
-        ),
-      ).toBeNull();
     });
 
     it('accepts a watch the cached listing predates', async () => {

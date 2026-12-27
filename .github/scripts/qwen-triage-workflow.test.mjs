@@ -484,15 +484,6 @@ describe('qwen-code-pr-review.yml resolve-pr: agent settings', () => {
     const secretRef = (v) =>
       typeof v === 'string' && v.includes('${{ secrets.');
     for (const s of steps.slice(agentIdx + 1)) {
-      if (s.name === 'Report skipped request') {
-        // The one exception: it runs only when the agent did NOT run.
-        assert.ok(
-          String(s.if).includes("steps.prepare.outputs.decision == 'skip'") &&
-            !String(s.if).includes("decision == 'run'"),
-          'Report skipped request must be gated on the agent not having run',
-        );
-        continue;
-      }
       for (const [key, value] of Object.entries(s.env ?? {})) {
         assert.ok(
           !secretRef(value),
@@ -531,7 +522,7 @@ describe('qwen-code-pr-review.yml resolve-pr: agent settings', () => {
     assert.deepEqual(publish.needs, ['resolve-pr']);
     assert.equal(
       publish.if,
-      "${{ always() && needs.resolve-pr.outputs.decision == 'run' }}",
+      "${{ always() && (needs.resolve-pr.outputs.decision == 'run' || needs.resolve-pr.outputs.decision == 'skip' || needs.resolve-pr.outputs.decision == 'unsupported' || needs.resolve-pr.outputs.decision == 'failed') }}",
     );
     assert.equal(publish['runs-on'], 'ubuntu-latest');
     assert.deepEqual(publish.permissions, { contents: 'read' });

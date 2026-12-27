@@ -306,6 +306,18 @@ class ManagedTurnCommandOperationTest {
     }
 
     @Test
+    void findsATurnsSubmitAndCancelCommands() {
+        Admission admitted = submit("submit-1", "digest-1");
+        Admission cancel = cancel("cancel-1", "cancel-digest-1", admitted);
+
+        assertThat(store.findTurnCommandOperation(TENANT, sessionId, admitted.operationId()))
+                .map(OperationRecord::kind).contains(OperationKind.SUBMIT_INPUT);
+        assertThat(store.findTurnCommandOperation(TENANT, sessionId, cancel.operationId()))
+                .map(OperationRecord::kind).contains(OperationKind.CANCEL);
+        assertThat(store.findTurnCommandOperation(TENANT, "other-session", admitted.operationId())).isEmpty();
+    }
+
+    @Test
     void aCancelBeforeAdmissionCancelsTheInputAndCompletesInJava() {
         Admission admitted = submit("submit-1", "digest-1");
         Admission cancel = cancel("cancel-1", "cancel-digest-1", admitted);

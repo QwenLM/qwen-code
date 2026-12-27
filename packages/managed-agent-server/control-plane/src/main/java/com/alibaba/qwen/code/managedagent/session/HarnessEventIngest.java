@@ -51,6 +51,10 @@ public class HarnessEventIngest {
         this.renewInterval = properties.getDispatch().getLeaseRenewInterval();
         this.batchMaxEvents = properties.getEvents().getBatchMaxEvents();
         this.batchMaxBytes = properties.getEvents().getBatchMaxBytes();
+        if (batchMaxEvents <= 0 || batchMaxBytes <= 0) {
+            throw new IllegalStateException(
+                    "Managed event batch limits must be positive");
+        }
     }
 
     public IngestReceipt ingest(String tenantId, String sessionId, String writerToken,
@@ -58,7 +62,8 @@ public class HarnessEventIngest {
         List<SourceEvent> events = decode(request);
         long committedSequence = sessionStore.authenticateEventIngest(tenantId, sessionId,
                 writerToken, request.workspaceId(), request.writerId(), request.writerGeneration(),
-                ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end()));
+                ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end())
+                        || ManagedSessionStoreModels.INGEST_END_HANDED_OVER.equals(request.end()));
         String owner = OWNER_PREFIX + request.writerId();
         TurnRecord turn = requireOwned(tenantId, sessionId, request, owner);
         // Adoption in requireOwned takes the push's afterSequence as the lost 202's watermark. That holds only
@@ -130,7 +135,7 @@ public class HarnessEventIngest {
     private boolean record(TurnRecord turn, String owner, IngestEventsRequest request,
             List<SourceEvent> events, long cursor, long deltaCursor) {
         HarnessEventRecorder recorder = new HarnessEventRecorder(store, projector, turn, owner,
-                request.writerId(), request.eventEpoch(), batchMaxEvents, batchMaxBytes, false, () -> {});
+                request.writerId(), request.eventEpoch(), batchMaxEvents, batchMaxBytes);
         for (SourceEvent event : events) {
             boolean fresh = event.ephemeralDelta()
                     ? event.id() >= cursor && event.deltaSeq() > deltaCursor
@@ -153,6 +158,12 @@ public class HarnessEventIngest {
                     "The end marker does not follow the committed journal.",
                     Map.of("reason", "journal_behind", "committedSequence", committedSequence));
         }
+        if (ManagedSessionStoreModels.INGEST_END_HANDED_OVER.equals(request.end())) {
+            // The Turn goes on in another Harness: without a lease the next scan dispatches it.
+            store.handOverTurn(turn.tenantId(), turn.sessionId(), turn.turnId(), owner,
+                    request.writerId());
+            return;
+        }
         boolean ended = ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end())
                 ? store.parkTurnForAction(turn.tenantId(), turn.sessionId(), turn.turnId(), owner)
                 : store.markTurnRecoveryBlocked(turn.tenantId(), turn.sessionId(), turn.turnId(),
@@ -162,9 +173,16 @@ public class HarnessEventIngest {
         if (!ended) {
             TurnRecord current = store.findTurn(turn.tenantId(), turn.sessionId(), turn.turnId())
                     .orElse(turn);
-            boolean stateSupportsMarker = ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end())
-                    ? "RUNNING".equals(current.status())
-                    : ACTIVE.contains(current.status()) && !"CANCELLING".equals(current.status());
+            boolean parked = ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end());
+            if (parked && "RUNNING".equals(current.status())) {
+                // The answer came while the Harness parked. Its writer is sealed, so only a new
+                // dispatch can continue the Turn; keeping the lease would delay that until it lapses.
+                store.handOverTurn(turn.tenantId(), turn.sessionId(), turn.turnId(), owner,
+                        request.writerId());
+                return;
+            }
+            boolean stateSupportsMarker = !parked && ACTIVE.contains(current.status())
+                    && !"CANCELLING".equals(current.status());
             if (stateSupportsMarker) {
                 throw refusalWithDetails(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
                         "The Turn no longer accepts the end marker.",
@@ -213,8 +231,8 @@ public class HarnessEventIngest {
         return turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId();
     }
 
-    // The SDK stream decoder's envelope rules, so the projector sees the
-    // values the stream path would give it.
+    // Hosted Harness event envelope rules matching the SDK decoder so the
+    // projector receives canonical values.
     private static List<SourceEvent> decode(IngestEventsRequest request) {
         if (request.throughSequence() < request.afterSequence()) {
             throw invalid("throughSequence must not precede afterSequence.");

@@ -18,6 +18,7 @@ enum HarnessFeature {
     PLAN_MODE("plan-mode/1", null),
     MODEL_SELECTION("model-selection/1", null),
     MODEL_CONFIGURATION("session-model-config/1", null),
+    REASONING_EFFORT("reasoning-effort/1", null),
     PERSONAL_MEMORY("session-memory/1", null),
     USER_MESSAGE_QUEUE("user-message-queue/1", null),
     CONTEXT_COMPRESSION("context-compression/1", null),

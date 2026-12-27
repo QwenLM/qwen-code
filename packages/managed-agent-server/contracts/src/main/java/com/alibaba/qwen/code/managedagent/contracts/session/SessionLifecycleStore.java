@@ -162,6 +162,19 @@ public interface SessionLifecycleStore {
     public default boolean settleContextCompression(OperationRecord operation, String owner,
             String outcome, Long revision, String failureCode) { return false; }
 
+    public default boolean settleContextCompression(OperationRecord operation, String owner,
+            String outcome, Long revision, String failureCode,
+            Map<String, Object> contextCompression) {
+        boolean settled = settleContextCompression(operation, owner, outcome, revision, failureCode);
+        if (settled && contextCompression != null && "compressed".equals(outcome) && revision != null) {
+            recordContextCompacted(operation.tenantId(), operation.sessionId(), revision, contextCompression);
+        }
+        return settled;
+    }
+
+    public default void recordContextCompacted(String tenantId, String sessionId,
+            long compactionRevision, Map<String, Object> contextCompression) {}
+
     public default void retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {}
 
     public default void awaitContextCompression(OperationRecord operation, String owner,
@@ -279,6 +292,10 @@ public interface SessionLifecycleStore {
     }
 
     public Optional<OperationRecord> findOperation(String tenantId,
+            String sessionId, String operationId);
+
+    /** A Turn's submit or cancel command; unlike findOperation, never a Session operation. */
+    public Optional<OperationRecord> findTurnCommandOperation(String tenantId,
             String sessionId, String operationId);
 
     public List<OperationTarget> findDeliverableOperations(int limit);

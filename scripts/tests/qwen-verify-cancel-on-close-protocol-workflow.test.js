@@ -22,6 +22,11 @@ const rawWorkflow = readFileSync(workflowPath, 'utf8');
 const doc = parse(rawWorkflow);
 const rawTriage = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
 const triageDoc = parse(rawTriage);
+// PR resolution moved to the trusted pre-flight (Batch 2 / #20562), so the
+// registration interlock this suite drives lives in that workflow now.
+const preflightDoc = parse(
+  readFileSync('.github/workflows/qwen-verify-preflight.yml', 'utf8'),
+);
 
 describe('qwen-verify-cancel-on-close protocol', () => {
   it('executes the real cancel and finalize steps as one stateful protocol, protecting a later re-run and closing late-landing cancels', () => {
@@ -278,7 +283,7 @@ exit 0
   // - Comment POST must succeed (retried on transient failure) before build/agent.
   // - Post-registration state re-check must CONFIRM OPEN (fail closed on unreadable state).
   it('requires successful status registration and confirmed OPEN state before entering build/agent', () => {
-    const resolveScript = triageDoc.jobs.verify.steps.find(
+    const resolveScript = preflightDoc.jobs.preflight.steps.find(
       (s) => s.id === 'pr',
     ).run;
     const publishScript = triageDoc.jobs['publish-verify'].steps.find(

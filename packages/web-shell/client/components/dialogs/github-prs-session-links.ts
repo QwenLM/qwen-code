@@ -4,10 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
-import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
+import type {
+  DaemonSessionPrActivity,
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import { canonicalSessionPrUrl } from '../../utils/pr-command';
+import {
+  mergeSameHeadPrActivity,
+  type MergeablePrActivity,
+} from '../../utils/prAttention';
 
 export interface LinkedPrSession {
   sessionId: string;
@@ -17,15 +23,16 @@ export interface LinkedPrSession {
 export interface RawPrLinkRecord {
   url: string;
   sessionId: string;
+  activity?: MergeablePrActivity;
 }
 
-function shortSessionLabel(sessionId: string, title?: string): string {
+export function shortSessionLabel(sessionId: string, title?: string): string {
   const trimmed = title?.trim();
   if (trimmed) return trimmed;
   return sessionId.length > 10 ? sessionId.slice(0, 8) : sessionId;
 }
 
-function appendUniqueSession(
+export function appendUniqueSession(
   map: Map<string, LinkedPrSession[]>,
   key: string,
   entry: LinkedPrSession,
@@ -92,6 +99,54 @@ export function mergePrSessionLinkMaps(
   return merged;
 }
 
+function pickNewerActivity(
+  current: DaemonSessionPrActivity | undefined,
+  candidate: MergeablePrActivity,
+): DaemonSessionPrActivity {
+  return mergeSameHeadPrActivity(current, candidate)!;
+}
+
+export function indexPrActivitiesFromLinks(
+  links: readonly RawPrLinkRecord[],
+): Map<string, DaemonSessionPrActivity> {
+  const map = new Map<string, DaemonSessionPrActivity>();
+  for (const link of links) {
+    if (!link.url || !link.activity) continue;
+    const key = canonicalSessionPrUrl(link.url);
+    if (!key) continue;
+    map.set(key, pickNewerActivity(map.get(key), link.activity));
+  }
+  return map;
+}
+
+export function indexPrActivitiesFromSessions(
+  sessions: readonly { prs?: readonly DaemonSessionPrInfo[] }[],
+): Map<string, DaemonSessionPrActivity> {
+  const map = new Map<string, DaemonSessionPrActivity>();
+  for (const session of sessions) {
+    if (!session.prs?.length) continue;
+    for (const bound of session.prs) {
+      if (!bound.url || !bound.activity) continue;
+      const key = canonicalSessionPrUrl(bound.url);
+      if (!key) continue;
+      map.set(key, pickNewerActivity(map.get(key), bound.activity));
+    }
+  }
+  return map;
+}
+
+export function mergePrActivityMaps(
+  primary: ReadonlyMap<string, DaemonSessionPrActivity>,
+  fallback: ReadonlyMap<string, DaemonSessionPrActivity>,
+): Map<string, DaemonSessionPrActivity> {
+  const merged = new Map<string, DaemonSessionPrActivity>();
+  for (const [key, activity] of primary) merged.set(key, activity);
+  for (const [key, activity] of fallback) {
+    merged.set(key, pickNewerActivity(merged.get(key), activity));
+  }
+  return merged;
+}
+
 export function findLinkedSessionsForPr(
   linksByPrUrl: ReadonlyMap<string, readonly LinkedPrSession[]>,
   prUrl: string,
@@ -99,77 +154,4 @@ export function findLinkedSessionsForPr(
   if (!prUrl || linksByPrUrl.size === 0) return [];
   const key = canonicalSessionPrUrl(prUrl);
   return key ? (linksByPrUrl.get(key) ?? []) : [];
-}
-
-export function useWorkspacePrSessionLinks(workspaceCwd: string) {
-  const workspace = useWorkspace();
-  const client = workspace.client;
-  const listPrLinks = workspace.actions?.listPrLinks;
-  const [linksByPrUrl, setLinksByPrUrl] = useState<
-    ReadonlyMap<string, readonly LinkedPrSession[]>
-  >(() => new Map());
-  const sessionTitlesRef = useRef<Map<string, string>>(new Map());
-
-  useEffect(() => {
-    let cancelled = false;
-    sessionTitlesRef.current = new Map();
-    const ws = client.workspaceByCwd(workspaceCwd);
-    const prLinksPromise =
-      typeof listPrLinks === 'function'
-        ? Promise.resolve(listPrLinks(workspaceCwd)).catch(() => null)
-        : Promise.resolve(null);
-    const sessionsPromise =
-      typeof ws.listWorkspaceSessions === 'function'
-        ? Promise.resolve(ws.listWorkspaceSessions({ pageSize: 100 })).catch(
-            () => null,
-          )
-        : Promise.resolve(null);
-
-    void Promise.all([prLinksPromise, sessionsPromise]).then(
-      ([prLinksRes, sessions]) => {
-        if (cancelled) return;
-        const titles = new Map<string, string>();
-        if (Array.isArray(sessions)) {
-          for (const session of sessions) {
-            if (session.displayName?.trim()) {
-              titles.set(session.sessionId, session.displayName.trim());
-            }
-          }
-        }
-        sessionTitlesRef.current = titles;
-        const fromLinks = prLinksRes
-          ? indexPrSessionLinks(prLinksRes.links, titles)
-          : new Map<string, LinkedPrSession[]>();
-        const fromSessions = Array.isArray(sessions)
-          ? indexPrLinksFromSessions(sessions)
-          : new Map<string, LinkedPrSession[]>();
-        setLinksByPrUrl(mergePrSessionLinkMaps(fromLinks, fromSessions));
-      },
-    );
-
-    return () => {
-      cancelled = true;
-    };
-  }, [client, listPrLinks, workspaceCwd]);
-
-  const recordBoundSession = useCallback((prUrl: string, sessionId: string) => {
-    const key = canonicalSessionPrUrl(prUrl);
-    if (!key) return;
-    setLinksByPrUrl((prev) => {
-      const next = new Map<string, LinkedPrSession[]>();
-      for (const [k, list] of prev) {
-        next.set(k, [...list]);
-      }
-      appendUniqueSession(next, key, {
-        sessionId,
-        label: shortSessionLabel(
-          sessionId,
-          sessionTitlesRef.current.get(sessionId),
-        ),
-      });
-      return next;
-    });
-  }, []);
-
-  return { linksByPrUrl, recordBoundSession };
 }

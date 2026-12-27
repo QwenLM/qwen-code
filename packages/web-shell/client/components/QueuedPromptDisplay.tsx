@@ -18,7 +18,9 @@ import insertIconUrl from '../assets/icons/insert.svg';
 import queueIconUrl from '../assets/icons/queue.svg';
 import sendNowIconUrl from '../assets/icons/send-now.svg';
 import type { getTranslator } from '../i18n';
+import type { PromptLinkSubmissionMeta } from '../hooks/use-prompt-link-attribution';
 import { isCommandPrompt } from '../utils/localCommandQueue';
+import type { QueuedShellCommand } from '../hooks/use-queued-shell-commands';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
   useWebShellCustomization,
@@ -30,6 +32,10 @@ import {
   splitComposerTagContentByAnnotations,
 } from '../utils/composerTag';
 import { cssUrlVar } from '../utils/cssUrlVar';
+import {
+  formatReplyQuotePreview,
+  parseReplyQuotesFromMessage,
+} from '../utils/reply-quote';
 import { ReadonlyComposerTag } from './messages/UserMessage';
 import { FileTypeIcon } from './FileTypeIcon';
 import { isSafeImageSrc } from './messages/Markdown';
@@ -53,33 +59,72 @@ function getQueuedPromptParts(
   prompt: QueuedPrompt,
   parser: UserMessageContentParser | undefined,
 ): QueuedPromptPreviewPart[] {
-  if (prompt.inputAnnotations && prompt.inputAnnotations.length > 0) {
-    return splitComposerTagContentByAnnotations(
-      prompt.text,
-      prompt.inputAnnotations,
-    ).map((segment) =>
-      segment.type === 'text'
-        ? segment
-        : {
-            type: 'tag',
-            tag: segment.tag,
-            preserveCustomKindLabel: true,
+  const parsedQuotes = parseReplyQuotesFromMessage(prompt.text);
+  const effectiveText =
+    parsedQuotes.quotes.length > 0
+      ? parsedQuotes.body ||
+        formatReplyQuotePreview(parsedQuotes.quotes[0]!.text, 64)
+      : prompt.text;
+  const effectiveAnnotations =
+    parsedQuotes.quotes.length > 0 && prompt.inputAnnotations?.length
+      ? prompt.inputAnnotations
+          .map((annotation) => ({
+            ...annotation,
+            start: annotation.start - parsedQuotes.bodyStartOffset,
+            end: annotation.end - parsedQuotes.bodyStartOffset,
+          }))
+          .filter(
+            (annotation) =>
+              annotation.start >= 0 &&
+              annotation.end <= parsedQuotes.body.length,
+          )
+      : prompt.inputAnnotations;
+  const quotePrefixPart: QueuedPromptPreviewPart[] =
+    parsedQuotes.quotes.length > 0 && parsedQuotes.body
+      ? [
+          {
+            type: 'text',
+            text: `“${formatReplyQuotePreview(parsedQuotes.quotes[0]!.text, 28)}” `,
           },
-    );
+        ]
+      : [];
+
+  if (effectiveAnnotations && effectiveAnnotations.length > 0) {
+    return [
+      ...quotePrefixPart,
+      ...splitComposerTagContentByAnnotations(
+        effectiveText,
+        effectiveAnnotations,
+      ).map(
+        (segment): QueuedPromptPreviewPart =>
+          segment.type === 'text'
+            ? segment
+            : {
+                type: 'tag',
+                tag: segment.tag,
+                preserveCustomKindLabel: true,
+              },
+      ),
+    ];
   }
 
   const parsed = parseUserMessageContentSafely(
-    prompt.text,
+    effectiveText,
     parser,
     '[WebShell] failed to parse queued prompt content',
     { requireSourcePreservation: true },
   );
-  if (!parsed) return [{ type: 'text', text: prompt.text }];
-  return parsed.map((part) =>
-    part.type === 'text'
-      ? part
-      : { type: 'tag', tag: part.tag, preserveCustomKindLabel: false },
-  );
+  if (!parsed)
+    return [...quotePrefixPart, { type: 'text', text: effectiveText }];
+  return [
+    ...quotePrefixPart,
+    ...parsed.map(
+      (part): QueuedPromptPreviewPart =>
+        part.type === 'text'
+          ? part
+          : { type: 'tag', tag: part.tag, preserveCustomKindLabel: false },
+    ),
+  ];
 }
 
 function truncateQueuedPromptParts(parts: readonly QueuedPromptPreviewPart[]): {
@@ -130,6 +175,7 @@ function truncateQueuedPromptParts(parts: readonly QueuedPromptPreviewPart[]): {
 
 export interface QueuedPrompt {
   submittedPrompt?: string;
+  promptLink?: PromptLinkSubmissionMeta;
   id: number;
   sessionId?: string;
   text: string;
@@ -175,22 +221,29 @@ export type ReorderQueuedPrompt = (
 
 export function QueuedPromptDisplay({
   prompts,
+  shellCommands = [],
   t,
   canMutateMidTurn = false,
   canInsertMidTurn = true,
   canSendMidTurnNow = false,
+  shellCommandEnabled = true,
   onDelete,
   onInsert,
   onSendNow,
   onReorder,
   onEdit,
+  onShellCommandDelete,
+  onShellCommandEdit,
   onImagePreview,
   onAttachmentPreview,
 }: {
   prompts: readonly QueuedPrompt[];
+  shellCommands?: readonly QueuedShellCommand[];
   t: ReturnType<typeof getTranslator>;
   canMutateMidTurn?: boolean;
   canInsertMidTurn?: boolean;
+  /** Whether `!`-prefixed prompts are shell commands on this daemon. */
+  shellCommandEnabled?: boolean;
   /** The daemon can deliver queued mid-turn messages on request. */
   canSendMidTurnNow?: boolean;
   onDelete: (id: number) => void;
@@ -198,6 +251,8 @@ export function QueuedPromptDisplay({
   onSendNow?: (id: number) => void | Promise<void>;
   onReorder?: ReorderQueuedPrompt;
   onEdit: (id: number) => void;
+  onShellCommandDelete?: (id: number) => void;
+  onShellCommandEdit?: (id: number) => void;
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
 }) {
@@ -215,7 +270,7 @@ export function QueuedPromptDisplay({
     from: number;
     to: number;
   } | null>(null);
-  if (prompts.length === 0) return null;
+  if (prompts.length === 0 && shellCommands.length === 0) return null;
   const queued = prompts.filter(
     (prompt) => prompt.midTurnState === 'queued' && prompt.midTurnMessageId,
   );
@@ -577,10 +632,13 @@ export function QueuedPromptDisplay({
                       type="button"
                       className={styles.queuedPromptAction}
                       onClick={() => onInsert(prompt.id)}
-                      disabled={isBusy || isCommandPrompt(prompt.text)}
+                      disabled={
+                        isBusy ||
+                        isCommandPrompt(prompt.text, shellCommandEnabled)
+                      }
                       aria-label={t('queue.insert')}
                       title={
-                        isCommandPrompt(prompt.text)
+                        isCommandPrompt(prompt.text, shellCommandEnabled)
                           ? t('queue.insertCommandDisabled')
                           : isBusy
                             ? t('queue.submittingDisabled')
@@ -630,6 +688,43 @@ export function QueuedPromptDisplay({
           </div>
         );
       })}
+      {shellCommands.map((queued) => (
+        <div
+          key={`shell-${queued.id}`}
+          className={styles.queuedPrompt}
+          data-web-shell-queued-shell-command=""
+        >
+          <span className={styles.queuedShellBadge} aria-hidden="true">
+            !
+          </span>
+          <button
+            type="button"
+            className={styles.queuedShellCommandEdit}
+            onClick={() => onShellCommandEdit?.(queued.id)}
+            disabled={!onShellCommandEdit}
+            aria-label={`${t('queue.shellEdit')}: ${queued.command}`}
+            title={t('queue.shellEditTip')}
+          >
+            <span className={styles.queuedPromptText}>{queued.command}</span>
+          </button>
+          <span className={styles.queuedPromptActions}>
+            <button
+              type="button"
+              className={styles.queuedPromptAction}
+              onClick={() => onShellCommandDelete?.(queued.id)}
+              disabled={!onShellCommandDelete}
+              aria-label={`${t('queue.shellDelete')}: ${queued.command}`}
+              title={t('queue.shellDeleteTip')}
+            >
+              <span
+                className={styles.queuedPromptActionIcon}
+                style={cssUrlVar('--queued-icon-url', deleteIconUrl)}
+                aria-hidden="true"
+              />
+            </button>
+          </span>
+        </div>
+      ))}
       {showQueueShortcuts ? (
         <div className={styles.queuedHint}>{t('queue.footer')}</div>
       ) : null}

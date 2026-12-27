@@ -100,6 +100,7 @@ function createRunnerConfig(
         getPlansDir: () => os.tmpdir(),
       },
       noteGoalHumanInput: vi.fn(),
+      getSessionId: () => 'turn-timing-session',
       getPermissionMode: () => 'acceptEdits',
       getModel: () => MODEL_KEY,
       getModelProviderManager: () => {

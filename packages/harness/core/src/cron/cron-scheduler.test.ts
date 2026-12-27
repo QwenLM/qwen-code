@@ -390,7 +390,12 @@ describe('createCronScheduler - check loop', () => {
   });
 
   it('one-shot task is removed after fire', async () => {
-    const task = makeTask({ id: 'oneshot-1', recurring: false });
+
+    const task = makeTask({
+      id: 'oneshot-1',
+      recurring: false,
+      createdBySessionId: 'creator',
+    });
     cronTasksMock.readCronTasks.mockResolvedValue([task]);
     cronTasksMock.oneShotJitteredNextCronRunMs.mockReturnValue(
       Date.now() - 1000,
@@ -400,11 +405,19 @@ describe('createCronScheduler - check loop', () => {
     const scheduler = createCronSchedulerFn({
       onFire,
       isLoading: () => false,
+      fireContext: {
+        getSessionId: () => 'scheduler',
+        nextFireSeq: () => 1,
+        getIdleMs: () => undefined,
+        getLastRequestGap: () => ({}),
+        registerFire: vi.fn(),
+      },
     });
 
     await startAndAdvanceToFirstCheck(scheduler);
 
     expect(onFire).toHaveBeenCalledTimes(1);
+
     expect(cronTasksMock.removeCronTasks).toHaveBeenCalledWith(
       ['oneshot-1'],
       undefined,

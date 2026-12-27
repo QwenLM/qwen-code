@@ -291,4 +291,38 @@ describe('TaskListTool', () => {
   it('accepts empty params (all optional)', () => {
     expect(() => tool.build({})).not.toThrow();
   });
+
+  it('lists session-scoped goal stages when no team is active and goalStages is enabled', async () => {
+    await createTask('goal-session-7', {
+      subject: 'Stage A',
+      description: 'desc A',
+    });
+    const goalStagesTool = new TaskListTool({
+      getTeamContext: () => null,
+      getTeamManager: () => null,
+      isGoalStagesEnabled: () => true,
+      getSessionId: () => 'Session_7',
+    } as unknown as import('../config/config.js').Config);
+
+    const result = await goalStagesTool
+      .build({})
+      .execute(new AbortController().signal);
+    expect(result.error).toBeUndefined();
+    expect(result.llmContent).toContain('Stage A');
+  });
+
+  it('returns error when neither team nor goalStages is active', async () => {
+    const disabledTool = new TaskListTool({
+      getTeamContext: () => null,
+      getTeamManager: () => null,
+      isGoalStagesEnabled: () => false,
+      getSessionId: () => 'Session_7',
+    } as unknown as import('../config/config.js').Config);
+
+    const result = await disabledTool
+      .build({})
+      .execute(new AbortController().signal);
+    expect(result.error).toBeDefined();
+    expect(result.llmContent).toBe('No active team. Create a team first.');
+  });
 });

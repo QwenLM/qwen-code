@@ -97,6 +97,7 @@ import {
 } from '../components/messages/AskUserQuestionDialog.js';
 import type { PendingMcpServer } from '../hooks/useMcpApproval.js';
 import { t } from '../../i18n/index.js';
+import { localizeAutoModeMessage } from '../../i18n/auto-mode.js';
 
 /** Structural mirror of live-session's `WaitingCallInfo` (no import cycle). */
 export interface PendingToolConfirmation {
@@ -650,6 +651,13 @@ export function OpenTuiToolConfirmation(props: OpenTuiToolConfirmationProps) {
         paddingLeft={1}
         marginBottom={1}
       >
+        {details.autoModeFallback && (
+          <text fg={C.yellow}>
+            {sanitizeTerminalText(
+              `⚠ ${localizeAutoModeMessage(details.autoModeFallback)}`,
+            )}
+          </text>
+        )}
         <ConfirmationBody details={details} />
       </box>
       <box marginBottom={1}>
@@ -1256,7 +1264,7 @@ function AskUserQuestionFlow(props: {
                     cell has nowhere to go, exactly as in ink's fixed-width
                     TextInput. */}
                 {customField.caretInside ? (
-                  <text bg={C.accent}>
+                  <text fg={C.hover} bg={C.accent}>
                     {sanitizeTerminalText(customField.at) || ' '}
                   </text>
                 ) : null}
@@ -1264,7 +1272,9 @@ function AskUserQuestionFlow(props: {
               </>
             ) : (
               <>
-                <text bg={C.accent}>{placeholder.slice(0, 1)}</text>
+                <text fg={C.hover} bg={C.accent}>
+                  {placeholder.slice(0, 1)}
+                </text>
                 <text fg={C.dim}>{placeholder.slice(1)}</text>
               </>
             )}

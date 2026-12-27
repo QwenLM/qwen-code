@@ -139,7 +139,7 @@ test('runs the canonical Goal and active-turn queue interaction chain @smoke', a
   await capture(page, testInfo, '03-goal-cleared.png');
 });
 
-test('keeps local queue actions inline on a narrow screen @smoke', async ({
+test('keeps local queue actions inline on a narrow screen', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 800 });

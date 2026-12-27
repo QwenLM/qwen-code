@@ -196,6 +196,18 @@ export function getUserTextBlocks(
     .filter(Boolean);
 }
 
+/** Returns raw joined text when content is a string or consists solely of text blocks. */
+export function getPlainTextContent(
+  content: string | ReadonlyArray<{ type: string; text?: string }> | undefined,
+  separator = '\n',
+): string | undefined {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return undefined;
+  return content.every((block) => block.type === 'text')
+    ? content.map((block) => block.text ?? '').join(separator)
+    : undefined;
+}
+
 export function isSyntheticPromptText(text: string): boolean {
   return SYNTHETIC_MESSAGES.has(text.trim());
 }
