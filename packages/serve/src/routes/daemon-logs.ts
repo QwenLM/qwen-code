@@ -553,6 +553,21 @@ function findEscapedContainerEnd(
   return -1;
 }
 
+function isEscapedKeyOpenerAt(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  index: number,
+): boolean {
+  const open = tokens[index];
+  const close = tokens[index + 1];
+  if (!open || !close) return false;
+  if (!closesEscapedValue(open, close) && close.run < open.run) return false;
+  const key = line.slice(open.end, close.start).replace(/\\+$/, '');
+  if (!key || !/^[A-Za-z_][A-Za-z0-9_. -]*$/.test(key)) return false;
+  ESCAPED_COLON_RE.lastIndex = close.end;
+  return ESCAPED_COLON_RE.test(line);
+}
+
 // Redacts sensitive values between matching escaped quote tokens, so escape
 // depth, inner escaped quotes and sibling fields are handled without a greedy
 // regex that could swallow the rest of the line.
@@ -586,12 +601,16 @@ function redactEscapedJsonPairs(line: string): string {
     const tokenIndex = firstEscapedTokenAtOrAfter(tokens, opener);
     const token = tokens[tokenIndex];
     if (token && token.start === opener) {
-      const nextToken = tokens[tokenIndex + 1];
+      const nextTokenIndex = tokenIndex + 1;
+      const nextToken = tokens[nextTokenIndex];
       const between = line.slice(
         token.end,
         nextToken ? nextToken.start : line.length,
       );
-      if (between.trim().length > 0 && !/[,;{}()[\]]/.test(between)) {
+      if (
+        between.trim().length > 0 &&
+        !isEscapedKeyOpenerAt(line, tokens, nextTokenIndex)
+      ) {
         bareKeyOpeners.add(opener);
       }
     }

@@ -1408,6 +1408,42 @@ describe('daemon log redaction escape boundaries', () => {
         String.raw`Cookie: sid=abc\nCookie: session=directEscapedNewlineCookieSecret`,
         'directEscapedNewlineCookieSecret',
       ],
+      [
+        String.raw`detail="line1\nCookie: a=1 foo=escapedNewlineDenseUnknownSecret"`,
+        'escapedNewlineDenseUnknownSecret',
+      ],
+      [
+        String.raw`warn: unexpected token \" in json, password=\"delimiterSemicolonSecret;tail\" len=3`,
+        'delimiterSemicolonSecret',
+      ],
+      [
+        String.raw`warn: bad escape \" here; token=\"delimiterCommaSecret,tail\"`,
+        'delimiterCommaSecret',
+      ],
+      [
+        String.raw`stderr: quoting error \" retry password=\"delimiterBraceSecret}tail\"`,
+        'delimiterBraceSecret',
+      ],
+      [
+        String.raw`note=has \" mark api_key=\"delimiterBracketSecret]tail\"`,
+        'delimiterBracketSecret',
+      ],
+      [
+        String.raw`\"token=\"delimiterParenSecret)tail\"`,
+        'delimiterParenSecret',
+      ],
+      [
+        String.raw`\"password=\"delimiterBraceOpenSecret{tail\"`,
+        'delimiterBraceOpenSecret',
+      ],
+      [
+        String.raw`\"api_key=\"delimiterBracketOpenSecret[tail\"`,
+        'delimiterBracketOpenSecret',
+      ],
+      [
+        String.raw`{\"msg\":\"x token:\" more,\"password\":\"fakeOpenerSiblingSecret\"}`,
+        'fakeOpenerSiblingSecret',
+      ],
       ['headers="Cookie: sid=abc\trouteTabSecret"', 'routeTabSecret'],
       [
         '{"token":674829135,"api key":spacedJsonKeySecret}',
