@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 // Dependency-free: workflows use block mappings with two-space indentation.
 // Reject unsupported headers instead of silently excluding them from the gate.
 function block(source, key) {
-  const lines = source.split('\n');
+  const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const start = lines.findIndex((line) => key.test(line));
   if (start < 0 || !/:\s*(?:#.*)?$/.test(lines[start])) {
     throw new Error('Expected block-style on/jobs mapping');
@@ -15,6 +15,416 @@ function block(source, key) {
     (line, index) => index > start && /^\S/.test(line) && !line.startsWith('#'),
   );
   return lines.slice(start + 1, end < 0 ? undefined : end);
+}
+
+function indentOf(line) {
+  let indent = 0;
+  while (indent < line.length && line[indent] === ' ') indent++;
+  if (line[indent] === '\t') {
+    throw new Error('Tabs are not supported in workflow indentation');
+  }
+  return indent;
+}
+
+function isIgnorable(line) {
+  const trimmed = line.trim();
+  return !trimmed || trimmed.startsWith('#');
+}
+
+// Walks characters outside YAML single/double quotes. Returns false if a quote
+// was left open, or the non-undefined return value of `visit(ch, i)`.
+function scanUnquoted(text, visit) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inSingle) {
+      if (ch === "'") {
+        if (text[i + 1] === "'") i++;
+        else inSingle = false;
+      }
+    } else if (inDouble) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inDouble = false;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else {
+      const stop = visit(ch, i);
+      if (stop !== undefined) return stop;
+    }
+  }
+  return inSingle || inDouble ? false : undefined;
+}
+
+function stripComment(value) {
+  const cut = scanUnquoted(value, (ch, i) =>
+    ch === '#' && (i === 0 || /\s/.test(value[i - 1])) ? i : undefined,
+  );
+  return (typeof cut === 'number' ? value.slice(0, cut) : value).trim();
+}
+
+function unquote(value) {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replace(/''/g, "'");
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\(.)/g, '$1');
+  }
+  return trimmed;
+}
+
+function splitKeyValue(line) {
+  const colon = scanUnquoted(line, (ch, i) =>
+    ch === ':' && (i + 1 === line.length || /\s/.test(line[i + 1]))
+      ? i
+      : undefined,
+  );
+  if (typeof colon !== 'number') return null;
+  const key = unquote(line.slice(0, colon));
+  return key ? [key, line.slice(colon + 1).trim()] : null;
+}
+
+function isBlockScalarHeader(value) {
+  return /^[|>][-+]?\d*$/.test(value);
+}
+
+function flowDelta(text) {
+  let depth = 0;
+  scanUnquoted(text, (ch) => {
+    if (ch === '[' || ch === '{') depth++;
+    else if (ch === ']' || ch === '}') depth--;
+  });
+  return depth;
+}
+
+function splitFlowItems(inner, context) {
+  const items = [];
+  let start = 0;
+  let depth = 0;
+  const status = scanUnquoted(inner, (ch, i) => {
+    if (ch === '[' || ch === '{') depth++;
+    else if (ch === ']' || ch === '}') {
+      if (--depth < 0) throw new Error(`Malformed flow ${context}`);
+    } else if (ch === ',' && depth === 0) {
+      const part = inner.slice(start, i).trim();
+      if (!part) throw new Error(`Empty item in flow ${context}`);
+      items.push(part);
+      start = i + 1;
+    }
+  });
+  if (status === false || depth !== 0) {
+    throw new Error(`Unterminated flow ${context}`);
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) items.push(tail);
+  return items;
+}
+
+function parseFlowMapping(text) {
+  if (!text.startsWith('{') || !text.endsWith('}')) {
+    throw new Error('Malformed flow mapping in matrix');
+  }
+  const obj = Object.create(null);
+  for (const part of splitFlowItems(text.slice(1, -1).trim(), 'mapping')) {
+    const kv = splitKeyValue(part);
+    if (!kv) throw new Error(`Malformed flow mapping entry: ${part}`);
+    obj[kv[0]] = unquote(kv[1]);
+  }
+  return obj;
+}
+
+function parseFlowSequence(text) {
+  if (!text.startsWith('[') || !text.endsWith(']')) {
+    throw new Error('Malformed flow sequence in matrix');
+  }
+  const inner = text.slice(1, -1).trim();
+  if (!inner) return [];
+  return splitFlowItems(inner, 'sequence').map((item) =>
+    item.startsWith('{') ? parseFlowMapping(item) : unquote(item),
+  );
+}
+
+function parseMappingLines(lines, expectedIndent, key, seed) {
+  const obj = Object.create(null);
+  if (seed) obj[seed[0]] = unquote(seed[1]);
+  for (const line of lines) {
+    const indent = indentOf(line);
+    if (indent > expectedIndent) continue;
+    if (indent < expectedIndent) {
+      throw new Error(`Unexpected indentation in matrix '${key}'`);
+    }
+    const kv = splitKeyValue(stripComment(line.slice(indent)));
+    if (!kv) throw new Error(`Expected mapping entry in matrix '${key}'`);
+    obj[kv[0]] = unquote(kv[1]);
+  }
+  return obj;
+}
+
+function parseBlockSequence(lines, key) {
+  const first = lines.findIndex((line) => !isIgnorable(line));
+  if (first < 0) throw new Error(`Empty matrix sequence for '${key}'`);
+  const itemIndent = indentOf(lines[first]);
+  const rawItems = [];
+  for (let i = first; i < lines.length; i++) {
+    const line = lines[i];
+    if (isIgnorable(line)) continue;
+    const indent = indentOf(line);
+    if (indent < itemIndent) {
+      throw new Error(`Unexpected indentation in matrix '${key}'`);
+    }
+    if (indent === itemIndent) {
+      if (!/^-(?:\s|$)/.test(line.slice(indent))) {
+        throw new Error(`Expected sequence item in matrix '${key}'`);
+      }
+      rawItems.push([line]);
+    } else {
+      rawItems[rawItems.length - 1].push(line);
+    }
+  }
+  return rawItems.map((itemLines) => {
+    const firstRest = itemLines[0].slice(itemIndent + 1);
+    const head = stripComment(firstRest);
+    const tail = itemLines.slice(1);
+    if (head.startsWith('{')) {
+      return parseFlowMapping(
+        [head, ...tail.map(stripComment)].filter(Boolean).join(' '),
+      );
+    }
+    if (head) {
+      const firstKv = splitKeyValue(head);
+      if (!firstKv) {
+        if (tail.length) {
+          throw new Error(`Unsupported multiline scalar in matrix '${key}'`);
+        }
+        return unquote(head);
+      }
+      const entryIndent =
+        itemIndent + 1 + (firstRest.length - firstRest.trimStart().length);
+      return parseMappingLines(tail, entryIndent, key, firstKv);
+    }
+    if (!tail.length) return '';
+    const childIndent = indentOf(tail[0]);
+    const firstChild = stripComment(tail[0].slice(childIndent));
+    if (firstChild.startsWith('{')) {
+      return parseFlowMapping(tail.map(stripComment).filter(Boolean).join(' '));
+    }
+    if (!splitKeyValue(firstChild)) {
+      if (tail.length > 1) {
+        throw new Error(`Unsupported multiline item in matrix '${key}'`);
+      }
+      return unquote(firstChild);
+    }
+    return parseMappingLines(tail, childIndent, key, null);
+  });
+}
+
+function parseMatrixEntry(key, rawValue, valueLines) {
+  const value = stripComment(rawValue);
+  if (isBlockScalarHeader(value)) {
+    if (valueLines.some((line) => line.includes('${{'))) {
+      return { dynamic: true };
+    }
+    throw new Error(`Unsupported block scalar in matrix '${key}'`);
+  }
+  if (value.startsWith('[')) {
+    const joined = [value, ...valueLines.map(stripComment)]
+      .filter(Boolean)
+      .join(' ');
+    return { dynamic: false, items: parseFlowSequence(joined) };
+  }
+  if (value.includes('${{')) return { dynamic: true };
+  if (!value) {
+    return { dynamic: false, items: parseBlockSequence(valueLines, key) };
+  }
+  throw new Error(`Unsupported matrix value for '${key}'`);
+}
+
+function hasExpression(value) {
+  if (typeof value === 'string') return value.includes('${{');
+  if (typeof value === 'object' && value !== null) {
+    return Object.values(value).some(hasExpression);
+  }
+  return false;
+}
+
+function valuesEqual(a, b) {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+  const aKeys = Object.keys(a);
+  return (
+    aKeys.length === Object.keys(b).length &&
+    aKeys.every((key) => b[key] === a[key])
+  );
+}
+
+function countMatrixLegs(inlineRaw, bodyLines) {
+  const inline = stripComment(inlineRaw);
+  if (inline) {
+    if (
+      inline.includes('${{') ||
+      (isBlockScalarHeader(inline) &&
+        bodyLines.some((line) => line.includes('${{')))
+    ) {
+      return null;
+    }
+    throw new Error('Expected block-style matrix');
+  }
+  const first = bodyLines.findIndex((line) => !isIgnorable(line));
+  if (first < 0) throw new Error('Empty matrix');
+  const keyIndent = indentOf(bodyLines[first]);
+  const entries = new Map();
+  let current = null;
+  let pendingFlow = 0;
+  const flush = () => {
+    if (!current) return;
+    entries.set(
+      current.key,
+      parseMatrixEntry(current.key, current.val, current.lines),
+    );
+  };
+  for (let i = first; i < bodyLines.length; i++) {
+    const line = bodyLines[i];
+    if (isIgnorable(line)) continue;
+    if (pendingFlow > 0) {
+      current.lines.push(line);
+      pendingFlow += flowDelta(stripComment(line));
+      continue;
+    }
+    const indent = indentOf(line);
+    if (indent < keyIndent) throw new Error('Unexpected indentation in matrix');
+    if (indent === keyIndent) {
+      const rest = line.slice(indent);
+      if (
+        /^-(?:\s|$)/.test(rest) &&
+        current !== null &&
+        !stripComment(current.val)
+      ) {
+        current.lines.push(line);
+        continue;
+      }
+      flush();
+      const kv = splitKeyValue(rest);
+      if (!kv) throw new Error('Expected block-style matrix entry');
+      if (entries.has(kv[0])) throw new Error(`Duplicate matrix key: ${kv[0]}`);
+      current = { key: kv[0], val: kv[1], lines: [] };
+      const cleaned = stripComment(kv[1]);
+      pendingFlow = cleaned.startsWith('[') ? flowDelta(cleaned) : 0;
+    } else {
+      current.lines.push(line);
+    }
+  }
+  flush();
+
+  for (const entry of entries.values()) {
+    if (entry.dynamic) return null;
+  }
+
+  const dimKeys = [...entries.keys()].filter(
+    (key) => key !== 'include' && key !== 'exclude',
+  );
+  const excludeEntry = entries.get('exclude');
+  const includeEntry = entries.get('include');
+  if (!excludeEntry && !includeEntry) {
+    return dimKeys.reduce(
+      (prod, key) => prod * entries.get(key).items.length,
+      1,
+    );
+  }
+  // Expressions inside dimension items make exclude/include matching runtime-dependent.
+  if (dimKeys.some((key) => entries.get(key).items.some(hasExpression))) {
+    return null;
+  }
+
+  const maxExpanded = 10000;
+  let combos = dimKeys.length ? [Object.create(null)] : [];
+  for (const key of dimKeys) {
+    const values = entries.get(key).items;
+    if (combos.length * values.length > maxExpanded) {
+      throw new Error(`Matrix exceeds static expansion limit (${maxExpanded})`);
+    }
+    combos = combos.flatMap((combo) =>
+      values.map((value) =>
+        Object.assign(Object.create(null), combo, { [key]: value }),
+      ),
+    );
+  }
+
+  if (excludeEntry) {
+    for (const ex of excludeEntry.items) {
+      if (typeof ex !== 'object' || ex === null) {
+        throw new Error('Expected mapping in matrix exclude');
+      }
+      const pairs = Object.entries(ex);
+      if (!pairs.length) throw new Error('Empty mapping in matrix exclude');
+      if (dimKeys.length && pairs.some(([, v]) => hasExpression(v))) {
+        return null;
+      }
+      combos = combos.filter(
+        (combo) => !pairs.every(([k, v]) => valuesEqual(combo[k], v)),
+      );
+    }
+  }
+
+  let added = 0;
+  if (includeEntry) {
+    const dimKeySet = new Set(dimKeys);
+    for (const inc of includeEntry.items) {
+      if (typeof inc !== 'object' || inc === null) {
+        throw new Error('Expected mapping in matrix include');
+      }
+      const pairs = Object.entries(inc);
+      if (!pairs.length) throw new Error('Empty mapping in matrix include');
+      const dimPairs = pairs.filter(([k]) => dimKeySet.has(k));
+      if (dimPairs.some(([, v]) => hasExpression(v))) return null;
+      const matched = combos.some((combo) =>
+        dimPairs.every(([k, v]) => valuesEqual(combo[k], v)),
+      );
+      if (!matched) added++;
+    }
+  }
+
+  return combos.length + added;
+}
+
+function childBlock(lines, startIndex, parentIndent) {
+  const result = [];
+  for (let i = startIndex + 1; i < lines.length; i++) {
+    if (!isIgnorable(lines[i]) && indentOf(lines[i]) <= parentIndent) break;
+    result.push(lines[i]);
+  }
+  return result;
+}
+
+function measureJobMatrix(jobLines) {
+  const strategyKey = /^ {4}(['"]?)strategy\1\s*:\s*(.*)$/;
+  const start = jobLines.findIndex((line) => strategyKey.test(line));
+  if (start < 0) return 1;
+  const inlineStrategy = stripComment(strategyKey.exec(jobLines[start])[2]);
+  if (inlineStrategy) {
+    if (inlineStrategy.includes('${{')) return null;
+    if (inlineStrategy === '{}') return 1;
+    throw new Error('Expected block-style strategy');
+  }
+  const strategyLines = childBlock(jobLines, start, 4);
+  const firstStrat = strategyLines.findIndex((line) => !isIgnorable(line));
+  if (firstStrat < 0) return 1;
+  const stratIndent = indentOf(strategyLines[firstStrat]);
+  const matrixStart = strategyLines.findIndex((line) => {
+    if (isIgnorable(line) || indentOf(line) !== stratIndent) return false;
+    const kv = splitKeyValue(line.slice(stratIndent));
+    return kv && kv[0] === 'matrix';
+  });
+  if (matrixStart < 0) return 1;
+  const [, inlineMatrix] = splitKeyValue(
+    strategyLines[matrixStart].slice(stratIndent),
+  );
+  return countMatrixLegs(
+    inlineMatrix,
+    childBlock(strategyLines, matrixStart, stratIndent),
+  );
 }
 
 export function measureWorkflow(source) {
@@ -28,23 +438,32 @@ export function measureWorkflow(source) {
   ) {
     return null;
   }
-  const jobs = [];
+  const jobBlocks = [];
   for (const line of block(source, /^jobs:/)) {
-    if (/^ {2}[\w-]+:\s*(?:#.*)?$/.test(line)) jobs.push(null);
+    if (/^ {2}[\w-]+:\s*(?:#.*)?$/.test(line)) jobBlocks.push([]);
     else if (/^ {2}[^#\s]/.test(line))
       throw new Error('Expected block-style job');
-    const timeoutKey = /^ {4}(['"]?)timeout-minutes\1\s*:\s*/;
-    if (timeoutKey.test(line)) {
-      const timeout = /^(\d+)\s*(?:#.*)?$/.exec(line.replace(timeoutKey, ''));
-      // Expressions have no fixed declared budget; count them as unbounded.
-      if (timeout && jobs.length) jobs[jobs.length - 1] = Number(timeout[1]);
-    }
+    else if (jobBlocks.length) jobBlocks[jobBlocks.length - 1].push(line);
   }
-  if (!jobs.length) throw new Error('No jobs found');
+  if (!jobBlocks.length) throw new Error('No jobs found');
+  const jobs = jobBlocks.map((jobLines) => {
+    let timeout = null;
+    const timeoutKey = /^ {4}(['"]?)timeout-minutes\1\s*:\s*/;
+    for (const line of jobLines) {
+      if (timeoutKey.test(line)) {
+        const match = /^(\d+)\s*(?:#.*)?$/.exec(line.replace(timeoutKey, ''));
+        // Expressions have no fixed declared budget; count them as unbounded.
+        timeout = match ? Number(match[1]) : null;
+      }
+    }
+    return { timeout, legs: measureJobMatrix(jobLines) };
+  });
   return [
     jobs.length,
-    jobs.reduce((sum, timeout) => sum + (timeout ?? 0), 0),
-    jobs.filter((timeout) => timeout === null).length,
+    jobs.reduce((sum, job) => sum + (job.timeout ?? 0), 0),
+    jobs.filter((job) => job.timeout === null).length,
+    jobs.reduce((sum, job) => sum + (job.legs ?? 0), 0),
+    jobs.filter((job) => job.legs === null).length,
   ];
 }
 
@@ -55,13 +474,21 @@ export function checkBudget(workflowDir = '.github/workflows') {
     'utf8',
   ).split('\n')) {
     if (!line.trim() || line.trim().startsWith('#')) continue;
-    const match = /^(\d+)\s+(\d+)\s+(\d+)\s+(\S+\.ya?ml)$/.exec(line.trim());
-    if (!match || baseline.has(match[4]))
+    const match = /^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+\.ya?ml)$/.exec(
+      line.trim(),
+    );
+    if (!match || baseline.has(match[6]))
       throw new Error(`Invalid budget entry: ${line}`);
-    baseline.set(match[4], match.slice(1, 4).map(Number));
+    baseline.set(match[6], match.slice(1, 6).map(Number));
   }
   const errors = [];
-  const labels = ['jobs', 'timeout-minutes', 'jobs without fixed timeout'];
+  const labels = [
+    'jobs',
+    'timeout-minutes',
+    'jobs without fixed timeout',
+    'expanded jobs',
+    'jobs with dynamic matrix',
+  ];
   for (const file of readdirSync(workflowDir).sort()) {
     if (!/\.ya?ml$/.test(file)) continue;
     let actual;
