@@ -1087,6 +1087,7 @@ describe('build artifact — transcript entry (#11031)', () => {
 
   it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
+    expect(readTranscriptBundle()).toContain('stats.unavailable');
     const interactive = readPackageJavascript();
     expect(interactive).toContain('tokenUsage.inputWithCacheRate');
     expect(interactive).toContain('Failed to load usage.');
