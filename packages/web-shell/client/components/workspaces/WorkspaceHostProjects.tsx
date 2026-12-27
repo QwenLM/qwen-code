@@ -120,15 +120,16 @@ function useOpenHostedWorkspaceFlow(
 ): (origin: string, workspaceId?: string) => void {
   const target = useDaemonTargetOptional();
   return (origin, workspaceId) => {
-    const open = () => {
-      if (target?.coversOrigin(origin)) {
+    if (target?.coversOrigin(origin)) {
+      const focus = () =>
         target.focusHost(workspaceId ? { origin, workspaceId } : { origin });
-      } else {
-        openHostedWorkspace(origin, workspaceId);
-      }
-    };
-    if (guardLeave) guardLeave(open);
-    else open();
+      if (guardLeave) guardLeave(focus);
+      else focus();
+    } else {
+      // Cross-origin navigation still triggers beforeunload; a custom confirm
+      // here would discard the draft before that native prompt runs.
+      openHostedWorkspace(origin, workspaceId);
+    }
   };
 }
 

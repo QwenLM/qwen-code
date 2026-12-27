@@ -390,7 +390,10 @@ describe('WorkspaceHostHeading / OtherHostProjects', () => {
     registerHost('https://host-d.example', {
       failWith: new Error('fetch failed'),
     });
-    const container = renderWithHosts(<OtherHostProjects />);
+    const guardHostSwitch = vi.fn();
+    const container = renderWithHosts(
+      <OtherHostProjects guardHostSwitch={guardHostSwitch} />,
+    );
     await settle();
 
     const hint = container.querySelector('[data-testid="host-status"]');
@@ -400,6 +403,7 @@ describe('WorkspaceHostHeading / OtherHostProjects', () => {
     expect(row).toBeDefined();
     expect(row?.disabled).toBe(false);
     row?.click();
+    expect(guardHostSwitch).not.toHaveBeenCalled();
     expect(state.openHostedWorkspace).toHaveBeenCalledWith(
       'https://host-d.example',
       'd1',
