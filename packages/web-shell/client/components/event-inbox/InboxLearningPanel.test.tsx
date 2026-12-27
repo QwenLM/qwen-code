@@ -213,6 +213,12 @@ function createMockClient(
       settingsView: { ...baseView, revision: 5 },
     }),
     replayInboxPolicy: vi.fn().mockResolvedValue(sampleReplay),
+    listInboxKnowledge: vi
+      .fn()
+      .mockResolvedValue({ revision: 'empty', items: [] }),
+    previewInboxKnowledge: vi.fn(),
+    saveInboxKnowledge: vi.fn(),
+    revokeInboxKnowledge: vi.fn(),
     askInboxAgentManager: vi.fn().mockResolvedValue({
       kind: 'answer',
       answer: 'Rule p1 fired on case-1.',

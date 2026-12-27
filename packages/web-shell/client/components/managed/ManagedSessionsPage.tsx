@@ -102,6 +102,7 @@ import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedSessionProgress } from './ManagedSessionProgress';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
+import { ManagedPendingInbox } from './ManagedPendingInbox';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
   ManagedGatewayContext,
@@ -5019,6 +5020,15 @@ function ManagedSessionsContent({
   return gateway ? (
     <ManagedStandaloneSidebar
       navigation={navigation}
+      pendingInbox={
+        provider.actions && (
+          <ManagedPendingInbox
+            provider={provider}
+            clientId={clientId}
+            onOpenSession={openSession}
+          />
+        )
+      }
       busy={busy}
       onNew={newSession}
       onRefresh={refresh}

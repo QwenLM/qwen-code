@@ -65,6 +65,7 @@ export const ManagedLocalUpdateContext = createContext<
 
 export function ManagedStandaloneSidebar({
   navigation,
+  pendingInbox,
   children,
   busy,
   onNew,
@@ -89,6 +90,7 @@ export function ManagedStandaloneSidebar({
   onSelectSession,
 }: {
   navigation: ReactNode;
+  pendingInbox?: ReactNode;
   children: ReactNode;
   busy: boolean;
   onNew: () => void;
@@ -364,6 +366,7 @@ export function ManagedStandaloneSidebar({
                 </Button>
               )}
             </div>
+            {pendingInbox}
             {list}
             {searchOpen && (
               <SearchDialogShell
