@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { useEffect, useState } from 'react';
 import { isFocusUnclaimed } from '../../utils/dom';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
@@ -27,6 +33,7 @@ export function useManagedGitDialog({
       ? (target: ManagedGitTarget, trigger: HTMLButtonElement | null) =>
           setGitDialog({ provider, target, trigger })
       : undefined;
+
   function closeGit() {
     const trigger = gitDialog?.trigger;
     setGitDialog(undefined);
@@ -41,10 +48,12 @@ export function useManagedGitDialog({
       }
     });
   }
+
   useEffect(
     () => setGitDialog(undefined),
     [provider, workspaceId, sessionId, interactive],
   );
+
   const dialog =
     interactive && gitDialog?.provider === provider && client ? (
       'credentialsFor' in gitDialog.target ? (

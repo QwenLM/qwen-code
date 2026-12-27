@@ -116,6 +116,9 @@ describe('Managed workspace navigation', () => {
     const trigger = group('a').querySelector<HTMLButtonElement>(
       '[aria-label="Git: Project"]',
     )!;
+    expect(trigger.parentElement?.className).toContain(
+      'group-focus-within/managed-workspace:opacity-100',
+    );
     for (const label of ['Git', 'Git HTTPS credentials']) {
       await act(async () => {
         trigger.dispatchEvent(

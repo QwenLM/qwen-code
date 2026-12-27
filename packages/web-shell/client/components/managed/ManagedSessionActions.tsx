@@ -80,6 +80,7 @@ export function ManagedSessionActions({
   onRefreshPrs?: () => void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const gitMenuHandoff = useRef(false);
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
   const canManage = Object.entries(session.capabilities).some(
@@ -210,6 +211,12 @@ export function ManagedSessionActions({
       <DropdownMenuContent
         align="end"
         className={onExport ? 'w-72 max-w-[calc(100vw-1rem)]' : undefined}
+        onCloseAutoFocus={(event) => {
+          if (gitMenuHandoff.current) {
+            event.preventDefault();
+            gitMenuHandoff.current = false;
+          }
+        }}
       >
         {onRename && (
           <DropdownMenuItem disabled={disabled} onSelect={onRename}>
@@ -222,7 +229,12 @@ export function ManagedSessionActions({
           </DropdownMenuItem>
         )}
         {onGit && (
-          <DropdownMenuItem onSelect={() => onGit(triggerRef.current)}>
+          <DropdownMenuItem
+            onSelect={() => {
+              gitMenuHandoff.current = true;
+              onGit(triggerRef.current);
+            }}
+          >
             {t('branchPicker.label')}
           </DropdownMenuItem>
         )}

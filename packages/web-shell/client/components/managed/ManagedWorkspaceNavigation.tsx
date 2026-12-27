@@ -327,6 +327,7 @@ function ManagedWorkspaceGroup({
 }) {
   const { t } = useI18n();
   const gitTrigger = useRef<HTMLButtonElement>(null);
+  const gitMenuHandoff = useRef(false);
   const workerCopy = useWorkerWorkspaceMessages();
   const containsSelection = sessions.some(
     (item) => item.sessionId === sessionId,
@@ -415,27 +416,38 @@ function ManagedWorkspaceGroup({
                     />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent
+                  align="end"
+                  className="w-56 max-w-[calc(100vw-1rem)]"
+                  onCloseAutoFocus={(event) => {
+                    if (gitMenuHandoff.current) {
+                      event.preventDefault();
+                      gitMenuHandoff.current = false;
+                    }
+                  }}
+                >
                   <DropdownMenuItem
-                    onSelect={() =>
+                    onSelect={() => {
+                      gitMenuHandoff.current = true;
                       onOpenGit(
                         {
                           workspaceId,
                           cwdRelative: cwdRelative ?? '.',
                         },
                         gitTrigger.current,
-                      )
-                    }
+                      );
+                    }}
                   >
                     {t('branchPicker.label')}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    onSelect={() =>
+                    onSelect={() => {
+                      gitMenuHandoff.current = true;
                       onOpenGit(
                         { credentialsFor: workspaceId },
                         gitTrigger.current,
-                      )
-                    }
+                      );
+                    }}
                   >
                     {t('managed.githubPrs.credential.title')}
                   </DropdownMenuItem>
