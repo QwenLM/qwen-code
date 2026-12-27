@@ -178,7 +178,6 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     registry.complete(shellId, 0, Date.now());
     expect(check(shellId)).toBeNull();
   });
-
   it('reports running (with pid) while a quiet child keeps the output file empty, then completed', async () => {
     // A child that produces no output for its whole life — the #7626
     // scenario in miniature. Before the sidecar, the model's only
@@ -288,7 +287,6 @@ describe('background shell status sidecar (integration, real spawn)', () => {
       }
     },
   );
-
   it('reports cancelled when the registry aborts the shell', async () => {
     const invocation = shellTool.build({
       command: `node -e "setTimeout(() => {}, 60000)"`,
@@ -302,7 +300,6 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     await waitFor(() => readStatus(statusPath)['status'] === 'cancelled');
     expect(typeof readStatus(statusPath)['endTime']).toBe('string');
   });
-
   it('keeps subagent background shells on status-file guidance', async () => {
     vi.mocked(mockConfig.isInteractive).mockReturnValue(true);
     registry.setNotificationCallback(vi.fn());
@@ -331,7 +328,6 @@ describe('background shell status sidecar (integration, real spawn)', () => {
       ).toBeNull();
     });
   });
-
   it('does not spawn when cancelled while owner identity is resolved', async () => {
     const sessionId = mockConfig.getSessionId();
     writeAgentMeta(

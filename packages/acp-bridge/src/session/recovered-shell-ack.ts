@@ -20,7 +20,11 @@ interface AckEntry {
   connection: ClientSideConnection;
   sessionId: string;
   resumeFromZero?: boolean;
-  events: { canReplayFrom(lastEventId: number): boolean; epoch: string };
+  events: {
+    canReplayFrom(lastEventId: number): boolean;
+    epoch: string;
+    subscriberCount?: number;
+  };
 }
 
 type RecoveredShellNoticeMeta = {
@@ -145,7 +149,11 @@ export async function ackShells(
 ): Promise<void> {
   if (!connection) return;
   if (action === 'resume') {
-    restoreAckConnections.set(entry, connection);
+    if ((entry.events.subscriberCount ?? 0) > 0) {
+      deferredLoadAcks.set(entry, { connection });
+    } else {
+      restoreAckConnections.set(entry, connection);
+    }
     return;
   }
   if (defer) {

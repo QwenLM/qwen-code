@@ -61,6 +61,14 @@ describe('recovered shell ack helpers', () => {
     await ackDeferredShells(entry);
     expect(extMethod).not.toHaveBeenCalled();
   });
+  it('defers a live-attached resume ack until response delivery', async () => {
+    const { entry, extMethod } = fakeEntry();
+    (entry.events as { subscriberCount?: number }).subscriberCount = 1;
+    await ackLoadedShells(entry, 'resume', {});
+    expect(extMethod).not.toHaveBeenCalled();
+    await ackDeferredShells(entry);
+    expect(extMethod).toHaveBeenCalledWith(ackMethod, { sessionId: 'sess-1' });
+  });
   it('orders folded notices before newer live events', () => {
     const modLog: BridgeEvent = { id: 9, v: 1, type: 'mod_log', data: {} };
     expect(
