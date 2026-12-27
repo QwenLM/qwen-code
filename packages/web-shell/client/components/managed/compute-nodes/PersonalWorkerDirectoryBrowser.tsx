@@ -360,6 +360,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
 
   const handleManualPathChange = (nextPath: string) => {
     selectionSeqRef.current += 1;
+    cancelBrowse();
     cancelProbe();
     onPathChange(nextPath);
   };

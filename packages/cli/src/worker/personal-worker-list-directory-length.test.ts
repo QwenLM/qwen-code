@@ -25,41 +25,26 @@ describe('PersonalWorkerAgent LIST_DIR path length registrability', () => {
     }
   });
 
-  it('omits child directories whose canonical paths exceed 1024 chars and rejects overlong list targets without deep real dirs', async () => {
-    root = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-len-'));
-    await fs.mkdir(path.join(root, 'normal-child'));
-    await fs.mkdir(path.join(root, 'long-alias'));
-    const realRoot = await fs.realpath(root);
-    const longTargetReal = path.join(root, 'long-alias');
-    const longTargetCanonical = path.join(realRoot, 'long-alias');
-    const longFakeCanonical = path.join(realRoot, 'a'.repeat(1050), 'inside');
-    expect(longFakeCanonical.length).toBeGreaterThan(1024);
+  it('omits child directories whose canonical paths exceed 1024 chars and rejects overlong list targets', async () => {
+    root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-list-len-')),
+    );
+    const short = path.join(root, 'short');
+    const long = path.join(root, 'long');
+    await fs.mkdir(short);
+    await fs.mkdir(long);
 
-    const realRealpath = fs.realpath.bind(fs);
-    const realStat = fs.stat.bind(fs);
-    const realAccess = fs.access.bind(fs);
-    const isLongFake = (target: unknown) =>
-      String(target) === longFakeCanonical;
-
-    vi.spyOn(fs, 'realpath').mockImplementation(async (target, options) => {
-      const s = String(target);
-      if (s === longTargetReal || s === longTargetCanonical) {
-        return longFakeCanonical;
-      }
-      return realRealpath(target as string, options as never) as never;
+    // macOS PATH_MAX prevents creating either canonical path on disk.
+    const atLimit = short.padEnd(1023, `${path.sep}dir`) + 'x';
+    const overLimit = atLimit + 'x';
+    const directory = await fs.stat(root);
+    vi.spyOn(fs, 'realpath').mockImplementation(async (file) => {
+      if (file === short) return atLimit;
+      if (file === long) return overLimit;
+      return String(file);
     });
-    vi.spyOn(fs, 'stat').mockImplementation(async (target, options) => {
-      if (isLongFake(target)) {
-        return { isDirectory: () => true } as never;
-      }
-      return realStat(target as string, options as never) as never;
-    });
-    vi.spyOn(fs, 'access').mockImplementation(async (target, mode) => {
-      if (isLongFake(target)) {
-        return undefined;
-      }
-      return realAccess(target as string, mode);
-    });
+    vi.spyOn(fs, 'stat').mockResolvedValue(directory);
+    vi.spyOn(fs, 'access').mockResolvedValue(undefined);
 
     agent = new PersonalWorkerAgent({
       config: {
@@ -86,10 +71,11 @@ describe('PersonalWorkerAgent LIST_DIR path length registrability', () => {
 
     const rootReply = JSON.parse((await list(root)).body!);
     expect(rootReply.allowed).toBe(true);
-    const names = rootReply.directories.map((d: { name: string }) => d.name);
-    expect(names).toEqual(['normal-child']);
+    expect(rootReply.directories).toEqual([
+      { name: 'short', canonicalPath: atLimit },
+    ]);
 
-    const longTargetReply = JSON.parse((await list(longTargetReal)).body!);
+    const longTargetReply = JSON.parse((await list(long)).body!);
     expect(longTargetReply.allowed).toBe(false);
     expect(longTargetReply.exists).toBe(false);
     expect(longTargetReply.reason).toBe('path_unsupported');

@@ -125,10 +125,7 @@ export interface ComputeNodesMessages {
   remoteDirectoryNoRoots: string;
   remoteDirectoryWorkspaceUnavailable: string;
   personalWorkerNodesRetryLabel: string;
-  existingWorkspaceDifferentIsolation: (
-    existingLabel: string,
-    requestedLabel: string,
-  ) => string;
+  existingWorkspaceDifferentIsolation: (existingLabel: string) => string;
   // Friendly error messages
   errDevicePairingDisabled: string;
   errInvalidPairingCode: string;
@@ -280,8 +277,8 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   remoteDirectoryWorkspaceUnavailable:
     'Workspace was registered, but it is not yet ready for sessions.',
   personalWorkerNodesRetryLabel: 'Retry',
-  existingWorkspaceDifferentIsolation: (existingLabel, requestedLabel) =>
-    `This directory is already bound to a workspace using isolation "${existingLabel}" (requested "${requestedLabel}"). It was not selected. Click Create again to reuse it with "${existingLabel}" isolation (now selected), or choose a different directory.`,
+  existingWorkspaceDifferentIsolation: (existingLabel) =>
+    `This directory is already bound to a workspace using isolation "${existingLabel}". Select "${existingLabel}" to reuse it or choose another directory.`,
   errDevicePairingDisabled:
     'Device code pairing is disabled on this gateway. Use an enrollment token instead.',
   errInvalidPairingCode: 'Pairing code must contain 8 valid characters.',
@@ -429,8 +426,8 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   remoteDirectoryNoRoots: '该设备未配置允许访问的根目录。',
   remoteDirectoryWorkspaceUnavailable: '工作区已注册，但尚未就绪以创建会话。',
   personalWorkerNodesRetryLabel: '重试',
-  existingWorkspaceDifferentIsolation: (existingLabel, requestedLabel) =>
-    `该目录已绑定为使用「${existingLabel}」隔离的已有工作区（本次请求为「${requestedLabel}」），未自动选中。如需复用请再次点击创建（已切换为「${existingLabel}」），或改选其他目录。`,
+  existingWorkspaceDifferentIsolation: (existingLabel) =>
+    `此目录已有工作区。请选择“${existingLabel}”复用该工作区，或选择其他目录。`,
   errDevicePairingDisabled: '当前网关已关闭设备码配对，请改用一次性注册令牌。',
   errInvalidPairingCode: '配对码必须包含 8 位有效字符。',
   errPairingNotFound: '未找到该配对码或已过期。',

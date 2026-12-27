@@ -267,7 +267,7 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
     expect(onWorkspaceCreated).toHaveBeenCalledWith('pw_new');
   });
 
-  it('does not silently select an existing workspace with different isolation; prompts and allows explicit reuse', async () => {
+  function setupIsolationConflict() {
     const createPersonalWorkspace = vi.fn().mockResolvedValue({
       workspaceId: 'pw_existing',
       nodeId: 'pwn_mac_1',
@@ -277,55 +277,87 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
       displayName: 'app-repo',
       isolationClass: 'workspace',
     });
+    const listNodes = vi
+      .fn()
+      .mockResolvedValue({ supported: true, nodes: [makeNode()] });
+    const probeDirectory = vi.fn(async (_id: string, path: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: path,
+    }));
     provider.workspaceBinding = {
       ...provider.workspaceBinding!,
       personalWorker: {
-        listNodes: vi
-          .fn()
-          .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
-        listDirectory: vi.fn().mockResolvedValue({
-          exists: true,
-          isDirectory: true,
-          allowed: true,
-          canonicalPath: '/Users/alice/Work',
-          directories: [
-            { name: 'app-repo', canonicalPath: '/Users/alice/Work/app-repo' },
-          ],
-          truncated: false,
-        }),
-        probeDirectory: vi.fn(async (_id: string, path: string) => ({
+        listNodes,
+        listDirectory: vi.fn(async (_id: string, path: string) => ({
           exists: true,
           isDirectory: true,
           allowed: true,
           canonicalPath: path,
+          directories:
+            path === '/Users/alice/Work'
+              ? [
+                  {
+                    name: 'app-repo',
+                    canonicalPath: '/Users/alice/Work/app-repo',
+                  },
+                ]
+              : [],
+          truncated: false,
         })),
+        probeDirectory,
         createWorkspace: createPersonalWorkspace,
       },
     };
+    return { createPersonalWorkspace, listNodes, probeDirectory };
+  }
 
+  async function enterName(value: string) {
+    const name = document.querySelector<HTMLInputElement>(
+      '#managed-new-workspace-name',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(name, value);
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush();
+    });
+  }
+
+  async function openRepo() {
     await renderDialog();
     await selectMacLocation();
     await clickButton('app-repo');
-    // Default isolation is 'session'.
-    await clickButton('Create workspace');
+  }
 
+  it('requires an explicit isolation change before reusing a conflicting workspace', async () => {
+    const { createPersonalWorkspace } = setupIsolationConflict();
+    await openRepo();
+    await clickButton('Create workspace');
+    expect(createPersonalWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: '/Users/alice/Work/app-repo',
+        isolationClass: 'session',
+      }),
+      expect.anything(),
+    );
     expect(onWorkspaceCreated).not.toHaveBeenCalled();
     expect(onSelectWorkspace).not.toHaveBeenCalled();
+    expect(provider.workspaceBinding!.get).not.toHaveBeenCalledWith(
+      'pw_existing',
+      expect.anything(),
+    );
     expect(document.body.textContent).toContain(
       'already bound to a workspace using isolation "workspace"',
     );
-    // Frozen pending receipt cleared so button is Create (not Retry).
-    const submitButton = [...document.querySelectorAll('button')].find(
-      (b) => b.textContent?.trim() === 'Create workspace',
-    );
-    expect(submitButton?.disabled).toBe(false);
-    // Isolation selector switched to existing 'workspace'.
-    const pressedWorkspace = [
-      ...document.querySelectorAll('button[aria-pressed="true"]'),
-    ].find((b) => b.textContent?.trim() === 'workspace');
-    expect(pressedWorkspace).toBeDefined();
-
-    // Explicit second click reuses the existing workspace intentionally.
+    expect(
+      document.querySelector('button[aria-pressed="true"]')?.textContent,
+    ).toBe('session');
+    await clickButton('workspace');
+    expect(document.querySelector('[role="alert"]')).toBeNull();
     await clickButton('Create workspace');
     expect(createPersonalWorkspace).toHaveBeenCalledTimes(2);
     expect(createPersonalWorkspace.mock.calls[1]![0].isolationClass).toBe(
@@ -335,5 +367,98 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
       createPersonalWorkspace.mock.calls[0]![1].idempotencyKey,
     );
     expect(onWorkspaceCreated).toHaveBeenCalledWith('pw_existing');
+  });
+
+  it.each([
+    { reload: false, explicitName: false },
+    { reload: true, explicitName: false },
+    { reload: true, explicitName: true },
+  ])(
+    'keeps the isolation and only the explicit name on moving after a conflict (reload=$reload, explicit=$explicitName)',
+    async ({ reload, explicitName }) => {
+      const { createPersonalWorkspace } = setupIsolationConflict();
+      if (reload)
+        createPersonalWorkspace.mockRejectedValueOnce(new Error('timeout'));
+      await openRepo();
+      if (explicitName) await enterName('app-repo');
+      await clickButton('Create workspace');
+      if (reload) {
+        act(() => root.unmount());
+        root = createRoot(container);
+        await renderDialog();
+        await clickButton('Retry the same request');
+        expect(createPersonalWorkspace.mock.calls[1]![1].idempotencyKey).toBe(
+          createPersonalWorkspace.mock.calls[0]![1].idempotencyKey,
+        );
+      }
+      expect(document.body.textContent).toContain('already bound');
+      const displayName = explicitName ? 'app-repo' : 'Work';
+      createPersonalWorkspace.mockResolvedValueOnce({
+        workspaceId: 'pw_new',
+        nodeId: 'pwn_mac_1',
+        canonicalRoot: '/Users/alice/Work',
+        virtualMountRoot: '/personal/pw_new',
+        aliasPath: '/personal/pw_new',
+        displayName,
+        isolationClass: 'session',
+      });
+      vi.mocked(provider.workspaceBinding!.get).mockResolvedValueOnce({
+        workspaceId: 'pw_new',
+        displayName,
+        state: 'active',
+        canCreateSession: true,
+      });
+      await clickButton('Up');
+      await clickButton('Create workspace');
+      expect(createPersonalWorkspace).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          path: '/Users/alice/Work',
+          displayName,
+          isolationClass: 'session',
+        }),
+        expect.anything(),
+      );
+      expect(onWorkspaceCreated).toHaveBeenCalledWith('pw_new');
+    },
+  );
+
+  it('submits the visible host form after a retry conflict with no worker available', async () => {
+    const { listNodes, createPersonalWorkspace, probeDirectory } =
+      setupIsolationConflict();
+    listNodes.mockRejectedValue(new Error('gateway down'));
+    sessionStorage.setItem(
+      `qwen-managed-workspace-registration:${provider.storageKey}`,
+      JSON.stringify({
+        displayName: 'app-repo',
+        idempotencyKey: 'previous',
+        personalWorkerNodeId: 'pwn_mac_1',
+        personalWorkerPath: '/Users/alice/Work/app-repo',
+        personalWorkerIsolationClass: 'session',
+      }),
+    );
+    const createHost = vi.fn().mockResolvedValue({
+      workspaceId: 'ws_new',
+      displayName: 'New host project',
+      state: 'active',
+      canCreateSession: true,
+    });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      createWorkspace: createHost,
+    };
+    await renderDialog();
+    await clickButton('Retry the same request');
+    expect(createPersonalWorkspace).toHaveBeenCalledTimes(1);
+    expect(createHost).not.toHaveBeenCalled();
+    expect(document.querySelector('#managed-personal-worker-path')).toBeNull();
+    await enterName('New host project');
+    await clickButton('Create workspace');
+    expect(probeDirectory).not.toHaveBeenCalled();
+    expect(createPersonalWorkspace).toHaveBeenCalledTimes(1);
+    expect(createHost).toHaveBeenCalledWith(
+      { displayName: 'New host project' },
+      expect.anything(),
+    );
+    expect(onWorkspaceCreated).toHaveBeenCalledWith('ws_new');
   });
 });

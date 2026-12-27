@@ -684,6 +684,15 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
         'managed-personal-worker-path',
         '/Users/alice/git/my-project',
       );
+      await clickButton('Probe directory');
+      expect(
+        document.querySelector('[data-testid="remote-directory-probe-result"]')
+          ?.textContent,
+      ).toContain('/Users/alice/git/my-project');
+      expect(
+        document.querySelector<HTMLButtonElement>('button[type="submit"]')
+          ?.disabled,
+      ).toBe(false);
       await act(async () => {
         second.resolve({
           exists: true,

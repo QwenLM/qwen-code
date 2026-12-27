@@ -87,6 +87,7 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
       (b) => b.textContent?.trim() === 'Up',
     );
     expect(upButton).toBeDefined();
+    listDirectory.mockImplementationOnce(() => new Promise(() => {}));
     await act(async () => {
       upButton!.click();
       for (let i = 0; i < 8; i++) await Promise.resolve();

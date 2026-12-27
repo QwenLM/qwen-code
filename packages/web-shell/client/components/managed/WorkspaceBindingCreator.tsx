@@ -140,6 +140,7 @@ interface PendingWorkspace {
   personalWorkerNodeId?: string;
   personalWorkerPath?: string;
   personalWorkerIsolationClass?: WorkspaceIsolationClass;
+  personalWorkerNameIsDefault?: boolean;
 }
 
 const HOST_LOCATION_VALUE = '__managed_host__';
@@ -212,6 +213,10 @@ function readPendingWorkspace(key: string): PendingWorkspace | undefined {
         personalWorkerIsolationClass: item['personalWorkerIsolationClass'] as
           | WorkspaceIsolationClass
           | undefined,
+        personalWorkerNameIsDefault:
+          typeof item['personalWorkerNameIsDefault'] === 'boolean'
+            ? item['personalWorkerNameIsDefault']
+            : undefined,
       };
     }
   } catch {
@@ -374,9 +379,16 @@ export function WorkspaceBindingCreator({
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(
     Boolean(pendingWorkspace),
   );
-  const [workspaceName, setWorkspaceName] = useState(
-    pendingWorkspace?.displayName ?? '',
-  );
+  const [workspaceName, setWorkspaceName] = useState(() => {
+    if (!pendingWorkspace) return '';
+    const { displayName, personalWorkerPath, personalWorkerNameIsDefault } =
+      pendingWorkspace;
+    return personalWorkerPath &&
+      (personalWorkerNameIsDefault ??
+        displayName === personalWorkerPathBasename(personalWorkerPath))
+      ? ''
+      : displayName;
+  });
   const [workspaceCreating, setWorkspaceCreating] = useState(false);
   const workspaceCreatingRef = useRef(false);
   const [workspaceError, setWorkspaceError] = useState<string>();
@@ -645,6 +657,7 @@ export function WorkspaceBindingCreator({
     workspaceLocation === HOST_LOCATION_VALUE
       ? undefined
       : personalWorkerNodes.find((node) => node.nodeId === workspaceLocation);
+  const isPersonalWorkerLocation = Boolean(selectedPersonalWorkerNode);
 
   const handleWorkspaceLocationChange = useCallback(
     (nextLocation: string) => {
@@ -1353,7 +1366,7 @@ export function WorkspaceBindingCreator({
     const abort = commandLifetime.current;
     const isPersonalWorkerSubmission = pendingWorkspaceRef.current
       ? Boolean(pendingWorkspaceRef.current.personalWorkerNodeId)
-      : !directory && workspaceLocation !== HOST_LOCATION_VALUE;
+      : !directory && isPersonalWorkerLocation;
     if (isPersonalWorkerSubmission) {
       if (
         !creationInteractive ||
@@ -1368,7 +1381,6 @@ export function WorkspaceBindingCreator({
         return;
       let attempt = pendingWorkspaceRef.current;
       const firstSubmission = !attempt;
-      let usedDefaultName = false;
       let frozenThisCall = false;
       if (!attempt) {
         const node = selectedPersonalWorkerNode;
@@ -1386,7 +1398,6 @@ export function WorkspaceBindingCreator({
           !cleanPath.trim()
         )
           return;
-        usedDefaultName = !workspaceName.trim();
         workspaceCreatingRef.current = true;
         setWorkspaceCreating(true);
         setWorkspaceError(undefined);
@@ -1430,6 +1441,7 @@ export function WorkspaceBindingCreator({
             personalWorkerNodeId: node.nodeId,
             personalWorkerPath: canonicalTarget,
             personalWorkerIsolationClass: personalWorkerIsolation,
+            personalWorkerNameIsDefault: !workspaceName.trim(),
           };
           try {
             sessionStorage.setItem(
@@ -1442,7 +1454,6 @@ export function WorkspaceBindingCreator({
           }
           pendingWorkspaceRef.current = nextAttempt;
           setPendingWorkspace(nextAttempt);
-          setWorkspaceName(displayName);
           setPersonalWorkerPath(canonicalTarget);
           attempt = nextAttempt;
           frozenThisCall = true;
@@ -1459,6 +1470,8 @@ export function WorkspaceBindingCreator({
         }
       }
       if (!attempt.personalWorkerNodeId || !attempt.personalWorkerPath) return;
+      const requestedIsolation =
+        attempt.personalWorkerIsolationClass ?? 'session';
       workspaceCreatingRef.current = true;
       setWorkspaceCreating(true);
       setWorkspaceError(undefined);
@@ -1468,7 +1481,7 @@ export function WorkspaceBindingCreator({
             nodeId: attempt.personalWorkerNodeId,
             path: attempt.personalWorkerPath,
             displayName: attempt.displayName,
-            isolationClass: attempt.personalWorkerIsolationClass ?? 'session',
+            isolationClass: requestedIsolation,
           },
           {
             clientId,
@@ -1477,6 +1490,24 @@ export function WorkspaceBindingCreator({
           },
         );
         if (abort.signal.aborted) return;
+        if (registered.isolationClass !== requestedIsolation) {
+          try {
+            sessionStorage.removeItem(workspacePendingKey);
+          } catch {
+            setWorkspaceError(t('managed.workspaceStorageUnavailable'));
+            return;
+          }
+          pendingWorkspaceRef.current = undefined;
+          setPendingWorkspace(undefined);
+          setWorkspaceError(
+            computeCopy.existingWorkspaceDifferentIsolation(
+              registered.isolationClass === 'workspace'
+                ? computeCopy.workspaceIsolationWorkspace
+                : computeCopy.workspaceIsolationSession,
+            ),
+          );
+          return;
+        }
         const created = await binding.get(registered.workspaceId, {
           clientId,
           signal: abort.signal,
@@ -1488,36 +1519,6 @@ export function WorkspaceBindingCreator({
           !created.canCreateSession
         ) {
           throw new Error(computeCopy.remoteDirectoryWorkspaceUnavailable);
-        }
-        const requestedIsolation =
-          attempt.personalWorkerIsolationClass ?? 'session';
-        if (
-          registered.isolationClass &&
-          registered.isolationClass !== requestedIsolation
-        ) {
-          let storageCleared = false;
-          try {
-            sessionStorage.removeItem(workspacePendingKey);
-            storageCleared = true;
-          } catch {
-            // Keep the frozen receipt consistent with sessionStorage if removal failed.
-          }
-          if (storageCleared) {
-            pendingWorkspaceRef.current = undefined;
-            setPendingWorkspace(undefined);
-            setPersonalWorkerIsolation(registered.isolationClass);
-          }
-          setPersonalWorkerPath(attempt.personalWorkerPath);
-          const isolationLabel = (value: WorkspaceIsolationClass) =>
-            value === 'session'
-              ? computeCopy.workspaceIsolationSession
-              : computeCopy.workspaceIsolationWorkspace;
-          throw new Error(
-            computeCopy.existingWorkspaceDifferentIsolation(
-              isolationLabel(registered.isolationClass),
-              isolationLabel(requestedIsolation),
-            ),
-          );
         }
         setItems((current) => [
           ...new Map(
@@ -1556,7 +1557,6 @@ export function WorkspaceBindingCreator({
             sessionStorage.removeItem(workspacePendingKey);
             pendingWorkspaceRef.current = undefined;
             setPendingWorkspace(undefined);
-            if (usedDefaultName) setWorkspaceName('');
           } catch {
             // Preserve the frozen operation if local persistence cannot change.
           }
@@ -1722,9 +1722,6 @@ export function WorkspaceBindingCreator({
         : undefined,
     [binding.personalWorker, clientId],
   );
-  const isPersonalWorkerLocation =
-    workspaceLocation !== HOST_LOCATION_VALUE &&
-    Boolean(selectedPersonalWorkerNode);
   const workspaceCreationSupported = Boolean(
     hostWorkspaceCreationSupported ||
       (binding.personalWorker &&
@@ -2855,7 +2852,10 @@ export function WorkspaceBindingCreator({
                     setWorkspaceError(undefined);
                   }}
                   isolationClass={personalWorkerIsolation}
-                  onIsolationClassChange={setPersonalWorkerIsolation}
+                  onIsolationClassChange={(isolation) => {
+                    setPersonalWorkerIsolation(isolation);
+                    setWorkspaceError(undefined);
+                  }}
                   onBrowsingChange={handlePersonalWorkerBrowsingChange}
                   disabled={workspaceCreating}
                 />
@@ -2927,7 +2927,7 @@ export function WorkspaceBindingCreator({
               </label>
               <Input
                 id="managed-new-workspace-name"
-                value={workspaceName}
+                value={pendingWorkspace?.displayName ?? workspaceName}
                 disabled={workspaceCreating || Boolean(pendingWorkspace)}
                 maxLength={128}
                 placeholder={
