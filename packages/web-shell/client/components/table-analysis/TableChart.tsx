@@ -269,7 +269,7 @@ function InteractiveChart({
           event.clientX - rect.left - rect.width / 2,
           event.clientY - rect.top - rect.height / 2,
         );
-        if (distance < nearest) {
+        if (distance <= nearest) {
           nearest = distance;
           index = Number(mark.dataset.selectionIndex);
           series = Number(mark.dataset.series);
@@ -410,6 +410,9 @@ function InteractiveChart({
                     const next = Number(e.target.value);
                     if (scatter && next === dimension?.index) {
                       setXId(measure.index);
+                    }
+                    if (next === secondId) {
+                      setSecondId(measure.index);
                     }
                     setMeasureId(next);
                   }}

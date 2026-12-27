@@ -129,6 +129,54 @@ it('selects the series nearest the pointer when two line hit areas overlap', asy
   expect(locate).toHaveBeenCalledWith(1, 0);
 });
 
+it('swaps the old measure into the second line when the measure becomes the second line', async () => {
+  await h.render(<TableChart selection={h.selection} />);
+  mode('Line');
+  choose(2, '4');
+  choose(1, '4');
+  expect(h.host.querySelectorAll('select')[2]!.value).toBe('0');
+  expect(
+    h.host.querySelectorAll('line[stroke-dasharray]').length,
+  ).toBeGreaterThan(0);
+});
+
+it('resolves an exact tie between coincident line marks to the painted series', async () => {
+  const locate = vi.fn();
+  const selection = {
+    ...h.selection,
+    columns: [0, 2],
+    heading: (c: number) => (c === 0 ? 'First' : 'Second'),
+    sourceRow: (i: number) => i + 1,
+    value: (i: number, c: number) =>
+      c === 0
+        ? String([100, 0, 10, -5][i])
+        : c === 2
+          ? String([100, 0, 12, -3][i])
+          : 'x',
+  };
+  await h.render(<TableChart selection={selection} onLocate={locate} />);
+  mode('Line');
+  choose(1, '0');
+  choose(2, '2');
+  const marks = h.host.querySelectorAll('svg [data-selection-index="0"]');
+  marks.forEach((mark) =>
+    vi
+      .spyOn(mark, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 18, 18)),
+  );
+  act(() =>
+    marks[1]!.querySelector('ellipse')!.dispatchEvent(
+      new MouseEvent('click', {
+        bubbles: true,
+        clientX: 9,
+        clientY: 9,
+      }),
+    ),
+  );
+  click('[data-web-shell-chart-locate]');
+  expect(locate).toHaveBeenCalledWith(1, 2);
+});
+
 it('locates and drafts the nearest scatter row through an overlapping hit area', async () => {
   const locate = vi.fn();
   const add = vi.fn(() => true as const);

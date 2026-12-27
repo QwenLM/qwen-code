@@ -109,6 +109,7 @@ export function AnalysisReport({
   const [note, setNote] = useState('');
   const [html, setHtml] = useState('');
   const [failed, setFailed] = useState(false);
+  if (!canReport()) return null;
   return (
     <div
       data-web-shell-analysis-report=""

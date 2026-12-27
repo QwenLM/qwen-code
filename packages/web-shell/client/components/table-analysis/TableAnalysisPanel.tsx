@@ -29,13 +29,10 @@ import { chartMessages } from './messages';
 import { handleShadowDialogTab } from './shadow-dialog-tab';
 
 function isEditableTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable ||
-      target.tagName === 'INPUT' ||
-      target.tagName === 'TEXTAREA' ||
-      target.tagName === 'SELECT')
-  );
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target.tagName === 'TEXTAREA') return true;
+  if (target.tagName !== 'INPUT') return target.tagName === 'SELECT';
+  return !['checkbox', 'radio'].includes((target as HTMLInputElement).type);
 }
 
 export function TableAnalysisPanel({
@@ -179,15 +176,13 @@ export function TableAnalysisPanel({
         )}
         <ColumnProfile sample={sample} defaultOpen={!!scope} />
         {children}
-        {canReport() && (
-          <AnalysisReport
-            sample={sample}
-            source={source}
-            snapshot={snapshot}
-            canReport={canReport}
-            onInvalidate={onInvalidate}
-          />
-        )}
+        <AnalysisReport
+          sample={sample}
+          source={source}
+          snapshot={snapshot}
+          canReport={canReport}
+          onInvalidate={onInvalidate}
+        />
       </div>
     </section>
   );

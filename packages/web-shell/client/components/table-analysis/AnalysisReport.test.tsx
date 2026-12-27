@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createTableChartHarness } from '../../test/tableChartHarness';
 import { TableSelectionAction } from '../table-selection/TableSelectionAction';
 import { TableAnalysisPanel } from './TableAnalysisPanel';
+import { chartSample } from './chart-data';
 
 const h = createTableChartHarness();
 beforeEach(() => {
@@ -193,6 +194,111 @@ it('exports a conclusion alone without source or sample data', async () => {
     /CSV|orders.csv|East|Delta|Analysis sample/,
   );
   expect(doc.querySelector('svg,table,img,script')).toBeNull();
+});
+
+it('keeps typed report state when the live range is temporarily stale', async () => {
+  const sample = chartSample(h.selection);
+  const close = vi.fn();
+  let allowed = true;
+  const render = () =>
+    h.render(
+      <TableAnalysisPanel
+        destination={h.portal}
+        preview={false}
+        closeRef={{ current: null }}
+        sample={sample}
+        source={h.selection.source}
+        canReport={() => allowed}
+        snapshot={() => '<svg xmlns="http://www.w3.org/2000/svg"></svg>'}
+        valid
+        onInvalidate={vi.fn()}
+        onClose={close}
+        onCloseAutoFocus={() => {}}
+      />,
+    );
+  await render();
+  await act(async () => {
+    [...h.portal.querySelectorAll('button')]
+      .find((button) => button.textContent === 'Analysis report')!
+      .click();
+  });
+  const note = () => report().querySelector('textarea') as HTMLTextAreaElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!.call(note(), 'Keep this conclusion');
+    note().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(note().value).toBe('Keep this conclusion');
+  allowed = false;
+  await render();
+  expect(report()).toBeNull();
+  allowed = true;
+  await render();
+  expect(note().value).toBe('Keep this conclusion');
+});
+
+it('closes on Escape from report inputs but keeps the conclusion textarea', async () => {
+  const sample = chartSample(h.selection);
+  const close = vi.fn();
+  await h.render(
+    <TableAnalysisPanel
+      destination={h.portal}
+      preview={false}
+      closeRef={{ current: null }}
+      sample={sample}
+      source={h.selection.source}
+      canReport={() => true}
+      snapshot={() => '<svg xmlns="http://www.w3.org/2000/svg"></svg>'}
+      valid
+      onInvalidate={vi.fn()}
+      onClose={close}
+      onCloseAutoFocus={() => {}}
+    />,
+  );
+  await act(async () => {
+    [...h.portal.querySelectorAll('button')]
+      .find((button) => button.textContent === 'Analysis report')!
+      .click();
+  });
+  const checkbox = report().querySelector<HTMLInputElement>(
+    'input[type="checkbox"]',
+  )!;
+  act(() => {
+    checkbox.focus();
+    checkbox.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(close).toHaveBeenCalledOnce();
+  close.mockClear();
+  const note = report().querySelector('textarea')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!.call(note, 'Keep this draft');
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  act(() => {
+    note.focus();
+    note.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(close).not.toHaveBeenCalled();
+  expect(
+    (report().querySelector('textarea') as HTMLTextAreaElement).value,
+  ).toBe('Keep this draft');
 });
 
 it.each(['session', 'revoked', 'download'])(
