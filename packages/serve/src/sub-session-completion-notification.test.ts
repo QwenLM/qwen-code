@@ -7,7 +7,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildSentCompletionNotification,
+  buildSentCompletionPair,
   linkedCompletionNotification,
+  subSessionName,
 } from './sub-session-completion-notification.js';
 
 describe('linkedCompletionNotification title handling', () => {
@@ -117,5 +119,102 @@ describe('linkedCompletionNotification title handling', () => {
       'Sub-session [worker (sub-1)](qwen-session://sub-1) failed (max tokens).',
     );
     expect(n.modelText).toContain('max_tokens');
+  });
+
+  it('collapses Unicode whitespace runs in subSessionName and its notification label', () => {
+    const cleaned = subSessionName('A\u00a0\u00a0B\u3000\tC');
+    expect(cleaned).toBe('A B C');
+    const n = buildSentCompletionNotification(
+      'sub-1',
+      cleaned,
+      'ok',
+      'end_turn',
+      undefined,
+      'sub-1',
+      undefined,
+      undefined,
+      undefined,
+      subSessionName('A\u00a0\u00a0B'),
+    );
+    expect(n.displayText).toBe(
+      'Sub-session [A B (sub-1)](qwen-session://sub-1) completed.',
+    );
+  });
+
+  it('does not split a surrogate pair at the 59-unit truncation cut', () => {
+    const title = 'a'.repeat(58) + '😀' + 'zzzz';
+    const cleaned = subSessionName(title);
+    expect(cleaned).toBe('a'.repeat(58) + '…');
+    expect(cleaned).toHaveLength(59);
+    const n = buildSentCompletionNotification(
+      'sub-1',
+      cleaned,
+      'ok',
+      'end_turn',
+    );
+    expect(n.displayText).toBe(
+      `Sub-session [${'a'.repeat(58)}… (sub-1)](qwen-session://sub-1) completed.`,
+    );
+  });
+
+  it('buildSentCompletionPair shares <result> budget so live and persisted results match and fit cap', () => {
+    const result = '&'.repeat(1000) + 'a'.repeat(27448) + ' THE END';
+    const { live, persisted } = buildSentCompletionPair({
+      sessionId: '12345678-0000-1111-2222-333333333333',
+      label: 'X',
+      result,
+      stopReason: 'end_turn',
+      taskId: '12345678-0000-1111-2222-333333333333:task-1',
+      redactTitle: true,
+    });
+    const resultXml = (m: string) => m.slice(m.lastIndexOf('<result>'));
+    expect(live.label).toBe('X');
+    expect(persisted.label).toBe('12345678');
+    expect(live.modelText).not.toBe(persisted.modelText);
+    expect(resultXml(live.modelText)).toBe(resultXml(persisted.modelText));
+    expect(
+      live.modelText.endsWith(' THE END</result></task-notification>'),
+    ).toBe(true);
+    expect(
+      persisted.modelText.endsWith(' THE END</result></task-notification>'),
+    ).toBe(true);
+    expect(live.modelText.length).toBeLessThanOrEqual(32_768);
+    expect(persisted.modelText.length).toBeLessThanOrEqual(32_768);
+  });
+
+  it('summaryTitleXml fallback escapes special chars in compact summaries and pair stays under cap', () => {
+    const result = '&'.repeat(6500) + 'a'.repeat(27000) + ' THE END';
+    const { live, persisted } = buildSentCompletionPair({
+      sessionId: '&1234567-0000-1111-2222-333333333333',
+      label: 'X',
+      result,
+      stopReason: 'end_turn',
+      taskId: 'task-1',
+      redactTitle: true,
+    });
+    const resultXml = (m: string) => m.slice(m.lastIndexOf('<result>'));
+    expect(persisted.modelText).toContain(
+      '<summary>Sub-session &quot;&amp;1234567&quot; completed.</summary>',
+    );
+    expect(resultXml(live.modelText)).toBe(resultXml(persisted.modelText));
+    expect(live.modelText.length).toBeLessThanOrEqual(32_768);
+    expect(persisted.modelText.length).toBeLessThanOrEqual(32_768);
+
+    const quoted = buildSentCompletionNotification(
+      '12345678-0000-1111-2222-333333333333',
+      'A"B',
+      'ok',
+      'end_turn',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { compactSummary: true },
+    );
+    expect(quoted.modelText).toContain(
+      '<summary>Sub-session &quot;A&quot;B&quot; completed.</summary>',
+    );
   });
 });
