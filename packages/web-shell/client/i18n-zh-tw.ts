@@ -4825,25 +4825,40 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channelEvents.filterResult': '結果',
   'channelEvents.result.all': '全部結果',
   'channelEvents.result.failed': '失敗',
-  'channelEvents.result.filtered': '已篩除',
+  'channelEvents.result.filtered': '被過濾',
   'channelEvents.result.pending': '待處理',
   'channelEvents.result.success': '成功',
-  'channelEvents.window': '結果篩選僅限本次載入的事件（最多 200 筆）。',
+  'channelEvents.window': (v) =>
+    `結果篩選僅限本次載入的事件（最多 ${v?.limit ?? 0} 筆）。`,
   'channelEvents.noMatch': '本次載入的事件中沒有相符的結果。',
   'channelEvents.truncatedEmpty': '本次載入視窗中沒有事件。',
-  'channelEvents.hint.sender': '請對照頻道的發信人允許清單核對發信人 ID。',
+  'channelEvents.hint.sender': '請對照頻道的發信人白名單核對發信人 ID。',
   'channelEvents.hint.groupSender':
-    '請對照群組或儲存庫的成員允許清單核對發信人 ID。',
-  'channelEvents.hint.senderPolicy': '請檢查頻道的發信人政策與允許清單。',
-  'channelEvents.hint.group': '請檢查該群組是否在頻道允許清單中。',
-  'channelEvents.hint.policy': '請檢查頻道的群組與私訊政策。',
+    '請對照群組或倉庫的成員白名單核對發信人 ID。',
+  'channelEvents.hint.senderPolicy': '請檢查頻道的發信人策略與白名單。',
+  'channelEvents.hint.group': '請檢查該群組是否在頻道白名單中。',
+  'channelEvents.hint.policy': '請檢查頻道的群組與私聊策略。',
   'channelEvents.hint.bindings':
-    '請檢查守護程序的 PR 綁定、工作階段存取權限及 Worker 憑證。',
-  'channelEvents.hint.pairing': '請在頻道設定中查看配對要求。',
+    '請檢查守護程序的 PR 繫結、會話存取權限及 Worker 憑證。',
+  'channelEvents.hint.pairing': '請在頻道設定中查看配對請求。',
+  'channelEvents.hint.pairingPolicy':
+    '請檢查頻道的群組配對策略；在頻道設定中批准該群組，或 @ 機器人發起配對。',
+  'channelEvents.hint.preflight':
+    '請檢查頻道的發信人白名單、群組策略與訊息路由。',
   'channelEvents.hint.mention': '請 @ 機器人以觸發回覆。',
+  'channelEvents.hint.boundWatch':
+    '請確認繫結的 review/verify 會話對該 PR 持有活躍監視。',
+  'channelEvents.hint.boundTargets':
+    '請檢查該 PR 的繫結會話、角色、動作範本、活躍監視與作者排除設定。',
+  'channelEvents.hint.commentWatch':
+    '若評論由繫結會話自身發表，此跳過屬於預期；否則請檢查該 PR 的繫結會話與 PR 評論監視設定。',
   'channelEvents.hint.route': '請檢查頻道設定的訊息路由。',
   'channelEvents.hint.github':
-    '請檢查 GitHub API 限額、儲存庫存取權限及頻道的本機狀態檔案。',
+    '請檢查 GitHub API 限額、倉庫存取權限及頻道的本機狀態檔案。',
+  'channelEvents.hint.localState':
+    '請檢查守護程序的磁碟空間與頻道的本機狀態檔案。',
+  'channelEvents.hint.deadLetter':
+    '請檢查繫結會話、最近的投遞錯誤與頻道的死信日誌。',
   'channelEvents.hint.budget':
     '請等待 GitHub API 配額重設，再查看下一次輪詢結果。',
   'channelEvents.hint.ambiguous': '重試前請先檢查目標位置是否已有回覆。',
@@ -4859,7 +4874,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channelEvents.outcome.posting': '發表中',
   'channelEvents.outcome.failed': '失敗',
   'channelEvents.outcome.failed_ambiguous': '失敗（可能已發表）',
-  'channelEvents.outcome.repo_failed': '儲存庫輪詢失敗',
+  'channelEvents.outcome.repo_failed': '倉庫輪詢失敗',
   'channelEvents.outcome.cursor_aged_out': '游標已過期',
   'channelEvents.outcome.ok': '正常',
   'channelEvents.outcome.degraded': '降級',

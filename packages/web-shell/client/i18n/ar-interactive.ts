@@ -5274,8 +5274,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channelEvents.result.filtered': 'تمت التصفية',
   'channelEvents.result.pending': 'قيد الانتظار',
   'channelEvents.result.success': 'نجاح',
-  'channelEvents.window':
-    'تسري تصفية النتائج على الأحداث المحمّلة فقط (حتى 200 حدث).',
+  'channelEvents.window': (v) =>
+    `تسري تصفية النتائج على الأحداث المحمّلة فقط (حتى ${v?.['limit'] ?? 0} حدث).`,
   'channelEvents.noMatch': 'لا توجد نتائج مطابقة في الأحداث المحمّلة.',
   'channelEvents.truncatedEmpty': 'لا توجد أحداث في النافذة المحمّلة.',
   'channelEvents.hint.sender':
@@ -5290,10 +5290,24 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channelEvents.hint.bindings':
     'تحقق من ارتباطات PR والوصول إلى الجلسات وبيانات اعتماد العامل في الـ daemon.',
   'channelEvents.hint.pairing': 'راجع طلب الاقتران في إعدادات القناة.',
+  'channelEvents.hint.pairingPolicy':
+    'تحقق من سياسة اقتران المجموعات في القناة؛ وافق على المجموعة في إعدادات القناة أو اذكر الروبوت لبدء الاقتران.',
+  'channelEvents.hint.preflight':
+    'تحقق من قائمة المرسلين المسموح لهم وسياسة المجموعات ومسارات الرسائل في القناة.',
   'channelEvents.hint.mention': 'اذكر الروبوت باستخدام @ للحصول على رد.',
+  'channelEvents.hint.boundWatch':
+    'تأكد من أن جلسة review/verify المرتبطة تحتفظ بمراقبة نشطة لهذا الـ PR.',
+  'channelEvents.hint.boundTargets':
+    'تحقق من الجلسات المرتبطة بـ PR وأدوارها وقوالب الإجراءات والمراقبات النشطة واستثناءات المؤلفين.',
+  'channelEvents.hint.commentWatch':
+    'إذا كان أحد الجلسات المرتبطة هو من نشر هذا التعليق، فهذا التخطي متوقع؛ وإلا فتحقق من الجلسات المرتبطة بـ PR وإعدادات مراقبة تعليقات PR.',
   'channelEvents.hint.route': 'تحقق من مسارات الرسائل المهيأة للقناة.',
   'channelEvents.hint.github':
     'تحقق من حدود GitHub API وأذونات المستودع وملفات حالة القناة المحلية.',
+  'channelEvents.hint.localState':
+    'تحقق من مساحة القرص في الـ daemon وملفات حالة القناة المحلية.',
+  'channelEvents.hint.deadLetter':
+    'تحقق من الجلسة المرتبطة وأخطاء التسليم الأخيرة وسجل dead-letter في القناة.',
   'channelEvents.hint.budget':
     'انتظر تجدد حصة GitHub API ثم تحقق من الاستطلاع التالي.',
   'channelEvents.hint.ambiguous':

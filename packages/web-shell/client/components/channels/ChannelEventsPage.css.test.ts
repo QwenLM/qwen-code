@@ -44,30 +44,105 @@ function eventRowTemplates(): Array<{ at: string[]; value: string }> {
 }
 
 describe('ChannelEventsPage container layout contract', () => {
-  it('makes pageBody an inline-size container', () => {
-    const found = root.nodes.some(
+  it('leaves containment to the shared named panel-body container', () => {
+    const pageBody = root.nodes.find(
       (node) =>
-        node.type === 'rule' &&
-        node.selectors.map(tidy).includes('.pageBody') &&
-        node.nodes.some(
-          (child) =>
-            child.type === 'decl' &&
-            child.prop === 'container-type' &&
-            tidy(child.value) === 'inline-size',
-        ),
+        node.type === 'rule' && node.selectors.map(tidy).includes('.pageBody'),
     );
-    expect(found).toBe(true);
+    expect(pageBody?.type).toBe('rule');
+    if (pageBody?.type !== 'rule') return;
+    const containerProps: string[] = [];
+    pageBody.walkDecls(/^container/, (decl) => {
+      containerProps.push(decl.prop);
+    });
+    expect(containerProps).toEqual([]);
   });
 
-  it('keeps the compact event-row template inside an @container rule', () => {
+  it('keeps the compact event-row template on the named panel-body container', () => {
     const templates = eventRowTemplates();
     expect(templates).toContainEqual({
-      at: ['@container (max-width: 820px)'],
+      at: ['@container panel-body (max-width: 820px)'],
       value: 'max-content minmax(0, 1fr) max-content',
     });
     expect(
+      templates.some((entry) =>
+        entry.at.some((at) => /^@container\s*\(/.test(at)),
+      ),
+    ).toBe(false);
+    expect(
       templates.some((entry) => entry.at.some((at) => at.startsWith('@media'))),
     ).toBe(false);
+  });
+
+  it('tints every failure outcome, including repository and cursor failures', () => {
+    const tinted = new Set<string>();
+    root.walkDecls('color', (decl) => {
+      const parent = decl.parent;
+      if (
+        parent?.type !== 'rule' ||
+        tidy(decl.value) !== 'var(--destructive)'
+      ) {
+        return;
+      }
+      for (const selector of parent.selectors.map(tidy)) {
+        if (selector.startsWith('.outcome')) tinted.add(selector);
+      }
+    });
+    expect([...tinted].sort()).toEqual([
+      ".outcome[data-outcome='cursor_aged_out']",
+      ".outcome[data-outcome='failed']",
+      ".outcome[data-outcome='failed_ambiguous']",
+      ".outcome[data-outcome='repo_failed']",
+    ]);
+  });
+
+  it('uses a neutral cause color for filtered errors', () => {
+    const colors: Record<string, string> = {};
+    root.walkDecls('color', (decl) => {
+      const parent = decl.parent;
+      if (parent?.type !== 'rule') return;
+      for (const selector of parent.selectors.map(tidy)) {
+        if (selector === '.error' || selector === '.errorMuted') {
+          colors[selector] = tidy(decl.value);
+        }
+      }
+    });
+    expect(colors).toEqual({
+      '.error': 'var(--destructive)',
+      '.errorMuted': 'var(--muted-foreground)',
+    });
+  });
+
+  it('wraps long outcomes and markers instead of clipping', () => {
+    const declarations: Record<string, Record<string, string>> = {};
+    root.walkRules((rule) => {
+      for (const selector of rule.selectors.map(tidy)) {
+        if (
+          selector !== '.outcome' &&
+          selector !== '.marker' &&
+          selector !== '.markerCode'
+        ) {
+          continue;
+        }
+        rule.walkDecls((decl) => {
+          declarations[selector] ??= {};
+          declarations[selector][decl.prop] = tidy(decl.value);
+        });
+      }
+    });
+    expect(declarations['.outcome']).toMatchObject({
+      'white-space': 'normal',
+      'overflow-wrap': 'anywhere',
+    });
+    expect(declarations['.marker']).toMatchObject({
+      'flex-wrap': 'wrap',
+      'overflow-wrap': 'anywhere',
+    });
+    expect(declarations['.markerCode']).toMatchObject({
+      'max-width': '100%',
+      'white-space': 'normal',
+      'overflow-wrap': 'anywhere',
+    });
   });
 
   it('reserves desktop target width and caps the actor only beside a target', () => {
@@ -106,7 +181,7 @@ describe('ChannelEventsPage container layout contract', () => {
       });
     });
     expect(rowSpans).toContainEqual({
-      at: ['@container (max-width: 820px)'],
+      at: ['@container panel-body (max-width: 820px)'],
       value: '1 / -1',
     });
   });

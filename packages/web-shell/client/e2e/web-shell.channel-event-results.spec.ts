@@ -14,6 +14,8 @@ import {
 const longOutcome =
   'future_outcome_with_a_very_long_unrecognized_token_0123456789';
 const longActor = `guest_${'0123456789'.repeat(8)}`;
+const longMarker =
+  'bound_session_action_template_missing_with_extra_diagnostic_context_0123456789';
 const channelName = 'github-monitor-production';
 const githubConfig = { type: 'github', baseUrl: 'https://github.com' };
 
@@ -34,8 +36,22 @@ const events = [
     actor: 'group-guest',
     repository: 'owner/repo',
   },
+  {
+    type: 'inbound',
+    outcome: 'skipped',
+    reason: 'document_sender_pairing_required',
+    repository: 'owner/repo',
+  },
+  {
+    type: 'inbound',
+    outcome: 'skipped',
+    reason: longMarker,
+    repository: 'owner/repo',
+  },
   { type: 'poll', outcome: 'degraded', reason: 'watch_budget_low' },
   { type: 'poll', outcome: 'degraded', reason: 'watch_budget_recovered' },
+  { type: 'poll', outcome: 'repo_failed' },
+  { type: 'poll', outcome: 'cursor_aged_out' },
   {
     type: 'outbound',
     outcome: 'failed_ambiguous',
@@ -56,6 +72,34 @@ const events = [
   channel: channelName,
   at: new Date(i * 1000).toISOString(),
 }));
+
+type EmptyWindow = false | 'truncated' | 'journal';
+
+async function expectRowsFit(rows: Locator) {
+  expect(
+    await rows.evaluateAll((items) =>
+      items.every((item) => item.scrollWidth <= item.clientWidth),
+    ),
+  ).toBe(true);
+}
+
+async function expectRowButtonsInViewport(
+  rows: Locator,
+  viewportWidth: number,
+) {
+  const boxes = await rows.locator('button').evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const box = button.getBoundingClientRect();
+      return { left: box.left, right: box.right, width: box.width };
+    }),
+  );
+  expect(boxes.length).toBeGreaterThan(0);
+  for (const box of boxes) {
+    expect(box.width).toBeGreaterThan(0);
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(viewportWidth);
+  }
+}
 
 async function expectBadgeRowsSeparated(rows: Locator) {
   const pairs = await rows.evaluateAll((items) =>
@@ -79,7 +123,7 @@ async function expectBadgeRowsSeparated(rows: Locator) {
 async function installResultEventsPage(
   page: Parameters<typeof installMockDaemon>[0],
   baseURL: string,
-  empty = false,
+  empty: EmptyWindow = false,
 ) {
   await installMockDaemon(
     page,
@@ -98,8 +142,11 @@ async function installResultEventsPage(
     route.fulfill({ json: { instances: {}, revision: '1' } }),
   );
   await page.route('**/channels/events*', (route) => {
-    if (empty) {
+    if (empty === 'truncated') {
       return route.fulfill({ json: { events: [], truncated: true } });
+    }
+    if (empty === 'journal') {
+      return route.fulfill({ json: { events: [], truncated: false } });
     }
     const url = new URL(route.request().url());
     const type = url.searchParams.get('type');
@@ -139,11 +186,7 @@ for (const width of [1440, 390, 320]) {
       await expect(rows.last()).toContainText(longOutcome);
       await expect(page.getByText(/private-body/)).toHaveCount(0);
       await expect(page.getByText(/up to 200/)).toBeVisible();
-      expect(
-        await rows.evaluateAll((items) =>
-          items.every((item) => item.scrollWidth <= item.clientWidth),
-        ),
-      ).toBe(true);
+      await expectRowsFit(rows);
       await expectBadgeRowsSeparated(rows);
       const result = page.getByRole('combobox', { name: 'Result' });
       async function select(name: string) {
@@ -151,9 +194,15 @@ for (const width of [1440, 390, 320]) {
         await page.getByRole('option', { name, exact: true }).click();
       }
       await select('Failed');
-      await expect(rows).toHaveCount(2);
+      await expect(rows).toHaveCount(4);
       await expect(rows.filter({ hasText: 'watch_budget_low' })).toContainText(
         'quota to reset',
+      );
+      await expect(rows.locator('[data-outcome="repo_failed"]')).toHaveText(
+        'Repository poll failed',
+      );
+      await expect(rows.locator('[data-outcome="cursor_aged_out"]')).toHaveText(
+        'Cursor expired',
       );
       const failedRow = rows.filter({ hasText: 'socket hang up' });
       await expect(failedRow).toContainText('before retrying');
@@ -168,7 +217,7 @@ for (const width of [1440, 390, 320]) {
       await expect(rows).toContainText('Recovered');
       await expect(rows).not.toContainText('quota to reset');
       await select('Filtered');
-      await expect(rows).toHaveCount(2);
+      await expect(rows).toHaveCount(4);
       const senderRow = rows.filter({
         has: page.getByText('sender_denied', { exact: true }),
       });
@@ -179,6 +228,10 @@ for (const width of [1440, 390, 320]) {
       await expect(groupSenderRow).toContainText(
         'group or repository member allowlist',
       );
+      await expect(
+        rows.filter({ hasText: 'document_sender_pairing_required' }),
+      ).toContainText('pairing request');
+      await expect(rows.filter({ hasText: longMarker })).toBeVisible();
       const targetText = senderRow.getByText('owner/repo', { exact: true });
       await expect(targetText).toBeVisible();
       expect((await targetText.boundingBox())?.width ?? 0).toBeGreaterThan(20);
@@ -199,7 +252,7 @@ for (const width of [1440, 390, 320]) {
         rows.getByRole('button', { name: /open session/i }),
       ).toBeVisible();
       await select('Filtered');
-      await expect(rows).toHaveCount(2);
+      await expect(rows).toHaveCount(4);
       await expect(
         rows.locator('button[data-copy-state="copied"]'),
       ).toHaveCount(0);
@@ -217,7 +270,7 @@ for (const width of [1440, 390, 320]) {
         page.getByText('Older events are not shown.', { exact: true }),
       ).toBeVisible();
       await select('All results');
-      await expect(rows).toHaveCount(2);
+      await expect(rows).toHaveCount(4);
       await page.getByRole('button', { name: 'All', exact: true }).click();
       await expect(rows).toHaveCount(events.length);
       await select('Pending');
@@ -231,11 +284,11 @@ for (const width of [1440, 390, 320]) {
       await expect(page.getByTestId('channel-events-list')).toHaveCount(0);
     });
 
-    test('distinguishes a truncated empty window from an empty journal', async ({
+    test('shows a truncated empty window instead of an empty journal', async ({
       page,
       baseURL,
     }) => {
-      await installResultEventsPage(page, baseURL!, true);
+      await installResultEventsPage(page, baseURL!, 'truncated');
       await page.goto('/channel-events?language=en-US');
       await expect(
         page.getByText('No events in this loaded window.', { exact: true }),
@@ -245,6 +298,22 @@ for (const width of [1440, 390, 320]) {
         page.getByText('Older events are not shown.', { exact: true }),
       ).toBeVisible();
       await expect(page.getByText('No events yet')).toHaveCount(0);
+    });
+
+    test('shows an empty journal without a loaded-window caption', async ({
+      page,
+      baseURL,
+    }) => {
+      await installResultEventsPage(page, baseURL!, 'journal');
+      await page.goto('/channel-events?language=en-US');
+      await expect(page.getByText('No events yet')).toBeVisible();
+      await expect(page.getByText(/up to 200/)).toHaveCount(0);
+      await expect(
+        page.getByText('No events in this loaded window.'),
+      ).toHaveCount(0);
+      await expect(
+        page.getByText('Older events are not shown.', { exact: true }),
+      ).toHaveCount(0);
     });
   });
 }
@@ -259,11 +328,36 @@ for (const width of [320, 360, 1300]) {
     }) => {
       await installResultEventsPage(page, baseURL!);
       await page.goto('/channel-events?language=ru-RU');
+      await expect(
+        page.getByRole('combobox', { name: 'Результат', exact: true }),
+      ).toBeVisible();
       const rows = page
         .getByTestId('channel-events-list')
         .getByRole('listitem');
       await expect(rows).toHaveCount(events.length);
       await expectBadgeRowsSeparated(rows);
+      await expectRowsFit(rows);
+      await expect(rows.locator('[data-outcome="repo_failed"]')).toHaveText(
+        'Ошибка опроса репозитория',
+      );
+      await expect(rows.locator('[data-outcome="cursor_aged_out"]')).toHaveText(
+        'Курсор устарел',
+      );
+      await expect(
+        rows.filter({ hasText: 'document_sender_pairing_required' }),
+      ).toContainText('запрос на сопряжение');
+      await expect(rows.filter({ hasText: longMarker })).toBeVisible();
+      await expect(
+        rows
+          .getByRole('button', { name: 'Скопировать ID отправителя' })
+          .first(),
+      ).toBeVisible();
+      await expect(
+        rows.getByRole('button', { name: 'Открыть сессию' }).first(),
+      ).toBeVisible();
+      if (width < 768) {
+        await expectRowButtonsInViewport(rows, width);
+      }
       if (width === 1300) {
         const containerWidth = await page.evaluate(() => {
           const list = document.querySelector(
@@ -272,7 +366,10 @@ for (const width of [320, 360, 1300]) {
           let node = list?.parentElement;
           while (node) {
             const style = getComputedStyle(node);
-            if (style.containerType === 'inline-size') {
+            if (
+              style.containerName === 'panel-body' &&
+              style.containerType === 'inline-size'
+            ) {
               return (
                 node.clientWidth -
                 parseFloat(style.paddingLeft || '0') -

@@ -37,7 +37,6 @@
 }
 
 .pageBody {
-  container-type: inline-size;
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -159,7 +158,9 @@
 }
 
 .outcome[data-outcome='failed'],
-.outcome[data-outcome='failed_ambiguous'] {
+.outcome[data-outcome='failed_ambiguous'],
+.outcome[data-outcome='repo_failed'],
+.outcome[data-outcome='cursor_aged_out'] {
   color: var(--destructive);
 }
 
@@ -216,12 +217,16 @@
 }
 
 .markerCode {
+  max-width: 100%;
+  min-width: 0;
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--muted);
   color: var(--muted-foreground);
   font-family: var(--font-mono, monospace);
   font-size: 11px;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .duration {
@@ -245,10 +250,18 @@
   overflow-wrap: anywhere;
 }
 
-.error {
+.error,
+.errorMuted {
   grid-column: 1 / -1;
-  color: var(--destructive);
   overflow-wrap: anywhere;
+}
+
+.error {
+  color: var(--destructive);
+}
+
+.errorMuted {
+  color: var(--muted-foreground);
 }
 
 .copyError {
@@ -274,7 +287,7 @@
 
 /* Six columns do not fit a phone-width panel: let the target and reason wrap
    onto their own lines instead of clipping them. */
-@container (max-width: 820px) {
+@container panel-body (max-width: 820px) {
   .eventRow {
     grid-template-columns: max-content minmax(0, 1fr) max-content;
     row-gap: 4px;

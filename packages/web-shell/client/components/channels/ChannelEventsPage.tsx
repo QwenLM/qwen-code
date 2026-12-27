@@ -110,15 +110,34 @@ const SENDER_DENIED_REASONS = new Set(['sender_denied', 'group_sender_denied']);
 const FILTERED_RETIREMENT_REASONS = new Set([
   'preflight_rejected',
   'ci_notice_pairing_rejected',
+  'bound_no_candidate',
+  'siblings_still_follow',
+  'already_delivered_other_role',
+  'private_only_no_target',
 ]);
+const FILTERED_DEAD_LETTER_PATTERNS = [
+  'event already delivered privately',
+  'the adapter PR state watch was retired',
+  'all resolved bound fan-out slots are already settled',
+  'all matching bound sessions authored this comment',
+  'no watch-eligible bound session',
+  'no role matched the event class',
+];
 const COPY_FEEDBACK_MS = 1500;
+export const CHANNEL_EVENTS_LIMIT = 200;
 const RESULTS = ['all', 'failed', 'filtered', 'pending', 'success'] as const;
 
 function isRecoveredPoll(outcome: string, reason?: string): boolean {
   return outcome === 'degraded' && RECOVERY_REASONS.has(reason ?? '');
 }
 
-export function eventResult(outcome: string, reason?: string) {
+function isFilteredDeadLetter(error?: string): boolean {
+  return FILTERED_DEAD_LETTER_PATTERNS.some(
+    (pattern) => error?.includes(pattern) === true,
+  );
+}
+
+export function eventResult(outcome: string, reason?: string, error?: string) {
   if (isRecoveredPoll(outcome, reason)) return 'success';
   switch (outcome) {
     case 'failed':
@@ -128,7 +147,9 @@ export function eventResult(outcome: string, reason?: string) {
     case 'degraded':
       return 'failed';
     case 'retired':
-      if (reason === 'dead_letter') return 'failed';
+      if (reason === 'dead_letter') {
+        return isFilteredDeadLetter(error) ? 'filtered' : 'failed';
+      }
       return FILTERED_RETIREMENT_REASONS.has(reason ?? '')
         ? 'filtered'
         : undefined;
@@ -162,19 +183,45 @@ const HINTS = new Map([
   ['group_pairing_required', 'pairing'],
   ['document_sender_pairing_required', 'pairing'],
   ['todo_sender_pairing_required', 'pairing'],
+  ['ci_notice_pairing_rejected', 'pairingPolicy'],
+  ['preflight_rejected', 'preflight'],
   ['mention_required', 'mention'],
   ['group_mention_required', 'mention'],
+  ['bound_watch_required', 'boundWatch'],
+  ['no_role_matched', 'boundTargets'],
+  ['bound_no_candidate', 'boundTargets'],
+  ['private_only_no_target', 'boundTargets'],
+  ['comment_watch_no_target', 'commentWatch'],
+  ['comment_digest_retired', 'preflight'],
   ['message_route', 'route'],
   ['github_api_error', 'github'],
-  ['dead_letter_write_failed', 'github'],
+  ['dead_letter_write_failed', 'localState'],
   ['bindings_cold_empty', 'bindings'],
   ['bindings_partial', 'bindings'],
   ['bindings_unreachable', 'bindings'],
   ['watch_budget_low', 'budget'],
 ]);
 
-export function eventHint(outcome: string, reason?: string) {
-  return outcome === 'failed_ambiguous' ? 'ambiguous' : HINTS.get(reason ?? '');
+export const CHANNEL_EVENT_HINT_IDS = Array.from(
+  new Set([...HINTS.values(), 'ambiguous', 'deadLetter']),
+);
+
+export function eventHint(outcome: string, reason?: string, error?: string) {
+  if (outcome === 'failed_ambiguous') return 'ambiguous';
+  if (reason === 'dead_letter') {
+    if (!isFilteredDeadLetter(error)) {
+      if (error?.includes('binding snapshot never completed'))
+        return 'bindings';
+      return 'deadLetter';
+    }
+    if (error?.includes('authored this comment')) return 'commentWatch';
+    if (error?.includes('no watch-eligible bound session')) return 'boundWatch';
+    if (error?.includes('no role matched the event class')) {
+      return 'boundTargets';
+    }
+    return undefined;
+  }
+  return HINTS.get(reason ?? '');
 }
 
 export function ChannelEventsPage({
@@ -287,7 +334,7 @@ export function ChannelEventsPage({
     workspaceCwd,
     ...(channel === ALL_CHANNELS ? {} : { channel }),
     ...(type === 'all' ? {} : { types: [type] }),
-    limit: 200,
+    limit: CHANNEL_EVENTS_LIMIT,
   });
   const { channels } = useChannels({
     autoLoad: supportsChannelEvents,
@@ -300,7 +347,8 @@ export function ChannelEventsPage({
     result === 'all'
       ? events
       : events.filter(
-          (event) => eventResult(event.outcome, event.reason) === result,
+          (event) =>
+            eventResult(event.outcome, event.reason, event.error) === result,
         );
   const emptyJournal = events.length === 0 && !data?.truncated;
   const truncatedEmptyWindow = events.length === 0 && data?.truncated === true;
@@ -472,7 +520,7 @@ export function ChannelEventsPage({
               </Alert>
             ) : null}
 
-            {loading && events.length === 0 ? (
+            {loading && events.length === 0 && !truncatedEmptyWindow ? (
               <div
                 className={styles.loadingState}
                 role="status"
@@ -499,15 +547,19 @@ export function ChannelEventsPage({
 
             {data && (data.truncated || result !== 'all') ? (
               <p className={styles.truncated}>
-                {t('channelEvents.window')}{' '}
+                {t('channelEvents.window', { limit: CHANNEL_EVENTS_LIMIT })}{' '}
                 {data.truncated && <span>{t('channelEvents.truncated')}</span>}
               </p>
             ) : null}
             {truncatedEmptyWindow ? (
-              <p role="status">{t('channelEvents.truncatedEmpty')}</p>
+              <p className={styles.truncated} role="status">
+                {t('channelEvents.truncatedEmpty')}
+              </p>
             ) : null}
             {noMatches ? (
-              <p role="status">{t('channelEvents.noMatch')}</p>
+              <p className={styles.truncated} role="status">
+                {t('channelEvents.noMatch')}
+              </p>
             ) : null}
 
             {visibleEvents.length > 0 ? (
@@ -519,7 +571,11 @@ export function ChannelEventsPage({
                   .slice()
                   .reverse()
                   .map((event, index) => {
-                    const hint = eventHint(event.outcome, event.reason);
+                    const hint = eventHint(
+                      event.outcome,
+                      event.reason,
+                      event.error,
+                    );
                     const at = new Date(event.at);
                     // Same derivation the URL uses: the shared inbound path
                     // journals without `number`, only `thread: 'pr:42'`.
@@ -754,7 +810,19 @@ export function ChannelEventsPage({
                           </span>
                         ) : null}
                         {event.error ? (
-                          <span className={styles.error}>{event.error}</span>
+                          <span
+                            className={
+                              eventResult(
+                                event.outcome,
+                                event.reason,
+                                event.error,
+                              ) === 'filtered'
+                                ? styles.errorMuted
+                                : styles.error
+                            }
+                          >
+                            {event.error}
+                          </span>
                         ) : null}
                       </li>
                     );

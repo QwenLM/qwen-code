@@ -25,8 +25,8 @@ export const CHANNEL_EVENTS_MESSAGES_EN: Record<string, ChannelEventsMessage> =
     'channelEvents.result.filtered': 'Filtered',
     'channelEvents.result.pending': 'Pending',
     'channelEvents.result.success': 'Successful',
-    'channelEvents.window':
-      'Result filters apply only to loaded events (up to 200).',
+    'channelEvents.window': (v) =>
+      `Result filters apply only to loaded events (up to ${v?.limit ?? 0}).`,
     'channelEvents.noMatch': 'No matching results in the loaded events.',
     'channelEvents.truncatedEmpty': 'No events in this loaded window.',
     'channelEvents.hint.sender':
@@ -43,11 +43,25 @@ export const CHANNEL_EVENTS_MESSAGES_EN: Record<string, ChannelEventsMessage> =
       'Check the daemon’s PR bindings, session access, and worker credentials.',
     'channelEvents.hint.pairing':
       'Review the pairing request in channel settings.',
+    'channelEvents.hint.pairingPolicy':
+      'Check the channel’s group pairing policy; approve the group in channel settings or mention the bot to start pairing.',
+    'channelEvents.hint.preflight':
+      'Check the channel’s sender allowlist, group policy, and message routes.',
     'channelEvents.hint.mention': 'Mention the bot to trigger a reply.',
+    'channelEvents.hint.boundWatch':
+      'Make sure the bound review/verify session holds an active watch on this PR.',
+    'channelEvents.hint.boundTargets':
+      'Check the PR’s bound sessions, roles, action templates, active watches, and author exclusions.',
+    'channelEvents.hint.commentWatch':
+      'If a bound session authored this comment, this skip is expected; otherwise check the PR’s bound sessions and PR comment watch settings.',
     'channelEvents.hint.route':
       'Check the channel’s configured message routes.',
     'channelEvents.hint.github':
       'Check GitHub API limits, repository permissions, and the channel’s local state files.',
+    'channelEvents.hint.localState':
+      'Check the daemon’s disk space and the channel’s local state files.',
+    'channelEvents.hint.deadLetter':
+      'Check the bound session, recent delivery errors, and the channel’s dead-letter log.',
     'channelEvents.hint.budget':
       'Wait for the GitHub API quota to reset, then check the next poll.',
     'channelEvents.hint.ambiguous':
@@ -120,8 +134,8 @@ export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
     'channelEvents.result.filtered': '除外',
     'channelEvents.result.pending': '処理待ち',
     'channelEvents.result.success': '成功',
-    'channelEvents.window':
-      '結果の絞り込みは読み込み済みのイベント（最大 200 件）のみが対象です。',
+    'channelEvents.window': (v) =>
+      `結果の絞り込みは読み込み済みのイベント（最大 ${v?.limit ?? 0} 件）のみが対象です。`,
     'channelEvents.noMatch':
       '読み込み済みのイベントに一致する結果はありません。',
     'channelEvents.truncatedEmpty':
@@ -140,12 +154,26 @@ export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
       'デーモンの PR バインディング、セッションへのアクセス、ワーカーの認証情報を確認してください。',
     'channelEvents.hint.pairing':
       'チャンネル設定でペアリング要求を確認してください。',
+    'channelEvents.hint.pairingPolicy':
+      'チャンネルのグループペアリングポリシーを確認し、チャンネル設定でグループを承認するか、ボットにメンションしてペアリングを開始してください。',
+    'channelEvents.hint.preflight':
+      'チャンネルの送信者許可リスト、グループポリシー、メッセージルートを確認してください。',
     'channelEvents.hint.mention':
       'ボットにメンションして返信を求めてください。',
+    'channelEvents.hint.boundWatch':
+      'バインドされた review/verify セッションがこの PR をアクティブに監視しているか確認してください。',
+    'channelEvents.hint.boundTargets':
+      'この PR のバインドセッション、ロール、アクションテンプレート、アクティブな監視、作成者の除外を確認してください。',
+    'channelEvents.hint.commentWatch':
+      'コメントがバインドセッション自身によるものであれば、このスキップは想定どおりです。そうでない場合は、この PR のバインドセッションと PR コメント監視の設定を確認してください。',
     'channelEvents.hint.route':
       'チャンネルに設定されたメッセージルートを確認してください。',
     'channelEvents.hint.github':
       'GitHub API の制限、リポジトリの権限、チャンネルのローカル状態ファイルを確認してください。',
+    'channelEvents.hint.localState':
+      'デーモンのディスク容量とチャンネルのローカル状態ファイルを確認してください。',
+    'channelEvents.hint.deadLetter':
+      'バインドセッション、最近の配信エラー、チャンネルのデッドレターログを確認してください。',
     'channelEvents.hint.budget':
       'GitHub API の制限がリセットされたら、次のポーリング結果を確認してください。',
     'channelEvents.hint.ambiguous':
@@ -213,7 +241,8 @@ export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
     'channelEvents.result.filtered': '被过滤',
     'channelEvents.result.pending': '待处理',
     'channelEvents.result.success': '成功',
-    'channelEvents.window': '结果筛选仅限本次加载的事件（最多 200 条）。',
+    'channelEvents.window': (v) =>
+      `结果筛选仅限本次加载的事件（最多 ${v?.limit ?? 0} 条）。`,
     'channelEvents.noMatch': '本次加载的事件中没有匹配的结果。',
     'channelEvents.truncatedEmpty': '本次加载窗口中没有事件。',
     'channelEvents.hint.sender': '请对照频道的发信人白名单核对发信人 ID。',
@@ -225,10 +254,24 @@ export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
     'channelEvents.hint.bindings':
       '请检查守护进程的 PR 绑定、会话访问权限及 Worker 凭据。',
     'channelEvents.hint.pairing': '请在频道设置中查看配对请求。',
+    'channelEvents.hint.pairingPolicy':
+      '请检查频道的群组配对策略；在频道设置中批准该群组，或 @ 机器人发起配对。',
+    'channelEvents.hint.preflight':
+      '请检查频道的发信人白名单、群组策略和消息路由。',
     'channelEvents.hint.mention': '请 @ 机器人以触发回复。',
+    'channelEvents.hint.boundWatch':
+      '请确认绑定的 review/verify 会话对该 PR 持有活跃监视。',
+    'channelEvents.hint.boundTargets':
+      '请检查该 PR 的绑定会话、角色、动作模板、活跃监视和作者排除设置。',
+    'channelEvents.hint.commentWatch':
+      '若评论由绑定会话自身发表，此跳过属于预期；否则请检查该 PR 的绑定会话和 PR 评论监视设置。',
     'channelEvents.hint.route': '请检查频道配置的消息路由。',
     'channelEvents.hint.github':
       '请检查 GitHub API 限额、仓库访问权限及频道本地状态文件。',
+    'channelEvents.hint.localState':
+      '请检查守护进程的磁盘空间和频道的本地状态文件。',
+    'channelEvents.hint.deadLetter':
+      '请检查绑定会话、最近的投递错误和频道的死信日志。',
     'channelEvents.hint.budget':
       '请等待 GitHub API 配额重置，再查看下一次轮询结果。',
     'channelEvents.hint.ambiguous': '重试前请先检查目标位置是否已有回复。',
@@ -290,8 +333,8 @@ export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
     'channelEvents.result.filtered': 'Отфильтровано',
     'channelEvents.result.pending': 'В ожидании',
     'channelEvents.result.success': 'Успешно',
-    'channelEvents.window':
-      'Фильтр результатов применяется только к загруженным событиям (до 200).',
+    'channelEvents.window': (v) =>
+      `Фильтр результатов применяется только к загруженным событиям (до ${v?.limit ?? 0}).`,
     'channelEvents.noMatch':
       'Среди загруженных событий нет подходящих результатов.',
     'channelEvents.truncatedEmpty': 'В загруженном окне событий нет.',
@@ -309,11 +352,25 @@ export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
       'Проверьте привязки PR, доступ к сессиям и учётные данные воркера в daemon.',
     'channelEvents.hint.pairing':
       'Проверьте запрос на сопряжение в настройках канала.',
+    'channelEvents.hint.pairingPolicy':
+      'Проверьте политику группового сопряжения канала; подтвердите группу в настройках канала или упомяните бота, чтобы начать сопряжение.',
+    'channelEvents.hint.preflight':
+      'Проверьте список разрешённых отправителей, политику групп и маршруты сообщений канала.',
     'channelEvents.hint.mention': 'Упомяните бота, чтобы получить ответ.',
+    'channelEvents.hint.boundWatch':
+      'Убедитесь, что привязанная сессия review/verify активно наблюдает за этим PR.',
+    'channelEvents.hint.boundTargets':
+      'Проверьте привязанные сессии PR, их роли, шаблоны действий, активные наблюдения и исключения авторов.',
+    'channelEvents.hint.commentWatch':
+      'Если комментарий опубликован самой привязанной сессией, этот пропуск ожидаем; иначе проверьте привязанные сессии PR и настройки наблюдения за комментариями PR.',
     'channelEvents.hint.route':
       'Проверьте настроенные маршруты сообщений канала.',
     'channelEvents.hint.github':
       'Проверьте лимиты GitHub API, права доступа к репозиторию и локальные файлы состояния канала.',
+    'channelEvents.hint.localState':
+      'Проверьте свободное место на диске daemon и локальные файлы состояния канала.',
+    'channelEvents.hint.deadLetter':
+      'Проверьте привязанную сессию, недавние ошибки доставки и журнал dead-letter канала.',
     'channelEvents.hint.budget':
       'Дождитесь обновления квоты GitHub API и проверьте следующий опрос.',
     'channelEvents.hint.ambiguous':
