@@ -87,9 +87,30 @@ export function AcpResultShelf({
   if (jump && !callId) setJump(undefined);
   useLayoutEffect(() => {
     if (!callId || !reveal) return;
-    reveal.request(callId);
+    let observer: ResizeObserver | undefined;
+    reveal.request(callId, (target) => {
+      const row = target.closest('[data-message-row-key]');
+      if (!row) return;
+      const calls = row.querySelectorAll<HTMLElement>(
+        '[data-transcript-tool-call-id]',
+      );
+      const call = [...calls].find(
+        (el) => el.dataset.transcriptToolCallId === callId,
+      );
+      if (!call) return;
+      // Let the virtualizer measure the expanded group before scrolling into it.
+      observer = new ResizeObserver(() => {
+        observer?.disconnect();
+        requestAnimationFrame(() => {
+          if (reveal.getVersion() === version)
+            call.scrollIntoView({ block: 'start' });
+        });
+      });
+      observer.observe(call);
+    });
     const version = reveal.getVersion();
     return () => {
+      observer?.disconnect();
       if (reveal.getVersion() === version) reveal.cancel(callId);
     };
   }, [callId, reveal, jump]);
@@ -99,12 +120,13 @@ export function AcpResultShelf({
     <details
       ref={disclosure}
       key={sessionId}
-      className="shrink-0 border-t border-border bg-background text-foreground"
+      data-web-shell-result-shelf=""
+      className="max-h-[40dvh] min-h-0 scroll-pt-9 overflow-auto border-t border-border bg-background text-foreground"
     >
-      <summary className="cursor-pointer px-4 py-2 text-sm font-medium">
+      <summary className="sticky top-0 z-10 cursor-pointer bg-background px-4 py-2 text-sm font-medium">
         {m.history} · {entries.length}
       </summary>
-      <div className="max-h-[40dvh] overflow-auto px-4 pb-2">
+      <div className="px-4 pb-2">
         <ResultShelf
           initialHistory
           sessionId={sessionId}

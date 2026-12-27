@@ -1,14 +1,18 @@
-import { expect, test } from './utils/test';
+import type { DaemonEvent } from '@qwen-code/sdk/daemon';
+import { expect, test, type Page } from './utils/test';
 import {
+  assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
   sessionUpdateEvent,
+  toolCallEvent,
   turnCompleteEvent,
+  userTextEvent,
 } from './utils/mockDaemon';
 
 const sql = "-- masked ***\nSELECT '***'";
-function query(id: number) {
+function query(id: number, eventId = id) {
   const text =
     'data-result/v1 ' +
     JSON.stringify({
@@ -41,9 +45,10 @@ function query(id: number) {
       status: 'completed',
       content: [{ type: 'content', content: { type: 'text', text } }],
     },
-    id,
+    eventId,
   );
 }
+
 for (const mobile of [false, true]) {
   test.describe(mobile ? 'touch' : 'desktop', () => {
     test.use({
@@ -51,16 +56,18 @@ for (const mobile of [false, true]) {
       hasTouch: mobile,
       isMobile: mobile,
     });
-    test('SQL shelf compares explicit keys, jumps and appends only on request', async ({
-      page,
-      baseURL,
-    }, info) => {
+    async function openSession(
+      page: Page,
+      baseURL: string,
+      events: DaemonEvent[],
+    ) {
       const scenario = createWebShellDaemonScenario({
-        events: [query(1), query(2), turnCompleteEvent('done', { id: 3 })],
+        events: [
+          ...events,
+          turnCompleteEvent('done', { id: events.length + 1 }),
+        ],
       });
-      const daemon = await installMockDaemon(page, scenario, {
-        baseURL: baseURL!,
-      });
+      const daemon = await installMockDaemon(page, scenario, { baseURL });
       await page.goto(
         `/session/${scenario.sessionId}?lang=en&theme=${mobile ? 'dark' : 'light'}`,
       );
@@ -71,6 +78,82 @@ for (const mobile of [false, true]) {
           replayedCount: scenario.events.length,
         }),
       );
+      return daemon;
+    }
+
+    for (const laterTurns of [0, 120]) {
+      test(`jumps into a tall folded tool group with ${laterTurns} later turns`, async ({
+        page,
+        baseURL,
+      }, info) => {
+        const events: DaemonEvent[] = Array.from({ length: 24 }, (_, i) =>
+          toolCallEvent(`lookup-${i}`, 'Lookup', {}, { id: i + 1 }),
+        );
+        events.push(query(1, events.length + 1));
+        // A long transcript mounts the group only after the jump starts.
+        for (let i = 0; i < laterTurns; i++) {
+          const id = events.length + 1;
+          events.push(
+            turnCompleteEvent(`turn-${i}`, { id }),
+            userTextEvent(`next ${i}`, { id: id + 1 }),
+            assistantTextEvent(`reply ${i}`, { id: id + 2 }),
+          );
+        }
+        await openSession(page, baseURL!, events);
+        const summary = page
+          .locator('summary')
+          .filter({ hasText: 'Analysis history · 1' });
+        await summary.click();
+        await page.getByRole('button', { name: /Jump to result #1/ }).click();
+        await expect(summary).toBeFocused();
+        const sqlTab = page.getByRole('button', { name: 'SQL', exact: true });
+        await expect(sqlTab).toBeInViewport({ ratio: 1 });
+        await page.screenshot({ path: info.outputPath('jump.png') });
+      });
+    }
+
+    if (mobile) {
+      test('keeps history and pin controls clear of active tasks', async ({
+        page,
+        baseURL,
+      }, info) => {
+        await page.setViewportSize({ width: 320, height: 844 });
+        const plan = {
+          todos: [
+            { id: 'one', content: 'Query', status: 'in_progress' },
+            { id: 'two', content: 'Compare', status: 'pending' },
+          ],
+        };
+        await openSession(page, baseURL!, [
+          query(1),
+          query(2),
+          toolCallEvent('plan', 'todo_write', plan, { id: 3, rawOutput: plan }),
+        ]);
+        const tasks = page.getByRole('region', { name: 'Current tasks' });
+        await expect(tasks).toBeVisible();
+        const summary = page
+          .locator('summary')
+          .filter({ hasText: 'Analysis history · 2' });
+        await summary.tap();
+        await page.setViewportSize({ width: 360, height: 844 });
+        await page.getByRole('button', { name: 'Session results' }).tap();
+        await page.screenshot({ path: info.outputPath('tasks.png') });
+        await page.getByRole('button', { name: 'Pin #2 sales' }).tap();
+        const unpin = page.getByRole('button', { name: 'Unpin #2 sales' });
+        await expect(unpin).toBeVisible();
+        await page.setViewportSize({ width: 640, height: 360 });
+        await unpin.tap();
+        await expect(
+          page.getByRole('button', { name: 'Pin #2 sales' }),
+        ).toBeVisible();
+      });
+    }
+
+    test('SQL shelf compares explicit keys, jumps and appends only on request', async ({
+      page,
+      baseURL,
+    }, info) => {
+      const daemon = await openSession(page, baseURL!, [query(1), query(2)]);
       const editor = page.locator(
         mobile
           ? 'textarea[data-web-shell-composer-editor]'
