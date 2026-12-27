@@ -100,7 +100,7 @@ function createHarness() {
       current(): SettingsView {
         return structuredClone({
           revision: state.revision,
-          settings: state.settings,
+          ...resolveInboxAgentSettings(state.settings, state.modelServiceIds),
           workspaceIds: [...state.visible],
           modelServiceIds: [...state.modelServiceIds],
         });
@@ -149,13 +149,13 @@ function createHarness() {
     experienceStore,
     now: () => state.nowMs,
   });
-  function addEpisodes(count: number) {
+  function addEpisodes(count: number, episode = dismissTurn) {
     for (let i = 0; i < count; i++) {
       episodeStore.append({
         source: 'live',
         correlationKey: `l-${i}`,
         recordedAt: state.nowMs - 60_000 + i * 1_000,
-        ...dismissTurn,
+        ...episode,
       });
     }
   }
@@ -163,6 +163,58 @@ function createHarness() {
 }
 
 describe('Policy proposal model revocation boundaries', () => {
+  it('keeps experience replay and acceptance at the effective mode during a temporary stop', async () => {
+    const h = createHarness();
+    h.state.visible.add('ws-b');
+    const workspaceIds = [...h.state.visible];
+    h.state.settings = makeSettings({
+      workspaceIds,
+      executionModelServiceId: 'removed',
+      policies: [
+        {
+          id: 'shared',
+          name: 'Shared policy',
+          enabled: true,
+          workspaceIds,
+          eventKinds: ['turn_errored'],
+          instructions: '',
+          mode: 'assist',
+          allowedActions: ['defer'],
+          allowedPlaybooks: [],
+        },
+      ],
+    });
+    h.addEpisodes(2, {
+      ...dismissTurn,
+      eventKind: 'turn_errored',
+      proposedAction: 'defer',
+      humanAction: 'reject',
+      policyIds: ['shared'],
+    });
+    const before = h.settingsService.current();
+    expect(before.settings.mode).toBe('off');
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal).toMatchObject({
+      kind: 'experience_candidate',
+      replaySummary: {
+        sampleCount: 2,
+        modeShiftCounts: { unchanged: 2, toAssist: 0 },
+        estimatedCallsSaved: 0,
+        samples: [
+          { baselineMode: 'off', candidateMode: 'off' },
+          { baselineMode: 'off', candidateMode: 'off' },
+        ],
+      },
+    });
+    const result = h.service.decide(proposal!.id, {
+      settingsRevision: before.revision,
+      choice: 'accept',
+      expectedReplayId: proposal!.replaySummary.id!,
+    });
+    expect(result.proposal.status).toBe('accepted');
+    expect(h.settingsService.current()).toEqual(before);
+  });
+
   it('keeps pending proposals across a temporary model stop and restores decisions when routes return', async () => {
     const h = createHarness();
     h.addEpisodes(3);

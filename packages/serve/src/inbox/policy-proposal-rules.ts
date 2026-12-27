@@ -1388,7 +1388,7 @@ export function replayForCandidate(
 ): InboxReplayReport {
   const candidateSettings =
     c.kind === 'experience_candidate' || !c.draftPolicy
-      ? settings
+      ? baselineSettings
       : c.kind === 'create_policy'
         ? { ...settings, policies: [...settings.policies, c.draftPolicy] }
         : {
