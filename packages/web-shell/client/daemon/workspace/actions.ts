@@ -82,6 +82,9 @@ function normalizeAutofixPrWatchList(raw: unknown): DaemonAutofixPrWatchList {
       : {};
   return {
     available: data.available === true,
+    ...(data.reason === 'not-a-repository'
+      ? { reason: 'not-a-repository' as const }
+      : {}),
     ...(typeof data.root === 'string' ? { root: data.root } : {}),
     ...(typeof data.now === 'string' ? { now: data.now } : {}),
     watches: Array.isArray(data.watches) ? data.watches : [],
@@ -1631,6 +1634,7 @@ export function createDaemonWorkspaceActions({
             workspace?: unknown;
             available?: unknown;
             cloneKey?: unknown;
+            reason?: unknown;
             error?: { message?: unknown };
           }>;
         };
@@ -1681,7 +1685,13 @@ export function createDaemonWorkspaceActions({
           if (member.available === false) {
             out.set(member.workspace, {
               ok: true,
-              list: { available: false, watches: [] },
+              list: {
+                available: false,
+                ...(member.reason === 'not-a-repository'
+                  ? { reason: 'not-a-repository' as const }
+                  : {}),
+                watches: [],
+              },
             });
             continue;
           }
