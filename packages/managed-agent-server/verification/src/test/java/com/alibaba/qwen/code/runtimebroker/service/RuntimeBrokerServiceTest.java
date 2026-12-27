@@ -236,6 +236,39 @@ class RuntimeBrokerServiceTest {
                     fixture.transport.lastLease);
             assertEquals("runtime-b", fixture.transport.lastSession
                     .getRuntimeSessionId());
+
+            assertTrue(join(fixture.service.release("harness-a", "runtime-a")));
+            assertEquals(1, fixture.transport.releaseCalls.get());
+            assertEquals(RuntimeSessionRecord.State.RELEASED,
+                    fixture.sessionRepository.findById(WORKSPACE_SCOPE,
+                            "runtime-a").getState());
+            assertEquals(RuntimeSessionRecord.State.READY,
+                    fixture.sessionRepository.findById(WORKSPACE_SCOPE,
+                            "runtime-b").getState());
+
+            assertTrue(join(fixture.service.release("harness-b", "runtime-b")));
+            assertEquals(2, fixture.transport.releaseCalls.get());
+        }
+    }
+
+    @Test
+    void drainingOneWorkspaceDoesNotAffectAnotherWorkspace() {
+        RuntimeScope firstScope = new RuntimeScope("tenant", "workspace-a",
+                "generation-a", "/workspace-a", "capability", "workspace");
+        RuntimeScope secondScope = new RuntimeScope("tenant", "workspace-b",
+                "generation-b", "/workspace-b", "capability", "workspace");
+        try (Fixture fixture = new Fixture(firstScope,
+                Map.of("harness-a", firstScope, "harness-b", secondScope))) {
+            join(fixture.service.acquire("harness-a", "runtime-a", "bootstrap"));
+            join(fixture.service.acquire("harness-b", "runtime-b", "bootstrap"));
+            fixture.bindingRepository.requestHarnessDrain("tenant", "harness-a");
+
+            assertEquals("runtime_admission_closed", failure(fixture.service.acquire(
+                    "harness-a", "runtime-a-new", "bootstrap")).getCode());
+            RuntimeSessionRecord second = join(fixture.service.acquire(
+                    "harness-b", "runtime-b", "bootstrap"));
+            assertEquals("workspace-b", second.getSession().getScope().getWorkspaceId());
+            assertEquals(2, fixture.provisioner.calls.get());
         }
     }
 
@@ -249,6 +282,39 @@ class RuntimeBrokerServiceTest {
 
             assertNotEquals(first.getBindingId(), second.getBindingId());
             assertEquals(2, fixture.provisioner.calls.get());
+        }
+    }
+
+    @Test
+    void concurrentWorkspaceAcquiresProvisionIndependentBindings() throws InterruptedException {
+        RuntimeScope firstScope = new RuntimeScope("tenant", "workspace-a",
+                "generation-a", "/workspace-a", "capability", "workspace");
+        RuntimeScope secondScope = new RuntimeScope("tenant", "workspace-b",
+                "generation-b", "/workspace-b", "capability", "workspace");
+        try (Fixture fixture = new Fixture(firstScope,
+                Map.of("harness-a", firstScope, "harness-b", secondScope))) {
+            fixture.provisioner.provisionEntered = new CountDownLatch(2);
+            fixture.provisioner.continueProvision = new CountDownLatch(1);
+            CompletionStage<RuntimeSessionRecord> first = CompletableFuture
+                    .supplyAsync(() -> fixture.service.acquire(
+                            "harness-a", "runtime-a", "bootstrap"))
+                    .thenCompose(stage -> stage);
+            CompletionStage<RuntimeSessionRecord> second = CompletableFuture
+                    .supplyAsync(() -> fixture.service.acquire(
+                            "harness-b", "runtime-b", "bootstrap"))
+                    .thenCompose(stage -> stage);
+
+            assertTrue(fixture.provisioner.provisionEntered.await(1,
+                    TimeUnit.SECONDS));
+            fixture.provisioner.continueProvision.countDown();
+            RuntimeSessionRecord firstRecord = join(first);
+            RuntimeSessionRecord secondRecord = join(second);
+            assertNotEquals(firstRecord.getBindingId(), secondRecord.getBindingId());
+            assertEquals(2, fixture.provisioner.calls.get());
+            assertEquals(firstScope,
+                    firstRecord.getSession().getScope());
+            assertEquals(secondScope,
+                    secondRecord.getSession().getScope());
         }
     }
 
@@ -278,6 +344,41 @@ class RuntimeBrokerServiceTest {
                         "retry", original.getBindingId(), original.getGeneration())));
                 assertEquals(1, fixture.transport.acquireCalls.get());
             }
+        }
+    }
+
+    @Test
+    void identicalHarnessSessionIdsDoNotShareAcrossWorkspaces() {
+        RuntimeScope firstScope = new RuntimeScope("tenant", "workspace-a",
+                "generation-a", "/workspace-a", "capability", "workspace");
+        RuntimeScope secondScope = new RuntimeScope("tenant", "workspace-b",
+                "generation-b", "/workspace-b", "capability", "workspace");
+        try (Fixture fixture = new Fixture(firstScope,
+                Map.of("harness-a", firstScope, "harness-b", secondScope))) {
+            RuntimeSessionRecord first = join(fixture.service.acquire(
+                    "harness-a", "runtime-a", "bootstrap"));
+            RuntimeSessionRecord second = join(fixture.service.acquire(
+                    "harness-b", "runtime-b", "bootstrap"));
+
+            assertNotEquals(first.getBindingId(), second.getBindingId());
+            assertEquals(2, fixture.provisioner.calls.get());
+        }
+    }
+
+    @Test
+    void sameRuntimeSessionIdCannotCrossWorkspaceBinding() {
+        RuntimeScope firstScope = new RuntimeScope("tenant", "workspace-a",
+                "generation-a", "/workspace-a", "capability", "workspace");
+        RuntimeScope secondScope = new RuntimeScope("tenant", "workspace-b",
+                "generation-b", "/workspace-b", "capability", "workspace");
+        try (Fixture fixture = new Fixture(firstScope,
+                Map.of("harness-a", firstScope, "harness-b", secondScope))) {
+            join(fixture.service.acquire("harness-a", "runtime", "bootstrap"));
+
+            RuntimeBrokerException conflict = failure(fixture.service.acquire(
+                    "harness-b", "runtime", "bootstrap"));
+            assertEquals("runtimeSessionId belongs to another Session identity",
+                    conflict.getMessage());
         }
     }
 
@@ -8140,6 +8241,11 @@ class RuntimeBrokerServiceTest {
                     Duration.ofMinutes(1), verifier);
         }
 
+        Fixture(RuntimeScope scope, Map<String, RuntimeScope> scopes) {
+            this(scope, new MutableClock(START), Duration.ofMinutes(1),
+                    Duration.ofMinutes(1), null, scopes);
+        }
+
         Fixture(RuntimeScope scope, Clock clock,
                 Duration dispatchLeaseDuration) {
             this(scope, clock, Duration.ofMinutes(1),
@@ -8156,6 +8262,15 @@ class RuntimeBrokerServiceTest {
                 Duration operationLeaseDuration,
                 Duration dispatchLeaseDuration,
                 RuntimePublicationVerifier verifier) {
+            this(scope, clock, operationLeaseDuration, dispatchLeaseDuration,
+                    verifier, Map.of());
+        }
+
+        private Fixture(RuntimeScope scope, Clock clock,
+                Duration operationLeaseDuration,
+                Duration dispatchLeaseDuration,
+                RuntimePublicationVerifier verifier,
+                Map<String, RuntimeScope> scopes) {
             dataSource = newDataSource("broker-service");
             JdbcRuntimeBindingRepository bindings =
                     new JdbcRuntimeBindingRepository(dataSource,
@@ -8168,7 +8283,7 @@ class RuntimeBrokerServiceTest {
             sessionRepository = new CountingSessionRepository(sessions);
             bindingRepository = new NativeAdmissionBindings(bindings,
                     sessions, executionRepository);
-            resolver = new FakeResolver(scope);
+            resolver = new FakeResolver(scope, scopes);
             transport.executionRepository = executionRepository;
             service = verifier == null
                     ? new RuntimeBrokerService(resolver, provisioner, transport,
@@ -8423,14 +8538,25 @@ class RuntimeBrokerServiceTest {
         volatile CompletionStage<RuntimeScope> admissionResult;
 
         FakeResolver(RuntimeScope scope) {
-            result = CompletableFuture.completedFuture(scope);
+            this(scope, Map.of());
         }
+
+        FakeResolver(RuntimeScope scope, Map<String, RuntimeScope> scopes) {
+            result = CompletableFuture.completedFuture(scope);
+            for (var entry : scopes.entrySet()) {
+                results.put(entry.getKey(),
+                        CompletableFuture.completedFuture(entry.getValue()));
+            }
+        }
+
+        private final Map<String, CompletionStage<RuntimeScope>> results =
+                new HashMap<>();
 
         @Override
         public CompletionStage<RuntimeScope> resolve(
                 String harnessSessionId) {
             lastHarness.set(harnessSessionId);
-            return result;
+            return results.getOrDefault(harnessSessionId, result);
         }
 
         @Override
@@ -8447,6 +8573,8 @@ class RuntimeBrokerServiceTest {
         final AtomicInteger confirmCalls = new AtomicInteger();
         final AtomicInteger releaseCalls = new AtomicInteger();
         volatile CompletableFuture<RuntimeLease> provisionResult;
+        volatile CountDownLatch provisionEntered;
+        volatile CountDownLatch continueProvision;
         volatile RuntimeLease issuedLease;
         volatile RuntimeLease releasedLease;
         volatile CompletableFuture<Void> confirmResult =
@@ -8459,6 +8587,17 @@ class RuntimeBrokerServiceTest {
         public CompletionStage<RuntimeLease> provision(
                 RuntimeProvisionRequest request) {
             int call = calls.incrementAndGet();
+            CountDownLatch entered = provisionEntered;
+            CountDownLatch proceed = continueProvision;
+            if (entered != null && proceed != null) {
+                entered.countDown();
+                try {
+                    proceed.await();
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    return CompletableFuture.failedFuture(exception);
+                }
+            }
             if (provisionResult != null) {
                 return provisionResult;
             }
