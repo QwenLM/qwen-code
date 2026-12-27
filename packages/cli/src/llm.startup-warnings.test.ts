@@ -18,16 +18,21 @@ import {
   type SettingsFile,
 } from './config/settings.js';
 import { main } from './llm.js';
+import { setupStartupWorktree } from './startup/worktreeStartup.js';
 import { cleanupCheckpoints } from './utils/cleanup.js';
 import { relaunchAppInChildProcess } from './utils/relaunch.js';
 import { writeStderrLine } from './utils/stdioHelpers.js';
 
 vi.mock('./config/parse-arguments.js', () => ({ parseArguments: vi.fn() }));
+vi.mock('./startup/worktreeStartup.js', () => ({
+  setupStartupWorktree: vi.fn(),
+}));
 vi.mock('./utils/cleanup.js', () => ({ cleanupCheckpoints: vi.fn() }));
 vi.mock('./utils/relaunch.js', () => ({
   exitWhenSupervisorExits: vi.fn(),
   relaunchAppInChildProcess: vi.fn(),
-  relaunchOnExitCode: (run: () => Promise<number>) => run(),
+  relaunchOnExitCode: async (run: () => Promise<number>) =>
+    process.exit(await run()),
 }));
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
@@ -57,10 +62,15 @@ const originalIsTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
 const listeners = new Set(process.listeners('unhandledRejection'));
 let migrationWarnings: string[];
 
-function hookFile(scope: SettingScope) {
-  const hook = { type: 'command', command: 'check', timeout: 1500 };
+function hookFile(
+  scope: SettingScope,
+  timeout = 1500,
+  advisorMaxUses?: number,
+) {
+  const hook = { type: 'command', command: 'check', timeout };
   const rawJson = JSON.stringify({
     $version: 4,
+    advisorMaxUses,
     hooks: { PreToolUse: [{ hooks: [hook] }] },
   });
   const settings = JSON.parse(rawJson) as SettingsFile['settings'];
@@ -84,6 +94,8 @@ beforeEach(() => {
   process.env = { ...originalEnv };
   delete process.env['QWEN_CODE_SIMPLE'];
   delete process.env['SANDBOX'];
+  delete process.env['QWEN_SANDBOX'];
+  delete process.env['QWEN_CODE_NO_RELAUNCH'];
   delete process.env['QWEN_SANDBOX_IMAGE'];
   delete process.env[REPORTED_MIGRATIONS_ENV];
   Object.defineProperty(process.stdin, 'isTTY', {
@@ -152,6 +164,9 @@ it.each(['piped prompt', 'sandbox auth failure'])(
       ),
     );
     expectAllWarningsOnce();
+    expect(
+      vi.mocked(writeStderrLine).mock.invocationCallOrder.at(-1),
+    ).toBeLessThan(vi.mocked(process.exit).mock.invocationCallOrder[0]);
   },
 );
 
@@ -206,10 +221,17 @@ it.each(['sandbox config', 'CLI config', 'sandbox launch'])(
 
 it('only skips migrations already reported by the supervising parent', async () => {
   vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
-  vi.mocked(relaunchAppInChildProcess).mockImplementationOnce(async () => {
-    expect(warnings()).toHaveLength(0);
-    throw new Error('handoff');
-  });
+  vi.mocked(relaunchAppInChildProcess).mockImplementationOnce(
+    async (_args, _extra, options) => {
+      expect(warnings()).toHaveLength(0);
+      expect(writeStderrLine).toHaveBeenCalledWith(
+        'Warning: migrated settings',
+      );
+      options?.onLaunchError?.();
+      expectAllWarningsOnce();
+      throw new Error('handoff');
+    },
+  );
   await expect(main()).rejects.toThrow('handoff');
   expectAllWarningsOnce();
 
@@ -230,33 +252,146 @@ it('only skips migrations already reported by the supervising parent', async () 
 
 it('reports migrations when the user opts out of relaunch', async () => {
   process.env['QWEN_CODE_NO_RELAUNCH'] = 'true';
-  vi.mocked(loadSandboxConfig).mockRejectedValueOnce(new Error('stop'));
+  vi.mocked(loadSandboxConfig).mockResolvedValueOnce(undefined);
+  vi.mocked(relaunchAppInChildProcess).mockImplementationOnce(async () => {
+    expect(process.env['QWEN_CODE_NO_RELAUNCH']).toBe('true');
+    expect(writeStderrLine).toHaveBeenCalledWith('Warning: migrated settings');
+  });
+  vi.mocked(setupStartupWorktree).mockImplementationOnce(async () => {
+    expectAllWarningsOnce();
+    throw new Error('stop');
+  });
   await expect(main()).rejects.toThrow('stop');
+  expect(relaunchAppInChildProcess).toHaveBeenCalledOnce();
   expectAllWarningsOnce();
 });
 
 it.each(['docker', 'podman', 'sandbox-exec'] as const)(
-  'reports only settings unavailable to the %s child before handoff',
+  'reports settings before %s takes ownership of startup',
   async (command) => {
     vi.mocked(loadSandboxConfig).mockResolvedValue({
       command,
       image: 'fixture',
     });
     vi.mocked(start_sandbox).mockImplementationOnce(async (...args) => {
-      expect(args[4]?.[REPORTED_MIGRATIONS_ENV]).toMatch(/^[\w-]{43}$/);
-      expect(process.env[REPORTED_MIGRATIONS_ENV]).toBeUndefined();
-      expect(warnings()).toEqual(
-        command === 'sandbox-exec'
-          ? []
-          : [
-              expect.stringContaining('in System.json'),
-              expect.stringContaining('in SystemDefaults.json'),
-            ],
+      expect(args[4]?.[REPORTED_MIGRATIONS_ENV]).toMatch(
+        /^[\w-]{43}(,[\w-]{43})*$/,
       );
+      expect(process.env[REPORTED_MIGRATIONS_ENV]).toBeUndefined();
+      expect(writeStderrLine).toHaveBeenCalledWith(
+        'Warning: migrated settings',
+      );
+      if (command === 'sandbox-exec') {
+        expect(warnings()).toEqual([]);
+      } else {
+        expectAllWarningsOnce();
+      }
       return 0;
     });
     await expect(main()).rejects.toThrow('exit 0');
     expect(start_sandbox).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  ['docker', SettingScope.System],
+  ['podman', SettingScope.SystemDefaults],
+] as const)(
+  'reports managed settings even if %s exits before the CLI starts',
+  async (command, scope) => {
+    const managed = (layer: SettingScope) =>
+      hookFile(layer, 1500, layer === scope ? -1 : undefined);
+    vi.mocked(loadSettings).mockReturnValue(
+      new LoadedSettings(
+        managed(SettingScope.System),
+        managed(SettingScope.SystemDefaults),
+        hookFile(SettingScope.User),
+        hookFile(SettingScope.Workspace),
+        true,
+        new Set(),
+        migrationWarnings,
+      ),
+    );
+    vi.mocked(loadSandboxConfig).mockResolvedValue({
+      command,
+      image: 'fixture',
+    });
+    vi.mocked(start_sandbox).mockImplementationOnce(async () => {
+      expectAllWarningsOnce();
+      expect(writeStderrLine).toHaveBeenCalledWith(
+        expect.stringContaining('advisorMaxUses'),
+      );
+      return 125;
+    });
+    await expect(main()).rejects.toThrow('exit 125');
+    expect(start_sandbox).toHaveBeenCalledOnce();
+  },
+);
+
+it('bounds the container marker without dropping host diagnostics', async () => {
+  for (let i = 1; i <= 130; ++i) migrationWarnings.push('migration ' + i);
+  vi.mocked(loadSandboxConfig).mockResolvedValue({
+    command: 'docker',
+    image: 'fixture',
+  });
+  vi.mocked(start_sandbox).mockImplementationOnce(async (...args) => {
+    const marker = args[4]?.[REPORTED_MIGRATIONS_ENV];
+    expect(marker?.split(',')).toHaveLength(128);
+    expect(marker).not.toContain('migration ');
+    expect(writeStderrLine).toHaveBeenCalledWith('Warning: migration 130');
+    expectAllWarningsOnce();
+    return 0;
+  });
+  await expect(main()).rejects.toThrow('exit 0');
+  expect(start_sandbox).toHaveBeenCalledOnce();
+});
+
+it.each([1500, 2500])(
+  'deduplicates mounted settings and keeps new container warnings (timeout %i)',
+  async (timeout) => {
+    vi.mocked(loadSandboxConfig).mockResolvedValue({
+      command: 'docker',
+      image: 'fixture',
+    });
+    vi.mocked(start_sandbox).mockResolvedValueOnce(0);
+    await expect(main()).rejects.toThrow('exit 0');
+    const childEnv = vi.mocked(start_sandbox).mock.calls[0][4];
+    const marker = childEnv?.[REPORTED_MIGRATIONS_ENV];
+    expect(marker).toBeTruthy();
+    expect(marker).not.toContain('User.json');
+    process.env[REPORTED_MIGRATIONS_ENV] = marker;
+    const blank = { settings: {}, originalSettings: {}, path: '' };
+    const mounted = {
+      ...hookFile(SettingScope.User),
+      path: '/container/user.json',
+    };
+    const workspace = hookFile(SettingScope.Workspace, timeout, -1);
+    vi.mocked(loadSettings).mockReturnValue(
+      new LoadedSettings(
+        blank,
+        blank,
+        mounted,
+        workspace,
+        true,
+        new Set(),
+        migrationWarnings,
+      ),
+    );
+    vi.mocked(writeStderrLine).mockClear();
+    process.env['SANDBOX'] = 'docker';
+    vi.mocked(setupStartupWorktree).mockRejectedValueOnce(
+      new Error('stop in child'),
+    );
+    await expect(main()).rejects.toThrow('stop in child');
+    expect(warnings()).toEqual(
+      timeout === 1500 ? [] : [expect.stringContaining('2500 ms')],
+    );
+    expect(writeStderrLine).not.toHaveBeenCalledWith(
+      'Warning: migrated settings',
+    );
+    expect(writeStderrLine).toHaveBeenCalledWith(
+      expect.stringContaining('advisorMaxUses'),
+    );
   },
 );
 

@@ -776,6 +776,25 @@ describe('relaunchAppInChildProcess', () => {
       expect(processExitSpy).toHaveBeenCalledWith(UPDATE_COMPLETE_EXIT_CODE);
     });
 
+    it('does not replay launch diagnostics when an update fails after exit', async () => {
+      const onLaunchError = vi.fn();
+      const onUpdateRelaunch = vi
+        .fn()
+        .mockRejectedValue(new Error('update failed'));
+      const child = createMockChildProcess(0, false);
+      mockedSpawn.mockReturnValue(child);
+      const promise = relaunchAppInChildProcess([], [], {
+        onUpdateRelaunch,
+        onLaunchError,
+      });
+      child.emit('message', { type: UPDATE_ON_EXIT_MESSAGE });
+      child.emit('close', 0);
+      await expect(promise).rejects.toThrow('PROCESS_EXIT_CALLED');
+      expect(processExitSpy).toHaveBeenCalledWith(1);
+      expect(onUpdateRelaunch).toHaveBeenCalledExactlyOnceWith(false);
+      expect(onLaunchError).not.toHaveBeenCalled();
+    });
+
     it('does not carry an update request across relaunches', async () => {
       process.argv = ['/usr/bin/node', '/app/cli.js'];
 

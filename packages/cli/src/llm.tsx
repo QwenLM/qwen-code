@@ -62,9 +62,7 @@ import type { DnsResolutionOrder } from './config/settings.js';
 import {
   ENV_CORRUPTED_PATH,
   ENV_WAS_RECOVERED,
-  SettingScope,
   createMinimalSettings,
-  getHookTimeoutWarnings,
   getSettingsWarnings,
   getOperatorTrustSettings,
   loadSettings,
@@ -923,16 +921,11 @@ async function runCli(diagnostics: StartupDiagnostics) {
         process.env[MODEL_CATALOG_REFRESH_ENV] = 'off';
       }
 
-      // Docker and Podman mount user and workspace settings, but the
-      // container cannot see the host's managed settings files.
-      if (containerSandbox) {
-        for (const scope of [
-          SettingScope.System,
-          SettingScope.SystemDefaults,
-        ]) {
-          diagnostics.write(getHookTimeoutWarnings(settings.forScope(scope)));
-        }
-      }
+      // Containers cannot see host policy. Their exit code also cannot tell
+      // us whether the CLI started. Report here and let the child skip repeats.
+      const sandboxEnv = containerSandbox
+        ? { ...relaunchChildEnv, ...diagnostics.flushSettings('container') }
+        : relaunchChildEnv;
 
       await relaunchOnExitCode(
         () =>
@@ -941,7 +934,7 @@ async function runCli(diagnostics: StartupDiagnostics) {
             memoryArgs,
             partialConfig,
             sandboxArgs,
-            relaunchChildEnv,
+            sandboxEnv,
             standbyBind ? { forwardStdin: true } : undefined,
           ),
         {

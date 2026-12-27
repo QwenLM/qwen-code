@@ -432,7 +432,7 @@ function getModelProvidersOverrideWarnings(
   ];
 }
 
-export function getHookTimeoutWarnings(file: SettingsFile): string[] {
+function getHookTimeoutWarnings(file: SettingsFile): string[] {
   const events:
     | Partial<Record<HookEventName, readonly HookDefinition[]>>
     | undefined = file.settings.hooks;

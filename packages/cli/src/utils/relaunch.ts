@@ -48,6 +48,12 @@ interface RelaunchOptions {
   environmentChangedSinceBoot?: boolean;
 }
 
+function relaunchFailure(error: unknown): number {
+  writeStderrLine('Fatal error: Failed to relaunch the CLI process.');
+  writeStderrLine(error instanceof Error ? error.message : String(error));
+  return 1;
+}
+
 export async function relaunchOnExitCode(
   runner: () => Promise<number>,
   options?: Pick<RelaunchOptions, 'onUpdateRelaunch' | 'onLaunchError'>,
@@ -69,9 +75,7 @@ export async function relaunchOnExitCode(
     } catch (error) {
       process.stdin.resume();
       if (!childCompleted) options?.onLaunchError?.();
-      writeStderrLine('Fatal error: Failed to relaunch the CLI process.');
-      writeStderrLine(error instanceof Error ? error.message : String(error));
-      process.exit(1);
+      process.exit(relaunchFailure(error));
     }
   }
 }
@@ -265,9 +269,13 @@ export async function relaunchAppInChildProcess(
           options?.onUpdateRelaunch
         ) {
           updateOnExitRequested = false;
-          void Promise.resolve(options.onUpdateRelaunch(false)).then(
-            (updatedExitCode) => resolve(updatedExitCode),
-            reject,
+          // The child already ran. A failed update must not trigger the
+          // supervisor's fallback for a child that never launched.
+          const update = options.onUpdateRelaunch;
+          resolve(
+            Promise.resolve()
+              .then(() => update(false))
+              .catch(relaunchFailure),
           );
           return;
         }
