@@ -25,8 +25,12 @@ export const createQwenFramework: CliFrameworkFactory = async (
       }
       return new QwenTuiAppFramework(signal, settings, input);
     }
-    case 'acp':
-      return new frameworkModule.AcpAppFramework(signal, settings, input);
+    case 'acp': {
+      const { QwenAcpAppFramework } = await import(
+        './acp/qwen-acp-app-framework.js'
+      );
+      return new QwenAcpAppFramework(signal, settings, input);
+    }
     case 'sdk':
       return new frameworkModule.SdkAppFramework(signal, settings, input);
     case 'headless':

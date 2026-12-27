@@ -25,7 +25,7 @@ import type {
   DiscoveredPlugin,
   ExtensionSource,
 } from '@qwen-code/qwen-code-core';
-import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core';
+import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import {
   ExtensionUpdateState,
   type ExtensionUpdateAction,

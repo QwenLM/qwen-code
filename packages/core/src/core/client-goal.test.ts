@@ -1245,7 +1245,9 @@ describe('LlmClient Goal admission', () => {
     await drain(userQuery(client, 'hello', 'user-turn', { heldGoal }));
 
     expect(runtime.beginTurn).toHaveBeenCalledWith('user-turn');
-    expect(runtime.finishTurn).toHaveBeenCalledWith(permit);
+    expect(runtime.finishTurn).toHaveBeenCalledWith(permit, {
+      completedUserTurn: true,
+    });
   });
 
   it('rejects a continuation if the held Goal is now running', async () => {
@@ -1446,6 +1448,51 @@ describe('LlmClient Goal admission', () => {
       'pause',
       'turn_finished',
     ]);
+  });
+
+  it('keeps a non-subscription 402 as an ordinary Goal failure', async () => {
+    const { client, runtime } = setupGoalClient();
+    const message = 'Provider balance exhausted';
+    turnMocks.run.mockReturnValueOnce(
+      streamOf({
+        type: LlmEventType.Error,
+        value: { error: { message, status: 402 } },
+      }),
+    );
+    const getInterruptedGoalPauseReason = vi.fn(() => 'host reason');
+    await drain(goalTurn(client, 'work', { getInterruptedGoalPauseReason }));
+    expect(getInterruptedGoalPauseReason.mock.calls).toStrictEqual([
+      [{ failure: message }],
+    ]);
+    expectPaused(runtime, 'host reason');
+  });
+
+  it('passes structured quota to the host before pausing a failed Goal', async () => {
+    const { client, runtime } = setupGoalClient();
+    const subscriptionQuota = {
+      type: 'subscription_quota' as const,
+      memberType: 'plus',
+      resetAt: 1800000000,
+    };
+    turnMocks.run.mockReturnValueOnce(
+      streamOf({
+        type: LlmEventType.Error,
+        value: {
+          error: {
+            message: 'credits exhausted',
+            status: 402,
+            subscriptionQuota,
+          },
+        },
+      }),
+    );
+    const getInterruptedGoalPauseReason = vi.fn(() => 'host reason');
+    await drain(goalTurn(client, 'work', { getInterruptedGoalPauseReason }));
+    expect(getInterruptedGoalPauseReason).toHaveBeenCalledWith({
+      failure: 'credits exhausted',
+      subscriptionQuota,
+    });
+    expectPaused(runtime, 'host reason');
   });
 
   it('uses the host reason when an interrupted Goal send releases its permit', async () => {

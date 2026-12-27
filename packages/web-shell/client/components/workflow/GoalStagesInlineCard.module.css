@@ -1,0 +1,322 @@
+.card {
+  width: calc(100% - 32px);
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0 auto 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 52%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 94%, var(--foreground) 2%);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--foreground) 4%, transparent),
+    0 6px 20px -12px rgb(0 0 0 / 35%);
+  color: var(--foreground);
+  overflow: hidden;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 46%, transparent);
+  background: color-mix(in srgb, var(--card) 92%, var(--foreground) 3%);
+}
+
+.identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.toggleButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  height: auto;
+  padding: 2px 5px 2px 2px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+.toggleButton:hover {
+  background: color-mix(in srgb, var(--accent) 68%, transparent);
+}
+
+.toggleButton:focus-visible,
+.controlButton:focus-visible,
+.confirmButton:focus-visible,
+.deliverableChip:focus-visible {
+  outline: 2px solid var(--agent-blue-500);
+  outline-offset: 2px;
+}
+
+.toggleButton svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.title {
+  white-space: nowrap;
+}
+
+.progressCount {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.progressCount[data-status='running'] {
+  color: var(--status-running-fg);
+}
+
+.progressCount[data-status='attention'] {
+  color: var(--status-attention-fg);
+}
+
+.progressCount[data-status='completed'] {
+  color: var(--status-done-fg);
+}
+
+.statusGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.statusDot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--status-idle-fg);
+}
+
+.statusDot[data-status='running'] {
+  background: var(--status-running-fg);
+}
+
+.statusDot[data-status='attention'] {
+  background: var(--status-attention-fg);
+}
+
+.statusDot[data-status='done'] {
+  background: var(--status-done-fg);
+}
+
+.goalStatusText {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.goalStatusText[data-status='running'] {
+  color: var(--status-running-fg);
+}
+
+.goalStatusText[data-status='attention'] {
+  color: var(--status-attention-fg);
+}
+
+.goalStatusText[data-status='done'] {
+  color: var(--status-done-fg);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.controlButton,
+.confirmButton {
+  display: inline-flex;
+  min-height: 26px;
+  height: auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.controlButton {
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.controlButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 78%, transparent);
+  color: var(--foreground);
+}
+
+.confirmButton {
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
+  white-space: nowrap;
+}
+
+.confirmButton:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.controlButton:disabled,
+.confirmButton:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.controlButton svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.confirmationBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--status-attention-fg) 22%, var(--border));
+  background:
+    radial-gradient(
+      ellipse 85% 70% at 12% 0%,
+      color-mix(in srgb, var(--status-attention-fg) 13%, transparent),
+      transparent 72%
+    ),
+    color-mix(in srgb, var(--card) 94%, var(--status-attention-bg) 6%);
+}
+
+.confirmationBody {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.confirmationHeadline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+}
+
+.attentionIcon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--status-attention-fg);
+}
+
+.confirmationText {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.deliverableRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.deliverableChip {
+  display: inline-flex;
+  max-width: 100%;
+  min-height: 26px;
+  height: auto;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  color: var(--foreground);
+  cursor: pointer;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.deliverableChip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+  background: var(--accent);
+}
+
+.deliverableChip:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.deliverableChip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.deliverableChip svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.flowchartBody {
+  max-height: 260px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}

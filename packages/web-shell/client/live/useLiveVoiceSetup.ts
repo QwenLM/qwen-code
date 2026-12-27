@@ -189,7 +189,10 @@ export function useLiveVoiceSetup(
   }, [availability, supported, active, statusPending, refresh]);
 
   const mutate = useCallback(
-    async (operation: () => Promise<DaemonLiveSetupStatus>): Promise<void> => {
+    async (
+      operation: () => Promise<DaemonLiveSetupStatus>,
+      refreshCapabilities?: () => Promise<unknown>,
+    ): Promise<void> => {
       const generation = generationRef.current;
       if (mutationRef.current === generation) return;
       generationRef.current += 1;
@@ -207,6 +210,13 @@ export function useLiveVoiceSetup(
           generationRef.current === mutationGeneration
         ) {
           setStatus(next);
+          if (refreshCapabilities) {
+            try {
+              await refreshCapabilities();
+            } catch {
+              // The workspace reports refresh errors; the setup save succeeded.
+            }
+          }
         }
       } catch (cause) {
         const nextError = isDaemonUnavailableError(cause)
@@ -233,8 +243,11 @@ export function useLiveVoiceSetup(
 
   const update = useCallback(
     async (next: DaemonLiveSetupUpdate) =>
-      mutate(() => workspace.client.updateLiveSetup(next)),
-    [mutate, workspace.client],
+      mutate(
+        () => workspace.client.updateLiveSetup(next),
+        next.enabled !== undefined ? workspace.refreshCapabilities : undefined,
+      ),
+    [mutate, workspace.client, workspace.refreshCapabilities],
   );
   const retryInstall = useCallback(
     async () => mutate(() => workspace.client.retryLiveHostInstall()),

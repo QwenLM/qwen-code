@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import fsPromises from 'node:fs/promises';
-import { resolveBundleDir } from './bundlePaths.js';
+import { resolveNativeHelperDir } from './runtime-info.js';
 import { fileExists } from './fileUtils.js';
 import { resolveNativePlatformBinary } from './native-platform-package.js';
 import { execCommand, isCommandAvailable } from './shell-utils.js';
@@ -112,11 +112,6 @@ function wslTimeout(): number {
     : RIPGREP_RUN_TIMEOUT_MS;
 }
 
-// Resolved at module load to the directory that should anchor sibling-asset
-// lookups (here: the vendored ripgrep binary copied to `dist/vendor/`). See
-// `resolveBundleDir` for the rationale behind stripping a trailing `chunks/`
-// segment when this module is hoisted into a shared esbuild chunk.
-//
 // `__filename` is needed separately by `getBuiltinRipgrep` to decide whether
 // it's running from source / transpiled / bundled output (each requires a
 // different `..`-traversal count). It is NOT just `path.join(__dirname,
@@ -126,7 +121,7 @@ function wslTimeout(): number {
 // shadow keeps the lookup correct in source/transpiled/dev modes too, where
 // node ESM leaves `__filename` undefined.
 const __filename = fileURLToPath(import.meta.url);
-const __dirname = resolveBundleDir(import.meta.url);
+const __dirname = resolveNativeHelperDir(import.meta.url);
 
 type Platform = 'darwin' | 'linux' | 'win32';
 type Architecture = 'x64' | 'arm64';

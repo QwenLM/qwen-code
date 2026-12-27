@@ -78,10 +78,19 @@ export interface WatchTask {
   instructions: string;
 }
 
+export interface PendingWatchDisable {
+  host: string;
+  owner: string;
+  repo: string;
+  task: string;
+  takeOver: boolean;
+}
+
 const confirmed = new Map<string, Map<number, ConfirmedWatch>>();
 const grants = new Map<string, Map<string, UnattendedFixGrant>>();
 const tasks = new Map<string, Map<number, WatchTask>>();
 const initialSchedules = new Map<string, Set<number>>();
+const pendingDisables = new Map<string, Map<number, PendingWatchDisable>>();
 
 /** A worktree as grants are keyed: its real path, in the file system's case. */
 export function canonicalWorktreePath(p: string): string {
@@ -155,6 +164,37 @@ export function consumeInitialSchedule(sessionId: string, pr: number): void {
   if (bySession?.size === 0) initialSchedules.delete(sessionId);
 }
 
+export function recordPendingDisable(
+  sessionId: string,
+  pr: number,
+  entry: PendingWatchDisable,
+): void {
+  let bySession = pendingDisables.get(sessionId);
+  if (!bySession) {
+    bySession = new Map();
+    pendingDisables.set(sessionId, bySession);
+  }
+  bySession.set(pr, entry);
+}
+
+export function pendingDisable(
+  sessionId: string,
+  pr: number,
+): PendingWatchDisable | undefined {
+  return pendingDisables.get(sessionId)?.get(pr);
+}
+
+export function clearPendingDisable(
+  sessionId: string,
+  pr: number,
+  task: string,
+): void {
+  const bySession = pendingDisables.get(sessionId);
+  if (bySession?.get(pr)?.task !== task) return;
+  bySession.delete(pr);
+  if (bySession.size === 0) pendingDisables.delete(sessionId);
+}
+
 /** Whether `skill` is the bundled `/autofix-pr` skill. */
 export function isBundledAutofixPr(
   skill: { level?: string; name: string } | undefined,
@@ -162,8 +202,9 @@ export function isBundledAutofixPr(
   return skill?.level === 'bundled' && skill.name === 'autofix-pr';
 }
 
-// Anchored to the exact gate `packages/cli/src/commands/autofix-pr/schedule.ts`
-// prints, so an arbitrary command whose argument mentions the words cannot pass.
+// Anchored to the exact gate
+// `packages/serve/src/support/commands/autofix-pr/schedule.ts` prints, so an
+// arbitrary command whose argument mentions the words cannot pass.
 const AUTOFIX_PR_WATCH_GATE_RE =
   /^"\$\{QWEN_CODE_CLI:-qwen\}" autofix-pr snapshot ([1-9]\d*) --gate --repo [A-Za-z0-9._-]+\/[A-Za-z0-9._-]+ --host [A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)? --session ([A-Za-z0-9][A-Za-z0-9._-]*)(?: --task ([A-Za-z0-9][A-Za-z0-9._-]*))?$/;
 
@@ -235,6 +276,15 @@ export function watchStateConfirmsTask(
   sessionId: string,
   task?: string,
 ): boolean {
+  const state = readOwnedWatchState(targetDir, pr, sessionId);
+  return !!state && (task === undefined || state.watch.task === task);
+}
+
+export function readOwnedWatchState(
+  targetDir: string,
+  pr: number,
+  sessionId: string,
+) {
   let fd: number | undefined;
   try {
     const file = path.join(
@@ -250,20 +300,28 @@ export function watchStateConfirmsTask(
     // O_NOFOLLOW, where OR-ing the flag in would silently follow the link.
     fd = openSyncNoFollow(file, { nonBlocking: true });
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > WATCH_STATE_MAX_BYTES) return false;
+    if (!stat.isFile() || stat.size > WATCH_STATE_MAX_BYTES) return undefined;
     // Read the measured length, not to EOF: the agent can still be appending
     // here, and reading to EOF would let that growth past the cap.
     const buffer = Buffer.alloc(stat.size);
     const read = readSync(fd, buffer, 0, stat.size, 0);
     const state = JSON.parse(buffer.toString('utf8', 0, read)) as {
       sessionId?: unknown;
+      host?: unknown;
+      owner?: unknown;
+      repo?: unknown;
       watch?: { task?: unknown } | null;
     };
-    if (state.sessionId !== sessionId) return false;
-    if (!state.watch || typeof state.watch !== 'object') return false;
-    return task === undefined || state.watch.task === task;
+    if (state.sessionId !== sessionId) return undefined;
+    if (!state.watch || typeof state.watch !== 'object') return undefined;
+    return {
+      host: state.host,
+      owner: state.owner,
+      repo: state.repo,
+      watch: state.watch,
+    };
   } catch {
-    return false;
+    return undefined;
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
@@ -423,6 +481,7 @@ export function forgetAutofixPrSession(sessionId: string): void {
   grants.delete(sessionId);
   tasks.delete(sessionId);
   initialSchedules.delete(sessionId);
+  pendingDisables.delete(sessionId);
 }
 
 /** Test-only: forgets every session. */
@@ -433,6 +492,7 @@ export function resetUnattendedFixGrantsForTests(): void {
   grants.clear();
   tasks.clear();
   initialSchedules.clear();
+  pendingDisables.clear();
 }
 
 // ── Background fixes (Section 6.14 of the design) ─────────────────────

@@ -136,6 +136,7 @@ export const KNOWN_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'microcompaction',
   'memory_catalog_snapshot',
   'permission_context_snapshot',
+  'input_rejected',
   'slash_command',
   'session_clear',
   'ui_telemetry',
@@ -699,19 +700,27 @@ export function aggregateTranscriptRecordFragments<
     throw new Error('Cannot aggregate empty transcript record array');
   }
   const base = { ...first } as Record<string, unknown>;
+  let messageParts: unknown[] | undefined = first.message
+    ? [...(first.message.parts ?? [])]
+    : undefined;
   let message = first.message
-    ? { ...first.message, parts: [...(first.message.parts ?? [])] }
+    ? { ...first.message, parts: messageParts }
     : undefined;
 
   for (let index = 1; index < records.length; index += 1) {
     const record = records[index]!;
     if (record.message !== undefined) {
-      message = message
-        ? {
-            role: message.role,
-            parts: [...(message.parts ?? []), ...(record.message.parts ?? [])],
+      if (message && messageParts) {
+        if (record.message.parts) {
+          for (const part of record.message.parts) {
+            messageParts.push(part);
           }
-        : { ...record.message, parts: [...(record.message.parts ?? [])] };
+        }
+        message = { role: message.role, parts: messageParts };
+      } else {
+        messageParts = [...(record.message.parts ?? [])];
+        message = { ...record.message, parts: messageParts };
+      }
     }
     if (record.usageMetadata) base['usageMetadata'] = record.usageMetadata;
     if (record.toolCallResult && !base['toolCallResult']) {

@@ -5,7 +5,7 @@
 - **状态**：已实现
 - **日期**：2026-12-15
 - **Issue**：[#20673](https://github.com/QwenLM/qwen-code/issues/20673)
-- **关联**：[#5019](https://github.com/QwenLM/qwen-code/issues/5019)、[#18317](https://github.com/QwenLM/qwen-code/pull/18317)
+- **关联**：[#5019](https://github.com/QwenLM/qwen-code/issues/5019)、[#18317](https://github.com/QwenLM/qwen-code/pull/18317)、[#21214](https://github.com/QwenLM/qwen-code/issues/21214)
 
 ## 问题背景
 
@@ -68,12 +68,15 @@
 
 ### 4. 原子提交、安全一次性重试与防递归锁存器
 
+在发布候选摘要、触发 `PostCompact` 或使待处理的记忆提取失效之前，估算包含保留的用户消息和恢复提醒的完整重试历史。将服务端提示词计数中原始可见历史以外的部分（如系统指令和工具定义）加到完整重试历史的估算值上。没有输出空间时拒绝重试。计算输出预算时，取最终历史估算值和首次请求按压缩差值调整后的估算值两者中的较大值。上次请求中较低的服务端计数不能降低该下限。计入实际恢复的启动上下文后，统一限制输出上限。
+
 在 `LlmChat.sendMessageStream`（`packages/core/src/core/llm-chat.ts`）中：
 
 - 捕获 provider 重复工具调用错误后：
   - 安全门控：`!exactRoute`、`!reactiveCompressionAttempted`、`!self.repetitiveToolCallsRecoveryBlocked`、`!params.config?.abortSignal?.aborted`，且本次尝试尚未向下游交付任何正文或工具调用（`!streamYieldedContentChunk && !streamYieldedFunctionCall && transportContinuationText.trim().length === 0`）。
-  - 若 `currentUserContent` 是位于 `self.history` 末尾的普通用户请求（不含 `functionResponse`），通过 `sourceHistory` 仅压缩其前置历史，提交时将 `currentUserContent` 原样保留在 `[summary, ack]` 之后（并原子写入 `recordCompression`）。
-  - 若 `currentUserContent` 携带 `functionResponse`，则将包含该已完成工具结果的完整历史一起折叠并摘要；原子提交后保留 `currentUserContent` 中的非工具片段，若压缩后历史以 `role: 'model'` 结尾，则追加一条简短的用户续行消息，确保所有 provider 都收到以 `user` 结尾的合法重试请求且不重放已完成工具。
+  - 向摘要侧查询传递定向 `customInstructions`（`REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS`），要求摘要明确保留原始用户目标、最新已完成工具结果，以及触发拒绝的重复调用模式与未解决阻塞点。
+  - 若 `currentUserContent` 是位于 `self.history` 末尾的普通用户请求（不含 `functionResponse`），通过 `sourceHistory` 仅压缩其前置历史，提交时在 `[summary, ack]` 之后保留 `currentUserContent` 的浅拷贝（保留 prompt 元数据）并附带独立的 `<system-reminder>`（`REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER`），说明服务端拒绝原因并提醒模型不要重复停滞模式（同时原子写入 `recordCompression`）。
+  - 若 `currentUserContent` 携带 `functionResponse`，则将包含该已完成工具结果的完整历史一起折叠并摘要；原子提交后保留 `currentUserContent` 中的非工具片段，并在末尾用户消息上附带同一条 `<system-reminder>`（若压缩后历史以 `role: 'model'` 结尾，则追加简短的用户续行消息及该提醒），确保所有 provider 都收到以 `user` 结尾、带明确纠偏指引且不重放已完成工具的合法重试请求。
   - 发出 `StreamEventType.COMPRESSED`（桥接为 `LlmEventType.ChatCompressed`）和 `StreamEventType.RETRY`，随后仅重试待处理的模型请求一次。
 - 防递归锁存器（`LlmChat` 实例上的 `repetitiveToolCallsRecoveryBlocked`）：
   - 当响应式重复工具调用压缩失败/NOOP/抛错，或压缩后的单次重试再次因重复工具调用被拒时，置为 `true`。

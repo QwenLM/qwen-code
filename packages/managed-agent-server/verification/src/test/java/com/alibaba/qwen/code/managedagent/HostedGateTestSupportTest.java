@@ -7,27 +7,39 @@ import com.alibaba.qwen.code.managedagent.harness.HarnessPoolConnector;
 import com.alibaba.qwen.code.managedagent.harness.QwenHostedHarnessConnector;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessBoundary;
 import com.alibaba.qwen.code.managedagent.harness.UnavailableHarnessConnector;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.BindException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.PORT_CEILING;
@@ -40,13 +52,17 @@ import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.clearAtta
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.connectorHolding;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.connectorOwning;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.ephemeralFloor;
+import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.evidenceEvents;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.followingPort;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.kernelPort;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.quote;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
+import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.servedEvent;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.windowBelow;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -427,6 +443,197 @@ class HostedGateTestSupportTest {
         assertThat(followingPort(PORT_FLOOR)).isEqualTo(PORT_FLOOR + 1);
         assertThat(followingPort(PORT_CEILING - 2)).isEqualTo(PORT_CEILING - 1);
         assertThat(followingPort(PORT_CEILING - 1)).isEqualTo(PORT_FLOOR);
+    }
+
+    @Test
+    void servedEventFormatsPublicAndWebShellRowsAndOmitsNullColumns()
+            throws Exception {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("schema_version", 1);
+        row.put("projection_version", 2);
+        row.put("sequence_id", 3L);
+        row.put("event_id", "evt-3");
+        row.put("session_id", "sess-1");
+        row.put("turn_id", "turn-1");
+        row.put("item_id", null);
+        row.put("content_part_id", null);
+        row.put("event_type", "turn.completed");
+        row.put("gmt_create", new Timestamp(1_700_000_005_678L));
+        row.put("data_json", "{\"status\":\"completed\"}");
+        row.put("is_terminal", 1);
+
+        JsonNode pub = servedEvent(row, "public");
+        assertThat(pub.path("schema_version").asInt()).isEqualTo(1);
+        assertThat(pub.path("projection_version").asInt()).isEqualTo(2);
+        assertThat(pub.path("sequence").asLong()).isEqualTo(3L);
+        assertThat(pub.path("created_at").asLong()).isEqualTo(1_700_000_005L);
+        assertThat(pub.path("terminal").asBoolean()).isTrue();
+        assertThat(pub.path("data").path("status").asText())
+                .isEqualTo("completed");
+        assertThat(pub.has("item_id")).isFalse();
+        assertThat(pub.has("content_part_id")).isFalse();
+
+        row.put("gmt_create", 1_700_000_005_678L);
+        row.put("is_terminal", Boolean.FALSE);
+        JsonNode web = servedEvent(row, "webshell");
+        assertThat(web.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(web.path("projectionVersion").asInt()).isEqualTo(2);
+        assertThat(web.path("eventId").asText()).isEqualTo("evt-3");
+        assertThat(web.path("createdAt").asLong())
+                .isEqualTo(1_700_000_005_678L);
+        assertThat(web.path("terminal").asBoolean()).isFalse();
+        assertThat(web.has("itemId")).isFalse();
+    }
+
+    @Test
+    void evidenceEventsReadsMatchingJsonlEntriesAndHandlesMissingFile(
+            @TempDir Path directory) throws Exception {
+        Path evidence = directory.resolve("processes.jsonl");
+        assertThat(evidenceEvents(evidence, "hook.call")).isEmpty();
+
+        Files.writeString(evidence, "{\"event\":\"hook.call\",\"n\":1}\n"
+                + "{\"event\":\"hook.deny\",\"n\":2}\n"
+                + "{\"event\":\"hook.call\",\"n\":3}\n");
+
+        List<JsonNode> calls = evidenceEvents(evidence, "hook.call");
+        assertThat(calls).extracting(node -> node.path("n").asInt())
+                .containsExactly(1, 3);
+        assertThat(evidenceEvents(evidence, "other")).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"public", "webshell"})
+    void streamGapObserverResumesAcrossACutAndMatchesTheLedger(
+            String surface, @TempDir Path directory) throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        List<Map<String, Object>> ledgerRows = List.of(
+                ledgerRow(1L, "item.tool_call.updated", false),
+                ledgerRow(2L, "turn.completed", true));
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        when(jdbc.queryForList(anyString(), eq("tenant-1"), eq("sess-1")))
+                .thenReturn(ledgerRows);
+        when(jdbc.queryForList(anyString(), eq("tenant-1")))
+                .thenReturn(List.of());
+        Files.writeString(directory.resolve("extra.log"), "harness-log");
+
+        List<String> seenRequests = new CopyOnWriteArrayList<>();
+        AtomicBoolean ignoreCursor = new AtomicBoolean();
+        AtomicReference<Throwable> serverFailure = new AtomicReference<>();
+        HttpServer server = HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try {
+                assertThat(exchange.getRequestHeaders()
+                        .getFirst("X-Qwen-Tenant-Id")).isEqualTo("tenant-1");
+                assertThat(exchange.getRequestHeaders()
+                        .getFirst("X-Qwen-Actor-Id")).isEqualTo("actor");
+                assertThat(exchange.getRequestHeaders()
+                        .getFirst("Accept")).isEqualTo("text/event-stream");
+                long after = 0;
+                if ("public".equals(surface)) {
+                    assertThat(exchange.getRequestMethod()).isEqualTo("GET");
+                    assertThat(exchange.getRequestURI().toString())
+                            .isEqualTo("/v1/agents/sessions/sess-1/events?stream=true");
+                    String header = exchange.getRequestHeaders()
+                            .getFirst("Last-Event-ID");
+                    if (header != null) {
+                        after = Long.parseLong(header);
+                    }
+                } else {
+                    assertThat(exchange.getRequestMethod()).isEqualTo("POST");
+                    assertThat(exchange.getRequestURI().toString())
+                            .isEqualTo("/api/agent/web-shell/v1/events/stream");
+                    JsonNode body = json.readTree(exchange.getRequestBody());
+                    assertThat(body.path("sessionId").asText())
+                            .isEqualTo("sess-1");
+                    after = body.path("afterSequence").asLong();
+                }
+                seenRequests.add(exchange.getRequestMethod() + ":" + after);
+                exchange.getResponseHeaders().set("Content-Type",
+                        "text/event-stream");
+                exchange.sendResponseHeaders(200, 0);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    for (Map<String, Object> row : ledgerRows) {
+                        long seq = ((Number) row.get("sequence_id"))
+                                .longValue();
+                        boolean send = ignoreCursor.get()
+                                || (seq > after && (after > 0 || seq == 1L));
+                        if (send) {
+                            JsonNode frame = servedEvent(row, surface);
+                            String sse = "id: " + seq + "\nevent: "
+                                    + frame.path("type").asText() + "\ndata: "
+                                    + json.writeValueAsString(frame) + "\n\n";
+                            out.write(sse.getBytes(StandardCharsets.UTF_8));
+                            out.flush();
+                        }
+                    }
+                }
+            } catch (Throwable error) {
+                serverFailure.compareAndSet(null, error);
+            }
+        });
+        server.start();
+        HostedStreamGapSupport driver = new HostedStreamGapSupport("test",
+                "TEST_EVIDENCE", "tenant-1", json, new CopyOnWriteArrayList<>(),
+                new AtomicReference<>());
+        driver.attachForTest(server.getAddress().getPort(), jdbc, directory);
+        Path evidenceDir = directory.resolve("evidence-" + surface);
+        try {
+            HostedStreamGapSupport.Observer cut = driver.openObserver(surface,
+                    "sess-1", 0);
+            cut.awaitFirstFrame();
+            cut.awaitFrameType("item.tool_call.updated");
+            cut.abort();
+            assertThat(cut.lastSequence()).isEqualTo(1L);
+
+            HostedStreamGapSupport.Observer resumed = driver.openObserver(
+                    surface, "sess-1", cut.lastSequence());
+            List<JsonNode> view = resumed.continueFrom(cut, "sess-1");
+            assertThat(view).hasSize(2);
+            assertThat(view.getFirst().path("type").asText())
+                    .isEqualTo("item.tool_call.updated");
+            assertThat(view.getLast().path("type").asText())
+                    .isEqualTo("turn.completed");
+            String expectedMethod = "public".equals(surface) ? "GET" : "POST";
+            assertThat(seenRequests).containsExactly(
+                    expectedMethod + ":0", expectedMethod + ":1");
+
+            // A server that ignores the resume cursor replays seq=1 and
+            // fails continueFrom immediately on the duplicate sequence.
+            ignoreCursor.set(true);
+            HostedStreamGapSupport.Observer duplicate = driver.openObserver(
+                    surface, "sess-1", cut.lastSequence());
+            assertThatThrownBy(() -> duplicate.continueFrom(cut, "sess-1"))
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("no gap, no duplicate");
+            assertThat(serverFailure.get()).isNull();
+        } finally {
+            driver.stop(evidenceDir, List.of("extra.log"), null, null, null);
+            server.stop(0);
+        }
+        assertThat(evidenceDir.resolve("frames.json")).isRegularFile();
+        assertThat(evidenceDir.resolve("events.json")).isRegularFile();
+        assertThat(evidenceDir.resolve("model-requests.json")).isRegularFile();
+        assertThat(Files.readString(evidenceDir.resolve("extra.log")))
+                .isEqualTo("harness-log");
+    }
+
+    private static Map<String, Object> ledgerRow(long seq, String type,
+            boolean terminal) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("schema_version", 1);
+        row.put("projection_version", 1);
+        row.put("sequence_id", seq);
+        row.put("event_id", "evt-" + seq);
+        row.put("session_id", "sess-1");
+        row.put("turn_id", "turn-1");
+        row.put("item_id", null);
+        row.put("content_part_id", null);
+        row.put("event_type", type);
+        row.put("gmt_create", 1_700_000_000_000L + seq * 1000L);
+        row.put("data_json", "{}");
+        row.put("is_terminal", terminal);
+        return row;
     }
 
     private static int randomStart() {

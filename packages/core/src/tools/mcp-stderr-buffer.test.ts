@@ -21,6 +21,10 @@ import {
   sliceTailSafeUtf16,
   truncateMiddleSafeUtf16,
 } from './mcp-stderr-buffer.js';
+import {
+  removeMCPServerStatus,
+  setMCPServerExpandedSecrets,
+} from './mcp-status.js';
 
 // Any C0/C1 control char except LF (\n = 0x0a).
 // eslint-disable-next-line no-control-regex
@@ -338,6 +342,26 @@ describe('attachStderrDrain and stderr context helpers', () => {
       'starting up',
     );
     expect(getStderrTail(transportDebug)).toBe('starting up');
+  });
+
+  it('redacts expanded secrets from debug-forwarded stderr', () => {
+    const serverName = 'stderr-secret-srv';
+    const secret = 'stderr-expanded-secret-123';
+    setMCPServerExpandedSecrets(serverName, [secret]);
+    try {
+      const stderr = new PassThrough();
+      const transport = { stderr } as unknown as Transport;
+      const logger = { debug: vi.fn() };
+      attachStderrDrain(transport, serverName, true, logger);
+      stderr.write(`starting up argv=--key=${secret} env=${secret}\n`);
+      const logged = logger.debug.mock.calls
+        .map((args) => args.map(String).join(' '))
+        .join('\n');
+      expect(logged).not.toContain(secret);
+      expect(logged).toContain('[redacted]');
+    } finally {
+      removeMCPServerStatus(serverName);
+    }
   });
 
   it('handles transports without a stderr stream and swallows stderr stream errors safely', () => {

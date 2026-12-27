@@ -78,30 +78,33 @@ describe('AcpFileSystemService', () => {
   });
 
   describe('readTextFile', () => {
-    it('reads through ACP and returns response', async () => {
-      const mockResponse = {
-        content: 'hello',
-        _meta: { bom: false, encoding: 'utf-8' },
-      };
-      const client = {
-        readTextFile: vi.fn().mockResolvedValue(mockResponse),
-      } as unknown as AgentSideConnection;
+    it.each([null, { bom: false, encoding: 'utf-8' }])(
+      'reads through ACP with metadata %j',
+      async (_meta) => {
+        const mockResponse = {
+          content: 'hello',
+          _meta,
+        };
+        const client = {
+          readTextFile: vi.fn().mockResolvedValue(mockResponse),
+        } as unknown as AgentSideConnection;
 
-      const svc = new AcpFileSystemService(
-        client,
-        'session-1',
-        { readTextFile: true, writeTextFile: true },
-        createFallback(),
-      );
+        const svc = new AcpFileSystemService(
+          client,
+          'session-1',
+          { readTextFile: true, writeTextFile: true },
+          createFallback(),
+        );
 
-      const result = await svc.readTextFile({ path: '/some/file.txt' });
+        const result = await svc.readTextFile({ path: '/some/file.txt' });
 
-      expect(result).toEqual(mockResponse);
-      expect(client.readTextFile).toHaveBeenCalledWith({
-        path: '/some/file.txt',
-        sessionId: 'session-1',
-      });
-    });
+        expect(result).toEqual({ content: 'hello', _meta: _meta ?? undefined });
+        expect(client.readTextFile).toHaveBeenCalledWith({
+          path: '/some/file.txt',
+          sessionId: 'session-1',
+        });
+      },
+    );
 
     it('converts core-only read params at the ACP boundary', async () => {
       const mockResponse = {

@@ -1,3 +1,5 @@
+import { isShadowDomPagePanel } from './components/panels/page-panel-registry';
+
 export interface WebShellShadowDomOptions {
   /** Isolate the plugin manager page body from host-page CSS. */
   plugins?: boolean;
@@ -15,17 +17,8 @@ export interface ResolvedWebShellShadowDomOptions {
   styles?: string;
 }
 
-const PLUGIN_SHADOW_PANELS = new Set([
-  'plugins',
-  'extensions',
-  'mcp',
-  'skills',
-  'agents',
-  'channels',
-]);
-
 export function isPluginShadowPanel(panel: string | null): boolean {
-  return panel !== null && PLUGIN_SHADOW_PANELS.has(panel);
+  return isShadowDomPagePanel(panel);
 }
 
 export function resolveWebShellShadowDom(

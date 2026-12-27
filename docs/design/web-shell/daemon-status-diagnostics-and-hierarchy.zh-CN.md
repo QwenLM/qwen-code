@@ -46,9 +46,9 @@
 - `packages/web-shell/client/components/dialogs/daemon-status-format.ts`：纯格式化与数据提取工具（`formatUptime`、`formatDurationMs`、`formatBytes`、`formatMegabytes`、`formatCount`、`formatPercent`、`formatPressureRatio`、`formatPathTail`、`resolveRelativeAnchorMs`、`formatRelativeAge`、`channelWorkerState`、`extractProblemCells`）。
 - `packages/web-shell/client/components/dialogs/daemon-status-ui.tsx`：三个视图共用的唯一展示外壳——`Card`、`Row`、`InfoHint`、唯一的 `levelClass` 级别→徽章映射，以及后端枚举文案的 `enumLabel`。共享它是同一报告级别不会在两个标签页呈现两种颜色的前提。
 - `packages/web-shell/client/components/dialogs/daemon-status-messages.ts`：五个 `DAEMON_STATUS_MESSAGES_*` 文案包（`EN`、`ZH`、`ZH_TW`、`RU`、`AR`），由各语言目录 spread 引入。**新增 `daemon.*` 文案应写在这里**——直接改 `i18n-*.ts` 会绕过文案包与下面的 stub。
-- `packages/web-shell/client/components/dialogs/daemon-status-messages.transcript-stub.ts`：同名空导出，通过 `packages/web-shell/vite.lib.config.ts` 中的 `TRANSCRIPT_STUBS` 映射在 transcript 构建时替换文案包，使导出的会话 HTML 不携带交互文案。两者导出集合必须保持同步；`daemon-status-transcript-stub.test.ts` 同时钉住该映射与导出集合一致性。
+- `packages/web-shell/client/components/dialogs/daemon-status-messages.transcript-stub.ts`：同名空导出，通过 `packages/web-shell/vite.lib.config.ts` 中的 `TRANSCRIPT_STUBS` 映射在 transcript 构建时替换文案包，使导出的会话 HTML 不携带交互文案。两者导出集合必须保持同步；`daemon-status-contracts.test.ts` 钉住 `TRANSCRIPT_STUBS` 映射，`i18n.test.ts` 钉住导出集合一致性与各语言键覆盖。
 - `packages/web-shell/client/components/dialogs/DaemonStatusOverviewSections.tsx`：Overview 新增诊断卡片与静态配置折叠分区（`MemoryPressureCard`、`StreamOccupancyBreakdown`、`NativeScannerRow`、`WorkspacesCard`、`ChannelWorkersCard`、`StaticConfigCollapsibleSection`）。
-- `packages/web-shell/client/components/dialogs/DaemonStatusDiagnosticsDetail.tsx`：拆分并增强后的 `FullDetail` 视图，覆盖「日志与启动」、增强后的「活跃会话」、「工作区诊断」与「认证」。
+- `packages/web-shell/client/components/dialogs/DaemonStatusDiagnosticsDetail.tsx`：拆分并增强后的 `FullDetail` 视图，覆盖「日志与启动」、增强后的「活跃会话」、「工作区诊断」与「认证」。`LogsAndStartupCard` 按新鲜度拆分取值：实时 `logHealth`/`logMode`/`startup` 取自与过载卡片相同的仲裁侧（若该侧缺少这些字段则回退 `fullReport` 的 daemon，避免时间戳相等的旧 summary 把卡片清空），`logPath`/`logIssues`/`logDroppedRecords`/`logDroppedBytes` 则始终取自缓存 `detail=full` 的 daemon 报告。
 - `packages/web-shell/client/components/dialogs/DaemonStatusDialog.tsx`：集成连接表单折叠/自动展开逻辑、首屏优先排序，并将诊断内容委托给上述子组件，保持顶部工具栏、过载卡片、轮询逻辑、`InfoHint` 与 `MetricsCharts` 原样不动。
 
 ### 1. Overview 诊断字段补齐
@@ -84,7 +84,7 @@
 #### Native Scanner 健康态（`NativeScannerRow`）
 
 - 仅当 `runtime.nativeScanner` 存在时在 Runtime 卡片内展示。
-- 区分五种状态：`disabled`（已禁用，中性）、`available`（原生可用，正常）、`retired`（已退役并回退 JS，警告）、`!available && sessionScanShipped`（回退 JS，警告），以及 `!available && !sessionScanShipped`（该平台未随包提供原生扫描器，使用 JS 扫描器，中性样式，遵循 SDK 对仅 ripgrep 平台的契约）。
+- 区分五种状态：`disabled`（已禁用，中性）、`available`（原生可用，正常）、`retired`（已退役并回退 JS，警告）、`!available && sessionScanShipped`（回退 JS，警告），以及 `!available && !sessionScanShipped`（该 OS/arch 在原生平台矩阵之外，JS 扫描是正常路径而非退化，中性样式）。
 - 附带展示 `expectedPackage` 与 `retiredReason`（存在时）。
 
 #### 多 Workspace 与分 Workspace Channel Workers（`WorkspacesCard`、`ChannelWorkersCard`）

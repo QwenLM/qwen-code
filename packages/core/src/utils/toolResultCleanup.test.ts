@@ -390,4 +390,36 @@ describe('cleanupOldToolResults subtree enumeration failures', () => {
       fs.chmodSync(project, 0o700);
     },
   );
+
+  it('fails closed with zero deletions when the temp root cannot be resolved', async () => {
+    const project = path.join(tempDir, sha256('unresolvable-temp-root'));
+    const toolResults = path.join(project, 'tool-results');
+    fs.mkdirSync(toolResults, { recursive: true });
+    const expired = path.join(toolResults, 'expired.txt');
+    fs.writeFileSync(expired, 'x'.repeat(512));
+    const old = new Date(Date.now() - 5 * MS_PER_DAY);
+    fs.utimesSync(expired, old, old);
+    fs.utimesSync(toolResults, old, old);
+    fs.utimesSync(project, old, old);
+
+    const realRealpath = fs.promises.realpath.bind(fs.promises);
+    vi.spyOn(fs.promises, 'realpath').mockImplementation((async (
+      target: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (String(target) === tempDir) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }
+      return realRealpath(target, ...(rest as []));
+    }) as typeof fs.promises.realpath);
+
+    const res = await cleanupOldToolResults(tempDir, MS_PER_DAY);
+
+    expect(res.filesDeleted).toBe(0);
+    expect(res.dirsRemoved).toBe(0);
+    expect(res.errors).toBeGreaterThan(0);
+    expect(res.completed).toBe(false);
+    expect(fs.existsSync(expired)).toBe(true);
+    expect(fs.existsSync(project)).toBe(true);
+  });
 });

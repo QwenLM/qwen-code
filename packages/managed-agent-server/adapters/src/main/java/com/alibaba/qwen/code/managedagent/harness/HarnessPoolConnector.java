@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCollector;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
@@ -33,6 +34,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -313,7 +315,9 @@ public class HarnessPoolConnector implements HarnessConnector {
             }
         } finally {
             long endAt = claimFoundAt >= 0 ? claimFoundAt : System.nanoTime();
-            metrics.recordTurnClaimWait(outcome, Math.max(0L, endAt - startedAt));
+            long waitNanos = Math.max(0L, endAt - startedAt);
+            metrics.recordTurnClaimWait(outcome, waitNanos);
+            TurnPhaseTimingCollector.recordClaimWaitMs(TimeUnit.NANOSECONDS.toMillis(waitNanos));
         }
         return claimed == null ? null
                 : new Selected(claimed, channel(claimed), poolCall(tenant, session, claimed));
@@ -424,10 +428,12 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     private HostedHarnessClient channelClient(HarnessRequestChannel transport) {
         var settings = properties.getHarness();
+        // Pull holders are evicted by cleanup() placement checks and per-RPC failures;
+        // per-session SDK heartbeats over the SQL request tunnel renew nothing and contend with turns.
         return HostedHarnessClient.builder().baseUri(CHANNEL_URI).httpClient(transport)
                 .bearerToken(settings.getToken()).capabilityDigest(settings.getCapabilityDigest())
                 .requestTimeout(settings.getRequestTimeout()).loadTimeout(settings.getLoadTimeout())
-                .heartbeatInterval(settings.getHeartbeatInterval()).build();
+                .heartbeatInterval(Duration.ZERO).build();
     }
 
     private static HarnessContract contractOf(HostedHarnessCapabilities capabilities) {
@@ -794,6 +800,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsReasoningEffort() {
+        return feature(HarnessFeature.REASONING_EFFORT);
+    }
+
+    @Override
     public boolean supportsModelConfiguration() {
         return feature(HarnessFeature.MODEL_CONFIGURATION);
     }
@@ -811,11 +822,6 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean supportsSideQueries() {
         return feature(HarnessFeature.SIDE_QUERY);
-    }
-
-    @Override
-    public boolean supportsEventIngest() {
-        return feature(HarnessFeature.EVENT_INGEST);
     }
 
     @Override
@@ -1084,6 +1090,13 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsExternalPackageChildAgents() {
+        HarnessContract negotiated = activeContract();
+        return negotiated != null && HarnessFeature.EXTERNAL_PACKAGE_CHILDREN.in(negotiated.features())
+                && negotiated.lifecycleV2Profiles().contains(WorkspaceToolProfiles.SHELL);
+    }
+
+    @Override
     public List<AttachedSession> attachedSessions() {
         List<AttachedSession> attached = new ArrayList<>();
         for (Channel channel : channels.values()) {
@@ -1178,12 +1191,6 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input,
-            String digest) {
-        return call(tenant, session, leaf -> leaf.submit(tenant, session, prompt, input, digest));
-    }
-
-    @Override
-    public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input,
             String digest, String ingestTurn, BooleanSupplier dispatchLeased) {
         Selected selected = select(tenant, session, true);
         return selected.channel().transport().whileLeased(dispatchLeased, () -> call(selected,
@@ -1200,11 +1207,6 @@ public class HarnessPoolConnector implements HarnessConnector {
     public Admission cancelManagedRuntime(String tenant, String session, String prompt, String checkpoint,
             String activation) {
         return call(tenant, session, leaf -> leaf.cancelManagedRuntime(tenant, session, prompt, checkpoint, activation));
-    }
-
-    @Override
-    public SourceStream stream(String tenant, String session, long last, String epoch) {
-        throw new UnsupportedOperationException("Hosted Harness event streaming is unavailable in pull mode");
     }
 
     @Override
@@ -1283,7 +1285,7 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public void rename(String tenant, String session, String title) {
-        call(tenant, session, leaf -> {
+        observe(tenant, session, null, leaf -> {
             leaf.rename(tenant, session, title);
             return null;
         });
@@ -1291,7 +1293,9 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public void rename(String tenant, String session, String title, long revision) {
-        call(tenant, session, leaf -> {
+        // The title is already durable in SQL, so it reaches only a live holder: demand recorded for it on a
+        // Session with no Turn would never be consumed.
+        observe(tenant, session, null, leaf -> {
             leaf.rename(tenant, session, title, revision);
             return null;
         });
@@ -1316,16 +1320,6 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public String closeSession(String tenant, String session) {
         return call(tenant, session, leaf -> leaf.closeSession(tenant, session));
-    }
-
-    @Override
-    public boolean activateForWake(String tenant, String session) {
-        return call(tenant, session, leaf -> leaf.activateForWake(tenant, session));
-    }
-
-    @Override
-    public Map<String, Object> runContextCompression(String tenant, String session, Map<String, Object> body) {
-        return call(tenant, session, leaf -> leaf.runContextCompression(tenant, session, body));
     }
 
     @Override
@@ -1410,10 +1404,5 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public Attachment cachedRecoveryAttachment(String tenant, String session) {
         return observe(tenant, session, null, leaf -> leaf.cachedRecoveryAttachment(tenant, session));
-    }
-
-    @Override
-    public SourceStream observeStream(String tenant, String session, String boot, long last, String epoch) {
-        throw new UnsupportedOperationException("Hosted Harness event streaming is unavailable in pull mode");
     }
 }

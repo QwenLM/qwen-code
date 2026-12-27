@@ -9,12 +9,12 @@ It is the main mechanism that prevents a multi-session daemon from forking one c
 ## Responsibilities
 
 - Acquire or spawn one MCP transport per `(name + fingerprint)`, deduplicating concurrent acquires via `spawnInFlight`.
-- Release per-session references; arm the entry's drain timer when the last reference detaches.
+- Hand out one independent **lease** per `acquire`; arm the entry's drain timer when the last lease is released.
 - Survive ref-count churn with a hard `MAX_IDLE_MS` cap so a thrashing client cannot keep an idle transport alive forever.
-- Reference-count sessions in a reverse index (`sessionToEntries`) so `releaseSession(sessionId)` is O(refs) rather than O(entries).
+- Track every lease and every pending acquire of a session (`sessionLeases`, `sessionWaits`) so `releaseSession(sessionId)` releases the leases and ends the waits without iterating all entries.
 - Restart entries on demand (`restartByName`) — single-entry returns `{restarted, durationMs}`, multi-entry returns `{entries: RestartResult[]}` (F2 multi-entry contract).
 - Drain the entire pool on daemon shutdown with a configurable timeout; refuse new acquires while draining.
-- Consult `WorkspaceMcpBudget` (see [`06-mcp-budget-guardrails.md`](./06-mcp-budget-guardrails.md)) on `acquire` to enforce per-name reservation caps; release the slot on entry close when no sibling entry holds the same name.
+- Consult `WorkspaceMcpBudget` (see [`06-mcp-budget-guardrails.md`](./06-mcp-budget-guardrails.md)) on `acquire` to enforce per-name reservation caps; each entry holds its name's slot from the start of its spawn until it closes.
 - Produce per-session filtered tool/prompt snapshots via `SessionMcpView` so a discovery in one session does not register tools into other sessions.
 
 ## Architecture
@@ -30,6 +30,8 @@ class McpTransportPool {
     sessionId,
     sessionToolRegistry,
     sessionPromptRegistry,
+    sessionResourceRegistry,
+    options?: { bundledGeneratedUi?: boolean; signal?: AbortSignal },
   ): Promise<PooledConnection>;
   release(id, sessionId): void;
   releaseSession(sessionId): void;
@@ -55,32 +57,32 @@ class McpTransportPool {
 
 ### Internal state
 
-| State              | Type                                    | Purpose                                                                                              |
-| ------------------ | --------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `entries`          | `Map<ConnectionId, PoolEntry>`          | Live pool entries keyed by `connectionIdOf(name, fingerprint)`.                                      |
-| `unpooledIds`      | `Set<ConnectionId>`                     | Entries for transports outside the configured `pooledTransports` allowlist.                          |
-| `spawnInFlight`    | `Map<ConnectionId, Promise<PoolEntry>>` | Deduplicates concurrent cold acquires for the same key.                                              |
-| `sessionToEntries` | `Map<string, Set<ConnectionId>>`        | V21-2 reverse index for O(refs) `releaseSession`.                                                    |
-| `draining`         | `boolean`                               | Drain mutex — once set, all `acquire` calls reject.                                                  |
-| `nextIndexByName`  | `Map<string, number>`                   | V21-7 monotonic `entryIndex` per server name (dashboards do not reshuffle when a new entry appears). |
+| State             | Type                                 | Purpose                                                                                              |
+| ----------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `entries`         | `Map<ConnectionId, PoolEntry>`       | Live pool entries keyed by `connectionIdOf(name, fingerprint)`.                                      |
+| `unpooledIds`     | `Set<ConnectionId>`                  | Entries for transports outside the configured `pooledTransports` allowlist.                          |
+| `spawnInFlight`   | `Map<ConnectionId, InFlightSpawn>`   | Deduplicates concurrent cold acquires for the same key; counts the acquires still waiting.           |
+| `sessionLeases`   | `Map<string, Set<PooledConnection>>` | Every lease a session holds, for `releaseSession`.                                                   |
+| `sessionWaits`    | `Map<string, Set<AbortController>>`  | The acquires a session is still waiting on, ended by `releaseSession`.                               |
+| `draining`        | `boolean`                            | Drain mutex — once set, all `acquire` calls reject.                                                  |
+| `nextIndexByName` | `Map<string, number>`                | V21-7 monotonic `entryIndex` per server name (dashboards do not reshuffle when a new entry appears). |
 
 ### `PoolEntry` (per-entry structure, `mcp-pool-entry.ts`)
 
 State machine: `spawning → active ⇄ (active ↔ reconnect) → (active → draining on last detach, draining → active on attach OR draining → closed on timer)`.
 
-| Field                                                  | Purpose                                                                         |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `localStatus: MCPServerStatus`                         | Driven by `MCPServerStatus` lifecycle.                                          |
-| `state: PoolEntryState`                                | `spawning`/`active`/`draining`/`closed`/`failed`.                               |
-| `generation: number`                                   | Bumped on each restart; subscribers compare to detect reconnect cycles.         |
-| `refs: Set<string>`                                    | Session ids currently attached.                                                 |
-| `subscribers: Map<string, SessionMcpView>`             | Per-session filtered views.                                                     |
-| `subscriberHandles: Map<string, PooledConnectionImpl>` | Handles returned from `acquire`.                                                |
-| `toolsSnapshot[], promptsSnapshot[]`                   | Canonical pool-level snapshots; re-issued on `toolsChanged` / `promptsChanged`. |
-| `drainTimer?`                                          | Armed when `refs.size === 0`; default 30s. Reset on attach.                     |
-| `maxIdleTimer?`                                        | Armed at first idle; never reset by acquire/release churn. Default 5 min.       |
-| `firstIdleAt?`                                         | Watermark for the max-idle hard cap.                                            |
-| `restartInFlight?`                                     | Mutex for `restart()`.                                                          |
+| Field                                | Purpose                                                                         |
+| ------------------------------------ | ------------------------------------------------------------------------------- |
+| `localStatus: MCPServerStatus`       | Driven by `MCPServerStatus` lifecycle.                                          |
+| `state: PoolEntryState`              | `spawning`/`active`/`draining`/`closed`/`failed`.                               |
+| `generation: number`                 | Bumped on each restart; subscribers compare to detect reconnect cycles.         |
+| `leases: Set<PooledConnectionImpl>`  | The leases handed out by `acquire`, each with its own `SessionMcpView`.         |
+| `refs` (getter)                      | The distinct session ids that hold a lease.                                     |
+| `toolsSnapshot[], promptsSnapshot[]` | Canonical pool-level snapshots; re-issued on `toolsChanged` / `promptsChanged`. |
+| `drainTimer?`                        | Armed when the last lease is released; default 30s. Reset on attach.            |
+| `maxIdleTimer?`                      | Armed at first idle; never reset by acquire/release churn. Default 5 min.       |
+| `firstIdleAt?`                       | Watermark for the max-idle hard cap.                                            |
+| `restartInFlight?`                   | Mutex for `restart()`.                                                          |
 
 ### `PoolEntryOptions`
 
@@ -99,30 +101,32 @@ interface PoolEntryOptions {
 
 ## Workflow
 
-### `acquire`
+### `acquire`, leases and projection
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant S as Session
+    participant S as Session (McpPoolBindings)
     participant P as Pool
     participant SIF as spawnInFlight
     participant E as PoolEntry
     participant BDG as WorkspaceMcpBudget
     participant SRV as MCP server
 
-    S->>P: acquire(name, cfg, sessionId, sessionToolRegistry, sessionPromptRegistry)
-    P->>P: refuse if draining
+    S->>P: acquire(name, cfg, sessionId, registries, { signal })
+    P->>P: refuse if draining or signal aborted
     P->>P: connectionId = connectionIdOf(name, fingerprint)
-    P->>P: if !isPoolable(cfg) → mark unpooled
+    P->>P: if !isPoolable(cfg) → per-session entry
     alt entry in entries (warm)
         E-->>P: existing PoolEntry
     else inflight cold spawn
-        SIF-->>P: existing Promise<PoolEntry>
+        SIF-->>P: existing spawn (waiters++)
     else cold start
-        P->>BDG: tryReserve(name) (if budget set + poolable)
+        P->>BDG: hold(name, entry) (if budget set)
         BDG-->>P: 'reserved' | 'already_held' | 'refused'
-        alt refused
+        alt refused, and an idle entry frees a slot
+            P->>E: close idle entries of one name, retry
+        else refused
             P->>BDG: recordRefusal(name, transport)
             P-->>S: BudgetExhaustedError
         else ok
@@ -133,11 +137,30 @@ sequenceDiagram
             E-->>P: connected
         end
     end
-    P->>E: addSubscriber(sessionId, sessionToolRegistry, sessionPromptRegistry)
-    P->>P: sessionToEntries.add(sessionId, id)
-    P->>P: cancel drain timer (refs>0)
-    P-->>S: PooledConnection { id, serverName, entryIndex, client, toolsSnapshot, promptsSnapshot, on, off, release }
+    P->>E: attach(sessionId, view) → lease
+    P->>P: sessionLeases.add(sessionId, lease); cancel drain timer
+    P-->>S: PooledConnection (nothing registered yet)
+    S->>E: lease.project()
+    E->>S: register tools / prompts / resources through the lease's view
 ```
+
+Three rules keep a late or repeated acquire from changing what a session shows:
+
+- **A lease is independent.** Every `acquire` returns its own lease with its own view, also when the same session already holds one on that entry. Releasing a lease removes that lease only.
+- **Acquiring registers nothing.** A lease starts unprojected. `lease.project()` applies the entry's snapshot to the session and subscribes the view to later refreshes; calling it again re-applies. Releasing an unprojected lease touches no registry, releasing a projected one removes that server's registrations. The caller therefore decides, after the wait, whether the session still wants the connection (see `McpPoolBindings` below) before anything becomes visible.
+- **A wait can be given up.** Aborting `signal` (or `releaseSession`) rejects the acquire at once. When the last acquire waiting for a spawn leaves, the spawn is abandoned inside the abort itself: it leaves `spawnInFlight`, its slot is dropped, and the next acquire starts a fresh spawn instead of joining a dying one. A local process is stopped at once; a remote handshake runs to its end within its own timeout first, because only the client that completes the handshake can end the session the server opened for it. In both cases the client is closed again once the handshake has settled, and `McpClient.connect` does not start a transport that was created after the client was closed: creating a transport is asynchronous, so a close can arrive before there is anything to close.
+- **The pool writes the process-wide status of a server name.** An entry counts in it from the start of its spawn until its last lease is released or the pool gives it up (`speaksForName`); at either moment the status is written once, in the same step, from the entries of that name that still count. An entry in its grace period and a client the pool gave up write nothing later, so a late close cannot report "disconnected" for a name that another connection serves. While an entry connects or restarts its client is muted, so its "connecting" cannot replace the "connected" of another connection either. `publishStatus(name)` lets a session that gives a name up leave the status to the connections still in use.
+
+### `McpPoolBindings` (per session, `mcp-pool-bindings.ts`)
+
+`McpClientManager` does not hold leases itself. `McpPoolBindings` keeps, per server name, `{ generation, connection?, attempt? }` and is the only writer of a pooled server's registrations in that session:
+
+- `bind(name, cfg)` — the session wants this server. A held lease on the same target only refreshes its per-session config; a pending attempt for the same target is joined; anything else bumps the generation, releases the held lease, aborts the pending attempt and starts a new one — all before the first `await`. An attempt that finishes after the generation changed releases its lease unprojected and reports `superseded`.
+- `unbind(name)` — bump the generation, release, abort.
+- `close()` — unbind everything; terminal, so a stopped manager never acquires again.
+- A terminal event of the entry (`failed`, or `disconnected` with `transport_closed`) lets go of the lease if the binding still holds it.
+
+Discovery passes, restore, runtime add / remove, disconnect, disable and stop are all expressed as `bind` / `unbind`. Each applies what it wants synchronously, so two overlapping operations cannot interleave their decisions and the later request wins whatever order the connects finish in.
 
 ### `release` + drain
 
@@ -149,12 +172,12 @@ sequenceDiagram
     participant E as PoolEntry
     participant BDG as WorkspaceMcpBudget
 
-    S->>P: release(id, sessionId)
-    P->>E: removeSubscriber(sessionId)
-    P->>P: sessionToEntries.delete(sessionId, id)
-    alt refs > 0
+    S->>E: lease.release()
+    E->>S: remove this lease's registrations (if projected)
+    P->>P: sessionLeases.delete(sessionId, lease)
+    alt other leases remain
         E-->>P: ok
-    else refs == 0
+    else last lease
         E->>E: firstIdleAt = now (if unset)
         E->>E: arm drainTimer(drainDelayMs)
         E->>E: arm maxIdleTimer(maxIdleMs - elapsed)
@@ -163,12 +186,12 @@ sequenceDiagram
     E->>SRV: disconnect transport
     E->>P: emit 'closed'
     P->>P: entries.delete(id)
-    P->>P: if !hasNameSibling(name) → BDG.release(name)
+    P->>BDG: drop(name, entry)
 ```
 
-`hasNameSibling(name)` (`mcp-transport-pool.ts`) iterates both `entries.values()` and `spawnInFlight.keys()` parsing the latter with `parseConnectionId` (server names can legitimately contain `::`, so `startsWith` would false-positive on a sibling name beginning with `${name}::`).
+The slot of a name is freed when its last holder drops it, so a sibling entry of the same name (another fingerprint, or a spawn in flight) keeps it reserved without any name lookup.
 
-`releaseSession(sessionId)` reads from `sessionToEntries`, releases all referenced entries in O(refs), then clears the index entry. Used by the bridge's session-close path so it does not iterate the full entry map.
+`releaseSession(sessionId)` ends the acquires the session is still waiting on and releases every lease it holds. The id stays usable: a session that is loaded again under the same id acquires as usual. Used by the bridge's session-close path.
 
 ### `restartByName`
 
@@ -201,6 +224,8 @@ sequenceDiagram
 
 The preflight budget check at the daemon HTTP layer returns `{restarted:false, skipped:true, reason:'budget_would_exceed'}` (Wave 4 mutation control) when the target's slot is not already reserved and a restart would push live count over `enforce` budget.
 
+A tool call that fails because its connection was lost repairs that connection (`repairPooledConnection`). Registered tools carry the Config of their own session, so the repair runs there: it restarts the entry the session holds, or acquires the server again when the pool dropped the entry. The entry may be shared, and a restart ends the calls that other sessions have in progress. So nothing is restarted when the entry has connected again since the call was sent (`McpCallConnection`), when the server itself answered with the error, or when the session no longer wants the server the call went to. See [the design](../../design/2026-12-25-mcp-pool-session-bindings.md).
+
 ### `drainAll`
 
 ```mermaid
@@ -212,12 +237,16 @@ sequenceDiagram
 
     D->>P: drainAll({timeoutMs?})
     P->>P: draining = true (refuse new acquires)
+    P->>P: end every pending acquire
+    P->>P: wait for running attempts and closes (settling)
     par for each entry
         P->>E: trigger drain (close transport, clear timers)
         E-->>P: closed
     end
     P-->>D: done (or timeout reached, force close)
 ```
+
+`settling` holds every spawn, every per-session connection attempt and every close the pool started without waiting for it, also those of entries it has already evicted. `drainAll` waits for them within its timeout before it closes the entries that are left, so it does not return while a server process is still being started.
 
 ## State & Lifecycle
 
@@ -249,26 +278,23 @@ sequenceDiagram
 
 Transports outside the configured `pooledTransports` allowlist (HTTP, SSE, and SDK-MCP by default) take a separate path: `createUnpooledConnection(name, cfg, sessionId, ...)` (`mcp-transport-pool.ts`) creates a per-session entry with id `${name}::unpooled-${entryIndex}`. Differences from pooled entries:
 
-- Stored in `entries` AND tracked in `unpooledIds: Set<ConnectionId>` so `release` / `releaseSession` can fast-path the close-on-detach behavior (refs always max out at 1).
-- `McpClient.discover()` is used directly instead of pool replay; `applyTools` / `applyPrompts` are no-ops because the session's registries already hold what was registered (W77 / `skipReplay: true` in `attach()`).
-- Workspace budget still gates them — the F2 budget follow-up closed the prior loophole where unpooled connections bypassed `tryReserve`; the same `WorkspaceMcpBudget` slot is reserved and released on entry close (whether pooled or unpooled).
+- Stored in `entries` AND tracked in `unpooledIds: Set<ConnectionId>`; the entry closes as soon as its lease is released (no drain grace).
+- Discovery returns a snapshot like the pooled path (`discoverAndReturn`) and registers nothing; the session sees the server only through `lease.project()`.
+- Workspace budget still gates them: the entry holds its name's `WorkspaceMcpBudget` slot from the start of its spawn until it closes (whether pooled or unpooled).
 
-The W77 race (`cb206da36`): `createUnpooledConnection` stores the entry in `this.entries` BEFORE awaiting `client.connect()` / `client.discover()`, but only indexes `sessionToEntries[sessionId]` AFTER `attach()` succeeds. A concurrent `closeStoredSession()` / `releaseSession(sessionId)` during the connect/discover window saw an empty index, let the unpooled spawn finish, and `attach()` then registered tools/prompts into an already-closed session. The fix:
-
-- `mcp-pool-entry.ts`: public `isTerminated(): boolean` probe (`state === 'closed' || state === 'failed'`).
-- `mcp-pool-entry.ts`: `markActive()` short-circuits if `isTerminated()` so a torn-down entry cannot be resurrected to `'active'`.
-- Callers (the pool's unpooled path) probe `isTerminated()` between the awaits and abort the attach if the parent session went away.
+A session that closes, or gives the server up, while such an entry still connects aborts the acquire: the entry is evicted and its slot dropped inside the abort, and nothing is registered because the lease was never projected. `PoolEntry.isTerminated()` and the `markActive()` short-circuit remain as a second guard against resurrecting a torn-down entry.
 
 This race was latent at the time (the W61/W71 per-session `releaseSession` hooks land in F4), but would become live the moment that hook arrived. The fix was applied early in the F2 series.
 
 ## `GET /workspace/mcp` pool-aware snapshot fields
 
 When the pool is active, each `ServeWorkspaceMcpStatus` server cell
-(`packages/acp-bridge/src/status.ts`) includes three additional fields:
+(`packages/acp-bridge/src/status.ts`) includes additional observability fields:
 
 | Field            | Type                                        | Purpose                                                                                                                                                                                                                                                                                                                                       |
 | ---------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `disabledReason` | `'config' \| 'budget'`                      | Distinguishes operator-disabled servers (`disabled: true` from `disabledMcpServers`) from budget refusal (`status: 'error', errorKind: 'budget_exhausted'`). Dashboards can render one server row without cross-reading `errors[]` or `budgets[]`.                                                                                            |
+| `transportState` | `'live' \| 'standby'`                       | Present whenever `mcpStatus === 'connected'` on current daemons. `'live'` means a backing transport/subprocess is connected; `'standby'` means a lazily registered bundled declaration (such as `generated-ui`) has no running subprocess yet or has been idle-reclaimed. Absent on older daemons or non-connected rows.                      |
 | `entryCount`     | `number` (`>=1`)                            | In pool mode a workspace can have multiple `PoolEntry` instances with the same name when sessions inject different fingerprints such as per-session OAuth headers. This field is absent when `QWEN_SERVE_NO_MCP_POOL=1` disables the pool. New clients render an "N entries" badge when `entryCount > 1`.                                     |
 | `entrySummary`   | `ReadonlyArray<{entryIndex, refs, status}>` | Per-entry breakdown. `entryIndex` is the stable opaque integer assigned when the entry was created; it is not the raw fingerprint, so snapshot diffs do not leak OAuth or env rotation timing. `refs` is the current attached-session count. `status` lets dashboards show per-entry health while aggregate `mcpStatus` is already connected. |
 
@@ -276,10 +302,27 @@ When the pool is active, each `ServeWorkspaceMcpStatus` server cell
 `mcp_workspace_pool` capability tag implies both fields. Older SDK clients
 ignore them under the additive protocol contract.
 
+For pool-only servers absent from the workspace bootstrap `getMcpServers()` map
+— most notably the bundled `generated-ui` server, which is intentionally
+disabled on bootstrap configs and lazily spawned on first session call —
+`GET /workspace/mcp` projects an additional row (`configOrigin: 'bundled'`,
+`removable: false`, `entryCount`, `entrySummary`, `transportState`) while the
+pool holds active or draining entries, and omits it when no entries exist.
+
 Pool snapshots also expose `subprocessCount`. It counts only the `'stdio'`
 family. WebSocket, HTTP, and SSE transports connect to remote servers and do
 not spawn local child processes. Early versions counted WebSocket transports as
 local subprocesses, which inflated resource dashboards.
+
+### Pool scope across ACP shards
+
+`McpTransportPool` is owned per `QwenAgent` (one per ACP child process), not
+shared across separate ACP shard processes. When `qwen serve` shards a busy
+workspace across multiple ACP workers, sessions routed to the same shard share
+one pooled transport per fingerprint, while different shards maintain their own
+pools (at most one `generated-ui` subprocess per active shard, bounded further
+by lazy spawn and the 5-minute idle reclaim). `GET /workspace/mcp` reflects the
+pool of the serving shard.
 
 ## Drain runs from both shutdown paths
 
@@ -477,7 +520,7 @@ Design document: [`../../design/f2-mcp-transport-pool.md`](../../design/f2-mcp-t
 - **HTTP / SSE transports are unpooled by default** — unless operators explicitly include them in `QWEN_SERVE_MCP_POOL_TRANSPORTS`, each acquire mints a fresh entry that lives only as long as its session. Their headers may carry session-specific OAuth state, so pooling them by default would risk leaking credentials across sessions.
 - **`maxIdleMs` is a hard cap that survives attach/detach churn.** A 5-minute idle hard cap means even an aggressively attaching/detaching client cannot keep an idle transport pinned past 5 minutes. Operators who want pinned long-lived transports should increase `maxIdleMs` or run the server outside the pool.
 - **Per-server-name budget slots** mean two pool entries that share a name but differ by fingerprint consume ONE slot together, not two. Subprocess accounting is exposed separately via `pool.getSnapshot().subprocessCount`.
-- **`startsWith` regression** was avoided in `hasNameSibling` because MCP server names can legitimately contain `::` (`mcp-pool-key.test.ts`). Always use `parseConnectionId`'s `lastIndexOf('::')` split, never string-prefix matching.
+- **`startsWith` regression** is avoided wherever a server name is read back from a connection id because MCP server names can legitimately contain `::` (`mcp-pool-key.test.ts`). Always use `parseConnectionId`'s `lastIndexOf('::')` split, never string-prefix matching.
 - **Pool draining is one-way** — `drainAll` sets `draining = true` permanently; a fresh pool is required for further work.
 
 ## References

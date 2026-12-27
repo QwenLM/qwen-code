@@ -1609,10 +1609,29 @@ class RuntimeExecutionDispatcherTest {
         dispatchExternalShell(Map.of("command", "pwd", "is_background", false));
     }
 
+    @Test
+    void externalShellWithoutPublicationIsRejectedByTheShellGate() {
+        var fixture = new Fixture();
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+        when(fixture.binding.getRequest()).thenReturn(
+                new RuntimeProvisionRequest(scope, "harness", "external-workspace", "workspace"));
+        when(fixture.prepared.getReference()).thenReturn(Map.of("sessionId", "runtime", "promptId", "turn",
+                "callId", "call", "argsDigest", "sha256:" + "a".repeat(64), "dispatchMode", "deferred_v3",
+                "publicationId", "pub-1", "payloadDigest", "sha256:" + "b".repeat(64)));
+        Map<String, Object> payload = Map.of("toolName", "run_shell_command",
+                "input", Map.of("command", "printf hi"));
+
+        var refused = assertThrows(RuntimeBrokerException.class,
+                () -> fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, payload, null));
+
+        assertEquals("runtime_payload_invalid", refused.getCode());
+        assertTrue(refused.getMessage().startsWith("External Shell requires"), refused.getMessage());
+        verifyNoInteractions(fixture.transport);
+    }
+
     private void dispatchExternalShell(Map<String, Object> input) {
         var fixture = new Fixture();
-        // Bind the external Shell placement: same provisioner, session
-        // isolation and storage identity as files, but the Shell digest.
         var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                 WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
         var request = new RuntimeProvisionRequest(scope, "harness", "external-workspace", "workspace");
@@ -1625,50 +1644,30 @@ class RuntimeExecutionDispatcherTest {
                 "The request must be an external Workspace");
         assertTrue(WorkspaceExecutionProfile.isExternalShellRequest(request),
                 "The request must be an external Shell");
-        // A Tool v3 Shell dispatch carries the publication grant and names
-        // run_shell_command — the exact shape the files gate used to refuse.
         Map<String, Object> reference = Map.of("sessionId", "runtime", "promptId", "turn",
                 "callId", "call", "argsDigest", "sha256:" + "a".repeat(64),
-                "dispatchMode", "deferred_v3");
+                "dispatchMode", "deferred_v3", "publicationId", "pub-1", "payloadDigest", "sha256:" + "b".repeat(64));
         when(fixture.prepared.getReference()).thenReturn(reference);
         Map<String, Object> payload = Map.of("toolName", "run_shell_command",
                 "input", input);
-        // The capture map the dispatcher derives from the grant's binding.
         var grant = new com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant(
                 "pub-1", "token", "http://127.0.0.1:1",
                 Map.of("sessionKey", Map.of("tenantId", "tenant", "sessionId", "runtime"),
                         "turnId", "turn", "executionCallId", "execution", "bindingGeneration", 1L),
                 System.currentTimeMillis() + 60_000);
-        // The Broker opens the worker's own capture channel for this lane; a
-        // missing producer is refused before the dispatch, so the fixture must
-        // answer one. The channel ID feeds the drain, which this not-started
-        // settle never reaches.
         var producer = mock(com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication.class);
         when(fixture.verifier.externalShell()).thenReturn(producer);
         when(producer.begin(eq(fixture.lease), eq(fixture.binding), eq(fixture.executing), eq(grant)))
                 .thenReturn(CompletableFuture.completedFuture("shell-channel"));
-        // The executing record carries the Shell dispatch's own reference;
-        // settle synchronously so the dispatch never reaches result polling.
         when(fixture.executing.getReference()).thenReturn(reference);
-        Map<String, Object> settled = Map.of("state", "settled",
-                "result", Map.of("executionStatus", "not_started"));
+        Map<String, Object> result = Map.of("executionStatus", "not_started");
         when(fixture.transport.executeV3(eq(fixture.lease), eq(fixture.session), eq(reference),
-                eq(payload), any())).thenReturn(CompletableFuture.completedFuture(settled));
+                eq(payload), any())).thenReturn(CompletableFuture.completedFuture(Map.of("state", "settled", "result", result)));
 
-        try {
-            fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, payload, grant);
-            // The dispatch reached the transport, not the files-gate refusal.
-            verify(fixture.transport).executeV3(eq(fixture.lease), eq(fixture.session), eq(reference),
-                    eq(payload), any());
-            // The synchronous settle completes the dispatch before
-            // beginDispatch returns, so the outcome — not the membership —
-            // is the assertion.
-            verify(fixture.state).settleExecution(fixture.executing,
-                    Map.of("executionStatus", "not_started"));
-        } catch (RuntimeException failure) {
-            throw new AssertionError("The files gate refused the Shell dispatch: "
-                    + failure.getMessage(), failure);
-        }
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, payload, grant);
+
+        verify(fixture.transport).executeV3(eq(fixture.lease), eq(fixture.session), eq(reference), eq(payload), any());
+        verify(fixture.state).settleExecution(fixture.executing, result);
     }
 
     @Test

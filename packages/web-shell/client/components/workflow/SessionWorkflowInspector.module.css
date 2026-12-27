@@ -4,6 +4,10 @@
   flex-direction: column;
   gap: 12px;
   color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .inspector button[aria-disabled='true'] {
@@ -15,6 +19,98 @@
 .inspector summary:focus-visible {
   outline: 2px solid var(--agent-blue-500);
   outline-offset: 2px;
+}
+
+/* Override UA `small` / `code` scaling, standalone empty copy, and the 12px
+   leaves that would otherwise be promoted by the base-size containers below */
+.stepId,
+.attentionSelectButton strong,
+.attentionSelectButton small,
+.stagePreview,
+.empty p,
+.eyebrow,
+.textToggleButton,
+.sectionHeading > div > span,
+.status,
+.stateLabel,
+.dependencies dt,
+.dependencies dd,
+.dependencyLink,
+.deliverables strong,
+.deliverables p,
+.linkedAgents h3,
+.linkedAgents p,
+.linkedAgents button strong,
+.stageNarrative h3,
+.stageNarrative p,
+.stagePendingAction strong,
+.stagePendingAction p,
+.stageDeliverables h3 {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+/* These read at the host's base size before the root declaration landed: the
+   attention rows for their text, the containers and range input because their
+   inherited line box sets the layout around them. */
+.attention > button,
+.attentionSelectButton,
+.goalCard,
+.sectionHeading > div,
+.detail,
+.timelineSlider {
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.linkedAgents button small,
+.stepList small,
+.deliverables small,
+.activityList small,
+.memberRow small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.summaryCount,
+.compactHeading h2,
+.sectionHeading h2,
+.goalObjective,
+.goalCardObjective,
+.spotlightRunning strong,
+.capsuleCount,
+.stageCardIdentity strong,
+.logTitle {
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+}
+
+/* Shared single-line truncation */
+.dependencyLink > span:last-child,
+.linkedAgents button strong,
+.stepList strong,
+.deliverables strong,
+.activityList strong,
+.deliverableChip span,
+.stageCardIdentity strong,
+.stagePreview,
+.timelineReadout span,
+.memberRow strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .summary,
@@ -49,29 +145,23 @@
   gap: 3px;
 }
 
-/* Section labels name what follows; they are not decoration. Tracked-out
-   uppercase made every one of them shout over the content it introduces, so
-   they read as chrome. Sentence case at a muted weight puts the emphasis back
-   on the step title and the status beside it. Kept scoped to the heading's
-   inner div so the count beside it keeps its own tone. */
+/* Section labels stay scoped to the heading's inner div so the count beside it
+   keeps its own tone. */
 .summaryHeading > div span,
 .sectionHeading > div > span {
   color: var(--muted-foreground);
-  font-size: 11px;
   font-weight: 500;
 }
 
 .summaryHeading strong {
-  font-size: 16px;
+  font-size: var(
+    --web-shell-text-lg,
+    calc(16px * var(--web-shell-font-scale, 1))
+  );
 }
 
-/* Completed-over-total is a reading of the progress bar directly beneath it,
-   and the status word sits to its left, so a third tinted surface said the
-   same thing a third time. The count keeps the tone as ink and drops the
-   pill. */
 .summaryCount {
   color: var(--status-running-fg);
-  font-size: 13px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
@@ -99,33 +189,28 @@
   background: var(--status-done-fg);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .progress span {
-    transition: width 160ms ease;
-  }
-}
-
 .summaryMeta {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
+  gap: 4px 8px;
   margin-top: 8px;
   color: var(--muted-foreground);
-  font-size: 11px;
 }
 
 .expandButton {
   display: flex;
   width: 100%;
-  height: 38px;
+  min-height: 38px;
+  height: auto;
   align-items: center;
   gap: 8px;
   margin-top: 14px;
-  padding: 0 10px;
+  padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--background);
   cursor: pointer;
-  font-size: 12px;
   font-weight: 700;
 }
 
@@ -158,19 +243,19 @@
 .compactHeading h2,
 .sectionHeading h2 {
   margin: 0;
-  font-size: 13px;
   font-weight: 600;
 }
 
 .compactHeading span {
   display: grid;
-  min-width: 20px;
-  height: 20px;
+  min-width: calc(20px * var(--web-shell-font-scale, 1));
+  min-height: calc(20px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding-inline: 5px;
   place-items: center;
   border-radius: 999px;
   color: var(--status-idle-fg);
   background: var(--status-idle-bg);
-  font-size: 11px;
 }
 
 .attention > button,
@@ -199,9 +284,6 @@
   background: var(--status-attention-bg);
 }
 
-/* Hover and selection used to paint the same background, so moving the mouse
-   across the list erased any sign of which row was actually selected. The rail
-   is what marks selection; the tint is only feedback. */
 .attention > button[aria-pressed='true'] {
   background: var(--status-attention-bg);
   box-shadow: inset 2px 0 0 var(--status-attention-fg);
@@ -235,22 +317,24 @@
   border-radius: 999px;
   color: var(--status-idle-fg);
   background: var(--status-idle-bg);
-  font-size: 11px;
   font-weight: 700;
 }
 
 .status[data-status='running'],
-.status[data-status='in_progress'] {
+.status[data-status='in_progress'],
+.goalStatusBadge[data-status='running'] {
   color: var(--status-running-fg);
   background: var(--status-running-bg);
 }
 
-.status[data-status='completed'] {
+.status[data-status='completed'],
+.goalStatusBadge[data-status='done'] {
   color: var(--status-done-fg);
   background: var(--status-done-bg);
 }
 
-.status[data-status='paused'] {
+.status[data-status='paused'],
+.goalStatusBadge[data-status='attention'] {
   color: var(--status-attention-fg);
   background: var(--status-attention-bg);
 }
@@ -260,7 +344,6 @@
   margin-top: 8px;
   color: var(--muted-foreground);
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
 }
 
 .dependencies {
@@ -278,7 +361,6 @@
 .dependencies dt,
 .dependencies dd {
   margin: 0;
-  font-size: 11px;
 }
 
 .dependencies dt {
@@ -289,9 +371,6 @@
   overflow-wrap: anywhere;
 }
 
-/* A dependency is an edge in the graph beside it, so it is rendered as the
-   step it points at — number and title — and selects that step on click. The
-   previous comma-joined id list made the reader find the row by eye. */
 .dependencyList {
   display: flex;
   flex-wrap: wrap;
@@ -301,10 +380,8 @@
   list-style: none;
 }
 
-/* The chip's parent <li> is the flex item, and its default min-width: auto
-   floors it at the title's full nowrap width — the chip grew out of its
-   column and the title's ellipsis never engaged. The number badge is kept
-   out of the shrink by its own flex: none. */
+/* The chip's parent <li> is the flex item, so min-width: 0 lets the chip's
+   ellipsis engage inside the column. */
 .dependencyList > li {
   min-width: 0;
   max-width: 100%;
@@ -320,14 +397,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   cursor: pointer;
-  font-size: 11px;
   text-align: start;
-}
-
-.dependencyLink > span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .dependencyLink:hover {
@@ -337,29 +407,25 @@
 
 .dependencyNumber {
   display: grid;
-  width: 16px;
-  height: 16px;
+  min-width: calc(16px * var(--web-shell-font-scale, 1));
+  min-height: calc(16px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  padding-inline: 3px;
   flex: none;
   place-items: center;
   border-radius: var(--radius-sm, 4px);
   color: var(--muted-foreground);
   background: var(--muted);
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
-/* The summary beside the list reports the true total, so the preview cap
-   needs a way out of it rather than a silent truncation.
-
-   Specificity note, same class of collision as `.metrics` above: this button
-   is a DIRECT CHILD of `.activityList`, whose base rule
-   `.activityList > button` (0,1,1) declares the four-column activity grid
-   (`52px 26px minmax(0, 1fr) auto`) and `padding: 7px 4px`. A single-class
-   rule loses to it, and the label — a bare text run that Grid wraps into an
-   anonymous item — would auto-place into the 52px first column and wrap to
-   three or four lines with three empty columns beside it. So this rule
-   carries the same `.activityList >` prefix, and resets `display` and
-   `grid-template-columns` explicitly rather than relying on order. */
+/* Specificity note: direct child of `.activityList`, so this carries the
+   `.activityList >` prefix and resets the inherited four-column grid. */
 .activityList > button.showAllActivity {
   display: block;
   grid-template-columns: none;
@@ -367,7 +433,6 @@
   border-radius: var(--radius-md);
   color: var(--muted-foreground);
   cursor: pointer;
-  font-size: 11px;
   text-align: start;
 }
 
@@ -384,7 +449,6 @@
 
 .linkedAgents h3 {
   margin: 0 0 7px;
-  font-size: 12px;
   font-weight: 600;
 }
 
@@ -410,22 +474,6 @@
   flex: 1;
 }
 
-.linkedAgents button strong,
-.linkedAgents button small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.linkedAgents button strong {
-  font-size: 12px;
-}
-
-.linkedAgents button small {
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
-
 .linkedAgents button:not([aria-disabled='true']):hover,
 .deliverables button:not(:disabled):hover {
   background: var(--accent);
@@ -448,7 +496,6 @@
 .deliverables p {
   margin: 7px 0 0;
   color: var(--muted-foreground);
-  font-size: 11px;
 }
 
 .stepList {
@@ -458,7 +505,7 @@
 
 .stepList > button {
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   padding: 8px;
@@ -482,13 +529,15 @@
 
 .stepIndex {
   display: grid;
-  width: 24px;
-  height: 24px;
+  min-width: calc(24px * var(--web-shell-font-scale, 1));
+  min-height: calc(24px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  padding-inline: 4px;
   place-items: center;
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted-foreground);
-  font-size: 11px;
 }
 
 .stepIndex[data-status='completed'] {
@@ -511,37 +560,8 @@
   );
 }
 
-.stepList strong,
-.stepList small,
-.deliverables strong,
-.deliverables small,
-.activityList strong,
-.activityList small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.stepList strong,
-.deliverables strong,
-.activityList strong {
-  font-size: 12px;
-}
-
-.stepList small,
-.deliverables small,
-.activityList small {
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
-
-/* Runtime, tool calls and tokens are separate facts, so they are separate
-   elements with real spacing rather than one string glued with middle dots —
-   which also let them wrap as a unit and be read out as one run of text. */
-/* Specificity note: `.linkedAgents button small` (0,1,2) and
-   `.deliverables small` (0,1,1) both declare the single-line ellipsis shape
-   these rows use, so the wrapping metrics row has to out-specify them rather
-   than rely on source order. */
+/* Specificity note: out-specifies `.linkedAgents button small` and
+   `.deliverables small` single-line ellipsis rules so metrics wrap cleanly. */
 .linkedAgents button small.metrics,
 .deliverables button small.metrics {
   display: flex;
@@ -553,7 +573,6 @@
 
 .stateLabel {
   color: var(--muted-foreground);
-  font-size: 11px;
 }
 
 .collapsible {
@@ -566,7 +585,6 @@
   justify-content: space-between;
   padding: 12px 0;
   cursor: pointer;
-  font-size: 12px;
   font-weight: 700;
   list-style: none;
 }
@@ -589,7 +607,7 @@
 .activityList > button,
 .activityList > div {
   display: grid;
-  grid-template-columns: 52px 26px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(52px, auto) auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 7px;
   padding: 7px 4px;
@@ -607,19 +625,20 @@
 
 .activityList time {
   color: var(--muted-foreground);
-  font-size: 11px;
   white-space: nowrap;
 }
 
 .activityAvatar {
   display: grid;
-  width: 24px;
-  height: 24px;
+  min-width: calc(24px * var(--web-shell-font-scale, 1));
+  min-height: calc(24px * var(--web-shell-font-scale, 1));
+  width: auto;
+  height: auto;
+  padding-inline: 4px;
   place-items: center;
   border-radius: var(--radius-md);
   color: var(--status-running-fg);
   background: var(--status-running-bg);
-  font-size: 10px;
   font-weight: 700;
 }
 
@@ -631,7 +650,6 @@
   border-radius: var(--radius-md);
   color: var(--muted-foreground);
   background: var(--muted);
-  font-size: 11px;
 }
 
 .canvasHint svg {
@@ -661,5 +679,1337 @@
 .empty p {
   max-width: 280px;
   margin: 0;
-  font-size: 12px;
+}
+
+/* Goal Stages inspector header, tabs, and panels */
+.goalHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.goalStatusBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  color: var(--status-idle-fg);
+  background: var(--status-idle-bg);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.goalControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.goalControlButton,
+.goalPrimaryButton,
+.confirmContinueButton {
+  display: inline-flex;
+  min-height: 28px;
+  height: auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.goalControlButton {
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  background: color-mix(in srgb, var(--background) 68%, transparent);
+  color: var(--muted-foreground);
+}
+
+.goalControlButton:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--foreground) 22%, var(--border));
+  background: color-mix(in srgb, var(--accent) 85%, transparent);
+  color: var(--foreground);
+}
+
+.goalPrimaryButton,
+.confirmContinueButton {
+  border: 1px solid transparent;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);
+  white-space: nowrap;
+}
+
+.goalPrimaryButton:hover:not(:disabled),
+.confirmContinueButton:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.goalControlButton:disabled,
+.goalPrimaryButton:disabled,
+.confirmContinueButton:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.goalControlButton svg,
+.goalPrimaryButton svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.goalObjective {
+  margin: 0 0 10px;
+  color: var(--foreground);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.goalEmptyHint {
+  margin: 10px 0 0;
+  color: var(--muted-foreground);
+  line-height: 1.45;
+}
+
+.goalBlockedNotice {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  background: var(--status-attention-bg);
+  color: var(--foreground);
+  line-height: 1.4;
+}
+
+.goalBlockedNotice p {
+  margin: 0;
+}
+
+.attentionSelectButton {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 22px minmax(0, 1fr) 14px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+
+.attentionSelectButton:hover {
+  background: var(--status-attention-bg);
+}
+
+.attentionSelectButton[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--status-attention-bg) 72%, transparent);
+}
+
+.attentionSelectButton small {
+  color: var(--muted-foreground);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.attentionNoticeRow {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  padding: 4px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.stageNarrative,
+.stageDeliverables {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+
+.stageNarrative h3,
+.stageDeliverables h3 {
+  margin: 0 0 6px;
+  color: var(--muted-foreground);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.stageNarrative p,
+.stagePendingAction p {
+  margin: 0;
+  color: var(--foreground);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.stagePendingAction {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px solid
+    color-mix(in srgb, var(--status-attention-fg) 26%, transparent);
+  border-radius: 10px;
+  background:
+    radial-gradient(
+      ellipse 80% 70% at 10% 0%,
+      color-mix(in srgb, var(--status-attention-fg) 10%, transparent),
+      transparent 75%
+    ),
+    color-mix(in srgb, var(--status-attention-bg) 32%, var(--card));
+}
+
+.stagePendingAction strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--status-attention-fg);
+  font-weight: 600;
+}
+
+.stageDeliverables .deliverables {
+  padding-bottom: 0;
+}
+
+.attentionActionFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.attentionActionFooter .confirmContinueButton {
+  margin-inline-start: auto;
+}
+
+.attentionDeliverables {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.deliverableChip {
+  display: inline-flex;
+  max-width: 100%;
+  min-height: 26px;
+  height: auto;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--background) 80%, transparent);
+  color: var(--foreground);
+  cursor: pointer;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.deliverableChip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+  background: var(--accent);
+}
+
+.deliverableChip:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.deliverableChip svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.swarmHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.swarmTitle {
+  margin: 0;
+  color: var(--foreground);
+  font-size: calc(15px * var(--web-shell-font-scale, 1));
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.swarmHeaderRight {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.swarmHeaderStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inlineStatusText {
+  color: var(--muted-foreground);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.inlineStatusText[data-status='running'],
+.capsuleStatusPill[data-status='running'],
+.stageInlineStatus[data-status='running'],
+.stageInlineStatus[data-status='in_progress'] {
+  color: var(--status-running-fg);
+}
+
+.inlineStatusText[data-status='attention'],
+.capsuleStatusPill[data-status='attention'],
+.stageInlineStatus[data-status='attention'],
+.stageInlineStatus[data-status='paused'] {
+  color: var(--status-attention-fg);
+}
+
+.inlineStatusText[data-status='done'] {
+  color: var(--status-done-fg);
+}
+
+.ghostControlButton {
+  display: inline-flex;
+  min-height: 26px;
+  height: auto;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.ghostControlButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 78%, transparent);
+  color: var(--foreground);
+}
+
+.ghostControlButton:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.ghostControlButton svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.liveDot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--status-idle-fg);
+}
+
+.liveDot[data-status='running'],
+.stageStatusDot[data-status='running'],
+.stageStatusDot[data-status='in_progress'],
+.memberDot[data-status='running'] {
+  background: var(--status-running-fg);
+}
+
+.liveDot[data-status='attention'],
+.stageStatusDot[data-status='attention'],
+.stageStatusDot[data-status='paused'],
+.memberDot[data-status='paused'],
+.memberDot[data-status='failed'] {
+  background: var(--status-attention-fg);
+}
+
+.liveDot[data-status='done'],
+.stageStatusDot[data-status='completed'],
+.memberDot[data-status='completed'] {
+  background: var(--status-done-fg);
+}
+
+@keyframes goalLivePulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 45%, transparent);
+  }
+  50% {
+    opacity: 0.72;
+    box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 0%, transparent);
+  }
+}
+
+.headerIconButton {
+  display: inline-flex;
+  min-width: 26px;
+  min-height: 26px;
+  height: auto;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.headerIconButton:hover {
+  background: color-mix(in srgb, var(--accent) 78%, transparent);
+  color: var(--foreground);
+}
+
+.headerIconButton svg {
+  width: 13px;
+  height: 13px;
+}
+
+.tabBar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  overflow-x: auto;
+}
+
+.tabButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  height: auto;
+  margin-bottom: -1px;
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.tabButton:hover {
+  color: var(--foreground);
+}
+
+.tabButton[aria-selected='true'] {
+  border-bottom-color: var(--foreground);
+  color: var(--foreground);
+}
+
+.tabCount {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.tabPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.goalCard,
+.spotlightAttention,
+.spotlightRunning,
+.progressCapsule,
+.memberGroup {
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 92%, var(--foreground) 2%);
+  box-shadow: inset 0 1px 0
+    color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+
+.eyebrow {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted-foreground);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  line-height: 1.25;
+}
+
+.goalCardObjective {
+  margin: 0;
+  color: var(--foreground);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.goalCardObjectiveClamped {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.textToggleButton {
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--agent-blue-500);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.textToggleButton:hover {
+  text-decoration: underline;
+}
+
+.spotlightAttention {
+  display: grid;
+  gap: 10px;
+  border-color: color-mix(
+    in srgb,
+    var(--status-attention-fg) 26%,
+    var(--border)
+  );
+  background:
+    radial-gradient(
+      ellipse 90% 60% at 15% 0%,
+      color-mix(in srgb, var(--status-attention-fg) 14%, transparent),
+      transparent 70%
+    ),
+    color-mix(in srgb, var(--card) 94%, var(--status-attention-bg) 6%);
+  box-shadow: inset 0 1px 0
+    color-mix(in srgb, var(--status-attention-fg) 12%, transparent);
+}
+
+.spotlightHeading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.spotlightHeading h2 {
+  margin: 0;
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.spotlightCount {
+  margin-inline-start: auto;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.spotlightAttentionRow {
+  display: grid;
+  gap: 8px;
+}
+
+.spotlightAttentionRow + .spotlightAttentionRow {
+  padding-top: 8px;
+  border-top: 1px solid
+    color-mix(in srgb, var(--status-attention-fg) 14%, transparent);
+}
+
+.spotlightRunning {
+  display: grid;
+  gap: 5px;
+  border-color: color-mix(in srgb, var(--status-running-fg) 26%, var(--border));
+  background:
+    radial-gradient(
+      ellipse 90% 60% at 15% 0%,
+      color-mix(in srgb, var(--status-running-fg) 14%, transparent),
+      transparent 70%
+    ),
+    color-mix(in srgb, var(--card) 94%, var(--status-running-bg) 6%);
+  box-shadow: inset 0 1px 0
+    color-mix(in srgb, var(--status-running-fg) 12%, transparent);
+}
+
+.spotlightRunningHeader {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--status-running-fg);
+  font-weight: 600;
+}
+
+.spotlightRunning strong {
+  line-height: 1.35;
+}
+
+.spotlightRunning p {
+  margin: 0;
+  color: var(--muted-foreground);
+  line-height: 1.4;
+}
+
+.progressCapsule {
+  position: relative;
+  padding: 11px 14px;
+  overflow: hidden;
+}
+
+.progressCapsuleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.progressCapsulePrimary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.progressRing {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  transform: rotate(-90deg);
+}
+
+.progressRingTrack {
+  fill: none;
+  stroke: color-mix(in srgb, var(--foreground) 12%, transparent);
+  stroke-width: 2.4;
+}
+
+.progressRingFill {
+  fill: none;
+  stroke: var(--status-running-fg);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+
+.progressRing[data-status='completed'] .progressRingFill {
+  stroke: var(--status-done-fg);
+}
+
+.progressRing[data-status='attention'] .progressRingFill {
+  stroke: var(--status-attention-fg);
+}
+
+.capsuleCount {
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.capsuleLabel {
+  color: var(--muted-foreground);
+  line-height: 1.3;
+}
+
+.capsuleStatusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.capsuleMicroDot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.capsuleHairline {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.capsuleHairline > span {
+  display: block;
+  height: 100%;
+  background: var(--status-done-fg);
+}
+
+.capsuleHairline[data-status='attention'] > span {
+  background: var(--status-attention-fg);
+}
+
+.capsuleHairline[data-status='running'] > span {
+  background: var(--status-running-fg);
+}
+
+.stageCardsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.stagesSectionHeading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 2px 0;
+}
+
+.stagesSectionHeading h2 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: calc(13px * var(--web-shell-font-scale, 1));
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.stagesSectionHeading span {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.stageCards {
+  display: grid;
+  gap: 8px;
+}
+
+.stageCard {
+  border: 1px solid color-mix(in srgb, var(--border) 52%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 92%, var(--foreground) 2%);
+  overflow: hidden;
+}
+
+.stageCard[data-selected='true'] {
+  border-color: color-mix(in srgb, var(--foreground) 20%, var(--border));
+  background: color-mix(in srgb, var(--card) 86%, var(--foreground) 5%);
+}
+
+.stageCard[data-selected='true'][data-attention='true'] {
+  border-color: color-mix(
+    in srgb,
+    var(--status-attention-fg) 36%,
+    var(--border)
+  );
+}
+
+.stageCardHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 11px 13px;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+
+.stageCardHeader:hover {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.stageCardTopRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.stageCardIdentity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.stageStatusDot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--status-idle-fg);
+}
+
+.stageCardIdentity strong {
+  color: var(--foreground);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.stageInlineStatus {
+  flex: none;
+  color: var(--muted-foreground);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.stagePreview {
+  display: block;
+  padding-inline-start: 18px;
+  color: var(--muted-foreground);
+  line-height: 1.38;
+}
+
+.stageCardMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.stageMiniBar {
+  position: relative;
+  display: inline-block;
+  width: 28px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+.stageMiniBar > span {
+  display: block;
+  width: 15%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--muted-foreground);
+}
+
+.stageMiniBar[data-status='completed'] > span {
+  width: 100%;
+  background: var(--status-done-fg);
+}
+
+.stageMiniBar[data-status='running'] > span,
+.stageMiniBar[data-status='in_progress'] > span {
+  width: 55%;
+  background: var(--status-running-fg);
+}
+
+.stageMiniBar[data-status='attention'] > span,
+.stageMiniBar[data-status='paused'] > span {
+  width: 75%;
+  background: var(--status-attention-fg);
+}
+
+.stageCardMeta svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted-foreground);
+}
+
+.stageChevron[data-open='true'] {
+  transform: rotate(90deg);
+}
+
+.stageDeliverableCount {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.stageDeliverableCount svg {
+  width: 11px;
+  height: 11px;
+}
+
+.stageDrawer {
+  padding: 4px 14px 14px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+  background: color-mix(in srgb, var(--card) 96%, var(--foreground) 1%);
+}
+
+/* Log tab */
+.logSearchBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 56%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--background) 82%, var(--card));
+}
+
+.logSearchBar:focus-within {
+  border-color: color-mix(in srgb, var(--agent-blue-500) 55%, var(--border));
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--agent-blue-500) 14%, transparent);
+}
+
+.logSearchBar svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.logSearchInput {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  outline: none;
+}
+
+.logList {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 460px;
+  padding-bottom: 6px;
+  overflow-y: auto;
+}
+
+.logCard {
+  display: grid;
+  width: 100%;
+  flex: none;
+  gap: 5px;
+  padding: 11px 13px;
+  border: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--card) 92%, var(--foreground) 2%);
+  box-shadow: inset 0 1px 0
+    color-mix(in srgb, var(--foreground) 3%, transparent);
+  text-align: start;
+}
+
+button.logCard {
+  cursor: pointer;
+}
+
+button.logCard:hover {
+  border-color: color-mix(in srgb, var(--foreground) 18%, var(--border));
+  background: color-mix(in srgb, var(--accent) 72%, var(--card));
+}
+
+.logEntryHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.logMetaRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-start: auto;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.logSeq {
+  font-weight: 500;
+}
+
+.logKindPill {
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-idle-bg) 75%, transparent);
+  color: var(--status-idle-fg);
+  font-weight: 600;
+}
+
+.logKindPill[data-kind='gate'] {
+  background: color-mix(in srgb, var(--status-attention-bg) 75%, transparent);
+  color: var(--status-attention-fg);
+}
+
+.logKindPill[data-kind='stage'],
+.logKindPill[data-kind='goal'] {
+  background: color-mix(in srgb, var(--status-running-bg) 75%, transparent);
+  color: var(--status-running-fg);
+}
+
+.logKindPill[data-kind='artifact'] {
+  background: color-mix(in srgb, var(--status-done-bg) 75%, transparent);
+  color: var(--status-done-fg);
+}
+
+.logTime {
+  font-variant-numeric: tabular-nums;
+}
+
+.logTitle {
+  font-weight: 600;
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+
+.logDetail {
+  margin: 0;
+  color: var(--muted-foreground);
+  line-height: 1.44;
+  overflow-wrap: anywhere;
+}
+
+.logEmpty {
+  margin: 0;
+  padding: 18px;
+  border: 1px dashed color-mix(in srgb, var(--border) 62%, transparent);
+  border-radius: 11px;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+.logLatestButton {
+  position: sticky;
+  bottom: 8px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-end;
+  margin-inline-start: auto;
+  margin-top: 4px;
+  min-height: 28px;
+  height: auto;
+  padding: 4px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  color: var(--foreground);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 32%);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.logLatestButton svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.logLatestButton:hover {
+  background: color-mix(in srgb, var(--accent) 88%, transparent);
+}
+
+/* Graph tab timeline and legend */
+.timelineBar {
+  display: grid;
+  gap: 6px;
+  padding: 2px 0 4px;
+  border: 0;
+  background: transparent;
+}
+
+.timelineControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.timelineTransportGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.timelineIconButton {
+  display: inline-flex;
+  min-width: 26px;
+  min-height: 26px;
+  height: auto;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.timelinePlayButton {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  color: var(--foreground);
+}
+
+.timelineIconButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 85%, transparent);
+  color: var(--foreground);
+}
+
+.timelineIconButton:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.timelineIconButton svg {
+  width: 13px;
+  height: 13px;
+}
+
+.timelineSlider {
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 48px;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 22%, transparent);
+  cursor: pointer;
+}
+
+.timelineSlider::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--background);
+  border-radius: 999px;
+  background: var(--foreground);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 36%);
+}
+
+.timelineSlider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--background);
+  border-radius: 999px;
+  background: var(--foreground);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 36%);
+}
+
+.timelineSlider:focus-visible {
+  outline: 2px solid var(--agent-blue-500);
+  outline-offset: 4px;
+}
+
+.timelineLivePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  height: auto;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.timelineLivePill:hover {
+  background: color-mix(in srgb, var(--accent) 72%, transparent);
+  color: var(--foreground);
+}
+
+.timelineLivePill[data-active='true'] {
+  color: var(--status-done-fg);
+}
+
+.timelineLiveDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.timelineReadout {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-start: 2px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.graphFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 2px 2px 0;
+  border: 0;
+  background: transparent;
+}
+
+.graphLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  color: var(--muted-foreground);
+}
+
+.graphLegend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legendLine {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top: 2px solid var(--muted-foreground);
+}
+
+.legendLine[data-tone='done'] {
+  border-top-color: color-mix(
+    in srgb,
+    var(--status-done-fg) 65%,
+    var(--agent-blue-500)
+  );
+}
+
+.legendLine[data-tone='running'] {
+  border-top-color: var(--agent-blue-500);
+}
+
+.legendLine[data-tone='attention'] {
+  border-top-style: dashed;
+  border-top-color: var(--status-attention-fg);
+}
+
+.graphFullscreenLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.graphFullscreenLink:hover {
+  background: color-mix(in srgb, var(--accent) 72%, transparent);
+  color: var(--foreground);
+}
+
+.graphFullscreenLink svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+/* Members tab */
+.memberGroup {
+  display: grid;
+  gap: 6px;
+}
+
+.memberGroupHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted-foreground);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.memberRow {
+  display: grid;
+  width: 100%;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  text-align: start;
+}
+
+button.memberRow {
+  cursor: pointer;
+}
+
+button.memberRow:not([aria-disabled='true']):hover {
+  background: var(--accent);
+}
+
+.memberAvatar {
+  position: relative;
+  display: grid;
+  min-width: calc(28px * var(--web-shell-font-scale, 1));
+  min-height: calc(28px * var(--web-shell-font-scale, 1));
+  place-items: center;
+  border-radius: var(--radius-md);
+  background: var(--status-running-bg);
+  color: var(--status-running-fg);
+  font-weight: 700;
+}
+
+.memberDot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--card);
+  border-radius: 999px;
+  background: var(--status-idle-fg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .progress span {
+    transition: width 160ms ease;
+  }
+
+  .stageChevron {
+    transition: transform 150ms ease;
+  }
+
+  .progressRingFill,
+  .capsuleHairline > span {
+    transition:
+      stroke-dashoffset 180ms ease,
+      width 180ms ease;
+  }
+
+  .liveDot[data-live='true'],
+  .timelineLivePill[data-active='true'] .timelineLiveDot {
+    animation: goalLivePulse 2s ease-in-out infinite;
+  }
 }

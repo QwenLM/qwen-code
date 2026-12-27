@@ -920,6 +920,8 @@ export interface Transformation {
 }
 
 const IMAGE_EXTENSION_PATTERN = '(?:png|jpg|jpeg|gif|webp)';
+const IMAGE_EXTENSION_FAST_RE = /\.(?:png|jpg|jpeg|gif|webp)\b/i;
+const IMAGE_EXTENSION_SCAN_RE = /\.(?:png|jpg|jpeg|gif|webp)\b/gi;
 
 export const IMAGE_PASTE_PLACEHOLDER_REGEX = /\[Image #(\d+)\]/g;
 
@@ -928,6 +930,75 @@ export const imagePathRegex =
     `@(?:"[^"\\r\\n]*?\\.${IMAGE_EXTENSION_PATTERN}"|(?:\\\\.|[^\\s\\r\\n\\\\])+?\\.${IMAGE_EXTENSION_PATTERN}\\b)`,
     'gi',
   );
+
+const imagePathStickyRegex = new RegExp(imagePathRegex.source, 'yi');
+
+function countCodePointsInRange(
+  str: string,
+  start: number,
+  end: number,
+): number {
+  let count = 0;
+  for (let i = start; i < end; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++;
+      }
+    }
+    count++;
+  }
+  return count;
+}
+
+function advanceUtf16ByCodePoints(
+  str: string,
+  startUtf16: number,
+  cpDelta: number,
+): { utf16: number; advancedCp: number } {
+  let utf16 = startUtf16;
+  let advancedCp = 0;
+  const len = str.length;
+  while (advancedCp < cpDelta && utf16 < len) {
+    const code = str.charCodeAt(utf16);
+    if (code >= 0xd800 && code <= 0xdbff && utf16 + 1 < len) {
+      const next = str.charCodeAt(utf16 + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        utf16 += 2;
+        advancedCp++;
+        continue;
+      }
+    }
+    utf16 += 1;
+    advancedCp++;
+  }
+  return { utf16, advancedCp };
+}
+
+function findNextUnescapedWhitespace(str: string, from: number): number {
+  for (let i = from; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (
+      code === 32 || // ' '
+      code === 9 || // '\t'
+      code === 10 || // '\n'
+      code === 13 || // '\r'
+      code === 12 || // '\f'
+      code === 11 // '\v'
+    ) {
+      // Count immediately preceding backslashes; odd count means escaped
+      let bs = 0;
+      for (let j = i - 1; j >= 0 && str.charCodeAt(j) === 92; j--) {
+        bs++;
+      }
+      if ((bs & 1) === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
 
 export function getTransformedImagePath(filePath: string): string {
   const raw = filePath;
@@ -980,66 +1051,157 @@ const transformationsCache = new LRUCache<string, Transformation[]>(
 export function calculateTransformationsForLine(
   line: string,
 ): Transformation[] {
+  if (!line) {
+    return [];
+  }
+
   const cached = transformationsCache.get(line);
   if (cached) {
     return cached;
   }
 
+  const maybeImagePath =
+    line.includes('@') && IMAGE_EXTENSION_FAST_RE.test(line);
+  const maybeImagePaste = line.includes('[Image #');
+  const maybePaste = line.includes('[Pasted Text:');
+
+  if (!maybeImagePath && !maybeImagePaste && !maybePaste) {
+    return [];
+  }
+
   const transformations: Transformation[] = [];
 
-  // 1. Detect image paths
-  imagePathRegex.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = imagePathRegex.exec(line)) !== null) {
-    const logicalText = match[0];
-    const logStart = cpLen(line.substring(0, match.index));
-    const logEnd = logStart + cpLen(logicalText);
+  // 1. Detect image paths in O(L) without quadratic backtracking or O(L^2) cpLen slicing
+  if (maybeImagePath) {
+    let prevUtf16 = 0;
+    let prevCp = 0;
+    let pos = 0;
+    let nextExtIdx = -2;
+    let nextPlainSpaceIdx = -2;
+    let nextQuotedAtIdx = -2;
 
-    transformations.push({
-      logStart,
-      logEnd,
-      logicalText,
-      collapsedText: getTransformedImagePath(logicalText),
-      type: 'image',
-    });
+    while (pos < line.length) {
+      const at = line.indexOf('@', pos);
+      if (at === -1) break;
+
+      if (nextExtIdx !== -1 && nextExtIdx < at) {
+        IMAGE_EXTENSION_SCAN_RE.lastIndex = at + 1;
+        const extMatch = IMAGE_EXTENSION_SCAN_RE.exec(line);
+        nextExtIdx = extMatch ? extMatch.index : -1;
+      }
+      if (nextExtIdx === -1) break;
+
+      if (line.charCodeAt(at + 1) !== 34) {
+        // Unquoted @path cannot cross unescaped whitespace
+        if (nextPlainSpaceIdx !== -1 && nextPlainSpaceIdx < at) {
+          nextPlainSpaceIdx = findNextUnescapedWhitespace(line, at + 1);
+        }
+        if (nextPlainSpaceIdx !== -1 && nextPlainSpaceIdx < nextExtIdx) {
+          if (nextQuotedAtIdx !== -1 && nextQuotedAtIdx <= at) {
+            nextQuotedAtIdx = line.indexOf('@"', at + 1);
+          }
+          if (nextQuotedAtIdx !== -1 && nextQuotedAtIdx < nextPlainSpaceIdx) {
+            pos = nextQuotedAtIdx;
+          } else {
+            pos = nextPlainSpaceIdx + 1;
+          }
+          continue;
+        }
+      }
+
+      imagePathStickyRegex.lastIndex = at;
+      const match = imagePathStickyRegex.exec(line);
+      if (match) {
+        const logicalText = match[0];
+        prevCp += countCodePointsInRange(line, prevUtf16, at);
+        const logStart = prevCp;
+        const matchCpLen = countCodePointsInRange(
+          line,
+          at,
+          at + logicalText.length,
+        );
+        prevCp += matchCpLen;
+        prevUtf16 = at + logicalText.length;
+
+        transformations.push({
+          logStart,
+          logEnd: prevCp,
+          logicalText,
+          collapsedText: getTransformedImagePath(logicalText),
+          type: 'image',
+        });
+        pos = prevUtf16;
+      } else {
+        pos = at + 1;
+      }
+    }
   }
 
-  // 2. Detect inline image paste placeholders
-  const imagePasteRegex = new RegExp(IMAGE_PASTE_PLACEHOLDER_REGEX.source, 'g');
-  while ((match = imagePasteRegex.exec(line)) !== null) {
-    const logicalText = match[0];
-    const logStart = cpLen(line.substring(0, match.index));
-    const logEnd = logStart + cpLen(logicalText);
+  // 2. Detect inline image paste placeholders (incremental O(L) code-point offset)
+  if (maybeImagePaste) {
+    const imagePasteRegex = new RegExp(
+      IMAGE_PASTE_PLACEHOLDER_REGEX.source,
+      'g',
+    );
+    let prevUtf16 = 0;
+    let prevCp = 0;
+    let match: RegExpExecArray | null;
+    while ((match = imagePasteRegex.exec(line)) !== null) {
+      const logicalText = match[0];
+      prevCp += countCodePointsInRange(line, prevUtf16, match.index);
+      const logStart = prevCp;
+      const matchCpLen = countCodePointsInRange(
+        line,
+        match.index,
+        match.index + logicalText.length,
+      );
+      prevCp += matchCpLen;
+      prevUtf16 = match.index + logicalText.length;
 
-    transformations.push({
-      logStart,
-      logEnd,
-      logicalText,
-      collapsedText: logicalText,
-      type: 'image',
-      id: match[1],
-    });
+      transformations.push({
+        logStart,
+        logEnd: prevCp,
+        logicalText,
+        collapsedText: logicalText,
+        type: 'image',
+        id: match[1],
+      });
+    }
   }
 
-  // 3. Detect paste placeholders
-  const pasteRegex = new RegExp(PASTED_TEXT_PLACEHOLDER_REGEX.source, 'g');
-  while ((match = pasteRegex.exec(line)) !== null) {
-    const logicalText = match[0];
-    const logStart = cpLen(line.substring(0, match.index));
-    const logEnd = logStart + cpLen(logicalText);
+  // 3. Detect paste placeholders (incremental O(L) code-point offset)
+  if (maybePaste) {
+    const pasteRegex = new RegExp(PASTED_TEXT_PLACEHOLDER_REGEX.source, 'g');
+    let prevUtf16 = 0;
+    let prevCp = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pasteRegex.exec(line)) !== null) {
+      const logicalText = match[0];
+      prevCp += countCodePointsInRange(line, prevUtf16, match.index);
+      const logStart = prevCp;
+      const matchCpLen = countCodePointsInRange(
+        line,
+        match.index,
+        match.index + logicalText.length,
+      );
+      prevCp += matchCpLen;
+      prevUtf16 = match.index + logicalText.length;
 
-    transformations.push({
-      logStart,
-      logEnd,
-      logicalText,
-      collapsedText: logicalText,
-      type: 'paste',
-      id: logicalText,
-    });
+      transformations.push({
+        logStart,
+        logEnd: prevCp,
+        logicalText,
+        collapsedText: logicalText,
+        type: 'paste',
+        id: logicalText,
+      });
+    }
   }
 
   // Sort transformations by logStart to maintain consistency
-  transformations.sort((a, b) => a.logStart - b.logStart);
+  if (transformations.length > 1) {
+    transformations.sort((a, b) => a.logStart - b.logStart);
+  }
 
   transformationsCache.set(line, transformations);
 
@@ -1230,21 +1392,44 @@ export function calculateTransformedLine(
   logicalCursor: [number, number],
   transformations: Transformation[],
 ): { transformedLine: string; transformedToLogMap: number[] } {
-  let transformedLine = '';
+  if (transformations.length === 0) {
+    const totalCp = countCodePointsInRange(logLine, 0, logLine.length);
+    const transformedToLogMap = new Array<number>(totalCp + 1);
+    for (let i = 0; i <= totalCp; i++) {
+      transformedToLogMap[i] = i;
+    }
+    return { transformedLine: logLine, transformedToLogMap };
+  }
+
+  const parts: string[] = [];
   const transformedToLogMap: number[] = [];
   let lastLogPos = 0;
+  let lastUtf16Pos = 0;
 
   const cursorIsOnThisLine = logIndex === logicalCursor[0];
   const cursorCol = logicalCursor[1];
 
   for (const transform of transformations) {
-    const textBeforeTransformation = cpSlice(
-      logLine,
-      lastLogPos,
-      transform.logStart,
-    );
-    transformedLine += textBeforeTransformation;
-    for (let i = 0; i < cpLen(textBeforeTransformation); i++) {
+    let startUtf16: number;
+    let beforeCpLen: number;
+    if (transform.logStart >= lastLogPos) {
+      const adv = advanceUtf16ByCodePoints(
+        logLine,
+        lastUtf16Pos,
+        transform.logStart - lastLogPos,
+      );
+      startUtf16 = adv.utf16;
+      beforeCpLen = adv.advancedCp;
+    } else {
+      const adv = advanceUtf16ByCodePoints(logLine, 0, transform.logStart);
+      startUtf16 = adv.utf16;
+      beforeCpLen = 0;
+    }
+
+    if (startUtf16 > lastUtf16Pos) {
+      parts.push(logLine.slice(lastUtf16Pos, startUtf16));
+    }
+    for (let i = 0; i < beforeCpLen; i++) {
       transformedToLogMap.push(lastLogPos + i);
     }
 
@@ -1256,10 +1441,14 @@ export function calculateTransformedLine(
     const transformedText = isExpanded
       ? transform.logicalText
       : transform.collapsedText;
-    transformedLine += transformedText;
+    parts.push(transformedText);
 
     // Map transformed characters back to logical characters
-    const transformedLen = cpLen(transformedText);
+    const transformedLen = countCodePointsInRange(
+      transformedText,
+      0,
+      transformedText.length,
+    );
     if (isExpanded) {
       for (let i = 0; i < transformedLen; i++) {
         transformedToLogMap.push(transform.logStart + i);
@@ -1284,20 +1473,33 @@ export function calculateTransformedLine(
         transformedToLogMap.push(transformationToLogicalIndex);
       }
     }
+    const endAdv = advanceUtf16ByCodePoints(
+      logLine,
+      startUtf16,
+      Math.max(0, transform.logEnd - transform.logStart),
+    );
+    lastUtf16Pos = endAdv.utf16;
     lastLogPos = transform.logEnd;
   }
 
   // Append text after last transform
-  const remainingUntransformedText = cpSlice(logLine, lastLogPos);
-  transformedLine += remainingUntransformedText;
-  for (let i = 0; i < cpLen(remainingUntransformedText); i++) {
+  let remainingCpLen = 0;
+  if (lastUtf16Pos < logLine.length) {
+    parts.push(logLine.slice(lastUtf16Pos));
+    remainingCpLen = countCodePointsInRange(logLine, lastUtf16Pos, logLine.length);
+  }
+  for (let i = 0; i < remainingCpLen; i++) {
     transformedToLogMap.push(lastLogPos + i);
   }
 
   // For a cursor at the very end of the transformed line
-  transformedToLogMap.push(cpLen(logLine));
+  const totalCp =
+    lastUtf16Pos === logLine.length
+      ? countCodePointsInRange(logLine, 0, logLine.length)
+      : lastLogPos + remainingCpLen;
+  transformedToLogMap.push(totalCp);
 
-  return { transformedLine, transformedToLogMap };
+  return { transformedLine: parts.join(''), transformedToLogMap };
 }
 
 export interface VisualLayout {

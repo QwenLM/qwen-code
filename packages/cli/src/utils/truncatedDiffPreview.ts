@@ -4,21 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export function buildTruncatedDiffPreviewText(
-  display: Record<string, unknown>,
-): string {
-  const fileName =
-    typeof display['fileName'] === 'string'
-      ? display['fileName']
-      : 'the edited file';
-  const fileDiffLength =
-    typeof display['fileDiffLength'] === 'number'
-      ? ` Original fileDiff length: ${display['fileDiffLength']} chars.`
-      : '';
-
-  if (display['fileDiffTruncated'] === true) {
-    return `Full diff omitted from saved session history for ${fileName}.${fileDiffLength}`;
-  }
-
-  return `Saved session preview only for ${fileName}; full original and new file contents are unavailable.`;
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/utils/truncatedDiffPreview.js';

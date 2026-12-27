@@ -1228,7 +1228,7 @@ async function probeUrl(url) {
       expect(existsSync(hostVarTmpMarker)).toBe(false);
     });
 
-    it('reaps TERM-immune background grandchildren via kernel PID namespace on SIGKILL timeout (POSIX /bin/sh & dash compatible)', () => {
+    it('reaps TERM-immune background grandchildren via kernel PID namespace on SIGKILL timeout (POSIX /bin/sh & dash compatible)', async () => {
       const base = makeTemp('bwrap-live-reap-');
       const tmpDir = join(base, '.qwen', 'tmp');
       const workdir = join(tmpDir, 'review-pr-reap');
@@ -1275,18 +1275,21 @@ setInterval(() => {}, 60000);
 
       // R2-5(2): inspect `/proc/<pid>/cmdline` directly instead of `ps` so the
       // check neither silently passes when `ps` is absent nor truncates at COLUMNS.
-      const procEntries = readdirSync('/proc').filter((n) => /^\d+$/.test(n));
-      expect(procEntries.length).toBeGreaterThan(0);
-      const survivors: string[] = [];
-      for (const pid of procEntries) {
-        try {
-          const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-          if (cmdline.includes(canary)) survivors.push(`${pid}:${cmdline}`);
-        } catch {
-          // Process exited between readdir and readFile.
+      // spawnSync waits for the direct child, not PID namespace teardown.
+      await vi.waitFor(() => {
+        const procEntries = readdirSync('/proc').filter((n) => /^\d+$/.test(n));
+        expect(procEntries.length).toBeGreaterThan(0);
+        const survivors: string[] = [];
+        for (const pid of procEntries) {
+          try {
+            const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+            if (cmdline.includes(canary)) survivors.push(`${pid}:${cmdline}`);
+          } catch {
+            // Process exited between readdir and readFile.
+          }
         }
-      }
-      expect(survivors).toEqual([]);
+        expect(survivors).toEqual([]);
+      });
     });
 
     it('runs runBuildTest end-to-end under tiered + QWEN_REVIEW_SANDBOX_BACKEND=bwrap for a trusted PR and refuses an external fork PR', () => {

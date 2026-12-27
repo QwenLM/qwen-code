@@ -165,7 +165,7 @@ final class ExternalRuntimeBindingSettlement {
         }
         try (var statement = connection.prepareStatement(
                 "SELECT o.binding_id FROM ma_storage s JOIN ma_storage_owner o ON o.physical_id = s.physical_id"
-                        + " WHERE s.tenant_id = ? AND s.storage_id = ? AND s.storage_kind = 'EPHEMERAL' FOR UPDATE")) {
+                        + " WHERE s.tenant_id = ? AND s.storage_id = ? AND s.storage_kind = 'EPHEMERAL'" + shareLock)) {
             JdbcRepositorySupport.setIdentity(statement, 1, current.getRequest().getScope().getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 2, current.getRequest().getStorageId());
             try (var rows = statement.executeQuery()) {

@@ -5,6 +5,7 @@ import {
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useDaemonAvailability } from '../../daemon/availability-context';
+import { fetchSessionStatusDeduped } from '../../daemon/session/in-flight-dedup.js';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { getFileChangesByTurn, getToolFilePath } from './turnOutputSelectors';
 import type { TurnOutputFileChange } from './TurnOutputs';
@@ -74,7 +75,7 @@ export function useWorkspaceFileChanges(
     let active = true;
     void (async () => {
       const summary = ownerSessionId
-        ? await client.sessionStatus(ownerSessionId)
+        ? await fetchSessionStatusDeduped(client, ownerSessionId)
         : undefined;
       return summary ? (summary.worktree?.path ?? workspaceCwd) : null;
     })()

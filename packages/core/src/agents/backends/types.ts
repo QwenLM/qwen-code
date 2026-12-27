@@ -15,6 +15,7 @@ import type { Content } from '@google/genai';
 import type { ContentGenerator } from '../../core/contentGenerator.js';
 import type { AnsiOutput } from '../../utils/terminalSerializer.js';
 import type {
+  AgentExternalInput,
   AgentMessage,
   AgentStatus,
   PromptConfig,
@@ -144,6 +145,13 @@ export interface TeamAgentHandle {
   getStatus(): AgentStatus;
   getEventEmitter(): AgentEventEmitter | undefined;
   enqueueMessage(msg: string): void;
+  /**
+   * Optional mid-round injection hook for in-process interactive agents.
+   * Delivers high-priority control messages (such as shutdown requests) at the
+   * next tool-round boundary while a reasoning loop is actively running.
+   * Returns true when accepted by an active round; false otherwise.
+   */
+  injectExternalMessage?(input: AgentExternalInput): boolean;
   abort(): void;
   /**
    * Last fatal error, when the agent failed to start or run.

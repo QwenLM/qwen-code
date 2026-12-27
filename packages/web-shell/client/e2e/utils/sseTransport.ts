@@ -34,20 +34,47 @@ declare global {
   }
 }
 
+const lastInstalledSseTransport = new WeakMap<
+  Page,
+  { baseOrigin: string; transport: SseTransport<unknown> }
+>();
+
 export async function installSseTransport<TEvent>(
   page: Page,
   options: { baseURL: string },
 ): Promise<SseTransport<TEvent>> {
+  const baseOrigin = new URL(options.baseURL).origin;
+  const previous = lastInstalledSseTransport.get(page);
+  if (previous?.baseOrigin === baseOrigin) {
+    return previous.transport as SseTransport<TEvent>;
+  }
+
   await page.addInitScript(({ baseURL }) => {
     const baseOrigin = new URL(baseURL, window.location.href).origin;
     const originalFetch = window.fetch.bind(window);
     const encoder = new TextEncoder();
     const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
     const connections: SseConnectionRecord[] = [];
+    const heartbeats = new Map<
+      ReadableStreamDefaultController<Uint8Array>,
+      ReturnType<typeof setInterval>
+    >();
+    const HEARTBEAT_INTERVAL_MS = 15_000;
+
+    function stopHeartbeat(
+      target: ReadableStreamDefaultController<Uint8Array>,
+    ) {
+      const timer = heartbeats.get(target);
+      if (timer !== undefined) {
+        clearInterval(timer);
+        heartbeats.delete(target);
+      }
+    }
 
     function removeController(
       target: ReadableStreamDefaultController<Uint8Array>,
     ) {
+      stopHeartbeat(target);
       const index = controllers.indexOf(target);
       if (index >= 0) {
         controllers.splice(index, 1);
@@ -90,6 +117,7 @@ export async function installSseTransport<TEvent>(
       controllers.length = 0;
       connections.length = 0;
       for (const controller of active) {
+        stopHeartbeat(controller);
         finish(controller);
       }
     }
@@ -144,6 +172,19 @@ export async function installSseTransport<TEvent>(
             connectedAt: Date.now(),
           };
           connections.push(connectionRecord);
+          // Mirror the real daemon's 15s `: heartbeat` comments so the client
+          // read-idle watchdog stays armed when tests fast-forward the
+          // Playwright fake clock (e.g. `page.clock.pauseAt`).
+          heartbeats.set(
+            controller,
+            setInterval(() => {
+              try {
+                controller.enqueue(encoder.encode(': heartbeat\n\n'));
+              } catch {
+                stopHeartbeat(controller);
+              }
+            }, HEARTBEAT_INTERVAL_MS),
+          );
         },
         cancel() {
           if (streamController) {
@@ -225,5 +266,9 @@ export async function installSseTransport<TEvent>(
       );
     },
   };
+  lastInstalledSseTransport.set(page, {
+    baseOrigin,
+    transport: transport as SseTransport<unknown>,
+  });
   return transport;
 }

@@ -23,4 +23,5 @@ export interface TelemetryRuntimeConfig {
   getSessionId(): string;
   isInteractive(): boolean;
   getOutboundCorrelationPropagateTraceContext(): boolean;
+  getLocalSessionTraceDir?(): string | undefined;
 }

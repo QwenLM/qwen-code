@@ -25,11 +25,11 @@ import {
   checkAdvisorModelAvailability,
   isAdvisorModelEligible,
 } from '../../config/advisor-model.js';
+import { runForkedAgent } from '@qwen-code/qwen-code-core/agents/forkedAgent.js';
 import {
   BTW_MAX_INPUT_LENGTH,
   buildBtwCacheSafeParams,
-  runForkedAgent,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/btwUtils.js';
 
 const ADVISOR_SCHEMA = {
   type: 'object',

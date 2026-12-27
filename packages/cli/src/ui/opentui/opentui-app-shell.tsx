@@ -42,6 +42,7 @@ import {
   type RefObject,
 } from 'react';
 import type { Config, Logger } from '@qwen-code/qwen-code-core';
+import { createCliVideoHost } from '../hooks/video-task-host.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { runOutsideAgentContext } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
@@ -59,7 +60,7 @@ import { useGitBranchName } from '../hooks/useGitBranchName.js';
 import { useStatusLineState } from '../hooks/useStatusLine.js';
 import type { StatusLinePresetConfig } from '../statusLinePresets.js';
 import { useStatusLinePreviewHeight } from '../hooks/use-status-line-preview-height.js';
-import { useSubscriptionCommandVisibility } from '../hooks/use-subscription-command-visibility.js';
+import { usePresentedCommands } from '../hooks/use-presented-commands.js';
 import { isNarrowWidth } from '../utils/isNarrowWidth.js';
 import {
   MessageType,
@@ -371,10 +372,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   const [commandList, setCommandList] = useState<readonly SlashCommand[]>(
     commands ?? [],
   );
-  const presentedCommands = useSubscriptionCommandVisibility(
-    commandList,
-    config,
-  );
+  const presentedCommands = usePresentedCommands(commandList, config);
 
   const notify = useCallback((text: string) => setNoticeText(text), []);
 
@@ -417,6 +415,19 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
       }
     },
     [onTranscriptEvent],
+  );
+  useEffect(
+    () =>
+      config.getVideoTaskManager?.().setHost(
+        createCliVideoHost(config, (recordedVideoTaskId, message) => {
+          addInfoItem({ type: MessageType.INFO, text: message });
+          onSubmitPrompt?.(message, undefined, {
+            invocationEchoed: true,
+            recordedVideoTaskId,
+          });
+        }),
+      ),
+    [config, addInfoItem, onSubmitPrompt],
   );
   const adoptApprovalMode = useCallback(
     (next: ApprovalMode) => {
@@ -1546,9 +1557,14 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
         // stream (live-session), so text queued mid-turn expands too.
         if (isExitInProgress() || sessionId !== config.getSessionId())
           return false;
+        const submittedPrompt =
+          options !== undefined &&
+          ('submittedPrompt' in options || options.hasUnknownInput === true)
+            ? options.submittedPrompt
+            : query || undefined;
         return onSubmitPrompt(query, imagePaths, {
           ...options,
-          submittedPrompt: options?.submittedPrompt ?? (query || undefined),
+          submittedPrompt,
         });
       }
       return applyOutcome(settlement.outcome);
@@ -1666,7 +1682,11 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             const accepted = onSubmitPrompt(entry.text, entry.imagePaths, {
               ...entry.options,
               submittedPrompt:
-                entry.options?.submittedPrompt ?? (entry.text || undefined),
+                entry.options !== undefined &&
+                ('submittedPrompt' in entry.options ||
+                  entry.options.hasUnknownInput === true)
+                  ? entry.options.submittedPrompt
+                  : entry.text || undefined,
             });
             if (!accepted) {
               deferredCommandsRef.current.unshift(...pending.slice(i));

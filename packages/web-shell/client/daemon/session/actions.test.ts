@@ -1132,6 +1132,7 @@ describe('getConnectionAfterSessionClear', () => {
         displayName: 'Session A',
         titleSource: 'manual',
         tokenCount: 42,
+        contextSummaryCount: 12,
         goalState: { v: 2, goal: null, activity: 'idle' },
         restoredArtifacts: [
           {
@@ -1185,6 +1186,7 @@ describe('getConnectionAfterSessionClear', () => {
     expect(next).not.toHaveProperty('displayName');
     expect(next).not.toHaveProperty('titleSource');
     expect(next).not.toHaveProperty('tokenCount');
+    expect(next).not.toHaveProperty('contextSummaryCount');
     expect(next).not.toHaveProperty('goalState');
     expect(next).not.toHaveProperty('restoredArtifacts');
     expect(next).not.toHaveProperty('restoredArtifactsSessionId');
@@ -3877,6 +3879,7 @@ describe('createDaemonSessionActions', () => {
         modeId: 'default',
         planMode: true,
         reasoningEffort: 'high',
+        persistWelcomeReasoning: true,
         getCurrentSessionId: () => getConnection().sessionId,
         retainAttachedSession: () => true,
       });
@@ -3916,7 +3919,7 @@ describe('createDaemonSessionActions', () => {
       expect(session.setConfigOption).toHaveBeenCalledExactlyOnceWith(
         'reasoning_effort',
         'high',
-        { persistIfUnset: true },
+        { persistModelPreference: true },
       );
       expect(setApprovalMode).not.toHaveBeenCalled();
       expect(setReasoningEffort).not.toHaveBeenCalled();
@@ -8290,9 +8293,14 @@ describe('createDaemonSessionActions', () => {
     },
   );
 
-  it.each([false, true])(
-    'updates the default preview only when the daemon seeds it (persisted=%s)',
-    async (persisted) => {
+  it.each([
+    [{ persistIfUnset: true }, false],
+    [{ persistIfUnset: true }, true],
+    [{ persistModelPreference: true }, false],
+    [{ persistModelPreference: true }, true],
+  ] as const)(
+    'updates the default preview only when the daemon persists %j (persisted=%s)',
+    async (opts, persisted) => {
       const session = createMockSession('session-a');
       session.setConfigOption.mockResolvedValueOnce({
         configOptions: reasoningConfigOptions('medium'),
@@ -8308,7 +8316,7 @@ describe('createDaemonSessionActions', () => {
         session,
       });
 
-      await actions.setReasoningEffort('medium', { persistIfUnset: true });
+      await actions.setReasoningEffort('medium', opts);
       expect(getConnection().reasoning?.effort).toBe('medium');
       await actions.clearSession();
       expect(getConnection().models?.[0]?.reasoningPreview?.effort).toBe(
@@ -8800,6 +8808,27 @@ function commandInfo(name: string, source?: string, altNames?: string[]) {
     raw,
   };
 }
+
+it('coalesces source reads only for the same view and event cursor', async () => {
+  const listSources = vi.fn(async () => ({ revision: 1, sources: [] }));
+  const session = {
+    ...createMockSession('parent'),
+    lastEventId: 1,
+    listSources,
+  };
+  const { actions } = createActionsHarness({ session });
+  const legacy = actions.listSources();
+  const first = actions.listSources({ includeSessions: true });
+  const duplicate = actions.listSources({ includeSessions: true });
+  session.lastEventId++;
+  const fresh = actions.listSources({ includeSessions: true });
+  await Promise.all([legacy, first, duplicate, fresh]);
+  expect(listSources.mock.calls).toEqual([
+    [],
+    [{ includeSessions: true }],
+    [{ includeSessions: true }],
+  ]);
+});
 
 describe('accepted attachment sources', () => {
   const file = {

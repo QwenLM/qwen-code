@@ -352,8 +352,9 @@ public final class ToolPublicationStore {
                             + " session_id, publication_id, execution_call_id, capture_id, binding_json,"
                         + " binding_digest, token_hash, state, expires_at, capture_bytes,"
                         + " producer_bytes, admission_bytes, capture_held_bytes,"
-                        + " producer_held_bytes, admission_held_bytes, is_write_evidence) VALUES (?,"
-                        + " ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, TRUE)",
+                        + " producer_held_bytes, admission_held_bytes, is_write_evidence, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, TRUE, "
+                        + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
                     scope, tenant, workspace, session, id, text(candidate, "executionCallId"),
                     text(candidate, "captureId"), candidate.toString(), digest, tokenHash, expires, bytes,
                     ToolPublicationContract.PRODUCER_BYTES, ToolPublicationContract.ADMISSION_BYTES,

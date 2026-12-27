@@ -138,15 +138,14 @@ with the sanitized filename, and revokes the object URL afterwards. The browser
 may still ask or block, so the outcome says the download started, not that the
 file was saved.
 
-**Outcome.** The bar shows each outcome in a `role="status"` element. Its
+**Outcome.** The bar below the view shows each outcome in a `role="status"` element. Its
 `data-generated-ui-effect` attribute is one of `copied`, `copy-pending`
 (waiting for the bar's Copy button), `downloaded` and `refused`. A
 `data-generated-ui-effect-count` attribute increases with every outcome,
 including one from the bar's Copy button, so a repeated outcome, such as two
 `copied` in a row, is still a new observation. The save status keeps its own
 `data-generated-ui-save` attribute.
-The bar now renders whenever a card has an effect outcome, not only when it is
-retained or saves state, and the host installs its request handler for the
+The bar shows whenever a card has an effect outcome or a failed save, and the host installs its request handler for the
 bundled card whether or not it has a card id.
 
 ## Limits

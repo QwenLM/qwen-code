@@ -47,6 +47,7 @@ const {
   messagesFromBlocks: vi.fn(),
   registrationActions: {
     addArtifact: vi.fn(async () => ({})),
+    getTasks: vi.fn(),
   },
   registrationOwnerGuard: {
     capture: () => ({ isCurrent: () => true }),
@@ -90,6 +91,11 @@ const {
       ],
     },
   ] as Message[],
+}));
+
+registrationActions.getTasks.mockImplementation(async () => ({
+  sessionId: connection.sessionId,
+  tasks: [],
 }));
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({

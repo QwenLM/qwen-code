@@ -5,20 +5,30 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createAttachmentContext } from '../attachments/get-attachments.js';
 import type { PostCompactRestoredFilesAttachment } from '../attachments/models/restore-attachments.js';
 import { restoreAttachment } from '../attachments/transcript-conversion.js';
-import { registerRestoredFileReads } from '../attachments/transcript-state.js';
+import {
+  registerRestoredFileReads,
+  restoreToolFileReadState,
+} from '../attachments/transcript-state.js';
 import type { Config } from '../config/config.js';
+import { ENV_PRODUCT_HOME } from '../config/brand.js';
+import { getInboundUploadDir } from '../messaging/peer-files.js';
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
 import type { Message, UserMessage } from '../protocol/transcript/message.js';
-import { READ_FILE_TOOL_NAME } from '../tools/tool-names.js';
+import {
+  EDIT_TOOL_NAME,
+  READ_FILE_TOOL_NAME,
+  WRITE_FILE_TOOL_NAME,
+} from '../tools/tool-names.js';
 import { drainPostCompactRestoreAttachments } from '../attachments/generators/restore-generators.js';
 import { initializeShellSession } from '../utils/Shell.js';
 import { ReadFileTool } from '../tools/read-file.js';
+import { recordShellFileReads } from '../tools/shell.js';
 import { addLineNumbers } from '../utils/lineNumbers.js';
 import { partListUnionToContent } from '../tools/tool-use-result-builder.js';
 import {
@@ -47,7 +57,20 @@ function readHistory(
   text: string,
   range: { offset?: number; limit?: number } = {},
 ): Message[] {
-  const id = `restore-read-${++nextId}`;
+  return fileToolHistory(
+    READ_FILE_TOOL_NAME,
+    { file_path: filePath, ...range },
+    addLineNumbers({ content: text, startLine: range.offset ?? 1 }),
+  );
+}
+
+function fileToolHistory(
+  name: string,
+  input: Record<string, unknown>,
+  text: string,
+  result: { error?: boolean; payload?: UserMessage['toolUseResult'] } = {},
+): Message[] {
+  const id = `restore-tool-${++nextId}`;
   return [
     {
       type: 'assistant',
@@ -63,21 +86,22 @@ function readHistory(
         container: null,
         context_management: null,
         usage: cloneUsage(),
-        content: [
-          {
-            type: 'tool_use',
-            id,
-            name: READ_FILE_TOOL_NAME,
-            input: { file_path: filePath, ...range },
-          },
-        ],
+        content: [{ type: 'tool_use', id, name, input }],
       },
     },
     {
       ...userText(''),
+      toolUseResult: result.payload,
       message: {
         role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: id, content: text }],
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: id,
+            content: text,
+            is_error: result.error,
+          },
+        ],
       },
     },
   ];
@@ -93,6 +117,7 @@ describe('post-compact current file restoration', () => {
   const directories: string[] = [];
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await Promise.all(
       directories
         .splice(0)
@@ -104,15 +129,39 @@ describe('post-compact current file restoration', () => {
     const directory = await mkdtemp(join(tmpdir(), 'post-compact-reread-'));
     directories.push(directory);
     const ctx = createAttachmentContext(directory);
+    const projectTempDir = join(directory, '.qoder-tmp');
+    const sessionId = 'restore-session';
+    const toolResultsDir = join(projectTempDir, sessionId, 'tool-results');
     const readConfig = {
       ...config,
       getTargetDir: () => directory,
       getModel: () => 'test-model',
+      getSessionId: () => sessionId,
+      getToolResultsDir: () => toolResultsDir,
       isAutoMemoryEnabled: () => false,
       fileReadState: ctx.fileReadState,
+      storage: { getProjectTempDir: () => projectTempDir },
     } as unknown as Config;
     initializeShellSession(readConfig, directory);
-    return { directory, ctx, config: readConfig };
+    return {
+      directory,
+      ctx,
+      config: readConfig,
+      projectTempDir,
+      sessionId,
+      toolResultsDir,
+    };
+  }
+
+  function finalizeFromReplayedHistory(
+    args: Parameters<typeof finalizePostCompact>[0],
+  ) {
+    restoreToolFileReadState(
+      args.ctx.fileReadState,
+      args.workingHistory,
+      args.targetDir,
+    );
+    return finalizePostCompact(args);
   }
 
   function restoredFiles(
@@ -128,6 +177,263 @@ describe('post-compact current file restoration', () => {
       : undefined;
   }
 
+  it('keeps managed uploads out and restores WebFetch copies as path hints', async () => {
+    const { directory, ctx, config, projectTempDir, sessionId } = await setup();
+    vi.stubEnv(ENV_PRODUCT_HOME, join(directory, '.qoder'));
+    const ordinary = [
+      ...['a.ts', 'b.ts', 'c.ts', 'd.ts'].map((file) => join(directory, file)),
+      join(directory, 'tool-outputs', 'webfetch-not-a-managed-copy.md'),
+    ];
+    const webSource = join(
+      projectTempDir,
+      'tool-outputs',
+      `session-${sessionId}`,
+      'webfetch-source.md',
+    );
+    const paths = [
+      ...ordinary,
+      webSource,
+      join(getInboundUploadDir(sessionId), 'brief.txt'),
+      join(projectTempDir, 'images', sessionId, 'pasted.png'),
+    ];
+    for (const [index, filePath] of paths.entries()) {
+      await mkdir(dirname(filePath), { recursive: true });
+      await writeFile(filePath, 'file body');
+      await utimes(filePath, 100 + index, 100 + index);
+    }
+
+    const attachment = restoredFiles(
+      await finalizeFromReplayedHistory({
+        workingHistory: paths.flatMap((filePath) =>
+          readHistory(filePath, 'file body'),
+        ),
+        newHistory: [userText('summary')],
+        targetDir: directory,
+        ctx,
+        config,
+      }),
+    );
+    expect(attachment?.files.map((file) => file.filePath)).toEqual([
+      ...[...ordinary].reverse(),
+      webSource,
+    ]);
+    expect(attachment?.files.at(-1)).toMatchObject({
+      referenceOnly: true,
+      referenceReason: 'path_only',
+      content: '',
+    });
+    const result = await new ReadFileTool(config)
+      .build({ file_path: webSource })
+      .executeWithContext!({
+        signal: new AbortController().signal,
+        fileReadState: ctx.fileReadState,
+      });
+    expect(result.toolUseResult).toMatchObject({
+      file: { content: 'file body' },
+    });
+  });
+
+  it('keeps saved tool outputs as bounded path hints without rereading their bodies', async () => {
+    const { directory, ctx, config, projectTempDir, sessionId, toolResultsDir } =
+      await setup();
+    const sourcePaths = Array.from({ length: 5 }, (_, i) =>
+      join(directory, `src-${i}.ts`),
+    );
+    const bashOutputs = join(projectTempDir, 'tool-outputs', `session-${sessionId}`);
+    const mcpOutput = join(toolResultsDir, 'mcp.txt');
+    const savedPaths = [
+      ...Array.from({ length: 4 }, (_, i) => join(bashOutputs, `bash-${i}.txt`)),
+      join(bashOutputs, 'webfetch-tool-result.txt'),
+      mcpOutput,
+    ];
+    const paths = [...sourcePaths, ...savedPaths];
+    for (const [index, filePath] of paths.entries()) {
+      await mkdir(dirname(filePath), { recursive: true });
+      await writeFile(filePath, 'saved body');
+      await utimes(filePath, 100 + index, 100 + index);
+    }
+
+    const read = vi.spyOn(ReadFileTool.prototype, 'build');
+    const attachment = restoredFiles(
+      await finalizeFromReplayedHistory({
+        workingHistory: paths.flatMap((filePath) =>
+          readHistory(filePath, 'saved body'),
+        ),
+        newHistory: [userText('summary')],
+        targetDir: directory,
+        ctx,
+        config,
+      }),
+    );
+    expect(read.mock.calls.map(([params]) => params.file_path)).toEqual(
+      [...sourcePaths].reverse(),
+    );
+    expect(attachment?.files.slice(5)).toMatchObject(
+      savedPaths.slice(1).reverse().map((filePath) => ({
+        filePath,
+        content: '',
+        referenceOnly: true,
+        referenceReason: 'path_only',
+      })),
+    );
+    ctx.postCompactCandidates = attachment!.files;
+    expect(drainPostCompactRestoreAttachments(ctx)[0]?.files).toEqual(
+      attachment!.files,
+    );
+    expect(ctx.fileReadState.get(mcpOutput)).toMatchObject({
+      content: '',
+      isPartialView: true,
+    });
+    const result = await new ReadFileTool(config)
+      .build({ file_path: mcpOutput })
+      .executeWithContext!({
+        signal: new AbortController().signal,
+        fileReadState: ctx.fileReadState,
+      });
+    expect(result.toolUseResult).toMatchObject({
+      file: { content: 'saved body' },
+    });
+  });
+
+  it('ranks replayed reads and writes by disk mtime when the recorded mtime is unavailable', async () => {
+    const { directory, ctx, config } = await setup();
+    const oldRead = join(directory, 'old-read.txt');
+    const written = join(directory, 'written.txt');
+    const edited = join(directory, 'edited.txt');
+    const failed = join(directory, 'failed.txt');
+    const unrelated = join(directory, 'unrelated.txt');
+    const orderedPaths = [oldRead, written, edited, failed, unrelated];
+    for (const [index, filePath] of orderedPaths.entries()) {
+      await writeFile(filePath, 'current text');
+      await utimes(filePath, 100 + index, 100 + index);
+    }
+    const attachment = restoredFiles(
+      await finalizeFromReplayedHistory({
+        workingHistory: [
+          ...readHistory(oldRead, 'previous read'),
+          ...fileToolHistory(EDIT_TOOL_NAME, { file_path: unrelated }, 'edited', {
+            payload: { filePath: edited },
+          }),
+          ...fileToolHistory(
+            WRITE_FILE_TOOL_NAME,
+            { file_path: written, content: 'written' },
+            'created',
+          ),
+          ...fileToolHistory(WRITE_FILE_TOOL_NAME, { file_path: failed }, 'failed', {
+            error: true,
+          }),
+          ...readHistory(oldRead, 'read most recently'),
+        ],
+        newHistory: [userText('summary')],
+        targetDir: directory,
+        ctx,
+        config,
+      }),
+    );
+    expect(attachment?.files.map((file) => file.filePath)).toEqual([
+      edited,
+      written,
+      oldRead,
+    ]);
+  });
+
+  it('restores tracked Bash reads using the cached mtime and fresh disk contents', async () => {
+    const { directory, ctx, config } = await setup();
+    const bashRead = join(directory, 'bash-read.txt');
+    const recent = join(directory, 'recent.txt');
+    const shellOutput = join(directory, 'generated.txt');
+    const signal = new AbortController().signal;
+    await writeFile(bashRead, 'observed through Bash');
+    await utimes(bashRead, 100, 100);
+    expect(
+      await recordShellFileReads(
+        'cat bash-read.txt',
+        directory,
+        ctx.fileReadState,
+        0,
+        signal,
+      ),
+    ).toEqual([bashRead]);
+    await writeFile(recent, 'observed through Read');
+    await utimes(recent, 200, 200);
+    const ordinaryRead = await new ReadFileTool(config)
+      .build({ file_path: recent })
+      .executeWithContext!({ signal, fileReadState: ctx.fileReadState });
+    expect(ordinaryRead.error).toBeUndefined();
+    await writeFile(bashRead, 'updated outside the session');
+    await utimes(bashRead, 300, 300);
+    await writeFile(shellOutput, 'generated by a shell command');
+    expect(
+      await recordShellFileReads(
+        'echo text > generated.txt',
+        directory,
+        ctx.fileReadState,
+        0,
+        signal,
+      ),
+    ).toEqual([]);
+
+    const attachment = restoredFiles(
+      await finalizePostCompact({
+        workingHistory: [],
+        newHistory: [userText('summary')],
+        targetDir: directory,
+        ctx,
+        config,
+      }),
+    );
+    expect(attachment?.files).toMatchObject([
+      { filePath: recent, content: 'observed through Read' },
+      { filePath: bashRead, content: 'updated outside the session' },
+    ]);
+  });
+
+  it('rereads a file restored by an earlier compaction when its body leaves history', async () => {
+    const { directory, ctx, config } = await setup();
+    const filePath = join(directory, 'restored.txt');
+    await writeFile(filePath, 'first restore');
+    const first = await finalizeFromReplayedHistory({
+      workingHistory: readHistory(filePath, 'first read'),
+      newHistory: [userText('summary')],
+      targetDir: directory,
+      ctx,
+      config,
+    });
+    await writeFile(filePath, 'second restore');
+    const second = await finalizeFromReplayedHistory({
+      workingHistory: first.attachmentMessages,
+      newHistory: [userText('new summary')],
+      targetDir: directory,
+      ctx,
+      config,
+    });
+    expect(restoredFiles(second)?.files).toMatchObject([
+      { filePath, content: 'second restore' },
+    ]);
+  });
+
+  it('restores the body when the retained Read only reports that the file is unchanged', async () => {
+    const { directory, ctx, config } = await setup();
+    const filePath = join(directory, 'unchanged.txt');
+    await writeFile(filePath, 'file body');
+    const retained = fileToolHistory(
+      READ_FILE_TOOL_NAME,
+      { file_path: filePath },
+      'Refer to the earlier Read.',
+      { payload: { type: 'file_unchanged', file: { filePath } } },
+    );
+    const result = await finalizeFromReplayedHistory({
+      workingHistory: [...readHistory(filePath, 'file body'), ...retained],
+      newHistory: [userText('summary'), ...retained],
+      targetDir: directory,
+      ctx,
+      config,
+    });
+    expect(restoredFiles(result)?.files).toMatchObject([
+      { filePath, content: 'file body' },
+    ]);
+  });
+
   it('restores current disk text with Read wording and the user/system-reminder envelope', async () => {
     const { directory, ctx, config } = await setup();
     const filePath = join(directory, 'current.txt');
@@ -141,7 +447,7 @@ describe('post-compact current file restoration', () => {
     });
     await writeFile(filePath, 'NEW\nsecond line\n');
     const attachment = restoredFiles(
-      await finalizePostCompact({
+      await finalizeFromReplayedHistory({
         workingHistory: history,
         newHistory: [userText('summary')],
         targetDir: directory,
@@ -194,7 +500,7 @@ describe('post-compact current file restoration', () => {
     const filePath = join(directory, 'range.txt');
     await writeFile(filePath, 'first\nsecond\nthird');
     const attachment = restoredFiles(
-      await finalizePostCompact({
+      await finalizeFromReplayedHistory({
         workingHistory: readHistory(filePath, 'old partial line', {
           offset: 2,
           limit: 1,
@@ -226,10 +532,17 @@ describe('post-compact current file restoration', () => {
       additionalDirectories: [],
     };
     const attachment = restoredFiles(
-      await finalizePostCompact({
-        workingHistory: [valid, denied, binary, missing].flatMap((filePath) =>
-          readHistory(filePath, 'OLD'),
-        ),
+      await finalizeFromReplayedHistory({
+        workingHistory: [
+          ...[valid, binary, missing].flatMap((filePath) =>
+            readHistory(filePath, 'OLD'),
+          ),
+          ...fileToolHistory(
+            WRITE_FILE_TOOL_NAME,
+            { file_path: denied, content: 'created' },
+            'created',
+          ),
+        ],
         newHistory: [userText('summary')],
         targetDir: directory,
         ctx,
@@ -246,7 +559,7 @@ describe('post-compact current file restoration', () => {
     const filePath = join(directory, 'retained.txt');
     await writeFile(filePath, 'NEW');
     const history = readHistory(filePath, 'OLD');
-    const result = await finalizePostCompact({
+    const result = await finalizeFromReplayedHistory({
       workingHistory: history,
       newHistory: [userText('summary'), ...history],
       targetDir: directory,
@@ -256,12 +569,12 @@ describe('post-compact current file restoration', () => {
     expect(restoredFiles(result)).toBeUndefined();
   });
 
-  it('restores only the CC file reference when fresh content exceeds the token budget', async () => {
+  it('restores only a file reference when fresh content exceeds the token budget', async () => {
     const { directory, ctx, config } = await setup();
     const filePath = join(directory, 'large.txt');
     await writeFile(filePath, 'CURRENT\n' + 'x'.repeat(100_000));
     const attachment = restoredFiles(
-      await finalizePostCompact({
+      await finalizeFromReplayedHistory({
         workingHistory: readHistory(filePath, 'old small file'),
         newHistory: [userText('summary')],
         targetDir: directory,
@@ -271,9 +584,12 @@ describe('post-compact current file restoration', () => {
     )!;
     expect(attachment.files[0]).toMatchObject({
       referenceOnly: true,
+      referenceReason: 'too_large',
       content: '',
     });
-    expect(attachment.files[0].readState).toBeUndefined();
+    expect(attachment.files[0].readState).toMatchObject({
+      isPartialView: true,
+    });
     expect(attachment.toUserMessages()[0].content).toEqual([
       {
         type: 'text',
@@ -284,7 +600,10 @@ describe('post-compact current file restoration', () => {
       },
     ]);
     registerRestoredFileReads(ctx.fileReadState, attachment.files);
-    expect(ctx.fileReadState.has(filePath)).toBe(false);
+    expect(ctx.fileReadState.get(filePath)).toMatchObject({
+      content: '',
+      isPartialView: true,
+    });
   });
 
   it('keeps a file reference when the current file exceeds the reader byte limit', async () => {
@@ -292,7 +611,7 @@ describe('post-compact current file restoration', () => {
     const filePath = join(directory, 'oversized.txt');
     await writeFile(filePath, 'x'.repeat(300_000));
     const attachment = restoredFiles(
-      await finalizePostCompact({
+      await finalizeFromReplayedHistory({
         workingHistory: readHistory(filePath, 'old small file'),
         newHistory: [userText('summary')],
         targetDir: directory,
@@ -302,11 +621,14 @@ describe('post-compact current file restoration', () => {
     )!;
     expect(attachment.files[0]).toMatchObject({
       referenceOnly: true,
+      referenceReason: 'too_large',
       content: '',
     });
-    expect(attachment.files[0].readState).toBeUndefined();
+    expect(attachment.files[0].readState).toMatchObject({
+      isPartialView: true,
+    });
     expect(JSON.stringify(attachment.toUserMessages())).toContain(
-      'was read before the last conversation was summarized, but the contents are too large to include.',
+      'was read before the last conversation was summarized, but the contents are too large to include. Use Read tool if you need to access it.',
     );
   });
 
@@ -315,7 +637,7 @@ describe('post-compact current file restoration', () => {
     const filePath = join(directory, 'empty.txt');
     await writeFile(filePath, '');
     const attachment = restoredFiles(
-      await finalizePostCompact({
+      await finalizeFromReplayedHistory({
         workingHistory: readHistory(filePath, 'old non-empty text'),
         newHistory: [userText('summary')],
         targetDir: directory,
@@ -355,7 +677,12 @@ describe('post-compact current file restoration', () => {
     const autoMemory = join(directory, 'MEMORY.md');
     const sdk = join(directory, 'sdk.md');
     const all = [...ordinary, plan, memory, rule, autoMemory, sdk];
-    await Promise.all(all.map((file) => writeFile(file, 'CURRENT')));
+    await Promise.all(
+      all.map(async (file, index) => {
+        await writeFile(file, 'CURRENT');
+        await utimes(file, 100 + index, 100 + index);
+      }),
+    );
     ctx.loadedNestedMemoryPaths.add(memory);
     const memoryContextManager = {
       getLoadedPaths: () => new Set([rule]),
@@ -364,8 +691,10 @@ describe('post-compact current file restoration', () => {
       import('../attachments/types.js').AttachmentExternalContext['memoryContextManager']
     >;
     const attachment = restoredFiles(
-      await finalizePostCompact({
-        workingHistory: all.flatMap((file) => readHistory(file, 'OLD')),
+      await finalizeFromReplayedHistory({
+        workingHistory: [...all]
+          .reverse()
+          .flatMap((file) => readHistory(file, 'OLD')),
         newHistory: [userText('summary')],
         targetDir: directory,
         ctx,
@@ -392,7 +721,7 @@ describe('post-compact current file restoration', () => {
     );
     const build = vi.spyOn(ReadFileTool.prototype, 'build');
     const attachment = restoredFiles(
-      await finalizePostCompact({
+      await finalizeFromReplayedHistory({
         workingHistory: readHistory(filePath, 'old partial', {
           offset: 4,
           limit: 1,
@@ -451,7 +780,7 @@ describe('post-compact current file restoration', () => {
       const filePath = join(directory, 'over-restore-budget.txt');
       await writeFile(filePath, content);
       const attachment = restoredFiles(
-        await finalizePostCompact({
+        await finalizeFromReplayedHistory({
           workingHistory: readHistory(filePath, 'OLD'),
           newHistory: [userText('summary')],
           targetDir: directory,
@@ -547,7 +876,7 @@ describe('post-compact current file restoration', () => {
       const { directory, ctx, config } = await setup();
       const filePath = await writeNotebook(directory, cells as unknown[]);
       const attachment = restoredFiles(
-        await finalizePostCompact({
+        await finalizeFromReplayedHistory({
           workingHistory: readHistory(filePath, 'OLD'),
           newHistory: [userText('summary')],
           targetDir: directory,
@@ -631,7 +960,7 @@ describe('post-compact current file restoration', () => {
       },
     ]);
     const attachment = restoredFiles(
-      await finalizePostCompact({
+      await finalizeFromReplayedHistory({
         workingHistory: readHistory(filePath, 'OLD'),
         newHistory: [userText('summary')],
         targetDir: directory,
@@ -640,19 +969,20 @@ describe('post-compact current file restoration', () => {
       }),
     )!;
     const messages = attachment.toUserMessages();
-    expect(messages).toHaveLength(2);
-    expect(messages[1].content).toContainEqual({
+    expect(messages).toHaveLength(1);
+    expect(messages[0].content).toContainEqual({
       type: 'image',
       source: { type: 'base64', mediaType: 'image/png', data: image },
     });
-    const imageResult = messages[1].content;
+    const imageResult = messages[0].content;
     if (!Array.isArray(imageResult)) throw new Error('Expected notebook blocks');
-    expect(
-      imageResult
-        .filter((part) => part.type === 'text')
-        .map((part) => part.text)
-        .join(''),
-    ).not.toContain(image);
+    const textContent = imageResult
+      .filter((part) => part.type === 'text')
+      .map((part) => part.text)
+      .join('');
+    expect(textContent).toContain('Called the Read tool');
+    expect(textContent).toContain(filePath);
+    expect(textContent).not.toContain(image);
     const replayed = restoreAttachment(
       JSON.parse(JSON.stringify(attachment.toTranscript())),
     ) as PostCompactRestoredFilesAttachment;
@@ -675,7 +1005,7 @@ describe('post-compact current file restoration', () => {
         },
       ]);
       const attachment = restoredFiles(
-        await finalizePostCompact({
+        await finalizeFromReplayedHistory({
           workingHistory: readHistory(filePath, 'OLD'),
           newHistory: [userText('summary')],
           targetDir: directory,
@@ -685,9 +1015,12 @@ describe('post-compact current file restoration', () => {
       )!;
       expect(attachment.files[0]).toMatchObject({
         referenceOnly: true,
+        referenceReason: 'too_large',
         content: '',
       });
-      expect(attachment.files[0].readState).toBeUndefined();
+      expect(attachment.files[0].readState).toMatchObject({
+        isPartialView: true,
+      });
       expect(ctx.fileReadState.has(filePath)).toBe(false);
       if (size === 24000) {
         const ordinary = await new ReadFileTool(config).build({
@@ -707,7 +1040,7 @@ describe('post-compact current file restoration', () => {
     const filePath = join(directory, 'binary-content.txt');
     await writeFile(filePath, Buffer.from([0, 1, 2, 0, 3]));
     const attachment = restoredFiles(
-      await finalizePostCompact({
+      await finalizeFromReplayedHistory({
         workingHistory: readHistory(filePath, 'OLD'),
         newHistory: [userText('summary')],
         targetDir: directory,

@@ -20,14 +20,17 @@
   justify-content: center;
   gap: 6px;
   min-height: 36px;
-  padding: 0 12px;
+  padding: 4px 12px;
   border-radius: 6px;
   border: 1px solid
     color-mix(in srgb, var(--primary, #3b82f6) 45%, var(--border));
   background: color-mix(in srgb, var(--primary, #3b82f6) 10%, transparent);
   color: var(--primary, #3b82f6);
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -45,7 +48,10 @@
 }
 
 .toolbarMeta {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -60,9 +66,12 @@
   border-radius: 6px;
   background: transparent;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 16px;
+  line-height: 1.35;
   cursor: pointer;
   flex-shrink: 0;
   transition:
@@ -114,7 +123,10 @@
   border-radius: 8px;
   background: color-mix(in srgb, var(--error-color) 10%, transparent);
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .refreshErrorBody {
@@ -155,7 +167,10 @@
 
 .errorTitle {
   margin: 0;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   color: var(--foreground);
   white-space: pre-wrap;
@@ -164,7 +179,10 @@
 .errorDetail {
   margin: 0;
   max-width: 100%;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
@@ -254,10 +272,13 @@
 
 .badge {
   flex-shrink: 0;
-  padding: 0 5px;
+  padding: 1px 6px;
   border-radius: 4px;
-  font-size: 10px;
-  line-height: 16px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   white-space: nowrap;
 }
 
@@ -348,7 +369,10 @@
 
 .prMeta {
   padding-inline-start: 20px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -372,14 +396,18 @@
   align-items: center;
   gap: 4px;
   max-width: 150px;
-  height: 22px;
-  padding: 0 7px;
+  min-height: 22px;
+  height: auto;
+  padding: 2px 7px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--subtle-bg, rgba(128, 128, 128, 0.08));
   color: inherit;
   font: inherit;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 
@@ -396,7 +424,10 @@
 
 .linkedSessionExtra {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -440,7 +471,10 @@
 }
 
 .rowFeedback {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--success-color);
   white-space: nowrap;
 }
@@ -457,14 +491,18 @@
 }
 
 .resetFiltersBtn {
-  height: 26px;
-  padding: 0 10px;
+  min-height: calc(26px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding: 3px 10px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--background);
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 

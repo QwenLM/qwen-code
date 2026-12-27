@@ -22,6 +22,25 @@ export interface ExecutionSandboxSettings {
 
 export class InvalidExecutionSandboxConfigError extends FatalConfigError {}
 
+/**
+ * Private, non-secret marker passed only from `qwen serve` to its ACP child. It
+ * carries a digest of the policy the daemon pinned at boot, never a policy to
+ * apply: settings values stay literals, so the child reads its own and refuses
+ * the handshake when it no longer digests to the same value.
+ */
+export const SERVE_EXECUTION_SANDBOX_BINDING_ENV =
+  'QWEN_CODE_PRIVATE_SERVE_EXECUTION_SANDBOX';
+
+export function executionSandboxPolicyBinding(
+  policy: ExecutionSandboxSettings,
+): string {
+  return JSON.stringify([
+    policy.backend ?? 'auto',
+    policy.filesystem,
+    policy.network,
+  ]);
+}
+
 export function stripUtf8Bom(content: string): string {
   return content.startsWith('\uFEFF') ? content.slice(1) : content;
 }
@@ -151,45 +170,58 @@ export function readBareModeOperatorSettings(): SandboxSettingsInput & {
   };
 }
 
-function readOperatorSettingsScopes(): OperatorSettingsScope[] {
-  const userSettingsPath = path.join(getGlobalQwenDirLite(), 'settings.json');
+/**
+ * The files `readOperatorSandboxSettings()` reads, in resolution order.
+ * Callers that cache a captured operator layer must validate these exact
+ * paths: they resolve the user scope through the lite storage helper, which
+ * is not the same resolver `getUserSettingsPath()` uses.
+ */
+export function getOperatorSettingsPaths(): string[] {
   return [
     getSystemDefaultsPath(),
-    userSettingsPath,
+    path.join(getGlobalQwenDirLite(), 'settings.json'),
     getSystemSettingsPath(),
-  ].map((file) => {
-    let source: string;
-    try {
-      source = fs.readFileSync(file, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-      throw new InvalidExecutionSandboxConfigError(
-        `Cannot read operator sandbox policy from ${file}: ${String(error)}. Restore read access to this settings file and restart; it has not been reset.`,
-      );
-    }
-    try {
-      const parsed: unknown = JSON.parse(
-        stripJsonComments(stripUtf8Bom(source)),
-      );
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('Expected a settings object.');
+  ];
+}
+
+function readOperatorSettingsScopes(): OperatorSettingsScope[] {
+  const [systemDefaultsPath, userSettingsPath, systemSettingsPath] =
+    getOperatorSettingsPaths();
+  return [systemDefaultsPath, userSettingsPath, systemSettingsPath].map(
+    (file) => {
+      let source: string;
+      try {
+        source = fs.readFileSync(file, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+        throw new InvalidExecutionSandboxConfigError(
+          `Cannot read operator sandbox policy from ${file}: ${String(error)}. Restore read access to this settings file and restart; it has not been reset.`,
+        );
       }
-      return parsed as OperatorSettingsScope;
-    } catch (error) {
-      let backupPath: string | undefined;
-      if (file === userSettingsPath) {
-        try {
-          backupPath = `${file}.corrupted`;
-          fs.copyFileSync(file, backupPath);
-        } catch {
-          backupPath = undefined;
+      try {
+        const parsed: unknown = JSON.parse(
+          stripJsonComments(stripUtf8Bom(source)),
+        );
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Expected a settings object.');
         }
+        return parsed as OperatorSettingsScope;
+      } catch (error) {
+        let backupPath: string | undefined;
+        if (file === userSettingsPath) {
+          try {
+            backupPath = `${file}.corrupted`;
+            fs.copyFileSync(file, backupPath);
+          } catch {
+            backupPath = undefined;
+          }
+        }
+        throw new InvalidExecutionSandboxConfigError(
+          `Cannot read operator sandbox policy from ${file}: ${String(error)}${backupPath ? `. A copy was saved to ${backupPath}` : ''}. Repair the JSON object in ${file} and restart; the original file has not been reset.`,
+        );
       }
-      throw new InvalidExecutionSandboxConfigError(
-        `Cannot read operator sandbox policy from ${file}: ${String(error)}${backupPath ? `. A copy was saved to ${backupPath}` : ''}. Repair the JSON object in ${file} and restart; the original file has not been reset.`,
-      );
-    }
-  });
+    },
+  );
 }
 
 function sandboxSettingsFromScopes(

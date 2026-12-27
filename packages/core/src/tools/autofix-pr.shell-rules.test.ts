@@ -172,5 +172,29 @@ describe('composite shell-rule equivalence', () => {
       deniesDiscard,
     );
     expect(await pushNotDiscard.getDefaultPermission(signal())).toBe('ask');
+
+    // `round-finish` with `snapshot_round` auto-escalates to `push --adopt`
+    // when `sync` sees `alreadyOnRemote`, so a deny/ask rule targeting
+    // `push --adopt` must match it too.
+    const deniesAdopt = {
+      deny: ['Bash(qwen autofix-pr push 12 --snapshot-round=r1 --adopt)'],
+    };
+    const finishAutoAdopt = build(
+      { command: 'round-finish', pr: 12, plan, snapshot_round: 'r1' },
+      deniesAdopt,
+    );
+    expect(await finishAutoAdopt.getDefaultPermission(signal())).toBe('allow');
+    expect((await finishAutoAdopt.execute(signal())).error?.message).toMatch(
+      /denies `qwen autofix-pr push 12 --snapshot-round=r1 --adopt` as a shell command/,
+    );
+    const asksAdopt = {
+      ask: ['Bash(qwen autofix-pr push 12 --snapshot-round=r1 --adopt)'],
+    };
+    const finishAskedAdopt = build(
+      { command: 'round-finish', pr: 12, plan, snapshot_round: 'r1' },
+      asksAdopt,
+    );
+    await finishAskedAdopt.getDefaultPermission(signal());
+    expect(finishAskedAdopt.requiresUserInteraction!()).toBe(true);
   });
 });

@@ -135,6 +135,11 @@ describe('MobileNewSessionHeaderContext', () => {
       gitSheet!.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
     ).find((button) => button.textContent?.includes('Worktree'))!;
     await act(async () => worktreeOption.click());
+    const confirmWorktree = gitSheet!.querySelector<HTMLButtonElement>(
+      '[data-testid="git-mode-confirm-worktree"]',
+    );
+    expect(confirmWorktree).not.toBeNull();
+    await act(async () => confirmWorktree!.click());
     expect(onGitModeIntentChange).toHaveBeenCalledExactlyOnceWith({
       mode: 'worktree',
     });

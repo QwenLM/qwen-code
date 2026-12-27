@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { RefreshCwIcon } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { LoaderCircleIcon, RefreshCwIcon } from 'lucide-react';
 import type {
   DaemonContextMemoryDetail,
   DaemonSessionActions,
@@ -10,6 +10,7 @@ import { isTransientSessionReadError } from '../../utils/sessionErrors';
 import { ContextUsageMessage } from '../messages/ContextUsageMessage';
 import { Button } from '../ui/button';
 import { ContextCompressionFeedback } from '../ContextCompressionFeedback';
+import { contextCompressionDisabledReasonMessageKey } from '../context-compression-ux-messages';
 import type {
   ContextCompressionControls,
   ContextUsageControls,
@@ -99,6 +100,9 @@ export function ContextUsagePanel({
   notices?: ReactNode;
 }) {
   const { t, language } = useI18n();
+  const id = useId();
+  const feedbackId = `${id}-compression-feedback`;
+  const disabledReasonId = `${id}-compression-disabled-reason`;
   const [samples, setSamples] = useState<Samples>();
   const [status, setStatus] = useState<ContextUsageReading | null>(null);
   const [loading, setLoading] = useState(true);
@@ -125,6 +129,14 @@ export function ContextUsagePanel({
       compressionResult !== dismissedResult &&
       (compressionResult.kind !== 'completed' || !error),
   );
+  const disabledReason =
+    liveControls && !liveControls.compressing && !liveControls.canCompress
+      ? liveControls.disabledReason
+      : undefined;
+  const disabledReasonVisible = Boolean(disabledReason);
+  const disabledReasonText = disabledReason
+    ? t(contextCompressionDisabledReasonMessageKey(disabledReason))
+    : undefined;
 
   const compressingSession = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -304,31 +316,71 @@ export function ContextUsagePanel({
               liveControls?.compressing
                 ? undefined
                 : !liveControls?.canCompress
-                  ? t('contextUsage.compressUnavailable')
+                  ? (disabledReasonText ??
+                    t('contextUsage.compressUnavailable'))
                   : loading
                     ? t('common.loading')
                     : undefined
             }
           >
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!liveControls?.canCompress || loading}
-              onClick={() => void liveControls?.compress()}
-            >
-              {t(
-                liveControls?.compressing
-                  ? 'contextUsage.compressing'
-                  : 'contextUsage.compress',
-              )}
-            </Button>
+            {liveControls?.compressing ? (
+              liveControls.canCancel ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={Boolean(liveControls.cancelling)}
+                  onClick={() =>
+                    void (
+                      liveControls.cancel ?? liveControls.cancelCompress
+                    )?.()
+                  }
+                >
+                  {t(
+                    liveControls.cancelling
+                      ? 'contextCompressionUx.cancelling'
+                      : 'contextCompressionUx.cancel',
+                  )}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled
+                  aria-label={t('contextUsage.compressing')}
+                >
+                  <LoaderCircleIcon
+                    aria-hidden="true"
+                    className="size-3.5 animate-spin motion-reduce:animate-none"
+                  />
+                </Button>
+              )
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!liveControls?.canCompress || loading}
+                aria-describedby={
+                  disabledReasonVisible ? disabledReasonId : undefined
+                }
+                onClick={() => void liveControls?.compress()}
+              >
+                {t('contextUsage.compress')}
+              </Button>
+            )}
           </span>
         </div>
       </div>
-      {(liveControls?.compressing || showCompressionResult) && (
+      {(liveControls?.compressing ||
+        showCompressionResult ||
+        disabledReasonVisible) && (
         <ContextCompressionFeedback
+          id={feedbackId}
+          disabledReasonId={disabledReasonId}
           controls={liveControls}
+          showResult={showCompressionResult}
           className={styles.feedback}
         />
       )}

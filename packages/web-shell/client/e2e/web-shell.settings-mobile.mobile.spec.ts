@@ -120,11 +120,11 @@ const SETTINGS_FIXTURE: DaemonSettingDescriptor[] = [
     values: { effective: 50 },
   },
   {
-    key: 'experimental.unifiedAgentLoop',
+    key: 'experimental.streamingToolDispatch',
     type: 'boolean',
-    label: 'Unified Agent Loop',
+    label: 'Streaming Tool Dispatch',
     category: 'Experimental',
-    requiresRestart: true,
+    requiresRestart: false,
     default: false,
     values: { effective: false },
   },
@@ -337,7 +337,7 @@ test('mobile settings deep-link, category reorg, scroll-into-view, and Daemon cr
   await expect(daemonBtn).toHaveAttribute('aria-current', 'page');
 });
 
-test('mobile OutputLanguageCombobox portals outside scroll container and commits tapped option @smoke', async ({
+test('mobile OutputLanguageCombobox portals outside scroll container and commits tapped option', async ({
   page,
 }, testInfo) => {
   const daemon = await installSettingsScenario(page, testInfo);

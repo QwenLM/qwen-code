@@ -95,6 +95,11 @@ export interface ModelConfig {
   envKey?: string;
   /** API endpoint override */
   baseUrl?: string;
+  /**
+   * Optional provider-supplied health/metrics endpoint URL for authoritative
+   * speed, latency, and error status (fetched on demand by the daemon).
+   */
+  healthUrl?: string;
   /** Explicit model capabilities used for safe feature routing. */
   capabilities?: ModelCapabilities;
   /** Generation configuration (sampling parameters) */
@@ -115,6 +120,8 @@ export interface ModelConfig {
   supportsImageGeneration?: boolean;
   /** When true, this model only appears in the image generation model selector */
   imageOnly?: boolean;
+  videoOnly?: boolean;
+  videoProtocol?: 'dashscope-video' | 'openai-videos';
 }
 
 /**
@@ -192,6 +199,8 @@ export interface AvailableModel {
   supportsImageGeneration?: boolean;
   /** When true, this model only appears in the image generation model selector */
   imageOnly?: boolean;
+
+  videoProtocol?: ModelConfig['videoProtocol'];
 
   /** Whether this is a runtime model (not from modelProviders) */
   isRuntimeModel?: boolean;

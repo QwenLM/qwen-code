@@ -243,7 +243,7 @@ async function expectScrollableTranscript(page: Page) {
     });
 }
 
-test('Managed transcript matches composer edges across viewport widths @smoke', async ({
+test('Managed transcript matches composer edges across viewport widths', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1000, height: 800 });
@@ -278,6 +278,10 @@ test('Managed transcript matches composer edges across viewport widths @smoke', 
 test('Managed progress stays visible through a long transcript and live thought/tool events @smoke', async ({
   page,
 }, testInfo) => {
+  test.skip(
+    process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1',
+    'Dev-only ?managedProvider=java bootstrap; covered in dev-mode full E2E',
+  );
   const fixture = await installManagedScenario(page, testInfo);
   await expectScrollableTranscript(page);
   const composer = page
@@ -356,6 +360,10 @@ test('Managed progress stays visible through a long transcript and live thought/
 test('Managed tool details load only after expansion and remain readable after refresh @smoke', async ({
   page,
 }, testInfo) => {
+  test.skip(
+    process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1',
+    'Dev-only ?managedProvider=java bootstrap; covered in dev-mode full E2E',
+  );
   const fixture = await installManagedScenario(page, testInfo);
   fixture.toolDetails.set('item-saved-read', {
     input: { file_path: '/tmp/example.diff' },
@@ -414,21 +422,21 @@ test('Managed tool details load only after expansion and remain readable after r
     '[data-transcript-tool-call-id="p1:item-saved-shell"]',
   );
   const old = list.locator('[data-transcript-tool-call-id="p1:item-old-read"]');
-  await read.getByRole('button').first().click();
+  await read.getByRole('button', { expanded: false }).click();
   await expect(read).toContainText(
     'Hosted file tools require file_path relative',
   );
   expect(fixture.detailRequests).toEqual([
     { sessionId: SESSION_ID, itemId: 'item-saved-read' },
   ]);
-  await shell.getByRole('button').first().click();
+  await shell.getByRole('button', { expanded: false }).click();
   await expect(shell).toContainText("printf 'saved shell output'");
   await expect(shell).toContainText('saved shell output\nExit Code: 0');
   expect(fixture.detailRequests).toEqual([
     { sessionId: SESSION_ID, itemId: 'item-saved-read' },
     { sessionId: SESSION_ID, itemId: 'item-saved-shell' },
   ]);
-  await old.getByRole('button').first().click();
+  await old.getByRole('button', { expanded: false }).click();
   await expect(old).toContainText('Output is unavailable for this tool call.');
   await expect.poll(() => fixture.detailRequests.length).toBe(3);
   await testInfo.attach('managed-tool-details', {
@@ -440,7 +448,7 @@ test('Managed tool details load only after expansion and remain readable after r
   expect(fixture.errors).toEqual([]);
 });
 
-test('Managed MCP, write and other cards load saved details and explain missing data @smoke', async ({
+test('Managed MCP, write and other cards load saved details and explain missing data', async ({
   page,
 }, testInfo) => {
   const fixture = await installManagedScenario(page, testInfo);
@@ -489,12 +497,14 @@ test('Managed MCP, write and other cards load saved details and explain missing 
   expect(fixture.detailRequests).toEqual([]);
   const line = (item: string) =>
     list.locator(`[data-transcript-tool-call-id="p1:${item}"]`);
-  await line('item-saved-mcp').getByRole('button').first().click();
+  const detailToggle = (item: string) =>
+    line(item).locator('[role="button"][aria-expanded]');
+  await detailToggle('item-saved-mcp').click();
   await expect(line('item-saved-mcp')).toContainText('open pull requests');
   await expect(line('item-saved-mcp')).toContainText('pull request 17');
-  await line('item-saved-write').getByRole('button').first().click();
+  await detailToggle('item-saved-write').click();
   await expect(line('item-saved-write')).toContainText('drafted content');
-  await line('item-saved-fetch').getByRole('button').first().click();
+  await detailToggle('item-saved-fetch').click();
   await expect(line('item-saved-fetch')).toContainText(
     'Arguments are too large to show.',
   );
@@ -515,7 +525,7 @@ test('Managed MCP, write and other cards load saved details and explain missing 
     'item-saved-write',
     'item-saved-fetch',
   ]) {
-    const toggle = line(item).getByRole('button').first();
+    const toggle = detailToggle(item);
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await toggle.click();
@@ -533,7 +543,7 @@ test('Managed MCP, write and other cards load saved details and explain missing 
   await expect(groupButton).toHaveAttribute('aria-expanded', 'false');
   await groupButton.click();
   await expect(groupButton).toHaveAttribute('aria-expanded', 'true');
-  await line('item-saved-mcp').getByRole('button').first().click();
+  await detailToggle('item-saved-mcp').click();
   await expect(line('item-saved-mcp')).toContainText('pull request 17');
   expect(fixture.detailRequests).toEqual(
     ['item-saved-mcp', 'item-saved-write', 'item-saved-fetch'].map(
@@ -543,7 +553,7 @@ test('Managed MCP, write and other cards load saved details and explain missing 
   expect(fixture.errors).toEqual([]);
 });
 
-test('reopening a completed single-tool Managed card reuses its saved details @smoke', async ({
+test('reopening a completed single-tool Managed card reuses its saved details', async ({
   page,
 }, testInfo) => {
   const fixture = await installManagedScenario(page, testInfo);
@@ -598,7 +608,7 @@ for (const scenario of [
   { outcome: 'timed_out', exitCode: null, signal: 15, status: 'Timed out' },
   { outcome: 'cancelled', exitCode: null, signal: 15, status: 'Cancelled' },
 ] as const) {
-  test(`Managed saved structured Shell ${scenario.outcome} uses the shared result card @smoke`, async ({
+  test(`Managed saved structured Shell ${scenario.outcome} uses the shared result card`, async ({
     page,
   }, testInfo) => {
     const fixture = await installManagedScenario(page, testInfo);
@@ -678,7 +688,7 @@ for (const scenario of [
   });
 }
 
-test('Managed details distinguish saved empty output from unavailable output @smoke', async ({
+test('Managed details distinguish saved empty output from unavailable output', async ({
   page,
 }, testInfo) => {
   const fixture = await installManagedScenario(page, testInfo);
@@ -715,7 +725,7 @@ test('Managed details distinguish saved empty output from unavailable output @sm
   expect(fixture.errors).toEqual([]);
 });
 
-test('collapsing a Managed card cancels its pending detail read @smoke', async ({
+test('collapsing a Managed card cancels its pending detail read', async ({
   page,
 }, testInfo) => {
   const fixture = await installManagedScenario(page, testInfo);
@@ -780,7 +790,7 @@ test('collapsing a Managed card cancels its pending detail read @smoke', async (
   expect(fixture.errors).toEqual([]);
 });
 
-test('Managed cancellation waits for settlement before continuing the same session @smoke', async ({
+test('Managed cancellation waits for settlement before continuing the same session', async ({
   page,
 }, testInfo) => {
   const fixture = await installManagedScenario(page, testInfo);
@@ -834,7 +844,7 @@ test('Managed cancellation waits for settlement before continuing the same sessi
   expect(fixture.errors).toEqual([]);
 });
 
-test('a permanently failing pending create exposes a discard path @smoke', async ({
+test('a permanently failing pending create exposes a discard path', async ({
   page,
 }, testInfo) => {
   await installManagedScenario(page, testInfo);

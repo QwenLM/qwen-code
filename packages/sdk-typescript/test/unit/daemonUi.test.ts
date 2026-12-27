@@ -1455,7 +1455,6 @@ describe('daemon UI normalizer and transcript reducer', () => {
         command: 'ls',
         cwd: '/workspace/project',
       },
-      { type: 'user.text.delta', text: '$ ls' },
     ]);
     expect(outputEvents).toMatchObject([
       { type: 'user.shell.output', text: 'README.md\n' },
@@ -1468,12 +1467,12 @@ describe('daemon UI normalizer and transcript reducer', () => {
     );
 
     expect(state.blocks).toMatchObject([
-      { kind: 'user', text: '$ ls' },
       {
         kind: 'user_shell',
         text: 'README.md\n',
         command: 'ls',
         cwd: '/workspace/project',
+        status: 'running',
       },
     ]);
   });

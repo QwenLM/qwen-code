@@ -4069,6 +4069,21 @@ describe('loadUsageDashboard', () => {
     expect(cell?.cacheReadRate).toBeCloseTo(0.9, 6);
   });
 
+  it('clamps cache-read rates above 100% at every dashboard surface', async () => {
+    const now = Date.now();
+    seed([
+      rec({
+        sessionId: 'over',
+        timestamp: now,
+        model: { inputTokens: 100, cachedTokens: 150, totalTokens: 200 },
+      }),
+    ]);
+    const dash = await loadUsageDashboard();
+    expect(dash.summary.cacheReadRate).toBe(1);
+    expect(dash.models[0]!.cacheReadRate).toBe(1);
+    expect(dash.heatmap[dayKey(now)]?.cacheReadRate).toBe(1);
+  });
+
   it('deducts partial Gemini reasoning and cache-only live usage accurately', async () => {
     const now = Date.parse('2026-06-12T12:00:00.000Z');
     const day = dayKey(now);

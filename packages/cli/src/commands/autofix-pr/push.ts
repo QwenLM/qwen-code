@@ -32,9 +32,11 @@ import {
   type AutofixPrState,
 } from './state.js';
 import { resolveEffectiveMaxPushes } from './watch-profile.js';
-import { assertNoFixInFlight, readSnapshotRoundId } from './fix.js';
+import { assertNoFixInFlight, readRoundSnapshot } from './fix.js';
 import {
+  adoptableInCheckout,
   checkoutHoldsWork,
+  createdInCheckout,
   hasUncommittedChanges,
   isAncestor,
   networkGitEnv,
@@ -146,8 +148,16 @@ export function withLiveBase(
 
 export interface PushOutcome {
   pushed: boolean;
+  /** True when `--adopt` verified and recorded a commit already on the PR
+   * branch (pushed outside `autofix-pr push`, or after a timed-out push)
+   * without running `git push`. */
+  adopted?: true;
   /** What the skill does next when nothing was pushed. */
   action?: 'resync' | 'stop' | 'budget';
+  /** The `push --adopt` command this answer offers, set only where adoption
+   * can succeed: a refusal that spells `--adopt` is not an offer, and reading
+   * one out of `reason` prose sends the caller back into the same refusal. */
+  adoptCommand?: string;
   sha?: string;
   pushes?: number;
   maxPushes?: number;
@@ -257,6 +267,7 @@ export function runPush(
   task?: string,
   snapshotRound?: string,
   deadlineMs?: number,
+  adopt = false,
 ): PushOutcome {
   if (snapshotRound !== undefined && !SNAPSHOT_ROUND_RE.test(snapshotRound)) {
     throw new TypeError(
@@ -266,8 +277,20 @@ export function runPush(
   const root = resolveWatchRoot(prNumber);
   const paths = autofixPrPaths(root, prNumber);
   return withWatchLock(paths, prNumber, () =>
-    pushLocked(paths, prNumber, root, task, snapshotRound, deadlineMs),
+    pushLocked(paths, prNumber, root, task, snapshotRound, deadlineMs, adopt),
   );
+}
+
+function isCommitAncestor(
+  worktree: string,
+  ancestor: string,
+  descendant: string,
+): boolean {
+  try {
+    return isAncestor(worktree, ancestor, descendant);
+  } catch {
+    return false;
+  }
 }
 
 function pushLocked(
@@ -277,6 +300,7 @@ function pushLocked(
   task: string | undefined,
   snapshotRound: string | undefined,
   deadlineMs?: number,
+  adopt = false,
 ): PushOutcome {
   if (deadlineMs !== undefined && deadlineMs - Date.now() < PUSH_MIN_MS) {
     return { pushed: false, action: 'budget', reason: PUSH_BUDGET_REASON };
@@ -292,20 +316,21 @@ function pushLocked(
   // before any network call or `git push` (which may pause in a pre-push hook).
   // If omitted or already replaced by a newer snapshot, withhold `lastPush` so
   // neither round can mis-authorize review thread resolution.
-  const diskSnapshotRoundId = readSnapshotRoundId(paths, prNumber);
+  const roundSnap = readRoundSnapshot(paths, prNumber);
   const authorizedSnapshotRoundId =
     snapshotRound !== undefined &&
-    diskSnapshotRoundId !== null &&
-    diskSnapshotRoundId === snapshotRound
+    roundSnap.roundId !== null &&
+    roundSnap.roundId === snapshotRound
       ? snapshotRound
       : null;
   const worktree = paths.worktreePath;
+  const trustRoot = trustAnchor(state);
   requireWorktree(
     paths,
     prNumber,
     root,
     false,
-    trustAnchor(state),
+    trustRoot,
     state.inPlace === true,
   );
   // An in-place checkout holds the watch's own files under .qwen/tmp:
@@ -322,25 +347,125 @@ function pushLocked(
   }
   const head = git('-C', worktree, 'rev-parse', 'HEAD');
   const known = state.lastKnownHeadSha;
-  if (head === known) {
-    return { pushed: false, reason: 'nothing to push: HEAD is the PR head' };
-  }
-  if (!isAncestor(worktree, known, head)) {
-    throw new Error(
-      `HEAD ${head.slice(0, 12)} does not build on the PR head ${known.slice(0, 12)}; autofix never rewrites a PR's history. ` +
-        `Merge the PR head into the worktree instead of rebasing.`,
-    );
-  }
   const maxPushes = resolveEffectiveMaxPushes(state);
   const pushes = state.pushCount ?? 0;
-  if (pushes >= maxPushes) {
-    return {
-      pushed: false,
-      action: 'stop',
-      pushes,
-      maxPushes,
-      reason: `this watch has used its ${maxPushes} pushes`,
-    };
+
+  if (adopt) {
+    if (snapshotRound === undefined) {
+      return {
+        pushed: false,
+        reason:
+          '--adopt requires --snapshot-round <roundId> matching the active round snapshot',
+      };
+    }
+    if (authorizedSnapshotRoundId === null) {
+      return {
+        pushed: false,
+        reason:
+          'cannot adopt: --snapshot-round does not match the active round snapshot',
+      };
+    }
+    if (roundSnap.headSha === null || roundSnap.headSha === head) {
+      return {
+        pushed: false,
+        reason:
+          'cannot adopt: HEAD has not advanced past the round snapshot head',
+      };
+    }
+    if (!isCommitAncestor(worktree, roundSnap.headSha, head)) {
+      return {
+        pushed: false,
+        reason: `cannot adopt: HEAD ${head.slice(0, 12)} does not build on the round snapshot head ${roundSnap.headSha.slice(0, 12)}`,
+      };
+    }
+    if (head !== known && !isAncestor(worktree, known, head)) {
+      throw new Error(
+        `HEAD ${head.slice(0, 12)} does not build on the PR head ${known.slice(0, 12)}; autofix never rewrites a PR's history. ` +
+          `Merge the PR head into the worktree instead of rebasing.`,
+      );
+    }
+    const alreadyAdoptedThisRound =
+      state.pushedShas.includes(head) &&
+      state.lastPush?.sha === head &&
+      state.lastPush?.snapshotRoundId === authorizedSnapshotRoundId;
+    if (
+      head === known &&
+      state.alreadyOnRemoteSha !== head &&
+      !alreadyAdoptedThisRound
+    ) {
+      return {
+        pushed: false,
+        reason: `cannot adopt: HEAD ${head.slice(0, 12)} was not already in this checkout when synced from the remote`,
+      };
+    }
+    // Presence is not origin: a checkout another client moved onto someone
+    // else's push — an IDE's pull, a second session, the user's own `git
+    // pull` — satisfies the ancestry and remote checks above just as this
+    // round's own commit does, and adopting it would let `reply` resolve
+    // review threads on work this round never did. Authorship of the head
+    // itself is asked of the reflog, the one witness that tells the two apart;
+    // a range that only has to hold one local commit also holds the foreign
+    // revert pushed on top of it. Dated to this round, since an earlier
+    // round's own commit is a descendant of this snapshot head too and sits in
+    // the reflog for as long as the checkout lives.
+    if (
+      !createdInCheckout(worktree, roundSnap.headSha, head, roundSnap.readAt)
+    ) {
+      return {
+        pushed: false,
+        reason: `cannot adopt: HEAD ${head.slice(0, 12)} was not created in this checkout in this round, so it is not this round's work`,
+      };
+    }
+  } else {
+    if (head === known) {
+      if (
+        state.alreadyOnRemoteSha === head &&
+        roundSnap.headSha !== null &&
+        roundSnap.headSha !== head &&
+        roundSnap.roundId !== null &&
+        // `alreadyOnRemoteSha` is presence: name the recovery command only
+        // when this checkout could actually run it.
+        adoptableInCheckout(
+          paths,
+          state,
+          roundSnap.headSha,
+          head,
+          roundSnap.readAt,
+        )
+      ) {
+        // The command names the active round's id, which a superseded caller
+        // would then adopt this head under: a round that did not produce the
+        // commit must not be the one authorized to resolve threads on it.
+        if (snapshotRound !== undefined && authorizedSnapshotRoundId === null) {
+          return {
+            pushed: false,
+            reason: `nothing to push: HEAD is already on the PR (pushed outside autofix-pr), but --snapshot-round ${snapshotRound} is superseded by the active round snapshot ${roundSnap.roundId}, and only the round that produced a commit may adopt it: take a fresh snapshot and let that round push its own fix`,
+          };
+        }
+        const adoptCommand = `qwen autofix-pr push ${prNumber} --adopt --snapshot-round ${roundSnap.roundId}`;
+        return {
+          pushed: false,
+          adoptCommand,
+          reason: `nothing to push: HEAD is already on the PR (pushed outside autofix-pr); run \`${adoptCommand}\` to adopt it for thread resolution`,
+        };
+      }
+      return { pushed: false, reason: 'nothing to push: HEAD is the PR head' };
+    }
+    if (!isAncestor(worktree, known, head)) {
+      throw new Error(
+        `HEAD ${head.slice(0, 12)} does not build on the PR head ${known.slice(0, 12)}; autofix never rewrites a PR's history. ` +
+          `Merge the PR head into the worktree instead of rebasing.`,
+      );
+    }
+    if (pushes >= maxPushes) {
+      return {
+        pushed: false,
+        action: 'stop',
+        pushes,
+        maxPushes,
+        reason: `this watch has used its ${maxPushes} pushes`,
+      };
+    }
   }
 
   const live = liveDestination(state, prNumber);
@@ -372,10 +497,57 @@ function pushLocked(
     }
   }
 
+  const remote = remoteHead(worktree, state.pushTarget, state.headRefName);
+  if (adopt) {
+    if (remote === undefined) {
+      return {
+        pushed: false,
+        reason: `cannot adopt: failed to verify the remote PR head for ${state.headRefName}`,
+      };
+    }
+    if (remote !== head) {
+      if (head !== known && remote === known) {
+        return {
+          pushed: false,
+          // Naming the round id this call already validated: the push it
+          // recommends records `lastPush` only when it carries one, and
+          // without it `reply` would keep refusing to resolve.
+          reason: `cannot adopt: HEAD ${head.slice(0, 12)} is not on the PR branch yet; run \`qwen autofix-pr push ${prNumber} --snapshot-round ${authorizedSnapshotRoundId}\` without --adopt`,
+        };
+      }
+      return {
+        pushed: false,
+        action: 'resync',
+        reason: `the PR head is ${remote ? remote.slice(0, 12) : 'missing'}, not ${head.slice(0, 12)}`,
+      };
+    }
+    const {
+      lastPush: _prevPush,
+      alreadyOnRemoteSha: _prevAdopted,
+      ...baseState
+    } = current;
+    const pushedShas = state.pushedShas.includes(head)
+      ? state.pushedShas
+      : [...state.pushedShas, head];
+    writeState(paths.statePath, {
+      ...baseState,
+      lastKnownHeadSha: head,
+      pushedShas,
+      lastPush: { sha: head, snapshotRoundId: authorizedSnapshotRoundId! },
+    });
+    return {
+      pushed: false,
+      adopted: true,
+      sha: head,
+      pushes,
+      maxPushes,
+    };
+  }
+
   // A commit the remote holds already was not pushed by this watch — the
   // worktree was moved onto someone else's push — so it is adopted through
   // `sync`, never recorded as a push (git would answer it "up to date").
-  if (remoteHead(worktree, state.pushTarget, state.headRefName) === head) {
+  if (remote === head) {
     return {
       pushed: false,
       action: 'resync',
@@ -431,7 +603,11 @@ function pushLocked(
     );
   }
 
-  const { lastPush: _prevPush, ...baseState } = current;
+  const {
+    lastPush: _prevPush,
+    alreadyOnRemoteSha: _prevAdopted,
+    ...baseState
+  } = current;
   writeState(paths.statePath, {
     ...baseState,
     activity: appendActivity(current.activity, 'pushed'),
@@ -467,6 +643,12 @@ export const pushCommand: CommandModule = {
         requiresArg: true,
         describe:
           'Round id from the initiating snapshot; required to authorize review thread resolution',
+      })
+      .option('adopt', {
+        type: 'boolean',
+        default: false,
+        describe:
+          'Adopt a commit already pushed to the PR branch outside autofix-pr (requires --snapshot-round matching the active round snapshot; fails closed)',
       }),
   handler: (argv) => {
     const snapshotRound =
@@ -474,7 +656,15 @@ export const pushCommand: CommandModule = {
         ? argv['snapshot-round']
         : undefined;
     writeStdoutLine(
-      JSON.stringify(runPush(Number(argv['pr']), taskArg(argv), snapshotRound)),
+      JSON.stringify(
+        runPush(
+          Number(argv['pr']),
+          taskArg(argv),
+          snapshotRound,
+          undefined,
+          Boolean(argv['adopt']),
+        ),
+      ),
     );
   },
 };

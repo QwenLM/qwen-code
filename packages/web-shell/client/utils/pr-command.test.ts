@@ -228,10 +228,19 @@ function createHarness(opts?: {
   const updateSessionMetadata = vi.fn(
     async (
       sessionId: string,
-      body: { pr?: { number: number; url: string; state?: string } },
+      body: {
+        pr?: { number: number; url: string; state?: string };
+        unbindPr?: { number: number; url?: string };
+      },
     ) => ({
       sessionId,
-      prs: body.pr ? [body.pr as DaemonSessionPrInfo] : [],
+      prs: body.pr
+        ? [body.pr as DaemonSessionPrInfo]
+        : body.unbindPr
+          ? (opts?.prs ?? []).filter(
+              (entry) => entry.number !== body.unbindPr!.number,
+            )
+          : [],
     }),
   );
   const workspaceByCwd = vi.fn(() => ({
@@ -242,10 +251,19 @@ function createHarness(opts?: {
   const legacyUpdateSessionMetadata = vi.fn(
     async (
       sessionId: string,
-      body: { pr?: { number: number; url: string; state?: string } },
+      body: {
+        pr?: { number: number; url: string; state?: string };
+        unbindPr?: { number: number; url?: string };
+      },
     ) => ({
       sessionId,
-      prs: body.pr ? [body.pr as DaemonSessionPrInfo] : [],
+      prs: body.pr
+        ? [body.pr as DaemonSessionPrInfo]
+        : body.unbindPr
+          ? (opts?.prs ?? []).filter(
+              (entry) => entry.number !== body.unbindPr!.number,
+            )
+          : [],
     }),
   );
   const client = {
@@ -258,6 +276,7 @@ function createHarness(opts?: {
       'workspace_qualified_rest_core',
       'workspace_github_pr_resolve',
       'workspace_github_prs',
+      'session_pr_unbind',
     ],
   );
   return {
@@ -302,7 +321,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(res.message).toBe(
-      'Bound PRs: #10 (open), #20 (merged), #30\nUsage: /pr <number | url>',
+      'Bound PRs: #10 (open), #20 (merged), #30\nUsage: /pr [number | url | ~number | unbind <number | url>]',
     );
     expect(h.sessionStatus).toHaveBeenCalledWith('sess-1', 'cli-1');
     expect(h.workspaceByCwd).not.toHaveBeenCalled();
@@ -320,7 +339,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(resEmpty.message).toBe(
-      'No PRs bound to this session.\nUsage: /pr <number | url>',
+      'No PRs bound to this session.\nUsage: /pr [number | url | ~number | unbind <number | url>]',
     );
 
     const broken = createHarness({ statusError: new Error('disk fail') });
@@ -333,7 +352,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(resErr.message).toBe(
-      'Could not read the PR bindings for this session.\nUsage: /pr <number | url>',
+      'Could not read the PR bindings for this session.\nUsage: /pr [number | url | ~number | unbind <number | url>]',
     );
 
     const corrupt = createHarness();
@@ -350,7 +369,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(resCorrupt.message).toBe(
-      'Could not read the PR bindings for this session.\nUsage: /pr <number | url>',
+      'Could not read the PR bindings for this session.\nUsage: /pr [number | url | ~number | unbind <number | url>]',
     );
 
     // Explicit `/pr <number | url>` recovers a corrupt sidecar (matching CLI
@@ -474,7 +493,9 @@ describe('executeDirectPrCommand', () => {
       capabilities: h.capabilities,
       t,
     });
-    expect(res.message).toBe('Invalid PR reference. Usage: /pr <number | url>');
+    expect(res.message).toBe(
+      'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+    );
     expect(h.sessionStatus).not.toHaveBeenCalled();
     expect(h.workspaceByCwd).not.toHaveBeenCalled();
     expect(h.updateSessionMetadata).not.toHaveBeenCalled();

@@ -15,6 +15,11 @@
   cursor: default;
 }
 
+.searchPanel[data-open-below] {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
 .searchBar {
   display: flex;
   align-items: center;

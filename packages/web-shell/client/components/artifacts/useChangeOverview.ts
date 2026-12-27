@@ -6,6 +6,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
+import { fetchSessionStatusDeduped } from '../../daemon/session/in-flight-dedup.js';
 import {
   buildCommitFallbackUnits,
   commitFallbackRange,
@@ -27,6 +28,8 @@ export interface ChangeOverviewState {
   units: ChangeOverviewUnit[];
   /** True when the commit-fallback window is capped and older commits exist. */
   commitsTruncated: boolean;
+  /** Resolved git directory (session worktree path when active, else workspaceCwd). */
+  gitCwd?: string;
 }
 
 /**
@@ -39,7 +42,8 @@ export interface ChangeOverviewState {
 export function useChangeOverview(
   workspaceCwd: string,
   sessionId?: string,
-): ChangeOverviewState & { refresh: () => void } {
+  enabled = true,
+): ChangeOverviewState & { refresh: () => void; refreshGeneration: number } {
   const { client, capabilities } = useWorkspace();
   const prFilesSupported =
     capabilities?.features?.includes('workspace_github_pr_files') === true;
@@ -50,13 +54,24 @@ export function useChangeOverview(
   const [state, setState] = useState<ChangeOverviewState>({
     gitAvailable: true,
     loadFailed: false,
-    loading: true,
+    loading: enabled && Boolean(workspaceCwd),
     units: [],
     commitsTruncated: false,
+    gitCwd: undefined,
   });
 
   useEffect(() => {
-    if (!workspaceCwd) return;
+    if (!enabled || !workspaceCwd) {
+      setState({
+        gitAvailable: true,
+        loadFailed: false,
+        loading: false,
+        units: [],
+        commitsTruncated: false,
+        gitCwd: undefined,
+      });
+      return;
+    }
     let active = true;
     setState((current) => ({ ...current, loading: true }));
 
@@ -72,7 +87,7 @@ export function useChangeOverview(
       if (sessionId) {
         let summary: DaemonSessionSummary | undefined;
         try {
-          summary = await client.sessionStatus(sessionId);
+          summary = await fetchSessionStatusDeduped(client, sessionId);
         } catch {
           // A rejected summary must not silently repoint a worktree session at
           // the primary checkout and present that as the session's own work;
@@ -84,6 +99,7 @@ export function useChangeOverview(
               loading: false,
               units: [],
               commitsTruncated: false,
+              gitCwd: undefined,
             });
           }
           return;
@@ -127,16 +143,38 @@ export function useChangeOverview(
           loading: false,
           units: [],
           commitsTruncated: false,
+          gitCwd: undefined,
         });
         return;
       }
       if (diff.available === false) {
+        // `available: false` covers both a non-repo and a repo in a
+        // transient git operation (merge/rebase, unborn HEAD). Probe git
+        // status once so only a confirmed non-repo loses the retry/Refresh
+        // entry; an in-progress operation stays retryable and can fall back
+        // to Turn while keeping Refresh reachable.
+        const gitStatus = await ws
+          .workspaceGit({ cwd: gitCwd, sessionId })
+          .catch(() => undefined);
+        if (!active) return;
+        if (gitStatus && gitStatus.branch === null && !gitStatus.operation) {
+          setState({
+            gitAvailable: false,
+            loadFailed: false,
+            loading: false,
+            units: [],
+            commitsTruncated: false,
+            gitCwd: undefined,
+          });
+          return;
+        }
         setState({
-          gitAvailable: false,
-          loadFailed: false,
+          gitAvailable: true,
+          loadFailed: true,
           loading: false,
           units: [],
           commitsTruncated: false,
+          gitCwd: undefined,
         });
         return;
       }
@@ -147,9 +185,12 @@ export function useChangeOverview(
           id: 'uncommitted',
           files: diff.files.map((file) => ({
             path: file.path,
+            ...(file.oldPath ? { oldPath: file.oldPath } : {}),
             additions: file.added ?? 0,
             deletions: file.removed ?? 0,
             isBinary: file.isBinary,
+            ...(file.isUntracked ? { isUntracked: true } : {}),
+            ...(file.isDeleted ? { isDeleted: true } : {}),
           })),
           additions: diff.linesAdded,
           deletions: diff.linesRemoved,
@@ -320,6 +361,7 @@ export function useChangeOverview(
               loading: false,
               units: [],
               commitsTruncated: false,
+              gitCwd: undefined,
             });
             return;
           }
@@ -356,6 +398,7 @@ export function useChangeOverview(
                 loading: false,
                 units: [],
                 commitsTruncated: false,
+                gitCwd: undefined,
               });
               return;
             }
@@ -370,6 +413,7 @@ export function useChangeOverview(
         loading: false,
         units,
         commitsTruncated,
+        gitCwd,
       });
     })().catch(() => {
       if (active) {
@@ -379,6 +423,7 @@ export function useChangeOverview(
           loading: false,
           units: [],
           commitsTruncated: false,
+          gitCwd: undefined,
         });
       }
     });
@@ -390,10 +435,14 @@ export function useChangeOverview(
     client,
     workspaceCwd,
     sessionId,
+    enabled,
     prFilesSupported,
     excludeRefsSupported,
     refreshKey,
   ]);
 
-  return useMemo(() => ({ ...state, refresh }), [state, refresh]);
+  return useMemo(
+    () => ({ ...state, refresh, refreshGeneration: refreshKey }),
+    [state, refresh, refreshKey],
+  );
 }

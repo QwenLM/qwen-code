@@ -30,6 +30,7 @@ import {
   matchesAnyServerPattern,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
 import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import type { DiscoveredMCPPrompt } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
@@ -388,8 +389,12 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
 
     try {
       setIsLoading(true);
-      const tokenStorage = new MCPOAuthTokenStorage();
-      await tokenStorage.deleteCredentials(selectedServer.name);
+      const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+      await authProvider.revokeAndClearCredentials(
+        selectedServer.name,
+        selectedServer.config.oauth,
+        selectedServer.config.httpUrl || selectedServer.config.url,
+      );
       debugLogger.info(
         `Cleared OAuth tokens for server '${selectedServer.name}'`,
       );

@@ -132,22 +132,31 @@ afterEach(() => {
 });
 
 describe('WorkspaceSection optimistic creations', () => {
-  it('keeps an allocated creation row visible when the catalog load fails', async () => {
-    const cwd = '/tmp/creations-error';
-    const client = makeClient(vi.fn().mockRejectedValue(new Error('boom')));
-    const session: DaemonSessionSummary = {
-      sessionId: 'opt-1',
-      workspaceCwd: cwd,
-      displayName: 'Optimistic row',
-      createdAt: new Date().toISOString(),
-    };
-    renderSection(cwd, client, makeCreations(client, cwd, session));
-    await flush();
-    await flush();
+  it.each([
+    ['fails', vi.fn().mockRejectedValue(new Error('boom')), 'Load failed'],
+    ['is unresolved', vi.fn(() => new Promise(() => {})), undefined],
+  ] as const)(
+    'keeps an allocated creation row visible when the catalog load %s',
+    async (_name, list, errorLabel) => {
+      const cwd = '/tmp/creations-state';
+      const client = makeClient(list);
+      const session: DaemonSessionSummary = {
+        sessionId: 'opt-state',
+        workspaceCwd: cwd,
+        displayName: 'Optimistic row',
+        createdAt: new Date().toISOString(),
+      };
+      renderSection(cwd, client, makeCreations(client, cwd, session));
+      await flush();
+      await flush();
 
-    expect(container.textContent).toContain('Load failed');
-    expect(container.textContent).toContain('Optimistic row');
-  });
+      if (errorLabel) expect(container.textContent).toContain(errorLabel);
+      expect(container.textContent).toContain('Optimistic row');
+      expect(
+        container.querySelector('[data-web-shell-workspace-sessions-loading]'),
+      ).toBeNull();
+    },
+  );
 
   it('shows a creating placeholder without the empty label before allocation', async () => {
     const cwd = '/tmp/creations-pending';

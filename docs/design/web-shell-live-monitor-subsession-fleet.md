@@ -2,7 +2,10 @@
 
 [English](web-shell-live-monitor-subsession-fleet.md) | [简体中文](web-shell-live-monitor-subsession-fleet.zh-CN.md)
 
-Status: Proposed / Implementing
+Status: Partially superseded (2026-12-16) — the sidebar Live Monitor entry and
+standalone monitor page were retired; the monitor wall now lives inside Session
+Overview as a view switch. See
+[Web Shell Overview Monitor View](web-shell-overview-monitor-view.md).
 Date: 2026-12-14
 
 ## Problem Statement
@@ -43,9 +46,11 @@ Web Shell surfaces leave two blind spots:
   (`completed / running / waiting / failed`), status filters, optional branch
   and PR quick signals resolved from already-cached catalog summaries (zero
   extra HTTP fetches), inline jump, and inline stop for local running children.
-- Add a lightweight, collapsible top banner/badge (`SubSessionFleetBanner`) in
-  active parent chat views whenever the session owns 2 or more sub-sessions with
-  running, waiting, or failed work.
+- Unify active sub-session fleet progress and quick actions into the bottom
+  composer task chip row (`ComposerTaskChips`) whenever the session owns 2 or
+  more sub-sessions with running, waiting, or failed work, avoiding a separate
+  top banner that duplicates the bottom session chip and consumes vertical
+  transcript space on mobile.
 - Stay strictly frontend-only (`packages/web-shell`) and strictly orthogonal to
   concurrent slices and in-flight PRs.
 
@@ -53,9 +58,11 @@ Web Shell surfaces leave two blind spots:
 
 - **No backend or SDK changes**: `packages/cli/**` and
   `packages/sdk-typescript/**` are untouched.
-- **No modifications to orthogonal UI files**: `SplitView.tsx`,
-  `SessionOverviewPanel.tsx`, `SessionPrHeaderStatus.tsx`,
-  `GitWorktreesDialog.tsx`, and `DaemonStatus*.tsx` are untouched.
+- **No modifications to orthogonal UI files** (original 2026-12-14 slice):
+  `SplitView.tsx`, `SessionOverviewPanel.tsx`, `SessionPrHeaderStatus.tsx`,
+  `GitWorktreesDialog.tsx`, and `DaemonStatus*.tsx` were untouched. The
+  2026-12-16 follow-up intentionally embeds the monitor wall in Session Overview
+  and removes the top-level entry; see the linked design.
 - **No new SSE streams**: `LiveMonitorGrid` never opens `subscribeEvents` or
   mounts `DaemonSessionProvider` per card.
 - **Remote linked-daemon child stop**: `POST /session/:id/cancel` routes only to
@@ -74,21 +81,20 @@ Web Shell surfaces leave two blind spots:
 
 #### Data Sources & Zero-SSE Coordination
 
-- Extend `useAppWorkspaceLiveState` so `overviewOpen` is true for both
-  `activePanel === 'sessions'` and `activePanel === 'monitor'`. When the monitor
-  wall opens, the existing app-level batched `live-state` coordinator covers all
-  pollable trusted workspaces on the first commit without duplicate polling.
-- `LiveMonitorGrid` reads session lists through the shared `useScopedSessions`
-  and `useOtherWorkspaceSessions` hooks (backed by `session-catalog-store`) plus
-  standalone sessions when `!workspaceCwd` and `STANDALONE_SESSIONS_CAPABILITY`
-  is advertised.
-- When `workspaceCwd` is locked by an embedded host, the monitor wall restricts
-  both workspace catalog queries and standalone visibility to that workspace.
-- Cross-workspace fan-out `loading` and `notReadyCwds` are treated as an
-  incomplete catalog (skeletons or a load-error alert instead of a false empty
-  state). Standalone polling logs non-availability errors via `console.warn`,
-  keeps pages already collected before a mid-pagination failure, and clears
-  stale standalone cards when the capability or daemon availability disappears.
+- **Superseded entry/data ownership (2026-12-16)**: the standalone
+  `activePanel === 'monitor'` page and sidebar `liveMonitor` primary nav entry
+  were retired. `useAppWorkspaceLiveState` now enables `overviewOpen` only for
+  `sessions` and `event-inbox`; monitor cards are embedded inside
+  `SessionOverviewPanel` and reuse its loaded workspace/standalone sessions,
+  search query, refresh, and live-state coverage. `LiveMonitorGrid` is now a
+  controlled presentation component with no self-fetching hooks.
+- The original slice extended `useAppWorkspaceLiveState` so `overviewOpen` was
+  true for `activePanel === 'sessions'` and `activePanel === 'monitor'`, and
+  had `LiveMonitorGrid` read `useScopedSessions`,
+  `useOtherWorkspaceSessions`, and standalone sessions directly. Session
+  Overview's own catalog and standalone polling now supply that data for the
+  embedded cards view, keeping app-level live-state coverage through the
+  `sessions` arm without duplicate polling.
 
 #### Pure Model (`live-monitor-model.ts`)
 
@@ -152,11 +158,11 @@ Web Shell surfaces leave two blind spots:
   `session-catalog-store` for matching `workspaceCwd + sessionId` (zero extra
   network calls) to surface `gitBranch` and `prSignal`.
 - Computes aggregate counts (`total`, `completed`, `running`, `waiting`,
-  `failed`, `cancelled`) and `shouldShowBanner = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`.
+  `failed`, `cancelled`) and `shouldShowFleetChip = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`.
 - Preserves input ordering within the same priority bucket so existing
   `EnvironmentPanel` contracts remain intact.
 
-#### Panel & Banner (`SubSessionFleetPanel.tsx`, `SubSessionFleetBanner.tsx`)
+#### Panel & Bottom Composer Fleet Surface (`SubSessionFleetPanel.tsx`, `ComposerTaskChips.tsx`)
 
 - `EnvironmentPanel.tsx` delegates its `subSessions` section body to
   `SubSessionFleetPanel`.
@@ -168,11 +174,17 @@ Web Shell surfaces leave two blind spots:
   optional branch/PR quick signals, and renders a sibling inline stop button
   (never nested inside the opener button) for local running/waiting launches
   (`!task.daemonLink`).
-- `SubSessionFleetBanner` renders above the active chat body when
-  `shouldShowBanner` is true. It shows aggregate progress and counts, lets the
-  user collapse to a compact badge or expand an inline quick-jump/stop list on
-  desktop and mobile, and provides a one-tap button to open the full right
-  environment panel.
+- Instead of mounting a separate top banner above the transcript, `ComposerTaskChips`
+  upgrades its bottom `session` chip into a compact sub-session fleet chip
+  whenever `shouldShowFleetChip` is true (showing waiting, running, or failed counts
+  alongside `(completed/total)` progress). Expanding the chip opens the shared
+  popover above the composer with a segmented progress bar, priority-sorted rows
+  (location tag, PR quick signal, inline stop for local running/waiting launches),
+  and a one-tap `Fleet panel` button to open the full right environment panel.
+- The chip and popover progress counts stay sub-session-only; waiting
+  managed-host runs are appended as a separate `N runs waiting` attention suffix
+  in the chip label, chip tooltip, popover header, and progressbar aria-label.
+  They no longer suppress the sub-session failed count or failed styling.
 
 ### 3. Independent i18n Module & Transcript Bundle Protection
 
@@ -187,14 +199,17 @@ Web Shell surfaces leave two blind spots:
 
 ## Design Decisions & Rationale
 
-1. **Sidebar entry in `primaryNav` (`liveMonitor`)**: Placing the monitor wall
-   in `WebShellSidebar`'s `primaryNavEntries` surfaces it consistently across
-   desktop single-column, desktop rail, and mobile navigation sheet with minimal
-   diff (≤ 15 lines in `WebShellSidebar.tsx`).
-2. **Host live-state delegation via `useAppWorkspaceLiveState`**: Extending the
-   existing `overviewOpen` predicate to include `activePanel === 'monitor'`
-   guarantees zero duplicate live-state polling and eliminates extra callback
-   plumbing in `App.tsx`.
+1. **Sidebar entry in `primaryNav` (`liveMonitor`) — superseded 2026-12-16**:
+   The top-level entry was later retired and the monitor wall moved into
+   Session Overview's top toolbar as a List / Monitor cards view switch. See
+   [Web Shell Overview Monitor View](web-shell-overview-monitor-view.md). The
+   original entry surfaced the wall consistently across desktop single-column,
+   desktop rail, and mobile navigation sheet with a minimal sidebar diff.
+2. **Host live-state delegation via `useAppWorkspaceLiveState`**: The original
+   slice extended `overviewOpen` to include `activePanel === 'monitor'`. The
+   follow-up keeps app live-state coverage through the `sessions` arm only,
+   since monitor cards now render inside Session Overview; the retired
+   `'monitor'` panel id no longer activates it.
 3. **Catalog peek for sub-session PR/branch enrichment**: Peeking cached pages
    from `session-catalog-store` avoids launching per-child REST calls while
    still showing live branch and PR signals whenever the workspace catalog is
@@ -220,7 +235,7 @@ Web Shell surfaces leave two blind spots:
 - **Test file size gate (> 1000 lines warning / > 2500 lines block)**: Split
   unit and DOM tests into focused topic files (`live-monitor-model.test.ts`,
   `LiveMonitorGrid.test.tsx`, `sub-session-fleet-model.test.ts`,
-  `SubSessionFleetPanel.test.tsx`, `SubSessionFleetBanner.test.tsx`,
+  `SubSessionFleetPanel.test.tsx`, `ComposerTaskChips.fleet.test.tsx`,
   `monitor-messages.test.ts`), each well under 1000 lines.
 
 ## Validation Plan & Acceptance Criteria
@@ -232,16 +247,18 @@ Web Shell surfaces leave two blind spots:
      subscription (`subscribeEvents` call count === 0), priority ordering, view
      switching, inline cancel, lineage focus, split handoff (≤ 6), and
      non-English (`zh-CN`) rendering.
-   - `SubSessionFleetPanel` & `SubSessionFleetBanner`: progress bar counts,
+   - `SubSessionFleetPanel` & `ComposerTaskChips` fleet mode: progress bar counts,
      status filters, branch/PR display, inline jump & cancel, remote
-     `daemonLink` cancel omission, collapsible banner toggling, and preserved
-     `EnvironmentPanel` regression suite.
+     `daemonLink` cancel omission, bottom chip progress/state rendering and
+     popover toggling, and preserved `EnvironmentPanel` regression suite.
    - `monitor-messages`: exact key parity across all 5 locales, non-English
      translation checks, English singular counts, `zh-TW` glyph gate, transcript
      stub parity, and pinned `TRANSCRIPT_STUBS` registration.
-   - Wiring companion suites cover the sidebar `liveMonitor` entry gate, the
-     `useAppWorkspaceLiveState` monitor arm, the App monitor panel/banner mounts,
-     and the `useEnvironmentSubSessions` catalog subscription and cancel flow.
+   - Wiring companion suites cover the retired sidebar `liveMonitor` entry
+     absence, the `useAppWorkspaceLiveState` session arm, and the embedded
+     Session Overview cards view (the original App monitor panel was retired);
+     the sub-session fleet panel's `useEnvironmentSubSessions` catalog
+     subscription and cancel flow remain unchanged.
 2. **Build, lint, typecheck, and repository gates**:
    - `npm run build` and `npm run typecheck`
    - `packages/web-shell` lint, format, and `build-artifact` / `i18n` checks

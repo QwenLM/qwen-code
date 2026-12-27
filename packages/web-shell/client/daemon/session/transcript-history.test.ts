@@ -56,18 +56,18 @@ describe('transcript history prefetch', () => {
       const { session, history, page, raw, read, hydrate } = setup();
       const gate = Promise.withResolvers<DaemonSessionTranscriptPage>();
       raw.mockReturnValueOnce(gate.promise);
-      prefetchHistoryPage(session, history, 0, 40, 'summary');
+      prefetchHistoryPage(session, history, 0, 100, 'summary');
       if (state === 'ready') gate.resolve(page);
       await Promise.resolve();
       expect(raw).toHaveBeenCalledWith('chat', {
         beforeRecordId: 'recent',
         clientId: 'client',
         compactedReplayMode: 'summary',
-        limit: 40,
+        limit: 100,
       });
       expect(read).not.toHaveBeenCalled();
       expect(hydrate).not.toHaveBeenCalled();
-      const result = readHistoryPage(session, history, 0, 40, 'summary');
+      const result = readHistoryPage(session, history, 0, 100, 'summary');
       gate.resolve(page);
       await expect(result).resolves.toEqual(page);
       expect(raw).toHaveBeenCalledTimes(1);
@@ -83,12 +83,12 @@ describe('transcript history prefetch', () => {
       else if (state === 'partial')
         raw.mockResolvedValueOnce({ ...page, partial: true });
       else raw.mockResolvedValueOnce({ ...page, replayError: 'incomplete' });
-      prefetchHistoryPage(session, history, 0, 40, 'full');
+      prefetchHistoryPage(session, history, 0, 100, 'full');
       await Promise.resolve();
       expect(raw).toHaveBeenCalledTimes(1);
       expect(hydrate).not.toHaveBeenCalled();
       await expect(
-        readHistoryPage(session, history, 0, 40, 'full'),
+        readHistoryPage(session, history, 0, 100, 'full'),
       ).resolves.toEqual(page);
       expect(read).toHaveBeenCalledOnce();
       expect(raw).toHaveBeenCalledTimes(2);
@@ -104,15 +104,15 @@ describe('transcript history prefetch', () => {
     { sessionId: 'other' },
   ])('does not prefetch for %o', (changes) => {
     const { session, history, raw } = setup();
-    prefetchHistoryPage(session, { ...history, ...changes }, 0, 40, 'full');
+    prefetchHistoryPage(session, { ...history, ...changes }, 0, 100, 'full');
     expect(raw).not.toHaveBeenCalled();
   });
 
-  it.each([25, 40])(
+  it.each([40, 100])(
     'keeps on-demand paging for a custom size or older SDK (%i)',
     async (size) => {
       const { session, history, raw, read, page } = setup();
-      if (size === 40) {
+      if (size === 100) {
         Object.defineProperty(session, 'hydrateTranscriptPage', {
           value: undefined,
         });
@@ -130,8 +130,8 @@ describe('transcript history prefetch', () => {
   );
 
   it.each([
-    [40, 232],
-    [25, 25],
+    [100, 220],
+    [40, 40],
   ])(
     'restores a saved position with page size %i using limit %i',
     async (size, limit) => {
@@ -148,23 +148,23 @@ describe('transcript history prefetch', () => {
 
   it('reuses the same request until the pagination key changes', () => {
     const { session, history, raw } = setup();
-    prefetchHistoryPage(session, history, 0, 40, 'full');
-    prefetchHistoryPage(session, history, 0, 40, 'full');
+    prefetchHistoryPage(session, history, 0, 100, 'full');
+    prefetchHistoryPage(session, history, 0, 100, 'full');
     expect(raw).toHaveBeenCalledTimes(1);
-    prefetchHistoryPage(session, history, 1, 40, 'full');
+    prefetchHistoryPage(session, history, 1, 100, 'full');
     expect(raw).toHaveBeenCalledTimes(2);
   });
 
   it('reads the new boundary after a trim and ignores the old request', async () => {
     const { session, history, raw } = setup();
-    prefetchHistoryPage(session, history, 0, 40, 'full');
+    prefetchHistoryPage(session, history, 0, 100, 'full');
     history.beforeRecordId = 'retained';
-    await readHistoryPage(session, history, 1, 40, 'full');
+    await readHistoryPage(session, history, 1, 100, 'full');
     expect(raw).toHaveBeenCalledTimes(2);
     expect(raw).toHaveBeenLastCalledWith('chat', {
       beforeRecordId: 'retained',
       clientId: 'client',
-      limit: 40,
+      limit: 100,
     });
   });
 });

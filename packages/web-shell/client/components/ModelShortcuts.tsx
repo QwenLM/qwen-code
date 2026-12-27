@@ -1,6 +1,8 @@
-import { Clock3, Star } from 'lucide-react';
-import { Fragment, type ReactNode } from 'react';
+import { Star } from 'lucide-react';
+import { Fragment, useContext, type ReactNode } from 'react';
 import { useI18n } from '../i18n';
+import { ModelChannelsEnabledContext } from '../ModelChannelsEnabledContext';
+import { channelAliasFor, validChannelKey } from '../utils/model-channel';
 import type { ModelShortcutItem } from './model-shortcuts';
 import { Button } from './ui/button';
 import styles from './ChatEditor.module.css';
@@ -17,13 +19,20 @@ export function ModelShortcutRow({
   mobile: boolean;
 }) {
   const { t } = useI18n();
+  const showModelChannels = useContext(ModelChannelsEnabledContext);
   if (!item.section) return children;
   const pinned = item.section === 'model.favorites';
-  const name = item.accessibleName ?? item.label;
+  const channelKey = showModelChannels
+    ? validChannelKey(item.channelKey)
+    : undefined;
+  const alias = channelKey ? channelAliasFor(channelKey) : '';
+  const name = channelKey
+    ? `${item.label} ${alias ? `${alias} ` : ''}#${channelKey.slice(0, 8)}`
+    : (item.accessibleName ?? item.label);
   const label = `${t(pinned ? 'model.unpin' : 'model.pin')}: ${name}`;
   return (
     <>
-      {previous?.section !== item.section && (
+      {!item.flat && previous?.section !== item.section && (
         <div className={styles.modelSectionTitle}>{t(item.section)}</div>
       )}
       <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center">
@@ -100,55 +109,4 @@ export function ModelShortcutRows<T extends ModelShortcutItem>({
     );
   }
   return <>{rows}</>;
-}
-
-export function ModelShortcuts({
-  items,
-  activeId,
-  disabled,
-  onSelect,
-}: {
-  items: ModelShortcutItem[];
-  activeId: string;
-  disabled: boolean;
-  onSelect: (id: string) => void;
-}) {
-  const { t } = useI18n();
-  if (!items.length) return null;
-  return (
-    <div
-      className="flex min-w-0 gap-1 px-2 py-1"
-      role="group"
-      aria-label={t('model.shortcuts')}
-      data-model-shortcuts=""
-    >
-      {items.map((item) => {
-        const pinned = item.section === 'model.favorites';
-        const active = item.id === activeId;
-        const name = item.accessibleName ?? item.label;
-        return (
-          <Button
-            key={item.id}
-            type="button"
-            variant={active ? 'secondary' : 'ghost'}
-            size="sm"
-            className="min-w-0 shrink max-w-[25%]"
-            aria-label={name}
-            aria-pressed={active}
-            disabled={disabled}
-            title={name}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => onSelect(item.id)}
-          >
-            {pinned ? (
-              <Star aria-hidden="true" fill="currentColor" />
-            ) : (
-              <Clock3 aria-hidden="true" />
-            )}
-            <span className="truncate">{item.label}</span>
-          </Button>
-        );
-      })}
-    </div>
-  );
 }

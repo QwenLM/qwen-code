@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { ContextUsagePanel } from '../artifacts/ContextUsagePanel';
 import type { ContextUsageSource } from '../artifacts/contextUsageView';
-import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
+import type { ManagedContextCompressionControls } from './use-managed-context-compression';
 import type {
   ManagedDiagnosticContextUsage,
   ManagedDiagnosticsProvider,
@@ -26,7 +26,7 @@ export function ManagedContextUsagePanel({
   provider: ManagedDiagnosticsProvider;
   sessionId: string;
   clientId: string;
-  compression?: ContextCompressionControls & { sessionId?: string };
+  compression?: ManagedContextCompressionControls & { sessionId?: string };
   /** Workspace context revision; a change re-reads the snapshot. */
   revision?: string;
   /** False while the keep-alive tab is hidden behind another tab; defers revision reads. */

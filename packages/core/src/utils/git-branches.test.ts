@@ -345,6 +345,7 @@ describe('gitEnv (R12 env isolation)', () => {
       GIT_COMMITTER_EMAIL: 'bot@example.invalid',
       GIT_SSL_CAINFO: '/operator/ca.pem',
       GIT_SSL_CAPATH: '/operator/certs',
+      GIT_CEILING_DIRECTORIES: '/operator/ceiling',
       GIT_DIR: '/elsewhere/.git',
     });
     expect(env).toMatchObject({
@@ -354,6 +355,7 @@ describe('gitEnv (R12 env isolation)', () => {
       GIT_COMMITTER_EMAIL: 'bot@example.invalid',
       GIT_SSL_CAINFO: '/operator/ca.pem',
       GIT_SSL_CAPATH: '/operator/certs',
+      GIT_CEILING_DIRECTORIES: '/operator/ceiling',
     });
     expect(env['GIT_DIR']).toBeUndefined();
   });

@@ -162,7 +162,7 @@ describe('UserMessage', () => {
     );
     expect(
       container.querySelector('[data-web-shell-user-sent-to]')?.textContent,
-    ).toBe('To projB · Untitled session');
+    ).toBe('To projB · kid');
     expect(
       container.querySelector('[data-web-shell-user-sent-from]'),
     ).toBeNull();
@@ -873,6 +873,7 @@ describe('UserMessage', () => {
   );
 
   it('resets expanded details when automatic source arrives', () => {
+    vi.stubGlobal('ResizeObserver', undefined);
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(500);
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -1281,7 +1282,10 @@ describe('UserMessage', () => {
     const height = vi
       .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
       .mockReturnValue(500);
-    const observer = vi.fn(() => ({ observe: vi.fn(), disconnect: vi.fn() }));
+    const observer = vi.fn((_callback: ResizeObserverCallback) => ({
+      observe: vi.fn(),
+      disconnect: vi.fn(),
+    }));
     vi.stubGlobal('ResizeObserver', observer);
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -1297,8 +1301,19 @@ describe('UserMessage', () => {
     expect(observer).not.toHaveBeenCalled();
 
     act(() => root.render(view(undefined)));
-    expect(height).toHaveBeenCalled();
+    expect(height).not.toHaveBeenCalled();
     expect(observer).toHaveBeenCalled();
+    const resize = (pixels: number) =>
+      act(() =>
+        observer.mock.calls[0]![0](
+          [{ contentRect: { height: pixels } } as ResizeObserverEntry],
+          observer.mock.results[0]!.value as ResizeObserver,
+        ),
+      );
+    resize(32);
+    expect(height).not.toHaveBeenCalled();
+    resize(500);
+    expect(height).toHaveBeenCalledTimes(1);
     const toggle = [
       ...container.querySelectorAll<HTMLButtonElement>('button'),
     ].find((button) => button.textContent === 'Show more');

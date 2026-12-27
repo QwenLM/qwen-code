@@ -23,7 +23,6 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -178,32 +177,41 @@ final class JournalWriterLifecycle {
         fencing.checkLifecycleWriter(tenantId, sessionId, authority);
         JournalStoreRows.validateStableId(request.writerId(), "writerId", 128);
         validateLeaseMillis(request.leaseMillis());
-        // Acquisition stays serialized with an in-flight delete/retire: while
-        // a Session has no head row, the tenant CAS row is the only ordering
-        // point, so it stays. Both acquisitions run in the codebase-wide
-        // placement-before-publication order, bounded — a held row degrades
-        // to a named failure instead of a silent wedge or a 1213 (#13800).
-        // Placement must precede the drain admission check below: begin paths
-        // insert drain rows only after locking placement, so checking the
-        // drain first would take its gap lock and deadlock against a
-        // lifecycle that already holds placement (#13800).
-        // requireSessionOpen must run after the CAS guard: it is this
-        // transaction's first consistent read, so its REPEATABLE READ
-        // snapshot only sees a retirement committed underneath the CAS wait
-        // if it is pinned after that wait (#13800 R2).
-        JournalFencing.lockBounded(() -> JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, tenantId,
-                JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
-        JournalFencing.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc,
-                tenantId, JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
+        // A first acquisition, or one with a lifecycle authority, keeps both
+        // tenant guards before the Session root, in the placement-before-
+        // publication order and bounded so a held row fails named (#13800):
+        // while a Session has no head row, the tenant CAS row is the only
+        // ordering point against an in-flight delete/retire. Re-acquiring an
+        // established head is ordered by the Session root, the storage rows and
+        // the head instead (#20962), except on external storage, whose execution
+        // membership locks the owner row before the Session row.
+        if (authority != null || !WriterReacquisitionGuards.canSkip(jdbc, tenantId, sessionId, request.workspaceId())) {
+            JournalFencing.lockBounded(() -> JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, tenantId,
+                    JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
+            JournalFencing.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc,
+                    tenantId, JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
+        }
         fencing.lockSessionFirst(tenantId, sessionId);
         WorkspaceMigrationAdmission.requireSessionOpenForAdmission(jdbc, tenantId, sessionId, request.workspaceId());
-        storeRows.ensureSessionRoot(tenantId, sessionId);
+        // The read above pinned the snapshot, and stream and head rows are never
+        // deleted, so a key the snapshot shows is not inserted again: a duplicate
+        // insert keeps its AUTO_INCREMENT PRIMARY tail locked until commit, which
+        // queues other tenants' inserts there and deadlocks a second one (#20962).
+        if (jdbc.queryForList("SELECT 1 FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                + " AND stream_kind = 'SESSION' AND stream_id = ''", tenantId, sessionId).isEmpty()) {
+            storeRows.ensureSessionRoot(tenantId, sessionId);
+        } else {
+            ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
+        }
         fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), true);
         bindControlSessionStorage(tenantId, request.workspaceId(), sessionId);
         // Materialize the key before any locking read: missing-key RR locks can
         // deadlock independent tenants when both first writers insert a head.
-        jdbc.update("INSERT IGNORE INTO ma_session_head (tenant_id, harness_session_id, session_id, head_kind, phase, gmt_create, gmt_modified) VALUES (?, ?, ?, 'HARNESS', 'OPEN', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
-                tenantId, sessionId, sessionId);
+        if (jdbc.queryForList("SELECT 1 FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?",
+                tenantId, sessionId).isEmpty()) {
+            jdbc.update("INSERT IGNORE INTO ma_session_head (tenant_id, harness_session_id, session_id, head_kind, phase, gmt_create, gmt_modified) VALUES (?, ?, ?, 'HARNESS', 'OPEN', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
+                    tenantId, sessionId, sessionId);
+        }
         if (authority != null) {
             JdbcWorkspaceLifecycleStore.requireClaim(jdbc, tenantId, sessionId, authority,
                     JdbcWorkspaceLifecycleStore.resourceClaim(jdbc, tenantId, sessionId, authority));
@@ -243,24 +251,6 @@ final class JournalWriterLifecycle {
                     sessionId);
             return advertise(new WriterGrant(1, JournalStoreRows.epochMillis(initialLeaseUntil), 0, 0, null, 0, false),
                     bootEpoch != null);
-        }
-        try {
-            jdbc.update(
-                    "INSERT INTO ma_session_head (harness_session_id, head_kind, tenant_id, workspace_id, session_id, has_activity_diagnostics, state, writer_generation, writer_id, writer_lease_until, writer_boot_epoch, lease_token_hash, journal_revision, wake_head_revision, cleanup_head_revision, committed_sequence, activation_epoch, compacted_through_revision, recovery_status, gmt_create, gmt_modified) VALUES (?, 'MANAGED_SESSION', ?, ?, ?, 0, 'ACTIVE', 1, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 'READY', ?, ?)",
-                    sessionId,
-                    tenantId,
-                    request.workspaceId(),
-                    sessionId,
-                    request.writerId(),
-                    initialLeaseUntil.getTime(),
-                    bootEpoch,
-                    tokenHash,
-                    createdAt.getTime(),
-                    createdAt.getTime());
-            return advertise(new WriterGrant(1, JournalStoreRows.epochMillis(initialLeaseUntil), 0, 0,
-                    null, 0, false), bootEpoch != null);
-        } catch (DuplicateKeyException ignored) {
-            // A prior acquire created the row; lock and inspect it below.
         }
         JournalStoreRows.HeadRow head = storeRows.requireHeadForUpdate(tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);

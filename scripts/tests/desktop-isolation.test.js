@@ -444,7 +444,7 @@ describe('desktop rpm clean-container installation', () => {
         target: 'Fedora 45',
         artifact: 'desktop-linux-x64-rpm-fedora44',
         image:
-          'docker.io/library/fedora@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88',
+          'ghcr.io/qwenlm/qwen-code-mirror/fedora@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88',
         root: 'fedora44',
       },
       {

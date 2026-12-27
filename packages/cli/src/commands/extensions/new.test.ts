@@ -15,7 +15,7 @@ const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
 vi.mock('node:fs/promises');
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
   clearScreen: vi.fn(),

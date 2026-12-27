@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
@@ -40,6 +41,11 @@ public final class JdbcRuntimeSessionRepository
 
     public JdbcRuntimeSessionRepository(DataSource dataSource) {
         this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
+    }
+
+    @Override
+    public RuntimeMountOperation.Store mountOperations() {
+        return new JdbcRuntimeMountOperations(dataSource);
     }
 
     public boolean usesDataSource(DataSource source) {
@@ -263,6 +269,7 @@ public final class JdbcRuntimeSessionRepository
     static RuntimeSessionRecord compareAndSet(Connection connection, RuntimeSessionRecord expected,
             RuntimeSessionRecord replacement) throws SQLException {
         requireReplacement(expected, replacement);
+        JdbcRuntimeMountOperations.requireFence(connection, expected);
         RuntimeSessionRecord updated = replacement.withVersion(expected.getVersion() + 1);
         RuntimeScope scope = expected.getSession().getScope();
         String sql = "UPDATE ma_runtime_session SET session_state = ?, record_version = ?, last_active_at = ?"

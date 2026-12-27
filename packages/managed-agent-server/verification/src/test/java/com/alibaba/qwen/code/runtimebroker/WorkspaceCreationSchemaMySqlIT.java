@@ -51,7 +51,7 @@ class WorkspaceCreationSchemaMySqlIT {
             Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load().migrate();
 
             ManagedSchema.validate(source);
-            assertEquals(1, ManagedSchema.schemaVersion(source));
+            assertEquals(13, ManagedSchema.schemaVersion(source));
             var upgradedHead = jdbc.queryForMap("SELECT * FROM ma_session_head");
             assertThat(upgradedHead).containsEntry("cleanup_head_revision", null);
             assertThat(upgradedHead).usingRecursiveComparison().isEqualTo(head);
@@ -86,7 +86,7 @@ class WorkspaceCreationSchemaMySqlIT {
             var history = jdbc.queryForList("SELECT * FROM flyway_schema_history ORDER BY installed_rank");
             var lastInstalledRank = jdbc.queryForObject(
                     "SELECT MAX(installed_rank) FROM flyway_schema_history", Integer.class);
-            assertEquals(1, ManagedSchema.schemaVersion(source));
+            assertEquals(13, ManagedSchema.schemaVersion(source));
 
             Flyway.configure()
                     .dataSource(source)
@@ -95,7 +95,7 @@ class WorkspaceCreationSchemaMySqlIT {
                     .migrate();
 
             ManagedSchema.validate(source);
-            assertEquals(1, ManagedSchema.schemaVersion(source));
+            assertEquals(13, ManagedSchema.schemaVersion(source));
             var upgradedSession = jdbc.queryForMap("SELECT * FROM ma_session");
             assertThat(((Number) upgradedSession.get("is_plan_enabled")).longValue()).isZero();
             assertThat(((Number) upgradedSession.get("public_child_agents_version")).longValue()).isZero();
@@ -133,7 +133,7 @@ class WorkspaceCreationSchemaMySqlIT {
                     .migrate();
 
             ManagedSchema.validate(source);
-            assertEquals(1, ManagedSchema.schemaVersion(source));
+            assertEquals(13, ManagedSchema.schemaVersion(source));
             var upgraded = jdbc.queryForMap("SELECT * FROM ma_operation");
             assertThat(upgraded.keySet()).containsAll(existing.keySet());
             upgraded.keySet().retainAll(existing.keySet());
@@ -167,10 +167,10 @@ class WorkspaceCreationSchemaMySqlIT {
                         + "payload_digest,status,gmt_create,gmt_modified) VALUES ('tenant','session','turn',"
                         + "'prompt','[]','digest','COMPLETED',1,1)");
             }
-            assertEquals(1, ManagedSchema.schemaVersion(source));
+            assertEquals(13, ManagedSchema.schemaVersion(source));
             ManagedSchema.initialize(source);
             ManagedSchema.validate(source);
-            assertEquals(1, ManagedSchema.schemaVersion(source));
+            assertEquals(13, ManagedSchema.schemaVersion(source));
             try (var connection = source.getConnection();
                     var statement = connection.createStatement()) {
                 receipt(

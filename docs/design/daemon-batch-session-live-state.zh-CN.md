@@ -10,9 +10,9 @@ daemon 已提供权威、仅来自内存的 `GET /workspaces/:workspace/sessions
 
 ## 归属与生命周期
 
-`POST /sessions/live-state` 只接受 1–100 个显式、按顺序列出的已注册 workspace ID 或绝对路径（经 `limits.maxSessionLiveStateBatchWorkspaces` 广播；旧版 daemon 上限为 20）。每个 selector 使用批量目录相同的公开注册 workspace 解析器：先按 ID，再按规范化路径。未知、内部和已移除 workspace 不回退到 primary。不提供 `all`，由客户端选择当前展示的 workspace。
+`POST /sessions/live-state` 只接受 1–100 个显式、按顺序列出的已注册 workspace ID 或绝对路径（经 `limits.maxSessionLiveStateBatchWorkspaces` 广播；旧版 daemon 上限为 20）。公开条目使用批量目录相同的已注册 workspace 解析器：先按 ID，再按规范化路径。内部 live-conversation 条目仅接受精确的 workspace ID 或精确的 workspace cwd（受信任客户端会轮询 Live 工作区的后台任务状态）；内部条目的路径别名、未知和已移除 workspace 不回退到 primary。不提供 `all`，由客户端选择当前展示的 workspace。
 
-每个成员必须对应活跃、未关闭且未变化的 runtime generation，并且必须可信，包括 secondary workspace。缺失或变化中的 generation 返回 `503 workspace_runtime_unavailable`；不可信 runtime 返回 `403 untrusted_workspace`；未知、内部或已移除 selector 返回 `404 workspace_not_found`；意外读取错误返回 `500 session_live_state_failed`。有效批量请求返回 HTTP 200，每个成员按请求顺序独立成功或失败。鉴权和请求准入仍是进程级的。成员读取不扫描持久目录、不启动 ACP 子进程或冷 runtime，也不写入状态。
+每个成员必须对应活跃、未关闭且未变化的 runtime generation，并且必须可信，包括 secondary workspace。缺失或变化中的 generation 返回 `503 workspace_runtime_unavailable`；不可信 runtime 返回 `403 untrusted_workspace`；未知、别名或已移除 selector 返回 `404 workspace_not_found`；意外读取错误返回 `500 session_live_state_failed`。有效批量请求返回 HTTP 200，每个成员按请求顺序独立成功或失败。鉴权和请求准入仍是进程级的。成员读取不扫描持久目录、不启动 ACP 子进程或冷 runtime，也不写入状态。
 
 ## 快照契约
 
@@ -28,7 +28,7 @@ daemon 已提供权威、仅来自内存的 `GET /workspaces/:workspace/sessions
 
 ## 验证与验收
 
-覆盖一次请求返回 primary 和 secondary、原始 selector 与顺序、目录版本不变时的易变状态变化、成功与未知/不可信/不可用错误并存、generation 替换、内部 workspace 排除、无效输入、大小上限、与单项路由共享缓存失效、读取限流分类、SDK 单次请求和取消、能力发现、旧 daemon 的 404。通过构建、类型检查、聚焦单测和本地 bundle 的 daemon E2E 验证实现；全局 CLI 基线应显示新增路由尚不存在。
+覆盖一次请求返回 primary 和 secondary、原始 selector 与顺序、目录版本不变时的易变状态变化、成功与未知/不可信/不可用错误并存、generation 替换、内部 workspace 精确 selector 接受与别名拒绝、无效输入、大小上限、与单项路由共享缓存失效、读取限流分类、SDK 单次请求和取消、能力发现、旧 daemon 的 404。通过构建、类型检查、聚焦单测和本地 bundle 的 daemon E2E 验证实现；全局 CLI 基线应显示新增路由尚不存在。
 
 ## 待讨论问题
 

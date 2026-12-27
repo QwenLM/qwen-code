@@ -32,7 +32,7 @@ vi.mock('../../agent-view/supervisor-store.js', () => ({
 const stdout: string[] = [];
 const stderr: string[] = [];
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   ignoreBrokenPipe,
   writeStdoutLine: (line: string) => stdout.push(line),
   writeStderrLine: (line: string) => stderr.push(line),

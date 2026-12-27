@@ -241,6 +241,74 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
     },
   );
 
+  it.each([
+    ['with daemon scopePolicy metadata', true],
+    ['without scopePolicy metadata (legacy daemon fallback)', false],
+  ] as const)(
+    'does not badge a user-only row as overridden in Workspace on the User tab (%s)',
+    (_label, withMetadata) => {
+      const rows: DaemonSettingDescriptor[] = [
+        {
+          key: 'general.cleanupPeriodDays',
+          type: 'number',
+          label: 'Session Cleanup Period',
+          category: 'General',
+          requiresRestart: false,
+          minimum: 0,
+          default: 30,
+          values: { effective: 14, workspace: 14 },
+        },
+        {
+          key: 'serve.maxSessions',
+          type: 'integer',
+          label: 'Max Concurrent Sessions',
+          category: 'Daemon',
+          requiresRestart: true,
+          ...(withMetadata ? { scopePolicy: 'user-only' as const } : {}),
+          minimum: 0,
+          default: 0,
+          values: { effective: 0, workspace: 10 },
+        },
+        {
+          key: 'tools.workflowsEnabled',
+          type: 'boolean',
+          label: 'Dynamic Workflows',
+          category: 'Tools',
+          requiresRestart: true,
+          ...(withMetadata ? { scopePolicy: 'user-only' as const } : {}),
+          default: false,
+          values: { effective: false, workspace: true },
+        },
+      ];
+      const container = renderPanel(makeState(rows, vi.fn()));
+      const clickCategory = (label: string) => {
+        const btn = Array.from(
+          container.querySelectorAll<HTMLButtonElement>('nav button'),
+        ).find((b) => b.textContent?.includes(label));
+        if (!btn) throw new Error(`category ${label} not found`);
+        act(() => btn.click());
+      };
+
+      // A non-user-only row with the same shape still gets the fallback badge.
+      clickUserTab(container);
+      expect(container.textContent).toContain('Overridden in Workspace');
+
+      clickCategory('Daemon');
+      expect(
+        container.querySelector('input[name="serve.maxSessions"]'),
+      ).not.toBeNull();
+      expect(container.textContent).not.toContain('Overridden in Workspace');
+
+      clickCategory('Tools');
+      expect(
+        container.querySelector(
+          'button[role="switch"][aria-label="Dynamic Workflows"]',
+        ),
+      ).not.toBeNull();
+      expect(container.textContent).not.toContain('Overridden in Workspace');
+    },
+  );
+
   it('hides any daemon-declared user-only key on Workspace tab even if not in the legacy fallback list', () => {
     const customUserOnly: DaemonSettingDescriptor = {
       key: 'experimental.futureUserOnlyKey',

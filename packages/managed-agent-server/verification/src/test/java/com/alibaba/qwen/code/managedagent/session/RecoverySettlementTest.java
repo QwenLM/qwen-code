@@ -6,7 +6,6 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Adm
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.RecoveryStatus;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceStream;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
@@ -136,7 +135,8 @@ class RecoverySettlementTest {
         verify(fixture.harness, never()).createOrLoad(anyString(), anyString(), anyBoolean());
         verify(fixture.harness, never()).continueManagedRuntime(anyString(), anyString(),
                 anyString(), anyString(), anyString());
-        verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+        verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(),
+                anyString(), any());
         verify(fixture.store).parkTurnForRuntimeRecovery(eq("tenant"), eq("session"), eq("turn"),
                 anyString(), eq("hosted_harness_protocol_error: invalid response"), anyLong());
     }
@@ -173,11 +173,15 @@ class RecoverySettlementTest {
         order.verify(fixture.harness).cancelManagedRuntime("tenant", "session", "original-prompt",
                 "original-checkpoint", "original-activation");
         order.verify(fixture.harness).inspectRecovery("tenant", "session", "original-prompt");
-        order.verify(fixture.harness).stream("tenant", "session", 4L, "epoch-old");
+        order.verify(fixture.store).recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                eq("epoch-old"), eq("harness:boot-old"), any(Duration.class));
+        order.verify(fixture.harness).pushEvents(eq("tenant"), eq("session"), eq("boot-old"), eq("turn"),
+                eq("original-prompt"), eq("epoch-old"), eq(4L), anyLong());
         fixture.verifyNativeCompletion("COMPLETED");
         verify(fixture.store, never()).parkTurnForRuntimeRecovery(anyString(), anyString(),
                 anyString(), anyString(), anyString(), anyLong());
-        verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+        verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(),
+                anyString(), any());
         verify(fixture.harness, never()).continueManagedRuntime(anyString(), anyString(),
                 anyString(), anyString(), anyString());
     }
@@ -198,6 +202,24 @@ class RecoverySettlementTest {
                 .equals("item.output_text.delta")).hasSize(1);
         verify(fixture.harness, never()).cancelManagedRuntime(anyString(), anyString(),
                 anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aRefusedReplayPushParksTheSettledTurnInsteadOfFailingItAgain() {
+        Fixture fixture = new Fixture(10, "RUNNING", false);
+        fixture.failRecovery(mock(HarnessProtocolFailure.class));
+        fixture.proof.set(ready());
+        when(fixture.store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), eq("harness:boot-old"),
+                eq("epoch-old"), anyString(), any(Duration.class))).thenReturn(true);
+        doThrow(new HarnessHttpFailure("refused", null, 409, "", Map.of("code", "hosted_event_epoch_mismatch")))
+                .when(fixture.harness).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                        anyString(), anyLong(), anyLong());
+
+        fixture.dispatch();
+
+        fixture.verifyParked();
+        verify(fixture.harness).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyLong(), anyLong());
     }
 
     @Test
@@ -250,25 +272,27 @@ class RecoverySettlementTest {
 
         fixture.verifyNativeCompletion("COMPLETED");
         verify(fixture.harness, never()).recoverManagedRuntime(anyString(), anyString(), anyBoolean());
-        verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString());
+        verify(fixture.harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(),
+                anyString(), any());
         verify(fixture.harness, never()).continueManagedRuntime(anyString(), anyString(), anyString(),
                 anyString(), anyString());
     }
 
     @Test
-    void aTailReadFailureParksAndRetriesFromTheLastConsumedCursor() {
+    void aMissingPullHolderParksAndHandsOffFromTheLastConsumedCursorOnRetry() {
         Fixture fixture = new Fixture(0, "RUNNING", false);
         fixture.failRecovery(mock(HarnessProtocolFailure.class));
         fixture.proof.set(ready());
-        fixture.failAfterChunk.set(true);
+        fixture.holderAbsentOnce.set(true);
 
         fixture.dispatch();
 
         fixture.verifyParked();
-        assertThat(fixture.recorded).hasSize(1);
+        assertThat(fixture.recorded).isEmpty();
         fixture.dispatch();
         fixture.verifyNativeCompletion("COMPLETED");
-        verify(fixture.harness).stream("tenant", "session", 5L, "epoch-old");
+        verify(fixture.harness).pushEvents(eq("tenant"), eq("session"), eq("boot-old"), eq("turn"),
+                eq("original-prompt"), eq("epoch-old"), eq(4L), anyLong());
         assertThat(fixture.recorded).filteredOn(event -> event.projection().type()
                 .equals("item.output_text.delta")).hasSize(1);
     }
@@ -419,7 +443,8 @@ class RecoverySettlementTest {
         private final TurnRecord turn;
         private final AtomicReference<TurnRecord> current = new AtomicReference<>();
         private final List<HarnessEvent> recorded = new ArrayList<>();
-        private final AtomicBoolean failAfterChunk = new AtomicBoolean();
+        private final AtomicBoolean holderAbsentOnce = new AtomicBoolean();
+        private final HarnessEventProjector projector = new HarnessEventProjector();
         private List<SourceEvent> tail = List.of(new SourceEvent(5L, "session_update",
                         Map.of("update", Map.of("sessionUpdate", "agent_message_chunk",
                                 "content", Map.of("type", "text", "text", "native final output"))),
@@ -488,22 +513,23 @@ class RecoverySettlementTest {
                 return null;
             }).when(store).recordHarnessEvents(anyString(), anyString(), anyString(), anyString(),
                     anyString(), any());
-            when(harness.stream(eq("tenant"), eq("session"), anyLong(), eq("epoch-old")))
-                    .thenAnswer(invocation -> {
-                        long cursor = invocation.getArgument(2);
-                        List<SourceEvent> pending = tail.stream().filter(event -> event.id() > cursor).toList();
-                        return new SourceStream() {
-                            private int index;
-                            public String eventEpoch() { return "epoch-old"; }
-                            public SourceEvent next() {
-                                if (index == 1 && failAfterChunk.compareAndSet(true, false)) {
-                                    throw new IllegalStateException("native tail unavailable");
-                                }
-                                return index < pending.size() ? pending.get(index++) : null;
-                            }
-                            public void close() { }
-                        };
-                    });
+            when(harness.pullHolderBoot("tenant", "session"))
+                    .thenAnswer(invocation -> holderAbsentOnce.compareAndSet(true, false) ? null : "boot-old");
+            when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                    eq("epoch-old"), eq("harness:boot-old"), any(Duration.class))).thenReturn(true);
+            doAnswer(invocation -> {
+                long cursor = invocation.getArgument(6);
+                List<HarnessEvent> batch = tail.stream()
+                        .filter(event -> event.id() > cursor)
+                        .map(event -> new HarnessEvent(event.id(), "boot-old:epoch-old:" + event.id(),
+                                projector.project(event, "turn")))
+                        .toList();
+                if (!batch.isEmpty()) {
+                    store.recordHarnessEvents("tenant", "session", "turn", "harness:boot-old", "epoch-old", batch);
+                }
+                return null;
+            }).when(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-old"), eq("turn"),
+                    eq("original-prompt"), eq("epoch-old"), anyLong(), anyLong());
             HarnessRuntimeRecovery cancellation = mock(HarnessRuntimeRecovery.class);
             when(cancellation.isCancellationReady()).thenReturn(true);
             when(cancellation.getCheckpointId()).thenReturn("original-checkpoint");
@@ -535,7 +561,7 @@ class RecoverySettlementTest {
 
         private void dispatch() {
             HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
-                    new HarnessEventProjector(), mock(RuntimeWarmer.class),
+                    mock(RuntimeWarmer.class),
                     CoordinatorTestSupport.directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
             try {
                 coordinator.dispatch("tenant", "session", "turn");

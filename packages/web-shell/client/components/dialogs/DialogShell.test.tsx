@@ -2,10 +2,16 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { StrictMode, act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { ThemeProvider } from '../../themeContext';
+import {
+  dispatchOverlayEscape,
+  hasOpenOverlay,
+  overlayStack,
+  registerOverlay,
+} from '../overlays/overlay-stack';
 import { DialogShell } from './DialogShell';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -37,6 +43,7 @@ afterEach(() => {
   container?.remove();
   root = null;
   container = null;
+  overlayStack.clear();
 });
 
 describe('DialogShell', () => {
@@ -163,6 +170,43 @@ describe('DialogShell', () => {
       ),
     );
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('can be dismissed through overlay stack delegation only when dismissible', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onClose = vi.fn();
+
+    act(() => render(false, onClose));
+    const event = new KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      key: 'Escape',
+    });
+    expect(dispatchOverlayEscape(event)).toBe(true);
+    expect(event.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <ThemeProvider value="dark">
+            <DialogShell title="Locked" onClose={onClose} dismissible={false}>
+              <button type="button">locked</button>
+            </DialogShell>
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+    });
+    const lockedEvent = new KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      key: 'Escape',
+    });
+    expect(dispatchOverlayEscape(lockedEvent)).toBe(false);
+    expect(lockedEvent.defaultPrevented).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('sizes the auto dialog to its content instead of a fixed step', () => {
@@ -309,5 +353,162 @@ describe('DialogShell', () => {
     expect(normalizedCss()).toMatch(
       /\.viewportPanel\[data-fullscreen\] \{ height: calc\(100vh - 32px - var\(--web-shell-visual-viewport-inset-bottom, 0px\)\); max-height: calc\(100vh - 32px - var\(--web-shell-visual-viewport-inset-bottom, 0px\)\); \}/,
     );
+  });
+
+  it('yields Escape to a higher-priority non-Radix popup or modal in the overlay stack', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onDialogClose = vi.fn();
+
+    act(() => render(false, onDialogClose));
+
+    // A non-Radix popup above the DialogShell must consume Escape first.
+    const onPopupEscape = vi.fn();
+    let unregisterPopup = () => {};
+    unregisterPopup = registerOverlay({
+      id: 'custom-popup',
+      band: 'popup',
+      onEscape: () => {
+        onPopupEscape();
+        unregisterPopup();
+      },
+    });
+
+    const target = document.querySelector<HTMLElement>(
+      '[data-testid="top-focus"]',
+    )!;
+    act(() => {
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Escape',
+        }),
+      );
+    });
+    expect(onPopupEscape).toHaveBeenCalledTimes(1);
+    expect(onDialogClose).not.toHaveBeenCalled();
+
+    // A non-dismissible higher layer blocks Escape without dismissing DialogShell.
+    const unregisterLocked = registerOverlay({
+      id: 'locked-modal',
+      band: 'modal',
+      dismissOnEscape: false,
+    });
+    act(() => {
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Escape',
+        }),
+      );
+    });
+    expect(onDialogClose).not.toHaveBeenCalled();
+    unregisterLocked();
+
+    // Once higher overlays close, Escape dismisses DialogShell itself.
+    act(() => {
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Escape',
+        }),
+      );
+    });
+    expect(onDialogClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes stacked DialogShells in LIFO order, restores modalRestoreFocusRef, and stays clean under StrictMode', () => {
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.textContent = 'Trigger';
+    document.body.appendChild(trigger);
+    const restoreRef = createRef<HTMLElement | null>();
+    restoreRef.current = trigger;
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const onBottomClose = vi.fn();
+    const onTopClose = vi.fn();
+
+    const renderStack = (showTop: boolean, showBottom: boolean) => {
+      root!.render(
+        <StrictMode>
+          <I18nProvider language="en">
+            <ThemeProvider value="dark">
+              {showBottom && (
+                <DialogShell
+                  title="Bottom"
+                  modalRestoreFocusRef={restoreRef}
+                  onClose={onBottomClose}
+                >
+                  <button type="button" data-testid="bottom-focus">
+                    bottom
+                  </button>
+                </DialogShell>
+              )}
+              {showTop && (
+                <DialogShell title="Top" onClose={onTopClose}>
+                  <button type="button" data-testid="top-focus">
+                    top
+                  </button>
+                </DialogShell>
+              )}
+            </ThemeProvider>
+          </I18nProvider>
+        </StrictMode>,
+      );
+    };
+
+    try {
+      act(() => renderStack(true, true));
+      expect(hasOpenOverlay('modal')).toBe(true);
+
+      const topButton = document.querySelector<HTMLElement>(
+        '[data-testid="top-focus"]',
+      )!;
+      act(() => {
+        topButton.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            key: 'Escape',
+          }),
+        );
+      });
+      expect(onTopClose).toHaveBeenCalledTimes(1);
+      expect(onBottomClose).not.toHaveBeenCalled();
+
+      // Unmounting Top restores focus to Bottom.
+      act(() => renderStack(false, true));
+      const bottomButton = document.querySelector<HTMLElement>(
+        '[data-testid="bottom-focus"]',
+      )!;
+      expect(document.activeElement).toBe(bottomButton);
+
+      // Next Escape closes Bottom.
+      act(() => {
+        bottomButton.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            key: 'Escape',
+          }),
+        );
+      });
+      expect(onBottomClose).toHaveBeenCalledTimes(1);
+
+      // Unmounting the last shell restores focus to modalRestoreFocusRef and empties the stack.
+      act(() => renderStack(false, false));
+      expect(hasOpenOverlay('modal')).toBe(false);
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
   });
 });

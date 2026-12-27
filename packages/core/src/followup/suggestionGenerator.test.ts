@@ -137,6 +137,30 @@ describe('generatePromptSuggestion', () => {
     });
   }
 
+  it('skips generation before the first model reply', async () => {
+    const result = await suggest({ history: [conversationHistory[0]] });
+
+    expect(result).toEqual({
+      suggestion: null,
+      filterReason: 'early_conversation',
+    });
+    expect(mockRunSideQuery).not.toHaveBeenCalled();
+    expect(mockRunForkedAgent).not.toHaveBeenCalled();
+  });
+
+  it('generates a suggestion after the first text-only model reply', async () => {
+    mockRunSideQuery.mockResolvedValue({ text: 'run the tests' });
+    const result = await suggest({
+      history: [
+        { role: 'user', parts: [{ text: 'Is the fix ready?' }] },
+        { role: 'model', parts: [{ text: 'Yes. Should I run the tests?' }] },
+      ],
+    });
+
+    expect(result).toEqual({ suggestion: 'run the tests' });
+    expect(mockRunSideQuery).toHaveBeenCalledOnce();
+  });
+
   it('passes cache-safe model in cache mode when no explicit or fast model exists', async () => {
     mockCacheFork();
     const signal = new AbortController().signal;

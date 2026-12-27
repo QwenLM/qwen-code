@@ -18,13 +18,13 @@ import { managedSessionResourceRoot } from '../utils/sessionStorageUtils.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
 import {
   assertManagedBranchRecord,
-  assertManagedSessionDurableRef,
   ManagedSessionRecordError,
   parseManagedSessionRecordJson,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
   type ManagedSessionKey,
 } from './managed-session-records.js';
+import type { ManagedSessionEventOutline } from './managed-session-event-log.js';
 import type { ManagedSessionResourceStore } from './managed-session-storage.js';
 
 export const MANAGED_SESSION_RESOURCE_LIMITS = Object.freeze({
@@ -336,7 +336,7 @@ export class LocalManagedSessionResourceStore
  * stand in for a resumable state; Harness state is never decoded as a record.
  */
 export async function readManagedBranchCheckpoint(
-  event: ManagedSessionEvent,
+  event: ManagedSessionEvent | ManagedSessionEventOutline,
   resources: ManagedSessionResourceStore | undefined,
   checkpointSequence: (id: string) => number | undefined,
   committedSequence: number,
@@ -347,10 +347,8 @@ export async function readManagedBranchCheckpoint(
       'a resource store is required to classify checkpoints.',
     );
   }
-  const ref = assertManagedSessionDurableRef(
-    event.payload['stateRef'],
-    'checkpoint state',
-  );
+  // Parsing the event already validated the ref.
+  const ref = event.payload['stateRef'] as unknown as ManagedSessionDurableRef;
   const branch = ref.kind === 'managed-branch-checkpoint';
   if (
     ref.schemaVersion !== 1 ||
