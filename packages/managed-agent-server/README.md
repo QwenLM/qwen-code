@@ -911,10 +911,12 @@ reports down, so include it in the readiness group, for example
 `management.endpoint.health.group.readiness.include=readinessState,db,harnessContract`.
 
 Every Session without a live pull holder records claim demand and waits for a
-claim. A Turn that has not been submitted fails with
-`hosted_harness_capacity_unavailable` once its wait exceeds
+claim. A Turn or context compression operation that has not been submitted
+fails with `hosted_harness_capacity_unavailable` once its claim wait exceeds
 `qwen.managed-agent.harness.claim-deadline` (120 seconds by default), counted
-from the later of its acceptance and the Session's demand. Lifecycle
+from the later of its acceptance and the Session's demand (other pre-execution
+handoff waits and uncoded local preparation retries for context compression are
+bounded from operation acceptance). Lifecycle
 operations, side queries, client-files registration, MCP management,
 extensions, automations, and channels all route over claims and the holder
 channel.
@@ -1375,7 +1377,7 @@ Managed BTW and recap generation is opt-in through `qwen.managed-agent.side-quer
 
 WebShell provides `/btw <question>`, a private history panel and `/recap`. BTW retains the current actor's latest 20 successful pairs. Automatic recap defaults off; after at least five minutes away it waits for main/queue idle, needs three successful user turns initially and two new turns after a successful recap, and rechecks content and main-input boundaries before display. Queries have a five-minute deadline, one provider attempt and four physical execution slots per Harness. Stop affects only the side query. Disabling admission preserves authorized result reads and accepted work. The V1 baseline includes `ma_side_query`; recreate development catalogs. See the [design](../../docs/design/2026-11-09-managed-btw-recap.md) and [implementation evidence](../../docs/plans/2026-11-09-managed-btw-recap.md).
 
-Idle Workspace Sessions support manual context compression when the Harness advertises `context-compression/1`. Send `POST /v1/agents/sessions/{sessionId}/compress` with `Idempotency-Key` and `{ "expected_compaction_revision": 0 }`, using the Session's current `compaction_revision`; WebShell uses `/api/agent/web-shell/v1/sessions/compress` and camelCase fields. The public `context_compression` capability advertises deployment support; the WebShell `contextCompression` capability also reflects the current caller grant and execution facts. A Workspace OPERATOR or OWNER can admit the durable `context_compression` operation; the existing operation query returns `pending`, `running`, `recovery_blocked`, `completed` or `failed`, and a completed outcome is `compressed` or `noop`. Same-key retries resolve the original operation before mutable capability, revision and busy checks. Compression refuses active or queued Turns, approvals, unsettled Hooks and conflicting context work. It does not create a user Turn or change approval, Plan or Workspace context revisions. After compression, context usage stays unknown until the next main-model observation. Deploy matching Server/Broker, Harness and WebShell builds using the current V1 baseline; stop new compression admission and settle accepted operations before rollback. Existing retained journals establish their compaction revision on first read; if that evidence is unavailable, the capability is false and the revision is omitted.
+Idle Workspace Sessions — including cleanly idle-suspended Sessions whose sealed journal head can safely resume — support manual context compression when the Harness advertises `context-compression/1`. Send `POST /v1/agents/sessions/{sessionId}/compress` with `Idempotency-Key` and `{ "expected_compaction_revision": 0 }`, using the Session's current `compaction_revision`; WebShell uses `/api/agent/web-shell/v1/sessions/compress` and camelCase fields. The public `context_compression` capability advertises deployment support; the WebShell `contextCompression` capability also reflects the current caller grant and execution facts. A Workspace OPERATOR or OWNER can admit the durable `context_compression` operation; when the Session is suspended, the control plane acquires a Harness poller as needed and bounds claim waits (from the later of acceptance and claim demand) and other pre-execution handoff waits (from acceptance) by `qwen.managed-agent.harness.claim-deadline` (failing with `hosted_harness_capacity_unavailable` and withdrawing unclaimed demand when capacity cannot be acquired in time; persistent uncoded local preparation errors before submission settle terminally as `context_compression_unavailable`). The existing operation query returns `pending`, `running`, `recovery_blocked`, `completed` or `failed`, and a completed outcome is `compressed` or `noop`. Same-key retries resolve the original operation before mutable capability, revision and busy checks. Compression refuses active or queued Turns, approvals, unsettled Hooks, unresolved wake work, unsafe recovery states and conflicting context work. It does not create a user Turn or change approval, Plan or Workspace context revisions. After compression, context usage stays unknown until the next main-model observation. Deploy matching Server/Broker, Harness and WebShell builds using the current V1 baseline; stop new compression admission and settle accepted operations before rollback. Existing retained journals establish their compaction revision on first read; if that evidence is unavailable, the capability is false and the revision is omitted. See the [idle-suspended compression design](../../docs/design/2026-12-27-managed-idle-suspended-context-compression.md) ([简体中文](../../docs/design/2026-12-27-managed-idle-suspended-context-compression.zh-CN.md)).
 
 Schema V5 adds the current selection to the Session and copies it into each newly admitted Turn. Retries and recovery send that Turn's fixed model, never a later Session choice. No explicit selection preserves the original AgentDefinition/deployment behavior. Selection does not change the AgentDefinition identity, instructions, tools or approval policy. Each newly committed selection clears the latest context observation, including A→B→A without a Turn, until a new successful model request supplies usage. `modelSelection` in the summary describes the next-Turn setting; `modelContext` describes an actual successful request. An unavailable selected model fails closed rather than falling back to the deployment model.
 
@@ -2162,6 +2164,15 @@ preflight checks target interpreters and directly resolvable commands without
 running Hooks or connecting MCP; complex authored Shell expressions are checked
 when their approved invocation executes. Argument placeholders inside nested Shell
 substitution, backticks or heredocs are rejected explicitly.
+
+HTTP Hooks refuse private, link-local and shared (100.64.0.0/10) addresses by
+default, and a refused package Hook counts as failed and blocks the action it
+guards. If your Hook service is on an internal network, start the Worker with
+`QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true`. This applies to every HTTP Hook on
+that Worker, whoever published it, so limit what the Worker can reach with your
+network policy. Cloud metadata endpoints stay refused. A local-process Worker takes
+the variable from the server process and an external Worker from its own
+environment; an SSH Worker does not support it.
 
 See the linked [English design](../../docs/design/2026-10-24-managed-extension-packages.md)
 and [Chinese design](../../docs/design/2026-10-24-managed-extension-packages.zh-CN.md).
