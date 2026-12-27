@@ -2109,6 +2109,8 @@ export function EnhancedTable({
   );
   const copiedVisibleGenRef = useRef(0);
   const copiedSelectionGenRef = useRef(0);
+  const copiedSelectionActiveRef = useRef(false);
+  const copiedSelectionPendingRef = useRef(0);
   const copiedCellDialogGenRef = useRef(0);
   const mountedRef = useRef(true);
   const [shell, setShell] = useState<HTMLDivElement | null>(null);
@@ -2180,6 +2182,7 @@ export function EnhancedTable({
   }, []);
 
   const resetCopiedSelection = useCallback(() => {
+    copiedSelectionActiveRef.current = false;
     copiedSelectionGenRef.current += 1;
     if (copiedSelectionTimerRef.current) {
       clearTimeout(copiedSelectionTimerRef.current);
@@ -2243,7 +2246,6 @@ export function EnhancedTable({
   const extendSelection = useCallback(
     (rowIndex: number, columnIndex: number) => {
       if (!draggingRef.current) return;
-      setIsDragging(true);
       pendingSelectionRef.current = { rowIndex, columnIndex };
       if (selectionFrameRef.current) return;
       selectionFrameRef.current = requestAnimationFrame(() => {
@@ -2251,15 +2253,20 @@ export function EnhancedTable({
         const pendingSelection = pendingSelectionRef.current;
         pendingSelectionRef.current = null;
         if (!pendingSelection) return;
-        setSelection((current) =>
-          current
-            ? {
-                ...current,
-                focusRow: pendingSelection.rowIndex,
-                focusCol: pendingSelection.columnIndex,
-              }
-            : current,
-        );
+        setSelection((current) => {
+          if (!current) return current;
+          if (
+            current.focusRow === pendingSelection.rowIndex &&
+            current.focusCol === pendingSelection.columnIndex
+          ) {
+            return current;
+          }
+          return {
+            ...current,
+            focusRow: pendingSelection.rowIndex,
+            focusCol: pendingSelection.columnIndex,
+          };
+        });
       });
     },
     [],
@@ -2508,6 +2515,7 @@ export function EnhancedTable({
   ]);
 
   useEffect(() => {
+    if (!copiedSelectionActiveRef.current) return;
     resetCopiedSelection();
   }, [resetCopiedSelection, selection]);
 
@@ -2751,10 +2759,9 @@ export function EnhancedTable({
       orderedVisibleColumnIndexes,
     ],
   );
-  const flexibleColumnCount = orderedVisibleColumnIndexes.filter(
-    (index) => columnWidths[index] === undefined,
-  ).length;
-  const hasFillerColumn = flexibleColumnCount === 0;
+  const hasFillerColumn = orderedVisibleColumnIndexes.every(
+    (index) => columnWidths[index] !== undefined,
+  );
   const currentCellDialogCell = useMemo(() => {
     if (!cellDialog) return null;
     const row = visibleRows.find((item) => item.key === cellDialog.rowKey);
@@ -3127,6 +3134,34 @@ export function EnhancedTable({
     () =>
       new Set(getSelectedColumnIndexes(selection, orderedVisibleColumnIndexes)),
     [selection, orderedVisibleColumnIndexes],
+  );
+  const markdownSelectionForAction = useMemo(
+    () =>
+      scope
+        ? markdownSelection(
+            table,
+            visibleRows,
+            selection
+              ? [...selectedColumnIndexSet]
+              : orderedVisibleColumnIndexes,
+            selectionRowBounds,
+            searchQuery,
+            filters,
+            sort,
+          )
+        : undefined,
+    [
+      filters,
+      orderedVisibleColumnIndexes,
+      scope,
+      searchQuery,
+      selectedColumnIndexSet,
+      selection,
+      selectionRowBounds,
+      sort,
+      table,
+      visibleRows,
+    ],
   );
 
   const isCellSelected = (rowIndex: number, columnIndex: number): boolean => {
@@ -3629,21 +3664,29 @@ export function EnhancedTable({
       orderedVisibleColumnIndexes,
     );
     if (!text) return;
+    copiedSelectionActiveRef.current = true;
+    copiedSelectionPendingRef.current += 1;
     const copyGeneration = copiedSelectionGenRef.current;
     void writeClipboardText(text)
       .then(() => {
+        copiedSelectionPendingRef.current -= 1;
         if (!mountedRef.current) return;
         if (copiedSelectionGenRef.current !== copyGeneration) return;
         if (copiedSelectionTimerRef.current) {
           clearTimeout(copiedSelectionTimerRef.current);
         }
         setCopiedSelection(true);
-        copiedSelectionTimerRef.current = setTimeout(
-          () => setCopiedSelection(false),
-          2000,
-        );
+        copiedSelectionTimerRef.current = setTimeout(() => {
+          if (copiedSelectionPendingRef.current === 0) {
+            copiedSelectionActiveRef.current = false;
+          }
+          setCopiedSelection(false);
+        }, 2000);
       })
-      .catch(warnClipboardWriteFailure);
+      .catch((error) => {
+        copiedSelectionPendingRef.current -= 1;
+        warnClipboardWriteFailure(error);
+      });
   };
 
   const copyVisible = (text: string) => {
@@ -3917,17 +3960,7 @@ export function EnhancedTable({
                   )
                   ?.scrollIntoView?.({ block: 'center', inline: 'center' });
               }}
-              selection={markdownSelection(
-                table,
-                visibleRows,
-                selection
-                  ? [...selectedColumnIndexSet]
-                  : orderedVisibleColumnIndexes,
-                selectionRowBounds,
-                searchQuery,
-                filters,
-                sort,
-              )}
+              selection={markdownSelectionForAction}
               onAdded={
                 fullscreen
                   ? (focus) => {
