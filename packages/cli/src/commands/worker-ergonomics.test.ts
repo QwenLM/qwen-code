@@ -116,6 +116,12 @@ async function runWorkerCli(args: string[]): Promise<string> {
   }
 }
 
+function importActualService() {
+  return vi.importActual<typeof import('../worker/personal-worker-service.js')>(
+    '../worker/personal-worker-service.js',
+  );
+}
+
 async function seedConfig(dir: string, roots: string[]): Promise<string> {
   const configPath = path.join(dir, 'personal-worker.json');
   const config: PersonalWorkerConfig = {
@@ -608,6 +614,73 @@ describe('worker service subcommands and connect --install-service', () => {
     await runWorkerCli(['disconnect', '--config', configPath]);
     expect(await loadPersonalWorkerConfig(configPath)).toBeNull();
   });
+
+  it('refuses disconnect when the installed service definition is unreadable', async () => {
+    const base = await makeTempDir('qwen-worker-disconnect-unreadable-');
+    const root = path.join(base, 'repo');
+    await fs.mkdir(root);
+    const configPath = await seedConfig(base, [root]);
+    const actual = await importActualService();
+    const env = {
+      platform: 'linux' as const,
+      homedir: path.join(base, 'home'),
+      env: {},
+    };
+    const { servicePath } = actual.getPersonalWorkerServiceTarget(env);
+    // A directory at the definition path fails with a real EISDIR even when
+    // the test process runs as root (chmod 000 would still be readable).
+    await fs.mkdir(servicePath, { recursive: true });
+    serviceMocks.getInstalledWorkerConfigPath.mockImplementation(() =>
+      actual.getServiceConfigForDisconnect(env),
+    );
+    await expect(
+      runWorkerCli(['disconnect', '--config', configPath]),
+    ).rejects.toThrow(/Cannot identify.*qwen worker service uninstall/);
+    expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses disconnect when the service names the same config through a different alias spelling',
+    async () => {
+      const base = await makeTempDir('qwen-worker-disconnect-alias-');
+      const realDir = path.join(base, 'real', 'sub');
+      const alias = path.join(base, 'alias with spaces');
+      const repo = path.join(base, 'repo');
+      await fs.mkdir(repo);
+      await fs.mkdir(realDir, { recursive: true });
+      await fs.symlink(realDir, alias);
+      const configPath = await seedConfig(realDir, [repo]);
+      const actual = await importActualService();
+      const env = {
+        platform: 'linux' as const,
+        homedir: path.join(base, 'home'),
+        env: {},
+      };
+      const { servicePath } = actual.getPersonalWorkerServiceTarget(env);
+      await fs.mkdir(path.dirname(servicePath), { recursive: true });
+      // The definition names the config through the plain symlink spelling…
+      const configArg = actual.escapeSystemdArg(
+        path.join(alias, 'personal-worker.json'),
+      );
+      await fs.writeFile(
+        servicePath,
+        `[Service]\nExecStart=/usr/bin/node /opt/qwen/cli.js worker start --config ${configArg}\n`,
+      );
+      serviceMocks.getInstalledWorkerConfigPath.mockImplementation(() =>
+        actual.getServiceConfigForDisconnect(env),
+      );
+      // …while disconnect targets it through a link/.. spelling. Both sides
+      // must normalize physically before the equality check.
+      await expect(
+        runWorkerCli([
+          'disconnect',
+          '--config',
+          `${alias}/../sub/personal-worker.json`,
+        ]),
+      ).rejects.toThrow(/would keep restarting without it/);
+      expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
+    },
+  );
 
   it('suppresses install summary on SIGINT during --install-service and preserves failure diagnostics on abort', async () => {
     const base = await makeTempDir('qwen-worker-install-sigint-');

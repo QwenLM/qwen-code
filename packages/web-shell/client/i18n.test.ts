@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AUTO_MODE_MESSAGES } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import {
   WEB_SHELL_LANGUAGES,
@@ -9,6 +10,7 @@ import {
   isRtlLanguage,
   languageDirection,
   languageLabel,
+  browserLanguage,
   languageSettingToWebShellLanguage,
   normalizeLanguage,
 } from './i18n';
@@ -189,6 +191,30 @@ const OUTBOUND_CHANNEL_KEYS = [
 ].map((suffix) => `channels.${suffix}`);
 
 describe('web-shell i18n catalog', () => {
+  it.each([
+    ['zh-Hant-HK', 'zh-TW'],
+    ['en-GB', 'en'],
+    ['de', 'ja'],
+  ])('negotiates fr, %s, ja without skipping English', (second, expected) => {
+    vi.stubGlobal('navigator', {
+      language: 'fr',
+      languages: ['fr', second, 'ja'],
+    });
+    try {
+      expect(browserLanguage()).toBe(expected);
+      expect(languageSettingToWebShellLanguage('auto')).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it('falls back to navigator.language without a languages list', () => {
+    try {
+      vi.stubGlobal('navigator', { language: 'zh-CN', languages: [] });
+      expect(browserLanguage()).toBe('zh-CN');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('counts operations in compact summaries without changing expanded labels', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');
@@ -649,6 +675,24 @@ describe('web-shell i18n catalog', () => {
       expect(zh(key, vars)).not.toBe(en(key, vars));
     }
   });
+
+  it.each(WEB_SHELL_LANGUAGES)(
+    'translates every AUTO reason and preserves diagnostics in %s',
+    (language) => {
+      const t = getTranslator(language);
+      const en = getTranslator('en');
+      const vars = { detail: ' (timeout)' };
+      for (const [reason, template] of Object.entries(AUTO_MODE_MESSAGES)) {
+        const key = `approval.autoMode.${reason}`;
+        const value = t(key, vars);
+        expect(value).not.toBe(key);
+        if (language !== 'en') expect(value).not.toBe(en(key, vars));
+        if (template.includes('{{detail}}')) {
+          expect(value).toContain('(timeout)');
+        }
+      }
+    },
+  );
 
   it('keeps every browser notification translation in both locales', () => {
     const en = getTranslator('en');
