@@ -515,10 +515,24 @@ describe('incremental memory extraction', () => {
   });
 
   it('writes only the standalone fact in a mixed full proposal', async () => {
+    const task = {
+      ...change,
+      kind: 'task',
+      fact: 'Run a check.',
+      evidence: 'Run',
+    };
     mocks.predict.mockResolvedValueOnce({
-      changes: [change, { ...change, kind: 'task', fact: 'Run a check.' }],
+      changes: [change, task],
     });
-    await ask(change.fact + ' Run a check.');
+    await extractIncrementally(
+      config,
+      root,
+      'session',
+      [change.fact, task.fact].map((text) => ({
+        role: 'user',
+        parts: [{ text }],
+      })),
+    );
     expect(mocks.run).toHaveBeenCalledOnce();
     expect(
       mocks.run.mock.calls[0][1].args.content.trim().endsWith(change.fact),
@@ -554,6 +568,48 @@ describe('incremental memory extraction', () => {
       true,
     );
   });
+
+  it.each([
+    ['Unless the release is cancelled, use green.', false],
+    ["Unless tests pass, don't push.", true],
+    ['Only if approved, invoices are due on Monday.', true],
+    ['Unless the release is cancelled, invoices are due on Monday.', true],
+  ])(
+    'checks the subject of the whole exception: %s',
+    async (exception, write) => {
+      await ask(change.fact + ' ' + exception);
+      expect(mocks.run).toHaveBeenCalledTimes(write ? 1 : 0);
+    },
+  );
+
+  it.each([
+    'Only if approved, switch to orange.',
+    'Only if explicitly approved, use green.',
+    'Unless explicitly approved, use green.',
+    '旧规则作废。',
+    'The old rule was formally dropped.',
+  ])(
+    'hands an ambiguous reference to the legacy extractor: %s',
+    async (next) => {
+      expect(await ask(change.fact + ' ' + next)).toBeUndefined();
+      expect(mocks.run).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['The old dual-timezone rule is obsolete.', '旧的双时区做法作废。'])(
+    'keeps the new rule when the revoked practice is named: %s',
+    async (next) => {
+      const fact = 'Always use UTC for timestamps.';
+      mocks.predict.mockResolvedValueOnce({
+        changes: [{ ...change, fact, evidence: 'Always use' }],
+      });
+      await ask(fact + ' ' + next);
+      expect(mocks.run).toHaveBeenCalledOnce();
+      expect(
+        mocks.run.mock.calls[0][1].args.content.trim().endsWith(fact),
+      ).toBe(true);
+    },
+  );
 
   it.each(['skip it', 'skip the audit'])(
     'rechecks an invoice policy followed by an exception to %s',

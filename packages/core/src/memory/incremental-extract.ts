@@ -158,10 +158,14 @@ function sourceSentence(
 
 const ruleSentences = new Intl.Segmenter('und', { granularity: 'sentence' });
 
-function hasCompleteBoundaries(statements: string[], fact: string): boolean {
+function hasCompleteBoundaries(
+  statements: string[],
+  fact: string,
+): boolean | 'needs_context' {
   // 句末的 Markdown 或闭引号可能被分到下一句，只定位到正文末尾。
   const body = fact.replace(/[\p{Pe}\p{Pf}"'*`_]+$/u, '');
-  return statements.some((text, index) => {
+  let needsContext = false;
+  const complete = statements.some((text, index) => {
     // Keep offsets stable. A dotted abbreviation such as "i.e." is not a sentence break.
     const sentences = ruleSentences.segment(
       text.replace(/(?:\b[a-z]\.){2,}(?=\s)|[;；]|\.(?=\s)/giu, (match) =>
@@ -191,25 +195,25 @@ function hasCompleteBoundaries(statements: string[], fact: string): boolean {
       const end = last.index + last.segment.length;
       const rest = text.slice(start + body.length, end);
       if (!/^[\s\p{Pe}\p{Pf}"'*`_.!?。！？;；]*$/u.test(rest)) continue;
-      if (
-        !omitsQualification(
-          statements,
-          index,
-          text.slice(0, first.index),
-          text.slice(end),
-          fact,
-        )
-      )
-        return true;
+      const omitted = omitsQualification(
+        statements,
+        index,
+        text.slice(0, first.index),
+        text.slice(end),
+        fact,
+      );
+      if (!omitted) return true;
+      if (omitted === 'needs_context') needsContext = true;
     }
     return false;
   });
+  return complete || (needsContext && 'needs_context');
 }
 
 function groundedChanges(
   changes: Change[],
   statements: string[],
-): Change[] | undefined {
+): Change[] | 'needs_context' | undefined {
   const grounded: Change[] = [];
   for (const change of changes) {
     const quote = change.fact.trim();
@@ -236,12 +240,10 @@ function groundedChanges(
     const fact = source.includes(parts[0])
       ? source
       : withLeadingQualifier(statements, parts[0], source);
-    if (
-      !fact ||
-      !hasGroundedValue(fact, parts) ||
-      !hasCompleteBoundaries(statements, fact)
-    )
-      continue;
+    if (!fact || !hasGroundedValue(fact, parts)) continue;
+    const complete = hasCompleteBoundaries(statements, fact);
+    if (complete === 'needs_context') return complete;
+    if (!complete) continue;
     grounded.push({ ...change, fact });
   }
   return grounded;

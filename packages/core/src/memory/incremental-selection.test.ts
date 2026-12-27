@@ -321,6 +321,13 @@ describe('incremental statement selection', () => {
       statements: ['All builds require review.', 'It no longer applies.'],
       signal: 'require',
     },
+    {
+      statements: [
+        '每次发布都必须使用蓝色检查单。',
+        '除非发布取消，改用绿色。',
+      ],
+      signal: '必须使用',
+    },
   ])(
     'rechecks omitted context across the batch: $signal',
     async ({ statements, signal }) => {

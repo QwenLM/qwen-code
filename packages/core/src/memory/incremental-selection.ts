@@ -178,7 +178,7 @@ const qualificationStart =
 const qualificationEnd =
   /(?:除外|例外|不适用|\b(?:are|is) (?:exempt(?:ed)?|excluded)|\ban exception)[.!。！]?$/iu;
 const revocation =
-  /^(?:旧|原(?:先|规则|要求)|这个|该|(?:the (?:old|previous)|this|that|it)\b).*(?:失效|废止|不再|作废|取消|废除|停用|obsolete\b|no longer\b|deprecated\b|dropped\b)/iu;
+  /^(旧|原先|原(?=规则|要求)|这个|该|(?:the (?:old|previous)|this|that|it)\b)(.*?)(?:失效|废止|不再|作废|取消|废除|停用|obsolete\b|no longer\b|deprecated\b|dropped\b)/iu;
 
 // Independent model decisions can still contradict an explicit qualification in the source.
 export function omitsQualification(
@@ -187,7 +187,7 @@ export function omitsQualification(
   before: string,
   after: string,
   fact: string,
-): boolean {
+): boolean | 'needs_context' {
   if (
     splitSentences(fact).length === 1 &&
     !/[,，:：]/u.test(fact) &&
@@ -200,13 +200,26 @@ export function omitsQualification(
   const following = [after, ...statements.slice(index + 1)].flatMap(
     splitSentences,
   );
-  // "That rule no longer applies" revokes its antecedent, not every rule in the batch.
-  if (revocation.test(following.find((s) => s.trim())?.trim() ?? ''))
-    return true;
+  const alternatives: string[] = [];
+  const revoked = revocation.exec(
+    following.find((s) => s.trim())?.trim() ?? '',
+  );
+  if (revoked) {
+    const subject = revoked[2]
+      .split(/\b(?:is|was|has been)\b/iu, 1)[0]
+      .replace(
+        /\b(?:old|previous|rule|policy|practice|requirement)\b|(?:的|规则|要求|做法|已经)/giu,
+        ' ',
+      )
+      .trim();
+    // An unnamed old rule could refer to the candidate or to its predecessor.
+    if (!subject)
+      return /^(?:it|this|that|这个|该)$/iu.test(revoked[1]) || 'needs_context';
+    alternatives.push(subject);
+  }
   const omitted = [...statements.slice(0, index), before]
     .flatMap(splitSentences)
     .concat(following);
-  const alternatives: string[] = [];
   for (const sentence of omitted) {
     const text = sentence.trim();
     if (qualificationStart.test(text) || qualificationEnd.test(text)) {
@@ -223,7 +236,19 @@ export function omitsQualification(
         )
       )
         return true;
-      alternatives.push(clause);
+      // Compare the condition as well when the consequence omits its own subject.
+      const hasSubject =
+        /^[\p{L}\s'-]+\s(?:is|are|must|may|shall|will|should|requires?|needs?)\b|^[\p{Script=Han}]{2,}(?:必须|需要|一律|默认|应当)/iu.test(
+          clause,
+        );
+      if (
+        !hasSubject &&
+        /^(?:only if\b|unless\s+(?:[\w-]+[,，]|(?:[\w-]+ly\s+)*[\w-]+(?:ed|en)\b))/iu.test(
+          text,
+        )
+      )
+        return 'needs_context';
+      alternatives.push(hasSubject ? clause : text);
     } else if (/\bmay\s+\p{L}|\binstead\b|(?:暂停|延后)/iu.test(text))
       alternatives.push(text);
   }
