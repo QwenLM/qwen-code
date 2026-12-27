@@ -1609,6 +1609,94 @@ describe('runManagedLocalServe front-door parity', () => {
     }
   });
 
+  it('wires external Shell opt-in into spawned Java env and Spring JSON and refuses yolo before spawning', async () => {
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-shell-')),
+    );
+    await mkdir(path.join(directory, 'logs'));
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:18880',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN: 'external-management',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_URL: 'http://127.0.0.1:18881',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
+        'provider-token-valid-1234567890',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_ID: 'worker-gateway',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL: 'true',
+    });
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState(),
+      directory,
+      release,
+    });
+    installServeSpawnMocks();
+    stubGatewayAwareFetch();
+    mocks.startWeb.mockResolvedValue({
+      url: 'http://127.0.0.1:9001',
+      server: new EventEmitter(),
+      close,
+    });
+
+    try {
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+        approvalMode: 'default',
+      });
+      const javaEnv = mocks.spawn.mock.calls.find(
+        (call) =>
+          (call[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env?.[
+            'SPRING_APPLICATION_JSON'
+          ],
+      )?.[2]?.env as NodeJS.ProcessEnv;
+      expect(javaEnv).toBeDefined();
+      expect(
+        javaEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED'],
+      ).toBe('true');
+      expect(javaEnv['QWEN_MANAGED_AGENT_TOOL_PUBLICATION_ENABLED']).toBe(
+        'true',
+      );
+      expect(javaEnv['QWEN_MANAGED_AGENT_OBJECT_STORAGE_ENABLED']).toBe(
+        'false',
+      );
+      const springJson = JSON.parse(
+        javaEnv['SPRING_APPLICATION_JSON']!,
+      ) as Record<string, unknown>;
+      expect(springJson).toMatchObject({
+        'qwen.managed-agent.harness.external-workspace-shell-enabled': true,
+        'qwen.managed-agent.tool-publication.enabled': true,
+        'qwen.managed-agent.object-storage.enabled': false,
+      });
+      expect(
+        String(
+          springJson['qwen.managed-agent.tool-publication.service-base-url'],
+        ),
+      ).toMatch(/^http:\/\/127\.0\.0\.1:/u);
+      await handle.close();
+
+      mocks.spawn.mockClear();
+      mocks.openState.mockClear();
+      await expect(
+        runManagedLocalServe({
+          port: 0,
+          dataDirectory: directory,
+          approvalMode: 'yolo' as unknown as 'default',
+        }),
+      ).rejects.toThrow(/yolo/u);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      expect(mocks.openState).not.toHaveBeenCalled();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps a path-prefixed external gateway running but disables same-origin management', async () => {
     const directory = await realpath(
       await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-prefix-')),

@@ -43,6 +43,7 @@ describe('managed chat capability map', () => {
       componentTimings: true,
       artifacts: true,
       workspaceTurns: true,
+      foregroundShell: true,
       modelChange: true,
       contextCompression: true,
       approvalModeChange: true,
@@ -75,6 +76,7 @@ describe('managed chat capability map', () => {
     expect(MANAGED_CHAT_CAPABILITY_MAP.canCancel).toEqual([]);
     expect(MANAGED_CHAT_CAPABILITY_MAP.actions).toEqual([]);
     expect(MANAGED_CHAT_CAPABILITY_MAP.workspaceTurns).toEqual([]);
+    expect(MANAGED_CHAT_CAPABILITY_MAP.foregroundShell).toEqual([]);
     expect(MANAGED_CHAT_CAPABILITY_MAP.clientFiles).toEqual([]);
   });
 });
