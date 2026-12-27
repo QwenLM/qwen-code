@@ -1222,6 +1222,7 @@ export default {
     '[dream] メモリ統合 ({{count}} セッションを確認中)',
   '[dream] memory consolidation (reviewing {{count}} sessions)':
     '[dream] メモリ統合 ({{count}} セッションを確認中)',
+  '{{count}} more': '他 {{count}} 件',
   '... and {{count}} more': '... 他 {{count}} 件',
   'What would you like to do?': '何をしますか?',
   'Choose how to proceed with your session:':

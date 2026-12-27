@@ -1817,6 +1817,7 @@ export default {
     '[dream] Speicher-Konsolidierung (prüft {{count}} Sitzung)',
   '[dream] memory consolidation (reviewing {{count}} sessions)':
     '[dream] Speicher-Konsolidierung (prüft {{count}} Sitzungen)',
+  '{{count}} more': '{{count}} weitere',
   '... and {{count}} more': '... und {{count}} weitere',
   'The TOML format is deprecated. Would you like to migrate them to Markdown format?':
     'Das TOML-Format ist veraltet. Möchten Sie sie ins Markdown-Format migrieren?',

@@ -585,6 +585,7 @@ function projectCompactToolGroups(
   fullDetail: boolean,
   showToolCallArgs: boolean,
   showToolCallDetails: boolean,
+  width: number,
 ): readonly LiveHistoryItem[] {
   if (fullDetail || !showToolCallDetails) return items;
   const projected: LiveHistoryItem[] = [];
@@ -644,7 +645,11 @@ function projectCompactToolGroups(
     const presentation: CompactToolPresentation = {
       ...summaryRow,
       renderId: `${summaryRow.renderId ?? summaryRow.id}:compact-${group.id}`,
-      compactToolSummary: buildToolSummary(compact, false),
+      compactToolSummary: buildToolSummary(
+        compact,
+        false,
+        width - STATUS_INDICATOR_WIDTH,
+      ),
     };
     projected.push(presentation);
     projected.push(...rows.filter((row) => !compactIds.has(row.id)));
@@ -684,9 +689,11 @@ export function OpenTuiTranscriptView({
             thoughtsExpanded,
             showToolCallArgs,
             showToolCallDetails,
+            availableWidth,
           ),
     [
       items,
+      availableWidth,
       thoughtsExpanded,
       showToolCallArgs,
       showToolCallDetails,

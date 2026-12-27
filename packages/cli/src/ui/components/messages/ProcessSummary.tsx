@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef } from 'react';
+import { useContext, useRef } from 'react';
 import { Box, Text, getFrameController, useStdout, type DOMElement } from 'ink';
 import type { ProcessHistoryItem } from '../../utils/process-history.js';
 import { buildToolSummary } from '../../utils/tool-group-summary.js';
 import { theme } from '../../semantic-colors.js';
+import { SettingsContext } from '../../contexts/SettingsContext.js';
 import { useMouseEvents } from '../../hooks/useMouseEvents.js';
 import { useMouseTrackingEnabled } from '../../hooks/use-mouse-tracking-enabled.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
@@ -18,6 +19,7 @@ import {
   measureElementPosition,
 } from '../../utils/measure-element-position.js';
 import { formatDuration } from '../../utils/formatters.js';
+import { getCachedStringWidth } from '../../utils/textUtils.js';
 import { t } from '../../../i18n/index.js';
 
 export function ProcessSummary({
@@ -78,31 +80,33 @@ export function ProcessSummary({
       total + (member.type === 'gemini_thought' ? (member.durationMs ?? 0) : 0),
     0,
   );
+  const marker = expanded ? '⌄ ' : '› ';
+  const duration =
+    durationMs > 0
+      ? ` · ${t('Thought for')} ${formatDuration(durationMs, { hideTrailingZeros: true })}`
+      : '';
+  const action = t(
+    clickable
+      ? expanded
+        ? 'click to collapse'
+        : 'click to expand'
+      : expanded
+        ? 'ctrl+o for details'
+        : 'ctrl+o to expand',
+  );
+  const details = expanded && clickable ? ` · ${t('ctrl+o for details')}` : '';
+  const suffix = `${duration} · ${action}${details}`;
+  const hideDetails =
+    useContext(SettingsContext)?.merged.ui?.showToolCallDetails === false;
+  const summaryWidth = hideDetails
+    ? 0
+    : width - getCachedStringWidth(marker + suffix);
   return (
     <Box ref={ref} marginX={2} marginTop={1} width={width} height={1}>
       <Text color={theme.text.secondary} wrap="truncate-end">
-        {expanded ? '⌄ ' : '› '}
-        {buildToolSummary(tools, false)}
-        {durationMs > 0 && (
-          <Text dimColor>
-            {' · '}
-            {t('Thought for')}{' '}
-            {formatDuration(durationMs, { hideTrailingZeros: true })}
-          </Text>
-        )}
-        <Text dimColor>
-          {' · '}
-          {t(
-            clickable
-              ? expanded
-                ? 'click to collapse'
-                : 'click to expand'
-              : expanded
-                ? 'ctrl+o for details'
-                : 'ctrl+o to expand',
-          )}
-          {expanded && clickable && <> · {t('ctrl+o for details')}</>}
-        </Text>
+        {marker}
+        {buildToolSummary(tools, false, summaryWidth)}
+        <Text dimColor>{suffix}</Text>
       </Text>
     </Box>
   );

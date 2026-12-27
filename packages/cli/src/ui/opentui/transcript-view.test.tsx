@@ -2635,6 +2635,33 @@ describe('canonical compact group boundaries', () => {
       readonly LiveHistoryItem[]
     >(foldLiveEvent, []);
 
+  it('fits read names to the current viewport without changing history', () => {
+    const history: HistoryItem[] = [
+      {
+        id: 48000,
+        type: 'tool_group',
+        tools: [read('a', 'src/a.ts'), read('b', 'src/b.ts')],
+      },
+    ];
+    const items = foldGroups(history);
+    const view = render(
+      <OpenTuiTranscriptView items={items} availableWidth={80} />,
+    );
+    try {
+      expect(view.container.textContent).toContain(
+        'Read 2 files · src/{a.ts, b.ts}',
+      );
+      view.rerender(
+        <OpenTuiTranscriptView items={items} availableWidth={20} />,
+      );
+      expect(view.container.textContent).toContain('Read 2 files');
+      expect(view.container.textContent).not.toContain('a.ts');
+      expect(snapshotCanonicalHistory(items)).toEqual(history);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('keeps all sibling calls individual when one tool errors', () => {
     const history: HistoryItem[] = [
       {

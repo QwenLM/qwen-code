@@ -9,6 +9,8 @@ import { cleanup, render } from 'ink-testing-library';
 import stringWidth from 'string-width';
 import { getFrameController } from 'ink';
 import { ProcessSummary } from './ProcessSummary.js';
+import { SettingsContext } from '../../contexts/SettingsContext.js';
+import type { LoadedSettings } from '../../../config/settings.js';
 import { ToolCallStatus } from '../../types.js';
 import type { ProcessHistoryItem } from '../../utils/process-history.js';
 import { useMouseEvents } from '../../hooks/useMouseEvents.js';
@@ -91,6 +93,41 @@ describe('ProcessSummary', () => {
     expect(output.match(/expand/g)).toHaveLength(1);
     expect(output.split('\n')).toHaveLength(2);
     expect(output).not.toContain('complete output');
+  });
+
+  it('preserves the disclosure hint and duration when fitting read paths', () => {
+    const props = {
+      item,
+      interactive: true,
+      expanded: false,
+      onToggle: vi.fn(),
+    };
+    const { lastFrame, rerender } = render(
+      <ProcessSummary {...props} width={120} />,
+    );
+    expect(lastFrame()).toContain('很长的中文路径/{README.md, README.md}');
+    rerender(<ProcessSummary {...props} width={68} />);
+    expect(lastFrame()).not.toContain('README.md');
+    expect(lastFrame()).toContain('Thought for 5s · click to expand');
+  });
+
+  it('omits file names when tool details are hidden even on a wide row', () => {
+    const settings = {
+      merged: { ui: { showToolCallDetails: false } },
+    } as LoadedSettings;
+    const { lastFrame } = render(
+      <SettingsContext.Provider value={settings}>
+        <ProcessSummary
+          item={item}
+          width={120}
+          expanded={false}
+          interactive
+          onToggle={vi.fn()}
+        />
+      </SettingsContext.Provider>,
+    );
+    expect(lastFrame()).toContain('Read 2 files');
+    expect(lastFrame()).not.toContain('README.md');
   });
 
   it('truncates a narrow summary without wrapping CJK text', () => {

@@ -131,7 +131,11 @@ export const CompactToolGroupDisplay: React.FC<
           wrap="truncate-end"
           color={isActive ? theme.text.primary : theme.text.secondary}
         >
-          {buildToolSummary(toolCalls, isActive)}
+          {buildToolSummary(
+            toolCalls,
+            isActive,
+            contentWidth - STATUS_INDICATOR_WIDTH - timerWidth,
+          )}
           {isActive && <Text key="ellipsis">…</Text>}
           {hint && (
             <Text color={theme.text.secondary}>

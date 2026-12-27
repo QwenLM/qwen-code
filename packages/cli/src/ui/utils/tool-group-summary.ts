@@ -9,6 +9,7 @@ import { ToolDisplayNames } from '@qwen-code/qwen-code-core/tools/tool-names.js'
 import { ToolCallStatus, type IndividualToolCallDisplay } from '../types.js';
 import { t } from '../../i18n/index.js';
 import { SHELL_COMMAND_NAME } from '../constants.js';
+import { getCachedStringWidth, sanitizeTerminalLine } from './textUtils.js';
 
 type ToolCategory =
   | 'read'
@@ -178,15 +179,8 @@ export function isCollapsibleTool(toolName: string): boolean {
 function safeDescription(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
 
-  /* eslint-disable no-control-regex */
-  // Strip all common ANSI escape sequences: OSC, charset, CSI, and single-byte ESC
-  const stripped = raw.replace(
-    /\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\x1b\[[0-9;]*[a-zA-Z]|\x1b./g,
-    '',
-  );
-  // Replace all C0 control characters (including \n, \r) with spaces
-  const cleaned = stripped.replace(/[\x00-\x1f\x7f]/g, ' ').trim();
-  /* eslint-enable no-control-regex */
+  // The shared line sanitizer preserves DEL for editing. Flatten it here.
+  const cleaned = sanitizeTerminalLine(raw).replaceAll('\x7f', ' ').trim();
 
   // Reject JSON blobs (error fallback from args) without rejecting legitimate
   // paths such as "[id].tsx" or "{draft}.md".
@@ -224,12 +218,63 @@ export function getActiveToolHint(
   return undefined;
 }
 
+function readPathPreview(
+  reads: IndividualToolCallDisplay[],
+  width: number,
+): string {
+  if (width <= 0) return '';
+
+  const paths: string[] = [];
+  for (const read of reads) {
+    if (read.status !== ToolCallStatus.Success) return '';
+    const path = safeDescription(read.description);
+    if (!path) return '';
+    paths.push(path);
+  }
+
+  // Descriptions are already display paths and may come from a different OS.
+  let common = paths[0];
+  for (const path of paths) {
+    let i = 0;
+    while (i < common.length && common[i] === path[i]) i++;
+    common = common.slice(0, i);
+  }
+  const end = Math.max(common.lastIndexOf('/'), common.lastIndexOf('\\'));
+  const directory = common.slice(0, end + 1);
+
+  let used = getCachedStringWidth(directory);
+  let visible = 0;
+  let suffix = '';
+  for (const [i, path] of paths.entries()) {
+    used += getCachedStringWidth(path.slice(directory.length)) + (i ? 2 : 0);
+    const cells = used + (directory && i > 0 ? 2 : 0);
+    if (cells > width) break;
+    // The full list can be shorter than a partial list with a remainder.
+    const hidden = paths.length - i - 1;
+    const more = hidden
+      ? `, ${t('{{count}} more', { count: `+${hidden}` })}`
+      : '';
+    if (cells + getCachedStringWidth(more) <= width) {
+      visible = i + 1;
+      suffix = more;
+    }
+  }
+
+  if (!visible) return '';
+  if (visible === 1) return paths[0] + suffix;
+  const names = paths
+    .slice(0, visible)
+    .map((path) => path.slice(directory.length))
+    .join(', ');
+  return (directory ? `${directory}{${names}}` : names) + suffix;
+}
+
 /**
  * Build a semantic summary line from a batch of tool calls.
  *
  * Single tool (with description) → "Read a.ts" / "Ran ls -la"
  * Single tool (no description)   → "Read 1 file" / "Ran 1 command"
- * Multiple tools                → "Read 3 files"
+ * Completed reads with room     → "Read 3 files · src/{a.ts, b.ts, c.ts}"
  * Mixed categories              → "Read 2 files, ran 1 command"
  *
  * Uses past tense when all tools are done, present progressive when active.
@@ -239,6 +284,7 @@ export function getActiveToolHint(
 export function buildToolSummary(
   toolCalls: IndividualToolCallDisplay[],
   isActive: boolean,
+  maxWidth = 0,
 ): string {
   if (toolCalls.length === 0) return '';
 
@@ -288,7 +334,16 @@ export function buildToolSummary(
     parts.push(part);
   }
 
-  return parts.join(', ');
+  const summary = parts.join(', ');
+  const reads = toolsByCategory.get('read');
+  if (isActive || maxWidth <= 0 || !reads || reads.length < 2) return summary;
+
+  const prefix = `${summary} · `;
+  const preview = readPathPreview(
+    reads,
+    maxWidth - getCachedStringWidth(prefix),
+  );
+  return preview ? prefix + preview : summary;
 }
 
 /**
