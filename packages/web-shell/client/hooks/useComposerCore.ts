@@ -190,10 +190,12 @@ import { selectionMessages } from '../components/table-selection/messages';
 import { useAssetReference, type AssetSource } from './use-asset-reference';
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import {
+  hasTableSnapshot,
   mapRestoredInputAnnotationsAfterTextChange,
   resolveSlashCommandForSubmission,
   sameComposerTags,
   sameInputAnnotations,
+  shiftAnnotations,
   withoutRestoredSnapshots,
   type ComposerSubmitCommit,
   type ComposerSubmitMetadata,
@@ -4117,13 +4119,10 @@ export function useComposerCore(
     const tags = forceSlash ? [] : (tagsOverride ?? composerTagsRef.current);
     const restored =
       textOverride === undefined ? restoredInputAnnotationsRef.current : [];
-    const hasSnapshot =
-      tags.some((tag) => tag.kind === 'table-selection') ||
-      restored.some(({ reference }) => reference.kind === 'table-selection');
     const isShellMode = !forceSlash && shellModeRef.current;
     const command =
       shellModeRef.current || shellModeInput.isCommandPrefix(rawText);
-    if (command && hasSnapshot) {
+    if (command && hasTableSnapshot(tags, restored)) {
       emitImageIngestionNotice('warning', selectionMessages[language].blocked);
       return true;
     }
@@ -4184,13 +4183,7 @@ export function useComposerCore(
         knownNames: handledSlashCommandNames,
         resolve: resolveSlashCommandRef.current,
       });
-    const restoredAnnotations = leadingTrimLength
-      ? restored.map((annotation) => ({
-          ...annotation,
-          start: annotation.start - leadingTrimLength,
-          end: annotation.end - leadingTrimLength,
-        }))
-      : restored;
+    const restoredAnnotations = shiftAnnotations(restored, leadingTrimLength);
     const submitted = quoteState.buildSubmission(
       text,
       asset ? [asset, ...tags] : tags,
@@ -4212,7 +4205,7 @@ export function useComposerCore(
       draftReplyQuotes,
       quotesExpanded,
     } = submitted;
-    const localHistoryOnly = Boolean(asset) || hasSnapshot;
+    const localHistoryOnly = Boolean(asset) || hasTableSnapshot(tags, restored);
     const historyText = localHistoryOnly
       ? quoteState.encodeHistory(
           withoutRestoredSnapshots(text, restoredAnnotations),

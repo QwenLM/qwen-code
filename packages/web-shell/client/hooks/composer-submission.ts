@@ -43,6 +43,28 @@ export function sameInputAnnotations(
   );
 }
 
+export function hasTableSnapshot(
+  tags: readonly WebShellComposerTag[],
+  annotations: readonly DaemonInputAnnotation[],
+): boolean {
+  return (
+    tags.some((tag) => tag.kind === 'table-selection') ||
+    annotations.some(({ reference }) => reference.kind === 'table-selection')
+  );
+}
+
+export function shiftAnnotations(
+  annotations: readonly DaemonInputAnnotation[],
+  trim: number,
+): DaemonInputAnnotation[] {
+  if (!trim) return [...annotations];
+  return annotations.map((annotation) => ({
+    ...annotation,
+    start: annotation.start - trim,
+    end: annotation.end - trim,
+  }));
+}
+
 // Cancelled and queued prompts restore their references as ranges in the text.
 export function withoutRestoredSnapshots(
   text: string,
