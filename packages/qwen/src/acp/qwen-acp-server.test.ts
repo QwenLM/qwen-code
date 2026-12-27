@@ -29,7 +29,12 @@ import {
   Storage,
 } from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { QwenAcpServer, type QwenAcpServerOptions } from './qwen-acp-server.js';
+import { QwenAcpServer } from './qwen-acp-server.js';
+import {
+  createdQwenAcpServers,
+  disposeCreatedQwenAcpServers,
+  setupQwenAcpServer,
+} from './qwen-acp-server.test-helpers.js';
 
 const ID = '11111111-1111-4111-8111-11111111111a';
 const CLOSE = 'qwen/control/session/close';
@@ -38,47 +43,8 @@ const CAPABILITY = 'qwen-code/private-parent-capability';
 const LIVENESS = 'qwen.daemon.channelLiveness';
 const GUARD_READY = 'qwen-code/external-tool-guard-ready';
 
-const createdServers: QwenAcpServer[] = [];
-
-function setup(options: Partial<QwenAcpServerOptions> = {}) {
-  const live = new Set<string>();
-  const persistSessionCheckpoint = vi.fn(async () => {});
-  const extNotification = vi.fn(async () => {});
-  const sessionUpdate = vi.fn(async () => {});
-  const observers: Array<(event: Record<string, unknown>) => void> = [];
-  const manager = {
-    provideHost: vi.fn(),
-    subscribe: vi.fn((fn: (event: Record<string, unknown>) => void) => {
-      observers.push(fn);
-      return () => {};
-    }),
-    isLive: (id: string) => live.has(id),
-    requireSession: () => ({ persistSessionCheckpoint }),
-    close: vi.fn(async (id: string) => void live.delete(id)),
-    shutdown: vi.fn(async () => {}),
-  };
-  const server = new QwenAcpServer(
-    {
-      argv: {},
-      connection: { extNotification, sessionUpdate },
-      manager,
-      managerReady: Promise.resolve(),
-    } as unknown as AcpServerParams,
-    { parentCapability: undefined, toolGuardInstalled: false, ...options },
-  );
-  createdServers.push(server);
-  return {
-    server,
-    live,
-    manager,
-    persistSessionCheckpoint,
-    extNotification,
-    sessionUpdate,
-    emitManagerEvent: (event: Record<string, unknown>) => {
-      for (const observer of observers) observer(event);
-    },
-  };
-}
+const createdServers = createdQwenAcpServers;
+const setup = setupQwenAcpServer;
 
 const init = (_meta?: Record<string, unknown>) => ({
   protocolVersion: 1,
@@ -109,7 +75,7 @@ function stubCreation() {
 }
 
 afterEach(async () => {
-  while (createdServers.length > 0) await createdServers.pop()?.dispose();
+  await disposeCreatedQwenAcpServers();
   vi.restoreAllMocks();
 });
 
