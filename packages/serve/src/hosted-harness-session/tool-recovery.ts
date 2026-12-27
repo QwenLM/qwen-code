@@ -138,7 +138,8 @@ export function startHostedToolRecovery(
           leaseAlreadyHeld: true,
           wait: {
             signal: stop.signal,
-            limitMs: WAIT_LIMIT_MS,
+            // A retry only gets what is left.
+            limitMs: end - Date.now(),
             shell: session.shell,
           },
         });

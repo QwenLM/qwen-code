@@ -149,6 +149,7 @@ describe('Managed Workspace upload bootstrap processes', () => {
       capabilities: {
         workspaceFiles: 1,
         workspaceFileUpload: 1,
+        workspaceGitHub: 1,
         workspaceFileSave: 1,
       },
     });

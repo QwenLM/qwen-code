@@ -20,6 +20,7 @@ import java.util.Map;
 public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
     public static final int MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
     public static final int MAX_UPLOAD_REQUEST_BYTES = 12 * 1024 * 1024;
+    public static final int MAX_GITHUB_RESPONSE_BYTES = 2 * 1024 * 1024;
     private static volatile Capability cachedCapability;
 
     private record FileIdentity(String configured, Path resolved, Object key, long size,
@@ -36,6 +37,127 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
 
     public static Map<String, Object> upload(String node, String entry, Map<String, Object> request) {
         return exchange(node, entry, request, true);
+    }
+
+    public static Map<String, Object> github(String node, String entry, Map<String, Object> request) {
+        if (node == null || node.isBlank() || entry == null || entry.isBlank()) {
+            throw unsupported();
+        }
+        byte[] input = JsonCodec.encode(request);
+        if (input.length > 65536) {
+            throw unsupported();
+        }
+        if (request.get("github") instanceof Map<?, ?> github && "listIdentity".equals(github.get("operation"))) {
+            if (request.size() != 9 || !request.keySet().equals(java.util.Set.of("protocolVersion", "nodeId", "operation",
+                    "root", "allowedRoots", "cwdRelative", "localRootIdentity", "stateDirectory", "github"))
+                    || github.size() != 2 || !Long.valueOf(1).equals(BrokerValues.exactLong(github.get("protocolVersion")))) {
+                throw unsupported();
+            }
+            requireLocalCapability(node, entry, "workspaceGitHubListIdentity");
+            return listIdentity(node, entry, input);
+        }
+        requireLocalGitHubCapability(node, entry);
+        var exchange = HostCommandRunner.run(
+                List.of(node, entry, "managed-runtime-bootstrap"),
+                input, Duration.ofSeconds(30), MAX_GITHUB_RESPONSE_BYTES);
+        if (exchange.exitCode() != 0 || exchange.stdout().length > MAX_GITHUB_RESPONSE_BYTES) {
+            throw new RuntimeBrokerException(502, "workspace_github_unavailable",
+                    "Workspace GitHub operation failed.", true);
+        }
+        Map<String, Object> envelope;
+        try {
+            envelope = JsonCodec.parseObject(exchange.stdout(), "Workspace GitHub response");
+        } catch (RuntimeException error) {
+            throw new RuntimeBrokerException(502, "workspace_github_unavailable",
+                    "Workspace GitHub response could not be parsed.", true);
+        }
+        if (Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
+                && Boolean.TRUE.equals(envelope.get("ok"))
+                && envelope.get("result") instanceof Map<?, ?> result) {
+            return JsonCodec.parseObject(JsonCodec.encode(result), "Workspace GitHub result");
+        }
+        throw new RuntimeBrokerException(409, "workspace_github_unavailable",
+                "Workspace GitHub operation is unavailable.", false);
+    }
+
+    private static Map<String, Object> listIdentity(String node, String entry, byte[] input) {
+        try {
+            Path worker = Path.of(entry).toRealPath().resolveSibling("managed-workspace-github-identity.mjs");
+            if (!Files.isRegularFile(worker, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw unsupported();
+            }
+            HostCommandRunner.Result exchange;
+            try {
+                exchange = HostCommandRunner.runGitIdentity(List.of(node, worker.toString()), input);
+            } catch (RuntimeBrokerException failure) {
+                throw githubUnavailable();
+            }
+            if (exchange.exitCode() == 0 && exchange.stdout().length <= 65536) {
+                Map<String, Object> envelope;
+                try {
+                    envelope = JsonCodec.parseObject(exchange.stdout(), "Workspace GitHub identity");
+                } catch (RuntimeBrokerException failure) {
+                    throw unsupported();
+                }
+                if (envelope.size() == 3 && Boolean.FALSE.equals(envelope.get("ok"))
+                        && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
+                        && "unstable".equals(envelope.get("code"))) {
+                    throw new RuntimeBrokerException(503, "workspace_github_unavailable",
+                            "Workspace GitHub identity changed during observation; retry.", true);
+                }
+                if (envelope.size() == 2 && Boolean.FALSE.equals(envelope.get("ok"))
+                        && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))) {
+                    throw githubUnavailable();
+                }
+                if (envelope.size() == 3 && Boolean.TRUE.equals(envelope.get("ok"))
+                        && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
+                        && envelope.get("result") instanceof Map<?, ?> result && result.size() == 1
+                        && result.get("github") instanceof Map<?, ?> github && github.size() == 3
+                        && Long.valueOf(1).equals(BrokerValues.exactLong(github.get("protocolVersion")))
+                        && "ok".equals(github.get("kind")) && github.get("key") instanceof String key
+                        && key.matches("[0-9a-f]{64}")) {
+                    return Map.of("github", github);
+                }
+            }
+        } catch (IOException | IllegalArgumentException failure) {
+            throw unsupported();
+        }
+        throw unsupported();
+    }
+
+    public static void requireGitHubCapability(HostCommandRunner.Result help) {
+        requireCapabilityKey(help, "workspaceGitHub");
+    }
+
+    private static void requireLocalGitHubCapability(String node, String entry) {
+        var identity = identity(node, entry);
+        var cached = cachedCapability;
+        if (identity != null && cached != null && identity.equals(cached.identity())) {
+            requireCapabilityKey(cached.help(), "workspaceGitHub");
+            return;
+        }
+        var help = HostCommandRunner.probe(List.of(node, entry, "managed-runtime-bootstrap", "--help"),
+                Duration.ofSeconds(15));
+        requireCapabilityKey(help, "workspaceGitHub");
+        if (identity != null && identity.equals(identity(node, entry))) {
+            cachedCapability = new Capability(identity, help);
+        }
+    }
+
+    private static void requireCapabilityKey(HostCommandRunner.Result help, String key) {
+        try {
+            if (help.exitCode() != 0 || help.stdout().length > 65536) {
+                throw unsupported();
+            }
+            var document = JsonCodec.parseObject(help.stdout(), "Workspace capability");
+            if (!Long.valueOf(1).equals(BrokerValues.exactLong(document.get("protocolVersion")))
+                    || !(document.get("capabilities") instanceof Map<?, ?> capabilities)
+                    || !Long.valueOf(1).equals(BrokerValues.exactLong(capabilities.get(key)))) {
+                throw unsupported();
+            }
+        } catch (RuntimeException error) {
+            throw unsupported();
+        }
     }
 
     private static Map<String, Object> exchange(String node, String entry, Map<String, Object> request, boolean upload) {
@@ -132,6 +254,10 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
         return new RuntimeBrokerException(409, "workspace_files_unsupported", "Workspace file access requires an updated CLI.", false);
     }
 
+    private static RuntimeBrokerException githubUnavailable() {
+        return new RuntimeBrokerException(409, "workspace_github_unavailable", "Workspace GitHub operation is unavailable.", false);
+    }
+
     private static RuntimeBrokerException uncertain() {
         return new RuntimeBrokerException(503, "workspace_upload_pending", "Original Workspace upload must be reconciled.", true);
     }
@@ -153,4 +279,5 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
     }
     public Map<String, Object> readFiles(String node, String entry, Map<String, Object> request) { return read(node, entry, request); }
     public Map<String, Object> uploadFiles(String node, String entry, Map<String, Object> request) { return upload(node, entry, request); }
+    public Map<String, Object> readGitHub(String node, String entry, Map<String, Object> request) { return github(node, entry, request); }
 }

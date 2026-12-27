@@ -13,11 +13,10 @@ import {
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   ACTIVE_WORK_NOTIFICATION_METHOD,
-  CHILD_NOTIFICATIONS,
   SERVE_CONTROL_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import type { ChildUnderTest } from '@qwen-code/acp-protocol/conformance/child-under-test.js';
-import { CLI, fakeProviderSettings } from './helpers/run-qwen.js';
+import { fakeProviderSettings, qwen } from './helpers/run-qwen.js';
 
 const NOT_YET = 'not ported yet';
 
@@ -31,7 +30,10 @@ const child: ChildUnderTest = {
       path.join(qwenHome, 'settings.json'),
       JSON.stringify(fakeProviderSettings(modelBaseUrl)),
     );
-    return { command: process.execPath, args: [CLI, '--acp'], env };
+    return {
+      ...qwen('--acp'),
+      env: { ...env, QWEN_TELEMETRY_DISABLED: '1' },
+    };
   },
   toolCalls: {
     readFile: (input) => ({ name: 'Read', input: { file_path: input.path } }),
@@ -47,12 +49,10 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.sessionParent]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionSource]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceChange]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.workspaceDirectories]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceReload]: NOT_YET,
     },
     childToDaemonNotifications: {
       [ACTIVE_WORK_NOTIFICATION_METHOD]: NOT_YET,
-      [CHILD_NOTIFICATIONS.lastUserPrompt]: NOT_YET,
     },
   },
 };

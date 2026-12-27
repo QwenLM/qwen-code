@@ -12,6 +12,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  forceFlushTraces,
+  shutdownTelemetry,
+} from '@qwen-code/qwen-code-core/telemetry/sdk.js';
+import {
+  endLLMRequestSpan,
+  startLLMRequestSpanWithContext,
+} from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
+import { readLocalSessionLlmRecords } from '@qwen-code/qwen-code-core/telemetry/local-session-llm-store.js';
+import {
   HOSTED_HARNESS_HEALTH_FORMAT,
   type HostedHarnessHealthRecord,
 } from './hosted-harness-health.js';
@@ -33,6 +42,7 @@ afterEach(async () => {
     await handle.close().catch(() => undefined);
   }
   handles.clear();
+  await shutdownTelemetry().catch(() => undefined);
   for (const server of servers) {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -114,6 +124,7 @@ describe('Listener-less Hosted Harness pull mode', () => {
     );
     const controlPort = (controlServer.address() as AddressInfo).port;
 
+    const telemetryDir = path.join(dir, 'telemetry', 'sessions');
     vi.stubEnv(
       'QWEN_MANAGED_HARNESS_WORK_URL',
       `http://127.0.0.1:${controlPort}`,
@@ -121,6 +132,7 @@ describe('Listener-less Hosted Harness pull mode', () => {
     vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', 'harness-listenerless-0');
     vi.stubEnv('QWEN_HOSTED_HARNESS_HEALTH_FILE', healthFile);
     vi.stubEnv('QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS', '2000');
+    vi.stubEnv('QWEN_MANAGED_LOCAL_TELEMETRY_DIR', telemetryDir);
 
     const mountedSpy = vi.spyOn(
       hostedMountModule,
@@ -143,6 +155,29 @@ describe('Listener-less Hosted Harness pull mode', () => {
     handles.add(handle);
     expect(mountedSpy).toHaveBeenCalledTimes(1);
     mountedSpy.mockRestore();
+
+    const { span } = startLLMRequestSpanWithContext(
+      'mock-harness-model',
+      'prompt-listenerless-1',
+      {
+        sessionId: 'sess-listenerless',
+        executionId: 'exec-listenerless-1',
+        source: 'main',
+      },
+    );
+    endLLMRequestSpan(span, {
+      success: true,
+      inputTokens: 100,
+      outputTokens: 20,
+      durationMs: 50,
+    });
+    await forceFlushTraces(2_000);
+    const persisted = await readLocalSessionLlmRecords(
+      telemetryDir,
+      'sess-listenerless',
+    );
+    expect(persisted.records).toHaveLength(1);
+    expect(persisted.records[0]?.executionId).toBe('exec-listenerless-1');
 
     expect(handle.server.listening).toBe(false);
     expect(handle.server.address()).toBeNull();

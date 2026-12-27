@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicActionList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSession;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
@@ -19,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -77,6 +79,17 @@ public class ManagedActionService {
         this.digests = digests;
         this.clock = clock;
         this.json = json;
+    }
+
+    public WebShellPage<WebShellSession> withAttention(String tenant, String actor, WebShellPage<WebShellSession> page) {
+        var flags = actions.attention(tenant, actor, page.data().stream().map(WebShellSession::sessionId).toList(), clock.millis());
+        if (flags.isEmpty()) {
+            return page;
+        }
+        return new WebShellPage<>(page.data().stream().map(session -> {
+            var value = flags.get(session.sessionId());
+            return value == null ? session : session.withAttention(value.approval(), value.question());
+        }).toList(), page.nextCursor(), page.hasMore());
     }
 
     public PublicActionList listPublic(
@@ -408,6 +421,12 @@ public class ManagedActionService {
         if (action.decisionReceiptId() != null) {
             result.put(
                     web ? "decisionReceiptId" : "decision_receipt_id", action.decisionReceiptId());
+        }
+        if ("requested".equals(action.state())
+                && StringUtils.isNotBlank(action.responseFailureCode())) {
+            result.put(
+                    web ? "responseFailureCode" : "response_failure_code",
+                    action.responseFailureCode());
         }
         return result;
     }

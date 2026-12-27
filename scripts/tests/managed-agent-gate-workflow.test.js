@@ -900,6 +900,7 @@ describe('SDK Java fast tier', () => {
     expect(selected).toEqual([
       'test',
       'flyway-migrations',
+      'build-cli-bundle',
       'mysql-integration',
     ]);
     expect(

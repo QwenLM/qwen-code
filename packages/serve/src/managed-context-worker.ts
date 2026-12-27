@@ -254,13 +254,36 @@ export class ManagedContextMount {
    * that path below the pinned root, with no symbolic link on the way.
    */
   async resolve(cwdRelative: string): Promise<string | undefined> {
+    return this.resolveDirectory(cwdRelative, true);
+  }
+
+  /**
+   * Re-check a previously resolved directory after an asynchronous lazy tool
+   * load without repeating the storage verification already performed at entry
+   * (and without adding an extra O(N) mount verification to the hot path).
+   */
+  async revalidateDirectory(cwdRelative: string): Promise<boolean> {
+    return (await this.resolveDirectory(cwdRelative, false)) !== undefined;
+  }
+
+  private async resolveDirectory(
+    cwdRelative: string,
+    verifyStorage: boolean,
+  ): Promise<string | undefined> {
     if (!isHostAbsolute(this.#mountRoot)) {
       return undefined;
+    }
+    if (cwdRelative !== '') {
+      try {
+        normalizeWorkspaceRelativePath(cwdRelative);
+      } catch {
+        return undefined;
+      }
     }
     let rootStats: BigIntStats;
     let directory: string;
     try {
-      await this.verifyStorage?.();
+      if (verifyStorage) await this.verifyStorage?.();
       const root = await fs.realpath(this.#mountRoot);
       rootStats = await fs.stat(root, { bigint: true });
       directory = path.join(root, ...cwdRelative.split('/'));
@@ -477,6 +500,9 @@ export function selectShellCapturePublisher(
         publisher: selected,
       };
     },
+    discardWorkerRun(executionCallId) {
+      remotePublishers.discardWorkerRun?.(executionCallId);
+    },
     releaseExecution(executionCallId) {
       remotePublishers.releaseExecution(executionCallId);
     },
@@ -497,6 +523,12 @@ function wrapExternalPublicationPublisher(
     get hasInstalledPublication() {
       return fallback.hasInstalledPublication;
     },
+    get retiresOnDrainProof() {
+      return (
+        externalPublication.retiresOnDrainProof === true ||
+        fallback.retiresOnDrainProof === true
+      );
+    },
     async prepare(request) {
       if (
         !request.capture.background &&
@@ -514,10 +546,15 @@ function wrapExternalPublicationPublisher(
         publisher: prepared.publisher ?? fallback,
       };
     },
-    discardWorkerRun(executionCallId) {
-      fallback.discardWorkerRun?.(executionCallId);
+    async discardWorkerRun(executionCallId) {
+      if (externalPublication.hasExecution(executionCallId)) {
+        await externalPublication.discardWorkerRun?.(executionCallId);
+        return;
+      }
+      await fallback.discardWorkerRun?.(executionCallId);
     },
     releaseExecution(executionCallId) {
+      externalPublication.releaseExecution?.(executionCallId);
       fallback.releaseExecution?.(executionCallId);
     },
   };
@@ -889,11 +926,12 @@ export function registerManagedContextRoutes(
       return undefined;
     }
     const binding = installations.installed(sessionId);
-    const directory = binding && (await mount.resolve(binding.cwdRelative));
+    if (!binding) return undefined;
+    const directory = await mount.resolve(binding.cwdRelative);
     if (directory === undefined || !isActive()) {
       return undefined;
     }
-    return { directory, isActive };
+    return { directory, isActive, cwdRelative: binding.cwdRelative };
   };
   executor = new ManagedToolExecutor(
     async (reference, invocation) => {
@@ -901,7 +939,7 @@ export function registerManagedContextRoutes(
       if (!resolved) {
         return undefined;
       }
-      const { directory, isActive } = resolved;
+      const { directory, isActive, cwdRelative } = resolved;
       // Built lazily so failed extension admission or read-only asset tools
       // never register an orphaned base sessionProjectDir / sessionModel entry.
       const sessionId = runtimeSessionKey(
@@ -914,6 +952,18 @@ export function registerManagedContextRoutes(
       if (!cache || !isActive()) {
         return undefined;
       }
+      const revalidate = async () => {
+        if (!isActive()) return false;
+        const binding = installations.installed(reference.sessionId);
+        if (!binding || binding.cwdRelative !== cwdRelative) return false;
+        if (!(await mount.revalidateDirectory(cwdRelative))) return false;
+        const current = installations.installed(reference.sessionId);
+        return (
+          isActive() &&
+          current !== undefined &&
+          current.cwdRelative === cwdRelative
+        );
+      };
       const createBaseToolSet = async (): Promise<ManagedToolSet> => ({
         ...cache.getOrCreate({
           sessionId,
@@ -923,6 +973,7 @@ export function registerManagedContextRoutes(
           disableShell: shellDisabled,
         }),
         isActive,
+        revalidate,
       });
       let toolSet: ManagedToolSet;
       if (invocation) {
@@ -935,12 +986,9 @@ export function registerManagedContextRoutes(
           createBaseToolSet,
         );
         if (resident) {
-          const { restrictManagedToolMapToResident } =
+          const { restrictManagedToolSetToResident } =
             await loadManagedToolSetCacheModule();
-          toolSet = {
-            ...toolSet,
-            tools: restrictManagedToolMapToResident(toolSet.tools),
-          };
+          toolSet = restrictManagedToolSetToResident(toolSet);
         }
       } else {
         toolSet = await createBaseToolSet();
@@ -948,6 +996,7 @@ export function registerManagedContextRoutes(
       return {
         ...toolSet,
         isActive: toolSet.isActive ?? isActive,
+        revalidate: toolSet.revalidate ?? revalidate,
       };
     },
     publisher,

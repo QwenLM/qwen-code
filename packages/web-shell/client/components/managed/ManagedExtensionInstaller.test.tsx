@@ -452,6 +452,41 @@ it('requires known credential headers to contain only the declared secret refere
   ).not.toThrow();
 });
 
+it.each([
+  [['skills', 'workflows'], true],
+  [['skills'], false],
+] as const)(
+  'says that the workflows of a reviewed package do not run: %s',
+  async (components, shown) => {
+    const client = api();
+    client.previewPackage.mockResolvedValue({
+      ...inspection,
+      manifest: { ...inspection.manifest, components: [...components] },
+    });
+    await render(client, 'skill', 'skill');
+    const input =
+      container.querySelector<HTMLInputElement>('input[type=file]')!;
+    await act(async () => {
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        value: [new File(['archive-bytes'], 'audit.zip')],
+      });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {
+      button('Review package').click();
+      await vi.waitFor(() =>
+        expect(client.previewPackage).toHaveBeenCalledOnce(),
+      );
+    });
+    const preview = container.querySelector('[data-managed-package-preview]')!;
+    expect(preview.textContent).toContain(components.join(', '));
+    expect(preview.textContent!.includes('Managed Agent does not run')).toBe(
+      shown,
+    );
+  },
+);
+
 it('installs a reviewed Skill archive through the v1 preparation contract', async () => {
   const client = api();
   client.previewPackage.mockResolvedValue({

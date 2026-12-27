@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionP
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonParser;
@@ -20,6 +21,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -185,6 +187,11 @@ public final class ApiModels {
                     sessionUnarchive, sessionDelete, cwdChange, foregroundShell, modelChange,
                     approvalModeChange, inputAttachments, rename, contextCompression,
                     childAgents, btw, recap, terminal, userShell, clientFiles, null);
+        }
+
+        @JsonProperty("actionQueryBatch")
+        public boolean actionQueryBatch() {
+            return actions;
         }
 
         @JsonProperty("diagnostics")
@@ -751,6 +758,22 @@ public final class ApiModels {
             Long contextWindowSize, long observedAt) {
     }
 
+    /** Session pull-request binding aligned with Daemon {@code SessionPrInfo}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record WebShellSessionPr(
+            int number,
+            String url,
+            String createdAt,
+            String state,
+            String headRefName,
+            String baseRefName,
+            Boolean isDraft,
+            String mergeStateStatus,
+            String source,
+            String role,
+            JsonNode activity) {
+    }
+
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellSession(String sessionId, String title,
             String agentId, String status, long createdAt, long updatedAt,
@@ -761,7 +784,29 @@ public final class ApiModels {
             Long approvalRevision, String initialApprovalMode, boolean planMode, boolean planModeSupported,
             Long compactionRevision, String contextCompressionOperationId,
             WebShellLifecycleOperation lifecycleOperation, SessionRecovery recovery,
-            SessionWorktreeStore.Descriptor worktree) {
+            SessionWorktreeStore.Descriptor worktree,
+            List<WebShellSessionPr> prs, Boolean pendingApproval, Boolean pendingQuestion) {
+        public WebShellSession withAttention(boolean approval, boolean question) {
+            return new WebShellSession(sessionId, title, agentId, status, createdAt, updatedAt,
+                    activeTurn, environment, lastSequence, workspace, capabilities, approvalMode,
+                    modelContext, modelSelection, approvalRevision, initialApprovalMode, planMode,
+                    planModeSupported, compactionRevision, contextCompressionOperationId,
+                    lifecycleOperation, recovery, worktree, prs, approval, question);
+        }
+
+        public WebShellSession(String sessionId, String title, String agentId, String status,
+                long createdAt, long updatedAt, WebShellTurn activeTurn, Object environment,
+                long lastSequence, WebShellWorkspace workspace, WebShellSessionCapabilities capabilities,
+                String approvalMode, WebShellModelContext modelContext, WebShellModelSelection modelSelection,
+                Long approvalRevision, String initialApprovalMode, boolean planMode, boolean planModeSupported,
+                Long compactionRevision, String contextCompressionOperationId,
+                WebShellLifecycleOperation lifecycleOperation, SessionRecovery recovery,
+                SessionWorktreeStore.Descriptor worktree) {
+            this(sessionId, title, agentId, status, createdAt, updatedAt, activeTurn, environment, lastSequence,
+                    workspace, capabilities, approvalMode, modelContext, modelSelection, approvalRevision,
+                    initialApprovalMode, planMode, planModeSupported, compactionRevision,
+                    contextCompressionOperationId, lifecycleOperation, recovery, worktree, null, null, null);
+        }
         public WebShellSession(String sessionId, String title, String agentId, String status,
                 long createdAt, long updatedAt, WebShellTurn activeTurn, Object environment,
                 long lastSequence, WebShellWorkspace workspace, WebShellSessionCapabilities capabilities,
@@ -821,7 +866,7 @@ public final class ApiModels {
                     workspace, capabilities, approvalMode, modelContext,
                     modelSelection, approvalRevision, initialApprovalMode,
                     planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
-                    lifecycleOperation, value, worktree);
+                    lifecycleOperation, value, worktree, prs, pendingApproval, pendingQuestion);
         }
 
         public WebShellSession withWorktree(SessionWorktreeStore.Descriptor value) {
@@ -830,7 +875,17 @@ public final class ApiModels {
                     workspace, capabilities, approvalMode, modelContext,
                     modelSelection, approvalRevision, initialApprovalMode,
                     planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
-                    lifecycleOperation, recovery, value);
+                    lifecycleOperation, recovery, value, prs, pendingApproval, pendingQuestion);
+        }
+
+        public WebShellSession withPrs(List<WebShellSessionPr> value) {
+            return new WebShellSession(sessionId, title, agentId, status,
+                    createdAt, updatedAt, activeTurn, environment, lastSequence,
+                    workspace, capabilities, approvalMode, modelContext,
+                    modelSelection, approvalRevision, initialApprovalMode,
+                    planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
+                    lifecycleOperation, recovery, worktree,
+                    value == null || value.isEmpty() ? null : List.copyOf(value), pendingApproval, pendingQuestion);
         }
     }
 
@@ -1074,6 +1129,63 @@ public final class ApiModels {
             throw context.weirdStringException(kind, PermissionResponse.class, "Invalid Action response fields");
         }
         return node;
+    }
+
+    public record WebShellActionBatchRequest(
+            @NotNull @Size(min = 1, max = 10) List<@NotNull @Valid WebShellActionBatchTarget> targets,
+            @Min(1) @Max(20) Integer limit) {
+        @JsonCreator
+        public static WebShellActionBatchRequest fromJson(
+                @JsonProperty("targets") JsonNode targets, @JsonProperty("limit") JsonNode limit) {
+            if (targets == null || !targets.isArray()) {
+                throw new IllegalArgumentException("Invalid Action batch targets");
+            }
+            Integer pageSize = null;
+            if (limit != null) {
+                if (!limit.isIntegralNumber() || !limit.canConvertToInt()) {
+                    throw new IllegalArgumentException("Invalid Action batch limit");
+                }
+                pageSize = limit.intValue();
+            }
+            List<WebShellActionBatchTarget> parsed = new ArrayList<>(targets.size());
+            for (JsonNode node : targets) {
+                if (!node.isObject()) {
+                    throw new IllegalArgumentException("Invalid Action batch target");
+                }
+                for (var names = node.fieldNames(); names.hasNext();) {
+                    String name = names.next();
+                    if (!"sessionId".equals(name) && !"cursor".equals(name) && !"includeChildren".equals(name)) {
+                        throw new IllegalArgumentException("Unknown Action target field");
+                    }
+                }
+                JsonNode session = node.get("sessionId");
+                JsonNode cursor = node.get("cursor");
+                JsonNode children = node.get("includeChildren");
+                if (session == null || !session.isTextual()
+                        || cursor != null && !cursor.isTextual()
+                        || children != null && !children.isBoolean()) {
+                    throw new IllegalArgumentException("Invalid Action batch target");
+                }
+                parsed.add(new WebShellActionBatchTarget(session.textValue(),
+                        cursor == null ? null : cursor.textValue(),
+                        children == null ? null : children.booleanValue()));
+            }
+            return new WebShellActionBatchRequest(parsed, pageSize);
+        }
+
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException("Unknown Action batch field");
+        }
+    }
+
+    public record WebShellActionBatchTarget(
+            @NotNull @Pattern(regexp = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}") String sessionId,
+            @Size(max = 512) String cursor, Boolean includeChildren) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException("Unknown Action target field");
+        }
     }
 
     public record WebShellActionQueryRequest(

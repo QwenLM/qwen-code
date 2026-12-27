@@ -124,8 +124,7 @@ import {
   getStartupContextLength,
   isWrappedSystemReminderPart,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
-import lockfile from 'proper-lockfile';
+import { realpathSync, statSync } from 'node:fs';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -178,8 +177,6 @@ import {
   type CodeModeToolResult,
   type AdmissibleNotification,
   AuthType,
-  getGptReasoningCapabilities,
-  parseModelReasoningCapabilities,
   ApprovalMode,
   CompressionStatus,
   RUNTIME_SNAPSHOT_PREFIX,
@@ -544,20 +541,20 @@ import {
 } from '../../utils/acpModelUtils.js';
 import { classifyApiError } from '../../utils/classify-api-error.js';
 import { assertGuardedModelSwitchRoute } from './model-switch-route.js';
-import {
-  getPersistScopeForModelSelection,
-  getWritableScopes,
-} from '../../config/modelProvidersScope.js';
+import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
 import {
   persistSubscriptionModel,
   prepareSubscriptionModelPersistence,
 } from '../../config/subscription-model-persistence.js';
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import {
-  deleteNestedPropertySafe,
-  settingExistsInScope,
-} from '../../config/settingsUtils.js';
+  persistLegacyGlobalReasoningSelection,
+  seedLegacyReasoningDefault,
+  type PersistedReasoningScope,
+  type PersistReasoningPreferenceResult,
+} from './reasoning-preference-persistence.js';
 import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import { SessionEffortPersistence } from './session-effort-persistence.js';
 import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
   recordDaemonSessionApprovalMode,
@@ -569,7 +566,6 @@ import {
   getConfiguredModelReasoning,
   restoreFixedReasoningSelection,
   getDefaultReasoningConfig,
-  isReasoningSelectionSupported,
   parseReasoningSelection,
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NONE,
@@ -1547,6 +1543,7 @@ interface CronFire {
   delivery?: CronTaskDelivery;
   deliveries?: CronTaskDelivery[];
   todoWorkChainId?: string;
+  createdByWorkChainId?: string;
   cancelSignal?: AbortSignal;
 }
 
@@ -2209,7 +2206,7 @@ export class Session implements SessionContext {
     hasPendingWork: (workChainId) =>
       this.#hasPendingChannelTaskWork(workChainId) ||
       this.cronQueue.some((item) => item.todoWorkChainId === workChainId) ||
-      this.config.getCronScheduler().pendingWakeupWorkChainId === workChainId,
+      this.config.getCronScheduler().hasWorkFromChain(workChainId),
     isCronTurnActive: () => this.cronProcessing,
   });
   /**
@@ -2387,7 +2384,7 @@ export class Session implements SessionContext {
   private modsInstalled = false;
   /** The end of the session's Mods, which `dispose` starts. */
   modsClosed?: Promise<void>;
-  private sessionReasoningSelection?: ReasoningSelection;
+  private readonly effortPersistence: SessionEffortPersistence;
   private pendingWorkspaceModelPreferences?: NonNullable<
     LoadedSettings['merged']['model']
   >;
@@ -2449,6 +2446,12 @@ export class Session implements SessionContext {
       isReservedStandaloneSessionSourceType(
         this.config.getSessionSourceType?.(),
       );
+    this.effortPersistence = new SessionEffortPersistence(
+      this.config,
+      this.settings,
+      this.requiresManagedConversationBinding,
+      (modelId, options) => this.reconcileReasoningSelection(modelId, options),
+    );
     this.requiresManagedConversationActivation =
       this.requiresManagedConversationBinding &&
       this.config.isProvisionalWorkspace?.() === true;
@@ -4153,6 +4156,7 @@ export class Session implements SessionContext {
     ) {
       throw new Error('Unable to reload model-provider settings from disk.');
     }
+    const previousRoute = this.effortPersistence.getModelRouteIdentity();
     this.config.reloadModelProvidersConfig(
       this.settings.merged.modelProviders,
       this.settings.merged.providerProtocol ?? {},
@@ -4162,6 +4166,12 @@ export class Session implements SessionContext {
     this.config.setVisionModel?.(this.settings.merged.visionModel);
     await this.config.setImageModel(this.settings.merged.imageModel);
     await this.config.setVideoModel?.(this.settings.merged.videoModel);
+    if (this.isIdle()) {
+      await this.effortPersistence.syncReasoningAfterReload(
+        previousRoute,
+        this.canBestEffortPersistReasoning(),
+      );
+    }
   }
 
   installPendingManagedConversationBinding(
@@ -5944,9 +5954,7 @@ export class Session implements SessionContext {
         !reasoningMeta?.[DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY] &&
         this.config.applyReasoningOverrides?.()
       ) {
-        this.reconcileReasoningSelection(this.config.getModel(), {
-          persist: false,
-        });
+        await this.effortPersistence.reconcileAfterOverrides();
       }
       const result = await this.#executePrompt(
         params,
@@ -7030,7 +7038,9 @@ export class Session implements SessionContext {
                   startNewSession: () => {
                     this.mods?.invalidateTools();
                     this.rebindGoalRuntimeForNewSession();
+                    this.effortPersistence.clear();
                   },
+                  ...this.effortPersistence.modelChangeHooks(),
                   ...(!channelTurn && this.setCommandReasoningEffort
                     ? { setReasoningEffort: this.setCommandReasoningEffort }
                     : {}),
@@ -10207,6 +10217,10 @@ export class Session implements SessionContext {
 
     scheduler.setJobCancelledListener?.(() => {
       this.#pruneCancelledCronQueue();
+      this.channelDeliveries.settleRuns();
+    });
+    scheduler.setGateSkippedListener?.(() => {
+      this.channelDeliveries.settleRuns();
     });
     scheduler.start((job: CronFire) => {
       if (this.cronDisabledByTokenLimit) return;
@@ -10238,9 +10252,7 @@ export class Session implements SessionContext {
         taskSessionId: job.boundSessionId ?? null,
         ...(job.lastFiredAt !== undefined ? { firedAt: job.lastFiredAt } : {}),
         ...(deliveryTargets.length > 0 ? { deliveryTargets } : {}),
-        ...(job.todoWorkChainId
-          ? { todoWorkChainId: job.todoWorkChainId }
-          : {}),
+        todoWorkChainId: job.todoWorkChainId ?? job.createdByWorkChainId,
         ...(job.cancelSignal ? { cancelSignal: job.cancelSignal } : {}),
       });
       void this.#drainCronQueue();
@@ -10425,6 +10437,7 @@ export class Session implements SessionContext {
       () => {
         const scheduler = this.config.getCronScheduler();
         scheduler.setJobCancelledListener?.(null);
+        scheduler.setGateSkippedListener?.(null);
         scheduler.stop();
       },
     );
@@ -10603,6 +10616,13 @@ export class Session implements SessionContext {
     goalTurn?: AcpGoalTurn,
   ): Promise<void> {
     const { prompt } = item;
+    const owesReply = this.channelDeliveries.owesLastReply(
+      item.todoWorkChainId,
+    );
+    // A recurring job's checks belong to the run that created it only while
+    // that run still owes its report; any other check is a turn of its own.
+    const todoWorkChainId =
+      item.source === 'loop' || owesReply ? item.todoWorkChainId : undefined;
     return Storage.runWithRuntimeBaseDir(
       this.runtimeBaseDir,
       this.config.getWorkingDir(),
@@ -10614,8 +10634,7 @@ export class Session implements SessionContext {
         let cronHadError = false;
         let cronCompleted = false;
         const responseCapture: AgentResponseCapture = {
-          ...(item.deliveryTargets ||
-          this.channelDeliveries.owesLastReply(item.todoWorkChainId)
+          ...(item.deliveryTargets || owesReply
             ? { channelDelivery: { finalText: '' } }
             : {}),
           agentOutput: new AgentOutputMessageCapture(this.config),
@@ -10638,7 +10657,7 @@ export class Session implements SessionContext {
               void recordDaemonSessionApprovalModeFromConfig(this.config);
               this.config.startAutomaticActiveTodoWorkChain(
                 promptId,
-                item.todoWorkChainId,
+                todoWorkChainId,
               );
               // A `<<loop.md>>` / `<<loop.md-dynamic>>` sentinel is expanded at
               // fire time into the loop.md task block — full on the first or a
@@ -10783,7 +10802,7 @@ export class Session implements SessionContext {
                 type: SendMessageType.Cron,
                 options: {
                   userTurn: { promptId },
-                  todoWorkChainId: item.todoWorkChainId,
+                  todoWorkChainId,
                 },
                 interactionSpan: getActiveInteractionSpan(promptId),
                 promptId,
@@ -10859,7 +10878,11 @@ export class Session implements SessionContext {
               finalText,
             );
           } else {
-            this.channelDeliveries.recordReply(item.todoWorkChainId, finalText);
+            this.channelDeliveries.recordReply(
+              todoWorkChainId,
+              finalText,
+              item.cancelSignal?.aborted === false ? item.taskId : undefined,
+            );
           }
         }
       },
@@ -12625,6 +12648,9 @@ export class Session implements SessionContext {
       this.config.getActiveRuntimeModelSnapshot?.()?.id ??
       this.config.getModel();
     const previousBaseUrl = this.config.getCurrentModelRegistryBaseUrl?.();
+    const previousModelKey = this.config.getModelPreferenceKey?.({
+      includeInactive: true,
+    });
     const selectedAuthType = parsed.authType ?? previousAuthType;
 
     if (!selectedAuthType) {
@@ -12674,6 +12700,19 @@ export class Session implements SessionContext {
         getPersistScopeForModelSelection(this.settings),
       );
     }
+    if (
+      this.config.usesWorkspaceModelPreferences?.() &&
+      this.settings.reloadScopesFromDiskAtomically?.([
+        SettingScope.User,
+        SettingScope.Workspace,
+      ]) !== false
+    ) {
+      this.config.setWorkspaceModelPreferences?.(
+        copyModelPreferences(this.settings.merged.model?.preferences),
+        this.settings.merged.model?.reasoningEffort,
+        this.effortPersistence.selected !== undefined,
+      );
+    }
     try {
       await this.config.switchModel(
         selectedAuthType,
@@ -12713,6 +12752,7 @@ export class Session implements SessionContext {
       }
     } catch (error) {
       if (previousAuthType && previousModelId) {
+        let rollbackSucceeded = false;
         try {
           await this.config.switchModel(
             previousAuthType,
@@ -12721,19 +12761,39 @@ export class Session implements SessionContext {
               ? { baseUrl: previousBaseUrl }
               : undefined,
           );
+          rollbackSucceeded = true;
         } catch (rollbackError) {
           debugLogger.warn(
             'Model configuration save failed and model rollback failed',
             rollbackError,
           );
         }
+        if (rollbackSucceeded) {
+          this.reconcileReasoningSelection(previousModelId, {
+            persist: false,
+          });
+        }
       }
       throw error;
     }
     if (previousModelId && previousModelId !== effectiveModelId)
       this.usageHistory.mark('modelChange');
+    const nextModelKey = this.config.getModelPreferenceKey?.({
+      includeInactive: true,
+    });
+    const modelRouteChanged =
+      previousModelKey !== undefined && nextModelKey !== undefined
+        ? previousModelKey !== nextModelKey
+        : effectiveAuthType !== previousAuthType ||
+          effectiveModelId !== previousModelId ||
+          (this.config.getCurrentModelRegistryBaseUrl?.() ??
+            after?.baseUrl ??
+            '') !== (previousBaseUrl ?? '');
+    if (modelRouteChanged && this.config.usesWorkspaceModelPreferences?.()) {
+      this.effortPersistence.selected = undefined;
+    }
     this.reconcileReasoningSelection(effectiveModelId, {
-      persist: persistDefault,
+      persist: persistDefault && this.canBestEffortPersistReasoning(),
     });
     const nextRuntimeModelId =
       this.config.getActiveRuntimeModelSnapshot?.()?.id ?? effectiveModelId;
@@ -12742,7 +12802,9 @@ export class Session implements SessionContext {
         previousAuthType !== effectiveAuthType ||
         previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
     );
+    const reasoningEffort = this.effortPersistence.recorded;
     void recordDaemonSessionModel(this.config, {
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       modelId: isRuntime
         ? (resolvedRoute?.modelId ?? parsed.modelId)
         : effectiveModelId,
@@ -12855,6 +12917,7 @@ export class Session implements SessionContext {
   reloadWorkspaceModelPreferences(
     model: LoadedSettings['merged']['model'],
   ): boolean {
+    this.effortPersistence.workspaceModel = model;
     // A passive loop wakeup keeps the session non-idle. Leave preferences
     // pending for prompt() even when no turn is currently running.
     this.pendingWorkspaceModelPreferences = model ?? {};
@@ -12870,7 +12933,7 @@ export class Session implements SessionContext {
     this.config.setWorkspaceModelPreferences?.(
       copyModelPreferences(model.preferences),
       model.reasoningEffort,
-      this.sessionReasoningSelection !== undefined,
+      this.effortPersistence.selected !== undefined,
     );
   }
 
@@ -12878,8 +12941,17 @@ export class Session implements SessionContext {
     this.settings.reloadScopeFromDisk(SettingScope.User);
     this.settings.reloadScopeFromDisk(SettingScope.Workspace);
     this.reconcileReasoningSelection(this.config.getModel(), {
-      persist: !this.requiresManagedConversationBinding,
+      persist: this.canBestEffortPersistReasoning(),
     });
+  }
+
+  async reloadReasoningForModelChange(previousRoute: string): Promise<void> {
+    this.settings.reloadScopeFromDisk(SettingScope.User);
+    this.settings.reloadScopeFromDisk(SettingScope.Workspace);
+    await this.effortPersistence.syncReasoningAfterReload(
+      previousRoute,
+      this.canBestEffortPersistReasoning(),
+    );
   }
 
   notifyModelUpdated(): void {
@@ -12905,115 +12977,78 @@ export class Session implements SessionContext {
       });
   }
 
-  setSessionReasoningSelection(
+  restoreSessionReasoningSelection(value: unknown): void {
+    this.effortPersistence.restore(value);
+  }
+
+  async setSessionReasoningSelection(
     selection: ReasoningSelection | undefined,
-  ): void {
-    this.sessionReasoningSelection = selection;
+  ): Promise<void> {
+    await this.effortPersistence.setSelection(selection);
   }
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {
-    return this.sessionReasoningSelection;
+    return this.effortPersistence.selected;
   }
 
-  seedReasoningDefault(effort: ReasoningEffort): boolean {
-    if (
-      this.requiresManagedConversationBinding ||
-      this.config.getSessionSourceType?.() === AGENT_HOST_SESSION_SOURCE_TYPE ||
-      this.config.getExecutionEnvironment?.()
-    ) {
-      return false;
-    }
-
-    try {
-      const userSettingsPath = this.settings.user.path;
-      mkdirSync(path.dirname(userSettingsPath), { recursive: true });
-      // Workspace daemons may share the same user default across processes.
-      const unlock = lockfile.lockSync(userSettingsPath, { realpath: false });
-      try {
-        if (
-          !this.settings.reloadScopesFromDiskAtomically([
-            SettingScope.User,
-            SettingScope.Workspace,
-          ])
-        ) {
-          return false;
-        }
-        const model = this.settings.merged.model;
-        const modelKey = this.config.getModelPreferenceKey({
-          includeInactive: true,
-        });
-        if (
-          model?.reasoningEffort !== undefined ||
-          (model?.generationConfig && 'reasoning' in model.generationConfig) ||
-          (modelKey && model?.preferences?.[modelKey]?.reasoning !== undefined)
-        ) {
-          return false;
-        }
-        this.writeReasoningSelection(
-          getPersistScopeForModelSelection(this.settings),
-          effort,
-        );
-        return true;
-      } finally {
-        unlock();
-      }
-    } catch (error) {
-      debugLogger.debug('Could not initialize the reasoning default:', error);
-      return false;
-    }
+  private canBestEffortPersistReasoning(): boolean {
+    return (
+      this.settings.isTrusted !== false &&
+      !(
+        this.requiresManagedConversationBinding ||
+        this.config.getSessionSourceType?.() ===
+          AGENT_HOST_SESSION_SOURCE_TYPE ||
+        this.config.getExecutionEnvironment?.() ||
+        this.config.getShellExecutionSandbox?.() ||
+        this.config.getSessionExecutionEngine?.() === 'managed'
+      )
+    );
   }
 
-  persistReasoningSelection(selection: ReasoningSelection): void {
+  seedReasoningDefault(
+    effort: ReasoningEffort,
+  ): PersistedReasoningScope | undefined {
+    if (!this.canBestEffortPersistReasoning()) return undefined;
+    return seedLegacyReasoningDefault(this.config, this.settings, effort);
+  }
+
+  private isCurrentModelToggleOnlyReasoning(): boolean {
+    return (
+      getConfiguredModelReasoning(this.config, this.config.getModel())
+        ?.toggleOnly === true
+    );
+  }
+
+  persistModelReasoningPreference(
+    selection: ReasoningSelection,
+  ): PersistReasoningPreferenceResult {
+    if (!this.canBestEffortPersistReasoning()) {
+      return { persisted: false };
+    }
+    return this.effortPersistence.persistReasoningPreference(selection, {
+      bestEffort: true,
+      defaultReasoning: this.getDefaultReasoningConfig(),
+      toggleOnly: this.isCurrentModelToggleOnlyReasoning(),
+    });
+  }
+
+  persistReasoningSelection(
+    selection: ReasoningSelection,
+  ): PersistReasoningPreferenceResult {
     if (this.requiresManagedConversationBinding) {
       throw RequestError.invalidParams(
         undefined,
         'Reasoning selection cannot be persisted for this session',
       );
     }
-
-    const key = 'model.reasoningEffort';
-    const persistScope = getPersistScopeForModelSelection(this.settings);
-    const clears = getWritableScopes(this.settings)
-      .filter(
-        (scope) =>
-          (selection === REASONING_EFFORT_DEFAULT || scope !== persistScope) &&
-          settingExistsInScope(key, this.settings.forScope(scope).settings),
-      )
-      .map((scope) => ({ scope, value: undefined }));
-    const writes =
-      selection === REASONING_EFFORT_DEFAULT
-        ? clears
-        : [{ scope: persistScope, value: selection }, ...clears];
-    const committed: Array<{ scope: SettingScope; value: unknown }> = [];
-    // setValues does not roll back scopes it already wrote.
-    for (const write of writes) {
-      const previous = this.settings.forScope(write.scope).settings.model
-        ?.reasoningEffort;
-      try {
-        this.writeReasoningSelection(write.scope, write.value);
-      } catch (error) {
-        this.settings.reloadScopeFromDisk(write.scope);
-        for (const previousWrite of committed.reverse()) {
-          try {
-            this.writeReasoningSelection(
-              previousWrite.scope,
-              previousWrite.value,
-            );
-          } catch (rollbackError) {
-            this.settings.reloadScopeFromDisk(previousWrite.scope);
-            debugLogger.warn(
-              `Failed to roll back reasoning preference: ${
-                rollbackError instanceof Error
-                  ? rollbackError.message
-                  : String(rollbackError)
-              }`,
-            );
-          }
-        }
-        throw error;
-      }
-      committed.push({ scope: write.scope, value: previous });
+    if (!this.canBestEffortPersistReasoning()) {
+      return { persisted: false };
     }
+    return this.effortPersistence.persistReasoningPreference(selection, {
+      bestEffort: false,
+      defaultReasoning: this.getDefaultReasoningConfig(),
+      toggleOnly: this.isCurrentModelToggleOnlyReasoning(),
+    });
   }
 
   private reconcileReasoningSelection(
@@ -13025,11 +13060,11 @@ export class Session implements SessionContext {
     const rawSelection = hasWorkspacePreference
       ? undefined
       : this.settings.merged.model?.reasoningEffort;
-    let hasSessionSelection = this.sessionReasoningSelection !== undefined;
+    let hasSessionSelection = this.effortPersistence.selected !== undefined;
     if (!hasSessionSelection && rawSelection === undefined) return;
 
     let selection = hasSessionSelection
-      ? this.sessionReasoningSelection
+      ? this.effortPersistence.selected
       : parseReasoningSelection(rawSelection);
     const generation = this.config.getContentGeneratorConfig?.();
     const modelReasoning = getConfiguredModelReasoning(this.config, modelId);
@@ -13037,7 +13072,7 @@ export class Session implements SessionContext {
       restoreFixedReasoningSelection(
         this.config,
         this.settings,
-        this.sessionReasoningSelection,
+        this.effortPersistence.selected,
       )
     )
       return;
@@ -13045,34 +13080,36 @@ export class Session implements SessionContext {
     const thinkingMandatory =
       requestModel === (generation?.model ?? modelId) &&
       generation?.thinkingMandatory === true;
-    const gptCapabilities = getGptReasoningCapabilities(requestModel);
-    const configuredReasoning = parseModelReasoningCapabilities(modelReasoning);
-    const gptModel = gptCapabilities !== undefined && !configuredReasoning;
-    const supportsPreference = (value: ReasoningSelection | undefined) =>
-      value !== undefined &&
-      value !== REASONING_EFFORT_DEFAULT &&
-      ((gptModel && value !== REASONING_EFFORT_NONE) ||
-        isReasoningSelectionSupported(
-          requestModel,
-          value,
-          thinkingMandatory,
-          modelReasoning,
-        ));
-    let supported = supportsPreference(selection);
+    const defaultReasoning = this.getDefaultReasoningConfig();
+    const policy = this.effortPersistence.resolvePolicy({
+      generation,
+      modelReasoning,
+      requestModel,
+      thinkingMandatory,
+      defaultReasoning,
+    });
+    const { gptCapabilities, configuredReasoning } = policy;
+    let supported = policy.supports(selection);
 
     const appliesSessionDefault =
-      hasSessionSelection && selection === REASONING_EFFORT_DEFAULT;
+      hasSessionSelection &&
+      selection === REASONING_EFFORT_DEFAULT &&
+      !policy.keepOff;
     if (hasSessionSelection && !supported && !appliesSessionDefault) {
-      this.sessionReasoningSelection = undefined;
-      if (hasWorkspacePreference) return;
+      this.effortPersistence.selected = undefined;
+      if (hasWorkspacePreference) {
+        this.effortPersistence.applyWorkspacePreferences();
+        return;
+      }
       hasSessionSelection = false;
       selection = parseReasoningSelection(rawSelection);
-      supported = supportsPreference(selection);
+      supported = policy.supports(selection);
     }
     if (
       !hasSessionSelection &&
       rawSelection !== undefined &&
       !supported &&
+      !policy.keepOff &&
       !(
         selection === REASONING_EFFORT_NONE &&
         gptCapabilities !== undefined &&
@@ -13081,7 +13118,16 @@ export class Session implements SessionContext {
       options.persist
     ) {
       try {
-        this.persistReasoningSelection(REASONING_EFFORT_DEFAULT);
+        if (this.requiresManagedConversationBinding) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Reasoning selection cannot be persisted for this session',
+          );
+        }
+        persistLegacyGlobalReasoningSelection(
+          this.settings,
+          REASONING_EFFORT_DEFAULT,
+        );
       } catch (error) {
         debugLogger.warn(
           `Failed to clear incompatible reasoning preference: ${
@@ -13101,26 +13147,22 @@ export class Session implements SessionContext {
     const effectiveSelection =
       (supported || appliesSessionDefault) && selection !== undefined
         ? selection
-        : REASONING_EFFORT_DEFAULT;
+        : policy.keepOff
+          ? REASONING_EFFORT_NONE
+          : REASONING_EFFORT_DEFAULT;
+    const effectiveDefaultReasoning =
+      defaultReasoning === false && policy.systemEnabled
+        ? {}
+        : defaultReasoning;
     applyReasoningSelection(
       this.config,
       effectiveSelection,
-      this.getDefaultReasoningConfig(),
+      effectiveDefaultReasoning,
+      {
+        toggleOnly:
+          modelReasoning?.toggleOnly === true && appliesSessionDefault,
+      },
     );
-  }
-
-  private writeReasoningSelection(scope: SettingScope, value: unknown): void {
-    const key = 'model.reasoningEffort';
-    this.settings.setValue(scope, key, value, undefined, {
-      throwOnWriteFailure: true,
-    });
-    if (value !== undefined) return;
-    const file = this.settings.forScope(scope);
-    for (const settings of [file.settings, file.originalSettings]) {
-      if (settings)
-        deleteNestedPropertySafe(settings as Record<string, unknown>, key);
-    }
-    this.settings.recomputeMerged();
   }
 
   /**
@@ -15581,6 +15623,7 @@ export class Session implements SessionContext {
               autoModeFallback = {
                 reason: outcome.reason,
                 message: outcome.message,
+                detail: outcome.detail,
               };
             }
 
@@ -15760,6 +15803,7 @@ export class Session implements SessionContext {
                 confirmationDetails,
                 autoModeFallback.reason,
                 autoModeFallback.message,
+                autoModeFallback.detail,
               );
             }
 
@@ -16135,6 +16179,7 @@ export class Session implements SessionContext {
                             confirmationDetails,
                             autoModeFallback.reason,
                             autoModeFallback.message,
+                            autoModeFallback.detail,
                           );
                       }
                       hookHandled = false;

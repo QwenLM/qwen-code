@@ -25,7 +25,10 @@ import {
 } from './hosted-workspace-tool-turn.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import { HostedTeamSession } from './hosted-team-session.js';
-import { ManagedSessionRecordError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import {
+  ManagedSessionAppendUnsettledError,
+  ManagedSessionRecordError,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { ManagedSessionStoreTransportError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import {
   HostedSessionMessageSession,
@@ -99,6 +102,7 @@ function createTurn(
   lineage?: HostedSessionLineage,
   promptName = 'prompt',
   teams?: HostedTeamSession,
+  messagesSession?: HostedSessionMessageSession,
 ): HostedWorkspaceToolTurn {
   return new HostedWorkspaceToolTurn(
     { baseUrl: 'http://127.0.0.1:1', token: 'test' },
@@ -138,12 +142,14 @@ function createTurn(
         depth,
         queueConsumption: (childRunId) => consumption.push(childRunId),
       },
-      messages: new HostedSessionMessageSession(
-        { authority: session.authority, resources: session.resources },
-        sessionKey,
-        children,
-        lineage,
-      ),
+      messages:
+        messagesSession ??
+        new HostedSessionMessageSession(
+          { authority: session.authority, resources: session.resources },
+          sessionKey,
+          children,
+          lineage,
+        ),
       teams,
     },
   );
@@ -559,3 +565,170 @@ it("answers a store refusal but fails the call on the store's own faults", async
     execute(createTurn(), call({ task_id: taskId, message: 'x' }, 'call-2')),
   ).rejects.toThrow('requires recovery');
 });
+
+async function openTeamWithMembers(
+  ...names: string[]
+): Promise<HostedTeamSession> {
+  const teams = new HostedTeamSession(
+    { authority: session.authority, resources: session.resources },
+    sessionKey,
+    children,
+  );
+  await teams.run('team_create', { team_name: 'review' }, 'team-create');
+  const team = teams.openTeam();
+  if (!team) throw new Error('expected open team');
+  for (const [index, name] of names.entries()) {
+    const childRunId = `prompt:member-${index + 1}`;
+    await launchChild(childRunId);
+    await teams.join({ teamId: team.teamId, name, childRunId });
+  }
+  return teams;
+}
+
+it('propagates an unsettled send_message append to parent as a store fault instead of a refusal', async () => {
+  const lineage = PARENT_LINEAGE();
+  const messageSession = new HostedSessionMessageSession(
+    { authority: session.authority, resources: session.resources },
+    sessionKey,
+    children,
+    lineage,
+  );
+  const realSend = messageSession.sendToParent.bind(messageSession);
+  const send = vi.spyOn(messageSession, 'sendToParent');
+  try {
+    send.mockRejectedValueOnce(
+      new ManagedSessionRecordError(
+        'This Session is closing and sends no more messages.',
+      ),
+    );
+    const refused = await execute(
+      createTurn(1, lineage, 'prompt-refused', undefined, messageSession),
+      call({ to: 'parent', message: 'refused' }, 'call-refused'),
+    );
+    expect(JSON.stringify(refused)).toContain(
+      'The message to the parent was refused: This Session is closing and sends no more messages.',
+    );
+    expect(messages()).toHaveLength(0);
+
+    const recordsBefore = (await session.sink.project()).length;
+    const unsettled = new ManagedSessionAppendUnsettledError(
+      new Error('ack lost'),
+    );
+    send.mockImplementationOnce(async (params) => {
+      await realSend(params);
+      throw unsettled;
+    });
+    const failure = await execute(
+      createTurn(1, lineage, 'prompt-unsettled', undefined, messageSession),
+      call({ to: 'parent', message: 'status update' }, 'call-unsettled'),
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(HostedToolRecoveryRequiredError);
+    expect((failure as Error).cause).toBe(unsettled);
+    expect(messages()).toHaveLength(1);
+    expect(
+      (await session.sink.project())
+        .slice(recordsBefore)
+        .map((record) => record.type),
+    ).toEqual(['assistant']);
+  } finally {
+    send.mockRestore();
+  }
+});
+
+it('propagates an unsettled send_message append by task_id as a store fault instead of a refusal', async () => {
+  const taskId = await launchChild();
+  const realSend = children.sendToChild.bind(children);
+  const unsettled = new ManagedSessionAppendUnsettledError(
+    new Error('ack lost'),
+  );
+  const send = vi
+    .spyOn(children, 'sendToChild')
+    .mockImplementationOnce(async (params) => {
+      await realSend(params);
+      throw unsettled;
+    });
+  try {
+    const failure = await execute(
+      createTurn(),
+      call({ task_id: taskId, message: 'follow up' }, 'call-unsettled'),
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(HostedToolRecoveryRequiredError);
+    expect((failure as Error).cause).toBe(unsettled);
+    expect(messages()).toHaveLength(1);
+    expect((await session.sink.project()).map((record) => record.type)).toEqual(
+      ['assistant'],
+    );
+  } finally {
+    send.mockRestore();
+  }
+});
+
+it.each(['member', 'broadcast'] as const)(
+  'propagates an unsettled team %s send_message append as a store fault instead of a refusal',
+  async (lane) => {
+    const teams = await openTeamWithMembers('alice', 'bob');
+    const to = lane === 'member' ? 'alice' : '*';
+    const realSend = children.sendToChild.bind(children);
+    const send = vi.spyOn(children, 'sendToChild');
+    try {
+      const refusal = new ManagedSessionRecordError('The Session is closing.');
+      if (lane === 'member') {
+        send.mockRejectedValueOnce(refusal);
+      } else {
+        send.mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal);
+      }
+      const refused = await execute(
+        createTurn(0, undefined, 'prompt-refused', teams),
+        call({ to, message: 'refused' }, 'call-refused'),
+      );
+      expect(JSON.stringify(refused)).toContain('The Session is closing.');
+      if (lane === 'broadcast') {
+        expect(JSON.stringify(refused)).toContain(
+          'The message reached no member:',
+        );
+      }
+      expect(messages()).toHaveLength(0);
+
+      const recordsBefore = (await session.sink.project()).length;
+      const unsettled = new ManagedSessionAppendUnsettledError(
+        new Error('ack lost'),
+      );
+      if (lane === 'member') {
+        send.mockImplementationOnce(async (params) => {
+          await realSend(params);
+          throw unsettled;
+        });
+      } else {
+        send
+          .mockImplementationOnce((params) => realSend(params))
+          .mockImplementationOnce(async (params) => {
+            await realSend(params);
+            throw unsettled;
+          });
+      }
+      const failure = await execute(
+        createTurn(0, undefined, 'prompt-unsettled', teams),
+        call({ to, message: 'heads up' }, 'call-unsettled'),
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(HostedToolRecoveryRequiredError);
+      expect((failure as Error).cause).toBe(unsettled);
+      expect(messages()).toHaveLength(lane === 'member' ? 1 : 2);
+      expect(
+        (await session.sink.project())
+          .slice(recordsBefore)
+          .map((record) => record.type),
+      ).toEqual(['assistant']);
+    } finally {
+      send.mockRestore();
+    }
+  },
+);
