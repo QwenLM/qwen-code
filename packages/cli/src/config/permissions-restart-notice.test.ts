@@ -7,7 +7,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { PermissionManager } from '@qwen-code/qwen-code-core/permissions/permission-manager.js';
-import type { LoadedSettings, Settings } from './settings.js';
+import {
+  SettingScope,
+  type LoadedSettings,
+  type Settings,
+} from './settings.js';
 import type {
   SettingsChangeListener,
   SettingsWatcher,
@@ -23,6 +27,7 @@ describe('registerPermissionsRestartNotice', () => {
 
   let dispose: () => void;
   let safeMode: boolean;
+  const unsubscribe = vi.fn();
   const allowAtStartup = ['Bash(git *)', 'Bash(from-argv *)'];
   const config = {
     getPermissionsAllow: () => allowAtStartup,
@@ -38,7 +43,7 @@ describe('registerPermissionsRestartNotice', () => {
       {
         addChangeListener: (l: SettingsChangeListener) => {
           listener = l;
-          return () => {};
+          return unsubscribe;
         },
       } as unknown as SettingsWatcher,
       {
@@ -48,12 +53,24 @@ describe('registerPermissionsRestartNotice', () => {
       } as unknown as LoadedSettings,
       config,
       startup,
+      { allowedTools: ['Bash(from-argv *)'], excludeTools: undefined },
     );
   };
-  const edit = async (permissions: Settings['permissions']) => {
-    merged = { ...merged, permissions };
-    await listener([]);
+  // The watcher passes the settings from right before the edit.
+  const editSettings = async (after: Settings) => {
+    const mergedBefore = merged;
+    merged = after;
+    await listener([
+      {
+        scope: SettingScope.User,
+        path: '/settings.json',
+        changeType: 'modified',
+        mergedBefore,
+      },
+    ]);
   };
+  const edit = (permissions: Settings['permissions']) =>
+    editSettings({ ...merged, permissions });
 
   beforeEach(() => {
     onNotice.mockClear();
@@ -63,6 +80,7 @@ describe('registerPermissionsRestartNotice', () => {
     manager = new PermissionManager(config);
     manager.initialize();
     register();
+    unsubscribe.mockClear();
   });
 
   afterEach(() => {
@@ -103,7 +121,7 @@ describe('registerPermissionsRestartNotice', () => {
   });
 
   it('stays silent for unrelated edits', async () => {
-    await listener([]);
+    await editSettings({ ...merged, ui: { theme: 'other' } });
     expect(onNotice).not.toHaveBeenCalled();
   });
 
@@ -141,16 +159,78 @@ describe('registerPermissionsRestartNotice', () => {
     expect(onNotice).toHaveBeenCalledOnce();
   });
 
-  it('ignores values that are not rules', async () => {
-    merged = {
-      permissions: { allow: 'Bash(ls)', deny: ['Bash(git *)', null, 1, ' '] },
-    } as unknown as Settings;
-    expect(() => register()).not.toThrow();
-    onNotice.mockClear();
-    await edit({ allow: 5 } as unknown as Settings['permissions']);
+  it('notifies again when a rule restored with /permissions is removed again', async () => {
+    await edit({});
+    expect(onNotice).toHaveBeenCalledOnce();
+    // The watcher does not report the write made by /permissions itself.
+    merged = { permissions: { allow: ['Bash(git *)'] } };
+    await edit({});
+    expect(onNotice).toHaveBeenCalledTimes(2);
+  });
+
+  it('stays silent on an unrelated edit after /permissions deleted a rule from tools.allowed', async () => {
+    merged = { tools: { allowed: ['Bash(git *)'] } };
+    register();
+    manager!.removePersistentRule('Bash(git *)', 'allow');
+    await editSettings({ ...merged, ui: { theme: 'other' } });
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it('stays silent on an unrelated edit after /permissions saved a rule in an untrusted folder', async () => {
+    // The merged settings leave out the workspace file of an untrusted folder.
+    manager!.addPersistentRule('Bash(npm test)', 'allow');
+    await editSettings({ ...merged, ui: { theme: 'other' } });
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when a removed rule is also a command-line flag', async () => {
+    merged = { permissions: { allow: ['Bash(git *)', 'Bash(from-argv *)'] } };
+    register();
     await edit({ allow: ['Bash(git *)'] });
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Bash(git *)', 'run_shell_command(git *)'],
+    ['Bash(git *)', 'Bash(git:*)'],
+  ])('stays silent when %s is respelled as %s', async (_from, to) => {
+    await edit({ allow: [to] });
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when "Always allow" saved a rule with an environment variable', async () => {
+    vi.stubEnv('NOTICE_TEST_DIR', '/some/dir');
+    try {
+      manager!.addPersistentRule('Bash(ls $NOTICE_TEST_DIR)', 'allow');
+      // Settings are loaded with environment variables filled in.
+      await edit({ allow: ['Bash(git *)', 'Bash(ls /some/dir)'] });
+      expect(onNotice).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([[[null]], [[1]], [[' ']], [['Bash(ls']], [5], [null]])(
+    'ignores the deny value %j',
+    async (deny) => {
+      const before = merged;
+      merged = {
+        permissions: { allow: ['Bash(git *)'], deny },
+      } as unknown as Settings;
+      register(before);
+      expect(onNotice).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reads a string as its characters, as the session does', async () => {
+    const before = merged;
+    merged = {
+      permissions: { allow: ['Bash(git *)'], deny: 'ab' },
+    } as unknown as Settings;
+    register(before);
+    expect(onNotice).toHaveBeenCalledOnce();
     onNotice.mockClear();
-    await edit({ allow: ['Bash(git *)', 'Bash(ls'] });
+    await edit({ allow: ['Bash(git *)'], deny: ['a', 'b'] });
     expect(onNotice).not.toHaveBeenCalled();
   });
 
@@ -169,8 +249,7 @@ describe('registerPermissionsRestartNotice', () => {
   });
 
   it('notifies when a rule is added to the legacy tools.exclude', async () => {
-    merged = { ...merged, tools: { exclude: ['Bash(rm *)'] } };
-    await listener([]);
+    await editSettings({ ...merged, tools: { exclude: ['Bash(rm *)'] } });
     expect(onNotice).toHaveBeenCalledOnce();
   });
 
@@ -199,6 +278,18 @@ describe('registerPermissionsRestartNotice', () => {
     appEvents.off(AppEvent.PermissionsRestartRequired, onNotice);
     await edit({});
     await edit({ allow: ['Bash(git *)'] });
+    appEvents.on(AppEvent.PermissionsRestartRequired, onNotice);
+    await Promise.resolve();
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it('stops when disposed', async () => {
+    appEvents.off(AppEvent.PermissionsRestartRequired, onNotice);
+    const hooks = appEvents.listenerCount('newListener');
+    await edit({});
+    dispose();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(appEvents.listenerCount('newListener')).toBe(hooks - 1);
     appEvents.on(AppEvent.PermissionsRestartRequired, onNotice);
     await Promise.resolve();
     expect(onNotice).not.toHaveBeenCalled();

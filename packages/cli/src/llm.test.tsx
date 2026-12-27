@@ -3593,6 +3593,48 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
     expect(mockStartPostRenderPrefetches).toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    'registers the permission notice with the settings from before startup (execution sandbox: %s)',
+    async (sandboxed) => {
+      await interactiveMainSetup();
+      selectOpentui(false);
+      mockStartOpenTuiUI.mockResolvedValue(true);
+      const { loadCliConfig } = await import('./config/config.js');
+      const { loadSettings } = await import('./config/settings.js');
+      const { registerPermissionsRestartNotice } = await import(
+        './config/hot-reload.js'
+      );
+      const cleanupModule = await import('./utils/cleanup.js');
+      const settings = vi.mocked(loadSettings)('');
+      const beforeStartup = settings.merged;
+      const config = await vi.mocked(loadCliConfig)(
+        ...([] as unknown as Parameters<typeof loadCliConfig>),
+      );
+      if (sandboxed) {
+        config.getShellExecutionSandbox = () =>
+          ({}) as ReturnType<Config['getShellExecutionSandbox']>;
+      }
+      vi.mocked(loadCliConfig).mockImplementation(async () => {
+        // An edit that lands while the config is being built.
+        Object.assign(settings, { merged: { ...beforeStartup } });
+        return config;
+      });
+      const dispose = () => {};
+      vi.mocked(registerPermissionsRestartNotice)
+        .mockClear()
+        .mockReturnValueOnce(dispose);
+      vi.mocked(cleanupModule.registerCleanup).mockClear();
+
+      await main();
+
+      expect(registerPermissionsRestartNotice).toHaveBeenCalledOnce();
+      const args = vi.mocked(registerPermissionsRestartNotice).mock.calls[0]!;
+      expect(args[3]).toBe(beforeStartup);
+      expect(args[3]).not.toBe(settings.merged);
+      expect(cleanupModule.registerCleanup).toHaveBeenCalledWith(dispose);
+    },
+  );
+
   it('does not start ink when the OpenTUI entry starts', async () => {
     await interactiveMainSetup();
     selectOpentui(false);

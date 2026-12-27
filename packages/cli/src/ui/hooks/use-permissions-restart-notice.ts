@@ -9,11 +9,16 @@ import { t } from '../../i18n/index.js';
 import { appEvents, AppEvent } from '../../utils/events.js';
 import { MessageType, type HistoryItemWithoutId } from '../types.js';
 
-/** Warns that permission rules edited on disk wait for a restart. */
+/**
+ * Warns that permission rules edited on disk wait for a restart. While `isReady`
+ * is false nothing listens, and an early notice is kept for later.
+ */
 export function usePermissionsRestartNotice(
   addItem: (item: HistoryItemWithoutId, timestamp: number) => void,
+  isReady = true,
 ): void {
   useEffect(() => {
+    if (!isReady) return;
     const listener = () => {
       addItem(
         {
@@ -29,5 +34,5 @@ export function usePermissionsRestartNotice(
     return () => {
       appEvents.off(AppEvent.PermissionsRestartRequired, listener);
     };
-  }, [addItem]);
+  }, [addItem, isReady]);
 }

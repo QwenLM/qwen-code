@@ -1250,14 +1250,6 @@ export async function main() {
         config,
       );
       registerCleanup(disposeModelProvidersHotReload);
-      registerCleanup(
-        registerPermissionsRestartNotice(
-          settingsWatcher,
-          settings,
-          config,
-          startupSettings,
-        ),
-      );
 
       // Same plumbing for disableAllHooks edits: toggle hooks live without a
       // session restart (fail-closed in bare/safe/policy-locked sessions).
@@ -1268,6 +1260,20 @@ export async function main() {
           registerDisableAllHooksHotReload(settingsWatcher, settings, config);
         registerCleanup(disposeDisableAllHooksHotReload);
       }
+    }
+
+    // Permission rules stay as they were at startup, so only tell the user. This
+    // changes nothing in the session, so it also runs with an execution sandbox.
+    if (settingsWatcher) {
+      registerCleanup(
+        registerPermissionsRestartNotice(
+          settingsWatcher,
+          settings,
+          config,
+          startupSettings,
+          argv,
+        ),
+      );
     }
 
     registerLspHotReload(config, registerCleanup);

@@ -30,4 +30,18 @@ describe('usePermissionsRestartNotice', () => {
     appEvents.emit(AppEvent.PermissionsRestartRequired);
     expect(addItem).toHaveBeenCalledOnce();
   });
+
+  it('does not listen until it is ready', () => {
+    const addItem = vi.fn();
+    const { rerender, unmount } = renderHook(
+      ({ isReady }) => usePermissionsRestartNotice(addItem, isReady),
+      { initialProps: { isReady: false } },
+    );
+    expect(appEvents.emit(AppEvent.PermissionsRestartRequired)).toBe(false);
+
+    rerender({ isReady: true });
+    expect(appEvents.emit(AppEvent.PermissionsRestartRequired)).toBe(true);
+    expect(addItem).toHaveBeenCalledOnce();
+    unmount();
+  });
 });

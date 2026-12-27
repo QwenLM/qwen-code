@@ -9,7 +9,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { watch as watchFs, type FSWatcher } from 'chokidar';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { type LoadedSettings, SettingScope } from './settings.js';
+import {
+  type LoadedSettings,
+  type Settings,
+  SettingScope,
+} from './settings.js';
 import { getFlattenedSchema } from './settingsUtils.js';
 
 const debugLogger = createDebugLogger('SETTINGS_WATCHER');
@@ -65,20 +69,25 @@ function isRestartRequiredKey(changedPath: string): boolean {
 }
 
 /**
- * `tools.allowed` and `tools.exclude` are the legacy places for rules. A section
- * that is added or removed as a whole is reported as `tools` alone.
+ * The settings that hold permission rules; the ones in `tools` are legacy. A
+ * section that is added or removed as a whole is reported by its name alone.
  */
-function isPermissionsKey(changedPath: string): boolean {
-  return (
-    changedPath.split('.')[0] === 'permissions' ||
-    ['tools', 'tools.allowed', 'tools.exclude'].includes(changedPath)
-  );
-}
+const PERMISSION_RULE_KEYS: ReadonlySet<string> = new Set([
+  'permissions',
+  'permissions.allow',
+  'permissions.ask',
+  'permissions.deny',
+  'tools',
+  'tools.allowed',
+  'tools.exclude',
+]);
 
 export interface SettingsChangeEvent {
   scope: SettingScope;
   path: string;
   changeType: 'modified' | 'created' | 'deleted';
+  /** The merged settings from right before the reload. */
+  mergedBefore: Settings;
 }
 
 export type SettingsChangeListener = (
@@ -383,6 +392,8 @@ export class SettingsWatcher {
 
   private async handleChange(changedScopes: Set<SettingScope>): Promise<void> {
     const events: SettingsChangeEvent[] = [];
+    // A reload replaces this object, so it keeps the earlier values.
+    const mergedBefore = this.settings.merged;
 
     for (const scope of changedScopes) {
       const file = this.settings.forScope(scope);
@@ -415,7 +426,7 @@ export class SettingsWatcher {
       // only when at least one changed key is genuinely hot-reloadable.
       // Permission rules are the exception: a listener tells the user to restart.
       const hasHotReloadableChange = changedKeys.some(
-        (key) => !isRestartRequiredKey(key) || isPermissionsKey(key),
+        (key) => !isRestartRequiredKey(key) || PERMISSION_RULE_KEYS.has(key),
       );
       if (!hasHotReloadableChange) {
         continue;
@@ -430,6 +441,7 @@ export class SettingsWatcher {
             : existedBefore && !existsNow
               ? 'deleted'
               : 'modified',
+        mergedBefore,
       });
     }
 

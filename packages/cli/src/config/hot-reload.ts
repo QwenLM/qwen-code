@@ -10,6 +10,8 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { parseRule } from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
 import { getMCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import { resolveEnvVarsInString } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
+import { getHomeEnvFallbackVars } from './environment.js';
 import type { LoadedSettings, Settings } from './settings.js';
 import type { PermissionRuleType } from './permission-settings.js';
 import type { SettingsWatcher } from './settingsWatcher.js';
@@ -461,104 +463,141 @@ export function registerModelProvidersHotReload(
   return watcher.addChangeListener(reconcile);
 }
 
-/** Keys the rules as `type:raw`, without the ones a session never applies. */
-function permissionRuleKeys(
-  type: PermissionRuleType,
-  ...lists: unknown[]
-): string[] {
-  return lists.flatMap((list) =>
-    // Settings are not validated on load. A string is spread into characters,
-    // as it is when the session starts.
-    (Array.isArray(list) || typeof list === 'string' ? [...list] : [])
-      .filter((raw) => typeof raw === 'string' && raw.trim() !== '')
-      .map((raw) => parseRule(raw))
-      .filter((rule) => !rule.invalid)
-      .map((rule) => `${type}:${rule.raw}`),
-  );
-}
+/** Lists of rules by type, as they are written in settings and flags. */
+type RuleSources = Partial<Record<PermissionRuleType, unknown[]>>;
 
 /** The rules in the settings files, from the same keys the session starts with. */
-function savedPermissionRules({ permissions, tools }: Settings): Set<string> {
-  return new Set([
-    ...permissionRuleKeys('allow', permissions?.allow, tools?.allowed),
-    ...permissionRuleKeys('ask', permissions?.ask),
-    ...permissionRuleKeys('deny', permissions?.deny, tools?.exclude),
-  ]);
+function savedRules({ permissions, tools }: Settings): RuleSources {
+  return {
+    allow: [permissions?.allow, tools?.allowed],
+    ask: [permissions?.ask],
+    deny: [permissions?.deny, tools?.exclude],
+  };
+}
+
+/**
+ * Keys rules by what they match, so that another spelling of a rule is the same
+ * rule. Leaves out rules that a session never applies.
+ */
+function ruleKeys(
+  sources: RuleSources,
+  env: Record<string, string>,
+): Set<string> {
+  return new Set(
+    Object.entries(sources).flatMap(([type, lists]) =>
+      lists
+        // Settings are not validated on load. A string is spread into
+        // characters, as it is when the session starts.
+        .flatMap((list) =>
+          Array.isArray(list) || typeof list === 'string' ? [...list] : [],
+        )
+        .filter((raw) => typeof raw === 'string' && raw.trim() !== '')
+        // Settings are loaded with environment variables filled in; rules added
+        // during the session are not.
+        .map((raw) => parseRule(resolveEnvVarsInString(raw, env)))
+        .filter((rule) => !rule.invalid)
+        .map((rule) =>
+          JSON.stringify([
+            type,
+            rule.toolName,
+            rule.specifierKind,
+            rule.specifier,
+            rule.toolParamMatchers,
+          ]),
+        ),
+    ),
+  );
 }
 
 /**
  * Permission rules are read once at startup, so an edit on disk waits for a
- * restart. Tell the user when that happens. The files are compared with the
- * rules the session uses, because "Always allow" and `/permissions` also write
- * the file but take effect at once. `startupSettings` are the settings `config`
- * was built from; an edit made since then is reported at registration. Returns
- * a disposer that unsubscribes.
+ * restart. Tell the user when that happens. An edit counts when it adds a
+ * difference between the files and the rules the session uses: "Always allow"
+ * and `/permissions` also write the files but take effect at once, and a
+ * difference that was there before the edit is not news. `startupSettings` are
+ * the settings `config` was built from; an edit made since then is reported at
+ * registration. `flags` are the rules given on the command line, which a
+ * restart keeps. Returns a disposer that unsubscribes.
  */
 export function registerPermissionsRestartNotice(
   watcher: SettingsWatcher,
   settings: LoadedSettings,
   config: Config,
   startupSettings: Settings,
+  flags: { allowedTools?: string[]; excludeTools?: string[] },
 ): () => void {
   // Safe mode ignores saved rules, also after a restart.
   if (config.isSafeMode()) return () => {};
 
-  const savedAtStartup = savedPermissionRules(startupSettings);
-  const activeAtStartup = new Set([
-    ...permissionRuleKeys('allow', config.getPermissionsAllow()),
-    ...permissionRuleKeys('ask', config.getPermissionsAsk()),
-    ...permissionRuleKeys('deny', config.getPermissionsDeny()),
-  ]);
-  const activeRules = () => {
+  const activeAtStartup: RuleSources = {
+    allow: [config.getPermissionsAllow()],
+    ask: [config.getPermissionsAsk()],
+    deny: [config.getPermissionsDeny()],
+  };
+  const activeRules = (): RuleSources => {
     const manager = config.getPermissionManager();
     if (!manager) return activeAtStartup;
-    return new Set([
-      ...manager
-        .listRules()
-        .filter(({ scope }) => scope !== 'session')
-        .map(({ rule, type }) => `${type}:${rule.raw}`),
-      // AUTO mode sets broad allow rules aside; they are known, not pending.
-      ...(manager.getStrippedDangerousRules()?.persistent ?? []).map(
-        (rule) => `allow:${rule.raw}`,
-      ),
-    ]);
+    const rules = manager
+      .listRules()
+      .filter(({ scope }) => scope !== 'session');
+    const ofType = (wanted: PermissionRuleType) =>
+      rules.filter(({ type }) => type === wanted).map(({ rule }) => rule.raw);
+    // AUTO mode sets broad allow rules aside; they are known, not pending.
+    const setAside = manager.getStrippedDangerousRules()?.persistent ?? [];
+    return {
+      allow: [ofType('allow'), setAside.map((rule) => rule.raw)],
+      ask: [ofType('ask')],
+      deny: [ofType('deny')],
+    };
   };
-  // Command-line flags and tool settings add rules that are in no file.
-  const cameFromSettings = (rule: string) =>
-    savedAtStartup.has(rule) || !activeAtStartup.has(rule);
 
-  let reported = new Set<string>();
-  let undelivered = false;
-  const check = () => {
-    const saved = savedPermissionRules(settings.merged);
-    const active = activeRules();
-    const pending = new Set([
-      ...[...saved]
-        .filter((rule) => !active.has(rule))
-        .map((rule) => `added ${rule}`),
-      ...[...active]
-        .filter((rule) => !saved.has(rule) && cameFromSettings(rule))
-        .map((rule) => `removed ${rule}`),
-    ]);
-    const hasNews = [...pending].some((change) => !reported.has(change));
-    reported = pending;
-    if (hasNews) {
-      undelivered = !appEvents.emit(AppEvent.PermissionsRestartRequired);
-    } else if (pending.size === 0) {
-      undelivered = false;
+  let undelivered: string[] = [];
+  const deliver = () => {
+    if (
+      undelivered.length > 0 &&
+      appEvents.emit(AppEvent.PermissionsRestartRequired)
+    ) {
+      undelivered = [];
     }
   };
-  // The UI subscribes later than this runs, so keep an early notice for it.
-  const deliver = (event: string | symbol) => {
-    if (event !== AppEvent.PermissionsRestartRequired || !undelivered) return;
-    undelivered = false;
-    queueMicrotask(() => appEvents.emit(AppEvent.PermissionsRestartRequired));
+  const check = (before: Settings) => {
+    const env = getHomeEnvFallbackVars((message) => debugLogger.warn(message));
+    const active = ruleKeys(activeRules(), env);
+    const fromFlags = ruleKeys(
+      { allow: [flags.allowedTools], deny: [flags.excludeTools] },
+      env,
+    );
+    const differences = (from: Settings) => {
+      const saved = ruleKeys(savedRules(from), env);
+      return new Set([
+        ...[...saved]
+          .filter((rule) => !active.has(rule))
+          .map((rule) => `added ${rule}`),
+        ...[...active]
+          .filter((rule) => !saved.has(rule) && !fromFlags.has(rule))
+          .map((rule) => `removed ${rule}`),
+      ]);
+    };
+    const old = differences(before);
+    const current = differences(settings.merged);
+    undelivered = [
+      ...undelivered.filter((change) => current.has(change)),
+      ...[...current].filter((change) => !old.has(change)),
+    ];
+    deliver();
   };
-  appEvents.on('newListener', deliver);
-  check();
-  const unsubscribe = watcher.addChangeListener(check);
+  // The UI subscribes later than this runs, so keep an early notice for it.
+  const onNewListener = (event: string | symbol) => {
+    if (event === AppEvent.PermissionsRestartRequired) queueMicrotask(deliver);
+  };
+  appEvents.on('newListener', onNewListener);
+  check(startupSettings);
+  const unsubscribe = watcher.addChangeListener(([event]) => {
+    if (event) check(event.mergedBefore);
+  });
   return () => {
     unsubscribe();
-    appEvents.off('newListener', deliver);
+    appEvents.off('newListener', onNewListener);
+    undelivered = [];
   };
 }

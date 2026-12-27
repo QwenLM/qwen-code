@@ -396,10 +396,11 @@ cd packages/core && npx vitest run src/config/
 
 ## 后续子任务：抑制需要重启或敏感设置的事件
 
-> **状态：抑制守卫已实现；两项 schema 标记修改仍待调查。** 上述子任务 1 对任意语义变化为每个 scope 发出一个 `SettingsChangeEvent`。本后续任务增加过滤，使仅涉及无法在重启前生效的设置，或敏感设置（凭据）的变更不通知监听器。
+> **状态：抑制守卫已实现；一项 schema 标记修改仍待调查。** 上述子任务 1 对任意语义变化为每个 scope 发出一个 `SettingsChangeEvent`。本后续任务增加过滤，使仅涉及无法在重启前生效的设置，或敏感设置（凭据）的变更不通知监听器。
 >
 > - **已完成**：`SettingsWatcher.handleChange()` 中基于 `requiresRestart` 的抑制守卫及单测，参见下述机制。
-> - **待完成**：两项 `requiresRestart` schema 修正（`modelProviders` → `true`、`permissions.*` → 保持可热重载），均须先验证运行时读取路径。
+> - **已完成**：权限规则保持 `requiresRestart: true`，因为会话只在启动时读取一次。watcher 仍会为其发出通知，以便提示用户重启（见下文“权限规则”）。
+> - **待完成**：`modelProviders` → `true` 的 schema 修正，须先验证运行时读取路径。
 
 ### 动机
 
@@ -421,33 +422,34 @@ cd packages/core && npx vitest run src/config/
 
 1. **`collectChangedKeys(before, after)`** 对重载前内存状态做快照（`structuredClone`），遍历前后状态，收集值发生变化的每个叶节点的点分路径。递归普通对象，整体比较数组和原始值（对应 `permissions.allow` 等 schema 数组键）。新增或删除键均表现为叶节点变化，因此不需要额外存在性检查即可覆盖文件创建和删除。
 2. **`isRestartRequiredKey(path)`** 采用**等于该路径或为其前缀的最长 schema 键**解析每个变化路径。自由对象设置（`env`、`modelProviders`）是 schema 叶键，故 `env.FOO` 对应 `env` 定义。未知键默认**不**要求重启，不静默抑制无法分类的变更。
-3. scope **仅当至少一个变化键可热重载**（`!isRestartRequiredKey`）时通知。所有变化键均要求重启时，不产生事件。
+3. scope **仅当至少一个变化键可热重载**（`!isRestartRequiredKey`）**或承载权限规则**（`PERMISSION_RULE_KEYS`）时通知。否则不产生事件。
 
-`SettingsChangeEvent` 形状不变，仍为 `{ scope, path, changeType }`；在事件中携带过滤后变化键可作为后续增强。自写入抑制（空差异 → 无事件）、防抖、串行化和监听器超时均不变。
+`SettingsChangeEvent` 还带有 `mergedBefore`，即重载前一刻的合并设置，监听器可据此判断本次编辑改变了什么；在事件中携带过滤后变化键可作为后续增强。自写入抑制（空差异 → 无事件）、防抖、串行化和监听器超时均不变。
 
-### 待调查并应用的两项 schema 调整
+### 两项需要验证的 schema 值
 
-要让复用方案按预期工作，需修正这两个 `requiresRestart` 值。**每项修改标记前均须验证实际运行时读取路径。**
+复用方案依赖这两个 `requiresRestart` 值。**修改标记前须验证实际运行时读取路径。**
 
 1. **`modelProviders`：`false` → `true`**（`settingsSchema.ts:294`）
    - 当前为 `requiresRestart: false`，复用后不会抑制，与 provider 变更不热重载的要求矛盾。
    - provider 配置（含每个 provider 的 `apiKey` / `baseUrl`）在启动时构建模型 client/content generator 时使用。
    - **调查项**：搜索 content-generator/client 构造，确认运行时不会重新读取 `modelProviders`。预期结果：`false` 为潜在 bug，改为 `true`。
-2. **`permissions.*`：保持可热重载**（`settingsSchema.ts:1560`，整个子树当前为 `requiresRestart: true`）
-   - 权限规则（`deny > ask > allow`）每次工具调用时计算，也是用户最希望立即生效的设置。
-   - 整个 `permissions` 子树为 `showInDialog: false`，其 `requiresRestart` 当前没有 UI 意义。这强烈暗示 `true` 是默认值而非刻意的“需要重启”决策，修改影响较小。
-   - **调查项**：确认运行时实时重新读取权限（例如求值时调用 `config.getXxx()`），而非使用启动快照。确认后把 `permissions` 子树设为 `requiresRestart: false`，使复用机制不抑制它。
+2. **权限规则：保持 `requiresRestart: true`**（`permissions.*`，以及旧式 `tools.allowed` 和 `tools.exclude`）
+   - **结论**：会话不会重新读取它们。`loadCliConfig()` 把规则复制到 `Config`，`PermissionManager` 只在启动时解析一次，因此磁盘上的编辑需要重启才生效。“Always allow” 和 `/permissions` 直接修改运行中的 `PermissionManager`，因此立即生效。
+   - 如果抑制该事件，用户添加 deny 规则后将看不到任何迹象表明当前会话仍未使用它。因此 `settingsWatcher.ts` 中的 `PERMISSION_RULE_KEYS` 是明确的例外；当编辑使文件与正在使用的规则不同时，`registerPermissionsRestartNotice()` 会显示重启警告。
+   - 该子树中的其他键（如 `permissions.autoMode.*`）仍被抑制。
 
 > 注意：`requiresRestart` 也用于设置 UI 和重启提示，所以修改标记也会改变这些行为。该改变可接受且更准确，但应在 PR 描述中说明。
 
 ### 验收标准
 
 - 只修改需要重启或敏感键（`security.auth.*`、`env`、`modelProviders`、`mcpServers`、`proxy` 等）时，**不**发出 `SettingsChangeEvent`。
-- 修改可热重载键（`ui.*`、`model.name`、修改标记后的 `permissions.*` 等）仍发出事件。
+- 例外：修改权限规则（`permissions.allow`、`.ask`、`.deny`、`tools.allowed`、`tools.exclude`）会发出事件，尽管规则要重启后才生效。
+- 修改可热重载键（`ui.*`、`model.name` 等）仍发出事件。
 - 混合变更（一个要求重启键和一个可热重载键）仍发出事件，因为可热重载部分需要刷新。
 - 修改未知（非 schema）键仍发出事件，不静默抑制。
 
 测试状态：
 
-- **已完成**：`settingsWatcher.test.ts` 的 `restart-required suppression` 测试组覆盖全部抑制（`env`、`security.auth.apiKey`）、全部允许（`ui.theme`）、混合及未知键情形。
-- **待完成（与 schema 标记修改一起）**：`settingsSchema.test.ts` 固定两项修正后的 `requiresRestart` 值，以及 watcher 测试断言修改标记后不再抑制 `permissions.*`。
+- **已完成**：`settingsWatcher.test.ts` 的 `restart-required suppression` 测试组覆盖全部抑制（`env`、`security.auth.apiKey`）、全部允许（`ui.theme`）、混合、未知键及权限规则情形。`permissions-restart-notice.test.ts` 覆盖重启警告的出现条件。
+- **待完成（与 schema 标记修改一起）**：`settingsSchema.test.ts` 固定修正后的 `modelProviders` 值。
