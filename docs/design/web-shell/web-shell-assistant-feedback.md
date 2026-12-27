@@ -93,16 +93,23 @@ view.
   reload, and what happens when a turn has none.
 - Local storage keeps the last `MAX_ASSISTANT_FEEDBACK_SESSIONS` (10) edited
   sessions. All panes on the page share a cache of up to ten sessions.
+  When it fills up, discard the oldest eviction history before a pending
+  edit. If all ten entries are pending, keep the ten most recent.
   - If storage evicts a session, editing it again can restore its marks.
     A replacement session in storage supersedes the whole eviction snapshot,
     including marks omitted from the replacement. A pending local edit
     still retries whether the write failed before or after eviction.
+    A delayed event can identify an eviction after a second write. If a
+    sibling refills the session and then clears it, retire the old snapshot
+    even when both writes finished before their events arrived.
   - If a write fails, the next edit retries only the changes whose stored
     values still match their original values. Check the current store when
     a storage event arrives. An observed change to a turn retires its retry,
     but a queued intermediate value can predate the click. When a session
     is evicted, the retry keeps the original value for comparison if the
-    session returns. A new local click takes precedence over a retry.
+    session returns. This includes a failed clear of the last mark. Retry
+    the clear only against the original mark. A different mark wins.
+    A new local click takes precedence over a retry.
   - Clearing storage or removing the feedback key in another tab invalidates
     both kinds of snapshots. Reloading the page also drops the cache.
 - Clearing the last mark of a session removes that session's entry.
@@ -255,7 +262,9 @@ Unit tests:
   that never throws, pruning and re-ordering, mark/switch/clear, the offer
   predicate's five cases, the prompt summary (tail length, trimming, the
   attachment and image placeholders, an unknown prompt), and the notification
-  helper's throw containment.
+  helper's throw containment. The storage cases also cover queued evictions,
+  refills and removals, failed clears before and after eviction, malformed
+  eviction metadata, retry priority at capacity and listener cleanup.
 - `adapters/transcriptToMessages.test.ts`: the prompt-id pass stamps the messages
   built from stamped blocks, and invents no id for a block that has none.
 - `hooks/useAssistantFeedback.test.tsx`: marks immediately without a host
@@ -265,7 +274,8 @@ Unit tests:
   without dropping another pane's edit, and keep a mounted pane's earlier marks
   after storage ages its session out. They also cover conflicting failed
   updates, session replacement, eviction by another tab, and a cross-tab
-  clear followed by a refill.
+  clear followed by a refill. The storage listener stays active while a
+  second pane is mounted.
 - `build-artifact.test.ts` checks that the read-only transcript using
   `hooks/useAssistantFeedback.transcript-stub.ts` omits the storage key.
   The interactive bundle still includes feedback persistence.

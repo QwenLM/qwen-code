@@ -185,11 +185,20 @@ describe('useAssistantFeedback through the answer footer', () => {
     }
     const add = vi.spyOn(window, 'addEventListener');
     const pane = createRoot(document.createElement('div'));
-    act(() => pane.render(<Pane />));
+    const sibling = createRoot(document.createElement('div'));
+    act(() => {
+      pane.render(<Pane />);
+      sibling.render(<Pane />);
+    });
     const registration = add.mock.calls.find(([type]) => type === 'storage');
     const remove = vi.spyOn(window, 'removeEventListener');
     act(() => pane.unmount());
-    expect(registration).toBeDefined();
+    try {
+      expect(registration).toBeDefined();
+      expect(remove).not.toHaveBeenCalledWith('storage', registration?.[1]);
+    } finally {
+      act(() => sibling.unmount());
+    }
     expect(remove).toHaveBeenCalledWith('storage', registration?.[1]);
   });
 

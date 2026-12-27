@@ -75,13 +75,21 @@ interface SessionSnapshot {
   intended: Ratings;
   // A failed write has a disk baseline. Eviction alone has none.
   base?: Ratings;
-  // Keep the evicted copy for both untouched turns and the original value
-  // of a pending edit. A refill replaces every untouched mark.
-  inherited?: Ratings;
+  // The baseline can stand in for storage only until the session returns.
+  evicted?: boolean;
 }
 const prunedSessions = new Map<string, SessionSnapshot>();
 
+// A click can observe eviction metadata before the browser delivers the
+// event. Keep only the last on-disk view and the IDs handled ahead of it.
+let lastObserved: AssistantFeedbackStore = {};
+const earlyEvictions = new Map<string, true>();
 let mountedPanes = 0;
+
+function forgetObservedStore(): void {
+  lastObserved = {};
+  earlyEvictions.clear();
+}
 
 // A sibling tab can evict a visible session before our first local write.
 export function watchAssistantFeedbackStorage(): () => void {
@@ -96,11 +104,19 @@ export function watchAssistantFeedbackStorage(): () => void {
 function updateStorageListener(): void {
   if (mountedPanes || prunedSessions.size)
     window.addEventListener('storage', onFeedbackStorage);
-  else window.removeEventListener('storage', onFeedbackStorage);
+  else {
+    forgetObservedStore();
+    window.removeEventListener('storage', onFeedbackStorage);
+  }
 }
 
 export function resetAssistantFeedbackCacheForTests(): void {
+  resetAssistantFeedbackCache();
+}
+
+function resetAssistantFeedbackCache(): void {
   prunedSessions.clear();
+  forgetObservedStore();
   updateStorageListener();
 }
 
@@ -116,21 +132,23 @@ export function readPrunedAssistantFeedbackSession(
   // A refilled session supersedes eviction history. For a failed write,
   // missing storage can mean that a different tab cleared the last mark.
   if (!base) return latest ?? intended;
-  const current = latest ?? snapshot.inherited;
+  const current = latest ?? (snapshot.evicted ? base : undefined);
   let merged: Ratings | undefined;
   for (const turn of new Set([
     ...Object.keys(base),
     ...Object.keys(intended),
   ])) {
     const rating = intended[turn];
-    if (rating === base[turn]) continue;
-    // A refill may restore the original mark or omit it. In the latter
-    // case a delayed eviction event still identifies the mark we edited.
-    const currentMark = latest?.[turn];
+    const currentMark = current?.[turn];
+    if (rating === base[turn] || rating === currentMark) continue;
+    // A refill supersedes untouched turns, but may omit an edited turn.
+    // Retry a switch in that case only with evidence of eviction.
     if (
       currentMark !== base[turn] &&
-      !(snapshot.inherited && currentMark === snapshot.inherited[turn]) &&
-      !(currentMark === undefined && evicted?.[turn] === base[turn])
+      !(
+        currentMark === undefined &&
+        (snapshot.evicted || evicted?.[turn] === base[turn])
+      )
     )
       continue;
     merged ??= { ...current };
@@ -222,18 +240,32 @@ function keepMostRecentSessions(
   return kept;
 }
 
-function rememberEviction(id: string, stored: Ratings): void {
-  const intended = readPrunedAssistantFeedbackSession(id, stored) ?? stored;
-  if (!Object.keys(intended).length) {
-    prunedSessions.delete(id);
-    return;
+function cacheSession(id: string, snapshot: SessionSnapshot): void {
+  // Prefer dropping a recoverable eviction to losing an unsaved click.
+  if (
+    !prunedSessions.has(id) &&
+    prunedSessions.size === MAX_ASSISTANT_FEEDBACK_SESSIONS
+  ) {
+    const oldest = [...prunedSessions].find(([, entry]) => !entry.base);
+    if (oldest) prunedSessions.delete(oldest[0]);
+    else if (!snapshot.base) return;
   }
-  const retry = failedWriteSnapshot(intended, undefined, stored);
   setBoundedMapEntry(
     prunedSessions,
     id,
-    Object.keys(retry.intended).length ? retry : { intended },
+    snapshot,
     MAX_ASSISTANT_FEEDBACK_SESSIONS,
+  );
+}
+
+function rememberEviction(id: string, stored: Ratings): void {
+  const intended = readPrunedAssistantFeedbackSession(id, stored);
+  // A failed clear is a real edit even when no other marks remain.
+  cacheSession(
+    id,
+    intended && intended !== stored
+      ? { intended, base: stored, evicted: true }
+      : { intended: stored },
   );
 }
 
@@ -253,8 +285,7 @@ function onFeedbackStorage(event: StorageEvent): void {
   // A reset invalidates the cache even when a sibling has already
   // written a different session by the time the reset event arrives.
   if (raw === null || event.key === null || event.newValue === null) {
-    prunedSessions.clear();
-    updateStorageListener();
+    resetAssistantFeedbackCache();
     return;
   }
   const parsed = parseFeedbackStore(raw);
@@ -262,9 +293,10 @@ function onFeedbackStorage(event: StorageEvent): void {
     discardEvictionSnapshots();
     return;
   }
+  lastObserved = keepMostRecentSessions(parsed.store);
   const before = parseFeedbackStore(event.oldValue)?.store ?? {};
-  const stale = raw !== event.newValue;
-  const change = stale ? parseFeedbackStore(event.newValue) : parsed;
+  const change =
+    raw === event.newValue ? parsed : parseFeedbackStore(event.newValue);
   // Older writers have no explicit eviction list. Only infer eviction
   // between two full stores, never when a click cleared the last mark.
   const ids = Object.keys(before);
@@ -278,17 +310,25 @@ function onFeedbackStorage(event: StorageEvent): void {
             (!change.evicted || change.evicted.includes(id)),
         )
       : [];
+  // The payload records the transition even if other writes have landed.
+  // Use the live value to decide whether a session is still missing.
   for (const id of removed) {
-    // A delayed eviction can explain a pending edit. It must not recreate
-    // a snapshot that a newer local write already consumed (e.g. a clear).
-    if (parsed.store[id] || (stale && !prunedSessions.get(id)?.base)) continue;
+    const seen = earlyEvictions.delete(id);
+    if (parsed.store[id]) continue;
+    // A successful clear already consumed this particular eviction.
+    if (seen && !prunedSessions.has(id)) continue;
     rememberEviction(id, before[id]!);
   }
   for (const [id, snapshot] of prunedSessions) {
     const current = parsed.store[id];
-    if (!current && (!before[id] || removed.includes(id) || stale)) continue;
+    if (!current) {
+      // Only a removal of this session can retire an eviction snapshot.
+      if (!change || !before[id] || change.store[id] || removed.includes(id))
+        continue;
+      delete snapshot.evicted;
+    }
     if (!snapshot.base) {
-      if (current) prunedSessions.delete(id);
+      prunedSessions.delete(id);
       continue;
     }
     const merged = readPrunedAssistantFeedbackSession(
@@ -297,18 +337,18 @@ function onFeedbackStorage(event: StorageEvent): void {
       removed.includes(id) ? before[id] : undefined,
     );
     if (!merged || merged === current) prunedSessions.delete(id);
-    else
-      prunedSessions.set(id, failedWriteSnapshot(merged, current, undefined));
+    else prunedSessions.set(id, { intended: merged, base: current ?? {} });
   }
   updateStorageListener();
 }
 
 function discardEvictionSnapshots(): AssistantFeedbackStore {
+  forgetObservedStore();
   // A reset invalidates disk eviction history, but gives no evidence that
   // a pending write ever landed.
   for (const [id, snapshot] of prunedSessions) {
     if (!snapshot.base) prunedSessions.delete(id);
-    else delete snapshot.inherited;
+    else delete snapshot.evicted;
   }
   updateStorageListener();
   return {};
@@ -329,27 +369,32 @@ export function readAssistantFeedbackStore(): AssistantFeedbackStore {
   const parsed = parseFeedbackStore(raw);
   if (!parsed) return discardEvictionSnapshots();
   const { store, evicted } = parsed;
-  // A new click may run before the corresponding storage event. In that
-  // case the failed write still holds the pre-eviction copy.
   if (
     evicted?.length &&
-    prunedSessions.size &&
     Object.keys(store).length === MAX_ASSISTANT_FEEDBACK_SESSIONS
   ) {
     for (const id of evicted) {
-      if (typeof id !== 'string' || store[id]) continue;
+      if (store[id]) continue;
       const snapshot = prunedSessions.get(id);
-      if (snapshot?.base && !snapshot.inherited)
-        rememberEviction(id, snapshot.base);
+      const before = lastObserved[id] ?? snapshot?.base;
+      if (!before || snapshot?.evicted) continue;
+      rememberEviction(id, before);
+      setBoundedMapEntry(
+        earlyEvictions,
+        id,
+        true,
+        MAX_ASSISTANT_FEEDBACK_SESSIONS,
+      );
     }
     updateStorageListener();
   }
-  return keepMostRecentSessions(store);
+  lastObserved = keepMostRecentSessions(store);
+  return lastObserved;
 }
 
 function parseFeedbackStore(
   raw: string | null,
-): { store: AssistantFeedbackStore; evicted?: readonly unknown[] } | undefined {
+): { store: AssistantFeedbackStore; evicted?: readonly string[] } | undefined {
   if (!raw) return undefined;
   let parsed: unknown;
   try {
@@ -381,7 +426,17 @@ function parseFeedbackStore(
     if (Object.keys(ratings).length > 0) store[sessionId] = ratings;
   }
   const evicted = sessions[EVICTED_IDS_KEY];
-  return { store, evicted: Array.isArray(evicted) ? evicted : undefined };
+  // Only an absent field denotes a legacy writer. A malformed field
+  // cannot establish that a missing session was evicted rather than cleared.
+  if (evicted === undefined) return { store };
+  return {
+    store,
+    evicted: Array.isArray(evicted)
+      ? evicted.filter(
+          (id): id is string => typeof id === 'string' && id.length > 0,
+        )
+      : [],
+  };
 }
 
 // All panes share one retry state. Start with fresh storage, replay failed
@@ -399,6 +454,15 @@ export function saveAssistantFeedbackRating(
   for (const [id, snapshot] of prunedSessions) {
     if (id !== sessionId && !snapshot.base) continue;
     const ratings = readPrunedAssistantFeedbackSession(id, previous[id]);
+    // A clear on an evicted session cannot land until it returns. A
+    // successful write to an unrelated session does not acknowledge it.
+    if (
+      !previous[id] &&
+      snapshot.evicted &&
+      ratings &&
+      !Object.keys(ratings).length
+    )
+      continue;
     if (id !== sessionId) touched.add(id);
     if (ratings === previous[id]) continue;
     // A replayed edit is newer than untouched sessions already on disk.
@@ -413,24 +477,12 @@ export function saveAssistantFeedbackRating(
   };
 }
 
-function failedWriteSnapshot(
-  intended: Ratings,
-  landed: Ratings | undefined,
-  inherited: Ratings | undefined,
-): SessionSnapshot {
-  const snapshot: SessionSnapshot = {
-    intended: { ...intended },
-    base: { ...landed },
-  };
-  if (landed || !inherited) return snapshot;
-
-  for (const [turn, mark] of Object.entries(inherited)) {
-    if (intended[turn] === undefined) continue;
-    snapshot.inherited ??= {};
-    snapshot.inherited[turn] = mark;
-    if (intended[turn] === mark) delete snapshot.intended[turn];
-  }
-  return snapshot;
+function sameRatings(left: Ratings, right: Ratings): boolean {
+  const turns = Object.keys(left);
+  return (
+    turns.length === Object.keys(right).length &&
+    turns.every((turn) => left[turn] === right[turn])
+  );
 }
 
 export function writeAssistantFeedbackStore(
@@ -456,6 +508,7 @@ export function writeAssistantFeedbackStore(
       }),
     );
     persisted = true;
+    lastObserved = kept;
   } catch (error) {
     // A full or disabled localStorage must not break the click that just
     // happened; the mark still shows for this page.
@@ -465,7 +518,6 @@ export function writeAssistantFeedbackStore(
   // not on disk after this attempt — a session evicted at the cap, or one a
   // failed write left on disk with stale content (a cleared rating a sibling
   // pane would otherwise re-insert).
-  const onDisk = persisted ? kept : previous;
   for (const sessionId of new Set([
     ...touched,
     ...Object.keys(previous),
@@ -473,31 +525,30 @@ export function writeAssistantFeedbackStore(
   ])) {
     const prior = prunedSessions.get(sessionId);
     if (touched.has(sessionId)) prunedSessions.delete(sessionId);
-    const intended = store[sessionId] ?? {};
-    const landed = onDisk[sessionId];
-    if (JSON.stringify(landed ?? {}) !== JSON.stringify(intended)) {
-      // Evicting a stale disk copy must not undo a sibling's failed clear.
-      const pending = prunedSessions.get(sessionId);
-      if (pending && !persisted) continue;
-      const ratings = pending
-        ? readPrunedAssistantFeedbackSession(sessionId, previous[sessionId])
-        : intended;
-      if (persisted && (!ratings || !Object.keys(ratings).length)) {
-        prunedSessions.delete(sessionId);
-        continue;
+    if (persisted) {
+      if (store[sessionId] && !kept[sessionId]) {
+        rememberEviction(sessionId, store[sessionId]);
       }
-      setBoundedMapEntry(
-        prunedSessions,
-        sessionId,
-        persisted
-          ? { intended: { ...ratings } }
-          : failedWriteSnapshot(
-              intended,
-              landed,
-              prior?.base ? prior.inherited : prior?.intended,
-            ),
-        MAX_ASSISTANT_FEEDBACK_SESSIONS,
-      );
+      continue;
+    }
+    if (prunedSessions.has(sessionId)) continue;
+    // Keep the complete baseline, including turns the click removed.
+    const landed = previous[sessionId];
+    const inherited = prior?.base
+      ? prior.evicted
+        ? prior.base
+        : undefined
+      : prior?.intended;
+    const base = landed ?? inherited ?? {};
+    const intended = store[sessionId] ?? {};
+    if (!sameRatings(intended, base)) {
+      cacheSession(sessionId, {
+        intended,
+        base,
+        evicted: !landed && !!inherited,
+      });
+    } else if (!landed && inherited) {
+      cacheSession(sessionId, { intended: inherited });
     }
   }
   updateStorageListener();
