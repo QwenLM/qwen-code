@@ -54,7 +54,12 @@ export interface GoalStatusStripProps {
   onEdit: () => void;
   onPause: () => void;
   onResume: (expected?: GoalControlExpectation) => void;
-  onClear: (expected?: GoalControlExpectation) => void;
+  onClear: (
+    expected?: GoalControlExpectation,
+    source?: HTMLElement | null,
+  ) => void;
+  /** Focus fallback when a visible goal disappears and focus fell to body. */
+  onFocusFallback?: () => void;
   /** Open the Goals page listing every goal. Absent on surfaces where that
    * page is unavailable — the affordance then does not render. */
   onOpenGoals?: () => void;
@@ -123,9 +128,18 @@ export function getGoalTurnBudgetLabel(
 }
 
 export function GoalStatusStrip(props: GoalStatusStripProps) {
-  const goal = props.snapshot.goal;
-  return hasVisibleGoal(goal) ? (
-    <VisibleGoalStrip key={goal.goalId} {...props} goal={goal} />
+  const { snapshot, onFocusFallback } = props;
+  const visibleGoal = hasVisibleGoal(snapshot.goal) ? snapshot.goal : null;
+  const visible = visibleGoal !== null;
+  const wasVisibleRef = useRef(false);
+  useEffect(() => {
+    if (wasVisibleRef.current && !visible) {
+      focusIfFocusLost(() => onFocusFallback?.());
+    }
+    wasVisibleRef.current = visible;
+  }, [visible, onFocusFallback]);
+  return visibleGoal ? (
+    <VisibleGoalStrip {...props} goal={visibleGoal} />
   ) : null;
 }
 
@@ -144,6 +158,7 @@ function VisibleGoalStrip({
   const detailsId = useId();
   const summaryRef = useRef<HTMLButtonElement>(null);
   const restoreFocusRef = useRef(false);
+  const previousGoalIdRef = useRef(goal.goalId);
   const [expanded, setExpanded] = useState(false);
   const [pending, setPending] = useState<{
     action: 'clear' | 'resume';
@@ -177,9 +192,22 @@ function VisibleGoalStrip({
     restoreFocusRef.current = false;
     focusIfFocusLost(() => summaryRef.current?.focus());
   }, [busy, goal.status, goal.revision]);
+  useEffect(() => {
+    if (previousGoalIdRef.current === goal.goalId) return;
+    previousGoalIdRef.current = goal.goalId;
+    setExpanded(false);
+    setPending(null);
+    setNow(Date.now());
+    restoreFocusRef.current = false;
+    focusIfFocusLost(() => summaryRef.current?.focus());
+  }, [goal.goalId]);
 
   const renew = needsGoalAuthorization(goal);
   const resumeLabel = t(renew ? 'goals.renew' : 'goal.resume');
+  const runWithFocusFallback = (run: () => void) => {
+    restoreFocusRef.current = true;
+    run();
+  };
   const requestConfirmation = (action: 'clear' | 'resume') => {
     setPending({
       action,
@@ -250,7 +278,7 @@ function VisibleGoalStrip({
           <button
             type="button"
             className={styles.action}
-            onClick={onPause}
+            onClick={() => runWithFocusFallback(onPause)}
             disabled={busy}
             title={t('goal.pause')}
             aria-label={t('goal.pause')}
@@ -263,7 +291,9 @@ function VisibleGoalStrip({
             type="button"
             className={styles.action}
             onClick={
-              renew ? () => requestConfirmation('resume') : () => onResume()
+              renew
+                ? () => requestConfirmation('resume')
+                : () => runWithFocusFallback(onResume)
             }
             disabled={busy}
             title={resumeLabel}
@@ -332,8 +362,15 @@ function VisibleGoalStrip({
                 status: pending.status,
                 limitKind: pending.limitKind,
               };
-              if (pending.action === 'clear') onClear(expected);
-              else onResume(expected);
+              if (pending.action === 'clear') {
+                const source =
+                  summaryRef.current?.closest<HTMLElement>(
+                    '[data-testid="goal-status-strip"]',
+                  ) ?? null;
+                onClear(expected, source);
+              } else {
+                onResume(expected);
+              }
             }}
             onClose={() => setPending(null)}
           />

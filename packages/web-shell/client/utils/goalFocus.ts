@@ -11,15 +11,14 @@
  */
 export function focusIfFocusLost(
   focus: () => void,
-  activeWithinSelector?: string,
+  ownedRegion?: Element | null,
 ): void {
   const active = document.activeElement;
   if (
     !active ||
     active === document.body ||
     !active.isConnected ||
-    (activeWithinSelector !== undefined &&
-      active.closest(activeWithinSelector) !== null)
+    (ownedRegion != null && ownedRegion.contains(active))
   ) {
     focus();
   }

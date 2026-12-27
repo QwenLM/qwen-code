@@ -22893,22 +22893,16 @@ export function App({
     (
       action: 'pause' | 'resume' | 'clear',
       expected?: GoalControlExpectation,
+      source?: Element | null,
     ) => {
       const owner = sessionOwnerGuard.capture();
       void controlCurrentGoal(action, undefined, expected)
         .then(() => {
-          if (
-            action !== 'clear' ||
-            !expected ||
-            !owner.isCurrent() ||
-            isCoarsePointerDevice()
-          ) {
-            return;
+          if (action === 'clear' && expected && owner.isCurrent()) {
+            focusIfFocusLost(() => {
+              if (!isCoarsePointerDevice()) editorRef.current?.focus();
+            }, source);
           }
-          focusIfFocusLost(
-            () => editorRef.current?.focus(),
-            '[data-testid="goal-status-strip"]',
-          );
         })
         .catch((error: unknown) => {
           reportError(error, t(`goals.error.${action}Failed`));
@@ -31801,8 +31795,13 @@ export function App({
                                     onPause: () => runGoalControl('pause'),
                                     onResume: (expected) =>
                                       runGoalControl('resume', expected),
-                                    onClear: (expected) =>
-                                      runGoalControl('clear', expected),
+                                    onClear: (expected, source) =>
+                                      runGoalControl(
+                                        'clear',
+                                        expected,
+                                        source,
+                                      ),
+                                    onFocusFallback: focusChatAfterNavigation,
                                     onOpenGoals: projectFeaturesAvailable
                                       ? openGoals
                                       : undefined,

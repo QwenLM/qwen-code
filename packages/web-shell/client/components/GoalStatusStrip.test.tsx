@@ -188,12 +188,15 @@ describe('GoalStatusStrip', () => {
     click('[aria-label="Clear goal"]');
     click('[data-slot="alert-dialog-action"]');
     expect(handlers.onClear).toHaveBeenCalledOnce();
-    expect(handlers.onClear).toHaveBeenCalledWith({
-      goalId: 'goal-1',
-      revision: 2,
-      status: 'active',
-      limitKind: undefined,
-    });
+    expect(handlers.onClear).toHaveBeenCalledWith(
+      {
+        goalId: 'goal-1',
+        revision: 2,
+        status: 'active',
+        limitKind: undefined,
+      },
+      expect.anything(),
+    );
     expect(container.querySelector('[aria-label="Resume goal"]')).toBeNull();
   });
 
@@ -202,6 +205,41 @@ describe('GoalStatusStrip', () => {
     click('[aria-label="Authorize and resume"]');
     click('[data-slot="alert-dialog-action"]');
     render('active');
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
+  });
+
+  it('focuses the summary after direct resume and pause controls disappear', () => {
+    render('blocked');
+    const resume = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Resume goal"]',
+    )!;
+    resume.focus();
+    act(() => resume.click());
+    render('active');
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
+
+    const pause = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Pause goal"]',
+    )!;
+    pause.focus();
+    act(() => pause.click());
+    render('paused');
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
+  });
+
+  it('clears a confirmation when the goal is replaced and keeps focus usable', () => {
+    render('usage_limited', { limitKind: 'token_budget' });
+    click('[aria-label="Authorize and resume"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    (document.activeElement as HTMLElement).blur();
+    render('usage_limited', { goalId: 'goal-2', limitKind: 'token_budget' });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     expect(document.activeElement).toBe(
       container.querySelector('button[aria-expanded="false"]'),
     );

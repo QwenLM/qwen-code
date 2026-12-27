@@ -1224,6 +1224,7 @@ export function ChatPane({
     (
       action: 'pause' | 'resume' | 'clear',
       expected?: GoalControlExpectation,
+      source?: Element | null,
     ) => {
       const owner = sessionOwnerGuard.capture();
       void controlGoal(action, undefined, expected)
@@ -1236,10 +1237,7 @@ export function ChatPane({
           ) {
             return;
           }
-          focusIfFocusLost(
-            () => editorRef.current?.focus(),
-            '[data-testid="goal-status-strip"]',
-          );
+          focusIfFocusLost(() => editorRef.current?.focus(), source);
         })
         .catch((error: unknown) => {
           // A control dropped because the pane moved to another session is not a
@@ -3193,8 +3191,17 @@ export function ChatPane({
                                       onPause: () => runGoalControl('pause'),
                                       onResume: (expected) =>
                                         runGoalControl('resume', expected),
-                                      onClear: (expected) =>
-                                        runGoalControl('clear', expected),
+                                      onClear: (expected, source) =>
+                                        runGoalControl(
+                                          'clear',
+                                          expected,
+                                          source,
+                                        ),
+                                      onFocusFallback: () => {
+                                        if (!isCoarsePointerDevice()) {
+                                          editorRef.current?.focus();
+                                        }
+                                      },
                                       onOpenGoals,
                                     }
                                   : undefined

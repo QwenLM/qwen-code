@@ -322,9 +322,6 @@ export function GoalsDialog({
       current.revision !== pending.revision ||
       current.status !== pending.status ||
       current.limitKind !== pending.limitKind);
-  useEffect(() => {
-    if (stale) setConfirm(null);
-  }, [stale]);
   /** Sessions the daemon could not probe; their goals are missing from `goals`. */
   const [droppedCount, setDroppedCount] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -334,6 +331,11 @@ export function GoalsDialog({
   const busySessionIdsRef = useRef<Set<string>>(new Set());
   const listRef = useRef<HTMLDivElement>(null);
   const [listFocusRequested, setListFocusRequested] = useState(false);
+  useEffect(() => {
+    if (!stale) return;
+    setConfirm(null);
+    focusIfFocusLost(() => listRef.current?.focus());
+  }, [stale]);
 
   const [showForm, setShowForm] = useState(false);
   const [editingGoal, setEditingGoal] = useState<DaemonGoal | null>(null);
