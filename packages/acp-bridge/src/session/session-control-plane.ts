@@ -989,6 +989,8 @@ interface SessionEntry {
    * `/model` (no bridge roundtrip) sees this false and IS promoted.
    */
   modelRoundtripInFlight?: boolean;
+  /** True when a timed-out model roundtrip may still report a late update. */
+  lateModelSwitch?: boolean;
   /** A2: true while the bridge drives an approval-mode roundtrip. */
   approvalModeRoundtripInFlight?: boolean;
   /** §2.3: cached model id, updated by every `publishModelSwitched` call. */
@@ -5061,7 +5063,7 @@ export function createSessionControlPlane(
           originator,
           subscriptionSignedOut,
         );
-        sessionEntry.modelBoundary.clearPending(sessionEntry);
+        sessionEntry.modelBoundary.promoteModel(sessionEntry);
       },
       // A2: centralised approval_mode_changed publish on in-session mode
       // promotion. `previous` is read from the bridge state cache.
@@ -6502,7 +6504,7 @@ export function createSessionControlPlane(
         succeeded = true;
       } catch (err) {
         if (err instanceof BridgeTimeoutError) {
-          entry.modelBoundary.settleSwitch(entry, held, false, true);
+          entry.modelBoundary.settleTimedOutSwitch(entry, held);
         } else {
           entry.modelBoundary.settleSwitch(entry, held, true);
           entry.modelBoundary.drain(entry);
@@ -16146,6 +16148,7 @@ export function createSessionControlPlane(
           entry.modelBoundary.settleSwitch(entry, held, true);
           entry.modelBoundary.drain(entry);
         } else {
+          if (err instanceof BridgeTimeoutError) entry.lateModelSwitch = true;
           entry.modelBoundary.settleSwitch(entry, held, false, true);
           entry.events.publish({
             type: 'model_switch_failed',
@@ -16216,7 +16219,7 @@ export function createSessionControlPlane(
         } catch (err) {
           if (isModelChange && !applied) {
             if (err instanceof BridgeTimeoutError) {
-              entry.modelBoundary.settleSwitch(entry, held, false, true);
+              entry.modelBoundary.settleTimedOutSwitch(entry, held);
             } else {
               entry.modelBoundary.settleSwitch(entry, held, true);
               entry.modelBoundary.drain(entry);
@@ -16241,7 +16244,6 @@ export function createSessionControlPlane(
         entry,
         context?.clientId,
       );
-
       const result = (await statusCache.withInvalidation(
         entry.events,
         'context',
@@ -16266,7 +16268,6 @@ export function createSessionControlPlane(
         outputLanguage: string | null;
         refreshed: boolean;
       };
-
       try {
         entry.events.publish({
           type: 'language_changed',
@@ -16283,7 +16284,6 @@ export function createSessionControlPlane(
           `language_changed event publish failed: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
-
       return {
         language: result.language,
         outputLanguage: result.outputLanguage ?? null,

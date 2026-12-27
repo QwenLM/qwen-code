@@ -498,11 +498,40 @@ describe('bridge session/set_model turn-boundary races', () => {
           });
           const after = await bridge.getSessionContextStatus(session.sessionId);
           expect(after.state['modelBoundary']).not.toHaveProperty('id');
+          await bridge.setSessionModel(session.sessionId, {
+            sessionId: session.sessionId,
+            modelId: 'gamma',
+            _meta: boundaryMeta(),
+          });
+          const queued = await bridge.getSessionContextStatus(
+            session.sessionId,
+          );
+          const pendingId = (queued.state['modelBoundary'] as { id?: string })
+            .id;
+          expect(pendingId).toBeTruthy();
+          await handle.agentConnection.extNotification(
+            'qwen/notify/session/model-update',
+            {
+              v: 1,
+              sessionId: session.sessionId,
+              currentModelId: 'model-a',
+            },
+          );
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          const promoted = await bridge.getSessionContextStatus(
+            session.sessionId,
+          );
+          expect(promoted.state['modelBoundary']).toMatchObject({
+            id: pendingId,
+            modelId: 'gamma',
+          });
         }
         finishTurn();
         await prompt;
         if (mode === 'fails') {
           await vi.waitFor(() => expect(order).toEqual(['beta']));
+        } else if (mode === 'times out') {
+          await vi.waitFor(() => expect(order).toEqual(['gamma']));
         } else {
           await new Promise((resolve) => setTimeout(resolve, 10));
           expect(order).toEqual([]);

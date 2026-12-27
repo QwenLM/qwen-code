@@ -152,8 +152,7 @@ describe('bridge session/set_model persistDefault metadata', () => {
       expect(order).toEqual(['prompt']);
       finish();
       await first;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(order).toEqual(['prompt', 'c']);
+      await vi.waitFor(() => expect(order).toEqual(['prompt', 'c']));
       release();
       await second;
       expect(order).toEqual(['prompt', 'c', 'confirmed', 'prompt']);

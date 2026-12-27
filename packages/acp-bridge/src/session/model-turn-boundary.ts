@@ -29,6 +29,7 @@ export interface ModelTurnBoundaryOwner {
   promptActive: boolean;
   goalTurnActive?: boolean;
   backgroundTurn?: unknown;
+  lateModelSwitch?: boolean;
 }
 
 type Apply = () => Promise<SetSessionModelResponse>;
@@ -380,6 +381,22 @@ export class ModelTurnBoundary {
       if (supersede) this.dropSupersededPending(owner, record?.seq);
     }
     this.notifyHeldSettled();
+  }
+
+  settleTimedOutSwitch(
+    owner: ModelTurnBoundaryOwner,
+    pending: ModelTurnBoundaryPending | undefined,
+  ) {
+    owner.lateModelSwitch = true;
+    this.settleSwitch(owner, pending, false, true);
+  }
+
+  promoteModel(owner: ModelTurnBoundaryOwner) {
+    if (owner.lateModelSwitch) {
+      owner.lateModelSwitch = false;
+      return;
+    }
+    this.clearPending(owner);
   }
 
   private takeSwitchRecord(pending: ModelTurnBoundaryPending | undefined) {
