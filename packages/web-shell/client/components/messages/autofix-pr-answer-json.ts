@@ -898,6 +898,39 @@ function isCombinedShellCFlag(word: string): boolean {
   return hasC;
 }
 
+function envCombinedSplitString(word: string): string | null {
+  if (word.length < 3 || word[0] !== '-' || word[1] === '-') return null;
+  for (let i = 1; i < word.length; i++) {
+    const ch = word[i]!;
+    if (ch === 'S') {
+      const value = word.slice(i + 1);
+      return value.startsWith('=') ? value.slice(1) : value;
+    }
+    if (ch === 'u' || ch === 'C') return null;
+    const code = word.charCodeAt(i);
+    const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+    if (!isLetter && code !== 48) return null;
+  }
+  return null;
+}
+
+function envSplitStringInvokesAutofixPr(
+  splitValue: string,
+  trailingWords: readonly string[],
+  depth: number,
+  budget: ShellWorkBudget,
+): boolean {
+  if (isAutofixPrCliCommandInternal(splitValue, depth + 1, budget)) {
+    return true;
+  }
+  if (trailingWords.length === 0) return false;
+  return isAutofixPrCliCommandInternal(
+    `${splitValue} ${trailingWords.join(' ')}`,
+    depth + 1,
+    budget,
+  );
+}
+
 function commandWordsInvokeAutofixPr(
   words: readonly string[],
   depth: number,
@@ -932,7 +965,14 @@ function commandWordsInvokeAutofixPr(
           if (idx < words.length) {
             const splitValue = words[idx]!;
             idx++;
-            if (isAutofixPrCliCommandInternal(splitValue, depth + 1, budget)) {
+            if (
+              envSplitStringInvokesAutofixPr(
+                splitValue,
+                words.slice(idx),
+                depth,
+                budget,
+              )
+            ) {
               return true;
             }
           }
@@ -941,7 +981,14 @@ function commandWordsInvokeAutofixPr(
         if (word.startsWith('--split-string=')) {
           const splitValue = word.slice('--split-string='.length);
           idx++;
-          if (isAutofixPrCliCommandInternal(splitValue, depth + 1, budget)) {
+          if (
+            envSplitStringInvokesAutofixPr(
+              splitValue,
+              words.slice(idx),
+              depth,
+              budget,
+            )
+          ) {
             return true;
           }
           continue;
@@ -950,7 +997,34 @@ function commandWordsInvokeAutofixPr(
           let splitValue = word.slice(2);
           if (splitValue.startsWith('=')) splitValue = splitValue.slice(1);
           idx++;
-          if (isAutofixPrCliCommandInternal(splitValue, depth + 1, budget)) {
+          if (
+            envSplitStringInvokesAutofixPr(
+              splitValue,
+              words.slice(idx),
+              depth,
+              budget,
+            )
+          ) {
+            return true;
+          }
+          continue;
+        }
+        const combinedSplit = envCombinedSplitString(word);
+        if (combinedSplit !== null) {
+          let splitValue = combinedSplit;
+          idx++;
+          if (splitValue === '' && idx < words.length) {
+            splitValue = words[idx]!;
+            idx++;
+          }
+          if (
+            envSplitStringInvokesAutofixPr(
+              splitValue,
+              words.slice(idx),
+              depth,
+              budget,
+            )
+          ) {
             return true;
           }
           continue;
@@ -1130,8 +1204,11 @@ function isAutofixPrCliCommandInternal(
   budget: ShellWorkBudget,
 ): boolean {
   if (depth > 16 || !command.includes('autofix-pr')) return false;
-  budget.remaining -= command.length;
-  if (budget.remaining < 0) return false;
+  // Only recursive re-entry is budgeted; a single flat command lexes linearly.
+  if (depth > 0) {
+    budget.remaining -= command.length;
+    if (budget.remaining < 0) return false;
+  }
   const normalized = normalizeShellInput(command);
   const state: ShellLexerState = {
     depth,
@@ -1345,16 +1422,16 @@ function parseAutofixAnswerJson(raw: string): boolean {
   }
 }
 
+const STRIPPED_CONTENT_CACHE_LIMIT = 64;
+const STRIPPED_CONTENT_CACHE_MAX_CHARS = 16_384;
+const strippedContentCache = new Map<string, string>();
+
 /**
  * Strips an accidentally leaked trailing `autofix-pr` subagent `## Answer` JSON
  * block from a main-session assistant reply while preserving preceding prose.
  * Uses the renderer's Markdown AST so fences nested in lists match what is
  * displayed and raw HTML blocks are never truncated.
  */
-const STRIPPED_CONTENT_CACHE_LIMIT = 64;
-const STRIPPED_CONTENT_CACHE_MAX_CHARS = 16_384;
-const strippedContentCache = new Map<string, string>();
-
 function computeStrippedAutofixPrAnswerJson(content: string): string {
   const tree = parseMarkdownTree(content);
   if (!tree?.children?.length) return content;
@@ -1390,6 +1467,11 @@ function computeStrippedAutofixPrAnswerJson(content: string): string {
   return content;
 }
 
+/**
+ * Cached public entry point for stripping a leaked trailing Answer JSON block.
+ * A strippable block always ends in a fence terminator (`` ` `` / `~`) or `}`
+ * for an unfenced JSON paragraph, so the trimmed-last-char fast path is safe.
+ */
 export function stripLeakedAutofixPrAnswerJson(content: string): string {
   const trimmedEnd = content.trimEnd();
   if (!trimmedEnd) return content;

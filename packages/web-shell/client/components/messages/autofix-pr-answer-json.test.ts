@@ -327,6 +327,9 @@ describe('sessionUsesAutofixPr', () => {
       "env -S 'qwen autofix-pr status 42'",
       "env --split-string='qwen autofix-pr status 42'",
       "env -S'qwen autofix-pr status 42'",
+      "env -S 'qwen autofix-pr' status 42",
+      "env -iS'qwen autofix-pr status 42'",
+      "env -iS 'qwen autofix-pr status 42'",
       "env -S 'FOO=1' qwen autofix-pr status 42",
       'sudo qwen autofix-pr status 42',
       '$(qwen autofix-pr status 42)',
@@ -635,6 +638,12 @@ describe('sessionUsesAutofixPr', () => {
             status: 'completed',
             args: { command: 'echo "foo; qwen autofix-pr status 12"' },
           },
+          {
+            callId: 'c5',
+            toolName: 'run_shell_command',
+            status: 'completed',
+            args: { command: "env -uS 'qwen autofix-pr status 12'" },
+          },
         ],
       },
     ];
@@ -790,9 +799,32 @@ describe('sessionUsesAutofixPr', () => {
     expect(sessionUsesAutofixPr(messages)).toBe(false);
   });
 
-  it('bounds shell gate work on oversized wrapper commands', () => {
-    const longFlag = `bash -${'c'.repeat(100_000)} ! autofix-pr`;
-    const longCommand: Message[] = [
+  it('accepts long flat autofix commands beyond the recursive work budget', () => {
+    const commands = [
+      `qwen autofix-pr reply --body "${'x'.repeat(40_000)}"`,
+      `cat <<'DOC'\n${'x'.repeat(40_000)}\nDOC\nqwen autofix-pr status 42`,
+    ];
+    for (const [index, command] of commands.entries()) {
+      const messages: Message[] = [
+        {
+          id: `flat-${index}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `flat-call-${index}`,
+              toolName: 'run_shell_command',
+              status: 'completed',
+              args: { command },
+            },
+          ],
+        },
+      ];
+      expect(sessionUsesAutofixPr(messages)).toBe(true);
+    }
+  });
+
+  it('bounds recursive shell gate work with the cumulative character budget', () => {
+    const commandMessage = (command: string): Message[] => [
       {
         id: 't1',
         role: 'tool_group',
@@ -801,29 +833,24 @@ describe('sessionUsesAutofixPr', () => {
             callId: 'c1',
             toolName: 'run_shell_command',
             status: 'completed',
-            args: { command: longFlag },
+            args: { command },
           },
         ],
       },
     ];
-    expect(sessionUsesAutofixPr(longCommand)).toBe(false);
+    const longNonLetterFlag = `bash -${'c'.repeat(100_000)}! autofix-pr`;
+    expect(sessionUsesAutofixPr(commandMessage(longNonLetterFlag))).toBe(false);
 
-    const nestedEval = `${'eval '.repeat(16)}${' '.repeat(20_000)}autofix-pr`;
-    const nestedCommand: Message[] = [
-      {
-        id: 't2',
-        role: 'tool_group',
-        tools: [
-          {
-            callId: 'c2',
-            toolName: 'run_shell_command',
-            status: 'completed',
-            args: { command: nestedEval },
-          },
-        ],
-      },
-    ];
-    expect(sessionUsesAutofixPr(nestedCommand)).toBe(false);
+    const nestedSubstitution = (padding: number) => {
+      const pad = ' '.repeat(padding);
+      return `echo $(${pad}$(${pad}qwen autofix-pr status 42))`;
+    };
+    expect(
+      sessionUsesAutofixPr(commandMessage(nestedSubstitution(12_000))),
+    ).toBe(false);
+    expect(sessionUsesAutofixPr(commandMessage(nestedSubstitution(10)))).toBe(
+      true,
+    );
   });
 });
 
