@@ -70,38 +70,32 @@ export function filterPendingResponses(
   clientId: string,
   actions: ManagedAgentPendingAction[],
   sequence: number,
+  localSubmission: (action: ManagedAgentPendingAction) => boolean = () => false,
 ) {
   const { attempts, expired } = reservations(provider);
   for (const action of actions) {
     if (action.responseFailureCode === 'action_response_decision_expired')
       expired.add(terminalKey(provider, action));
   }
-  return actions
-    .filter((action) => {
-      if (expired.has(terminalKey(provider, action))) return false;
-      const entry = attempts.get(target(provider, action));
-      if (!entry) return true;
-      if (
-        entry.completed &&
-        entry.clientId === clientId &&
-        entry.identity === provider.actions?.responseScope?.identity &&
-        entry.expiresAt === action.expiresAt
-      )
-        return false;
-      return true;
-    })
-    .map((action) => {
-      const entry = attempts.get(target(provider, action));
-      // A poll may have started before a retry in a different mount.
-      if (
-        action.responseFailureCode === 'action_response_delivery_failed' &&
-        entry &&
-        (entry.busy || entry.sequence > sequence)
-      ) {
-        return { ...action, responseFailureCode: undefined };
-      }
-      return action;
-    });
+  return actions.filter((action) => {
+    if (expired.has(terminalKey(provider, action))) return false;
+    const entry = attempts.get(target(provider, action));
+    if (!entry) return true;
+    if (
+      entry.completed &&
+      entry.clientId === clientId &&
+      entry.identity === provider.actions?.responseScope?.identity &&
+      entry.expiresAt === action.expiresAt
+    )
+      return false;
+    // A previous mount's failure must not reopen the card. The submitting
+    // hook still needs its own row to reconcile the eventual settlement.
+    return (
+      action.responseFailureCode !== 'action_response_delivery_failed' ||
+      localSubmission(action) ||
+      (!entry.busy && entry.sequence <= sequence)
+    );
+  });
 }
 
 export function canResumeResponse(

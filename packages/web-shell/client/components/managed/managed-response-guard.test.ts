@@ -260,10 +260,9 @@ describe('page-local managed responses', () => {
     expect(
       await sendManagedResponse(back.provider, failed, 'allow', command),
     ).toBe(true);
-    expect(
-      filterPendingResponses(provider, 'first', [failed], before)[0]
-        ?.responseFailureCode,
-    ).toBeUndefined();
+    expect(filterPendingResponses(provider, 'first', [failed], before)).toEqual(
+      [],
+    );
     expect(
       filterPendingResponses(
         provider,
