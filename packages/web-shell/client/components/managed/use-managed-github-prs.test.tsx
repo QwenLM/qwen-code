@@ -430,6 +430,9 @@ describe('useManagedGitHubPrs', () => {
       workspaceId: 'ws-1',
       label: 'Workspace One',
       cwdRelative: 'packages/core',
+      preview: false,
+      previewTrigger: undefined,
+      scope: expect.objectContaining({ provider, clientId: 'client-1' }),
     });
     act(() => {
       result.current.closeWorkspace();
