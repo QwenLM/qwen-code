@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
@@ -257,6 +258,128 @@ describe('personal-worker-service install, status, and log guards', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'warns and continues when closing the trim handle fails',
+    async () => {
+      const home = await makeTempDir('qwen-svc-close-fail-');
+      const runCommand = vi.fn(() => ({ status: 0, stdout: '', stderr: '' }));
+      const env: PersonalWorkerServiceEnv = {
+        platform: 'darwin',
+        homedir: home,
+        uid: 501,
+        runCommand,
+      };
+      const target = getPersonalWorkerServiceTarget(env);
+      await fs.mkdir(path.dirname(target.servicePath), { recursive: true });
+      await fs.writeFile(target.servicePath, '<plist/>');
+      await fs.mkdir(target.logDir!, { recursive: true });
+      const cap = 2 * 1024 * 1024;
+      await fs.writeFile(target.stderrLogPath!, Buffer.alloc(cap + 1));
+      const realOpen = fs.open;
+      const handles: FileHandle[] = [];
+      const open = vi
+        .spyOn(fs, 'open')
+        .mockImplementation(async (file, flags, mode) => {
+          const handle = await realOpen(file, flags, mode);
+          if (file === target.stderrLogPath) {
+            handles.push(handle);
+            const realClose = handle.close.bind(handle);
+            let failed = false;
+            Object.assign(handle, {
+              close: async () => {
+                if (!failed) {
+                  failed = true;
+                  throw Object.assign(new Error('close failed'), {
+                    code: 'EIO',
+                  });
+                }
+                return realClose();
+              },
+            });
+          }
+          return handle;
+        });
+      const warn = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await restartPersonalWorkerService({ env });
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          `Warning: could not close log file ${target.stderrLogPath}: Error: close failed\n`,
+        );
+        expect(runCommand).toHaveBeenCalledOnce();
+        expect((await fs.stat(target.stderrLogPath!)).size).toBe(cap);
+      } finally {
+        open.mockRestore();
+        warn.mockRestore();
+        for (const handle of handles) {
+          await handle.close().catch(() => {});
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'writes the retained tail at offset 0 before truncating, so live followers never see a replay',
+    async () => {
+      const home = await makeTempDir('qwen-svc-trim-order-');
+      const runCommand = vi.fn(() => ({ status: 0, stdout: '', stderr: '' }));
+      const env: PersonalWorkerServiceEnv = {
+        platform: 'darwin',
+        homedir: home,
+        uid: 501,
+        runCommand,
+      };
+      const target = getPersonalWorkerServiceTarget(env);
+      await fs.mkdir(path.dirname(target.servicePath), { recursive: true });
+      await fs.writeFile(target.servicePath, '<plist/>');
+      await fs.mkdir(target.logDir!, { recursive: true });
+      const cap = 2 * 1024 * 1024;
+      const original = Buffer.alloc(cap + 4096);
+      for (let i = 0; i < original.length; i++) original[i] = i % 251;
+      await fs.writeFile(target.stderrLogPath!, original);
+      // Witness the mutation order on the real handle: the first mutation
+      // must be the full tail write while the file still has its original
+      // size, and truncate(cap) may only follow it. A truncate-first
+      // refactor keeps the final bytes/inode/mode assertions green but
+      // replays the tail to attached `tail -f` readers.
+      const events: Array<{ op: 'write' | 'truncate'; size: number }> = [];
+      const realOpen = fs.open;
+      const open = vi
+        .spyOn(fs, 'open')
+        .mockImplementation(async (file, flags, mode) => {
+          const handle = await realOpen(file, flags, mode);
+          if (file === target.stderrLogPath) {
+            const write = handle.writeFile.bind(handle);
+            const truncate = handle.truncate.bind(handle);
+            Object.assign(handle, {
+              writeFile: async (data: Uint8Array) => {
+                events.push({ op: 'write', size: (await handle.stat()).size });
+                return write(data);
+              },
+              truncate: async (len?: number) => {
+                events.push({
+                  op: 'truncate',
+                  size: (await handle.stat()).size,
+                });
+                return truncate(len);
+              },
+            });
+          }
+          return handle;
+        });
+      try {
+        await restartPersonalWorkerService({ env });
+        expect(events).toEqual([
+          { op: 'write', size: original.length },
+          { op: 'truncate', size: original.length },
+        ]);
+        const trimmed = await fs.readFile(target.stderrLogPath!);
+        expect(trimmed.equals(original.subarray(-cap))).toBe(true);
+      } finally {
+        open.mockRestore();
+      }
+    },
+  );
+
   it('keeps polling install bootout when print fails with a non-not-found error', async () => {
     const home = await makeTempDir('qwen-svc-mac-poll-');
     await writeValidConfig(home);
@@ -287,8 +410,174 @@ describe('personal-worker-service install, status, and log guards', () => {
         sleep: async () => {},
       },
     });
-    expect(events).toEqual(['print', 'print', 'bootstrap', 'print']);
+    // Four bounded post-bootstrap liveness probes, all not-found.
+    expect(events).toEqual([
+      'print',
+      'print',
+      'bootstrap',
+      'print',
+      'print',
+      'print',
+      'print',
+    ]);
     expect(installed.running).toBe(false);
+  });
+
+  it('polls launchd liveness after bootstrap so a delayed RunAtLoad spawn reports running', async () => {
+    const home = await makeTempDir('qwen-svc-post-poll-');
+    await writeValidConfig(home);
+    let bootstrapped = false;
+    let postPrints = 0;
+    const runCommand: CommandRunner = (_cmd, args) => {
+      if (args[0] === 'bootstrap') {
+        bootstrapped = true;
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'print') {
+        if (!bootstrapped)
+          return { status: 113, stdout: '', stderr: 'Could not find service' };
+        postPrints += 1;
+        return postPrints === 1
+          ? { status: 0, stdout: 'state = exited\n', stderr: '' }
+          : {
+              status: 0,
+              stdout: 'state = running\npid = 4321\n',
+              stderr: '',
+            };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const sleep = vi.fn(async () => {});
+    const installed = await installPersonalWorkerService({
+      env: {
+        platform: 'darwin',
+        homedir: home,
+        uid: 501,
+        execPath: '/usr/bin/node',
+        cliEntry: '/opt/qwen/dist/cli.js',
+        isCompiledBun: false,
+        env: {},
+        runCommand,
+        sleep,
+      },
+    });
+    expect(installed.running).toBe(true);
+    expect(postPrints).toBe(2);
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(sleep).toHaveBeenCalledWith(250);
+  });
+
+  it.each([
+    [
+      'exited',
+      { status: 0, stdout: 'state = exited\nlast exit code = 1\n', stderr: '' },
+    ],
+    [
+      'not-found',
+      { status: 113, stdout: '', stderr: 'Could not find service' },
+    ],
+  ] as const)(
+    'reports running false after the bounded poll when the job stays %s',
+    async (_label, postResult) => {
+      const home = await makeTempDir('qwen-svc-post-exited-');
+      await writeValidConfig(home);
+      let bootstrapped = false;
+      let postPrints = 0;
+      const runCommand: CommandRunner = (_cmd, args) => {
+        if (args[0] === 'bootstrap') {
+          bootstrapped = true;
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        if (args[0] === 'print') {
+          if (!bootstrapped)
+            return {
+              status: 113,
+              stdout: '',
+              stderr: 'Could not find service',
+            };
+          postPrints += 1;
+          return postResult;
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      };
+      const sleep = vi.fn(async () => {});
+      const installed = await installPersonalWorkerService({
+        env: {
+          platform: 'darwin',
+          homedir: home,
+          uid: 501,
+          execPath: '/usr/bin/node',
+          cliEntry: '/opt/qwen/dist/cli.js',
+          isCompiledBun: false,
+          env: {},
+          runCommand,
+          sleep,
+        },
+      });
+      expect(installed.running).toBe(false);
+      expect(postPrints).toBe(4);
+      expect(sleep).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('warns and completes install when tightening the log dir permissions fails', async () => {
+    const home = await makeTempDir('qwen-svc-logdir-erofs-');
+    await writeValidConfig(home);
+    const baseEnv: PersonalWorkerServiceEnv = {
+      platform: 'darwin',
+      homedir: home,
+      uid: 501,
+      execPath: '/usr/bin/node',
+      cliEntry: '/opt/qwen/dist/cli.js',
+      isCompiledBun: false,
+      env: {},
+      sleep: async () => {},
+    };
+    const target = getPersonalWorkerServiceTarget(baseEnv);
+    await fs.mkdir(target.logDir!, { recursive: true, mode: 0o755 });
+    await fs.chmod(target.logDir!, 0o755);
+    const realChmod = fs.chmod;
+    const chmod = vi
+      .spyOn(fs, 'chmod')
+      .mockImplementation(async (filePath, mode) => {
+        if (filePath === target.logDir)
+          throw Object.assign(new Error('read-only file system'), {
+            code: 'EROFS',
+          });
+        return realChmod(filePath, mode);
+      });
+    const warn = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    let bootstrapped = false;
+    const runCommand: CommandRunner = (_cmd, args) => {
+      if (args[0] === 'bootstrap') {
+        bootstrapped = true;
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'print') {
+        return bootstrapped
+          ? { status: 0, stdout: 'state = running\npid = 4321\n', stderr: '' }
+          : { status: 113, stdout: '', stderr: 'Could not find service' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    try {
+      const installed = await installPersonalWorkerService({
+        env: { ...baseEnv, runCommand },
+      });
+      expect(installed.running).toBe(true);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `could not tighten permissions on ${target.logDir}`,
+        ),
+      );
+      expect((await fs.stat(target.servicePath)).size).toBeGreaterThan(0);
+      if (process.platform !== 'win32') {
+        expect((await fs.stat(target.logDir!)).mode & 0o777).toBe(0o755);
+      }
+    } finally {
+      chmod.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it('reports managerError and unknown state when darwin status print fails unexpectedly', async () => {
