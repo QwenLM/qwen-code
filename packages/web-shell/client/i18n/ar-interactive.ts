@@ -2015,6 +2015,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'prLinks.state.paused': 'متوقفة مؤقتًا',
   'prLinks.state.closed': 'مغلق',
   'prLinks.state.merged': 'مدمج',
+  'prLinks.state.disabled': 'معطّلة',
   'autofixPrWatches.rowKind': 'إصلاح تلقائي',
   'watchManagement.here': 'هذه الجلسة',
   'watchManagement.other': 'جلسة أخرى',

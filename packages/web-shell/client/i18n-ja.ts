@@ -2612,6 +2612,7 @@ ${v.url}`
   'prLinks.state.paused': '一時停止中',
   'prLinks.state.closed': 'クローズ済み',
   'prLinks.state.merged': 'マージ済み',
+  'prLinks.state.disabled': '無効',
   'autofixPrWatches.rowKind': '自動修正',
   'autofixPrWatches.empty':
     '/autofix-pr のウォッチはまだありません。セッションで /autofix-pr <PR> を実行すると開始できます。',

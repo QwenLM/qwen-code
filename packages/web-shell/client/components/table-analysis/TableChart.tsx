@@ -6,18 +6,114 @@
 
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
+import { dataResultMessages } from '../messages/data-result-messages';
 import type { TableSelection } from '../table-selection/selection';
 import { Button } from '../ui/button';
-import { chartSample, sameSample, type ChartSample } from './chart-data';
-import { ChartPoint } from './ChartPoint';
+import {
+  chartSample,
+  sameSample,
+  MAX_SAMPLE_ROWS,
+  MAX_SAMPLE_COLUMNS,
+  type ChartSample,
+} from './chart-data';
+import { chartCell, ChartPoint } from './ChartPoint';
+import {
+  AnalysisQuickActions,
+  type AnalysisDraft,
+} from './AnalysisQuickActions';
 import { chartMessages } from './messages';
+
+export function SampleScope({
+  selection,
+  sample,
+}: {
+  selection: TableSelection;
+  sample: ChartSample;
+}) {
+  const { language } = useI18n();
+  const m = chartMessages[language];
+  const { scope } = sample;
+  const result = scope.input === 'result';
+  const { omittedRows, omittedColumns } = scope;
+  const clipped = omittedRows > 0 || omittedColumns > 0;
+  return (
+    <>
+      {result ? (
+        <>
+          {dataResultMessages[language].shown}:{' '}
+          <bdi dir="ltr">
+            {scope.returnedRows ?? scope.inputRows}
+            {scope.totalRows !== undefined && ` / ${scope.totalRows}`}
+          </bdi>
+          {scope.totalRows === undefined && (
+            <> · {dataResultMessages[language].unknown}</>
+          )}
+          {' · '}
+          {m.columns}: {scope.inputColumns}
+        </>
+      ) : (
+        <>
+          {selection.source} {selection.path && <bdi>{selection.path}</bdi>} ·{' '}
+          {m.total}: {scope.totalRows ?? m.unknown}
+          {scope.returnedRows !== undefined && (
+            <>
+              {' '}
+              · {m.preview}: {scope.returnedRows}
+            </>
+          )}
+          {scope.input === 'selection' && scope.filteredRows !== undefined && (
+            <>
+              {' '}
+              · {m.filtered}: {scope.filteredRows}
+            </>
+          )}
+          {' · '}
+          {scope.input === 'filtered' ? m.filtered : m.selection}{' '}
+          <bdi dir="ltr">
+            {scope.inputRows} × {scope.inputColumns}
+          </bdi>
+        </>
+      )}
+      {selection.sort && (
+        <>
+          {' '}
+          · <bdi>{selection.sort}</bdi>
+        </>
+      )}
+      {scope.previewTruncated && (
+        <> · {result ? m.resultTruncated : m.truncated}</>
+      )}
+      <div>
+        {m.sample}: {clipped && `${m.first} `}
+        <bdi dir="ltr">
+          {scope.sampleRows} × {scope.sampleColumns}
+        </bdi>
+        {' · '}
+        {m.limit}: {m.first} {MAX_SAMPLE_ROWS} {m.rows}, {MAX_SAMPLE_COLUMNS}{' '}
+        {m.columns}
+        {clipped && (
+          <>
+            {' '}
+            · {m.omitted}: {omittedRows} {m.rows}, {omittedColumns} {m.columns}
+          </>
+        )}
+      </div>
+    </>
+  );
+}
 
 export function TableChart({
   selection,
   onAdd,
+  onLocate,
+  onDraft,
+  highlighted,
   children,
 }: {
+  onDraft?: (draft: AnalysisDraft) => boolean;
   selection: TableSelection;
+  onLocate?: TableSelection['locate'];
+  highlighted?: (index: number) => boolean;
   onAdd?: (point: TableSelection) => boolean | 'unavailable';
   children?: (chart: ReactNode, sample: ChartSample) => ReactNode;
 }) {
@@ -39,9 +135,10 @@ export function TableChart({
   const dimensions = columns.filter((c) => c !== measure);
   const dimension =
     dimensions.find((c) => c.index === dimensionId) ?? dimensions[0];
-  const rowLabel = selection.source === 'Markdown' ? m.row : m.record;
-  const omittedRows = selection.rowCount - rows.length;
-  const omittedColumns = selection.columns.length - columns.length;
+  const rowLabel =
+    sample.scope.input === 'result' || selection.source === 'Markdown'
+      ? m.row
+      : m.record;
   const invalid = rows.length - (measure?.count ?? 0);
   const numbers = measure?.numbers ?? [];
   const valid = numbers.filter((n) => n !== null);
@@ -65,33 +162,20 @@ export function TableChart({
         className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
         role="status"
       >
-        {selection.source} {selection.path && <bdi>{selection.path}</bdi>} ·{' '}
-        {selection.filtered ? m.filtered : m.selection}{' '}
-        <bdi dir="ltr">
-          {selection.rowCount} × {selection.columns.length}
-        </bdi>
-        {selection.sort && (
-          <>
-            {' '}
-            · <bdi>{selection.sort}</bdi>
-          </>
-        )}
-        {selection.previewTruncated && <> · {m.truncated}</>}
-        {(omittedRows > 0 || omittedColumns > 0) && (
-          <div>
-            {m.first}{' '}
-            <bdi dir="ltr">
-              {rows.length} × {columns.length}
-            </bdi>{' '}
-            · {m.omitted}: {omittedRows} {m.rows}, {omittedColumns} {m.columns}
-          </div>
-        )}
+        <SampleScope selection={selection} sample={sample} />
         {measure && invalid > 0 && (
           <div>
             {m.invalid}: {invalid} / {rows.length}
           </div>
         )}
       </div>
+      {onDraft && (
+        <AnalysisQuickActions
+          selection={selection}
+          sample={sample}
+          onDraft={onDraft}
+        />
+      )}
       {!measure ? (
         <p role="status">{m.empty}</p>
       ) : (
@@ -191,6 +275,9 @@ export function TableChart({
                         data-selection-index={index}
                         data-source-row={rows[index]}
                         className="cursor-pointer"
+                        stroke={
+                          highlighted?.(index) ? 'var(--foreground)' : undefined
+                        }
                         fill={
                           point?.index === index
                             ? 'var(--foreground)'
@@ -203,6 +290,7 @@ export function TableChart({
                           cy={y(n)}
                           rx={21}
                           ry={21}
+                          stroke="none"
                           fill="transparent"
                         />
                         {(line || n === 0) && (
@@ -259,12 +347,16 @@ export function TableChart({
                     <button
                       type="button"
                       data-web-shell-chart-point={i}
+                      data-table-highlighted={highlighted?.(i) || undefined}
+                      aria-description={
+                        highlighted?.(i) ? m.selection : undefined
+                      }
                       disabled={numbers[i] === null}
                       aria-pressed={point?.index === i}
                       tabIndex={i === tabStop ? 0 : -1}
                       onFocus={() => setCursor(i)}
                       onClick={() => select(i)}
-                      className="flex w-full min-w-0 flex-col items-center gap-0.5 rounded px-0.5 py-1 text-xs enabled:cursor-pointer enabled:aria-[pressed=false]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+                      className="data-[table-highlighted]:ring-2 data-[table-highlighted]:ring-inset data-[table-highlighted]:ring-primary flex w-full min-w-0 flex-col items-center gap-0.5 rounded px-0.5 py-1 text-xs enabled:cursor-pointer enabled:aria-[pressed=false]:hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-primary aria-pressed:text-primary-foreground"
                     >
                       <span
                         className="line-clamp-3 font-bold [overflow-wrap:anywhere]"
@@ -281,7 +373,7 @@ export function TableChart({
                           className="line-clamp-2 [overflow-wrap:anywhere]"
                           title={dimension.cells[i]}
                         >
-                          {dimension.cells[i] || '—'}
+                          {chartCell(dimension, i) || '—'}
                         </bdi>
                       )}
                       <span>#{row}</span>
@@ -300,6 +392,7 @@ export function TableChart({
               dimension={dimension}
               measure={measure}
               onAdd={onAdd}
+              onLocate={onLocate}
             />
           ) : (
             <span className="text-xs text-muted-foreground">
