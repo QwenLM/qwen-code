@@ -33,7 +33,10 @@ const ENDED_ACTION_CODES: ReadonlySet<string> = new Set([
 ]);
 // Terminal response failure codes on a still-requested Action that the service
 // re-admits on retry: pruning the Action from `answered` lets the card
-// reappear without waiting for a reload.
+// reappear without waiting for a reload. This reaches an answer the hook still
+// holds hidden, which is the one whose Action a re-list dropped before its
+// response settled; an answer that merely outlives the client's own settle
+// window is already retryable before the service can certify this code.
 const READMISSIBLE_RESPONSE_FAILURE_CODES: ReadonlySet<string> = new Set([
   'action_response_delivery_failed',
 ]);

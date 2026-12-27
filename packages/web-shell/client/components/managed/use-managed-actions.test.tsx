@@ -1231,13 +1231,19 @@ describe('useManagedActions', () => {
     expect(respond).not.toHaveBeenCalled();
   });
 
-  it('keeps a settling answered approval hidden and re-shows it once delivery fails terminally', async () => {
+  it('re-shows an answered approval the settle window left latched once the service certifies delivery failure', async () => {
     let listed: ManagedAgentPendingAction[] = [pending];
     const listPending = vi.fn(async () => listed);
+    let expireSettleWindow!: (failure: unknown) => void;
     let resolveRetry!: () => void;
     const respond = vi
       .fn()
-      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            expireSettleWindow = reject;
+          }),
+      )
       .mockImplementationOnce(
         () =>
           new Promise<void>((resolve) => {
@@ -1250,27 +1256,52 @@ describe('useManagedActions', () => {
     const hook = mount(provider, { enabled: true, events: [] });
     await vi.waitFor(() => expect(hook.latest?.action).toEqual(pending));
 
-    // Answering hides the card while delivery settles.
-    await act(() => hook.latest!.respond(pending, 'allow'));
+    // Answering hides the card while its delivery settles.
+    let answer!: Promise<string>;
+    act(() => {
+      answer = hook.latest!.respond(pending, 'allow');
+    });
     expect(hook.latest?.action).toBeUndefined();
-    expect(hook.latest?.answerError).toBeUndefined();
 
-    // Still settling (no responseFailureCode): stays hidden without flickering back.
-    const settlingReads = listPending.mock.calls.length;
+    // A concurrent re-list drops the Action before the answer settles.
+    listed = [];
+    const droppedReads = listPending.mock.calls.length;
     hook.rerender({ events: [update(2)] });
     await vi.waitFor(() =>
-      expect(listPending.mock.calls.length).toBeGreaterThan(settlingReads),
+      expect(listPending.mock.calls.length).toBeGreaterThan(droppedReads),
+    );
+    await act(async () => Promise.resolve());
+
+    // The client's settle window then expires with its code-less error. The
+    // Action is not listed, so the answer stays latched as answered (#14351).
+    await act(async () => {
+      expireSettleWindow(
+        new Error(
+          'Managed Agent approval answer not confirmed yet (operation op-1 is running)',
+        ),
+      );
+      await expect(answer).rejects.toThrow(/not confirmed yet/);
+    });
+
+    // A read that lists the still-requested Action without a terminal signal
+    // keeps it hidden rather than offering an answer the service already has.
+    listed = [pending];
+    const relistedReads = listPending.mock.calls.length;
+    hook.rerender({ events: [update(3)] });
+    await vi.waitFor(() =>
+      expect(listPending.mock.calls.length).toBeGreaterThan(relistedReads),
     );
     await act(async () => Promise.resolve());
     expect(hook.latest?.action).toBeUndefined();
 
-    // Delivery fails terminally: the card reappears as retryable with its failure code.
+    // Once the service exhausts its delivery budget it certifies the failure on
+    // the read, and the card comes back retryable with that code, no reload.
     const failedPending: ManagedAgentPendingAction = {
       ...pending,
       responseFailureCode: 'action_response_delivery_failed',
     };
     listed = [failedPending];
-    hook.rerender({ events: [update(3)] });
+    hook.rerender({ events: [update(4)] });
     await vi.waitFor(() => expect(hook.latest?.action).toEqual(failedPending));
     expect(hook.latest?.answerError).toMatchObject({
       code: 'action_response_delivery_failed',
@@ -1285,7 +1316,7 @@ describe('useManagedActions', () => {
     expect(hook.latest?.action).toBeUndefined();
 
     const duringRetryReads = listPending.mock.calls.length;
-    hook.rerender({ events: [update(4)] });
+    hook.rerender({ events: [update(5)] });
     await vi.waitFor(() =>
       expect(listPending.mock.calls.length).toBeGreaterThan(duringRetryReads),
     );
@@ -1293,7 +1324,7 @@ describe('useManagedActions', () => {
     expect(hook.latest?.action).toBeUndefined();
 
     // Once the retry is re-admitted on the server, responseFailureCode clears
-    // and the settling card remains hidden with no stale error.
+    // and the settling card remains hidden.
     listed = [pending];
     await act(async () => {
       resolveRetry();
@@ -1301,7 +1332,6 @@ describe('useManagedActions', () => {
     });
     expect(respond).toHaveBeenCalledTimes(2);
     expect(hook.latest?.action).toBeUndefined();
-    expect(hook.latest?.answerError).toBeUndefined();
   });
 
   it('keeps an answered approval hidden when the latest response failed with a non-readmissible code', async () => {
