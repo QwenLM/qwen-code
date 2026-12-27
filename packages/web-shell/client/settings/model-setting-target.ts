@@ -16,6 +16,7 @@ import type {
   ModelDialogModel,
 } from '../components/dialogs/ModelDialog';
 import type { FallbackModelOption } from '../components/dialogs/ModelFallbacksDialog';
+import { userLevelEffective } from '../settings-reset-effects';
 import {
   extractBareModelId,
   resolveFastModelForPicker,
@@ -115,7 +116,11 @@ export function readCurrentModelSettings(params: {
     scope === 'user' ? workspaceSettings : targetedWorkspaceSettings,
   );
 
-  const voiceRaw = readScopedModelSetting(targetedSource, scope, 'voiceModel');
+  const voice = targetedSource.find((setting) => setting.key === 'voiceModel');
+  const voiceRaw =
+    scope === 'user' && voice
+      ? userLevelEffective(voice)
+      : voice?.values.effective;
   const currentVoiceModel =
     typeof voiceRaw === 'string' && voiceRaw.trim()
       ? voiceRaw.trim()

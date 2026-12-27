@@ -61,6 +61,8 @@ final class HostedSessionRelayForwardingProxy implements AutoCloseable {
         HOLD,
         /** Never forward; once released by name, answer 503. */
         SWALLOW,
+        /** Never forward; answer immediately with the rule's status and JSON body. */
+        REJECT,
     }
 
     /** One arming rule with its firing counter. */
@@ -70,19 +72,24 @@ final class HostedSessionRelayForwardingProxy implements AutoCloseable {
         private final String name;
         private final int occurrences;
         private final Predicate<String> responseMatcher;
+        private final int rejectStatus;
+        private final String rejectBody;
         private final AtomicInteger seen = new AtomicInteger();
 
         private Rule(Matcher matcher, Disposition disposition, String name,
-                int occurrences, Predicate<String> responseMatcher) {
+                int occurrences, Predicate<String> responseMatcher,
+                int rejectStatus, String rejectBody) {
             this.matcher = matcher;
             this.disposition = disposition;
             this.name = name;
             this.occurrences = occurrences;
             this.responseMatcher = responseMatcher;
+            this.rejectStatus = rejectStatus;
+            this.rejectBody = rejectBody;
         }
 
         static Rule drop(Matcher matcher, String name) {
-            return new Rule(matcher, Disposition.DROP, name, 1, null);
+            return new Rule(matcher, Disposition.DROP, name, 1, null, 0, null);
         }
 
         /** Drops the first reply whose body satisfies {@code responseMatcher}.
@@ -91,15 +98,23 @@ final class HostedSessionRelayForwardingProxy implements AutoCloseable {
         static Rule dropResponse(Matcher matcher,
                 Predicate<String> responseMatcher, String name) {
             return new Rule(matcher, Disposition.DROP, name, 1,
-                    responseMatcher);
+                    responseMatcher, 0, null);
         }
 
         static Rule hold(Matcher matcher, String name, int occurrence) {
-            return new Rule(matcher, Disposition.HOLD, name, occurrence, null);
+            return new Rule(matcher, Disposition.HOLD, name, occurrence, null,
+                    0, null);
         }
 
         static Rule swallow(Matcher matcher, String name) {
-            return new Rule(matcher, Disposition.SWALLOW, name, 1, null);
+            return new Rule(matcher, Disposition.SWALLOW, name, 1, null,
+                    0, null);
+        }
+
+        static Rule reject(Matcher matcher, int status, String body,
+                String name) {
+            return new Rule(matcher, Disposition.REJECT, name, 1, null,
+                    status, body);
         }
 
         /** Whether this request takes the armed disposition. */
@@ -108,7 +123,8 @@ final class HostedSessionRelayForwardingProxy implements AutoCloseable {
                 return false;
             }
             int index = seen.incrementAndGet();
-            if (disposition != Disposition.DROP) {
+            if (disposition != Disposition.DROP
+                    && disposition != Disposition.REJECT) {
                 return index == occurrences;
             }
             return index <= occurrences;
@@ -220,12 +236,16 @@ final class HostedSessionRelayForwardingProxy implements AutoCloseable {
                 responseRule = rule;
             }
         }
+        String tag = method + " " + path + kind;
+        if (armed != null && armed.disposition == Disposition.REJECT) {
+            reject(exchange, armed, tag);
+            return;
+        }
         CompletableFuture<Void> holdLatch = null;
         if (armed != null && armed.disposition != Disposition.DROP) {
             holdLatch = new CompletableFuture<>();
             latches.put(armed.name, holdLatch);
         }
-        String tag = method + " " + path + kind;
         if (armed != null && armed.disposition == Disposition.SWALLOW) {
             swallow(exchange, armed.name, tag, holdLatch);
             return;
@@ -285,6 +305,21 @@ final class HostedSessionRelayForwardingProxy implements AutoCloseable {
             exchange.getResponseHeaders().set("Content-Type", "text/plain");
             exchange.sendResponseHeaders(502, message.length);
             exchange.getResponseBody().write(message);
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private void reject(HttpExchange exchange, Rule rule, String tag)
+            throws IOException {
+        record("PROXY rejected " + rule.name + " " + tag
+                + " status=" + rule.rejectStatus);
+        try {
+            byte[] reply = rule.rejectBody.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type",
+                    "application/json");
+            exchange.sendResponseHeaders(rule.rejectStatus, reply.length);
+            exchange.getResponseBody().write(reply);
         } finally {
             exchange.close();
         }

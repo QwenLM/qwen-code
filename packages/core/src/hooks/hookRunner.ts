@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { holdTurnResourcesFor } from '../skills/turn-skill-snapshot.js';
+import { holdTurnResourcesFor } from '../extension/turn-resource-work.js';
 import {
   isPortableHook,
   portableInvocation,

@@ -33,6 +33,7 @@ import {
 import { useI18n, type WebShellLanguage } from '../../i18n';
 import { PromptLinkManagerContext } from '../../config/standalone';
 import type { CommandInfo } from '../../adapters/types';
+import { DataFileHint } from './DataFileHint';
 import {
   getSlashCommandCompletionResult,
   type SkillInfo,
@@ -91,7 +92,9 @@ export interface AddMenuProps {
   availabilityKey: string;
   workspaceClient?: object;
   addFileAvailable: boolean;
+  imagesOnly?: boolean;
   uploadAvailable: boolean;
+  uploadLimit?: number;
   onAddFiles: (files: File[], destination: 'attach' | 'upload') => void;
   onFilePickerCancel: () => void;
   onInsertReference: (tag: WebShellComposerTag) => void;
@@ -423,7 +426,9 @@ export function AddMenu({
   availabilityKey,
   workspaceClient,
   addFileAvailable,
+  imagesOnly,
   uploadAvailable,
+  uploadLimit,
   onAddFiles,
   onFilePickerCancel,
   onInsertReference,
@@ -515,6 +520,16 @@ export function AddMenu({
       skills: Boolean(onSkillsOpenChange) || skills.length > 0,
     };
   }, [open, getWorkspaceActions, onSkillsOpenChange, skills.length]);
+  const showMobileFiles =
+    !disabled &&
+    !mobileActions?.shellMode &&
+    (addFileAvailable || uploadAvailable);
+  const fileHint = (
+    <DataFileHint
+      attach={addFileAvailable && !imagesOnly}
+      uploadLimit={uploadAvailable ? uploadLimit : undefined}
+    />
+  );
   const anyAvailable =
     addFileAvailable ||
     uploadAvailable ||
@@ -868,35 +883,34 @@ export function AddMenu({
                           />
                         </Button>
                       )}
-                    {!disabled &&
-                      !mobileActions.shellMode &&
-                      (addFileAvailable || uploadAvailable) && (
-                        <div
-                          className={menuStyles.mobileQuickGrid}
-                          data-web-shell-mobile-add-menu-quick-grid
-                        >
-                          {addFileAvailable && (
-                            <>
-                              <Button
-                                variant="ghost"
-                                className={mobileQuickTileClass}
-                                onClick={() => pickMobileFiles('photos')}
-                              >
-                                <ActionContent
-                                  icon={<ImageIcon />}
-                                  label={t('composerMobile.photos')}
-                                />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                className={mobileQuickTileClass}
-                                onClick={() => pickMobileFiles('camera')}
-                              >
-                                <ActionContent
-                                  icon={<CameraIcon />}
-                                  label={t('composerMobile.camera')}
-                                />
-                              </Button>
+                    {showMobileFiles && (
+                      <div
+                        className={menuStyles.mobileQuickGrid}
+                        data-web-shell-mobile-add-menu-quick-grid
+                      >
+                        {addFileAvailable && (
+                          <>
+                            <Button
+                              variant="ghost"
+                              className={mobileQuickTileClass}
+                              onClick={() => pickMobileFiles('photos')}
+                            >
+                              <ActionContent
+                                icon={<ImageIcon />}
+                                label={t('composerMobile.photos')}
+                              />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              className={mobileQuickTileClass}
+                              onClick={() => pickMobileFiles('camera')}
+                            >
+                              <ActionContent
+                                icon={<CameraIcon />}
+                                label={t('composerMobile.camera')}
+                              />
+                            </Button>
+                            {!imagesOnly && (
                               <Button
                                 variant="ghost"
                                 className={mobileQuickTileClass}
@@ -907,22 +921,24 @@ export function AddMenu({
                                   label={t('composerMobile.files')}
                                 />
                               </Button>
-                            </>
-                          )}
-                          {uploadAvailable && (
-                            <Button
-                              variant="ghost"
-                              className={mobileQuickTileClass}
-                              onClick={() => pickMobileFiles('upload')}
-                            >
-                              <ActionContent
-                                icon={<UploadIcon />}
-                                label={t('composer.dropChoice.upload')}
-                              />
-                            </Button>
-                          )}
-                        </div>
-                      )}
+                            )}
+                          </>
+                        )}
+                        {uploadAvailable && (
+                          <Button
+                            variant="ghost"
+                            className={mobileQuickTileClass}
+                            onClick={() => pickMobileFiles('upload')}
+                          >
+                            <ActionContent
+                              icon={<UploadIcon />}
+                              label={t('composer.dropChoice.upload')}
+                            />
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                    {showMobileFiles && fileHint}
                     {(
                       [
                         [
@@ -1325,7 +1341,17 @@ export function AddMenu({
               )
             ) : shellModeActive ? null : (
               <>
-                {addFileAvailable || uploadAvailable ? (
+                {imagesOnly && !uploadAvailable ? (
+                  <DropdownMenuItem
+                    className={ACTION_ROW_CLASS}
+                    onSelect={() => pickFiles('attach')}
+                  >
+                    <ActionContent
+                      icon={<ImageIcon />}
+                      label={t('composerMobile.photos')}
+                    />
+                  </DropdownMenuItem>
+                ) : addFileAvailable || uploadAvailable ? (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger
                       className={menuStyles.desktopRow}
@@ -1336,13 +1362,21 @@ export function AddMenu({
                       <ActionContent
                         icon={<PaperclipIcon />}
                         label={t('composerAdd.file.label')}
-                        description={t('composerAdd.file.description')}
+                        description={
+                          addFileAvailable && uploadAvailable
+                            ? t('composerAdd.file.description')
+                            : t(
+                                addFileAvailable
+                                  ? 'composer.dropChoice.reference'
+                                  : 'composer.dropChoice.upload',
+                              )
+                        }
                         descriptionId={`${actionDescriptionId}-file`}
                       />
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent
                       collisionPadding={8}
-                      className="w-48 max-w-[calc(100vw-1rem)] sm:w-56"
+                      className="max-h-[var(--radix-dropdown-menu-content-available-height)] w-64 max-w-[min(calc(100vw-1rem),var(--radix-dropdown-menu-content-available-width))] overflow-y-auto sm:w-72"
                     >
                       <DropdownMenuItem
                         disabled={!addFileAvailable}
@@ -1362,6 +1396,7 @@ export function AddMenu({
                           ? t('composer.dropChoice.upload')
                           : t('composerAdd.file.uploadDisabled')}
                       </DropdownMenuItem>
+                      {fileHint}
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>
                 ) : null}
@@ -1756,6 +1791,7 @@ export function AddMenu({
         key={fileInputGeneration}
         ref={fileInputRef}
         type="file"
+        accept={imagesOnly ? 'image/*' : undefined}
         multiple
         hidden
         onChange={handleFileInputChange}

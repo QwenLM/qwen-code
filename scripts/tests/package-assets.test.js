@@ -720,6 +720,7 @@ describe('package asset scripts', () => {
     );
     expect(distPackageJson.files).toContain('execution-worker.js');
     expect(distPackageJson.files).toContain('mem0');
+    expect(distPackageJson.files).toContain('worker-gateway');
     expect(distPackageJson.files).toContain('generated-ui');
   });
 
@@ -727,6 +728,7 @@ describe('package asset scripts', () => {
     'execution-worker.js',
     'mem0/main.js',
     'mem0/write-confirmation.js',
+    'worker-gateway/cli.js',
     'generated-ui/main.js',
     'generated-ui/app.html',
     'generated-ui/skills/generated-ui/SKILL.md',
@@ -762,7 +764,11 @@ describe('package asset scripts', () => {
     ).toBe(true);
   });
 
-  it.each(['mem0/main.js', 'mem0/write-confirmation.js'])(
+  it.each([
+    'mem0/main.js',
+    'mem0/write-confirmation.js',
+    'worker-gateway/cli.js',
+  ])(
     'recognizes a Windows missing-artifact error for %s',
     (missingArtifact) => {
       const message =
@@ -2542,12 +2548,12 @@ syncBuiltinESMExports();
     ).toThrow(/Prepared package unpacked size \d+ bytes exceeds 50000 bytes/);
   });
 
-  it('enforces a 164 MiB default unpacked size budget', () => {
+  it('enforces a 168 MiB default unpacked size budget', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(rootDir, 'dist/chunks/large.bin', '');
     const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
-    truncateSync(largeFile, 163 * 1024 * 1024);
+    truncateSync(largeFile, 167 * 1024 * 1024);
     stubConsole();
 
     expect(() =>
@@ -2557,7 +2563,7 @@ syncBuiltinESMExports();
       }),
     ).not.toThrow();
 
-    truncateSync(largeFile, 164 * 1024 * 1024);
+    truncateSync(largeFile, 168 * 1024 * 1024);
 
     expect(() =>
       preparePackage({
@@ -2565,7 +2571,36 @@ syncBuiltinESMExports();
         requireNativeAudioCapture: false,
       }),
     ).toThrow(
-      /Prepared package unpacked size \d+ bytes exceeds 171966464 bytes/,
+      /Prepared package unpacked size \d+ bytes exceeds 176160768 bytes/,
+    );
+  });
+
+  it('enforces a 180 MiB default unpacked size budget for host-runtime builds', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    writeFile(rootDir, 'dist/chunks/large.bin', '');
+    const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
+    truncateSync(largeFile, 179 * 1024 * 1024);
+    stubConsole();
+
+    expect(() =>
+      preparePackage({
+        rootDir,
+        npmDistribution: false,
+        requireNativeAudioCapture: false,
+      }),
+    ).not.toThrow();
+
+    truncateSync(largeFile, 180 * 1024 * 1024);
+
+    expect(() =>
+      preparePackage({
+        rootDir,
+        npmDistribution: false,
+        requireNativeAudioCapture: false,
+      }),
+    ).toThrow(
+      /Prepared package unpacked size \d+ bytes exceeds 188743680 bytes/,
     );
   });
 
@@ -2939,6 +2974,7 @@ syncBuiltinESMExports();
     createNativeVendorArtifacts(rootDir);
     writeFile(rootDir, 'dist/mem0/main.js', '');
     writeFile(rootDir, 'dist/mem0/write-confirmation.js', '');
+    writeFile(rootDir, 'dist/worker-gateway/cli.js', '');
     for (const file of [
       'main.js',
       'app.html',

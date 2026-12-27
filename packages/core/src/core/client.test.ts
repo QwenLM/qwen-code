@@ -5547,14 +5547,21 @@ describe('Gemini Client (client.ts)', () => {
     });
 
     it('drops the parked cadence snapshot when a rewrite discards its timeline', async () => {
+      const liveSessionId = 'live-session-id';
+      vi.mocked(mockConfig.getSessionId).mockReturnValue(liveSessionId);
+
       setChat({ setHistory: vi.fn() });
       client.setHistory([userText('replaced')]);
-      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalled();
+      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalledWith(
+        liveSessionId,
+      );
 
       mockMemoryManager.invalidatePendingExtract.mockClear();
       client['chat'] = mockChatWithLengths(3, 2);
       client.truncateHistory(2);
-      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalled();
+      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalledWith(
+        liveSessionId,
+      );
 
       // A no-op truncate keeps the timeline the snapshot was cut from.
       mockMemoryManager.invalidatePendingExtract.mockClear();
@@ -5571,7 +5578,9 @@ describe('Gemini Client (client.ts)', () => {
         }),
       });
       await client.tryCompressChatFast();
-      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalled();
+      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalledWith(
+        liveSessionId,
+      );
 
       // A NOOP fast compression shrinks nothing and rewrites no history.
       mockMemoryManager.invalidatePendingExtract.mockClear();

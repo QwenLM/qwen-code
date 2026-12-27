@@ -4589,6 +4589,7 @@ describe('MemoryManager', () => {
   describe('resetExtractStateForTests()', () => {
     afterEach(() => {
       vi.unstubAllEnvs();
+      vi.mocked(runAutoMemoryExtract).mockReset();
     });
 
     it('clears in-flight extract state so subsequent calls are not blocked', async () => {

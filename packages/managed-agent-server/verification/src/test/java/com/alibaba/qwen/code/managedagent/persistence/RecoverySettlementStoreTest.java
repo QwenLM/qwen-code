@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -61,6 +62,30 @@ class RecoverySettlementStoreTest extends RecoverySettlementFixture {
         assertThat(first.retryAfter()).isLessThanOrEqualTo(store.databaseNow());
         assertThat(repeated.retryAfter()).isEqualTo(first.retryAfter());
         assertThat(repeated.version()).isEqualTo(first.version());
+    }
+
+    @Test
+    void aTurnBlockedByItsHarnessCanBeRecheckedAndLeavesTheBlockWithItsNextEvent() {
+        transactions.executeWithoutResult(status -> assertThat(store.markTurnRecoveryBlocked(TENANT, sessionId,
+                turnId, OWNER, AgentStateStore.HARNESS_RECOVERY_BLOCKED, "unknown outcome")).isTrue());
+        assertThat(turn().retryAfter()).isGreaterThan(store.databaseNow());
+
+        Boolean recheck = transactions.execute(
+                status -> store.requestRecoveryRecheck(TENANT, sessionId, turnId));
+
+        assertThat(recheck).isTrue();
+        assertThat(turn().retryAfter()).isLessThanOrEqualTo(store.databaseNow());
+        assertThat(turn().errorCode()).isEqualTo(AgentStateStore.HARNESS_RECOVERY_BLOCKED);
+        transactions.executeWithoutResult(status -> {
+            assertThat(store.claimTurn(TENANT, sessionId, turnId, OWNER, Duration.ofMinutes(1))).isPresent();
+            store.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-original",
+                    List.of(new HarnessEvent(2, "boot:epoch-original:2",
+                            new ProjectedEvent("item.output_text.delta", Map.of("text", "more"),
+                                    false, null, null, null))));
+        });
+        assertThat(turn().status()).isEqualTo("RUNNING");
+        assertThat(turn().errorCode()).isNull();
+        assertThat(turn().errorMessage()).isNull();
     }
 
     @ParameterizedTest

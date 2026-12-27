@@ -30,6 +30,8 @@ interface SessionWorkflowCockpitProps {
   onBackToChat: () => void;
   onOpenSubagent: (tool: ACPToolCall) => void;
   showStepDetails?: boolean;
+  /** Opts into the Goal Stages dot-grid canvas; the legacy cockpit stays plain. */
+  goalStagesMode?: boolean;
 }
 
 export function SessionWorkflowCockpit({
@@ -46,6 +48,7 @@ export function SessionWorkflowCockpit({
   onBackToChat,
   onOpenSubagent,
   showStepDetails = false,
+  goalStagesMode = false,
 }: SessionWorkflowCockpitProps) {
   const { t } = useI18n();
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -132,7 +135,10 @@ export function SessionWorkflowCockpit({
           </span>
         </div>
       </header>
-      <main className={styles.canvas}>
+      <main
+        className={styles.canvas}
+        data-goal-stages={goalStagesMode || undefined}
+      >
         <PlanExecutionView
           hideTitle
           projection={projection}

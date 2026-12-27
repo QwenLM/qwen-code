@@ -321,6 +321,11 @@ import {
 
 // Local config modules
 import {
+  initializeExtensionsWithWorkspaceCache,
+  readAutoMemoryIndicesWithWorkspaceCache,
+  type WorkspaceSessionCache,
+} from './workspace-session-cache.js';
+import {
   BUNDLED_GENERATED_UI_SERVER,
   BUNDLED_GENERATED_UI_SKILL,
   BUNDLED_GENERATED_UI_TOOL,
@@ -446,18 +451,14 @@ import {
 } from '../utils/debugLogger.js';
 import {
   getAutoMemoryRoot,
-  getAutoMemoryIndexPath,
   getMemoryBaseDir,
   getTeamAutoMemoryRoot,
-  getUserAutoMemoryIndexPath,
   getUserAutoMemoryRoot,
   type ProjectMemoryOwner,
 } from '../memory/paths.js';
 import {
   type AutoMemoryIndexRead,
   createLegacyProjectMemoryNoticeSlot,
-  readAutoMemoryIndexWithStats,
-  readUserAutoMemoryIndexWithStats,
 } from '../memory/store.js';
 import {
   rebuildAutoMemoryIndexAtRoot,
@@ -2199,6 +2200,8 @@ export interface ConfigInitializeOptions {
   lenientToolWarmup?: boolean;
   /** Skip registering built-in local CLI tools (e.g. Hosted Harness). */
   skipBuiltinTools?: boolean;
+  /** Optional workspace-level shared cache for cross-session reuse within an ACP worker. */
+  workspaceSessionCache?: WorkspaceSessionCache;
 }
 
 const DEFAULT_BARE_CORE_TOOLS = [
@@ -3187,6 +3190,7 @@ export class Config {
    */
   private ignoredExtensionRules: string[] = [];
   private readonly legacyNotice = createLegacyProjectMemoryNoticeSlot();
+  private workspaceSessionCache?: WorkspaceSessionCache;
   private readonly allowedHttpHookUrls: string[];
   private readonly allowPrivateNetworkHooks: boolean;
   private readonly onPersistPermissionRuleCallback: ConfigParameters['onPersistPermissionRule'];
@@ -4177,6 +4181,10 @@ export class Config {
       }
       this.refreshWorkflowMode();
     } catch (error) {
+      this.skillManager?.stopWatching();
+      if (this.hookSystem) {
+        await this.hookSystem.close().catch(() => undefined);
+      }
       this.clearSessionRestoreProjection();
       if (this.sessionProjectDirRegistered) {
         unregisterSessionProjectDir(this.sessionId);
@@ -4289,6 +4297,8 @@ export class Config {
       : (this.overrideExtensions ?? []).filter(
           (n) => n.trim() !== '' && n.toLowerCase() !== 'none',
         );
+    const workspaceSessionCache = options?.workspaceSessionCache;
+    this.workspaceSessionCache = workspaceSessionCache;
     // Load before any startup consumer so they share the same extension cache.
     recordStartupEvent('config_initialize_extensions_initial_start');
     if (
@@ -4297,7 +4307,17 @@ export class Config {
       !this.isSafeMode() &&
       !this.getBareMode()
     ) {
-      await this.extensionManager.refreshCache();
+      await initializeExtensionsWithWorkspaceCache({
+        extensionManager: this.extensionManager,
+        workspaceSessionCache,
+        dimensions: {
+          cwd: this.getTargetDir(),
+          safeMode: this.isSafeMode(),
+          bareMode: this.getBareMode(),
+          runtimeBaseDir: this.getSessionRuntimeBaseDir(),
+          isTrustedFolder: this.isTrustedFolder(),
+        },
+      });
     } else if (
       !this.executionEnvironment &&
       !this.shellExecutionSandbox &&
@@ -4355,7 +4375,10 @@ export class Config {
           );
         }
       }
-      this.skillManager = new SkillManager(this);
+      this.skillManager = new SkillManager(
+        this,
+        workspaceSessionCache?.acquireSkillWatcher,
+      );
       if (
         this.shellExecutionSandbox ||
         this.getBareMode() ||
@@ -5386,26 +5409,27 @@ export class Config {
       }
       const projectRoot = this.getProjectRoot();
       const owner = this.getProjectMemoryOwner();
-      const [managedAutoMemoryIndexRead, userAutoMemoryIndexRead] =
-        await Promise.all([
-          readAutoMemoryIndexWithStats(
-            projectRoot,
-            owner,
-            this.legacyNotice,
-          ).catch((error) => {
-            this.debugLogger.warn('Project memory index read failed', error);
-            return null;
-          }),
-          readUserAutoMemoryIndexWithStats().catch(() => null),
-        ]);
+      const {
+        projectIndexPath,
+        userIndexPath,
+        managedAutoMemoryIndexRead,
+        userAutoMemoryIndexRead,
+      } = await readAutoMemoryIndicesWithWorkspaceCache({
+        projectRoot,
+        owner,
+        runtimeBaseDir: this.getSessionRuntimeBaseDir(),
+        loadReason,
+        legacyNotice: this.legacyNotice,
+        workspaceSessionCache: this.workspaceSessionCache,
+        onProjectReadError: (error) => {
+          this.debugLogger.warn('Project memory index read failed', error);
+        },
+      });
       this.recordAutoMemoryIndexRead(
-        getAutoMemoryIndexPath(projectRoot, owner),
+        projectIndexPath,
         managedAutoMemoryIndexRead,
       );
-      this.recordAutoMemoryIndexRead(
-        getUserAutoMemoryIndexPath(),
-        userAutoMemoryIndexRead,
-      );
+      this.recordAutoMemoryIndexRead(userIndexPath, userAutoMemoryIndexRead);
       // Always surface the user-level section so the main assistant knows the
       // dir exists and can route ad-hoc "remember this cross-project" saves
       // there. When empty the prompt builder emits a "MEMORY.md is currently
@@ -6937,6 +6961,10 @@ export class Config {
     return this.workspaceModelPreferences;
   }
 
+  hasModelPreferencesStore(): boolean {
+    return this.modelPreferences !== undefined;
+  }
+
   hasWorkspaceModelReasoningPreference(): boolean {
     const key = this.modelPreferenceDefaults?.key;
     return Boolean(
@@ -6954,6 +6982,7 @@ export class Config {
     if (!this.workspaceModelPreferences) return;
     const defaults = this.modelPreferenceDefaults;
     const previous = defaults && this.modelPreferences?.[defaults.key];
+    const previousDefaultEffort = this.modelPreferenceDefaultEffort;
     this.modelPreferences = preferences;
     this.modelPreferenceDefaultEffort =
       defaultEffort === 'none'
@@ -6962,10 +6991,13 @@ export class Config {
     if (!this.contentGeneratorConfig || !defaults) return;
     const current = preferences[defaults.key];
     const contextChanged = previous?.contextWindow !== current?.contextWindow;
+    const defaultEffortChanged =
+      previousDefaultEffort !== this.modelPreferenceDefaultEffort;
     const reasoningChanged =
       !preserveSessionReasoning &&
       (previous?.reasoning?.enabled !== current?.reasoning?.enabled ||
-        previous?.reasoning?.effort !== current?.reasoning?.effort);
+        previous?.reasoning?.effort !== current?.reasoning?.effort ||
+        defaultEffortChanged);
     if (!contextChanged && !reasoningChanged) return;
     this.applyModelPreferences(
       this.contentGeneratorConfig,
@@ -7070,6 +7102,14 @@ export class Config {
     sources['reasoning'] = defaults.reasoningSource;
     const sessionEffort = this.modelPreferenceSessionEffort;
     if (sessionEffort?.key === defaults.key) {
+      if (sessionEffort.effort !== undefined && config.reasoning === false) {
+        config.reasoning = { effort: sessionEffort.effort };
+        sources['reasoning'] = {
+          kind: 'programmatic',
+          detail: 'session reasoning effort',
+        };
+        return;
+      }
       setGeneratorReasoningEffort(config, sessionEffort.effort);
       return;
     }
@@ -7841,6 +7881,9 @@ export class Config {
 
     // Callers without model preferences keep the legacy live effort across
     // both the hot-update path and a full generator rebuild.
+    const priorKey = this.getModelPreferenceKey({ includeInactive: true });
+    const priorModelId = this.contentGeneratorConfig.model;
+    const priorAuthType = this.contentGeneratorConfig.authType;
     const priorWorkspacePreference =
       this.hasWorkspaceModelReasoningPreference();
     const priorReasoningEffort =
@@ -7875,10 +7918,20 @@ export class Config {
         config,
         sources,
       );
+      const routeChanged =
+        priorKey !== undefined && preferenceDefaults?.key !== undefined
+          ? priorKey !== preferenceDefaults.key
+          : config.model !== priorModelId || config.authType !== priorAuthType;
+      const resetToTargetDefault =
+        this.workspaceModelPreferences &&
+        routeChanged &&
+        preferenceDefaults?.key !== undefined &&
+        !this.modelPreferences?.[preferenceDefaults.key]?.reasoning;
       this.modelPreferenceDefaults = preferenceDefaults;
       if (preferenceDefaults) {
         const applyReasoning =
           !this.workspaceModelPreferences ||
+          resetToTargetDefault ||
           priorWorkspacePreference ||
           this.hasWorkspaceModelReasoningPreference();
         this.applyModelPreferences(config, sources, preferenceDefaults, {
@@ -7969,6 +8022,7 @@ export class Config {
       }
       if (
         priorReasoningEffort &&
+        !resetToTargetDefault &&
         !this.hasWorkspaceModelReasoningPreference()
       ) {
         this.setReasoningEffort(priorReasoningEffort);
@@ -7987,7 +8041,35 @@ export class Config {
     // a no-op when the new model disables thinking (`reasoning: false`), since
     // setReasoningEffort() skips that case and never silently re-enables it.
     await this.refreshAuth(authType);
-    if (priorReasoningEffort && !this.hasWorkspaceModelReasoningPreference()) {
+    const nextPreferenceKey = this.modelPreferenceDefaults?.key;
+    const routeChanged =
+      priorKey !== undefined && nextPreferenceKey !== undefined
+        ? priorKey !== nextPreferenceKey
+        : this.contentGeneratorConfig?.model !== priorModelId ||
+          this.contentGeneratorConfig?.authType !== priorAuthType;
+    const resetToTargetDefault =
+      this.workspaceModelPreferences &&
+      this.modelPreferences !== undefined &&
+      routeChanged &&
+      !this.hasWorkspaceModelReasoningPreference();
+    if (
+      resetToTargetDefault &&
+      this.contentGeneratorConfig &&
+      this.contentGeneratorConfigSources &&
+      this.modelPreferenceDefaults
+    ) {
+      this.applyModelPreferences(
+        this.contentGeneratorConfig,
+        this.contentGeneratorConfigSources,
+        this.modelPreferenceDefaults,
+        { contextWindow: false, reasoning: true },
+      );
+    }
+    if (
+      priorReasoningEffort &&
+      !resetToTargetDefault &&
+      !this.hasWorkspaceModelReasoningPreference()
+    ) {
       this.setReasoningEffort(priorReasoningEffort);
     }
   }
@@ -9635,7 +9717,11 @@ export class Config {
     serverName: string,
   ): McpServerUnavailableReason | undefined {
     if (this.recentlyRemovedMcpServers.has(serverName)) return 'removed';
-    if (!(serverName in this.getMergedMcpServers())) return undefined;
+    // Own-property check: `in` walks the prototype chain, so a skill- or
+    // tool-authored name like "constructor" looked configured and an
+    // admission gate then reported it unusable (#17323 R15).
+    if (!Object.hasOwn(this.getMergedMcpServers(), serverName))
+      return undefined;
     return getMcpServerUnavailableReason(this, serverName);
   }
 

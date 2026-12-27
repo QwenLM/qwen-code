@@ -24,12 +24,7 @@ export const PRIVATE_EXTERNAL_TOOL_GUARD_ENV =
 export const PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV =
   'QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER';
 
-/**
- * ACP initialize-response metadata proving that the child consumed the
- * private activation marker and installed the required executor callback.
- */
-export const EXTERNAL_TOOL_GUARD_READY_META_KEY =
-  'qwen-code/external-tool-guard-ready';
+export { EXTERNAL_TOOL_GUARD_READY_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 /**
  * The guard acknowledgment value the ACP child returns for

@@ -4,6 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export function isPairingLoopbackHost(hostname: string): boolean {
+  return (
+    hostname === 'localhost' ||
+    hostname === '::1' ||
+    hostname === '[::1]' ||
+    /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
+      hostname,
+    )
+  );
+}
+
 export type WorkerNodeStatus = 'ACTIVE' | 'REVOKED' | (string & {});
 export type WorkerOnlineState = 'ONLINE' | 'OFFLINE' | (string & {});
 export type WorkspaceIsolationClass = 'session' | 'workspace';
@@ -68,6 +79,7 @@ export interface DeviceCodeDenyResponse {
 }
 
 export interface EnrollmentTokenResponse {
+  readonly gatewayOrigin?: string;
   readonly pairingId: string;
   readonly enrollmentToken: string;
   readonly displayName: string;
@@ -80,6 +92,16 @@ export interface DirectoryProbeResult {
   readonly allowed: boolean;
   readonly canonicalPath?: string;
   readonly reason?: string;
+}
+
+export interface DirectoryListEntry {
+  readonly name: string;
+  readonly canonicalPath: string;
+}
+
+export interface DirectoryListResult extends DirectoryProbeResult {
+  readonly directories: readonly DirectoryListEntry[];
+  readonly truncated: boolean;
 }
 
 export interface RegisterWorkspaceRequest {
@@ -158,7 +180,11 @@ export interface WorkerGatewayClientOptions {
   readonly baseUrl?: string;
   readonly fetch?: typeof fetch;
   readonly request?: WorkerGatewayRequester;
-  readonly getHeaders?: () => HeadersInit | undefined;
+  readonly credentials?: RequestCredentials;
+  readonly getHeaders?: () =>
+    | HeadersInit
+    | undefined
+    | Promise<HeadersInit | undefined>;
   readonly tenantId?: string;
   readonly actorId?: string;
   readonly managementToken?: string;
@@ -174,6 +200,7 @@ export interface WorkerGatewayClient {
     userCode: string,
     signal?: AbortSignal,
   ): Promise<DeviceCodeDenyResponse>;
+  getGatewayPublicUrl?(signal?: AbortSignal): Promise<string | null>;
   createEnrollmentToken(
     displayName?: string,
     signal?: AbortSignal,
@@ -182,6 +209,10 @@ export interface WorkerGatewayClient {
     includeRevoked?: boolean;
     signal?: AbortSignal;
   }): Promise<ListNodesResult>;
+  getPairingNode(
+    pairingId: string,
+    signal: AbortSignal,
+  ): Promise<WorkerGatewayNode | null>;
   getNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   renameNode(
     nodeId: string,
@@ -197,6 +228,11 @@ export interface WorkerGatewayClient {
     path: string,
     signal?: AbortSignal,
   ): Promise<DirectoryProbeResult>;
+  listDirectory(
+    nodeId: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<DirectoryListResult>;
   createWorkspace(
     request: RegisterWorkspaceRequest,
     signal?: AbortSignal,
@@ -475,15 +511,146 @@ export function formatCountdownMmSs(expiresAt: number, now: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+const WINDOWS_ROOT_PATTERN = /^(?:[a-z]:[\\/]|\\\\)/i;
+// Strict fail-closed ASCII charset for Windows tokens: rejects Unicode smart
+// quotes (U+2018-U+201B) and cmd.exe/PowerShell metacharacters (& | > < ^ % " ' ` $ ;).
+const WINDOWS_SAFE_TOKEN_CHARS = /^[a-zA-Z0-9_.-]+$/;
+// Leading letter/underscore prevents PowerShell from parsing barewords like
+// 00123, 1e5, or 1.50 as numeric literals when passed to `echo` (Write-Output).
+const WINDOWS_SAFE_ECHO_TOKEN = /^[a-zA-Z_][a-zA-Z0-9_.-]*$/;
+
+export function hasEnrollControlChars(value: string): boolean {
+  return Array.from(value).some((char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      (code >= 0xd800 && code <= 0xdfff)
+    );
+  });
+}
+
+export interface LoopbackTunnelGuidance {
+  readonly host: string;
+  readonly port: number;
+  readonly command: string;
+}
+
+export function buildLoopbackReverseTunnelCommand(
+  gatewayUrl: string,
+): LoopbackTunnelGuidance | null {
+  const trimmed = gatewayUrl.trim();
+  if (!trimmed || hasEnrollControlChars(trimmed)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    !isPairingLoopbackHost(parsed.hostname)
+  ) {
+    return null;
+  }
+  const defaultPort = parsed.protocol === 'https:' ? 443 : 80;
+  const port = parsed.port ? Number.parseInt(parsed.port, 10) : defaultPort;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+  const rawHost = parsed.hostname.toLowerCase();
+  const bindHost =
+    rawHost === '::1' || rawHost === '[::1]'
+      ? '[::1]'
+      : rawHost === 'localhost'
+        ? '127.0.0.1'
+        : rawHost;
+  return {
+    host: bindHost,
+    port,
+    command: `ssh -N -o ExitOnForwardFailure=yes -R "${bindHost}:${port}:${bindHost}:${port}" user@remote-host`,
+  };
+}
+
+export function hasWindowsEnrollShellSpecials(
+  root: string,
+  server?: string,
+): boolean {
+  if (!WINDOWS_ROOT_PATTERN.test(root)) return false;
+  const special = /["$%`]/;
+  return special.test(root) || (server !== undefined && special.test(server));
+}
+
+export class WorkerEnrollCommandError extends Error {
+  readonly reason: 'token' | 'arguments';
+
+  constructor(reason: 'token' | 'arguments', message: string) {
+    super(message);
+    this.name = 'WorkerEnrollCommandError';
+    this.reason = reason;
+  }
+}
+
+export function isWorkerEnrollCommandError(
+  error: unknown,
+): error is WorkerEnrollCommandError {
+  return error instanceof WorkerEnrollCommandError;
+}
+
 export function buildWorkerEnrollCommand(
   enrollmentToken: string,
-  gatewayOrigin?: string,
+  gatewayOrigin: string,
+  root: string,
 ): string {
-  const cleanOrigin = normalizeBaseUrl(gatewayOrigin);
-  if (cleanOrigin) {
-    return `qwen worker connect --server ${cleanOrigin} --token ${enrollmentToken} --root <path> --start`;
+  const token = enrollmentToken.trim();
+  if (!token || hasEnrollControlChars(enrollmentToken)) {
+    throw new WorkerEnrollCommandError(
+      'token',
+      'Enrollment token must be non-empty and cannot contain control characters',
+    );
   }
-  return `qwen worker connect --token ${enrollmentToken} --root <path> --start`;
+  if (hasEnrollControlChars(gatewayOrigin) || hasEnrollControlChars(root)) {
+    throw new WorkerEnrollCommandError(
+      'arguments',
+      'Enrollment arguments cannot contain control characters',
+    );
+  }
+  const normalizedOrigin = normalizeBaseUrl(gatewayOrigin);
+  const quotePosixSingle = (arg: string) => `'${arg.replaceAll("'", `'"'"'`)}'`;
+  const quotePosix = (arg: string) =>
+    /^[a-zA-Z0-9_./:@-]+$/.test(arg) ? arg : quotePosixSingle(arg);
+  if (WINDOWS_ROOT_PATTERN.test(root)) {
+    if (hasWindowsEnrollShellSpecials(root, gatewayOrigin)) {
+      throw new WorkerEnrollCommandError(
+        'arguments',
+        'Windows enrollment arguments cannot contain quotes, $, % or backtick characters',
+      );
+    }
+    if (!WINDOWS_SAFE_TOKEN_CHARS.test(token)) {
+      throw new WorkerEnrollCommandError(
+        'token',
+        'Windows enrollment token contains unsupported shell characters',
+      );
+    }
+    const quoteWindows = (arg: string) =>
+      `"${arg.replace(/\\+$/, (m) => m.repeat(2)).replaceAll('"', '\\"')}"`;
+    const serverArg = quoteWindows(normalizedOrigin);
+    const lowerToken = token.toLowerCase();
+    const tokenPipe =
+      WINDOWS_SAFE_ECHO_TOKEN.test(token) &&
+      lowerToken !== 'on' &&
+      lowerToken !== 'off'
+        ? `echo ${token}`
+        : `powershell -NoProfile -Command "'${token}'"`;
+    return `${tokenPipe} | qwen worker connect --server ${serverArg} --root ${quoteWindows(root)} --token-stdin --start`;
+  }
+  return `printf '%s' ${quotePosixSingle(token)} | qwen worker connect --server ${quotePosix(normalizedOrigin)} --root ${quotePosix(root)} --token-stdin --start`;
 }
 
 export function createWorkerGatewayClient(
@@ -496,7 +663,7 @@ export function createWorkerGatewayClient(
     path: string,
     init: RequestInit = {},
   ): Promise<Response> => {
-    const headers = new Headers(options.getHeaders?.());
+    const headers = new Headers(await options.getHeaders?.());
     if (options.tenantId && !headers.has('X-Qwen-Tenant-Id')) {
       headers.set('X-Qwen-Tenant-Id', options.tenantId);
     }
@@ -519,6 +686,9 @@ export function createWorkerGatewayClient(
       ...init,
       headers,
       cache: 'no-store',
+      ...(options.credentials !== undefined
+        ? { credentials: options.credentials }
+        : {}),
     };
 
     try {
@@ -574,6 +744,50 @@ export function createWorkerGatewayClient(
   const encodeNodePath = (nodeId: string, suffix = ''): string =>
     `${API_BASE_PATH}/nodes/${encodeURIComponent(nodeId)}${suffix}`;
 
+  const resolveManagedLocalGatewayOrigin = async (
+    signal?: AbortSignal,
+  ): Promise<string | undefined> => {
+    if (!options.request || baseUrl) {
+      return undefined;
+    }
+    let status: {
+      workerGateway?: { enabled: boolean; publicUrl: string };
+    } | null = null;
+    try {
+      status = await requestJson<{
+        workerGateway?: { enabled: boolean; publicUrl: string };
+      }>('/managed/local/ops/status', { method: 'GET', signal });
+    } catch (error) {
+      if (
+        !(error instanceof WorkerGatewayClientError) ||
+        ![404, 405, 501].includes(error.status)
+      ) {
+        throw error;
+      }
+    }
+    const gateway = status?.workerGateway;
+    if (!gateway?.enabled) {
+      return undefined;
+    }
+    const url = URL.canParse(gateway.publicUrl)
+      ? new URL(gateway.publicUrl)
+      : null;
+    if (
+      !url ||
+      (url.protocol !== 'https:' &&
+        !(url.protocol === 'http:' && isPairingLoopbackHost(url.hostname))) ||
+      !/^[\w.:[\]-]+$/.test(url.host) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.pathname !== '/'
+    ) {
+      throw new Error('Worker gateway address unavailable');
+    }
+    return url.origin;
+  };
+
   return {
     baseUrl,
 
@@ -604,8 +818,13 @@ export function createWorkerGatewayClient(
       );
     },
 
+    async getGatewayPublicUrl(signal) {
+      return (await resolveManagedLocalGatewayOrigin(signal)) ?? null;
+    },
+
     async createEnrollmentToken(displayName, signal) {
-      return requestJson<EnrollmentTokenResponse>(
+      const gatewayOrigin = await resolveManagedLocalGatewayOrigin(signal);
+      const issued = await requestJson<EnrollmentTokenResponse>(
         `${API_BASE_PATH}/enrollment-tokens`,
         {
           method: 'POST',
@@ -613,6 +832,7 @@ export function createWorkerGatewayClient(
           signal,
         },
       );
+      return { ...issued, gatewayOrigin };
     },
 
     async listNodes(listOptions = {}) {
@@ -642,6 +862,16 @@ export function createWorkerGatewayClient(
           .filter((item) => typeof item['nodeId'] === 'string')
           .map(normalizeWorkerNode),
       };
+    },
+
+    async getPairingNode(pairingId, signal) {
+      const payload = await requestJson<unknown>(
+        `${API_BASE_PATH}/pairings/${encodeURIComponent(pairingId)}/node`,
+        { method: 'GET', signal },
+      );
+      return isRecord(payload) && payload['node'] === null
+        ? null
+        : unwrapNodePayload(payload);
     },
 
     async getNode(nodeId, signal) {
@@ -714,6 +944,62 @@ export function createWorkerGatewayClient(
           signal,
         },
       );
+    },
+
+    async listDirectory(nodeId, path, signal) {
+      const result = await requestJson<unknown>(
+        `${API_BASE_PATH}/list-directory`,
+        {
+          method: 'POST',
+          body: { nodeId, path },
+          signal,
+        },
+      );
+      if (!isRecord(result) || !Array.isArray(result['directories'])) {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid directory listing.',
+        );
+      }
+      const directories = result['directories']
+        .filter(isRecord)
+        .filter((item) => {
+          const name = item['name'];
+          const canonicalPath = item['canonicalPath'];
+          return (
+            typeof name === 'string' &&
+            name.length > 0 &&
+            name.length <= 255 &&
+            name !== '.' &&
+            name !== '..' &&
+            !name.includes('/') &&
+            !name.includes('\\') &&
+            !Array.from(name).some((ch) => {
+              const code = ch.charCodeAt(0);
+              return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+            }) &&
+            typeof canonicalPath === 'string' &&
+            canonicalPath.length > 0
+          );
+        })
+        .map((item) => ({
+          name: item['name'] as string,
+          canonicalPath: item['canonicalPath'] as string,
+        }));
+      return {
+        exists: result['exists'] === true,
+        isDirectory: result['isDirectory'] === true,
+        allowed: result['allowed'] === true,
+        ...(typeof result['canonicalPath'] === 'string'
+          ? { canonicalPath: result['canonicalPath'] }
+          : {}),
+        ...(typeof result['reason'] === 'string'
+          ? { reason: result['reason'] }
+          : {}),
+        directories,
+        truncated: result['truncated'] === true,
+      };
     },
 
     async createWorkspace(request, signal) {

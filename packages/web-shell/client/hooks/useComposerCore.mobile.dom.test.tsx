@@ -651,6 +651,21 @@ describe('useComposerCore mobile textarea backend', () => {
     }
   });
 
+  it('keeps a staged TSV out of a one-click history send', async () => {
+    mockTouchDevice();
+    const { onSubmit } = await mount();
+    const file = {
+      name: 'report.tsv',
+      media_type: 'text/tab-separated-values',
+      text: 'a\tb',
+    };
+    act(() => latest!.handle.restoreFiles([file]));
+    act(() => latest!.searchState.openHistorySearch());
+    act(() => latest!.searchState.submitSearchMatch('earlier'));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(latest!.pastedFiles).toHaveLength(1);
+  });
+
   it('submits a selected history-search match through the pipeline', async () => {
     mockTouchDevice();
     const { onSubmit } = await mount();

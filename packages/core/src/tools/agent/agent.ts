@@ -113,6 +113,7 @@ import type {
   AgentFinishEvent,
   AgentErrorEvent,
   AgentApprovalRequestEvent,
+  AgentApprovalResolvedEvent,
   AgentUsageEvent,
 } from '../../agents/runtime/agent-events.js';
 import {
@@ -121,6 +122,8 @@ import {
 } from '../../subagents/builtin-agents.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { PermissionMode } from '../../hooks/types.js';
+import { resolveInteractionMode } from '../../core/prompts.js';
+import { checkOneShotLaunch } from './one-shot-launch.js';
 import { approvalModeToPermissionMode } from '../../hooks/permission-mode.js';
 import { applySubagentStartHook } from '../../agents/subagent-start-hook.js';
 import {
@@ -153,6 +156,7 @@ import {
   type Config,
 } from '../../config/config.js';
 import { isTeammate } from '../../agents/team/identity.js';
+import type { TeamManager } from '../../agents/team/TeamManager.js';
 import { isSubagentLikeExecutionContext } from '../../agents/runtime/subagent-plan-tool-policy.js';
 import {
   buildAgentTranscriptAttach,
@@ -1525,6 +1529,10 @@ The background-agent rules above apply to background forks unchanged.${delegatio
       // launch that looks benign from subagent_type + prompt alone could be
       // pinning the child to a different tree.
       working_dir: params.working_dir,
+      ...(params.isolation === 'worktree' &&
+        resolveInteractionMode(this.config) === 'headless' && {
+          isolation: params.isolation,
+        }),
       prompt: params.prompt ?? '',
     };
   }
@@ -1707,6 +1715,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   private callId?: string;
   private executionBackend?: 'container';
   private attributedDurationMs?: number;
+  private checkedLaunch?: ReturnType<typeof checkOneShotLaunch>;
 
   constructor(
     private readonly config: Config,
@@ -1796,7 +1805,22 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     captureWorkflowDetails = false,
     eventEmitter = this.eventEmitter,
   ): void {
-    let pendingConfirmationCallId: string | undefined;
+    // A batch can park several calls at once; show them one at a time, in
+    // arrival order, so none is left without a prompt.
+    const pendingConfirmations = new Map<string, ToolCallConfirmationDetails>();
+    // An answer can settle queued calls too ("always allow"), so show the next
+    // prompt only once the scheduler has taken it. Do not wait for the answered
+    // call to finish: a call that it makes can need approval too.
+    const untakenAnswers = new Set<string>();
+    const nextPendingConfirmation = () => {
+      const next = untakenAnswers.size
+        ? undefined
+        : pendingConfirmations.entries().next().value;
+      return {
+        pendingConfirmationCallId: next?.[0],
+        pendingConfirmation: next?.[1],
+      };
+    };
     const preserveProtocolPayloads = !this.config.isInteractive();
 
     eventEmitter.on(AgentEventType.START, () => {
@@ -1861,18 +1885,12 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         // confirmation, clear the stale prompt. This handles the case where
         // the IDE diff-tab accept resolved the tool via CoreToolScheduler's
         // IDE confirmation handler, which bypasses the UI's onConfirm wrapper.
-        const clearPending =
-          pendingConfirmationCallId === event.callId
-            ? { pendingConfirmation: undefined }
-            : {};
-        if (pendingConfirmationCallId === event.callId) {
-          pendingConfirmationCallId = undefined;
-        }
+        pendingConfirmations.delete(event.callId);
 
         this.updateDisplay(
           {
             toolCalls: [...this.currentToolCalls!],
-            ...clearPending,
+            ...nextPendingConfirmation(),
           },
           updateOutput,
         );
@@ -1941,7 +1959,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         }
 
         // Bridge scheduler confirmation details to UI inline prompt
-        pendingConfirmationCallId = event.callId;
         const details: ToolCallConfirmationDetails = {
           ...(event.confirmationDetails as Omit<
             ToolCallConfirmationDetails,
@@ -1953,7 +1970,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           ) => {
             // Clear the inline prompt immediately
             // and optimistically mark the tool as executing for proceed outcomes.
-            pendingConfirmationCallId = undefined;
+            pendingConfirmations.delete(event.callId);
+            untakenAnswers.add(event.callId);
             this.onInlineApprovalAnswered?.(event.callId);
             const proceedOutcomes = new Set<ToolConfirmationOutcome>([
               ToolConfirmationOutcome.ProceedOnce,
@@ -1974,31 +1992,49 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                   status: 'executing',
                 };
               }
-              this.updateDisplay(
-                {
-                  toolCalls: [...this.currentToolCalls!],
-                  pendingConfirmation: undefined,
-                },
-                updateOutput,
-              );
-            } else {
-              this.updateDisplay(
-                { pendingConfirmation: undefined },
-                updateOutput,
-              );
             }
+            this.updateDisplay(
+              {
+                toolCalls: [...this.currentToolCalls!],
+                ...nextPendingConfirmation(),
+              },
+              updateOutput,
+            );
 
-            await event.respond(outcome, payload);
+            try {
+              await event.respond(outcome, payload);
+            } finally {
+              // For an answer that the scheduler did not take.
+              if (
+                untakenAnswers.delete(event.callId) &&
+                pendingConfirmations.size
+              ) {
+                this.updateDisplay(nextPendingConfirmation(), updateOutput);
+              }
+            }
           },
         } as ToolCallConfirmationDetails;
+        pendingConfirmations.set(event.callId, details);
 
         this.updateDisplay(
           {
             toolCalls: [...this.currentToolCalls!],
-            pendingConfirmation: details,
+            ...nextPendingConfirmation(),
           },
           updateOutput,
         );
+      },
+    );
+
+    // Also covers calls that leave awaiting_approval without their prompt being
+    // answered, e.g. auto-approved by a sibling's "always allow".
+    eventEmitter.on(
+      AgentEventType.TOOL_APPROVAL_RESOLVED,
+      (...args: unknown[]) => {
+        const event = args[0] as AgentApprovalResolvedEvent;
+        const answered = untakenAnswers.delete(event.callId);
+        if (!pendingConfirmations.delete(event.callId) && !answered) return;
+        this.updateDisplay(nextPendingConfirmation(), updateOutput);
       },
     );
   }
@@ -2007,16 +2043,27 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     return this.params.description;
   }
 
+  private getLaunchTeam(): TeamManager | null {
+    if (!this.params.name || isTeammate() || !isTopLevelSession()) return null;
+    return this.config.getTeamManager();
+  }
+
   /**
    * Launching a sub-agent hands off control to a new instance with its
    * own tool access. In AUTO mode the classifier needs to inspect the
    * prompt before the spawn happens — but the scheduler short-circuits
    * at L4 when `finalPermission === 'allow'`, so the L3 default must be
    * `'ask'` or the classifier projection added in this PR would never
-   * be reached.
+   * be reached. A one-shot run checks the calls of the agent instead.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    return 'ask';
+    if (resolveInteractionMode(this.config) !== 'headless') return 'ask';
+    this.checkedLaunch = checkOneShotLaunch(
+      this.params,
+      this.getLaunchTeam(),
+      this.subagentManager,
+    );
+    return this.checkedLaunch.permission;
   }
 
   /**
@@ -2691,6 +2738,13 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     };
   }
 
+  private buildTeamChangedResult(): ToolResult {
+    return this.buildSpawnBlockedResult(
+      'The active team changed while the agent launch was pending. Retry the agent call.',
+      'Active team changed',
+    );
+  }
+
   async execute(
     signal?: AbortSignal,
     updateOutput?: (output: ToolResultDisplay) => void,
@@ -2779,12 +2833,12 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     // sub-agent could pass `name` and reach executeTeammate, bypassing both
     // the v1 "teammates do not nest" rule and the depth guard below. A nested
     // sub-agent's `name` falls through to the normal path.
-    if (this.params.name && !isTeammate() && isTopLevelSession()) {
-      if (!this.config.getTeamManager()) {
-        debugLogger.debug(
-          `[AgentTool] Ignoring teammate name "${this.params.name}" because no team is active.`,
-        );
-      } else if (this.params.model !== undefined) {
+    const team = this.getLaunchTeam();
+    if (this.checkedLaunch && this.checkedLaunch.team !== team) {
+      return this.buildTeamChangedResult();
+    }
+    if (team && this.params.name) {
+      if (this.params.model !== undefined) {
         return this.buildSpawnBlockedResult(
           'Error: "model" is not supported for a named teammate.',
           'model is incompatible with a named teammate',
@@ -2803,15 +2857,19 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           'run_in_background: false is incompatible with a named teammate',
         );
       } else {
-        return this.executeTeammate(this.params.name, signal, updateOutput);
+        return this.executeTeammate(
+          team,
+          this.params.name,
+          signal,
+          updateOutput,
+        );
       }
     } else if (this.params.name && !isTeammate()) {
-      // Nested sub-agent passing `name`: the parameter is dropped and a
-      // regular one-shot agent spawns at the next level. Log it — the
-      // silent fall-through is otherwise invisible to operators debugging
-      // why an expected teammate never appeared.
+      const reason = isTopLevelSession()
+        ? 'because no team is active.'
+        : 'from a nested sub-agent; spawning a regular sub-agent instead.';
       debugLogger.debug(
-        `[AgentTool] Ignoring teammate name "${this.params.name}" from a nested sub-agent; spawning a regular sub-agent instead.`,
+        `[AgentTool] Ignoring teammate name "${this.params.name}" ${reason}`,
       );
     }
 
@@ -3158,9 +3216,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       if (isFork) {
         subagentConfig = FORK_AGENT;
       } else {
-        const loadedConfig = await this.subagentManager.loadSubagent(
-          effectiveSubagentType,
-        );
+        const loadedConfig = await (this.checkedLaunch?.agent ??
+          this.subagentManager.loadSubagent(effectiveSubagentType));
         if (!loadedConfig) {
           // loadSubagent() reads from disk, so reaching this point means the
           // agent genuinely doesn't exist (validation no longer rejects on a
@@ -3707,14 +3764,18 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       }
       // Codex has no Qwen classifier: native writes need an explicit grant,
       // not an intermediate subagent's implicit auto-edit or fork yolo mode.
-      const ungrantedMode = resolveSubagentApprovalMode(
-        isCodex && parentApprovalMode === ApprovalMode.AUTO
-          ? ApprovalMode.DEFAULT
-          : parentApprovalMode,
-        subagentConfig.approvalMode ??
-          (isCodex ? parentApprovalMode : undefined),
-        this.config.isTrustedFolder(),
-      );
+      // Nobody can answer in a one-shot run, so an agent gets the run's mode.
+      const ungrantedMode =
+        resolveInteractionMode(this.config) === 'headless'
+          ? approvalModeToPermissionMode(parentApprovalMode)
+          : resolveSubagentApprovalMode(
+              isCodex && parentApprovalMode === ApprovalMode.AUTO
+                ? ApprovalMode.DEFAULT
+                : parentApprovalMode,
+              subagentConfig.approvalMode ??
+                (isCodex ? parentApprovalMode : undefined),
+              this.config.isTrustedFolder(),
+            );
       const resolvedMode = unattendedFixes
         ? PermissionMode.Yolo
         : ungrantedMode;
@@ -5414,23 +5475,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
    * teammate's runtime config is loaded.
    */
   private async executeTeammate(
+    teamManager: TeamManager,
     name: string,
     signal?: AbortSignal,
     updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
-    // Caller (`execute`) gates routing on `!isTeammate()`, so the
-    // recursive-spawn check is upstream. Re-check `getTeamManager`
-    // only — it can race with team_delete between the routing
-    // decision and this point.
-    const teamManager = this.config.getTeamManager();
-    if (!teamManager) {
-      return {
-        llmContent: 'No active team. Use TeamCreate to start a team first.',
-        returnDisplay: 'No active team. Use TeamCreate to start a team first.',
-        error: { message: 'No active team.' },
-      };
-    }
-
     if (signal?.aborted) {
       return {
         llmContent: `Teammate spawn aborted before "${name}" was registered.`,
@@ -5485,6 +5534,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         cwd = resolved.path;
       }
 
+      const agentDefinition = await this.checkedLaunch?.agent;
       if (signal?.aborted) {
         return {
           llmContent: `Teammate spawn aborted before "${name}" was registered.`,
@@ -5493,10 +5543,14 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         };
       }
 
+      if (this.checkedLaunch && this.config.getTeamManager() !== teamManager) {
+        return this.buildTeamChangedResult();
+      }
       await teamManager.spawnTeammate({
         name,
         prompt: this.params.prompt,
         agentType: this.params.subagent_type,
+        agentDefinition,
         cwd,
         planModeRequired: this.params.plan_mode_required === true,
         readOnly: this.params.read_only === true,

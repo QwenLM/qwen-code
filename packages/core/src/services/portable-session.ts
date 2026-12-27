@@ -7,6 +7,7 @@
 import type { Content } from '@google/genai';
 import { PERMISSION_CONTEXT_METADATA } from '../core/permission-context.js';
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../memory/request-context.js';
+import { SKILL_RESTORE_EFFECTS_METADATA } from '../tools/skill-utils.js';
 import {
   restoreToolResultDisplayEnvelope,
   isToolResultDisplayEnvelope,
@@ -215,9 +216,17 @@ function portableMessage(
       if (message.role !== 'user' || typeof name !== 'string' || !name) {
         throw new Error('Invalid session tool response.');
       }
+      const skillRestoreEffects =
+        part.partMetadata?.[SKILL_RESTORE_EFFECTS_METADATA];
       return {
         ...next,
         functionResponse: { ...part.functionResponse, id: id && remap(id) },
+        ...((skillRestoreEffects === false ||
+          typeof skillRestoreEffects === 'string') && {
+          partMetadata: {
+            [SKILL_RESTORE_EFFECTS_METADATA]: skillRestoreEffects,
+          },
+        }),
       };
     }
     if (!Object.keys(next).length)

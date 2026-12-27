@@ -68,6 +68,8 @@ async function history(service: SessionService, input: Opening) {
     { maxBytes: 1024 * 1024, strict: true },
   );
   check(!danglingInFlightPromptIds(ledger).length);
+  // Keep this restore validator aligned with the daemon's cold-reconcile
+  // transcript scan in packages/serve/src/inbox/session-lifecycle.ts.
   const lines = (await readFile(path, 'utf8')).split('\n');
   check(lines.pop() === '');
   let parent: string | null = null;

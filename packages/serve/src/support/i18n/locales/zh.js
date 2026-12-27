@@ -7,6 +7,24 @@
 // Chinese translations for Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    '在自动模式下，读取工作区外的文件需要手动批准。',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    '在自动模式下，写入工作区外的文件需要手动批准。',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    '在自动模式下，在工作区外执行命令需要手动批准。',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    '在自动模式下，改写提交需要手动批准。',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    '自动模式之前已拦截过此操作。请手动审核。',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    '自动模式连续拒绝此操作的次数已达上限{{detail}}。请手动审核。',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    '自动模式在本次会话中的拒绝次数已达上限{{detail}}。请手动审核。',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    '自动模式无法判断此操作是否安全{{detail}}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。',
   'Media upload failed. No video generation request was sent.':
     '媒体上传失败，未发送视频生成请求。',
   'Video submission timed out.': '视频提交超时。',
@@ -183,6 +201,8 @@ export default {
 
   'User level': '用户级',
   'Project level': '项目级',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    '剪贴板文本超过 {{limit}} MiB 的限制。请尝试粘贴更少的文本。',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     '剪贴板图片粘贴不可用，因为原生剪贴板模块加载失败。请重新安装 Qwen Code，或改用 npm 安装方式。',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

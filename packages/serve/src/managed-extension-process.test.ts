@@ -307,6 +307,43 @@ describe('ManagedExtensionProcessOwners', () => {
   );
 
   it.skipIf(developerProcessGroupsUnsupported)(
+    'leaves nothing unproven when the spawn itself fails',
+    async () => {
+      const directory = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'extension-spawn-fail-'),
+      );
+      directories.push(directory);
+      const open = () =>
+        new ManagedExtensionProcessOwners('developer-process-group', {
+          directory: path.join(directory, 'owners'),
+          ledger: ManagedRuntimeLedger.create({
+            workFile: path.join(directory, 'ledger.json'),
+            worker: {
+              pid: process.pid,
+              pgid: process.pid,
+              incarnation: 'test',
+              startedAt: Date.now(),
+              groupOwned: false,
+            },
+          }),
+        });
+
+      await expect(
+        open().start({
+          sessionId: 'root',
+          configRevision: 1,
+          executable: process.execPath,
+          args: [],
+          env: {},
+          cwd: path.join(directory, 'missing'),
+        }),
+      ).rejects.toThrow('Extension process failed to start.');
+
+      expect(await open().stopRecovered()).toBe(true);
+    },
+  );
+
+  it.skipIf(developerProcessGroupsUnsupported)(
     'releases preread listeners and buffers when startup fails after spawn',
     async () => {
       const directory = await fs.mkdtemp(

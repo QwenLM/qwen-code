@@ -21,7 +21,7 @@
 
 - 其他所有私有方法。它们一律回 JSON-RPC `-32601`，协议设计把它定义为“不支持”。
 - 改动 daemon、bridge、线上协议或 `packages/harness`。
-- 在新 CLI 里提供 `serve` 命令。说明它尚不支持的占位提示保留。
+- 在新 CLI 里提供 `serve` 命令。由[后续改动](2026-12-24-qwen-serve-command.zh-CN.md)添加。
 
 ## 设计
 
@@ -59,6 +59,8 @@
 | `qwen/status/workspace/resource` | 返回 `rssBytes` 和自上次轮询以来的 `cpuPercent`。不返回 `heap`，bridge 会理解为“没有测量”。 |
 | `qwen/control/session/close`     | 校验与 0.x 子进程一致，通过内核关闭。不存在的会话算作已关闭。                               |
 
+[后续改动](2026-12-24-qwen-serve-command.zh-CN.md#审批模式)添加了 `qwen/control/session/approval_mode`。
+
 关闭接受三种条件：
 
 - `requireFlush` 先写入一个持久化检查点。写入失败时请求失败，会话保持打开。
@@ -79,7 +81,7 @@
 - `drainTimeoutMs` 只校验，不生效。内核关闭时最多等 transcript 5 秒，之后的写入失败只记日志。
 - daemon 自己的重复检查不看新 CLI 的 transcript。重用已关闭会话的 id 会由子进程拒绝，REST 返回 HTTP 500 而不是 409。
 - daemon 实验性的双引擎模式还要求 `session/new` 返回引擎回执，子进程不发送。
-- daemon 在开启对应选项时转发的 `--experimental-lsp`、`--restore-ask-user-question` 和 `--openai-logging-dir`，新 CLI 不认识。
+- daemon 在开启对应选项时转发的 `--experimental-lsp`、`--restore-ask-user-question` 和 `--openai-logging-dir`，新 CLI 不认识。新 CLI 自己的 `qwen serve` 会拒绝它们。
 - 依赖其他私有方法的 daemon 功能还不能用，例如 MCP 和 skill 状态、会话标题，以及在 Web Shell 里恢复历史。
 
 ## 验证

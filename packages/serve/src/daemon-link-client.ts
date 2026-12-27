@@ -64,6 +64,7 @@ export interface LinkedLaunchRequest extends LinkedWorkspace {
 
 export type LinkedLaunchEvent =
   | ({ type: 'accepted'; sessionId: string; taskId?: string } & LinkedWorkspace)
+  | { type: 'dispatched' }
   | { type: 'waiting'; waitingForInput: boolean }
   | { type: 'first_turn'; result: string; stopReason: string }
   | { type: 'completion'; notification: Record<string, unknown> }
@@ -346,6 +347,8 @@ function parseEvent(
             workspaceGeneration: value['workspaceGeneration'] as string,
           }
         : undefined;
+    case 'dispatched':
+      return { type: 'dispatched' };
     case 'waiting':
       return typeof value['waitingForInput'] === 'boolean'
         ? { type: 'waiting', waitingForInput: value['waitingForInput'] }

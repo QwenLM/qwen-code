@@ -37,6 +37,7 @@ import {
   type ServeOptions,
 } from '../types.js';
 import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
+import { isGeneratedUiRuntimeEnvironmentAllowed } from '../support/config/generated-ui-settings.js';
 import {
   canSearchSessionReferences,
   type WorkspaceRegistry,
@@ -50,6 +51,10 @@ interface RegisterCapabilitiesRoutesDeps {
   boundWorkspace: string;
   workspaceRegistry: WorkspaceRegistry;
   permissionPolicy: AcpSessionBridge['permissionPolicy'];
+  codexDiagnostics?: (
+    req: import('express').Request,
+    runtime: WorkspaceRuntime,
+  ) => boolean;
   maxSessionsPerWorkspace: ServeOptions['maxSessions'];
   maxRegisteredWorkspaces: number;
   maxChannelControlWorkspaces?: number;
@@ -58,10 +63,12 @@ interface RegisterCapabilitiesRoutesDeps {
   sessionRestoreTimeoutMs: number;
   languageCodes: string[];
   daemonEnv: Readonly<NodeJS.ProcessEnv>;
+  generatedUiRoutesMounted?: boolean;
   agentCollaborationEnabledFor?: ((workspaceCwd: string) => boolean) & {
     forPass?: () => (workspaceCwd: string) => boolean;
   };
   hostedHarness?: HostedHarnessCapabilities;
+  executionSandboxEnabled?: boolean;
 }
 
 function workflowsEnabledForRuntime(
@@ -138,11 +145,50 @@ export function registerCapabilitiesRoutes(
       const activeRuntime =
         entry.state === 'active' ? entry.current?.runtime : undefined;
       const trusted = activeRuntime?.trusted === true;
+      const ssh = entry.current?.runtime.routeFileSystemFactory.sshWorkspace;
+      const workspaceGeneration = activeRuntime?.generationGuard?.id;
+      const kind =
+        entry.current?.runtime.provenance === 'live-conversation'
+          ? ('live' as const)
+          : undefined;
+      const generatedUiEnvironment = activeRuntime
+        ? (activeRuntime.env.effectiveEnv ??
+          (activeRuntime.env.mode === 'parent-process'
+            ? deps.daemonEnv
+            : undefined))
+        : undefined;
+      const generatedUiAvailable = Boolean(
+        deps.generatedUiRoutesMounted !== false &&
+          activeRuntime &&
+          trusted &&
+          !entry.internal &&
+          !ssh &&
+          (!activeRuntime.provenance ||
+            activeRuntime.provenance === 'existing') &&
+          isGeneratedUiRuntimeEnvironmentAllowed(
+            generatedUiEnvironment,
+            activeRuntime.env.envFileReadFailed,
+          ),
+      );
       return {
         entry,
-        ssh: entry.current?.runtime.routeFileSystemFactory.sshWorkspace,
+        ssh,
         trusted,
-        workspaceGeneration: activeRuntime?.generationGuard?.id,
+        active: activeRuntime !== undefined,
+        generatedUiAvailable,
+        codexDiagnostics:
+          activeRuntime && deps.codexDiagnostics?.(req, activeRuntime),
+        workspaceGeneration,
+        scopedFiles: Boolean(
+          trusted &&
+            !deps.hostedHarness &&
+            !deps.executionSandboxEnabled &&
+            features.includes('workspace_file_write') &&
+            activeRuntime?.generationGuard?.id &&
+            activeRuntime.provenance !== 'live-conversation' &&
+            activeRuntime.routeFileSystemFactory.forFileScope &&
+            !activeRuntime.routeFileSystemFactory.sshWorkspace,
+        ),
         crossWorkspaceSessionReferences: canSearchSessionReferences(entry),
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
@@ -152,10 +198,7 @@ export function registerCapabilitiesRoutes(
           activeRuntime,
           deps.daemonEnv,
         ),
-        kind:
-          entry.current?.runtime.provenance === 'live-conversation'
-            ? ('live' as const)
-            : undefined,
+        kind,
       };
     });
 
@@ -194,7 +237,11 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.displayName ?? null,
         snapshot.entry.primary,
         snapshot.trusted,
+        snapshot.active,
+        snapshot.generatedUiAvailable,
+        snapshot.codexDiagnostics,
         snapshot.workspaceGeneration ?? null,
+        snapshot.scopedFiles,
         snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
@@ -217,6 +264,7 @@ export function registerCapabilitiesRoutes(
         mode: deps.mode,
         features,
         sessionLiveStatePollIntervalMs,
+        sessionCloseRequireIdle: true,
         modelServices: [],
         // Surface the primary workspace so clients can omit `cwd` on
         // `POST /session`; multi-workspace clients use `workspaces[]`.
@@ -281,15 +329,20 @@ export function registerCapabilitiesRoutes(
             : {}),
           primary: snapshot.entry.primary,
           trusted: snapshot.trusted,
+          ...(snapshot.active && !snapshot.generatedUiAvailable
+            ? { generatedUiAvailable: false }
+            : {}),
           ...(snapshot.workspaceGeneration
             ? { workspaceGeneration: snapshot.workspaceGeneration }
             : {}),
+          ...(snapshot.scopedFiles ? { scopedFiles: true } : {}),
           ...(snapshot.crossWorkspaceSessionReferences
             ? { crossWorkspaceSessionReferences: true }
             : {}),
           ...(snapshot.agentCollaborationEnabled !== undefined
             ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }
             : {}),
+          ...(snapshot.codexDiagnostics ? { codexDiagnostics: true } : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
           ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
           ...(snapshot.entry.startup ? { startup: true } : {}),

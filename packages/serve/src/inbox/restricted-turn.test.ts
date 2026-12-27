@@ -216,6 +216,56 @@ it('does not send on stale authorization or admission write failure', async () =
   expect(extMethod).not.toHaveBeenCalled();
 });
 
+it('persists ceiling, passes read-only-workspace to private RPC, rejects invalid ceiling and reads legacy records', async () => {
+  const { input, rt, open, extMethod, path } = await fixture();
+  const readOnlyInput = {
+    ...input,
+    ceiling: 'read-only-workspace' as const,
+  };
+  const row = await open().run(
+    readOnlyInput,
+    'inspect workspace',
+    rt,
+    { extMethod },
+    () => {},
+  );
+  expect(row.ceiling).toBe('read-only-workspace');
+  expect(open().completedTurn(input.workspaceId, input.key)?.ceiling).toBe(
+    'read-only-workspace',
+  );
+  expect(extMethod).toHaveBeenCalledWith(
+    'qwen/control/session/restrictedTurn',
+    expect.objectContaining({
+      sessionId: input.sessionId,
+      ceiling: 'read-only-workspace',
+    }),
+  );
+
+  // Backward compatibility: legacy records without a ceiling field remain readable as deny-all-tools.
+  const raw = JSON.parse(readFileSync(path(), 'utf8'));
+  delete raw.ceiling;
+  writeFileSync(path(), JSON.stringify(raw));
+  expect(open().lookup(input.workspaceId, input.key)?.ceiling).toBe(
+    'deny-all-tools',
+  );
+  expect(open().completedTurn(input.workspaceId, input.key)?.ceiling).toBe(
+    'deny-all-tools',
+  );
+
+  // Invalid ceiling is rejected before RPC or reservation.
+  extMethod.mockClear();
+  await expect(
+    open().run(
+      { ...input, key: randomUUID(), ceiling: 'allow-all' as never },
+      'bad ceiling',
+      rt,
+      { extMethod },
+      () => {},
+    ),
+  ).rejects.toThrow();
+  expect(extMethod).not.toHaveBeenCalled();
+});
+
 it('requires durable terminal receipts to be present in the restored ledger', async () => {
   const { input, run, open, extMethod, rt } = await fixture();
   const row = await run();

@@ -256,7 +256,7 @@ class LocalManagedHookModelScope {
           executionDiagnosticsRef?: ManagedSessionDurableRef;
         }
       | undefined;
-    const finish = async (
+    const commitOutput = async (
       success: boolean,
       usage: unknown,
       finalChatRecord?: ChatRecord,
@@ -422,6 +422,15 @@ class LocalManagedHookModelScope {
         },
         { class: 'harness', activation },
       );
+    };
+    const finish = async (
+      success: boolean,
+      usage: unknown,
+      finalChatRecord?: ChatRecord,
+    ) => {
+      await commitOutput(success, usage, finalChatRecord);
+      if (success && kind === 'hosted' && this.turnId)
+        diagnostics?.commitMainRound(this.turnId, attemptId);
     };
     return (success, usage, finalChatRecord) =>
       diagnostics

@@ -439,7 +439,7 @@ describe('SessionStackSyncCard confirmation gate', () => {
       'upstream-blocked',
     );
     act(() => trigger()!.click());
-    expect(panel()?.textContent).toContain('CI failing');
+    expect(panel()?.textContent).toContain('Checks failing');
     expect(panel()?.textContent).toContain('Needs approval');
     expect(button('session-stack-sync-confirm')).toBeNull();
     expect(button('session-stack-sync-cancel')?.textContent).toBe('Close');

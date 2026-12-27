@@ -176,4 +176,22 @@ describe('AcpSessionBridge.reservePrivateSession', () => {
       clock.mockRestore();
     }
   });
+
+  it('omits reservePrivateSession when paired execution engines are configured', async () => {
+    const bridge = makeBridge({
+      boundWorkspace: WS_A,
+      sessionScope: 'thread',
+      executionEngines: {
+        legacy: async () => {
+          throw new Error('unused');
+        },
+        managed: async () => {
+          throw new Error('unused');
+        },
+        select: () => 'managed',
+      },
+    });
+    expect(bridge.reservePrivateSession).toBeUndefined();
+    await bridge.shutdown();
+  });
 });

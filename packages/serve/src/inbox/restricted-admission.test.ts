@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { mkColdChats, mkRt, mkSum } from './inbox-fixtures.test-helper.js';
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
+import { RestrictedNotDeliveredError } from './restricted-delivery.js';
 
 type Options = Parameters<typeof createInboxRestrictedAdmission>[0];
 async function fixture() {
@@ -150,7 +151,12 @@ it('checks authorization after the claim and immediately before handoff', async 
   op.assertCurrent.mockImplementation(() => {
     throw new Error('paused');
   });
-  await expect(open().admit(op)).rejects.toThrow('paused');
+  const failure = await open()
+    .admit(op)
+    .catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(RestrictedNotDeliveredError);
+  expect((failure as Error).cause).toBeInstanceOf(Error);
+  expect(((failure as Error).cause as Error).message).toBe('paused');
   expect(await open().lookup(op.workspaceId, op.key)).toBeUndefined();
   expect(createThread).not.toHaveBeenCalled();
 });

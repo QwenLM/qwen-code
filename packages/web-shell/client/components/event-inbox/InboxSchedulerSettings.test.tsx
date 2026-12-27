@@ -17,6 +17,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
+import { inboxSettingsMessages } from './inbox-settings-messages';
 
 afterEach(cleanup);
 const view: DaemonInboxAgentSettingsView = {
@@ -77,6 +78,87 @@ function click(name: string) {
 }
 
 describe('InboxSchedulerSettings', () => {
+  it('keeps HTTP decision labels bound to their authorized IDs across reordering', () => {
+    const north = { id: 'inbox-http:a', label: 'Test (HTTP · north)' };
+    const south = { id: 'inbox-http:b', label: 'Test (HTTP · south)' };
+    const { onSave, update } = setup({
+      view: { ...view, modelServiceIds: [south.id, 'model1', north.id] },
+      models: [
+        north,
+        south,
+        { id: 'inbox-http:c', label: 'Revoked' },
+        { id: 'model1', label: 'Regular' },
+      ],
+    });
+    const options = within(screen.getByLabelText('Decision model'));
+    expect(options.getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'Not selected',
+      south.label,
+      'model1',
+      north.label,
+    ]);
+    const choice = options.getByRole<HTMLOptionElement>('option', {
+      name: south.label,
+    });
+    change('Decision model', choice.value);
+    update({ models: [south, north] });
+    expect(options.getByRole('option', { selected: true }).textContent).toBe(
+      south.label,
+    );
+    const session = within(screen.getByLabelText('New session model'));
+    expect(session.getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'Inherit',
+      'model1',
+    ]);
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledWith({
+      ...view.settings,
+      modelServiceId: south.id,
+    });
+  });
+
+  it.each([{ modelServiceIds: [] }, { modelServiceIds: ['synthetic-model'] }])(
+    'offers read-only connection help with $modelServiceIds',
+    ({ modelServiceIds }) => {
+      const { onEdit, onPreview, onSave } = setup({
+        view: { ...view, modelServiceIds },
+      });
+      const summary = screen.getByText('Can’t find a model?');
+      const help = summary.closest('details');
+      expect(help?.open).toBe(false);
+      fireEvent.click(summary);
+      expect(help?.open).toBe(true);
+      expect(help?.textContent).toContain('Prefer HTTPS');
+      expect(help?.textContent).toContain(
+        'Only 127.0.0.1 and [::1] are exempt by default',
+      );
+      expect(help?.textContent).toContain(
+        'including localhost, must be listed exactly in the user setting serve.inboxHttpModelBaseUrls',
+      );
+      expect(help?.textContent).toContain('127.0.0.1');
+      expect(help?.textContent).toContain(
+        'credentials and event content in plain text',
+      );
+      expect(help?.textContent).not.toMatch(/synthetic-model|https?:\/\//i);
+      fireEvent.click(summary);
+      expect(help?.open).toBe(false);
+      expect(onEdit).not.toHaveBeenCalled();
+      expect(onPreview).not.toHaveBeenCalled();
+      expect(onSave).not.toHaveBeenCalled();
+    },
+  );
+
+  it('names the exempt loopback hosts in every language hint', () => {
+    for (const entries of Object.values(inboxSettingsMessages)) {
+      const hint = entries['eventInbox.schedulerSettings.modelTransport'];
+      expect(hint).toContain('serve.inboxHttpModelBaseUrls');
+      expect(hint).toContain('127.0.0.1');
+      expect(hint).toContain('[::1]');
+      expect(hint).not.toContain('الاسترجاع المحلي');
+      expect(hint).not.toMatch(/https?:\/\//i);
+    }
+  });
+
   it('previews an edited snapshot without saving and submits the same structured policy and knowledge', () => {
     const { onPreview, onSave, onEdit } = setup();
     change('Mode', 'assist');
@@ -272,5 +354,64 @@ describe('InboxSchedulerSettings', () => {
     update({ busy: true });
     click('Save settings');
     expect(onSave).toHaveBeenCalledTimes(1);
+  });
+  it('applies draftPolicy only for the matching revision and never duplicates an existing policy ID', () => {
+    const policy = {
+      id: 'pref-draft',
+      name: 'Assist: turn_errored -> create_session',
+      enabled: false,
+      workspaceIds: ['alpha'],
+      eventKinds: ['turn_errored'],
+      instructions: '',
+      mode: 'assist' as const,
+      allowedActions: ['create_session' as const],
+      allowedPlaybooks: [],
+    };
+    const editable: DaemonInboxAgentSettingsView = {
+      ...view,
+      revision: 5,
+      settings: {
+        ...view.settings,
+        mode: 'assist',
+        modelServiceId: 'model1',
+        workspaceIds: ['alpha'],
+        policies: [],
+      },
+    };
+    const { onSave, update } = setup();
+
+    update({
+      view: editable,
+      draftPolicy: { key: 1, revision: 5, policy },
+    });
+    expect((screen.getByLabelText('Policy ID') as HTMLInputElement).value).toBe(
+      'pref-draft',
+    );
+
+    // A reloaded revision drops the stale pre-fill and shows the latest settings.
+    update({
+      view: { ...editable, revision: 6 },
+      draftPolicy: { key: 1, revision: 5, policy },
+    });
+    expect(screen.queryByRole('group', { name: 'Policy 1' })).toBeNull();
+    click('Save settings');
+    expect(onSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({ policies: [] }),
+    );
+
+    // If the latest settings already contain the draft policy ID, keep one copy.
+    update({
+      view: {
+        ...editable,
+        revision: 7,
+        settings: { ...editable.settings, policies: [policy] },
+      },
+      draftPolicy: { key: 2, revision: 7, policy },
+    });
+    expect(screen.queryByRole('group', { name: 'Policy 2' })).toBeNull();
+    click('Save settings');
+    expect(onSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({ policies: [policy] }),
+    );
   });
 });

@@ -123,18 +123,16 @@ export function shouldAutoResumeGoalAfterConfirmation({
   return true;
 }
 
-function normalizeExactArtifactRef(value: string): string {
-  return value.trim().replace(/^\.\//, '');
-}
-
-function isFilenameRef(value: string): boolean {
-  return value.length >= 4 && value.includes('.');
-}
+const normalizeRef = (value: string) => value.trim().replace(/^\.\//, '');
+const basenameOf = (value: string) =>
+  value.includes('/') ? value.split('/').at(-1) : undefined;
+const isFilenameRef = (value: string) =>
+  value.length >= 4 && value.includes('.');
 
 function containsFilenameToken(haystack: string, filename: string): boolean {
-  let startIndex = 0;
-  while (startIndex <= haystack.length - filename.length) {
-    const idx = haystack.indexOf(filename, startIndex);
+  let start = 0;
+  while (start <= haystack.length - filename.length) {
+    const idx = haystack.indexOf(filename, start);
     if (idx === -1) return false;
     const before = idx === 0 ? '' : haystack[idx - 1]!;
     const after =
@@ -144,15 +142,15 @@ function containsFilenameToken(haystack: string, filename: string): boolean {
     if (!/[A-Za-z0-9_.-]/.test(before) && !/[A-Za-z0-9_.]/.test(after)) {
       return true;
     }
-    startIndex = idx + 1;
+    start = idx + 1;
   }
   return false;
 }
 
-type UniqueArtifactLookup = Map<string, DaemonSessionArtifact | null>;
+type UniqueArtifactMap = Map<string, DaemonSessionArtifact | null>;
 type LookupPair = {
-  exact: UniqueArtifactLookup;
-  folded: UniqueArtifactLookup;
+  exact: UniqueArtifactMap;
+  folded: UniqueArtifactMap;
 };
 
 const PUBLISHED_ARTIFACT_URL_ID_PATTERN = /\/([0-9a-f]{16})\/index\.html$/i;
@@ -210,8 +208,10 @@ function isNewerSnapshot(
   candidate: DaemonSessionArtifact,
   current: DaemonSessionArtifact,
 ): boolean {
-  const candidateMs = Date.parse(candidate.updatedAt || candidate.createdAt);
-  const currentMs = Date.parse(current.updatedAt || current.createdAt);
+  // `updatedAt` moves on a reference-only re-record, so version order must come
+  // from the immutable `createdAt`.
+  const candidateMs = Date.parse(candidate.createdAt);
+  const currentMs = Date.parse(current.createdAt);
   if (Number.isFinite(candidateMs) && Number.isFinite(currentMs)) {
     return candidateMs >= currentMs;
   }
@@ -222,8 +222,8 @@ function createLookupPair(): LookupPair {
   return { exact: new Map(), folded: new Map() };
 }
 
-function addUniqueArtifactKey(
-  map: UniqueArtifactLookup,
+function recordUnique(
+  map: UniqueArtifactMap,
   key: string | undefined,
   artifact: DaemonSessionArtifact,
   preferLatestSamePublishedUrl = false,
@@ -254,8 +254,8 @@ function addPairedArtifactKey(
   preferLatestSamePublishedUrl = false,
 ): void {
   if (!key) return;
-  addUniqueArtifactKey(pair.exact, key, artifact, preferLatestSamePublishedUrl);
-  addUniqueArtifactKey(
+  recordUnique(pair.exact, key, artifact, preferLatestSamePublishedUrl);
+  recordUnique(
     pair.folded,
     key.toLowerCase(),
     artifact,
@@ -264,7 +264,7 @@ function addPairedArtifactKey(
 }
 
 function resolveUniqueLookup(
-  lookups: readonly [UniqueArtifactLookup, string | undefined][],
+  lookups: readonly [UniqueArtifactMap, string | undefined][],
 ): { artifact?: DaemonSessionArtifact; ambiguous: boolean } {
   for (const [map, key] of lookups) {
     if (!key) continue;
@@ -337,14 +337,12 @@ export function matchStageArtifacts(
         true,
       );
 
-      const exactSourcePath = normalizeExactArtifactRef(
+      const exactSourcePath = normalizeRef(
         getMetadataString(artifact, PUBLISHED_SOURCE_WORKSPACE_PATH_KEY),
       );
       if (exactSourcePath) {
         addPairedArtifactKey(bySourcePath, exactSourcePath, artifact, true);
-        const exactSourceBasename = exactSourcePath.includes('/')
-          ? exactSourcePath.split('/').at(-1)
-          : undefined;
+        const exactSourceBasename = basenameOf(exactSourcePath);
         addPairedArtifactKey(
           bySourceBasename,
           exactSourceBasename,
@@ -354,16 +352,10 @@ export function matchStageArtifacts(
       }
     }
 
-    const exactDisplayName = normalizeExactArtifactRef(
-      artifactDisplayName(artifact),
-    );
-    const exactTitle = normalizeExactArtifactRef(artifact.title ?? '');
-    const exactWorkspacePath = normalizeExactArtifactRef(
-      artifact.workspacePath ?? '',
-    );
-    const exactWorkspaceBasename = exactWorkspacePath.includes('/')
-      ? exactWorkspacePath.split('/').at(-1)
-      : undefined;
+    const exactDisplayName = normalizeRef(artifactDisplayName(artifact));
+    const exactTitle = normalizeRef(artifact.title ?? '');
+    const exactWorkspacePath = normalizeRef(artifact.workspacePath ?? '');
+    const exactWorkspaceBasename = basenameOf(exactWorkspacePath);
 
     addPairedArtifactKey(byPath, exactWorkspacePath, artifact);
     addPairedArtifactKey(byLabel, exactDisplayName, artifact);
@@ -383,14 +375,12 @@ export function matchStageArtifacts(
   const seenIds = new Set<string>();
 
   for (const ref of artifactRefs) {
-    const exact = normalizeExactArtifactRef(ref);
+    const exact = normalizeRef(ref);
     if (!exact) continue;
     const folded = exact.toLowerCase();
     const refPublishedId = extractPublishedArtifactIdFromUrl(exact);
     const foldedRefPublishedId = refPublishedId?.toLowerCase();
-    const exactBasename = exact.includes('/')
-      ? exact.split('/').at(-1)
-      : undefined;
+    const exactBasename = basenameOf(exact);
     const foldedBasename = exactBasename?.toLowerCase();
 
     const lookup = resolveUniqueLookup([
@@ -477,15 +467,11 @@ export function adaptGoalStages(
   const blockedByById = new Map<string, string[]>();
 
   for (const stage of stages) {
-    const list: string[] = [];
-    const seen = new Set<string>();
-    for (const depId of stage.blockedBy) {
-      if (depId === stage.id || !validIds.has(depId) || seen.has(depId)) {
-        continue;
-      }
-      seen.add(depId);
-      list.push(depId);
-    }
+    const list = [
+      ...new Set(
+        stage.blockedBy.filter((id) => id !== stage.id && validIds.has(id)),
+      ),
+    ];
     blockedByById.set(stage.id, list);
   }
 
@@ -521,9 +507,7 @@ export function adaptGoalStages(
       .map((id) => id.trim())
       .filter(Boolean);
     const needsAttention = !goalComplete && pendingAction !== undefined;
-    if (needsAttention) {
-      pendingActionStageIds.add(stage.id);
-    }
+    if (needsAttention) pendingActionStageIds.add(stage.id);
 
     stageDetails.set(stage.id, {
       description: stage.description,

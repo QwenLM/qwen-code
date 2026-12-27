@@ -104,6 +104,7 @@ import {
   interimMonitorWaitMs,
   isProtectedNotification,
   prepareShellNotifications,
+  pruneCancelledCronNotifications,
   restoreNotifications,
 } from './use-llm-stream-notifications.js';
 import type {
@@ -7822,6 +7823,9 @@ export const useLlmStream = (
    */
   const admitNotification = useCallback(
     (item: QueuedNotification): void => {
+      if (item.cancelSignal?.aborted) {
+        return;
+      }
       if (
         item.kind === 'shell' &&
         item.taskId &&
@@ -7832,6 +7836,7 @@ export const useLlmStream = (
         return;
       }
       const queue = notificationQueueRef.current;
+      pruneCancelledCronNotifications(queue);
       const admission = decideNotificationAdmission(queue, item, {
         max: MAX_BACKGROUND_NOTIFICATION_QUEUE,
         isProtected: isProtectedNotification,
@@ -7969,6 +7974,9 @@ export const useLlmStream = (
       // Unmount may have happened during the await above; the cleanup below
       // already ran scheduler.stop(), so do not (re)install onFire.
       if (stopped) return;
+      scheduler.setJobCancelledListener?.(() => {
+        pruneCancelledCronNotifications(notificationQueueRef.current);
+      });
       scheduler.start(
         (job: {
           id?: string;
@@ -7976,6 +7984,7 @@ export const useLlmStream = (
           cronExpr?: string;
           missed?: boolean;
           todoWorkChainId?: string;
+          cancelSignal?: AbortSignal;
         }) => {
           const source = job.cronExpr === '@wakeup' ? 'Loop' : 'Cron';
           const autonomousMode = detectAutonomousSentinel(job.prompt);
@@ -7994,6 +8003,7 @@ export const useLlmStream = (
               kind: 'cron',
               taskId: job.id,
               todoWorkChainId: job.todoWorkChainId,
+              cancelSignal: job.cancelSignal,
               onDelivered: () => resolver.markDelivered(),
             });
             return;
@@ -8005,6 +8015,7 @@ export const useLlmStream = (
             kind: 'cron',
             taskId: job.id,
             todoWorkChainId: job.todoWorkChainId,
+            cancelSignal: job.cancelSignal,
           });
         },
       );
@@ -8012,6 +8023,7 @@ export const useLlmStream = (
 
     return () => {
       stopped = true;
+      scheduler.setJobCancelledListener?.(null);
       const summary = scheduler.getExitSummary();
       scheduler.stop();
       if (summary) {
@@ -8140,6 +8152,7 @@ export const useLlmStream = (
         awaitedShellResult,
         (text) => addItem({ type: 'notification', text }, Date.now()),
       );
+      pruneCancelledCronNotifications(notificationQueueRef.current);
       if (!notificationQueueRef.current.length && !awaitedShellResult.current)
         return;
       // #10818: interim monitor pulses arrive at whatever rate the monitored
@@ -8195,6 +8208,7 @@ export const useLlmStream = (
             queue.splice(i, 1);
           }
         }
+        pruneCancelledCronNotifications(queue);
         if (queue.length === 0) {
           return;
         }
@@ -8265,12 +8279,16 @@ export const useLlmStream = (
               item.onDeliveryFailed?.();
             },
             onAdmissionFailed: () => {
-              queue.unshift(item);
+              if (!item.cancelSignal?.aborted) {
+                queue.unshift(item);
+              }
               restoreDroppedSummary();
             },
             claimGoalTurn: admission.claimGoalTurn,
             onGoalClaimDeferred: () => {
-              queue.unshift(item);
+              if (!item.cancelSignal?.aborted) {
+                queue.unshift(item);
+              }
               restoreDroppedSummary();
               setNotificationTrigger((n) => n + 1);
             },

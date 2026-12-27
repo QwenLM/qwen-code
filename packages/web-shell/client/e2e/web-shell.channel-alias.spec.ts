@@ -165,7 +165,7 @@ test('selects the next same-name channel on the first click while saving a fresh
   );
 });
 
-test('hides channel fingerprints and alias editing by default @smoke', async ({
+test('hides channel fingerprints and alias editing by default', async ({
   page,
 }, testInfo) => {
   const scenario = studioScenario(false);

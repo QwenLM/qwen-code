@@ -161,7 +161,7 @@ test('default host retains add and delete controls @smoke', async ({
 });
 for (const allowAdd of [true, false]) {
   for (const allowDelete of [true, false]) {
-    test(`host controls add=${allowAdd} delete=${allowDelete} @smoke`, async ({
+    test(`host controls add=${allowAdd} delete=${allowDelete}`, async ({
       page,
     }, testInfo) => {
       await openHarness(page, testInfo, {
@@ -195,9 +195,7 @@ for (const allowAdd of [true, false]) {
   }
 }
 for (const allowAdd of [true, false]) {
-  test(`auth command respects add=${allowAdd} @smoke`, async ({
-    page,
-  }, testInfo) => {
+  test(`auth command respects add=${allowAdd}`, async ({ page }, testInfo) => {
     const daemon = await openHarness(page, testInfo, { allowAdd });
     await fillComposer(page, '/');
     const menu = page.locator('[data-web-shell-slash-menu]');
@@ -236,7 +234,7 @@ for (const allowAdd of [true, false]) {
     }
   });
 }
-test('config provisioning writes respect allowAdd=false @smoke', async ({
+test('config provisioning writes respect allowAdd=false', async ({
   page,
 }, testInfo) => {
   const daemon = await openHarness(
@@ -296,7 +294,7 @@ test('config provisioning writes respect allowAdd=false @smoke', async ({
   await submitLocalCommand(page, '/config general.vimMode=true');
   await expect(page.getByText('/config general.vimMode=true')).toBeVisible();
 });
-test('closing add permission dismisses an open provider dialog @smoke', async ({
+test('closing add permission dismisses an open provider dialog', async ({
   page,
 }, testInfo) => {
   await openHarness(page, testInfo);
@@ -313,7 +311,7 @@ test('closing add permission dismisses an open provider dialog @smoke', async ({
   await expect(dialog).toHaveCount(0);
 });
 
-test('disabled model management preserves model switching @smoke', async ({
+test('disabled model management preserves model switching', async ({
   page,
 }, testInfo) => {
   const daemon = await openHarness(page, testInfo, {
@@ -329,7 +327,7 @@ test('disabled model management preserves model switching @smoke', async ({
   await expect.poll(() => daemon.modelRequests().length).toBe(1);
 });
 
-test('closing deletion permission clears pending confirmation @smoke', async ({
+test('closing deletion permission clears pending confirmation', async ({
   page,
 }, testInfo) => {
   await openHarness(page, testInfo);

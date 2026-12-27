@@ -45,6 +45,7 @@ import {
 } from './worker-gateway-client';
 import { WorkerPairingDialog } from './WorkerPairingDialog';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
+import { notifyPersonalWorkerCatalogRefresh } from './personal-worker-workspace-meta';
 
 export interface RemoteComputeNodesCardProps {
   readonly client?: WorkerGatewayClient;
@@ -261,6 +262,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 
   // Dialog states
   const [pairingOpen, setPairingOpen] = useState(false);
+  const [fromWizard, setFromWizard] = useState(false);
   const [bindNode, setBindNode] = useState<WorkerGatewayNode | null>(null);
 
   // Collapsible placement preview state
@@ -330,10 +332,22 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     return () => abortRef.current?.abort();
   }, [loadData, refreshKey]);
 
+  const handleConnected = useCallback(
+    (node: WorkerGatewayNode) => {
+      setPairingOpen(false);
+      setBindNode(node);
+      setFromWizard(true);
+      void loadData();
+      notifyPersonalWorkerCatalogRefresh();
+    },
+    [loadData],
+  );
+
   const updateSingleNode = useCallback((updated: WorkerGatewayNode) => {
     setNodes((prev) =>
       prev.map((item) => (item.nodeId === updated.nodeId ? updated : item)),
     );
+    notifyPersonalWorkerCatalogRefresh();
   }, []);
 
   const handleProbe = async (nodeId: string) => {
@@ -386,6 +400,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       await client.removeNode(nodeId);
       setNodes((prev) => prev.filter((item) => item.nodeId !== nodeId));
       setConfirmRemoveId((current) => (current === nodeId ? null : current));
+      notifyPersonalWorkerCatalogRefresh();
     } catch (failure) {
       setError(formatWorkerGatewayError(failure, copy));
     } finally {
@@ -585,6 +600,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                           size="sm"
                           variant="outline"
                           disabled={isBusy}
+                          data-testid="worker-toggle-drain"
                           onClick={() => void handleToggleDrain(node)}
                         >
                           {isBusy && busyAction?.kind === 'drain'
@@ -829,21 +845,30 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         </CardContent>
       </Card>
 
-      <WorkerPairingDialog
-        open={pairingOpen}
-        onOpenChange={setPairingOpen}
-        client={client}
-        gatewayOrigin={gatewayOrigin}
-        onPairingChanged={() => {
-          void loadData();
-        }}
-      />
+      {pairingOpen && (
+        <WorkerPairingDialog
+          key={gatewayOrigin}
+          open
+          onOpenChange={setPairingOpen}
+          client={client}
+          gatewayOrigin={gatewayOrigin}
+          onPairingChanged={() => {
+            void loadData();
+            notifyPersonalWorkerCatalogRefresh();
+          }}
+          onConnected={handleConnected}
+        />
+      )}
 
       <WorkerWorkspaceBindDialog
         open={bindNode !== null}
         onOpenChange={(next) => {
-          if (!next) setBindNode(null);
+          if (!next) {
+            setBindNode(null);
+            setFromWizard(false);
+          }
         }}
+        fromWizard={fromWizard}
         node={bindNode}
         client={client}
         onWorkspaceCreated={(workspace) => {

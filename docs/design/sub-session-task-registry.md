@@ -26,6 +26,20 @@ Out of scope, deliberately:
   together in PR A; these slice labels describe ownership boundaries, not
   separate releases.
 - The registry never stores the prompt and never auto-runs a recovered task.
+  Prompt-derived titles are masked to the 8-character short session id in
+  persisted task rows and in persisted outbox notification title slots
+  (`label`, the link label in `displayText`, and `<summary>` in `modelText`).
+  Local outbox masking uses the title source at completion time: manual titles
+  (including mid-turn renames to manual) and unchanged explicit `name` labels
+  stay intact, whereas auto or unlabelled-source titles and prompt-derived
+  fallback labels are masked. Linked-daemon envelopes carry no provenance for
+  `remote.label`, so non-person linked outbox masks title slots whenever the
+  remote supplies a non-blank label or no local `name` was given, keeping a
+  local explicit `name` only when the remote label is blank (person linked
+  envelopes already use the short id). Result bodies, `/send` messages, and
+  `sentMessageContext` inside the envelope are never redacted. Live delivery
+  still sends the unredacted title, while redelivery after restart uses the
+  persisted outbox envelope.
 
 ## Identity and isolation
 

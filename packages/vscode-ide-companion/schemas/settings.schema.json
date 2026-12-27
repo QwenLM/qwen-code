@@ -591,6 +591,7 @@
                       "type": "string",
                       "enum": [
                         "maintain_pr",
+                        "diagnose_pr_readonly",
                         "resolve_pr_conflict",
                         "investigate_pr_ci",
                         "address_pr_review",
@@ -663,6 +664,13 @@
           ],
           "additionalProperties": false,
           "description": "User-only Inbox Agent configuration. Off by default; independent of Inbox Autopilot."
+        },
+        "inboxHttpModelBaseUrls": {
+          "description": "User-only exact HTTP base URLs for explicitly selected Inbox models. Plaintext exposes prompts and API keys; prefer HTTPS.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "restartRecovery": {
           "description": "Controlled opt-in automatic continuation of interrupted sessions after a qwen serve daemon restart. Disabled by default and fails closed when any settings file cannot be read or decoded. Honored from user, system, and system-defaults settings only — workspace settings cannot enable automatic continuation.",
@@ -6030,7 +6038,7 @@
           "default": false
         },
         "goalStages": {
-          "description": "Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow.",
+          "description": "Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow. Applies to new Web Shell sessions immediately; running sessions and the CLI need a restart.",
           "type": "boolean",
           "default": false
         },

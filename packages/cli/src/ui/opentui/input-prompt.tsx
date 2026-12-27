@@ -1280,7 +1280,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
         notify('Could not save clipboard image. Paste the image again.');
       }
       if (!isCurrent()) return { paths: [] };
-      const text = await readClipboardText();
+      const text = await readClipboardText(notify);
       return { paths: [], ...(text ? { fallback: text } : {}) };
     });
   }, [queuePaste]);

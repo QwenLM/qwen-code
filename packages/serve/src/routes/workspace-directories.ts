@@ -11,6 +11,7 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+import { sendAcpMethodNotFoundResponse } from '../server/acp-method-not-found.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import {
   requireTrustedWorkspaceRuntime,
@@ -33,13 +34,6 @@ export interface WorkspaceDirectoriesRouteDeps {
    * shared mapper answers as 503/504 with `Retry-After`.
    */
   sendBridgeError?: SendBridgeError;
-}
-
-interface DirectoriesResult {
-  primaryDirectory: string;
-  directories: string[];
-  changed: boolean;
-  warnings: string[];
 }
 
 /** Resolve a persisted entry the way runtime configuration reads it. */
@@ -148,6 +142,7 @@ function sendDirectoriesError(
     sendBridgeError(res, error, { route });
     return;
   }
+  if (sendAcpMethodNotFoundResponse(res, error)) return;
   writeStderrLine(
     `qwen serve: ${route} error: ${
       error instanceof Error ? error.message : String(error)
@@ -262,11 +257,10 @@ export function registerWorkspaceDirectoriesRoutes(
         return;
       }
       try {
-        const result =
-          await runtime.bridge.invokeWorkspaceCommand<DirectoriesResult>(
-            SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
-            { action: 'add', path: target },
-          );
+        const result = await runtime.bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
+          { action: 'add', path: target },
+        );
         res.status(200).json({ v: 1, ...result });
       } catch (error) {
         sendDirectoriesError(
@@ -294,11 +288,10 @@ export function registerWorkspaceDirectoriesRoutes(
         return;
       }
       try {
-        const result =
-          await runtime.bridge.invokeWorkspaceCommand<DirectoriesResult>(
-            SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
-            { action: 'remove', path: target },
-          );
+        const result = await runtime.bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
+          { action: 'remove', path: target },
+        );
         res.status(200).json({ v: 1, ...result });
       } catch (error) {
         sendDirectoriesError(

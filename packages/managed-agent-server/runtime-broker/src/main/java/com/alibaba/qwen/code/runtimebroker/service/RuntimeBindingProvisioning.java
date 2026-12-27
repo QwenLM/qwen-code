@@ -525,15 +525,13 @@ final class RuntimeBindingProvisioning {
     private CompletionStage<BindingContext> startReconciliation(
             RuntimeBindingRecord record) {
         RuntimeBindingRecord claimed = bindingRepository.claimOperation(
-                record.getBindingId(), brokerOwnerId,
-                operationLeaseDuration);
+                record.getBindingId(), brokerOwnerId, operationLeaseDuration);
         if (claimed == null) {
             return failed(unavailable("runtime_reconcile_in_progress",
                     "another Broker owns Runtime recovery"));
         }
         if (!canReconcile(claimed)) {
-            bindingRegistry.releaseOperationQuietly(claimed.getBindingId(),
-                    claimed.getOperationGeneration());
+            bindingRegistry.releaseOperationQuietly(claimed.getBindingId(), claimed.getOperationGeneration());
             return failed(unavailable("runtime_binding_unavailable",
                     "Runtime binding is not available"));
         }
@@ -546,6 +544,7 @@ final class RuntimeBindingProvisioning {
         }
         String bindingId = claimed.getBindingId();
         long operationGeneration = claimed.getOperationGeneration();
+        bindingRegistry.trackObservationClaim(claimed);
         BindingRenewal renewal = renewals.apply(claimed);
         renewal.start();
         CompletableFuture<BindingContext> operation =
@@ -688,6 +687,7 @@ final class RuntimeBindingProvisioning {
                             // path below renews it inline, so no renewal can
                             // invalidate the fresh CAS snapshots mid-write.
                             renewal.close();
+                            bindingRegistry.untrackObservationClaim(bindingId);
                             // The reclaim may span several leases of its
                             // own; it gets a fresh deadline window instead
                             // of whatever the reconcile retries left over.

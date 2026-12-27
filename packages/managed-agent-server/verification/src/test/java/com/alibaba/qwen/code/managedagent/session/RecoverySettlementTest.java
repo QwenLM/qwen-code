@@ -205,6 +205,24 @@ class RecoverySettlementTest {
     }
 
     @Test
+    void aRefusedReplayPushParksTheSettledTurnInsteadOfFailingItAgain() {
+        Fixture fixture = new Fixture(10, "RUNNING", false);
+        fixture.failRecovery(mock(HarnessProtocolFailure.class));
+        fixture.proof.set(ready());
+        when(fixture.store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), eq("harness:boot-old"),
+                eq("epoch-old"), anyString(), any(Duration.class))).thenReturn(true);
+        doThrow(new HarnessHttpFailure("refused", null, 409, "", Map.of("code", "hosted_event_epoch_mismatch")))
+                .when(fixture.harness).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                        anyString(), anyLong(), anyLong());
+
+        fixture.dispatch();
+
+        fixture.verifyParked();
+        verify(fixture.harness).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyLong(), anyLong());
+    }
+
+    @Test
     void matchingNativeProofCanSettleALostAdmissionResponse() {
         Fixture fixture = new Fixture(0, "RUNNING", false, false);
         fixture.failRecovery(mock(HarnessProtocolFailure.class));

@@ -185,7 +185,10 @@ describe('AddMenu', () => {
         if (mobile && key === 'file') continue;
         const row = menuItem(`composer-add-menu-${testId}`)!;
         const label = t(`composerAdd.${key}.label`);
-        const description = t(`composerAdd.${key}.description`);
+        const description =
+          key === 'file'
+            ? t('composer.dropChoice.reference')
+            : t(`composerAdd.${key}.description`);
         expect(row.textContent).toBe(`${label}${description}`);
         expect(row.getAttribute('aria-label')).toBe(label);
         const descriptionId = row.getAttribute('aria-describedby');
@@ -551,6 +554,67 @@ describe('AddMenu', () => {
     expect(menuItem('composer-add-menu-skills')).not.toBeNull();
     expect(menuItem('composer-add-menu-empty')).toBeNull();
   });
+
+  it.each([false, true])(
+    'keeps the photo picker without offering spreadsheets for image-only hosts (mobile %s)',
+    async (mobile) => {
+      const props = mobile ? mobileProps : baseProps;
+      renderWith(props({ imagesOnly: true }));
+      await openMenu();
+      expect(portalRoot!.textContent).toContain('Photos');
+      expect(portalRoot!.textContent).not.toMatch(/Excel|CSV|Attach files/);
+      expect(menuItem('composer-add-menu-file')).toBeNull();
+      expect(
+        container!.querySelector<HTMLInputElement>('input[type=file]')?.accept,
+      ).toBe('image/*');
+    },
+  );
+
+  it('explains spreadsheets without suggesting an unavailable workspace', async () => {
+    renderWith(baseProps({ uploadLimit: 50 * 1024 * 1024 }));
+    await openMenu();
+    await openSubmenu('composer-add-menu-file');
+    expect(portalRoot!.textContent).toContain('UTF-8 CSV/TSV');
+    expect(portalRoot!.textContent).not.toContain('50 MiB');
+    expect(portalRoot!.textContent).not.toContain('save the file');
+  });
+
+  it.each([
+    [false, true],
+    [false, false],
+    [true, true],
+    [true, false],
+  ])(
+    'uses available file destinations (mobile %s, attach %s)',
+    async (mobile, attach) => {
+      const props = mobile ? mobileProps : baseProps;
+      renderWith(
+        props({
+          addFileAvailable: attach,
+          uploadAvailable: true,
+          uploadLimit: 3 * 1024 * 1024,
+        }),
+      );
+      await openMenu();
+      if (!mobile) {
+        const trigger = menuItem('composer-add-menu-file')!;
+        const t = getTranslator('en');
+        expect(
+          document.getElementById(trigger.getAttribute('aria-describedby')!)
+            ?.textContent,
+        ).toBe(
+          t(
+            attach
+              ? 'composerAdd.file.description'
+              : 'composer.dropChoice.upload',
+          ),
+        );
+        await openSubmenu('composer-add-menu-file');
+      }
+      expect(portalRoot!.textContent).toContain('3 MiB');
+      expect(portalRoot!.textContent?.includes('8 MiB per file')).toBe(attach);
+    },
+  );
 
   it('picks files through the hidden input and reports them', async () => {
     const props = baseProps();
@@ -1114,18 +1178,19 @@ describe('AddMenu', () => {
   });
 });
 
+function mobileProps(overrides: Partial<AddMenuProps> = {}) {
+  return baseProps({
+    mobileActions: {
+      commands: [{ name: 'goal', description: 'Set a goal' }],
+      onHistory: vi.fn(),
+      onToggleShell: vi.fn(),
+      shellMode: false,
+    },
+    ...overrides,
+  });
+}
+
 describe('mobile AddMenu', () => {
-  function mobileProps(overrides: Partial<AddMenuProps> = {}) {
-    return baseProps({
-      mobileActions: {
-        commands: [{ name: 'goal', description: 'Set a goal' }],
-        onHistory: vi.fn(),
-        onToggleShell: vi.fn(),
-        shellMode: false,
-      },
-      ...overrides,
-    });
-  }
   async function tap(label: string) {
     const button = Array.from(portalRoot!.querySelectorAll('button')).find(
       (item) =>
