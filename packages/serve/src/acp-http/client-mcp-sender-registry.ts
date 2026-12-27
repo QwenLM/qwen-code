@@ -84,7 +84,7 @@ function currentSender(route?: SessionRoute): SessionSender | undefined {
  * by the bridge (read side, via {@link ClientMcpSenderRegistry.lookup}) and the
  * WS provider (write side).
  *
- * A WS name can be workspace-wide or shared by independent sessions, never
+ * A name can be workspace-wide or shared by independent sessions, never
  * both at once. Within a scope, workspace senders are last-writer-wins and
  * session replacements keep their predecessors until admission settles.
  *
@@ -154,6 +154,16 @@ export class ClientMcpSenderRegistry {
     return () => {
       if (--active.count === 0) this.inFlight.delete(serverName);
     };
+  }
+
+  reserveScope(serverName: string, sessionId?: string): () => void {
+    const release = this.tryReserveScope(serverName, sessionId);
+    if (!release) {
+      throw new Error(
+        `client MCP server '${serverName}' is already in use in another scope`,
+      );
+    }
+    return release;
   }
 
   setSession(
@@ -632,12 +642,7 @@ export function createClientMcpServerProvider(
       scope,
       onSessionClosed,
     ) {
-      const release = registry.tryReserveScope(serverName, scope?.sessionId);
-      if (!release) {
-        throw new Error(
-          `client MCP server '${serverName}' is already in use in another scope`,
-        );
-      }
+      const release = registry.reserveScope(serverName, scope?.sessionId);
       if (scope?.sessionId !== undefined) {
         return registerSessionScopedClientMcpServer(
           registry,

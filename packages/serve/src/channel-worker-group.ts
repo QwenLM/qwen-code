@@ -260,16 +260,20 @@ export function createChannelWorkerGroup(
         ? { heartbeatTimeoutMs: opts.shared.heartbeatTimeoutMs }
         : {}),
       registerChannelLoopMcp: async ({ sessionId, ownerId, sendMessage }) => {
-        runtime.clientMcpSenderRegistry.setSession(
+        const release = runtime.clientMcpSenderRegistry.reserveScope(
           CHANNEL_LOOP_MCP_SERVER_NAME,
           sessionId,
-          sendMessage,
-          ownerId,
-          undefined,
-          undefined,
-          { firstParty: true },
         );
         try {
+          runtime.clientMcpSenderRegistry.setSession(
+            CHANNEL_LOOP_MCP_SERVER_NAME,
+            sessionId,
+            sendMessage,
+            ownerId,
+            undefined,
+            undefined,
+            { firstParty: true },
+          );
           const config: ClientMcpOverWsRuntimeConfig = {
             type: 'sdk',
             [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: true,
@@ -316,6 +320,8 @@ export function createChannelWorkerGroup(
               .catch(() => {});
           }
           throw error;
+        } finally {
+          release();
         }
       },
       unregisterChannelLoopMcp: async (sessionId, ownerId) => {
@@ -328,6 +334,11 @@ export function createChannelWorkerGroup(
         ) {
           return;
         }
+        const release = runtime.clientMcpSenderRegistry.tryReserveScope(
+          CHANNEL_LOOP_MCP_SERVER_NAME,
+          sessionId,
+        );
+        if (!release) return;
         try {
           await runtime.bridge.removeSessionRuntimeMcpServer(
             sessionId,
@@ -337,6 +348,8 @@ export function createChannelWorkerGroup(
           );
         } catch (error) {
           if (!(error instanceof SessionNotFoundError)) throw error;
+        } finally {
+          release();
         }
       },
       ...(opts.onReady
