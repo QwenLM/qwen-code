@@ -989,8 +989,6 @@ interface SessionEntry {
    * `/model` (no bridge roundtrip) sees this false and IS promoted.
    */
   modelRoundtripInFlight?: boolean;
-  /** True when a timed-out model roundtrip may still report a late update. */
-  lateModelSwitch?: boolean;
   /** A2: true while the bridge drives an approval-mode roundtrip. */
   approvalModeRoundtripInFlight?: boolean;
   /** §2.3: cached model id, updated by every `publishModelSwitched` call. */
@@ -5063,7 +5061,7 @@ export function createSessionControlPlane(
           originator,
           subscriptionSignedOut,
         );
-        sessionEntry.modelBoundary.promoteModel(sessionEntry);
+        sessionEntry.modelBoundary.promoteModel(sessionEntry, modelId);
       },
       // A2: centralised approval_mode_changed publish on in-session mode
       // promotion. `previous` is read from the bridge state cache.
@@ -6504,7 +6502,7 @@ export function createSessionControlPlane(
         succeeded = true;
       } catch (err) {
         if (err instanceof BridgeTimeoutError) {
-          entry.modelBoundary.settleTimedOutSwitch(entry, held);
+          entry.modelBoundary.settleTimeout(entry, held, modelId);
         } else {
           entry.modelBoundary.settleSwitch(entry, held, true);
           entry.modelBoundary.drain(entry);
@@ -15960,7 +15958,6 @@ export function createSessionControlPlane(
             }
           }),
       );
-
       const refreshed = results.reduce(
         (sum, result) => sum + result.refreshed,
         0,
@@ -15976,10 +15973,8 @@ export function createSessionControlPlane(
           data: { ...data, refreshed, failed },
         });
       }
-
       return { refreshed, failed };
     },
-
     broadcastExtensionsChanged(data) {
       broadcastWorkspaceEvent({
         type: 'extensions_changed',
@@ -16057,6 +16052,7 @@ export function createSessionControlPlane(
       // `model_switch_failed`). Both depend on ACP exposing a cancel
       // signal for `unstable_setSessionModel`.
       const transportClosed = getTransportClosedReject(entry);
+      let modelCallStarted = false;
       const apply = async (track: (call: Promise<unknown>) => void) => {
         // A1: suppress the agent's current_model_update notification (this
         // path drives Session.setModel, which emits it) while the bridge
@@ -16074,6 +16070,7 @@ export function createSessionControlPlane(
         statusCache.invalidate(entry.events, 'context');
         try {
           const call = conn.unstable_setSessionModel(normalized);
+          modelCallStarted = true;
           track(call);
           const result = await raceLongLived(
             withTimeout(
@@ -16148,8 +16145,11 @@ export function createSessionControlPlane(
           entry.modelBoundary.settleSwitch(entry, held, true);
           entry.modelBoundary.drain(entry);
         } else {
-          if (err instanceof BridgeTimeoutError) entry.lateModelSwitch = true;
-          entry.modelBoundary.settleSwitch(entry, held, false, true);
+          if (err instanceof BridgeTimeoutError && modelCallStarted) {
+            entry.modelBoundary.settleTimeout(entry, held, req.modelId);
+          } else {
+            entry.modelBoundary.settleSwitch(entry, held, false, true);
+          }
           entry.events.publish({
             type: 'model_switch_failed',
             data: {
@@ -16219,7 +16219,7 @@ export function createSessionControlPlane(
         } catch (err) {
           if (isModelChange && !applied) {
             if (err instanceof BridgeTimeoutError) {
-              entry.modelBoundary.settleTimedOutSwitch(entry, held);
+              entry.modelBoundary.settleTimeout(entry, held, normalized.value);
             } else {
               entry.modelBoundary.settleSwitch(entry, held, true);
               entry.modelBoundary.drain(entry);

@@ -48,6 +48,17 @@ function readBoundary(
   };
 }
 
+function cancelledResult(result: unknown): boolean {
+  if (typeof result !== 'object' || result === null) return false;
+  const meta = (result as { _meta?: unknown })._meta;
+  return (
+    typeof meta === 'object' &&
+    meta !== null &&
+    (meta as { modelBoundaryCancelled?: unknown }).modelBoundaryCancelled ===
+      true
+  );
+}
+
 export function useQueuedModelConfirmation(
   connection: Pick<
     DaemonConnectionState,
@@ -73,6 +84,16 @@ export function useQueuedModelConfirmation(
     }
   }, []);
 
+  const cancelQueued = useCallback(
+    (sessionId: string | undefined, id: string) => {
+      const queued = queuedRef.current;
+      if (queued && queued.sessionId === sessionId && queued.id === id) {
+        clearQueued();
+      }
+    },
+    [clearQueued],
+  );
+
   const resolve = useCallback(
     (
       sessionId: string | undefined,
@@ -81,6 +102,9 @@ export function useQueuedModelConfirmation(
       modelId: string,
     ): boolean => {
       if (sessionId && selection?.cancelPending !== undefined) {
+        if (cancelledResult(result)) {
+          cancelQueued(sessionId, selection.cancelPending);
+        }
         return false;
       }
       const boundary = readBoundary(result);
@@ -109,7 +133,7 @@ export function useQueuedModelConfirmation(
       };
       return true;
     },
-    [clearQueued],
+    [cancelQueued, clearQueued],
   );
 
   useEffect(

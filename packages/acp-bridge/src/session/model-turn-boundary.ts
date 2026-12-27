@@ -29,7 +29,6 @@ export interface ModelTurnBoundaryOwner {
   promptActive: boolean;
   goalTurnActive?: boolean;
   backgroundTurn?: unknown;
-  lateModelSwitch?: boolean;
 }
 
 type Apply = () => Promise<SetSessionModelResponse>;
@@ -87,6 +86,7 @@ export class ModelTurnBoundary {
   private readonly epoch = randomUUID();
   private revision = 0;
   private readonly applying = new Set<Promise<void>>();
+  private readonly timedOutSwitchTargets = new Map<string, number>();
 
   snapshot() {
     const pending = this.pending;
@@ -264,14 +264,22 @@ export class ModelTurnBoundary {
       });
     const cancel = ModelTurnBoundary.cancelId(req);
     if (cancel !== undefined) {
+      let cancelled = false;
       if (this.pending && cancel === this.pending.id) {
         this.pending = undefined;
         this.publish(owner);
+        cancelled = true;
       } else if (this.takenPending?.id === cancel) {
         this.takenPending = undefined;
         this.notifyHeldSettled();
+        cancelled = true;
       }
-      return Promise.resolve({ _meta: { modelBoundary: this.snapshot() } });
+      return Promise.resolve({
+        _meta: {
+          modelBoundary: this.snapshot(),
+          ...(cancelled ? { modelBoundaryCancelled: true } : {}),
+        },
+      });
     }
     if (meta?.['modelAtTurnBoundary'] !== true) return apply();
     // A newer boundary request supersedes any intent held by an in-flight
@@ -383,18 +391,28 @@ export class ModelTurnBoundary {
     this.notifyHeldSettled();
   }
 
-  settleTimedOutSwitch(
+  settleTimeout(
     owner: ModelTurnBoundaryOwner,
     pending: ModelTurnBoundaryPending | undefined,
+    targetModelId?: unknown,
   ) {
-    owner.lateModelSwitch = true;
+    if (typeof targetModelId === 'string' && targetModelId.length > 0) {
+      this.timedOutSwitchTargets.set(
+        targetModelId,
+        (this.timedOutSwitchTargets.get(targetModelId) ?? 0) + 1,
+      );
+    }
     this.settleSwitch(owner, pending, false, true);
   }
 
-  promoteModel(owner: ModelTurnBoundaryOwner) {
-    if (owner.lateModelSwitch) {
-      owner.lateModelSwitch = false;
-      return;
+  promoteModel(owner: ModelTurnBoundaryOwner, modelId?: string) {
+    if (modelId) {
+      const count = this.timedOutSwitchTargets.get(modelId);
+      if (count !== undefined) {
+        if (count <= 1) this.timedOutSwitchTargets.delete(modelId);
+        else this.timedOutSwitchTargets.set(modelId, count - 1);
+        return;
+      }
     }
     this.clearPending(owner);
   }

@@ -509,6 +509,15 @@ describe('bridge session/set_model turn-boundary races', () => {
           const pendingId = (queued.state['modelBoundary'] as { id?: string })
             .id;
           expect(pendingId).toBeTruthy();
+          const abort = new AbortController();
+          const promotedSwitch = (async () => {
+            for await (const event of bridge.subscribeEvents(
+              session.sessionId,
+              { signal: abort.signal, lastEventId: 0 },
+            )) {
+              if (event.type === 'model_switched') return event;
+            }
+          })();
           await handle.agentConnection.extNotification(
             'qwen/notify/session/model-update',
             {
@@ -517,7 +526,11 @@ describe('bridge session/set_model turn-boundary races', () => {
               currentModelId: 'model-a',
             },
           );
-          await new Promise((resolve) => setTimeout(resolve, 10));
+          await expect(promotedSwitch).resolves.toMatchObject({
+            type: 'model_switched',
+            data: { modelId: 'model-a' },
+          });
+          abort.abort();
           const promoted = await bridge.getSessionContextStatus(
             session.sessionId,
           );
@@ -1279,7 +1292,7 @@ describe('bridge session/set_model turn-boundary races', () => {
       );
     });
 
-    it('publishes monotonic revisions and clears the id on cancel', () => {
+    it('publishes monotonic revisions and clears the id on cancel', async () => {
       const { boundary, owner, published } = setupLoggedBeta();
       expect(published).toHaveLength(1);
       expect(published[0]).toMatchObject({
@@ -1294,15 +1307,19 @@ describe('bridge session/set_model turn-boundary races', () => {
       });
       const epoch = published[0]!.data['epoch'];
       const id = published[0]!.data['id'] as string;
-      void boundary.select(
-        owner,
-        {
-          sessionId: 'session-1',
-          modelId: '',
-          _meta: { cancelPendingModel: id },
-        },
-        async () => ({}),
-      );
+      await expect(
+        boundary.select(
+          owner,
+          {
+            sessionId: 'session-1',
+            modelId: '',
+            _meta: { cancelPendingModel: id },
+          },
+          async () => ({}),
+        ),
+      ).resolves.toMatchObject({
+        _meta: { modelBoundaryCancelled: true },
+      });
       expect(published).toHaveLength(2);
       expect(published[1]).toMatchObject({
         type: 'model_pending_changed',

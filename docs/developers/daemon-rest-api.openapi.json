@@ -4839,7 +4839,11 @@
             "type": ["object", "null"],
             "additionalProperties": true,
             "properties": {
-              "modelBoundary": { "$ref": "#/components/schemas/ModelBoundary" }
+              "modelBoundary": { "$ref": "#/components/schemas/ModelBoundary" },
+              "modelBoundaryCancelled": {
+                "type": "boolean",
+                "description": "Present and true when a `cancelPendingModel` request matched and cleared a pending intent."
+              }
             }
           }
         },

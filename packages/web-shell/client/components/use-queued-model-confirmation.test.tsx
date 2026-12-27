@@ -24,7 +24,10 @@ const boundary = {
 };
 const queuedResult = { _meta: { modelBoundary: boundary } };
 const clearedResult = {
-  _meta: { modelBoundary: { sessionId: 'session-1', revision: 2 } },
+  _meta: {
+    modelBoundary: { sessionId: 'session-1', revision: 2 },
+    modelBoundaryCancelled: true,
+  },
 };
 const cancelSelection = { cancelPending: 'intent-1' };
 
@@ -82,7 +85,6 @@ describe('useQueuedModelConfirmation', () => {
     expect(
       result.current.resolve('session-1', cancelSelection, clearedResult, ''),
     ).toBe(false);
-    rerender({ conn: withBoundary(2, { currentModel: 'gamma' }) });
     rerender({ conn: withBoundary(3, { currentModel: 'beta' }) });
     expect(onConfirmed).not.toHaveBeenCalled();
   });
@@ -90,9 +92,9 @@ describe('useQueuedModelConfirmation', () => {
   it('ignores stale boundaries and confirms a cancel raced with apply', () => {
     const { result, rerender, onConfirmed, track } = setup();
     track();
-    expect(
-      result.current.resolve('session-1', cancelSelection, clearedResult, ''),
-    ).toBe(false);
+    expect(result.current.resolve('session-1', cancelSelection, {}, '')).toBe(
+      false,
+    );
     rerender({
       conn: connection({
         modelBoundary: {
@@ -105,6 +107,32 @@ describe('useQueuedModelConfirmation', () => {
     });
     rerender({ conn: withBoundary(2, { currentModel: 'beta' }) });
     expect(onConfirmed).toHaveBeenCalledExactlyOnceWith('beta');
+  });
+
+  it('drops a queued pick when the boundary epoch changes', () => {
+    const { rerender, onConfirmed, track } = setup();
+    track();
+    rerender({
+      conn: connection({
+        modelBoundary: {
+          sessionId: 'session-1',
+          epoch: 'epoch-2',
+          revision: 0,
+          id: 'intent-2',
+          modelId: 'gamma',
+        },
+      }),
+    });
+    rerender({ conn: withBoundary(2, { currentModel: 'beta' }) });
+    expect(onConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('drops a queued pick when the session changes', () => {
+    const { rerender, onConfirmed, track } = setup();
+    track();
+    rerender({ conn: connection({ sessionId: 'session-2' }) });
+    rerender({ conn: withBoundary(3, { currentModel: 'beta' }) });
+    expect(onConfirmed).not.toHaveBeenCalled();
   });
 
   it('confirms an immediate non-queued selection', () => {
