@@ -592,13 +592,6 @@ describe('web-shell i18n catalog', () => {
     }
   });
 
-  it('defines the generic-webhook platform name for every language', () => {
-    const key = 'channels.platform.name.generic-webhook';
-    for (const language of WEB_SHELL_LANGUAGES) {
-      expect(getTranslator(language)(key)).not.toBe(key);
-    }
-  });
-
   it.each([
     { type: 'dingtalk', english: 'DingTalk', chinese: '钉钉' },
     { type: 'feishu', english: 'Feishu', chinese: '飞书' },

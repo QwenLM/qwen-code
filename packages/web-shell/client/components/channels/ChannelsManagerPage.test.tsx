@@ -632,7 +632,6 @@ describe('ChannelsManagerPage', () => {
     const card = container.querySelector<HTMLButtonElement>(
       '[data-testid="channel-platform-dingtalk"]',
     )!;
-    card.focus();
     await act(async () => card.click());
     await vi.waitFor(() => {
       expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
