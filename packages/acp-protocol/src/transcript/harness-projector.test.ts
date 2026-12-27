@@ -876,4 +876,48 @@ describe('projectHarnessTranscript', () => {
     });
     expect(result.records[3]?.parentUuid).toBe('c-1');
   });
+
+  it('populates daemonPromptId on projected user turns from message uuid even when Harness internal promptId differs', () => {
+    const result = projectHarnessTranscript([
+      {
+        type: 'user',
+        uuid: 'prompt-from-message-id',
+        parentUuid: null,
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:00.000Z',
+        message: { role: 'user', content: 'First prompt' },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-1',
+        parentUuid: 'prompt-from-message-id',
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:01.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Reply' }],
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'daemon-prompt-2',
+        promptId: 'harness-internal-turn-uuid',
+        parentUuid: 'a-1',
+        sessionId: SESSION_ID,
+        cwd: '/repo',
+        timestamp: '2026-04-01T10:00:02.000Z',
+        message: { role: 'user', content: 'Second prompt' },
+      },
+    ]);
+
+    expect(result.records[0]?.type).toBe('user');
+    expect(result.records[0]?.daemonPromptId).toBe('prompt-from-message-id');
+    expect(result.records[1]?.type).toBe('assistant');
+    expect(result.records[1]?.daemonPromptId).toBeUndefined();
+    expect(result.records[2]?.type).toBe('user');
+    expect(result.records[2]?.daemonPromptId).toBe('daemon-prompt-2');
+    expect(result.records[2]?.promptId).toBe('harness-internal-turn-uuid');
+  });
 });

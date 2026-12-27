@@ -214,7 +214,7 @@ export const WORKSPACE_PRS_S2_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'workspacePrsS2.filter.attention': '需注意',
   'workspacePrsS2.filter.ready_to_merge': '可合併',
   'workspacePrsS2.filter.draft': '草稿',
-  'workspacePrsS2.filter.watching': '監看中',
+  'workspacePrsS2.filter.watching': '監視中',
   'workspacePrsS2.sortLabel': '排序方式',
   'workspacePrsS2.sort.attentionFirst': '需注意優先',
   'workspacePrsS2.sort.updated': '最近更新',
