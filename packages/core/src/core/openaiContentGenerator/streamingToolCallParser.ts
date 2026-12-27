@@ -6,6 +6,7 @@
 
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
+import { ToolNames, canonicalToolName } from '../../tools/tool-names.js';
 import { parseToolCallArguments } from '../tool-call-arguments.js';
 
 const debugLogger = createDebugLogger('STREAMING_TOOL_CALL_PARSER');
@@ -453,11 +454,23 @@ export class StreamingToolCallParser {
 
   /**
    * True when this call's buffered arguments did not arrive as a complete
-   * JSON object (cut short at stream end or repaired into shape).
+   * JSON object (cut short at stream end or repaired into shape). An empty
+   * buffer is normally a legal no-argument call, but for structured_output
+   * under a truncated response it means the payload never started.
    */
-  areToolCallArgumentsIncomplete(index: number): boolean {
+  areToolCallArgumentsIncomplete(
+    index: number,
+    structuredOutputTruncated = false,
+  ): boolean {
     const buffer = this.buffers.get(index);
-    if (!buffer?.trim()) return false;
+    if (!buffer?.trim()) {
+      const name = this.toolCallMeta.get(index)?.name;
+      return (
+        structuredOutputTruncated &&
+        name !== undefined &&
+        canonicalToolName(name) === ToolNames.STRUCTURED_OUTPUT
+      );
+    }
     return !parseToolCallArguments(buffer).ok;
   }
 

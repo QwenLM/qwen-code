@@ -110,6 +110,26 @@ describe('truncated tool-call per-call markers', () => {
     expect(toolCallArgumentsWereIncomplete(truncated!)).toBe(true);
   });
 
+  it('marks an empty structured_output buffer incomplete only when truncated', () => {
+    const call = {
+      index: 0,
+      id: 'call_empty_structured',
+      name: 'structured_output',
+      arguments: '',
+    };
+    const truncated = streamToolCalls([call], 'length').functionCalls?.find(
+      (candidate) => candidate.id === call.id,
+    );
+    expect(truncated?.args).toEqual({});
+    expect(toolCallArgumentsWereIncomplete(truncated!)).toBe(true);
+
+    const complete = streamToolCalls([call], 'stop').functionCalls?.find(
+      (candidate) => candidate.id === call.id,
+    );
+    expect(complete?.args).toEqual({});
+    expect(toolCallArgumentsWereIncomplete(complete!)).toBe(false);
+  });
+
   it('marks only the unterminated call when usage disproves a token cut', () => {
     const result = streamToolCalls(
       [

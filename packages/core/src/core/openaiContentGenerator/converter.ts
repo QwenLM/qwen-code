@@ -2324,7 +2324,12 @@ export function convertOpenAIChunkToLlm(
           };
           // Record per-call incompleteness so a complete sibling in the same
           // truncated or repaired response keeps its own clean verdict.
-          if (toolCallParser.areToolCallArgumentsIncomplete(toolCall.index)) {
+          if (
+            toolCallParser.areToolCallArgumentsIncomplete(
+              toolCall.index,
+              choice.finish_reason === 'length',
+            )
+          ) {
             markToolCallArgumentsIncomplete([{ functionCall }]);
           }
           parts.push({

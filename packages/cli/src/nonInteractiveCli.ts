@@ -2053,9 +2053,11 @@ export async function runNonInteractive(
       // so keep the supplying drain turn's finish reason alongside the payload.
       let structuredSubmissionTruncated = false;
       // Set when the scheduler rejects a structured_output submission as
-      // truncated; keeps the headless run on the max_tokens terminal envelope
-      // instead of falling through to structured_output_missing.
+      // truncated; cleared when a later submission is accepted. Keeps the
+      // headless run on the max_tokens terminal envelope if no valid submission
+      // is recovered, instead of falling through to structured_output_missing.
       let structuredOutputRejectedForTruncation = false;
+      let structuredOutputTruncationRejections = 0;
       let truncationError: string | undefined;
       // Captures the first ~200 chars of model-emitted plain text across
       // turns. Used only to enrich the --json-schema "produced plain
@@ -2065,6 +2067,7 @@ export async function runNonInteractive(
       let foregroundRoundText = '';
       let drainRoundText = '';
       const truncationMessage = 'Response truncated due to token limits.';
+      const MAX_STRUCTURED_OUTPUT_TRUNCATION_REJECTIONS = 3;
       const PLAIN_TEXT_PREVIEW_LIMIT = 200;
       let loopDetected = false;
       let terminalReason: string | undefined;
@@ -2627,6 +2630,9 @@ export async function runNonInteractive(
                 !response.error
               ) {
                 structuredSubmission = request.args;
+                structuredOutputRejectedForTruncation = false;
+                structuredOutputTruncationRejections = 0;
+                structuredSubmissionTruncated = false;
                 return true;
               }
               if (
@@ -2634,9 +2640,18 @@ export async function runNonInteractive(
                 response.error &&
                 response.errorType === ToolErrorType.OUTPUT_TRUNCATED
               ) {
+                structuredOutputTruncationRejections += 1;
                 structuredOutputRejectedForTruncation = true;
-                truncationError = truncationMessage;
-                return true;
+                if (
+                  structuredOutputTruncationRejections >=
+                  MAX_STRUCTURED_OUTPUT_TRUNCATION_REJECTIONS
+                ) {
+                  return true;
+                }
+                // Keep the run alive so the model receives the scheduler's
+                // retry guidance; a later valid submission can still recover.
+                // If none does, the flag keeps the max_tokens terminal envelope.
+                return false;
               }
               return false;
             },
@@ -3464,7 +3479,12 @@ export async function runNonInteractive(
           // returning whatever free-form summary the adapter collected.
           // Returning a non-zero exit code (rather than throwing) avoids
           // the outer catch re-emitting the result a second time.
-          let errorMessage = truncationError;
+          const effectiveTruncationError =
+            truncationError ??
+            (structuredOutputRejectedForTruncation
+              ? truncationMessage
+              : undefined);
+          let errorMessage = effectiveTruncationError;
           if (errorMessage === undefined && config.getJsonSchema()) {
             // Enrich the static contract message with diagnostic context:
             // turn count (how many tries the model got) + a preview of
@@ -3500,14 +3520,16 @@ export async function runNonInteractive(
           await emitResult({
             isError: errorMessage !== undefined,
             terminalReason:
-              truncationError !== undefined ? 'max_tokens' : terminalReason,
+              effectiveTruncationError !== undefined
+                ? 'max_tokens'
+                : terminalReason,
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
             errorMessage,
             ...(lastDrainReplyTruncated ? { summary: lastCompleteReply } : {}),
             ...(!config.getJsonSchema() &&
-            truncationError &&
+            effectiveTruncationError &&
             foregroundRoundText
               ? { partialText: foregroundRoundText }
               : {}),

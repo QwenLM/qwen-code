@@ -14,6 +14,7 @@ import { toolCallArgumentsWereIncomplete } from '../incomplete-tool-call-args.js
 import { normalizeModelToolCallIds } from '../toolCallIdUtils.js';
 import { LlmEventType, Turn } from '../turn.js';
 import { StreamEventType, type LlmChat } from '../llm-chat.js';
+import type { ResponsesApiOutputItem } from './types.js';
 
 describe('streaming tool dispatch boundary marker on response.output_item.done', () => {
   it('marks cleanly parsed function_call items as streaming-ready and preserves the marker across normalizeModelToolCallIds', () => {
@@ -126,6 +127,42 @@ describe('streaming tool dispatch boundary marker on response.output_item.done',
         toolCallArgumentsWereIncomplete(fc!),
         `${c.label} incomplete-arguments marker`,
       ).toBe(c.incomplete);
+    }
+  });
+
+  it('tolerates function_call items with omitted or null arguments', () => {
+    const items = [
+      {
+        type: 'function_call',
+        id: 'fc_omitted',
+        call_id: 'call_1',
+        name: 'read_file',
+      },
+      {
+        type: 'function_call',
+        id: 'fc_null',
+        call_id: 'call_1',
+        name: 'read_file',
+        arguments: null,
+      },
+    ];
+    for (const item of items) {
+      const state = new ResponsesStreamState();
+      const resp = convertResponsesEventToGemini(
+        {
+          event: 'response.output_item.done',
+          data: {
+            output_index: 0,
+            item: item as unknown as ResponsesApiOutputItem,
+          },
+        },
+        'gpt-5',
+        state,
+      );
+      const fc = resp?.candidates?.[0]?.content?.parts?.[0]?.functionCall;
+      expect(fc).toEqual({ id: 'call_1', name: 'read_file', args: {} });
+      expect(isFunctionCallStreamingReady(fc)).toBe(false);
+      expect(toolCallArgumentsWereIncomplete(fc!)).toBe(false);
     }
   });
 

@@ -270,6 +270,26 @@ describe('CoreToolScheduler truncated structured_output protection', () => {
     expect(completedCall.status).toBe('success');
   });
 
+  it('rejects a truncated structured_output call with empty arguments even without a marker', async () => {
+    const tool = new SyntheticOutputTool({
+      type: 'object',
+      properties: { summary: { type: 'string' } },
+    });
+    const completedCall = await completeTruncationCall(
+      tool,
+      {},
+      'prompt-id-structured-empty-under-max-tokens',
+      true,
+    );
+    expectStatus(completedCall, 'error');
+    expect(completedCall.response.errorType).toBe(
+      ToolErrorType.OUTPUT_TRUNCATED,
+    );
+    expect(completedCall.response.error?.message).toContain(
+      'truncated due to max_tokens limit',
+    );
+  });
+
   it('allows a complete structured_output call when no truncation was flagged', async () => {
     const completedCall = await completeTruncationCall(
       structuredOutputTool(),
