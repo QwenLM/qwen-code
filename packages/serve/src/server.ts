@@ -29,7 +29,10 @@ import {
 } from './server/lazy-route.js';
 import type { mountHostedHarnessSubsystem as MountHostedHarnessSubsystemFn } from './hosted-harness-mount.js';
 import type { DaemonStatusProvider } from '@qwen-code/acp-bridge';
-import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import {
+  createIdleWorkspaceMcpStatus,
+  SERVE_CONTROL_EXT_METHODS,
+} from '@qwen-code/acp-bridge/status';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { supportsLocalExtensionTurnStore } from '@qwen-code/qwen-code-core/extension/turn-readers.js';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
@@ -47,6 +50,7 @@ import type {
   DaemonTurnTimingSummary,
 } from './daemon-status.js';
 import { resolveSseAdmissionCaps } from './daemon-status.js';
+import { isAcpMethodNotFoundError } from './server/acp-method-not-found.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import type {
   ChannelWorkerSnapshot,
@@ -327,6 +331,7 @@ import {
   type ServeHealthMonitorDeps,
 } from './server/health-monitors.js';
 import {
+  fallbackOnAcpMethodNotFound,
   sendBridgeError as sendBridgeErrorResponse,
   sendPermissionVoteError as sendPermissionVoteErrorResponse,
   type SendBridgeError,
@@ -419,6 +424,7 @@ import {
   registerWorkspaceGitRoutes,
   registerWorkspaceQualifiedGitRoutes,
 } from './routes/workspace-git.js';
+import { registerWorkspaceQualifiedGitConflictPreflightRoutes } from './routes/workspace-git-conflict-preflight.js';
 import {
   registerWorkspaceGitDiffRoutes,
   registerWorkspaceQualifiedGitDiffRoutes,
@@ -656,6 +662,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
   inboxAgentAdapters?: InboxAgentAdapters;
   managedLocalWeb?: ManagedLocalWebOptions;
+  disableChannels?: boolean;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
   restartForUpdate?: (launcher: string) => Promise<void>;
@@ -1428,11 +1435,15 @@ export function createServeApp(
       reloadAvailable:
         deps.workspace !== undefined || injectedWorkspaceRegistry !== undefined,
       channelControlAvailable:
+        deps.disableChannels !== true &&
         deps.getChannelWorkerControl !== undefined &&
         deps.setChannelWorkerSelection !== undefined &&
         deps.stopChannelWorker !== undefined,
-      channelManagementAvailable: deps.channelManagementService !== undefined,
+      channelManagementAvailable:
+        deps.disableChannels !== true &&
+        deps.channelManagementService !== undefined,
       channelReloadAvailable: () => {
+        if (deps.disableChannels === true) return false;
         if (deps.reloadChannelWorker === undefined) return false;
         const control = deps.getChannelWorkerControl?.();
         if (control) {
@@ -1966,23 +1977,20 @@ export function createServeApp(
   const primaryRouteFileSystemFactory = createLiveWorkspaceDelegate(
     () => workspaceRegistry.primary.routeFileSystemFactory,
   );
-  const loadLiveSettings = () =>
+  const loadDaemonSettings = () =>
     loadSettings(primaryBoundWorkspace, {
       skipLoadEnvironment: true,
       skipWorkspaceSettings: true,
       workspaceTrusted: false,
-    }).merged;
+    });
+  const loadLiveSettings = () => loadDaemonSettings().merged;
   const readRestrictedModelSettings = createRestrictedModelSettingsReader(
     primaryBoundWorkspace,
     deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
   );
   const loadedSettingsAtBoot = (() => {
     try {
-      return loadSettings(primaryBoundWorkspace, {
-        skipLoadEnvironment: true,
-        skipWorkspaceSettings: true,
-        workspaceTrusted: false,
-      });
+      return loadDaemonSettings();
     } catch {
       return undefined;
     }
@@ -3314,7 +3322,7 @@ export function createServeApp(
       strictGate: mutate({ strict: true }),
       registry: workspaceRegistry,
       config: () => {
-        const live = loadLiveSettings();
+        const { merged: live, user } = loadDaemonSettings();
         const { modelProviders, providerProtocol, fastModel } = live;
         const env = deps.modelSelectionBaseEnv ?? daemonEnvAtBoot;
         return {
@@ -3322,6 +3330,7 @@ export function createServeApp(
           providerProtocol,
           ...(typeof fastModel === 'string' ? { fastModel } : {}),
           env,
+          inboxHttpModelBaseUrls: user?.settings?.serve?.inboxHttpModelBaseUrls,
           restrictedModelFingerprint: restrictedModelFingerprint(live, env),
         };
       },
@@ -3633,6 +3642,10 @@ export function createServeApp(
     gitState: workspaceGitState,
     sendBridgeError,
     daemonEnv: daemonEnvAtBoot,
+  });
+  registerWorkspaceQualifiedGitConflictPreflightRoutes(app, {
+    workspaceRegistry,
+    sendBridgeError,
   });
   registerWorkspaceLocalOpenRoutes(app, {
     localFileOpenAvailable,
@@ -4068,6 +4081,7 @@ export function createServeApp(
           : [workspaceRegistry.primary]
         ).filter((runtime) => !runtime.routeFileSystemFactory.sshWorkspace),
       updateSiblingSessionWorkflows: async () => {
+        let requiresRestart = false;
         for (const runtime of workspaceRegistry.listAll()) {
           if (runtime.primary) continue;
           try {
@@ -4087,6 +4101,10 @@ export function createServeApp(
               ),
             );
           } catch (err) {
+            if (isAcpMethodNotFoundError(err)) {
+              requiresRestart = true;
+              continue;
+            }
             // A draining or dead sibling must not fail the write; its
             // sessions converge on daemon restart (no production caller
             // re-triggers workspaceReload on sibling runtimes).
@@ -4097,6 +4115,7 @@ export function createServeApp(
             );
           }
         }
+        return requiresRestart ? { requiresRestart: true } : undefined;
       },
       broadcastSettingsChanged,
       parseAndValidateClientId: (req, res) =>
@@ -4269,7 +4288,10 @@ export function createServeApp(
         captureGenerationAssertion: capturePrimaryGenerationAssertion,
         getMcpServers: async () => {
           const ctx = buildWorkspaceCtx('POST /session/:id/a2ui-action');
-          const status = await primaryWorkspace.getWorkspaceMcpStatus(ctx);
+          const status = await fallbackOnAcpMethodNotFound(
+            () => primaryWorkspace.getWorkspaceMcpStatus(ctx),
+            () => createIdleWorkspaceMcpStatus(primaryBoundWorkspace),
+          );
           return (status.servers ?? []) as Array<{
             name: string;
             mcpStatus?: string;
@@ -4735,12 +4757,20 @@ export function createServeApp(
     bridge: primaryBridge,
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
+    readPersistedGoal: (sessionId) =>
+      createWorkspaceRuntimeSessionService(
+        workspaceRegistry.primary,
+      ).readPersistedSessionGoal(sessionId),
   });
   // The qualified listing lets a multi-workspace Web Shell aggregate every
   // registered project's goals, not just the primary's.
   registerWorkspaceQualifiedGoalsRoutes(app, {
     workspaceRegistry,
     conversationRuntimeActivity,
+    readPersistedGoal: (runtime, sessionId) =>
+      createWorkspaceRuntimeSessionService(runtime).readPersistedSessionGoal(
+        sessionId,
+      ),
   });
   registerPromptLinksRoutes(app, { store: promptLinkStore, mutate, safeBody });
 

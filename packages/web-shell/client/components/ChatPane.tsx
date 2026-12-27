@@ -201,7 +201,7 @@ import { startsWithShellBang } from './composer/shell-mode-input';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
-import { SessionRecoveryBanner } from './SessionRecoveryBanner';
+import { useSessionRecovery } from './SessionRecoveryBanner';
 import { buildRecoveryModels } from './recoveryModels';
 import { ComposerStatusStack } from './ComposerStatusStack';
 import {
@@ -893,6 +893,7 @@ export function ChatPane({
       isGoalGateBlocked({
         sessionId: connectionRef.current.sessionId,
         goalState: connectionRef.current.goalState,
+        goalReadOnly: connectionRef.current.goalReadOnly,
       }),
     onBlocked: () => {
       onImageIngestionNotice?.('warning', t('queue.commandBlocked'));
@@ -1176,7 +1177,11 @@ export function ChatPane({
       goalControlOwnerRef.current = { opId, sessionId: busySessionId };
       setGoalControlBusy(true);
       try {
-        const snapshot = (await actions.getGoal()).snapshot;
+        const goalResponse = await actions.getGoal();
+        if (goalResponse.readOnly) {
+          throw new Error(t('goals.error.goalUnavailable'));
+        }
+        const snapshot = goalResponse.snapshot;
         const goal = snapshot.goal;
         if (
           (action === 'replace' || action === 'edit') &&
@@ -1617,6 +1622,7 @@ export function ChatPane({
         isGoalGateBlocked({
           sessionId: connection.sessionId,
           goalState: connection.goalState,
+          goalReadOnly: connection.goalReadOnly,
         });
       if (commandBlockedByGoal) return false;
       if (
@@ -1788,6 +1794,7 @@ export function ChatPane({
                 isGoalGateBlocked({
                   sessionId: current.sessionId,
                   goalState: current.goalState,
+                  goalReadOnly: current.goalReadOnly,
                 })
               )
                 return;
@@ -1837,6 +1844,7 @@ export function ChatPane({
       sessionOwnerGuard,
       catalogOwnerCwd,
       clearFollowup,
+      connection.goalReadOnly,
       connection.goalState,
       connection.loadingTranscript,
       connection.sessionId,
@@ -2383,6 +2391,12 @@ export function ChatPane({
       workspace.client,
     ],
   );
+  const sessionRecovery = useSessionRecovery({
+    t,
+    recoveryModels,
+    recoveryLock,
+    blocked: readOnly || approvalActive || sessionHasActivePrompt,
+  });
   const handleSelectMode = useCallback(
     (modeId: string) => {
       if (
@@ -2456,7 +2470,7 @@ export function ChatPane({
       const model = connectionRef.current.currentModel;
       try {
         await actions.setReasoningEffort(value, {
-          persistIfUnset:
+          persistModelPreference:
             connectionRef.current.sessionContext?.kind !== 'standalone',
         });
         return (
@@ -3159,6 +3173,7 @@ export function ChatPane({
                                   ? {
                                       snapshot: liveGoalSnapshot,
                                       busy: goalControlBusy,
+                                      readOnly: connection.goalReadOnly,
                                       onEdit: () => {
                                         setGoalEditError(null);
                                         setGoalEditOpen(true);
@@ -3180,15 +3195,7 @@ export function ChatPane({
                             !queuedPrompts.length &&
                             !connection.context?.recovery?.canContinue &&
                             renderTurnRecovery?.(recoveryModels, blocks)}
-                          <SessionRecoveryBanner
-                            recoveryModels={recoveryModels}
-                            recoveryLock={recoveryLock}
-                            blocked={
-                              readOnly ||
-                              approvalActive ||
-                              sessionHasActivePrompt
-                            }
-                          />
+                          {sessionRecovery?.banner}
                         </>
                       }
                       tableComposer={
@@ -3219,6 +3226,7 @@ export function ChatPane({
                       composerRef={editorRef}
                       onComposerSubmit={handleSubmit}
                       composerProps={{
+                        continueAction: sessionRecovery?.continueAction,
                         sessionId: connection.sessionId,
                         shellModeEnabled: shellCommandEnabled,
                         oneShotShellMode: true,

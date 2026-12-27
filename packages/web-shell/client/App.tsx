@@ -95,6 +95,12 @@ import {
   usePrSuggestionFillHost,
   useStatusTail,
 } from './components/status-actions/StatusTail';
+import {
+  buildPrSuggestionPrecompressInput,
+  createWorkspaceConflictPreflightFetcher,
+  hasModelSwitchSinceLastTurn,
+} from './components/status-actions/pr-suggestion-runtime';
+import { createPrSubmit } from './components/status-actions/pr-suggestion-submit';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
@@ -172,6 +178,7 @@ import type {
 
 import {
   CANCELLED_TURN_SETTLE_TIMEOUT_MS,
+  retryOwnerMatchesCurrent,
   settlesCancelledPrompt,
   type CancelledPromptTakeBack,
   type CancelledRetryOwner,
@@ -373,7 +380,7 @@ import {
   buildComposerCompressionStripProps,
   hasComposerSubmissionAttachments,
 } from './components/composer/composer-compression-strip-policy';
-import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
+import { useSessionRecovery } from './components/SessionRecoveryBanner';
 import { withModelRetry } from './components/TurnModelSwitch';
 import { buildRecoveryModels } from './components/recoveryModels';
 import { SessionLimitBanner } from './components/SessionLimitBanner';
@@ -415,9 +422,10 @@ import {
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
 import {
-  SessionPrHeaderStatus,
+  renderSessionPrHeaderStatus,
   useHeaderPrSession,
 } from './components/SessionPrHeaderStatus';
+import { PrDiscussionProvider } from './components/pr/PrDiscussionContext';
 import {
   PrConsoleOpenerContext,
   type PrConsoleOpenRequest,
@@ -715,6 +723,11 @@ import { DeleteSessionDialog } from './components/dialogs/DeleteSessionDialog';
 import { ReleaseSessionDialog } from './components/dialogs/ReleaseSessionDialog';
 import { AddWorkspaceDialog } from './components/dialogs/AddWorkspaceDialog';
 import { WorkspaceExecutionSelect } from './components/workspaces/WorkspaceExecutionSelect';
+import { PersonalWorkerCatalogContext } from './components/managed/compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  AppPersonalWorkerBindDialog,
+  useAppPersonalWorkerBridge,
+} from './components/managed/compute-nodes/AppPersonalWorkerBridge';
 import { WorkspaceAddStatusDialog } from './components/dialogs/WorkspaceAddStatusDialog';
 import { StandaloneContext } from './config/standalone';
 import { PromptLinkFeature } from './components/PromptLinkFeature';
@@ -777,6 +790,7 @@ import {
   mobileDrawerKeepsEscape,
 } from './components/sidebar/sidebar-drawer-overlays';
 import {
+  daemonWorkspacePresentation,
   isAgentCollaborationEnabledForWorkspace,
   workspaceLabel,
   disambiguateWorkspaceLabels,
@@ -853,6 +867,7 @@ import {
   type getTranslator,
   isRtlLanguage,
   languageDirection,
+  browserLanguage,
   languageSettingToWebShellLanguage,
   languageLabel,
   normalizeLanguage,
@@ -1127,22 +1142,6 @@ interface OptimisticUserMessage {
   identity: TranscriptUserMessageIdentity;
   previousIdentity?: TranscriptUserMessageIdentity;
   owner: CancelledRetryOwner;
-}
-
-function retryOwnerMatchesCurrent(
-  owner: CancelledRetryOwner,
-  sessionId: string | undefined,
-  workspaceCwd: string | undefined,
-  sourceVersion: number,
-): boolean {
-  const workspaceMatches =
-    (owner.workspaceCwd !== undefined && owner.workspaceCwd === workspaceCwd) ||
-    owner.snapshot.isCurrent();
-  return (
-    owner.sessionId === sessionId &&
-    owner.sourceVersion === sourceVersion &&
-    workspaceMatches
-  );
 }
 
 interface CancelledRetryEntry {
@@ -1722,6 +1721,7 @@ export interface WebShellProps extends ThemePresetOptions {
   fileUploadDirectory?: string;
   /** Additional @ mention categories shown alongside built-in files/extensions. */
   atProviders?: readonly WebShellAtProvider[];
+  assetProvider?: WebShellCustomization['assetProvider'];
   /** Icon URLs for custom composer tag kinds used by @ mention chips. */
   composerTagIcons?: WebShellComposerTagIconMap;
   /** Custom renderer for the tool-card header content after the status icon and tool name. */
@@ -1914,7 +1914,6 @@ function getStandaloneRecoverySessionId(
 type PendingReasoningIntent = {
   modelId: string;
   value: ReasoningSelection;
-  fromToggle?: true;
 };
 
 const emptyComposerApi: WebShellComposerApi = {
@@ -3069,9 +3068,8 @@ function areSessionIdsEqual(
 function getInitialLanguage(): WebShellLanguage {
   if (typeof window === 'undefined') return 'en';
   const params = new URLSearchParams(window.location.search);
-  return normalizeLanguage(
-    params.get('language') ?? params.get('lang') ?? navigator.language,
-  );
+  const explicit = params.get('language') ?? params.get('lang');
+  return explicit ? normalizeLanguage(explicit) : browserLanguage();
 }
 
 function cockpitViewRequested(): boolean {
@@ -3716,6 +3714,7 @@ export function App({
   onSlashCommand,
   builtinAtProviders,
   atProviders,
+  assetProvider,
   composerTagIcons,
   fileUploadEnabled,
   fileUploadDirectory,
@@ -4174,6 +4173,7 @@ export function App({
       composerGlowEnabled,
       builtinAtProviders,
       atProviders,
+      assetProvider,
       renderToolHeaderExtra,
       alignManagedChatWithHost,
       showManagedSessionHeader,
@@ -4221,6 +4221,7 @@ export function App({
       composerGlowEnabled,
       builtinAtProviders,
       atProviders,
+      assetProvider,
       renderToolHeaderExtra,
       alignManagedChatWithHost,
       showManagedSessionHeader,
@@ -4322,6 +4323,16 @@ export function App({
   }, []);
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
+  const personalWorkerBridge = useAppPersonalWorkerBridge({
+    managedAgentProvider,
+    managedProviderKey,
+    workspaceBaseUrl: workspace.baseUrl,
+    workspaceToken: workspace.token,
+    workspaceClient: workspace.client,
+    managedWorkspaces: managedWorkspaceCatalog?.workspaces,
+    selectedLanguage,
+    managedModeLabel: t('managed.managedMode'),
+  });
   const imageProxyConfig = useMergedImageProxyConfig(
     workspace.baseUrl,
     workspace.token,
@@ -4586,49 +4597,47 @@ export function App({
       workspaces.some((entry) => entry.kind === 'live' && entry.cwd === cwd),
     [workspaces],
   );
-  const composerWorkspacesRef = useRef<
-    | Array<{
-        id: string;
-        cwd: string;
-        label: string;
-        primary: boolean;
-        trusted: boolean;
-        hostOrigin?: string;
-      }>
-    | undefined
-  >(undefined);
-  const nextComposerWorkspaces = !lockedWorkspaceCwd
-    ? [
-        ...ordinaryWorkspaces.map((entry) => ({
-          id: entry.id,
-          cwd: entry.cwd,
-          label: managedAgentProvider
-            ? `${workspaceLabel(entry)} · ${t('managed.localMode')}`
-            : workspaceLabel(entry),
-          primary: entry.primary,
-          trusted: entry.trusted,
-          hostOrigin: focusedHostOrigin,
-        })),
-        // Fan-out hosts offer their own live workspaces in the same picker
-        // (#13727); composite ids keep a cwd that exists on two hosts one
-        // selectable option each — selection routes through the hosted
-        // callback with the option's hostOrigin.
-        ...fanoutOrigins.flatMap((origin) =>
-          (workspacesByOrigin.get(origin) ?? [])
-            .filter((entry) => entry.kind !== 'live')
-            .map((entry) => ({
-              id: `${origin}${entry.id}`,
-              cwd: entry.cwd,
-              label: managedAgentProvider
-                ? `${workspaceLabel(entry)} · ${t('managed.localMode')}`
-                : workspaceLabel(entry),
-              primary: entry.primary,
-              trusted: entry.trusted,
-              hostOrigin: origin,
-            })),
-        ),
-      ]
+  const composerWorkspacesRef = useRef<WorkspaceSelectorOption[] | undefined>(
+    undefined,
+  );
+  const localModeLabel = managedAgentProvider
+    ? t('managed.localMode')
     : undefined;
+  const nextComposerWorkspaces: WorkspaceSelectorOption[] | undefined =
+    !lockedWorkspaceCwd
+      ? [
+          ...ordinaryWorkspaces.map((entry) => ({
+            id: entry.id,
+            cwd: entry.cwd,
+            ...daemonWorkspacePresentation(
+              entry,
+              localModeLabel,
+              focusedHostOrigin === window.location.origin
+                ? personalWorkerBridge.localExecutionBadge
+                : undefined,
+            ),
+            primary: entry.primary,
+            trusted: entry.trusted,
+            hostOrigin: focusedHostOrigin,
+          })),
+          // Fan-out hosts offer their own live workspaces in the same picker
+          // (#13727); composite ids keep a cwd that exists on two hosts one
+          // selectable option each — selection routes through the hosted
+          // callback with the option's hostOrigin.
+          ...fanoutOrigins.flatMap((origin) =>
+            (workspacesByOrigin.get(origin) ?? [])
+              .filter((entry) => entry.kind !== 'live')
+              .map((entry) => ({
+                id: `${origin}${entry.id}`,
+                cwd: entry.cwd,
+                ...daemonWorkspacePresentation(entry, localModeLabel),
+                primary: entry.primary,
+                trusted: entry.trusted,
+                hostOrigin: origin,
+              })),
+          ),
+        ]
+      : undefined;
   const currentComposerWorkspaces = composerWorkspacesRef.current;
   if (
     currentComposerWorkspaces?.length !== nextComposerWorkspaces?.length ||
@@ -4641,7 +4650,9 @@ export function App({
         current.label !== next.label ||
         current.primary !== next.primary ||
         current.trusted !== next.trusted ||
-        current.hostOrigin !== next.hostOrigin
+        current.hostOrigin !== next.hostOrigin ||
+        current.tooltip !== next.tooltip ||
+        current.executionBadge !== next.executionBadge
       );
     })
   ) {
@@ -9805,6 +9816,7 @@ export function App({
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
   const isTouchComposer = useIsTouchComposer();
   const composerTextRef = useRef('');
+  const suppressSessionSuggestionRef = useRef(false);
   const followupListSyncRef = useRef<(text: string) => void>(() => {});
   const [composerShellMode, setComposerShellMode] = useState(false);
   const [hasComposerText, setHasComposerText] = useState(false);
@@ -11060,6 +11072,9 @@ export function App({
               return;
             if (status.sessionId !== sessionId)
               throw new Error('Skills belong to another session');
+            if (status.unavailable) {
+              return false as const;
+            }
             const sessionSkills = availableSessionSkillInfos(
               status.availableSkills,
               mapSupportedCommands(status).commands,
@@ -13495,26 +13510,9 @@ export function App({
   connectionRef.current = connection;
   const selectWelcomeModel = useCallback(
     (modelId: string) => {
-      const models = connectionRef.current.models;
-      const reasoningIntent = pendingReasoningIntentRef.current;
-      const sourceReasoningIntent =
-        reasoningIntent?.modelId === currentModelRef.current
-          ? reasoningIntent
-          : undefined;
-      const reasoningPreview = models?.find(
-        (model) => model.id === modelId,
-      )?.reasoningPreview;
-      const keepReasoningIntent =
-        sourceReasoningIntent &&
-        reasoningPreview &&
-        reasoningPreviewSupports(reasoningPreview, sourceReasoningIntent.value);
-      setPendingReasoningIntent(
-        sourceReasoningIntent?.fromToggle && modelId !== currentModelRef.current
-          ? undefined
-          : sourceReasoningIntent && keepReasoningIntent
-            ? { ...sourceReasoningIntent, modelId }
-            : undefined,
-      );
+      if (modelId !== currentModelRef.current) {
+        setPendingReasoningIntent(undefined);
+      }
       setPendingModel(modelId);
       explicitWelcomeSelection.current = modelId;
     },
@@ -14038,6 +14036,8 @@ export function App({
                 'session_startup_config',
               ),
             reasoningEffort: policyDecision.effectiveReasoningEffort,
+            persistWelcomeReasoning:
+              reasoningEffort !== undefined && !subscriptionDraftModel,
             modeId,
             planMode,
             workspaceCwd: targetWorkspaceCwd,
@@ -14248,6 +14248,8 @@ export function App({
     connectionRef,
     ensureComposerSessionRef,
   );
+  const assetProviderRef = useRef(assetProvider);
+  assetProviderRef.current = assetProvider;
   const onSubmitBeforeRef = useRef(onSubmitBefore);
   onSubmitBeforeRef.current = onSubmitBefore;
   const prepareSubmitRef = useRef(prepareSubmit);
@@ -14625,6 +14627,7 @@ export function App({
         skipPrepareSubmit?: boolean;
         skipSubmitBefore?: boolean;
         submittedPrompt?: string;
+        assetReference?: boolean;
         suppressInputHistory?: boolean;
         extraBlocks?: readonly PromptContentBlock[];
         inputAnnotations?: DaemonInputAnnotation[];
@@ -14710,6 +14713,7 @@ export function App({
       );
       const admissionSource = {
         owner: sessionOwnerGuard.capture(),
+        assetProvider: assetProviderRef.current,
         sessionId: connectionRef.current.sessionId,
         workspaceCwd: getComposerWorkspaceCwd(),
         sourceVersion: composerSourceVersionRef.current,
@@ -14751,6 +14755,8 @@ export function App({
       };
       const admissionSourceIsCurrent = (allocatedSessionId?: string) =>
         admissionOwnerIsCurrent(allocatedSessionId) &&
+        (!opts?.assetReference ||
+          assetProviderRef.current === admissionSource.assetProvider) &&
         (opts?.isCurrent?.() ?? true) &&
         !sessionWriteBlockedRef.current &&
         sessionWriteBlockGenerationRef.current ===
@@ -15095,7 +15101,8 @@ export function App({
           !preserveComposer &&
           !opts?.retry &&
           opts?.optimisticUserMessage !== false &&
-          !isSlashPreparedSubmit
+          !isSlashPreparedSubmit &&
+          !opts?.assetReference
         ) {
           lastSubmittedPromptRef.current = preparedPrompt;
           lastSubmittedImagesRef.current = images;
@@ -15128,7 +15135,7 @@ export function App({
           !preserveComposer &&
           !opts?.retry &&
           opts?.optimisticUserMessage !== false &&
-          isSlashPreparedSubmit
+          (isSlashPreparedSubmit || opts?.assetReference)
         ) {
           // A slash submit is never retried; disarm the previous submit's
           // recorded retry state so a turn error on the slash turn cannot
@@ -15170,7 +15177,8 @@ export function App({
             inFlightPrompt ||
             opts?.retry ||
             opts?.optimisticUserMessage === false ||
-            isSlashPreparedSubmit
+            isSlashPreparedSubmit ||
+            opts?.assetReference
           ) {
             return;
           }
@@ -15707,6 +15715,7 @@ export function App({
     hooksDialogWorkspaceCwd !== undefined ||
     (modelManagementPolicy.allowAdd && showAuthDialog) ||
     showAddWorkspaceDialog ||
+    personalWorkerBridge.bindDialogOpen ||
     managedWorkspaceCreationOpen ||
     scratchOutcomeUnknown !== 'clear' ||
     externalInteractionBlockCount > 0;
@@ -16305,6 +16314,7 @@ export function App({
             }
           }
         })();
+        lastSubmitDeferredRef.current = true;
         return false;
       }
       return enqueuePreparedPrompt(
@@ -19526,6 +19536,7 @@ export function App({
           origin: hostOrigin,
           workspaceCwd: cwd,
           draftText: composerTextRef.current.trim() || undefined,
+          suppressSessionSuggestion: suppressSessionSuggestionRef.current,
         },
       );
     },
@@ -19695,15 +19706,16 @@ export function App({
   });
 
   const handleComposerTextChange = useCallback(
-    (text: string) => {
+    (text: string, suppressSessionSuggestion = false) => {
       if (text !== composerTextRef.current) dismissAutoRecap();
       composerTextRef.current = text;
+      suppressSessionSuggestionRef.current = suppressSessionSuggestion;
       prFill.syncDraft(text);
       followupListSyncRef.current(text);
       if (effectiveComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
-      updateNewSessionSuggestionInput(text);
+      updateNewSessionSuggestionInput(text, suppressSessionSuggestion);
       trackSendCompletionTarget(text);
     },
     [
@@ -20450,8 +20462,13 @@ export function App({
     // carried draft text back into the composer.
     if (taken.draftText) {
       expandMobileComposerIfCollapsed();
-      handleComposerTextChange(taken.draftText);
-      editorRef.current?.insertText(taken.draftText);
+      handleComposerTextChange(
+        taken.draftText,
+        taken.suppressSessionSuggestion,
+      );
+      editorRef.current?.insertText(taken.draftText, {
+        suppressSessionSuggestion: taken.suppressSessionSuggestion,
+      });
     }
     if (taken.workspaceCwd) {
       handleSelectComposerWorkspace(taken.workspaceCwd);
@@ -22372,7 +22389,12 @@ export function App({
       goalControlOwnerRef.current = { opId, sessionId: busySessionId };
       setGoalControlBusy(true);
       try {
-        const snapshot = await refreshGoal();
+        const goalResponse = await sessionActions.getGoal();
+        if (busyOwner.isCurrent()) setGoalSnapshot(goalResponse.snapshot);
+        if (goalResponse.readOnly) {
+          throw new Error(t('goals.error.goalUnavailable'));
+        }
+        const snapshot = goalResponse.snapshot;
         const goal = snapshot.goal;
         if (
           (action === 'replace' || action === 'edit') &&
@@ -23032,6 +23054,7 @@ export function App({
     ],
   );
 
+  const lastSubmitDeferredRef = useRef(false);
   const handleSubmit = useCallback(
     (
       submittedText: string,
@@ -23101,6 +23124,7 @@ export function App({
       const sessionActive =
         streamingStateRef.current !== 'idle' ||
         sessionHasActivePromptRef.current;
+      if (metadata?.assetReference && sessionActive) return false;
       const commandBlocked = sessionActive || goalBlocked;
       const hasCommandAttachments =
         (images?.length ?? 0) > 0 ||
@@ -23133,6 +23157,7 @@ export function App({
           optimisticUserMessage?: boolean;
           retry?: boolean;
           trackSendFailure?: boolean;
+          suppressInputHistory?: boolean;
         },
       ) => {
         if (!daemonAvailableRef.current) return false;
@@ -23208,6 +23233,7 @@ export function App({
             promptFiles,
             {
               submittedPrompt: submittedText,
+              assetReference: metadata?.assetReference,
               ownerRef: admissionAttachment,
               ...sendOptions,
               inputAnnotations: submittedInputAnnotations,
@@ -23278,6 +23304,7 @@ export function App({
             }
             if (
               !recovering &&
+              !metadata?.assetReference &&
               !admissionStarted &&
               !admitted &&
               metadata?.isCurrentDraft &&
@@ -23362,6 +23389,7 @@ export function App({
         if (!clearComposerOnPromptStart)
           markPastedImagesSubmitted(promptImages);
         void attempt().finally(releaseUnusedImages);
+        lastSubmitDeferredRef.current = clearComposerOnPromptStart;
         return clearComposerOnPromptStart ? false : true;
       };
       if (text.startsWith('/')) {
@@ -24721,7 +24749,8 @@ export function App({
           files,
           'Failed to send message',
           {
-            trackSendFailure: true,
+            trackSendFailure: !metadata?.assetReference,
+            ...(metadata?.assetReference ? { suppressInputHistory: true } : {}),
           },
         );
       }
@@ -25991,7 +26020,7 @@ export function App({
       const model = connectionRef.current.currentModel;
       try {
         await sessionActions.setReasoningEffort(value, {
-          persistIfUnset:
+          persistModelPreference:
             connectionRef.current.sessionContext?.kind !== 'standalone',
         });
         const applied =
@@ -26012,7 +26041,7 @@ export function App({
   );
 
   const handleWelcomeReasoningEffort = useCallback(
-    (value: ReasoningSelection, source?: 'toggle') => {
+    (value: ReasoningSelection) => {
       const activeConnection = connectionRef.current;
       if (
         sessionWriteBlockedRef.current ||
@@ -26026,13 +26055,7 @@ export function App({
         (model) => model.id === modelId,
       )?.reasoningPreview;
       if (!preview || !reasoningPreviewSupports(preview, value)) return false;
-      setPendingReasoningIntent({
-        modelId,
-        value,
-        ...(value !== 'none' && source === 'toggle'
-          ? { fromToggle: true }
-          : {}),
-      });
+      setPendingReasoningIntent({ modelId, value });
       return true;
     },
     [setPendingReasoningIntent],
@@ -26600,7 +26623,28 @@ export function App({
     useWorkspaceSkillSnapshot,
     workspaceContextActive,
   ]);
+  const languageAction = useMemo(
+    () =>
+      !sessionWriteBlocked &&
+      settingsAvailable &&
+      languageSetting &&
+      (providedLanguage === undefined || onLanguageChange) &&
+      isSettingVisible(LANGUAGE_SETTING_KEY, settingsPresentation)
+        ? { label: t('language.set'), change: handleSettingsLanguageChange }
+        : undefined,
+    [
+      sessionWriteBlocked,
+      settingsAvailable,
+      languageSetting,
+      providedLanguage,
+      onLanguageChange,
+      settingsPresentation,
+      t,
+      handleSettingsLanguageChange,
+    ],
+  );
   const appCommandPalette = useAppCommandPalette({
+    languageAction,
     workspaceSettings: targetedWorkspaceSettings,
     settingsAvailable,
     settingsPresentation,
@@ -27093,6 +27137,16 @@ export function App({
     recoveryLock,
     () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
   );
+  const sessionRecovery = useSessionRecovery({
+    t,
+    recoveryModels,
+    recoveryLock,
+    blocked:
+      isDisabled ||
+      isStartingNewSessionSuggestion ||
+      interactionBlocked ||
+      sessionHasActivePrompt,
+  });
   const {
     activeSession: activeHeaderPrSession,
     headerSession: headerPrSession,
@@ -27114,6 +27168,10 @@ export function App({
   const fillFollowup = useFillFollowup(
     editorRef,
     effectiveComposerCollapsed ? expandMobileComposerIfCollapsed : undefined,
+  );
+  const conflictPreflightFetcher = useMemo(
+    () => createWorkspaceConflictPreflightFetcher(workspaceClientRef),
+    [],
   );
   const { leadingTail, intents, prBar, prDetails, hasStatusActions } =
     useStatusTail({
@@ -27142,9 +27200,26 @@ export function App({
               preparing:
                 isPreparingPrompt && connected && !sessionHasActivePrompt,
               fill: fillFollowup,
-              submit: (prompt, commit) =>
-                editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
+              submit: createPrSubmit(lastSubmitDeferredRef, editorRef),
+              submitBlocked: composerSubmitBlocked,
               clear: clearFollowup,
+              preflightConflict: conflictPreflightFetcher,
+              precompress: buildPrSuggestionPrecompressInput({
+                clientRef: workspaceClientRef,
+                sessionId: connection.sessionId,
+                workspaceCwd: activeWorkspaceCwd,
+                sessionIdle: !sessionHasActivePrompt,
+                tokenCount: connection.tokenCount,
+                contextWindow: connection.contextWindow,
+                modelSwitchedSinceLastTurn: hasModelSwitchSinceLastTurn(
+                  store.getSnapshot().blocks,
+                ),
+                settings:
+                  mainVoiceTarget?.route === 'legacy-primary' &&
+                  !workspaceSettingsState.error
+                    ? workspaceSettingsState.status
+                    : qualifiedWorkspaceSettings,
+              }),
             },
       leading: sessionAgentTail,
       blocked: tailDisabled || !connected || sessionHasActivePrompt,
@@ -27258,6 +27333,12 @@ export function App({
     customInputLabel: askUserFreeTextLabel,
     tail: followupTail,
   });
+  const assetWorkspace =
+    assetProvider && workspaceContextActive && !managedMode
+      ? ordinaryWorkspaces.find(
+          (entry) => entry.cwd === composerWorkspaceCwd && entry.trusted,
+        )
+      : undefined;
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -27342,13 +27423,10 @@ export function App({
     managedAgentProvider &&
     managedWorkspaceCatalog &&
     managedWorkspaceCatalog.providerKey === managedProviderKey &&
-    managedWorkspaceCatalog.workspaces.map((item) => ({
-      key: item.workspaceId,
-      disabled: !item.canCreateSession,
-      searchText: `${item.displayName} ${t('managed.managedMode')}`,
-      onSelect: () => handleSelectManagedWorkspace(item.workspaceId),
-      label: `${item.displayName} · ${t('managed.managedMode')}`,
-    }));
+    personalWorkerBridge.buildManagedMenuItems(
+      managedWorkspaceCatalog.workspaces,
+      handleSelectManagedWorkspace,
+    );
   const composerWorkspaceSelector = composerWorkspaceSelectorProps({
     enabled: composerWorkspaceSelectEnabled,
     workspaceActionVisible: visibleComposerToolbarActions.includes('workspace'),
@@ -28780,6 +28858,9 @@ export function App({
       {/* prettier-ignore */}
       <BrandProvider value={resolvedBrand}>
       <I18nProvider language={selectedLanguage}>
+        <PersonalWorkerCatalogContext.Provider
+          value={personalWorkerBridge.catalog}
+        >
         <McpAppMessagesContext.Provider value={mcpAppMessages.context}>
         <McpAppModelContextContext.Provider value={mcpAppModelContext}>
         <McpAppHostContext.Provider value={workspace.baseUrl}>
@@ -28804,6 +28885,14 @@ export function App({
           <ImageProxyContext.Provider value={imageProxyConfig}>
           <ModelChannelsEnabledContext.Provider value={showModelChannels}>
           <ModelHealthEnabledContext.Provider value={showModelHealth}>
+          <PrDiscussionProvider
+            workspaces={ordinaryWorkspaces}
+            lockedWorkspaceCwd={lockedWorkspaceCwd}
+            activeSessionId={connection.sessionId}
+            activeSession={currentSessionSummary}
+            canPrefillActiveSession={Boolean(mainView === 'chat' && !isDisabled && activeWorkspaceTrusted)}
+            onPrefillPrompt={handleReturnToEditor}
+          >
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
@@ -29282,8 +29371,17 @@ export function App({
                 displayNameEnabled={
                   workspaceAddLocationIsConnected && workspaceDisplayNameSupported
                 }
+                remoteWorkerTarget={personalWorkerBridge.getAddWorkspaceRemoteWorkerTarget(
+                  closeAddWorkspaceDialog,
+                )}
               />
             ))}
+          <AppPersonalWorkerBindDialog
+            bridge={personalWorkerBridge}
+            showAddWorkspaceDialog={showAddWorkspaceDialog}
+            onSelectManagedWorkspace={handleSelectManagedWorkspace}
+            lockedWorkspaceCwd={Boolean(lockedWorkspaceCwd)}
+          />
           {scratchOutcomeUnknown !== 'clear' && (
             <DialogShell
               title={t('sidebar.scratchOutcomeUnknownTitle')}
@@ -29995,21 +30093,26 @@ export function App({
                         ) : null
                       }
                       secondaryContent={
-                        !compactShell && activeHeaderPrSession ? (
-                          <SessionPrHeaderStatus
-                            key={activeHeaderPrSession.sessionId}
-                            session={activeHeaderPrSession}
-                            label={headerPrLabel}
-                            compact={false}
-                            standalone={connection.sessionContext?.kind === 'standalone'}
-                            capabilityFeatures={connection.capabilities?.features}
-                            hidePrSummary={!headerPrSession}
-                            onOpen={refreshCurrentSessionStatus}
-                            onRefreshPr={headerPrRefreshAction}
-                            prDetails={prDetails}
-                            onSendSyncFollowUp={sendStackSyncFollowUp}
-                          />
-                        ) : undefined
+                        compactShell
+                          ? undefined
+                          : renderSessionPrHeaderStatus(
+                              activeHeaderPrSession,
+                              headerPrLabel,
+                              false,
+                              refreshCurrentSessionStatus,
+                              undefined,
+                              {
+                                hidePrSummary: !headerPrSession,
+                                standalone:
+                                  connection.sessionContext?.kind ===
+                                  'standalone',
+                                capabilityFeatures:
+                                  connection.capabilities?.features,
+                                onRefreshPr: headerPrRefreshAction,
+                                prDetails,
+                                onSendSyncFollowUp: sendStackSyncFollowUp,
+                              },
+                            )
                       }
                       parentSession={headerParentSession}
                       stackEntry={renderSessionStackHeaderEntry(
@@ -30117,19 +30220,23 @@ export function App({
                       renderLeadingAction={
                         compactShell && headerPrSession
                           ? (actionClassName) => (
-                                  <SessionPrHeaderStatus
-                                    key={headerPrSession.sessionId}
-                                    session={headerPrSession}
-                                    label={headerPrLabel}
-                                    compact
-                                    standalone={connection.sessionContext?.kind === 'standalone'}
-                                    capabilityFeatures={connection.capabilities?.features}
-                                    actionClassName={actionClassName}
-                                    onOpen={refreshCurrentSessionStatus}
-                                    onRefreshPr={headerPrRefreshAction}
-                                    prDetails={prDetails}
-                                    onSendSyncFollowUp={sendStackSyncFollowUp}
-                                  />
+                              renderSessionPrHeaderStatus(
+                                headerPrSession,
+                                headerPrLabel,
+                                true,
+                                refreshCurrentSessionStatus,
+                                actionClassName,
+                                {
+                                  standalone:
+                                    connection.sessionContext?.kind ===
+                                    'standalone',
+                                  capabilityFeatures:
+                                    connection.capabilities?.features,
+                                  onRefreshPr: headerPrRefreshAction,
+                                  prDetails,
+                                  onSendSyncFollowUp: sendStackSyncFollowUp,
+                                },
+                              )
                             )
                           : undefined
                       }
@@ -31740,6 +31847,7 @@ export function App({
                                 ? {
                                     snapshot: liveGoalSnapshot,
                                     busy: goalControlBusy,
+                                    readOnly: connection.goalReadOnly,
                                     onEdit: () => {
                                       setGoalEditError(null);
                                       setGoalEditOpen(true);
@@ -31784,16 +31892,7 @@ export function App({
                             onStopAll={stopAllSessionAgents}
                           />
                         )}
-                        <SessionRecoveryBanner
-                          recoveryModels={recoveryModels}
-                          recoveryLock={recoveryLock}
-                          blocked={
-                            isDisabled ||
-                            isStartingNewSessionSuggestion ||
-                            interactionBlocked ||
-                            sessionHasActivePrompt
-                          }
-                        />
+                        {sessionRecovery?.banner}
                         {sessionLimitReached && workspaceContextActive && (
                           <SessionLimitBanner
                             onRelease={() => setShowReleaseDialog(true)}
@@ -31822,6 +31921,7 @@ export function App({
                             ? slashPolicy.resolveSlashCommand
                             : undefined,
                           addMenuScopeKey: composerMenuScopeKey,
+                          continueAction: sessionRecovery?.continueAction,
                           continuationDraft,
                           liveVoicePortalContainer:
                             collapsedComposerVoice.liveVoicePortalContainer,
@@ -31889,6 +31989,10 @@ export function App({
                             ? builtinAtProviders
                             : false,
                           atProviders: composerAtProviders,
+                          assetSource: assetProvider && assetWorkspace && !sessionHasActivePrompt && streamingState === 'idle'
+                            ? { catalog: assetProvider, owner: workspace.client, sessionId: connection.sessionId,
+                                workspaceCwd: assetWorkspace.cwd, workspaceId: assetWorkspace.id, revision: assetWorkspace.workspaceGeneration }
+                            : undefined,
                           composerTagIcons,
                           voiceTarget:
                             activePanel !== null || mainView !== 'chat'
@@ -32461,6 +32565,7 @@ export function App({
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
+        </PrDiscussionProvider>
         </ModelHealthEnabledContext.Provider>
         </ModelChannelsEnabledContext.Provider>
         </ImageProxyContext.Provider>
@@ -32473,6 +32578,7 @@ export function App({
         </McpAppHostContext.Provider>
         </McpAppModelContextContext.Provider>
         </McpAppMessagesContext.Provider>
+        </PersonalWorkerCatalogContext.Provider>
       </I18nProvider>
       </BrandProvider>
     </ThemeProvider>

@@ -76,6 +76,7 @@ vi.mock('../utils/github-prs.js', async (importOriginal) => ({
 import { isCommandAllowed, stripShellWrapper } from '../utils/shell-utils.js';
 import { SshExecutionEnvironment } from '../services/ssh-execution-environment.js';
 import {
+  SHELL_LEFTOVERS_STOPPED_NOTICE,
   SHELL_PR_BINDING_DIRECTORY_NOTICE,
   SHELL_RECORD_ARTIFACT_REMINDER,
   ShellTool,
@@ -4656,6 +4657,19 @@ describe('ShellTool', () => {
         } finally {
           spy.mockRestore();
         }
+      });
+
+      it('tells the model when leftover processes were stopped', async () => {
+        const result = await runFg('server & echo started', {
+          output: 'started',
+          exitCode: 0,
+          leftoversStopped: true,
+        });
+        expectText(
+          result.llmContent,
+          ['started', SHELL_LEFTOVERS_STOPPED_NOTICE],
+          [],
+        );
       });
 
       it('passes an explicit low threshold to output truncation', async () => {
