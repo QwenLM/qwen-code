@@ -70,19 +70,23 @@ export function truncateUtf16(value: string, max: number): string {
 /** How much of a person's `/send` message the reply's notification repeats. */
 const MAX_PERSON_MESSAGE_CHARS = 2_000;
 
-function formatSentCompletionModelText(prefix: string, result: string): string {
-  const resultBudget = Math.max(
+function formatSentCompletionModelText(
+  prefix: string,
+  result: string,
+  resultBudget?: number,
+): string {
+  const budget = Math.max(
     0,
-    MAX_SENT_COMPLETION_MODEL_TEXT_CHARS -
-      prefix.length -
-      SENT_COMPLETION_RESULT_SUFFIX.length,
+    resultBudget ??
+      MAX_SENT_COMPLETION_MODEL_TEXT_CHARS -
+        prefix.length -
+        SENT_COMPLETION_RESULT_SUFFIX.length,
   );
-  const preview = escapeXmlWithinBudget(result, resultBudget);
+  const preview = escapeXmlWithinBudget(result, budget);
   const marker = SENT_COMPLETION_RESULT_TRUNCATION_MARKER;
   const text =
-    preview.truncated && marker.length <= resultBudget
-      ? escapeXmlWithinBudget(result, resultBudget - marker.length).text +
-        marker
+    preview.truncated && marker.length <= budget
+      ? escapeXmlWithinBudget(result, budget - marker.length).text + marker
       : preview.text;
   return `${prefix}${text}${SENT_COMPLETION_RESULT_SUFFIX}`;
 }
@@ -126,6 +130,7 @@ export function buildSentCompletionNotification(
   fromSession?: BridgeBackgroundNotification['fromSession'],
   sentMessageContext?: string,
   displayTitle?: string,
+  resultBudget?: number,
 ): BridgeBackgroundNotification {
   const status = sentCompletionStatus(stopReason);
   const boundedStopReason = truncateCodePoints(stopReason, 128);
@@ -176,7 +181,11 @@ export function buildSentCompletionNotification(
       personMessage === undefined
         ? `Sub-session ${sessionLink} ${displayStatusText}.`
         : `Session ${sessionLink} replied (${displayStatusText}).`,
-    modelText: formatSentCompletionModelText(modelTextPrefix, safeResult),
+    modelText: formatSentCompletionModelText(
+      modelTextPrefix,
+      safeResult,
+      resultBudget,
+    ),
     taskId,
     status,
     kind: 'agent' as const,
@@ -188,6 +197,59 @@ export function buildSentCompletionNotification(
     // retryable and gives up 30 minutes later, so the parent's completion turn
     // never runs. An absent label is valid; an empty one is not.
     ...(modelLabel.trim() ? { label: modelLabel } : {}),
+  };
+}
+
+/** Build the live and (optional) title-masked outbox copies sharing `<result>`. */
+export function buildSentCompletionPair(input: {
+  sessionId: string;
+  label: string;
+  result: string;
+  stopReason: string;
+  workspaceCwd?: string;
+  taskId?: string;
+  personMessage?: string;
+  fromSession?: BridgeBackgroundNotification['fromSession'];
+  sentMessageContext?: string;
+  displayTitle?: string;
+  redactTitle: boolean;
+}): {
+  live: BridgeBackgroundNotification;
+  persisted: BridgeBackgroundNotification;
+} {
+  const call = (redacted: boolean, budget?: number) =>
+    buildSentCompletionNotification(
+      input.sessionId,
+      redacted ? input.sessionId.slice(0, 8) : input.label,
+      input.result,
+      input.stopReason,
+      input.workspaceCwd,
+      input.taskId,
+      input.personMessage,
+      input.fromSession,
+      input.sentMessageContext,
+      redacted ? undefined : input.displayTitle,
+      budget,
+    );
+  const liveBase = call(false);
+  if (!input.redactTitle) {
+    return { live: liveBase, persisted: liveBase };
+  }
+  const persistedBase = call(true);
+  // Budget <result> against the longer summary so live delivery, disk outbox,
+  // and restart redelivery all carry the exact same result text and fit the cap.
+  const prefixLength = (m: string) =>
+    m.lastIndexOf('<result>') + '<result>'.length;
+  const budget =
+    MAX_SENT_COMPLETION_MODEL_TEXT_CHARS -
+    Math.max(
+      prefixLength(liveBase.modelText),
+      prefixLength(persistedBase.modelText),
+    ) -
+    SENT_COMPLETION_RESULT_SUFFIX.length;
+  return {
+    live: call(false, budget),
+    persisted: call(true, budget),
   };
 }
 

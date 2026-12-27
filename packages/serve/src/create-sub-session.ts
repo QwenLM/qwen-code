@@ -47,7 +47,7 @@ import {
   withPrimedTranscriptTailUuid,
 } from './prompt-terminal-ledger.js';
 import {
-  buildSentCompletionNotification,
+  buildSentCompletionPair,
   linkedCompletionNotification,
   readLinkedCompletionResult,
   sentCompletionStatus,
@@ -3061,37 +3061,26 @@ export function createSubSessionLauncher(
             completionLabel: string;
             redactOutboxTitle: boolean;
           },
-        ) => {
-          const live = buildSentCompletionNotification(
+        ) =>
+          buildSentCompletionPair({
             sessionId,
-            titles.completionLabel,
-            resultText,
+            label: titles.completionLabel,
+            result: resultText,
             stopReason,
-            linkWorkspace,
-            completionTaskId,
-            personMessage,
+            ...(linkWorkspace !== undefined
+              ? { workspaceCwd: linkWorkspace }
+              : {}),
+            taskId: completionTaskId,
+            ...(personMessage !== undefined ? { personMessage } : {}),
             fromSession,
-            sentRecord?.modelText,
-            titles.displayTitle,
-          );
-          // Outbox envelopes are persisted on disk until acknowledged. Live
-          // delivery still uses `live`; only the persisted copy is masked.
-          const persisted = titles.redactOutboxTitle
-            ? buildSentCompletionNotification(
-                sessionId,
-                sessionId.slice(0, 8),
-                resultText,
-                stopReason,
-                linkWorkspace,
-                completionTaskId,
-                personMessage,
-                fromSession,
-                sentRecord?.modelText,
-                undefined,
-              )
-            : live;
-          return { live, persisted };
-        };
+            ...(sentRecord?.modelText !== undefined
+              ? { sentMessageContext: sentRecord.modelText }
+              : {}),
+            ...(titles.displayTitle !== undefined
+              ? { displayTitle: titles.displayTitle }
+              : {}),
+            redactTitle: titles.redactOutboxTitle,
+          });
         const releaseListed = listedReport?.reserveFirstTurn();
         const listed = report ?? (releaseListed ? listedReport : undefined);
         listed?.started(task, sentRecord);
@@ -3114,12 +3103,8 @@ export function createSubSessionLauncher(
           (async () => {
             let result: string | undefined;
             let lostContact = false;
-            let notification:
-              | ReturnType<typeof buildSentCompletionNotification>
-              | undefined;
-            let persistedNotification:
-              | ReturnType<typeof buildSentCompletionNotification>
-              | undefined;
+            let notification: BridgeBackgroundNotification | undefined;
+            let persistedNotification: BridgeBackgroundNotification | undefined;
             try {
               try {
                 const completion = await followSentTurn(

@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildSentCompletionNotification,
+  buildSentCompletionPair,
   linkedCompletionNotification,
   subSessionName,
 } from './sub-session-completion-notification.js';
@@ -154,5 +155,24 @@ describe('linkedCompletionNotification title handling', () => {
     expect(n.displayText).toBe(
       `Sub-session [${'a'.repeat(58)}… (sub-1)](qwen-session://sub-1) completed.`,
     );
+  });
+
+  it('buildSentCompletionPair shares <result> budget so live and persisted results match and fit cap', () => {
+    const result = '&'.repeat(1000) + 'a'.repeat(27448) + ' THE END';
+    const { live, persisted } = buildSentCompletionPair({
+      sessionId: '12345678-0000-1111-2222-333333333333',
+      label: 'X',
+      result,
+      stopReason: 'end_turn',
+      taskId: '12345678-0000-1111-2222-333333333333:task-1',
+      redactTitle: true,
+    });
+    const resultXml = (m: string) => m.slice(m.lastIndexOf('<result>'));
+    expect(live.label).toBe('X');
+    expect(persisted.label).toBe('12345678');
+    expect(live.modelText).not.toBe(persisted.modelText);
+    expect(resultXml(live.modelText)).toBe(resultXml(persisted.modelText));
+    expect(live.modelText.length).toBeLessThanOrEqual(32_768);
+    expect(persisted.modelText.length).toBeLessThanOrEqual(32_768);
   });
 });

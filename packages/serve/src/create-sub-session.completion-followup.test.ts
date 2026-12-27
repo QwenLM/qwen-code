@@ -316,10 +316,9 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     expect(JSON.stringify(pendingA)).not.toContain('SECRET');
     launcherA.stop();
 
-    // (b) explicit name at launch -> child auto-titled mid-turn: must mask.
+    // (b) explicit name on fresh spawn -> child auto-titled mid-turn: must mask.
     const rootB = makeTempRoot('ss-outbox-name-auto-');
-    const childB = '22222222-0000-1111-2222-333333333333';
-    const gB = startGatedFake({ resumable: [childB] });
+    const gB = startGatedFake();
     const launcherB = createSubSessionLauncher({
       getBridge: () => gB.fake.bridge,
       getArchiveCoordinator: () => new SessionArchiveCoordinator(),
@@ -327,14 +326,13 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       runtimeBaseDir: rootB,
       notifySentCompletion: true,
     });
-    await launcherB.launch({
+    const launchedB = await launcherB.launch({
       callerSessionId: 'parent-1',
-      sessionId: childB,
       name: 'Explicit Agent Name',
-      prompt: 'follow up b',
+      prompt: 'fresh agent b',
       completion: 'sent',
     });
-    await gB.fake.bridge.updateSessionMetadata(childB, {
+    await gB.fake.bridge.updateSessionMetadata(launchedB.sessionId, {
       displayName: 'SECRET_CHILD_AUTOTITLE_xyz',
       titleSource: 'auto',
     });
@@ -346,7 +344,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     expect(liveB.label).toContain('SECRET_CHILD_AUTOTITLE');
     const pendingB = loadFresh(rootB, 'parent-1').pendingNotifications[0]!
       .notification;
-    expect(pendingB.label).toBe('22222222');
+    expect(pendingB.label).toBe(launchedB.sessionId.slice(0, 8));
     expect(JSON.stringify(pendingB)).not.toContain('SECRET');
     launcherB.stop();
 
@@ -396,10 +394,9 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     );
     restartedC.launcher.stop();
 
-    // (d) explicit name unchanged (auto-stamped summary) without rename: keep name.
+    // (d) explicit name on fresh spawn kept as launcher writes it: keep name.
     const rootD = makeTempRoot('ss-outbox-explicit-name-');
-    const childD = '44444444-0000-1111-2222-333333333333';
-    const gD = startGatedFake({ resumable: [childD] });
+    const gD = startGatedFake();
     const launcherD = createSubSessionLauncher({
       getBridge: () => gD.fake.bridge,
       getArchiveCoordinator: () => new SessionArchiveCoordinator(),
@@ -407,16 +404,11 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       runtimeBaseDir: rootD,
       notifySentCompletion: true,
     });
-    await launcherD.launch({
+    const launchedD = await launcherD.launch({
       callerSessionId: 'parent-1',
-      sessionId: childD,
       name: 'Named Worker Kept',
-      prompt: 'follow up d',
+      prompt: 'fresh agent d',
       completion: 'sent',
-    });
-    await gD.fake.bridge.updateSessionMetadata(childD, {
-      displayName: 'Named Worker Kept',
-      titleSource: 'auto',
     });
     gD.release();
     await vi.waitFor(() =>
@@ -425,6 +417,9 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     expect(
       loadFresh(rootD, 'parent-1').pendingNotifications[0]!.notification.label,
     ).toBe('Named Worker Kept');
+    expect(
+      loadFresh(rootD, 'parent-1').pendingNotifications[0]!.target.sessionId,
+    ).toBe(launchedD.sessionId);
     launcherD.stop();
   });
 
@@ -709,6 +704,63 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     expect(restarted.fake.notifications[0]!.notification.modelText).toContain(
       'boundedStopReason.replace is not a function',
     );
+    await vi.waitFor(() =>
+      expect(loadFresh(root, 'parent-1').pendingNotifications).toHaveLength(0),
+    );
+    restarted.launcher.stop();
+  });
+
+  it('keeps live, persisted, and redelivered <result> identical when masking lengthens a short auto title', async () => {
+    const root = makeTempRoot('ss-outbox-short-title-');
+    const childId = '12345678-0000-1111-2222-333333333333';
+    const result = '&'.repeat(1000) + 'a'.repeat(27448) + ' THE END';
+    const fake = makeFakeBridge({
+      defaultMode: 'yolo',
+      resumable: [childId],
+      restoredCallerParents: { [childId]: 'parent-1' },
+      events: bodyEvents(result),
+      notificationAcks: Array.from({ length: 100 }, () => false),
+    });
+    await fake.bridge.updateSessionMetadata(childId, {
+      displayName: 'X',
+      titleSource: 'auto',
+    });
+    const enqueueSpy = vi.spyOn(fake.bridge, 'enqueueBackgroundNotification');
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+      notifySentCompletion: true,
+    });
+    await launcher.launch({
+      callerSessionId: 'parent-1',
+      sessionId: childId,
+      prompt: 'follow up',
+      completion: 'sent',
+    });
+    await vi.waitFor(() =>
+      expect(loadFresh(root, 'parent-1').pendingNotifications).toHaveLength(1),
+    );
+    const live = enqueueSpy.mock.calls[0]![1];
+    const persisted = loadFresh(root, 'parent-1').pendingNotifications[0]!
+      .notification;
+    expect(persisted.label).toBe('12345678');
+    expect(live.label).toBe('X');
+    expect(persisted.modelText).not.toBe(live.modelText);
+    launcher.stop();
+
+    const restarted = startRestarted(root);
+    await vi.waitFor(() =>
+      expect(restarted.fake.notifications).toHaveLength(1),
+    );
+    const redelivered = restarted.fake.notifications[0]!.notification;
+    const resultXml = (m: string) => m.slice(m.lastIndexOf('<result>'));
+    for (const n of [live, persisted, redelivered]) {
+      expect(n.modelText.length).toBeLessThanOrEqual(32_768);
+      expect(resultXml(n.modelText)).toBe(resultXml(live.modelText));
+    }
+    expect(resultXml(live.modelText).length).toBeGreaterThan(30_000);
     await vi.waitFor(() =>
       expect(loadFresh(root, 'parent-1').pendingNotifications).toHaveLength(0),
     );
