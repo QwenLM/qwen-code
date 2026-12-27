@@ -2824,7 +2824,7 @@ export default {
   'Reload failed: {{message}}': '다시 불러오기 실패: {{message}}',
   'Reload failed.': '다시 불러오기에 실패했습니다.',
   'Permission rules changed on disk. Restart Qwen Code to apply them.':
-    'Permission rules changed on disk. Restart Qwen Code to apply them.',
+    '디스크의 권한 규칙이 변경되었습니다. 적용하려면 Qwen Code를 다시 시작하세요.',
   'Extensions changed on disk. Run /reload-plugins to apply updates.':
     '디스크의 확장이 변경되었습니다. 업데이트를 적용하려면 /reload-plugins를 실행하세요.',
   'Failed to refresh extension content: {{message}}. Run /reload-plugins to apply updates.':

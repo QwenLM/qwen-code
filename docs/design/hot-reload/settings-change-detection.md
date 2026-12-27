@@ -486,7 +486,8 @@ actual runtime read path before flipping a flag.**
      sign that the session still runs without it. `PERMISSION_RULE_KEYS` in
      `settingsWatcher.ts` is therefore an explicit exception, and
      `registerPermissionsRestartNotice()` shows a restart warning when an edit
-     makes the files differ from the rules in use.
+     makes the files differ from the rules in use. Only the two terminal UIs
+     show it: ACP and headless sessions give no notice yet.
    - Other keys in the subtree, such as `permissions.autoMode.*`, are still
      suppressed.
 

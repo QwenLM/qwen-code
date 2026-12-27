@@ -8,7 +8,10 @@ import equal from 'fast-deep-equal';
 import type { Config, MCPServerConfig } from '@qwen-code/qwen-code-core';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { parseRule } from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
+import {
+  normalizeDomainHostname,
+  parseRule,
+} from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
 import { getMCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import { resolveEnvVarsInString } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
 import { getHomeEnvFallbackVars } from './environment.js';
@@ -501,8 +504,16 @@ function ruleKeys(
             type,
             rule.toolName,
             rule.specifierKind,
-            rule.specifier,
-            rule.toolParamMatchers,
+            // `Tool()` matches the same calls as `Tool`.
+            rule.specifier && rule.specifierKind === 'domain'
+              ? normalizeDomainHostname(rule.specifier.replace(/^domain:/, ''))
+              : rule.specifier || undefined,
+            // All matchers have to pass, so their order does not matter.
+            rule.toolParamMatchers
+              ?.map(({ key, valuePattern }) =>
+                JSON.stringify([key, valuePattern]),
+              )
+              .sort(),
           ]),
         ),
     ),

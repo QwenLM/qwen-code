@@ -125,6 +125,31 @@ describe('registerPermissionsRestartNotice', () => {
     expect(onNotice).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['WebFetch(example.com)', 'WebFetch(domain:example.com)'],
+    ['WebFetch(example.com)', 'WebFetch(Example.COM.)'],
+    ['Agent(coder,model:opus,type:*)', 'Agent(coder,type:*,model:opus)'],
+    ['Bash', 'Bash()'],
+  ])('stays silent when %s is respelled as %s', async (before, after) => {
+    manager!.addPersistentRule(before, 'deny');
+    merged = { permissions: { allow: ['Bash(git *)'], deny: [before] } };
+    await edit({ allow: ['Bash(git *)'], deny: [after] });
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['WebFetch(example.com)', 'WebFetch(example.org)'],
+    ['WebFetch', 'WebFetch(domain:)'],
+    ['Agent(coder,model:opus)', 'Agent(coder,model:haiku)'],
+    ['Bash(git *)', 'Bash(GIT *)'],
+    ['Bash', 'Bash(git *)'],
+  ])('notifies when %s is changed to %s', async (before, after) => {
+    manager!.addPersistentRule(before, 'deny');
+    merged = { permissions: { allow: ['Bash(git *)'], deny: [before] } };
+    await edit({ allow: ['Bash(git *)'], deny: [after] });
+    expect(onNotice).toHaveBeenCalledOnce();
+  });
+
   it('stays silent for unrelated edits', async () => {
     await editSettings({ ...merged, ui: { theme: 'other' } });
     expect(onNotice).not.toHaveBeenCalled();

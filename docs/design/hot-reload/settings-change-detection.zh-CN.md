@@ -436,7 +436,7 @@ cd packages/core && npx vitest run src/config/
    - **调查项**：搜索 content-generator/client 构造，确认运行时不会重新读取 `modelProviders`。预期结果：`false` 为潜在 bug，改为 `true`。
 2. **权限规则：保持 `requiresRestart: true`**（`permissions.*`，以及旧式 `tools.allowed` 和 `tools.exclude`）
    - **结论**：会话不会重新读取它们。`loadCliConfig()` 把规则复制到 `Config`，`PermissionManager` 只在启动时解析一次，因此磁盘上的编辑需要重启才生效。“Always allow” 和 `/permissions` 直接修改运行中的 `PermissionManager`，因此立即生效。
-   - 如果抑制该事件，用户添加 deny 规则后将看不到任何迹象表明当前会话仍未使用它。因此 `settingsWatcher.ts` 中的 `PERMISSION_RULE_KEYS` 是明确的例外；当编辑使文件与正在使用的规则不同时，`registerPermissionsRestartNotice()` 会显示重启警告。
+   - 如果抑制该事件，用户添加 deny 规则后将看不到任何迹象表明当前会话仍未使用它。因此 `settingsWatcher.ts` 中的 `PERMISSION_RULE_KEYS` 是明确的例外；当编辑使文件与正在使用的规则不同时，`registerPermissionsRestartNotice()` 会显示重启警告。只有两套终端界面会显示它：ACP 和无界面会话目前没有提示。
    - 该子树中的其他键（如 `permissions.autoMode.*`）仍被抑制。
 
 > 注意：`requiresRestart` 也用于设置 UI 和重启提示，所以修改标记也会改变这些行为。该改变可接受且更准确，但应在 PR 描述中说明。
