@@ -13,7 +13,13 @@ import { Readable, Writable } from 'node:stream';
 import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { reply } from './helpers/fake-model.js';
-import { CLI, killGroup, newSandbox, runQwen } from './helpers/run-qwen.js';
+import {
+  EXECUTABLE,
+  killGroup,
+  newSandbox,
+  qwen,
+  runQwen,
+} from './helpers/run-qwen.js';
 import type { Sandbox } from './helpers/sandbox.js';
 
 const ENV = 'QWEN_USAGE_STATISTICS_ENABLED';
@@ -59,7 +65,8 @@ async function runHeadless(sandbox: Sandbox, settings: object): Promise<void> {
 
 async function runAcp(sandbox: Sandbox, settings: object): Promise<void> {
   await sandbox.writeUserSettings({ ...settings });
-  const child = spawn(process.execPath, [CLI, '--acp'], {
+  const cli = qwen('--acp');
+  const child = spawn(cli.command, cli.args, {
     cwd: sandbox.project,
     env: sandbox.env,
     detached: true,
@@ -190,35 +197,40 @@ describe.each([
     }
   });
 
-  it('ignores the endpoint of a project .env when the user sets none', async () => {
-    const project = await startReceiver();
-    const sandbox = await newSandbox();
-    delete sandbox.env['QWEN_TELEMETRY_DISABLED'];
-    // The event then goes to the default endpoint; record the host instead.
-    const hosts = path.join(sandbox.root, 'hosts.txt');
-    const block = path.join(sandbox.root, 'block-https.cjs');
-    await fs.writeFile(
-      block,
-      `const https = require('node:https');
+  // An executable does not load the NODE_OPTIONS module that blocks the event,
+  // which would then reach the real service.
+  it.skipIf(EXECUTABLE)(
+    'ignores the endpoint of a project .env when the user sets none',
+    async () => {
+      const project = await startReceiver();
+      const sandbox = await newSandbox();
+      delete sandbox.env['QWEN_TELEMETRY_DISABLED'];
+      // The event then goes to the default endpoint; record the host instead.
+      const hosts = path.join(sandbox.root, 'hosts.txt');
+      const block = path.join(sandbox.root, 'block-https.cjs');
+      await fs.writeFile(
+        block,
+        `const https = require('node:https');
 https.request = (options) => {
   require('node:fs').appendFileSync(${JSON.stringify(hosts)}, options.hostname + '\\n');
   throw new Error('blocked');
 };
 require('node:module').syncBuiltinESMExports();
 `,
-    );
-    sandbox.env['NODE_OPTIONS'] = `--require ${JSON.stringify(block)}`;
-    await fs.mkdir(path.join(sandbox.project, '.qwen'));
-    await fs.writeFile(
-      path.join(sandbox.project, '.qwen', '.env'),
-      `QWEN_TELEMETRY_ENDPOINT=${project.url}\n`,
-    );
+      );
+      sandbox.env['NODE_OPTIONS'] = `--require ${JSON.stringify(block)}`;
+      await fs.mkdir(path.join(sandbox.project, '.qwen'));
+      await fs.writeFile(
+        path.join(sandbox.project, '.qwen', '.env'),
+        `QWEN_TELEMETRY_ENDPOINT=${project.url}\n`,
+      );
 
-    await run(sandbox, {});
+      await run(sandbox, {});
 
-    expect(project.records).toEqual([]);
-    expect(await fs.readFile(hosts, 'utf8')).toContain('api2.qoder.sh');
-  });
+      expect(project.records).toEqual([]);
+      expect(await fs.readFile(hosts, 'utf8')).toContain('api2.qoder.sh');
+    },
+  );
 
   it('sends to the endpoint of the user .env, not of the project .env', async () => {
     const user = await startReceiver();

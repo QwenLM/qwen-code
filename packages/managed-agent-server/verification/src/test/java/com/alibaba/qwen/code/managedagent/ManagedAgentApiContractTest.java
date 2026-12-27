@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.api.TerminalTicketStore;
 import com.alibaba.qwen.code.managedagent.api.UserShellController;
 import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
@@ -202,6 +203,8 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.AgentDefinition.class, List.of("AgentDefinition")),
                     entry(ApiModels.PermissionResponse.class, List.of("ActionResponseRequest")),
                     entry(ApiModels.WebShellPermissionResponse.class, List.of("WebShellActionResponseRequest")),
+                    entry(ApiModels.WebShellActionBatchRequest.class, List.of("WebShellActionBatchRequest")),
+                    entry(ApiModels.WebShellActionBatchTarget.class, List.of("WebShellActionBatchTarget")),
                     entry(ApiModels.WebShellActionQueryRequest.class, List.of("WebShellActionQueryRequest")),
                     entry(ApiModels.WebShellActionGetRequest.class, List.of("WebShellActionGetRequest")),
                     entry(ApiModels.WebShellActionRespondRequest.class, List.of("WebShellActionRespondRequest")),
@@ -542,6 +545,8 @@ class ManagedAgentApiContractTest {
                     .add("invalid");
             assertThat(CONTRACT.validate("/components/schemas/ErrorEnvelope", envelope)).isNotEmpty();
             ((ObjectNode) envelope.required("error")).remove("availableApprovalModes");
+            ((ObjectNode) envelope.required("error")).putArray("reasons").add("manifest.workflows: unsupported");
+            assertThat(CONTRACT.validate("/components/schemas/ErrorEnvelope", envelope)).isEmpty();
             ((ObjectNode) envelope.required("error")).put("retryable", "true");
             assertThat(CONTRACT.validate("/components/schemas/ErrorEnvelope", envelope)).isNotEmpty();
         }
@@ -2642,6 +2647,8 @@ class ManagedAgentApiContractTest {
         String lookup = "{\"sessionId\":\"%s\",\"actionId\":\"%s\"}".formatted(session, journal.id);
         exchange(drift, "queryWebShellActions", 200, post(WEB_SHELL + "/actions/query").header(TENANT, tenant),
                 "{\"sessionId\":\"%s\"}".formatted(session));
+        exchange(drift, "queryWebShellActionsBatch", 200, post(WEB_SHELL + "/actions/query-batch").header(TENANT, tenant),
+                "{\"targets\":[{\"sessionId\":\"%s\"},{\"sessionId\":\"%s\"}]}".formatted(session, UUID.randomUUID()));
         exchange(drift, "getWebShellAction", 200, post(WEB_SHELL + "/actions/get").header(TENANT, tenant), lookup);
         String body = "{\"kind\":\"permission\",\"input_revision\":1,\"policy_revision\":\"hosted-tool-approval/1\",\"option_id\":\"allow\"}";
         exchange(drift, "respondToSessionAction", 202, post(path + "/" + journal.id + "/responses")
@@ -3772,7 +3779,7 @@ class ManagedAgentApiContractTest {
                         .isEqualTo(session.get("last_event_id").asLong());
                 JsonNode webCapabilities = json("""
                                 {"tasks":true,"artifacts":false,"actions":false,"workspaceTurns":false,"sessionClose":true,
-                                 "sessionArchive":true,"sessionUnarchive":true,"sessionDelete":true,"cwdChange":false,"modelChange":false,"approvalModeChange":false,"inputAttachments":false,"rename":true,"contextCompression":false,"diagnostics":true,"btw":false,"recap":false,"clientFiles":false}
+                                 "sessionArchive":true,"sessionUnarchive":true,"sessionDelete":true,"cwdChange":false,"modelChange":false,"approvalModeChange":false,"inputAttachments":false,"rename":true,"contextCompression":false,"diagnostics":true,"actionQueryBatch":false,"btw":false,"recap":false,"clientFiles":false}
                                 """);
                 assertThat(other.get("capabilities")).isEqualTo(webCapabilities);
             }
@@ -4223,8 +4230,10 @@ class ManagedAgentApiContractTest {
                 .contentType(MediaType.APPLICATION_OCTET_STREAM).content("archive"), null);
         String session = "/v1/agents/sessions/" + sessionId + "/extensions";
         String degradedSnapshot = exchange(drift, "getSessionExtensionConfiguration", 200, get(session).header(TENANT, tenant).principal(actor), null);
-        assertThat(json(degradedSnapshot).path("degradedComponents").path(id).toString()).isEqualTo("[\"hooks\"]");
+        assertThat(json(degradedSnapshot).path("degradedComponents").path(id).toString()).isEqualTo("[\"hooks\",\"workflows\"]");
         assertThat(json(degradedSnapshot).path("extensions").get(0).path("extensionId").asText()).isEqualTo(id);
+        assertThat(CONTRACT.node("/components/schemas/ManagedExtensionPackageManifest/properties/components/items/enum"))
+                .extracting(JsonNode::asText).containsExactlyElementsOf(ManagedExtensionPackages.COMPONENTS);
         exchange(drift, "applySessionExtensionConfiguration", 409, post(session).header(TENANT, tenant).principal(actor)
                 .header(IDEMPOTENCY_KEY, "extension-apply"), "{\"expectedConfigRevision\":0,\"extensions\":[]}");
         exchange(drift, "getSessionExtensionOperation", 404, get(session + "/operations/" + operation).header(TENANT, tenant).principal(actor), null);
@@ -4233,7 +4242,7 @@ class ManagedAgentApiContractTest {
         String query = "{\"sessionId\":\"" + sessionId + "\"";
         String control = query + ",\"operationId\":\"" + operation + "\"}";
         String webSnapshot = exchange(drift, "webShellSessionExtensionsQuery", 200, post(WEB_SHELL + "/session-extensions/query").header(TENANT, tenant).principal(actor), query + "}");
-        assertThat(json(webSnapshot).path("degradedComponents").path(id).toString()).isEqualTo("[\"hooks\"]");
+        assertThat(json(webSnapshot).path("degradedComponents").path(id).toString()).isEqualTo("[\"hooks\",\"workflows\"]");
         exchange(drift, "webShellSessionExtensionsSubmit", 409, post(WEB_SHELL + "/session-extensions/submit").header(TENANT, tenant).principal(actor),
                 query + ",\"idempotencyKey\":\"extension-apply-web\",\"command\":{\"expectedConfigRevision\":0,\"extensions\":[]}}");
         exchange(drift, "webShellSessionExtensionsContinue", 409, post(WEB_SHELL + "/session-extensions/continue").header(TENANT, tenant).principal(actor), control);
@@ -4304,7 +4313,7 @@ class ManagedAgentApiContractTest {
         pkg.put("assetRoot", "extension://" + extensionId + "/");
         pkg.putObject("contributionsRef").put("resourceId", contributions.resourceId()).put("kind", contributions.kind())
                 .put("schemaVersion", 1).put("byteLength", contributions.byteLength()).put("digest", contributions.digest());
-        pkg.putArray("degradedComponents").add("hooks");
+        pkg.putArray("degradedComponents").add("hooks").add("workflows");
         byte[] bundleBytes = ExtensionRecordJournal.bytes(bundle);
         var bundleResource = new ManagedSessionStoreModels.CommitResource("degraded-bundle", "managed-extension-config-bundle", 1,
                 bundleBytes.length, DigestUtils.sha256Hex(bundleBytes), java.util.Base64.getEncoder().encodeToString(bundleBytes));

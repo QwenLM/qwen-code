@@ -26,6 +26,7 @@ export type DaemonInboxSettingsUpdate = Pick<
 
 export type DaemonInboxCaseQuery = {
   state?: DaemonInboxCase['state'];
+  correlationKey?: string;
   cursor?: string;
   limit?: number;
 };
@@ -93,11 +94,12 @@ export function getStatus(
 
 export function listCases(
   send: InboxSchedulerJsonRequest,
-  { state, cursor, limit }: DaemonInboxCaseQuery = {},
+  { state, correlationKey, cursor, limit }: DaemonInboxCaseQuery = {},
   signal?: AbortSignal,
 ): Promise<DaemonInboxCasePage> {
   const query = new URLSearchParams();
   if (state) query.set('state', state);
+  if (correlationKey !== undefined) query.set('correlationKey', correlationKey);
   if (cursor !== undefined) query.set('cursor', cursor);
   if (limit !== undefined) query.set('limit', String(limit));
   const search = query.toString();

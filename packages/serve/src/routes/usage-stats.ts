@@ -372,7 +372,11 @@ export function registerUsageStatsRoutes(
                 : rest;
           }
         }
-        res.status(200).json(payload);
+        res.status(200).json({
+          ...payload,
+          dataAsOf: new Date(entry.settledAt).toISOString(),
+          serverTime: new Date().toISOString(),
+        });
         return;
       }
       throw new Error('Usage day changed repeatedly during load');

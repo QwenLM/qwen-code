@@ -10,6 +10,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Message } from '../../adapters/types';
 import { I18nProvider } from '../../i18n';
+import {
+  createReplyQuote,
+  expandPromptWithReplyQuotes,
+} from '../../utils/reply-quote';
 import { MessageList, type MessageListHandle } from '../MessageList';
 import type {
   ManagedAgentProvider,
@@ -261,6 +265,30 @@ it('searches loaded user and assistant messages, highlights snippets, and scroll
     await vi.runOnlyPendingTimersAsync();
   });
   expect(document.activeElement).toBe(getTrigger());
+});
+
+it('searches stripped user message bodies without leaking quote protocol headers', async () => {
+  const quote = createReplyQuote({
+    messageId: 'a-quoted',
+    text: 'Hi',
+  })!;
+  await renderSearch({
+    messages: [
+      userMessage(
+        'u-quoted',
+        expandPromptWithReplyQuotes([quote], 'Why did this happen?'),
+      ),
+      assistantMessage('a-quoted', 'Because of the retry policy.'),
+    ],
+  });
+  await openDialog();
+  await setQuery('Why');
+
+  const options = getResultOptions();
+  expect(options).toHaveLength(1);
+  expect(options[0]!.textContent).toContain('Why did this happen?');
+  expect(options[0]!.textContent).not.toContain('qwen-quote://');
+  expect(options[0]!.querySelector('mark')?.textContent).toBe('Why');
 });
 
 it('shows no-results state and locate error when scrollToMessage fails', async () => {

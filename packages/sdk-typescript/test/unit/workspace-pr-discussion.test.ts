@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it, vi } from 'vitest';
 import {
   createWorkspaceGitHubPrComment,
@@ -12,7 +11,6 @@ import {
   setWorkspaceGitHubPrReaction,
   setWorkspaceGitHubPrReviewThreadResolution,
 } from '../../src/daemon/workspace-pr-discussion.js';
-
 describe('workspace-pr-discussion SDK helpers', () => {
   it('fetches PR discussion, creates comments, and rejects bad PR numbers/responses', async () => {
     const discClient = {
@@ -53,7 +51,12 @@ describe('workspace-pr-discussion SDK helpers', () => {
       '%2Ftmp%2Forg%2Fmy%20repo',
       '/github/prs/42/discussion?refresh=1&before=CURSOR_2&cwd=%2Ftmp%2Forg%2Fmy+repo%2F.qwen%2Fworktrees%2Fw1&sessionId=sess-1&repo=org%2Frepo',
       'GET /workspaces/:workspace/github/prs/:number/discussion',
-      { mode: 'rest', timeoutMs: 200_000, signal: ac.signal },
+      {
+        mode: 'rest',
+        conditionalGet: true,
+        timeoutMs: 200_000,
+        signal: ac.signal,
+      },
     );
     await expect(
       fetchWorkspaceGitHubPrDiscussion(discClient, 'primary', 99),
@@ -61,7 +64,6 @@ describe('workspace-pr-discussion SDK helpers', () => {
     await expect(
       fetchWorkspaceGitHubPrDiscussion(discClient, 'primary', 0),
     ).rejects.toThrow('positive integer');
-
     const postClient = {
       workspaceJsonRequest: vi.fn().mockResolvedValue({
         v: 1,
@@ -102,7 +104,6 @@ describe('workspace-pr-discussion SDK helpers', () => {
       createWorkspaceGitHubPrComment(postClient, 'primary', -1, { body: 'Hi' }),
     ).rejects.toThrow('positive integer');
   });
-
   it('replies to review threads, updates resolution, and toggles reactions with validation', async () => {
     const replyClient = {
       workspaceJsonRequest: vi.fn().mockResolvedValue({
@@ -143,7 +144,6 @@ describe('workspace-pr-discussion SDK helpers', () => {
         body: 'x',
       }),
     ).rejects.toThrow('non-empty string');
-
     const resolveClient = {
       workspaceJsonRequest: vi.fn().mockResolvedValue({
         v: 1,
@@ -176,7 +176,6 @@ describe('workspace-pr-discussion SDK helpers', () => {
         timeoutMs: 90_000,
       },
     );
-
     const reactClient = {
       workspaceJsonRequest: vi.fn().mockResolvedValue({
         v: 1,
@@ -217,7 +216,6 @@ describe('workspace-pr-discussion SDK helpers', () => {
       }),
     ).rejects.toThrow('invalid PR reaction response');
   });
-
   it('rejects malformed S4 responses even when PR, thread, and subject identifiers match', async () => {
     const badReplyClient = {
       workspaceJsonRequest: vi.fn().mockResolvedValue({
@@ -242,7 +240,6 @@ describe('workspace-pr-discussion SDK helpers', () => {
         { body: 'Done!' },
       ),
     ).rejects.toThrow('invalid PR review thread reply response');
-
     const badResolutionClient = {
       workspaceJsonRequest: vi.fn().mockResolvedValue({
         v: 1,
@@ -260,7 +257,6 @@ describe('workspace-pr-discussion SDK helpers', () => {
         { resolved: true },
       ),
     ).rejects.toThrow('invalid PR review thread resolution response');
-
     const badReactionClient = {
       workspaceJsonRequest: vi.fn().mockResolvedValue({
         v: 1,

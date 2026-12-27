@@ -540,8 +540,16 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       validateManagedLocalFlags(['--managed', '--managed-only=maybe']),
     ).toThrow(/Invalid --managed-only value/u);
 
+    expect(() =>
+      validateManagedLocalFlags([
+        '--managed',
+        '--managed-only',
+        '--workspace=/repo/one',
+        '--workspace',
+        '/repo/two',
+      ]),
+    ).not.toThrow();
     const legacyFlags = [
-      '--workspace=/repo/one',
       '--conversations-dir=/tmp/conversations',
       '--openai-logging-dir=/tmp/openai-logs',
       '--http-bridge',
@@ -637,8 +645,22 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       tokenQr: false,
     });
 
+    const workspace = ['/repo/a', '/repo/b'];
+    expect(
+      buildManagedLocalServeOptionsFromArgv(managedOnlyBaseArgv({ workspace }))
+        .workspace,
+    ).toEqual(workspace);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        managedOnlyBaseArgv({ workspace: [''] }),
+      ),
+    ).toThrow(/--workspace must not be empty/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        managedOnlyBaseArgv({ workspace: [' '] }),
+      ),
+    ).toThrow(/--workspace must not have leading or trailing whitespace/u);
     for (const badArgv of [
-      managedOnlyBaseArgv({ workspace: ['/repo/a'] }),
       managedOnlyBaseArgv({ 'max-sessions': 16 }),
       managedOnlyBaseArgv({ 'max-connections': 128 }),
       managedOnlyBaseArgv({ 'load-admission': false }),

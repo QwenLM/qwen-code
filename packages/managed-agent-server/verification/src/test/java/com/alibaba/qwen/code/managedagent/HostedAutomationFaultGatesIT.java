@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -135,6 +136,7 @@ class HostedAutomationFaultGatesIT {
     private boolean storeRelayed;
     private HostedLifecycleRelay storeRelay;
     private final AtomicReference<String> storeDrop = new AtomicReference<>();
+    private final AtomicReference<String> storeDropBeforeCommit = new AtomicReference<>();
     private final List<String> storeCommits = new CopyOnWriteArrayList<>();
     // Commits a crash case parks before the store sees them, then drops: the killed Harness
     // never committed that revision.
@@ -366,7 +368,7 @@ class HostedAutomationFaultGatesIT {
     @Timeout(600)
     void fg11bStoreFaultsNeverFireTwiceOnMySql() throws Exception {
         assumeTrue(anySelected("fg11b", "occurrence-insert", "occurrence-settle", "watermark", "revision-race",
-                "receipt-claim", "receipt-settle"));
+                "revision-race-timeout", "receipt-claim", "receipt-settle"));
         boot("fg11b");
         // As in FG11a, the clock-bound cases set up with the scanner parked, so each fault is in
         // place before the minute boundary its slot fires on.
@@ -376,6 +378,7 @@ class HostedAutomationFaultGatesIT {
         Clocked settle = selected("fg11b", "occurrence-settle") ? occurrenceSettle() : null;
         Clocked watermark = selected("fg11b", "watermark") ? watermark() : null;
         Clocked race = selected("fg11b", "revision-race") ? revisionRace() : null;
+        Clocked raceTimeout = selected("fg11b", "revision-race-timeout") ? revisionRaceTimeout() : null;
         scannerHold.countDown();
         if (selected("fg11b", "receipt-claim")) {
             receiptClaim();
@@ -383,7 +386,7 @@ class HostedAutomationFaultGatesIT {
         if (selected("fg11b", "receipt-settle")) {
             receiptSettle();
         }
-        for (Clocked clocked : new Clocked[] {insert, settle, watermark, race}) {
+        for (Clocked clocked : new Clocked[] {insert, settle, watermark, race, raceTimeout}) {
             if (clocked != null) {
                 clocked.settle();
             }
@@ -401,13 +404,17 @@ class HostedAutomationFaultGatesIT {
     @Timeout(600)
     void fg11bHarnessStoreFaultsNeverRunTwiceOnMySql() throws Exception {
         // The two FG11b methods share one case selector; neither boots for the other's case.
-        assumeTrue(anySelected("fg11b", "store-transport", "revision-1", "revision-2", "projection"));
+        assumeTrue(anySelected("fg11b", "store-transport", "store-transport-before-commit",
+                "revision-1", "revision-2", "projection"));
         // A restarted Harness takes a Session over once its dead writer's lease lapses.
         springExtras.add("--qwen.managed-agent.session-store.writer-lease-duration=15s");
         storeRelayed = true;
         boot("fg11b");
         if (selected("fg11b", "store-transport")) {
             storeTransport();
+        }
+        if (selected("fg11b", "store-transport-before-commit")) {
+            storeTransportBeforeCommit();
         }
         if (selected("fg11b", "revision-1")) {
             revisionRefused("revision-1", "rev1", 1);
@@ -446,6 +453,153 @@ class HostedAutomationFaultGatesIT {
                 + " WHERE tenant_id = ? AND outcome = 'unknown'", String.class, tenant))
                 .as("unknown occurrences").isEmpty();
         assertNoModelFailure();
+    }
+
+    // parked-tool-crash (issue #15750): the Harness is SIGKILLed while a
+    // wake turn's Runtime Shell tool call is actively parked inside the
+    // durable local-process Runtime Broker. A later slot's reconcile reloads
+    // the Session; settleCrashedWakeTurnAftermath settles the run once as
+    // failed/outcome_unknown, terminates the parked Runtime execution, and
+    // consumes the input without ever replaying the tool call or model turn.
+    @Test
+    @Timeout(600)
+    void fg11cParkedToolHarnessKillNeverReplaysOnMySql() throws Exception {
+        assumeTrue(selected("fg11c", "parked-tool-crash"));
+        assertThat(System.getProperty("os.name"))
+                .as("FG11c parked-tool-crash runs POSIX shell choreography")
+                .doesNotContainIgnoringCase("windows");
+        shellSessions = true;
+        springExtras.add("--qwen.managed-agent.session-store.writer-lease-duration=15s");
+        boot("fg11c");
+        String agentDef = request("POST", "/v1/agents", Map.of(
+                "model", Map.of(),
+                "instructions", "Run the Shell command the prompt names.",
+                "tools", List.of(Map.of("type", "hosted_profile", "profile", "hosted-workspace-shell/1")),
+                "permission_policy", Map.of("approval_mode", "default")), "fg11c-tool-definition", 202)
+                .path("id").asText();
+        String session = request("POST", "/api/agent/web-shell/v1/sessions/create", Map.of(
+                "agentId", agentDef, "idempotencyKey", "fg11c-tool-session", "input", List.of(),
+                "workspace", Map.of("workspaceId", "workspace-0", "cwdRelative", "child")),
+                "fg11c-tool-session", 202).path("sessionId").asText();
+        waiting().atMost(Duration.ofSeconds(60)).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                "SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?", String.class, tenant,
+                session)).isEqualTo("ACTIVE"));
+        request("POST", "/v1/agents/sessions/" + session + "/events", Map.of(
+                "type", "agent.session.input.message",
+                "input", List.of(Map.of("type", "input_text", "text", "FG11_WARM parked-tool"))),
+                "fg11c-tool-warm", 202);
+        waiting().atMost(Duration.ofSeconds(90)).untilAsserted(() -> assertThat(jdbc.queryForList(
+                "SELECT status FROM ma_turn WHERE tenant_id = ? AND session_id = ?", String.class, tenant, session))
+                .containsExactly("COMPLETED"));
+        // Park the scanner until the manual run reaches the parked-tool crash point.
+        scannerHold = SchedulerHold.hold(spring.getBean("managedAutomationScheduler",
+                ThreadPoolTaskScheduler.class), Duration.ofSeconds(30));
+        String id = create(session, "FG11C_PARKED_TOOL", "* * * * *", "parked-tool-base");
+        java.util.Set<String> answeredActions = ConcurrentHashMap.newKeySet();
+        Thread approver = Thread.ofVirtual().start(() -> {
+            for (int attempt = 0; attempt < 240 && !Thread.currentThread().isInterrupted(); attempt++) {
+                try {
+                    JsonNode page = request("POST", "/api/agent/web-shell/v1/actions/query",
+                            Map.of("sessionId", session), "fg11c-tool-actions-" + attempt, 200);
+                    for (JsonNode action : page.path("data")) {
+                        String actionId = action.path("actionId").asText();
+                        if (!answeredActions.add(actionId)) {
+                            continue;
+                        }
+                        request("POST", "/api/agent/web-shell/v1/actions/respond", Map.of(
+                                "sessionId", session,
+                                "actionId", actionId,
+                                "idempotencyKey", "fg11c-tool-respond-" + actionId,
+                                "requestId", "fg11c-parked-tool",
+                                "response", Map.of("kind", "permission", "optionId", "allow",
+                                        "inputRevision", action.path("inputRevision").asLong(),
+                                        "policyRevision", action.path("policyRevision").asText())),
+                                "fg11c-tool-respond-" + actionId, 202);
+                    }
+                    Thread.sleep(500);
+                } catch (InterruptedException stopped) {
+                    return;
+                } catch (Exception transientFailure) {
+                    // The action may not exist yet; keep polling.
+                }
+            }
+        });
+        Path childDir = temporary.resolve("workspace-0").resolve("child");
+        Path startedMarker = childDir.resolve("tool-started");
+        Path runsLog = childDir.resolve("tool-runs.log");
+        Path releaseMarker = childDir.resolve("tool-release");
+        long toolPid = -1L;
+        try {
+            String key = "parked-tool-run";
+            String runId = request("POST", "/v1/agent-automations/" + id + "/runs", null, key, 202)
+                    .path("id").asText();
+            waiting().atMost(Duration.ofSeconds(90)).until(() -> Files.exists(startedMarker));
+            List<String> startedPids = Files.readAllLines(runsLog);
+            assertThat(startedPids).as("Runtime shell tool started once").hasSize(1);
+            toolPid = Long.parseLong(startedPids.getFirst().trim());
+            long observedPid = toolPid;
+            assertThat(ProcessHandle.of(observedPid).map(ProcessHandle::isAlive).orElse(false))
+                    .as("Runtime shell process %d is parked before Harness SIGKILL", observedPid)
+                    .isTrue();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_tool_execution"
+                    + " WHERE harness_session_id = ?", Integer.class, session))
+                    .as("one Runtime tool execution admitted before SIGKILL").isEqualTo(1);
+            assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                    .containsExactly(runId + ":1", runId + ":2");
+
+            long generation = coldRestart(session);
+            // Let the next minute slot drive reconcile_run on the restarted Harness.
+            scannerHold.countDown();
+            waiting().atMost(Duration.ofSeconds(210)).untilAsserted(() -> {
+                assertNoModelFailure();
+                assertThat(runState(runId)).isEqualTo("failed");
+            });
+            assertThat(writerGeneration(session)).as("the reloaded Session's writer")
+                    .isGreaterThan(generation);
+            assertThat(commands(session, "settleRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                    .containsExactly(runId + ":3");
+            assertThat(events(session, "input.accepted")).filteredOn(event -> event.startsWith(runId + ":"))
+                    .containsExactly(runId + ":input:accepted");
+            assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)
+                    && prompt.contains("Occurrence: manual:" + key))
+                    .as("model Turns of the crashed run").hasSize(1);
+            // The parked Runtime execution must be stopped and never replayed.
+            waiting().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                assertThat(ProcessHandle.of(observedPid).map(ProcessHandle::isAlive).orElse(false))
+                        .as("parked Runtime shell process %d was stopped by aftermath", observedPid)
+                        .isFalse();
+                List<Map<String, Object>> executions = jdbc.queryForList(
+                        "SELECT execution_state, is_cancel_requested FROM ma_tool_execution"
+                                + " WHERE harness_session_id = ?", session);
+                assertThat(executions).as("one Runtime tool execution, never replayed").hasSize(1);
+                assertThat(executions.getFirst().get("execution_state"))
+                        .as("parked Runtime execution reached a terminal state")
+                        .isIn("SETTLED", "ABANDONED");
+                assertThat(executions.getFirst().get("is_cancel_requested"))
+                        .as("aftermath requested cancellation of the parked Runtime execution")
+                        .isIn(Boolean.TRUE, 1, 1L);
+            });
+            assertThat(Files.readAllLines(runsLog))
+                    .as("Runtime shell command executed once and was never replayed").hasSize(1);
+            request("DELETE", "/v1/agent-automations/" + id, null, "parked-tool-retire", 202);
+            assertThat(jdbc.queryForList("SELECT CONCAT(occurrence_key, ' ', reason) FROM ma_schedule_occurrence"
+                    + " WHERE tenant_id = ? AND outcome = 'unknown'", String.class, tenant))
+                    .as("unknown occurrences").isEmpty();
+            assertNoModelFailure();
+        } finally {
+            approver.interrupt();
+            try {
+                Files.writeString(releaseMarker, "release\n");
+            } catch (IOException ignored) {
+                // Best-effort release if the shell process was still waiting.
+            }
+            if (toolPid > 0) {
+                ProcessHandle.of(toolPid).ifPresent(process -> {
+                    process.descendants().forEach(ProcessHandle::destroyForcibly);
+                    process.destroyForcibly();
+                });
+            }
+        }
     }
 
     // claim-crash: the Harness dies between the run's claim (revision 1) and its dispatch
@@ -645,6 +799,49 @@ class HostedAutomationFaultGatesIT {
         assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)).hasSize(1);
     }
 
+    // store-transport-before-commit: every attempt of a manual run's first revision drops on
+    // the store connection before the store ever sees the commit. After the store client's
+    // bounded retry exhausts, the public route answers retryable 503 with nothing committed,
+    // keeping the append unsettled instead of latching (#14570). Once the transport recovers,
+    // retrying the same key settles against the durable head (absent) and fires the run once
+    // without a restart.
+    private void storeTransportBeforeCommit() throws Exception {
+        String session = createSession("transport-before");
+        String id = create(session, "FG11B_TRANSPORT_BEFORE", "0 0 1 1 *", "transport-before-base");
+        String key = "transport-before-run";
+        String path = "/v1/agent-automations/" + id + "/runs";
+        String runId = AutomationLedgerStore.automationRunId(id, "manual:" + key);
+        storeDropBeforeCommit.set(runId + ":1");
+        try {
+            assertUnknown(send("POST", path, null, key));
+            assertThat(storeCommits).filteredOn(commit -> commit.equals(runId + ":1 dropped-before-commit"))
+                    .as("the store client's bounded retry before commit")
+                    .hasSizeGreaterThanOrEqualTo(STORE_ATTEMPTS);
+            assertThat(storeCommits).filteredOn(commit -> commit.startsWith(runId + ":1 2"))
+                    .as("no commit reached the store while transport dropped").isEmpty();
+            assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                    .as("nothing committed while transport dropped").isEmpty();
+            assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)).isEmpty();
+        } finally {
+            storeDropBeforeCommit.set(null);
+        }
+        JsonNode run = retryUntilAccepted("POST", path, null, key);
+        assertThat(run.path("id").asText()).isEqualTo(runId);
+        waiting().atMost(Duration.ofSeconds(60)).until(() -> "completed".equals(runState(runId)));
+        assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                .containsExactly(runId + ":1", runId + ":2");
+        assertThat(commands(session, "settleRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                .containsExactly(runId + ":3");
+        assertThat(events(session, "input.accepted")).filteredOn(event -> event.startsWith(runId + ":"))
+                .containsExactly(runId + ":input:accepted");
+        assertThat(events(session, "turn.settled")).filteredOn(event -> event.contains(runId))
+                .containsExactly("turn:" + runId + ":input");
+        assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT outcome FROM ma_schedule_occurrence WHERE tenant_id = ? AND"
+                + " schedule_id = ? AND occurrence_key = ?", String.class, tenant, id, "manual:" + key))
+                .isEqualTo("fired");
+    }
+
     // projection: the schedule mirror's projection of an update is refused inside the journal
     // commit's own transaction, so the revision rolls back with it: neither the journal nor the
     // mirror moves past revision 1. After a restart, the retry under the same key commits
@@ -834,6 +1031,70 @@ class HostedAutomationFaultGatesIT {
                     && prompt.contains("Occurrence: " + key)).singleElement()
                     .satisfies(prompt -> assertThat(prompt).contains("FG11B_RACE_TWO"));
             request("DELETE", "/v1/agent-automations/" + id, null, "race-retire", 202);
+        };
+    }
+
+    // revision-race-timeout: the scanner's first fire of revision 1 is parked past the
+    // connector's 10 s request timeout while an update commits revision 2. The timed-out
+    // fire defers and re-drives under revision 1 while the original request is still parked;
+    // the re-drive meets 409 automation_revision_stale, re-pins the occurrence to revision 2
+    // and fires once. Releasing the stale original work item afterwards leaves the settled
+    // revision-2 run untouched: one run chain, one model Turn with revision 2's prompt.
+    private Clocked revisionRaceTimeout() throws Exception {
+        String session = createSession("race-timeout");
+        String id = create(session, "FG11B_RACE_TIMEOUT_ONE", "* * * * *", "race-timeout-base");
+        Hold hold = hold("revision-race-timeout", body -> kind(body, "fire_run") && id.equals(body.path("scheduleId")
+                .asText()));
+        var interleaved = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try {
+                assertThat(hold.reached().await(150, TimeUnit.SECONDS))
+                        .as("the first fire reached the relay").isTrue();
+                long revised = request("POST", "/v1/agent-automations/" + id, Map.of("prompt",
+                        "FG11B_RACE_TIMEOUT_TWO reply with FG11_DONE."), "race-timeout-update", 202)
+                        .path("definition_revision").asLong();
+                // Keep the original revision-1 work item parked past the connector's 10 s
+                // request timeout until the scanner defers, re-drives under revision 1,
+                // re-pins to revision 2, and settles the occurrence as fired.
+                Map<String, Object> occurrence = awaitOccurrence(id, "fired");
+                assertThat(((Number) occurrence.get("attempts")).intValue())
+                        .as("the parked fire timed out and re-drove while still held")
+                        .isGreaterThanOrEqualTo(1);
+                return revised;
+            } catch (Exception error) {
+                throw new IllegalStateException(error);
+            } finally {
+                hold.release().countDown();
+            }
+        }, modelExecutor);
+        return () -> {
+            assertThat(interleaved.get(150, TimeUnit.SECONDS)).isEqualTo(2);
+            Map<String, Object> occurrence = awaitOccurrence(id, "fired");
+            String key = (String) occurrence.get("occurrence_key");
+            String runId = (String) occurrence.get("run_id");
+            int attempts = ((Number) occurrence.get("attempts")).intValue();
+            assertThat(attempts).as("timed-out fire re-drove").isGreaterThanOrEqualTo(1);
+            // Wait for the released late revision-1 work item to drain off the poll loop
+            // and be dropped by the Harness expiry guard without duplicating the run.
+            waiting().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                assertThat(activeHolds.get()).isZero();
+                assertThat(releasedWorkItems).isEmpty();
+                assertThat(Files.readString(temporary.resolve("harness.log")).lines())
+                        .as("Harness skipped the expired original fire for %s", session)
+                        .anyMatch(line -> line.contains("skipped expired request")
+                                && line.contains("for Session " + session));
+            });
+            var fires = operations.stream().filter(operation -> id.equals(operation.scheduleId())
+                    && kind(operation, "fire_run") && key.equals(operation.occurrenceKey())).toList();
+            assertThat(fires).extracting(Operation::status).containsExactly(409, 202);
+            assertThat(fires).extracting(operation -> revisionOf(operation)).containsExactly(1L, 2L);
+            assertOneRun(session, id, runId, key, 2, 0);
+            assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)
+                    && prompt.contains("Occurrence: " + key)).singleElement()
+                    .satisfies(prompt -> {
+                        assertThat(prompt).contains("FG11B_RACE_TIMEOUT_TWO reply with FG11_DONE.");
+                        assertThat(prompt).doesNotContain("FG11B_RACE_TIMEOUT_ONE reply with FG11_DONE.");
+                    });
+            request("DELETE", "/v1/agent-automations/" + id, null, "race-timeout-retire", 202);
         };
     }
 
@@ -1102,6 +1363,17 @@ class HostedAutomationFaultGatesIT {
         List<String> states = jdbc.queryForList("SELECT task_state FROM ma_session_record WHERE tenant_id = ?"
                 + " AND domain = 'automation_run' AND record_id = ?", String.class, tenant, runId);
         return states.isEmpty() ? null : states.getFirst();
+    }
+
+    private JsonNode automationRunRecord(String session, String runId) throws IOException {
+        byte[] bytes = jdbc.queryForObject("SELECT u.inline_bytes FROM ma_session_record r"
+                        + " JOIN ma_resource u ON u.resource_id = r.record_resource_id"
+                        + " AND u.tenant_id = r.tenant_id AND u.session_id = r.session_id"
+                        + " WHERE r.tenant_id = ? AND r.session_id = ? AND r.domain = 'automation_run'"
+                        + " AND r.record_id = ?",
+                byte[].class, tenant, session, runId);
+        assertThat(bytes).as("committed automation_run body for %s", runId).isNotNull();
+        return json.readTree(bytes);
     }
 
     // FG11d: a definition created disabled records no fired occurrence and no
@@ -1936,9 +2208,7 @@ class HostedAutomationFaultGatesIT {
     // FG11d: the fire is parked in the relay before the Harness admits it, so the
     // occurrence exists and no run does, and the definition is retired there. The
     // retire settles the occurrence instead of leaving it to the recovery sweep:
-    // `skipped` for `definition_retired` with no attempt, no run, no Turn. A claim
-    // already held at `intent` is a different branch — the Harness cancels it on
-    // its own, which the CLI-side session case pins; this lane does not reach it.
+    // `skipped` for `definition_retired` with no attempt, no run, no Turn.
     @Test
     @Timeout(600)
     void fg11dRetireAtIntentSettlesTheClaimOnMySql() throws Exception {
@@ -1987,6 +2257,120 @@ class HostedAutomationFaultGatesIT {
                 .as("no run commits behind a claim that never started").isEmpty();
         assertThat(modelPrompts).as("the retired claim never reaches the model")
                 .noneMatch(prompt -> prompt.contains("FG11D_INTENT"));
+    }
+
+    // FG11d (issue #15750): a claim already committed at `intent` (revision 1)
+    // whose Harness dies while revision 2 (dispatch) is parked before the store
+    // is retired on the replacement Harness before the scanner re-drives it. On
+    // the scanner's redrive of the retired schedule's firing occurrence,
+    // `HostedAutomationSession.fire()` cancels the held intent directly at
+    // revision 2 (`cancelled` / `not_started_proven`) without admitting an input
+    // or starting a model Turn.
+    @Test
+    @Timeout(600)
+    void fg11dRetireCommittedIntentCancelsNeverStartedOnMySql() throws Exception {
+        // A restarted Harness takes the Session over once its dead writer's lease lapses.
+        springExtras.add("--qwen.managed-agent.session-store.writer-lease-duration=15s");
+        storeRelayed = true;
+        boot("fg11d");
+        String session = createSession("retire-committed-intent");
+        String id = create(session, "FG11D_COMMITTED_INTENT", "0 0 1 1 *", "fg11d-committed-intent-base");
+        // Hold the scanner until the Harness has restarted and the definition has
+        // retired, so the scanner does not re-drive and dispatch the held intent first.
+        scannerHold = SchedulerHold.hold(spring.getBean("managedAutomationScheduler",
+                ThreadPoolTaskScheduler.class), Duration.ofSeconds(60));
+        String key = "fg11d-committed-intent-run";
+        String occurrenceKey = "manual:" + key;
+        String runId = AutomationLedgerStore.automationRunId(id, occurrenceKey);
+        Hold hold = storeHold("retire-committed-intent",
+                body -> (runId + ":2").equals(body.path("commandId").asText()));
+        var answer = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try {
+                return send("POST", "/v1/agent-automations/" + id + "/runs", null, key);
+            } catch (Exception error) {
+                throw new IllegalStateException(error);
+            }
+        }, modelExecutor);
+        assertThat(hold.reached().await(90, TimeUnit.SECONDS))
+                .as("revision 2 reached the store relay").isTrue();
+        assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                .as("only the intent claim committed before the crash").containsExactly(runId + ":1");
+        assertThat(recordRevision(session, "automation_run", runId))
+                .as("the run sits at revision 1 (intent)").isEqualTo(1);
+        JsonNode intent = automationRunRecord(session, runId);
+        assertThat(intent.path("run").path("state").asText())
+                .as("the claim state before retirement").isEqualTo("admitted");
+        assertThat(intent.path("run").path("execution").asText())
+                .as("the claim execution proof before retirement").isEqualTo("intent");
+        assertThat(events(session, "input.accepted")).filteredOn(event -> event.startsWith(runId + ":"))
+                .as("no wake input was dispatched before retirement").isEmpty();
+        assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id))
+                .as("no model Turn ran before retirement").isEmpty();
+
+        long generation = coldRestart(session);
+        hold.release().countDown();
+        assertUnknown(answer.get(90, TimeUnit.SECONDS));
+        Map<String, Object> firing = jdbc.queryForMap("SELECT outcome, attempts FROM ma_schedule_occurrence"
+                + " WHERE tenant_id = ? AND schedule_id = ? AND occurrence_key = ?", tenant, id, occurrenceKey);
+        assertThat(firing).as("the occurrence stays firing awaiting redrive").containsEntry("outcome", "firing");
+        assertThat(((Number) firing.get("attempts")).intValue()).as("one deferred attempt recorded").isEqualTo(1);
+
+        // Retry retire under the same idempotency key until the dead writer's lease lapses
+        // and the replacement Harness reloads the Session and commits the retirement.
+        waiting().atMost(Duration.ofSeconds(90)).pollDelay(Duration.ZERO).pollInterval(Duration.ofSeconds(1))
+                .until(() -> {
+                    HttpResponse<String> response = send("DELETE", "/v1/agent-automations/" + id, null,
+                            "fg11d-committed-intent-retire");
+                    if (response.statusCode() == 503) {
+                        assertThat(json.readTree(response.body()).path("error").path("code").asText())
+                                .as(response.body()).isEqualTo("automation_operation_unknown");
+                    } else {
+                        assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+                    }
+                    return response;
+                }, response -> response.statusCode() == 202);
+        assertThat(writerGeneration(session)).as("the replacement Harness took over the Session")
+                .isGreaterThan(generation);
+        assertThat(request("GET", "/v1/agent-automations/" + id, null, null, 200).path("state").asText())
+                .as("the definition retired before the redrive").isEqualTo("retired");
+        assertThat(commands(session, "retireSchedule")).as("one retire revision committed").hasSize(1);
+        assertThat(recordRevision(session, "automation_run", runId))
+                .as("retirement did not dispatch the held intent").isEqualTo(1);
+
+        scannerHold.countDown();
+        waiting().atMost(Duration.ofSeconds(60)).until(() ->
+                List.of("completed", "failed", "cancelled").contains(runState(runId))
+                        && !"firing".equals(jdbc.queryForObject(
+                                "SELECT outcome FROM ma_schedule_occurrence WHERE tenant_id = ?"
+                                        + " AND schedule_id = ? AND occurrence_key = ?",
+                                String.class, tenant, id, occurrenceKey)));
+        assertThat(runState(runId)).as("the held intent settles cancelled").isEqualTo("cancelled");
+        assertThat(jdbc.queryForObject("SELECT outcome FROM ma_schedule_occurrence WHERE tenant_id = ?"
+                + " AND schedule_id = ? AND occurrence_key = ?", String.class, tenant, id, occurrenceKey))
+                .as("the occurrence leaves firing once the Harness settles the retired intent")
+                .isEqualTo("fired");
+        assertThat(recordRevision(session, "automation_run", runId))
+                .as("the retired intent settled directly at revision 2").isEqualTo(2);
+        JsonNode settled = automationRunRecord(session, runId);
+        assertThat(settled.path("run").path("state").asText())
+                .as("the settled run state").isEqualTo("cancelled");
+        assertThat(settled.path("run").path("execution").asText())
+                .as("the settled execution proves the run never started").isEqualTo("not_started_proven");
+        assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                .as("claim then cancel-at-intent revision").containsExactly(runId + ":1", runId + ":2");
+        assertThat(commands(session, "settleRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                .as("no separate settleRun revision is needed").isEmpty();
+        assertThat(events(session, "input.accepted")).filteredOn(event -> event.startsWith(runId + ":"))
+                .as("no wake input was ever admitted").isEmpty();
+        assertThat(events(session, "turn.settled")).filteredOn(event -> event.contains(runId))
+                .as("no wake turn ever ran or settled").isEmpty();
+        assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id))
+                .as("the retired intent never reached the model").isEmpty();
+        String taskId = ManagedExtensionProjection.taskId(
+                ManagedExtensionProjection.recordKey(session, "automation_run", runId));
+        assertThat(request("GET", "/v1/agents/sessions/" + session + "/tasks/" + taskId, null, null, 200)
+                .path("state").asText()).as("the projected public task is cancelled").isEqualTo("cancelled");
+        assertNoModelFailure();
     }
 
     // FG11d: a Session carrying a live definition is closed, and the next slot
@@ -2218,15 +2602,15 @@ class HostedAutomationFaultGatesIT {
         request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-iso-retire", 202);
     }
 
-    // FG11d: the queued-input arm is reachable on the public surface, and this cell
-    // is the witness the design record cites for it. Under `queue_one` admission
-    // admits a second manual fire while the first run is active — the open-Turn arm
-    // reads only public `ma_turn` rows and the automation wake turn is journal-side,
-    // so it never fires — and the second run commits with its input waiting behind
-    // the parked turn: no prompt for its occurrence ever appears. Cancelling that
-    // queued run is a different matter: measured here, a task cancel is accepted and
-    // the run stays `running`, because the queue is settled by the turn, not by the
-    // cancel. That arm stays open in the record.
+    // FG11d (issue #15750): under `queue_one` admission admits a second manual
+    // fire while the first run is active — the open-Turn arm reads only public
+    // `ma_turn` rows and the automation wake turn is journal-side, so it never
+    // fires — and the second run commits with its input queued behind the
+    // parked turn. A public TASK_CANCEL on that queued run commits
+    // `cancel.requested` without touching the active run; once the active turn
+    // finishes, the wake pump settles the queued input model-free so the queued
+    // run ends `cancelled` / `not_started_proven` with zero model calls while
+    // the active run completes and the schedule stays `live`.
     @Test
     @Timeout(600)
     void fg11dQueueOneAdmitsASecondFireOnMySql() throws Exception {
@@ -2259,8 +2643,60 @@ class HostedAutomationFaultGatesIT {
                 .as("the queued occurrence is recorded as fired").containsEntry("outcome", "fired");
         assertThat(runState(active)).as("the active run is untouched")
                 .isNotIn("cancelled", "completed", "failed");
+
+        String queuedTaskId = ManagedExtensionProjection.taskId(
+                ManagedExtensionProjection.recordKey(session, "automation_run", queued));
+        JsonNode tasks = request("GET", "/v1/agents/sessions/" + session + "/tasks", null, null, 200);
+        assertThat(tasks.path("data")).extracting(task -> task.path("id").asText())
+                .as("the queued run is projected as a public task").contains(queuedTaskId);
+        JsonNode cancel = request("POST", "/v1/agents/sessions/" + session + "/tasks/" + queuedTaskId + "/cancel",
+                null, "fg11d-queue-cancel", 202);
+        assertThat(cancel.path("id").asText()).as("the cancel commits an operation").isNotEmpty();
+        assertThat(cancel.path("task_id").asText()).as("the operation targets the queued task")
+                .isEqualTo(queuedTaskId);
+        assertThat(cancel.path("replayed").asBoolean()).as("the first cancel is not a replay").isFalse();
+        // Wait for the cancel intent to land in the journal while the active turn is still
+        // parked on the model, confirming it does not abort the active run.
+        waiting().atMost(Duration.ofSeconds(60)).untilAsserted(() -> assertThat(events(session, "cancel.requested"))
+                .as("cancel.requested committed for the queued run").contains("automation-cancel:" + queued));
+        assertThat(runState(active)).as("cancelling the queued run leaves the active run running")
+                .isNotIn("cancelled", "completed", "failed");
+
         heldModel.countDown();
+        waiting().atMost(Duration.ofSeconds(120)).until(() ->
+                List.of("completed", "failed", "cancelled").contains(runState(active))
+                        && List.of("completed", "failed", "cancelled").contains(runState(queued)));
+        assertThat(runState(active)).as("the active run completes normally").isEqualTo("completed");
+        assertThat(runState(queued)).as("the queued run settles cancelled").isEqualTo("cancelled");
+        JsonNode settledQueued = automationRunRecord(session, queued);
+        assertThat(settledQueued.path("run").path("state").asText())
+                .as("the queued run record state").isEqualTo("cancelled");
+        assertThat(settledQueued.path("run").path("execution").asText())
+                .as("the queued run proves it never started a model turn").isEqualTo("not_started_proven");
+        assertThat(request("GET", "/v1/agents/sessions/" + session + "/tasks/" + queuedTaskId, null, null, 200)
+                .path("state").asText()).as("the queued public task settles cancelled").isEqualTo("cancelled");
+        assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(queued + ":"))
+                .as("the queued run claimed and dispatched once").containsExactly(queued + ":1", queued + ":2");
+        assertThat(commands(session, "settleRun")).filteredOn(command -> command.startsWith(queued + ":"))
+                .as("the queued run settled once").containsExactly(queued + ":3");
+        assertThat(commands(session, "settleRun")).filteredOn(command -> command.startsWith(active + ":"))
+                .as("the active run settled once").containsExactly(active + ":3");
+        assertThat(events(session, "turn.settled")).filteredOn(event -> event.contains(queued))
+                .as("the queued input was consumed by a model-free settle").containsExactly("turn:" + queued + ":input");
+        assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("manual:fg11d-queue-second"))
+                .as("the cancelled queued run never reached the model").isEmpty();
+        assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("manual:fg11d-queue-active"))
+                .as("the active run kept its one model Turn").hasSize(1);
+        assertThat(request("GET", "/v1/agent-automations/" + id, null, null, 200).path("state").asText())
+                .as("the schedule stays live after cancelling the queued run").isEqualTo("live");
+        Map<String, Object> queuedOccurrence = jdbc.queryForMap("SELECT outcome, attempts FROM ma_schedule_occurrence"
+                + " WHERE tenant_id = ? AND schedule_id = ? AND occurrence_key = ?", tenant, id,
+                "manual:fg11d-queue-second");
+        assertThat(queuedOccurrence).as("the queued occurrence settled once").containsEntry("outcome", "fired");
+        assertThat(((Number) queuedOccurrence.get("attempts")).intValue())
+                .as("the queued occurrence was never re-driven").isZero();
         request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-queue-retire", 202);
+        assertNoModelFailure();
     }
 
     private void boot(String letter) throws Exception {
@@ -2422,13 +2858,17 @@ class HostedAutomationFaultGatesIT {
         return !drop;
     }
 
-    // Parks the armed journal commit before the store sees it, then drops it: the Harness that
-    // sent it is killed while it waits, and the revision never commits.
+    // Parks or drops the armed journal commit before the store sees it.
     private boolean storeHeld(HostedLifecycleRelay.Request request) throws Exception {
         if (!"POST".equals(request.method()) || !request.path().contains("/transactions:commit")) {
             return true;
         }
         JsonNode body = json.readTree(request.body());
+        String command = body.path("commandId").asText();
+        if (command.equals(storeDropBeforeCommit.get())) {
+            storeCommits.add(command + " dropped-before-commit");
+            return false;
+        }
         for (var hold : storeHolds.entrySet()) {
             if (hold.getValue().rule().test(body) && storeHolds.remove(hold.getKey()) != null) {
                 hold.getValue().reached().countDown();
@@ -2633,9 +3073,12 @@ class HostedAutomationFaultGatesIT {
         try {
             JsonNode body = json.readTree(exchange.getRequestBody());
             String prompt = "";
+            boolean hasToolMessage = false;
             for (JsonNode message : body.path("messages")) {
                 if ("user".equals(message.path("role").asText())) {
                     prompt = message.path("content").toString();
+                } else if ("tool".equals(message.path("role").asText())) {
+                    hasToolMessage = true;
                 }
             }
             modelPrompts.add(prompt);
@@ -2646,6 +3089,29 @@ class HostedAutomationFaultGatesIT {
                 // Outlive the whole method: a crash case releases this in teardown, and a
                 // timeout here would surface as a broken pipe during the NEXT case.
                 heldModel.await(900, TimeUnit.SECONDS);
+            }
+            if (prompt.contains("FG11C_PARKED_TOOL") && prompt.contains("Occurrence: manual:")
+                    && !hasToolMessage) {
+                var call = json.createObjectNode().put("id", "fg11").put("object", "chat.completion.chunk")
+                        .put("created", 1).put("model", "fg11-fixture");
+                var callChoice = call.putArray("choices").addObject().put("index", 0);
+                callChoice.putObject("delta").put("role", "assistant").putArray("tool_calls").addObject()
+                        .put("index", 0).put("id", "fg11c-parked-tool").put("type", "function")
+                        .putObject("function").put("name", "run_shell_command")
+                        .put("arguments", json.writeValueAsString(Map.of(
+                                "command", "echo $$ >> tool-runs.log && : > tool-started"
+                                        + " && while [ ! -f tool-release ]; do sleep 0.2; done",
+                                "description", "Park a Runtime Shell execution for FG11c crash recovery")));
+                callChoice.putNull("finish_reason");
+                String first = "data: " + json.writeValueAsString(call) + "\n\n";
+                callChoice.putObject("delta");
+                callChoice.put("finish_reason", "tool_calls");
+                byte[] toolCall = (first + "data: " + json.writeValueAsString(call)
+                        + "\n\ndata: [DONE]\n\n").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, toolCall.length);
+                exchange.getResponseBody().write(toolCall);
+                return;
             }
             if (prompt.contains("FG11F_SHELL") && shellSteps.getAndIncrement() == 0) {
                 var call = json.createObjectNode().put("id", "fg11").put("object", "chat.completion.chunk")

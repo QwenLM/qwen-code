@@ -232,12 +232,20 @@ public final class WorkspaceRuntimeResolver {
         return authority.isExternal(binding);
     }
 
+    public boolean localTerminalEnabled() {
+        return webTerminal && measuredTools && !managedExtensions.isEnabled();
+    }
+
+    public boolean hasConfiguredMount(ContextBinding binding) {
+        return mounts.containsKey(new Storage(binding.getTenantId(), binding.getStorageId()));
+    }
+
     public boolean localTerminalCapable(SessionRecord session) {
         ContextBinding binding = session.workspace();
         if (binding == null) {
             return false;
         }
-        if (!webTerminal || !measuredTools || managedExtensions.isEnabled()) {
+        if (!localTerminalEnabled()) {
             return false;
         }
         if (ssh != null && ssh.runtimeStorage(binding) != null) {
@@ -259,9 +267,15 @@ public final class WorkspaceRuntimeResolver {
         if (repository == null) {
             return true;
         }
-        var latest = latestReadyBinding(repository, session);
-        return latest != null && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
-                latest.getRequest().getScope().getCapabilityDigest());
+        return terminalDigestReady(latestReadyBinding(repository, session));
+    }
+
+    /** The newest READY binding must be undrained and at the terminal digest. */
+    public static boolean terminalDigestReady(RuntimeBindingRecord binding) {
+        return binding != null && !binding.isDrainRequested()
+                && binding.getRequest() != null && binding.getRequest().getScope() != null
+                && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
+                        binding.getRequest().getScope().getCapabilityDigest());
     }
 
     /** Both external terminal capability hints from one binding lookup. */
@@ -584,7 +598,18 @@ public final class WorkspaceRuntimeResolver {
         if (configured != null) {
             return configured;
         }
-        Path root = authority.createdStorageRoot(binding.getTenantId(), binding.getStorageId());
+        return createdMount(authority.createdStorageRoot(binding.getTenantId(), binding.getStorageId()));
+    }
+
+    public boolean listMountAvailable(ContextBinding binding, Map<String, Path> roots) {
+        try {
+            return local && (hasConfiguredMount(binding) || createdMount(roots.get(binding.getStorageId())) != null);
+        } catch (RuntimeBrokerException unavailable) {
+            return false;
+        }
+    }
+
+    private static Mount createdMount(Path root) {
         if (root == null) {
             return null;
         }

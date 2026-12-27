@@ -120,17 +120,17 @@ export interface LLMRequestMetadata {
   durationMs?: number;
   error?: string;
   /**
-   * Internal time from the provider's first request dispatch (the streaming
+   * Internal time from the provider's latest request dispatch (the streaming
    * wrapper's wall-clock start when the provider reports none) to the first
    * chunk containing user-visible content (text / functionCall /
    * inlineData / executableCode / thought). Undefined for non-streaming
    * requests, requests aborted before the first user-visible chunk, and any
    * path that does not pass through LoggingContentGenerator's stream wrapper.
    *
-   * This is intentionally distinct from
-   * `gen_ai.response.time_to_first_chunk`, which uses a monotonic request
-   * issuance timer and records the first normalized chunk regardless of
-   * content.
+   * Both `ttftMs` and `gen_ai.response.time_to_first_chunk` trigger on the
+   * first normalized output chunk, differing in clock and unit: `ttftMs` is
+   * wall-clock milliseconds used by internal metrics, whereas
+   * `gen_ai.response.time_to_first_chunk` uses a monotonic timer in seconds.
    * See docs/design/telemetry-llm-request-timing-design.md (D1).
    */
   ttftMs?: number;

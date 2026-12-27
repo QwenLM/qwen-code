@@ -643,7 +643,9 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'refcount on startup failure — four accesses: read, stamp, restore-delete, restore-write. The inherit-drop ' +
         'for other profiles applies to the per-daemon base env copy, not process.env. ' +
         'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup. ' +
-        'The whole-object read passed to the reload result filter applies the Managed launcher child-env exclusions after env overrides reload.',
+        'The whole-object read passed to the reload result filter applies the Managed launcher child-env exclusions after env overrides reload. ' +
+        'One more whole-object read hands the loaded daemon environment to snapshotGeneratedUiModelEnv, which copies it ' +
+        'minus workspace-sourced keys so a project .env cannot redirect the usage model endpoint or inject credentials.',
       accesses: {
         'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 1,
         'computed:HOSTED_HARNESS_CAPABILITY_DIGEST_ENV': 1,
@@ -661,7 +663,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_SERVE_NO_MCP_POOL': 1,
         'key:QWEN_SERVE_NO_PERSISTENT_REGISTRATION': 1,
         'key:VITEST_WORKER_ID': 1,
-        whole: 8,
+        whole: 9,
       },
     },
   ],
@@ -845,6 +847,17 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'precedence (GH_CONFIG_DIR, XDG_CONFIG_HOME, APPDATA, HOME) is ' +
         'process-scoped: it describes the daemon’s gh login, not any one ' +
         'workspace’s overlay.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/server/session-move-worktree.ts',
+    {
+      reason:
+        'Worktree migration git plumbing copies the daemon process environment once ' +
+        'and strips repository-locating GIT_* overrides while preserving user/system ' +
+        'git config pass-through (GIT_CONFIG_GLOBAL/GIT_CONFIG_NOSYSTEM), so its git ' +
+        'operations agree with core GitWorktreeService config behavior.',
       accesses: { whole: 1 },
     },
   ],

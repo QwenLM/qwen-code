@@ -85,13 +85,23 @@ conformance.scenario(
     const sessionId = await daemon.newSession();
     const waiting = model.script(hang());
     const turn = daemon.prompt(sessionId, `Wait ${waiting}`);
-    await vi.waitFor(() => expect(model.requests(waiting)).toHaveLength(1), {
-      timeout: 30_000,
-    });
+    let finished = false;
+    try {
+      await vi.waitFor(() => expect(model.requests(waiting)).toHaveLength(1), {
+        timeout: 30_000,
+      });
 
-    await daemon.cancel(sessionId);
+      await daemon.cancel(sessionId);
 
-    expect((await turn).stopReason).toBe('cancelled');
+      const result = await turn;
+      finished = true;
+      expect(result.stopReason).toBe('cancelled');
+    } finally {
+      if (!finished) {
+        void turn.catch(() => {});
+        await daemon.cancel(sessionId).catch(() => {});
+      }
+    }
     const next = model.script(reply('PONG'));
     expect(await daemon.prompt(sessionId, `PING ${next}`)).toMatchObject({
       stopReason: 'end_turn',
@@ -355,20 +365,29 @@ conformance.daemonToChildRequest(
     const busy = await daemon.newSession();
     const waiting = model.script(hang());
     const turn = daemon.prompt(busy, `Wait ${waiting}`);
-    await vi.waitFor(() => expect(model.requests(waiting)).toHaveLength(1), {
-      timeout: 30_000,
-    });
+    let finished = false;
+    try {
+      await vi.waitFor(() => expect(model.requests(waiting)).toHaveLength(1), {
+        timeout: 30_000,
+      });
 
-    const reload = await daemon.request(workspaceReload, { cwd: project });
-    expect(reload).toEqual({
-      env: { updatedKeys: expect.any(Array), removedKeys: expect.any(Array) },
-      changedKeys: expect.any(Array),
-      sessionsRefreshed: expect.arrayContaining([idle]),
-      sessionsSkipped: expect.arrayContaining([busy]),
-    });
-    expect(reload['sessionsRefreshed']).not.toContain(busy);
-    await daemon.cancel(busy);
-    await turn;
+      const reload = await daemon.request(workspaceReload, { cwd: project });
+      expect(reload).toEqual({
+        env: { updatedKeys: expect.any(Array), removedKeys: expect.any(Array) },
+        changedKeys: expect.any(Array),
+        sessionsRefreshed: expect.arrayContaining([idle]),
+        sessionsSkipped: expect.arrayContaining([busy]),
+      });
+      expect(reload['sessionsRefreshed']).not.toContain(busy);
+      await daemon.cancel(busy);
+      await turn;
+      finished = true;
+    } finally {
+      if (!finished) {
+        void turn.catch(() => {});
+        await daemon.cancel(busy).catch(() => {});
+      }
+    }
 
     expect(
       await daemon.request(workspaceReload, {

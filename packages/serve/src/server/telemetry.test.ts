@@ -901,6 +901,53 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     },
   );
 
+  it.each([
+    ['GET', 'runtime'],
+    ['GET', 'RUNTIME'],
+    ['HEAD', 'runtime'],
+    ['GET', 'events'],
+    ['GET', 'EVENTS/'],
+    ['POST', 'usage'],
+    ['POST', 'USAGE'],
+  ])(
+    'attributes %s of the local view to the selected workspace',
+    (method, operation) => {
+      const res = mockRes(200);
+      daemonTelemetryMiddleware(() => '/workspace/secondary')(
+        mockReq(method, `/workspaces/ws-secondary/generated-ui/${operation}`),
+        res,
+        vi.fn() as unknown as NextFunction,
+      );
+      res.emit('finish');
+      expect(coreMocks.withDaemonRequestSpan).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          method,
+          route: `${method} /workspaces/:workspace/generated-ui/${operation.toLowerCase().replace(/\/$/, '')}`,
+          workspaceHash: 'hash:/workspace/secondary',
+        }),
+        expect.any(Function),
+      );
+    },
+  );
+
+  it('attributes mixed-case workspace prefixes to the selected workspace', () => {
+    const res = mockRes(200);
+    daemonTelemetryMiddleware(() => '/workspace/secondary')(
+      mockReq('GET', '/WORKSPACES/ws-secondary/generated-ui/RUNTIME'),
+      res,
+      vi.fn() as unknown as NextFunction,
+    );
+    res.emit('finish');
+    expect(coreMocks.withDaemonRequestSpan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: 'GET',
+        route: 'GET /workspaces/:workspace/generated-ui/runtime',
+        workspaceHash: 'hash:/workspace/secondary',
+      }),
+      expect.any(Function),
+    );
+  });
+
   it('attributes plural workspace voice requests to the selected workspace', () => {
     const mw = daemonTelemetryMiddleware(() => '/workspace/secondary');
     for (const [method, path, route] of [

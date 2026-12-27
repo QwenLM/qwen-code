@@ -443,23 +443,144 @@ export function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
+// Kernel symlink resolution gives up around 40 hops on POSIX and 63 on
+// Windows; cap the walker so a crafted chain falls back to the lexical path
+// instead of overflowing the stack.
+const MAX_SYMLINK_HOPS = 64;
+
+function toRawAbsolutePath(candidate: string): string {
+  let absolute = candidate;
+  if (!path.isAbsolute(absolute)) {
+    const cwd = process.cwd();
+    absolute = cwd.endsWith(path.sep)
+      ? `${cwd}${absolute}`
+      : `${cwd}${path.sep}${absolute}`;
+  }
+  const root = path.parse(absolute).root;
+  let end = absolute.length;
+  while (
+    end > root.length &&
+    (absolute[end - 1] === path.sep ||
+      (process.platform === 'win32' && absolute[end - 1] === '/'))
+  ) {
+    end -= 1;
+  }
+  return absolute.slice(0, end);
+}
+
+function splitPathSegments(target: string): {
+  root: string;
+  segments: string[];
+} {
+  const normalized =
+    process.platform === 'win32' ? target.replaceAll('/', '\\') : target;
+  const { root } = path.parse(normalized);
+  return {
+    root,
+    segments: normalized
+      .slice(root.length)
+      .split(path.sep)
+      .filter((segment) => segment.length > 0),
+  };
+}
+
+// Walks components in filesystem order so `..` pops whatever the preceding
+// symlinks resolved to, and missing components stay lexical so a later `..`
+// can still pop them (os.path.realpath(strict=False) semantics).
+function resolveCanonicalPathIfPresent(
+  absoluteCandidate: string,
+): string | undefined {
+  const { root, segments } = splitPathSegments(absoluteCandidate);
+  let current = root;
+  let hops = 0;
+  const pending = [...segments].reverse();
+  const activeSymlinks = new Set<string>();
+  const frames: Array<{ symlink: string; baseHeight: number }> = [];
+  while (pending.length > 0) {
+    while (
+      frames.length > 0 &&
+      pending.length === frames[frames.length - 1]!.baseHeight
+    ) {
+      activeSymlinks.delete(frames.pop()!.symlink);
+    }
+    const segment = pending.pop()!;
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, segment);
+    let stat: fs.Stats | undefined;
+    try {
+      stat = fs.lstatSync(next);
+    } catch {
+      stat = undefined;
+    }
+    if (stat === undefined) {
+      current = next;
+      continue;
+    }
+    if (!stat.isSymbolicLink()) {
+      try {
+        current = fs.realpathSync.native(next);
+      } catch {
+        current = next;
+      }
+      continue;
+    }
+    if (activeSymlinks.has(next)) {
+      return path.join(next, ...[...pending].reverse());
+    }
+    if (hops >= MAX_SYMLINK_HOPS) return undefined;
+    hops += 1;
+    let link: string;
+    try {
+      link = fs.readlinkSync(next);
+    } catch {
+      current = next;
+      continue;
+    }
+    activeSymlinks.add(next);
+    frames.push({ symlink: next, baseHeight: pending.length });
+    const parts = splitPathSegments(link);
+    if (path.isAbsolute(link)) {
+      current = parts.root;
+    }
+    for (let index = parts.segments.length - 1; index >= 0; index -= 1) {
+      pending.push(parts.segments[index]!);
+    }
+  }
+  return current;
+}
+
+// Resolves symlinked ancestors of paths that do not exist yet, so an
+// unmaterialized reserved root can still be compared with canonical candidates.
+export function canonicalizePathIfPresent(candidate: string): string {
+  const fallback = path.resolve(candidate);
+  const raw = toRawAbsolutePath(candidate);
+  try {
+    return fs.realpathSync.native(raw);
+  } catch {
+    // Not fully materialized (or cyclic); resolve the components that exist.
+  }
+  return resolveCanonicalPathIfPresent(raw) ?? fallback;
+}
+
 export function isReservedConversationWorkspacePath(
   candidate: string,
   conversationsRootPath: string,
 ): boolean {
   const resolvedCandidate = path.resolve(candidate);
   const resolvedRoot = path.resolve(conversationsRootPath);
-  let canonicalRoot = resolvedRoot;
-  try {
-    canonicalRoot = fs.realpathSync.native(resolvedRoot);
-  } catch {
-    // The reserved root is intentionally not materialized during startup.
-  }
+  const canonicalCandidate = canonicalizePathIfPresent(candidate);
+  const canonicalRoot = canonicalizePathIfPresent(conversationsRootPath);
+  // Existing components normalize case via realpath, but a differently-cased
+  // unmaterialized tail on a case-insensitive filesystem still misses.
   return (
     resolvedCandidate === resolvedRoot ||
     isWithinRoot(resolvedCandidate, resolvedRoot) ||
-    resolvedCandidate === canonicalRoot ||
-    isWithinRoot(resolvedCandidate, canonicalRoot)
+    canonicalCandidate === canonicalRoot ||
+    isWithinRoot(canonicalCandidate, canonicalRoot)
   );
 }
 

@@ -667,13 +667,14 @@ describe('WebShellSidebar parent-child session deletion', () => {
     click(toggleBtn!);
     await flushSidebar();
     expect(parentCheckbox!.getAttribute('aria-checked')).toBe('false');
-    const childRow = container.querySelector<HTMLElement>(
+    const childRow = container.querySelector(
       '[role="checkbox"][aria-label="Select Child MS 1"]',
-    );
-    const lastChildRow = container.querySelector<HTMLElement>(
+    )?.parentElement;
+    const lastChildRow = container.querySelector(
       '[role="checkbox"][aria-label="Select Child MS 2"]',
-    );
-    expect(childRow).not.toBeNull();
+    )?.parentElement;
+    expect(childRow).toBeInstanceOf(HTMLDivElement);
+    expect(lastChildRow).toBeInstanceOf(HTMLDivElement);
     expect(childRow!.getAttribute('data-session-tree-depth')).toBe('1');
     expect(childRow!.getAttribute('data-session-tree-last-child')).toBeNull();
     expect(lastChildRow!.getAttribute('data-session-tree-depth')).toBe('1');

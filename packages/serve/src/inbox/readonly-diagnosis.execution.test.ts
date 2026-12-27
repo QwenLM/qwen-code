@@ -337,7 +337,11 @@ async function setupExecution(
   dirs.push(f.base);
 
   Object.assign(f.rt.env, {
-    effectiveEnv: { HOME: f.base, QWEN_HOME: f.base },
+    effectiveEnv: {
+      HOME: f.base,
+      QWEN_HOME: f.base,
+      PATH: process.env['PATH'],
+    },
   });
   execFileSync('git', ['init'], { cwd: f.ws, stdio: 'pipe' });
   execFileSync(
@@ -435,6 +439,7 @@ async function setupExecution(
     createInboxCaseExecution({
       registry: reg,
       executor,
+      collectPrWatches: async () => new Map(),
       store: s,
       service: {
         current: () => ({
@@ -1406,6 +1411,14 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
     expect(ctx.execution.work()).toEqual([]);
     expect(ctx.calls).toHaveLength(1);
+    const closedRef = after.case.eventRefs.at(-1)!;
+    expect(
+      ctx.store.resolveByEventRefs(
+        new Map([[closedRef.id, closedRef.version]]),
+        'pr_attention_resolved',
+      ),
+    ).toEqual([]);
+    expect(ctx.store.get(ctx.initial.id).case.state).toBe('awaiting_user');
     const restarted = ctx.makeStore();
     await ctx
       .makeExecution(
@@ -1417,6 +1430,16 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
       )
       .reconcile(ctx.initial.id);
     expect(restarted.get(ctx.initial.id).case.state).toBe('awaiting_user');
+    expect(
+      restarted.resolveByEventRefs(
+        new Map([[closedRef.id, closedRef.version]]),
+        'pr_attention_resolved',
+      ),
+    ).toEqual([]);
+    expect(restarted.get(ctx.initial.id).case.state).toBe('awaiting_user');
+    expect(restarted.get(ctx.initial.id).history.at(-1)?.reason).toBe(
+      'pr_closed_before_verification',
+    );
   });
 
   it('completes a ready case directly when no policy authorizes archive', async () => {
