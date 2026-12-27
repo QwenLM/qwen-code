@@ -139,7 +139,13 @@ export async function restoreBackup(
     path.join(path.dirname(target), '.qwen-restore-'),
   );
   const staged = path.join(staging, 'data');
-  const checkStaging = await directoryGuard(staging);
+  let checkStaging: Awaited<ReturnType<typeof directoryGuard>>;
+  try {
+    checkStaging = await directoryGuard(staging);
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
   const marker = path.join(staging, 'INCOMPLETE');
   let markerCreated = false;
   let incomplete = false;

@@ -68,6 +68,7 @@ interface SourceOptions {
   memoryRoot?: string;
   sessionRoot?: string;
   includeSessions?: boolean;
+  contextFileNames?: string[];
 }
 
 export function streamBackupFiles(
@@ -83,6 +84,7 @@ async function* scan(
     memoryRoot = runtimeRoot,
     sessionRoot = runtimeRoot,
     includeSessions,
+    contextFileNames = ['QWEN.md', 'AGENTS.md'],
   }: SourceOptions,
   remaining: bigint,
 ): AsyncGenerator<BackupStreamFile> {
@@ -118,7 +120,26 @@ async function* scan(
     absolute: string,
     initial?: BigIntStats,
   ): AsyncGenerator<BackupStreamFile> {
-    const stat = initial ?? (await lstat(absolute, statOptions));
+    let physical = absolute;
+    if (source === 'global') {
+      const linkStat = await optionalStat(absolute);
+      if (!linkStat) return;
+      if (linkStat.isSymbolicLink()) {
+        physical = await realpath(absolute).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+            return '';
+          },
+        );
+        if (!physical) return;
+      } else {
+        physical = absolute;
+      }
+    }
+    const stat =
+      initial && physical === absolute
+        ? initial
+        : await lstat(physical, statOptions);
     if (!stat.isFile()) return;
     for (const part of path.split('/')) {
       if (
@@ -143,11 +164,11 @@ async function* scan(
       }
     };
     if (!session) reserve();
-    if ((await realpath(absolute)) !== absolute) {
+    if ((await realpath(physical)) !== physical) {
       throw new Error('Backup source path changed');
     }
     const file = await open(
-      absolute,
+      physical,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     try {
@@ -182,7 +203,7 @@ async function* scan(
           throw new Error('Backup source changed');
         // Only the second pass can prove that growth preserved the original prefix.
         checkIdentity(stable, await file.stat(statOptions), session);
-        checkIdentity(stable, await lstat(absolute, statOptions), session);
+        checkIdentity(stable, await lstat(physical, statOptions), session);
         complete = true;
       }
       const stream = chunks();
@@ -275,7 +296,6 @@ async function* scan(
 
   // Discover optional sources before yielding: streaming a single file can
   // suspend the walk long enough for an entire source to disappear.
-  const context = await optionalStat(join(qwenHome, 'QWEN.md'));
   await register(memoryRoot, 'memories', 'memory');
   const projectRoots = new Set([memoryRoot]);
   if (includeSessions === true) projectRoots.add(sessionRoot);
@@ -316,8 +336,9 @@ async function* scan(
     }
   }
 
-  if (context) {
-    yield* add('QWEN.md', 'global', join(qwenHome, 'QWEN.md'), context);
+  for (const name of [...new Set(contextFileNames)].slice(0, 16)) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) continue;
+    yield* add(name, 'global', join(qwenHome, name));
   }
   for (const { root, physical, path, kind } of sources) {
     yield* visit(physical, path, kind);

@@ -582,3 +582,123 @@ it('includes the underlying cause message in failed-step errors', async () => {
   );
   expect(error?.message).toMatch(/^Backup failed to .+\..+\(.+\)/);
 });
+
+it('backs up configured global context files including AGENTS.md and follows context symlinks', async () => {
+  await fs.unlink(path.join(home, 'QWEN.md'));
+  await fs.writeFile(path.join(home, 'AGENTS.md'), 'agents instructions');
+  await run('init', '--to', target);
+  let created = await run('create', '--to', target);
+  expect(created.sources).toContain('global');
+  let to = path.join(root, 'restored-agents');
+  const restored = await run(
+    'restore',
+    created.snapshotId,
+    '--from',
+    target,
+    '--to',
+    to,
+  );
+  expect(restored.fileCount).toBe(created.fileCount);
+  expect(await fs.readFile(path.join(to, 'AGENTS.md'), 'utf8')).toBe(
+    'agents instructions',
+  );
+
+  const dotfile = path.join(root, 'dotfiles-QWEN.md');
+  await fs.writeFile(dotfile, 'symlinked global context');
+  await fs.symlink(dotfile, path.join(home, 'QWEN.md'));
+  created = await run('create', '--to', target);
+  to = path.join(root, 'restored-sym-context');
+  await run('restore', created.snapshotId, '--from', target, '--to', to);
+  expect((await fs.lstat(path.join(to, 'QWEN.md'))).isSymbolicLink()).toBe(
+    false,
+  );
+  expect(await fs.readFile(path.join(to, 'QWEN.md'), 'utf8')).toBe(
+    'symlinked global context',
+  );
+  expect(await fs.readFile(path.join(to, 'AGENTS.md'), 'utf8')).toBe(
+    'agents instructions',
+  );
+});
+
+it('honours settings context.fileName string or array and restores custom context names', async () => {
+  await fs.unlink(path.join(home, 'QWEN.md'));
+  await fs.writeFile(
+    path.join(home, 'settings.json'),
+    JSON.stringify({ context: { fileName: ['CUSTOM_CTX.md', 'QWEN.md'] } }),
+  );
+  await fs.writeFile(path.join(home, 'CUSTOM_CTX.md'), 'custom context body');
+  await run('init', '--to', target);
+  const created = await run('create', '--to', target);
+  expect(created.sources).toContain('global');
+  // Restored on a default-config home: bare .md context names remain allowed.
+  await fs.unlink(path.join(home, 'settings.json'));
+  const to = path.join(root, 'restored-custom');
+  const result = await run(
+    'restore',
+    created.snapshotId,
+    '--from',
+    target,
+    '--to',
+    to,
+  );
+  expect(result.fileCount).toBe(created.fileCount);
+  expect(await fs.readFile(path.join(to, 'CUSTOM_CTX.md'), 'utf8')).toBe(
+    'custom context body',
+  );
+});
+
+it('rejects non-context global paths on restore', async () => {
+  await run('init', '--to', target);
+  for (const badPath of ['settings.json', 'sub/ctx.md']) {
+    const storage = await DirectoryBackupStorage.open({
+      directory: target,
+      repositoryId: repository,
+      protectedRoots: [home, runtime],
+    });
+    const service = await BackupService.open(
+      storage,
+      repository,
+      await fs.readFile(key),
+    );
+    const { snapshotId } = await service.create([
+      { source: 'global', path: badPath, data: Buffer.from('x') },
+    ]);
+    const to = path.join(root, 'bad-global-out');
+    await expect(
+      run('restore', snapshotId, '--from', target, '--to', to),
+    ).rejects.toThrow();
+    await expect(fs.stat(to)).rejects.toMatchObject({ code: 'ENOENT' });
+    await fs.rm(to, { recursive: true, force: true });
+  }
+});
+
+it('skips an unreadable manifest in list and reports its ID on stderr', async () => {
+  await run('init', '--to', target);
+  await run('create', '--to', target);
+  await run('create', '--to', target);
+  const repoDir = path.join(target, 'qwen-code', repository, 'snapshots');
+  const entries = (await fs.readdir(repoDir)).sort();
+  const victim = entries.find((e) => e.endsWith('.enc'))!;
+  expect(victim).toBeTruthy();
+  await fs.appendFile(path.join(repoDir, victim), Buffer.from('corrupt'));
+  const stderr = vi
+    .spyOn(process.stderr, 'write')
+    .mockImplementation(() => true);
+  try {
+    const listed = await run('list', '--from', target);
+    expect(listed).toHaveLength(1);
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('Skipping unreadable backup manifest:'),
+    );
+  } finally {
+    stderr.mockRestore();
+  }
+});
+
+it.runIf(process.platform !== 'win32')(
+  'refuses a hard-linked private key file',
+  async () => {
+    await fs.link(key, path.join(root, 'key-hardlink'));
+    await expect(run('create', '--to', target)).rejects.toThrow('key file');
+  },
+);

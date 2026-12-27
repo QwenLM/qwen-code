@@ -28,7 +28,7 @@ function incompleteJson(error: unknown, text: string) {
 }
 
 // Classify and validate the original range before the engine sees any bytes.
-// Return the prefix length to publish, or undefined for Managed transcripts.
+// Return the prefix length to publish, or undefined to omit (Managed or empty).
 export async function scanSession(
   path: string,
   chunks: AsyncIterable<Buffer>,
@@ -40,6 +40,7 @@ export async function scanSession(
   const parts: Buffer[] = [];
   let length = 0;
   let size = 0;
+  let records = 0;
 
   function classify(tail: boolean) {
     const line = parts.length === 1 ? parts[0] : Buffer.concat(parts, length);
@@ -94,7 +95,9 @@ export async function scanSession(
       if (length > 8 * 1024 * 1024) throw new Error('Oversized session record');
       parts.push(part);
       if (newline < 0) break;
-      if (classify(false) === 'managed') return undefined;
+      const kind = classify(false);
+      if (kind === 'managed') return undefined;
+      if (kind === 'ordinary') records++;
       size += length + 1;
       parts.length = 0;
       length = 0;
@@ -104,8 +107,11 @@ export async function scanSession(
   if (length) {
     const kind = classify(true);
     if (kind === 'managed') return undefined;
-    if (kind !== 'incomplete') size += length;
+    if (kind !== 'incomplete') {
+      if (kind === 'ordinary') records++;
+      size += length;
+    }
   }
-  if (!size) throw new Error('No complete session records');
+  if (!records) return undefined;
   return size;
 }

@@ -371,13 +371,19 @@ it('distinguishes unfinished nested JSON from a malformed final record', async (
   await expect(withSessions()).rejects.toThrow('Invalid session record');
 });
 
+const withFields = (patch: Record<string, unknown>) =>
+  JSON.stringify({ ...JSON.parse(line), ...patch });
+
 it.each([
-  '',
-  `${line.trimEnd().slice(0, -5)}`,
   `${line}{broken}\n${line}`,
   `${line}{}\n`,
   line.replace(sessionId, 'wrong'),
   line.replace('user', 'log'),
+  withFields({ timestamp: 'not a date' }),
+  withFields({ parentUuid: 42 }),
+  withFields({ cwd: 123 }),
+  withFields({ version: 7 }),
+  withFields({ uuid: '' }),
   Buffer.from(line).fill(
     0xff,
     Buffer.from(line).indexOf('你'),
@@ -464,7 +470,7 @@ it.each(['truncate', 'rewrite', 'regrow', 'replace'])(
   },
 );
 
-it('skips symbolic links at each level and collects hard-linked memory bodies', async () => {
+it('follows a symlinked global context file while skipping inner symlinks and collecting hardlinks', async () => {
   const secret = await put(base, 'outside/memory/secret.md', 'hardlinked body');
   await put(runtimeRoot, 'memories/ok.md', 'ok');
   await mkdir(join(runtimeRoot, 'projects', '-real'), { recursive: true });
@@ -483,12 +489,15 @@ it('skips symbolic links at each level and collects hard-linked memory bodies', 
   );
   const files = await collect();
   expect(files.map((file) => file.path).sort()).toEqual(
-    ['memories/hard.md', 'memories/ok.md'].sort(),
+    ['QWEN.md', 'memories/hard.md', 'memories/ok.md'].sort(),
   );
   expect(
     files.find((file) => file.path === 'memories/hard.md')?.data.toString(),
   ).toBe('hardlinked body');
-  expect(open).toHaveBeenCalledTimes(2);
+  expect(files.find((file) => file.path === 'QWEN.md')?.data.toString()).toBe(
+    'hardlinked body',
+  );
+  expect(open).toHaveBeenCalledTimes(3);
 });
 
 it('requires both real roots even when one contains data', async () => {
@@ -887,11 +896,13 @@ it('follows a symlinked user memory root like core while rejecting inner links',
 it('does not let excluded Managed transcripts consume the file-count budget', async () => {
   const count = 10_000;
   await mkdir(join(runtimeRoot, 'memories'));
-  await Promise.all(
-    Array.from({ length: count }, (_, i) =>
-      writeFile(join(runtimeRoot, 'memories', `t${i}.md`), 'x'),
-    ),
-  );
+  for (let start = 0; start < count; start += 200) {
+    await Promise.all(
+      Array.from({ length: Math.min(200, count - start) }, (_, i) =>
+        writeFile(join(runtimeRoot, 'memories', `t${start + i}.md`), 'x'),
+      ),
+    );
+  }
   const managed = await managedTranscript();
   const managedPath = `projects/-demo/chats/${managed.sessionId}.jsonl`;
   await put(runtimeRoot, managedPath, managed.jsonl);

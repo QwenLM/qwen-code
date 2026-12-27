@@ -276,4 +276,5 @@ it('refuses restore on volumes that report inode zero', async () => {
   await expect(restoreBackup(target, files)).rejects.toThrow(
     'verifiable directory',
   );
+  expect(await fs.readdir(root)).toEqual([]);
 });

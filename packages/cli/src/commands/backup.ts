@@ -27,12 +27,10 @@ import { commandMetadata } from './command-metadata.js';
 
 async function sourceRoots() {
   const cwd = process.cwd();
-  const settings = process.env['QWEN_RUNTIME_DIR']
-    ? undefined
-    : readSettingsSnapshot(cwd, {
-        environment: process.env,
-        workspaceTrusted: false,
-      });
+  const settings = readSettingsSnapshot(cwd, {
+    environment: process.env,
+    workspaceTrusted: false,
+  });
   const runtimeDir = resolvePersistedHistoryRuntimeBaseDir(
     cwd,
     settings,
@@ -45,10 +43,26 @@ async function sourceRoots() {
       return path.resolve(dir);
     });
   return {
-    qwenHome: await canonical(Storage.getGlobalQwenDir()),
-    runtimeRoot: await canonical(runtimeDir),
-    memoryRoot: await canonical(getMemoryBaseDir(runtimeDir, process.env, cwd)),
+    roots: {
+      qwenHome: await canonical(Storage.getGlobalQwenDir()),
+      runtimeRoot: await canonical(runtimeDir),
+      memoryRoot: await canonical(
+        getMemoryBaseDir(runtimeDir, process.env, cwd),
+      ),
+    },
+    contextNames: contextFileNames(settings),
   };
+}
+
+function contextFileNames(settings: {
+  merged?: { context?: { fileName?: string | string[] } };
+}): string[] {
+  const raw = settings.merged?.context?.fileName;
+  const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];
+  const names = list
+    .map((name) => name.trim())
+    .filter((name) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name));
+  return names.length ? [...new Set(names)] : ['QWEN.md', 'AGENTS.md'];
 }
 
 async function outsideRoots(file: string, roots: string[]) {
@@ -177,7 +191,7 @@ async function run(options: Options) {
       throw new Error();
     if (!path.isAbsolute(target)) throw new Error();
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
-    const sources = await sourceRoots();
+    const { roots: sources, contextNames } = await sourceRoots();
     // Both destination checks resolve each root. The collector follows this
     // link even when its target is outside the configured memory base.
     const protectedRoots = [
@@ -232,6 +246,7 @@ async function run(options: Options) {
         const snapshot = await service.createStream(
           streamBackupFiles({
             ...sources,
+            contextFileNames: contextNames,
             includeSessions: options.includeSessions,
           }),
         );
@@ -259,7 +274,8 @@ async function run(options: Options) {
             const { source, path } = file;
             if (
               !(
-                (source === 'global' && path === 'QWEN.md') ||
+                (source === 'global' &&
+                  /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/.test(path)) ||
                 (source === 'sessions' && isSessionBackupPath(path)) ||
                 (source === 'user-memory' && path.startsWith('memories/')) ||
                 (source === 'project-memory' &&
