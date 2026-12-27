@@ -27,6 +27,13 @@ class WorkspaceFileProcessTest {
     Path temp;
 
     @Test
+    void githubListTimeoutCoversWorkerEnvelopeBelowRequestDeadline() {
+        assertThat(HostCommandRunner.GITHUB_LIST_TIMEOUT.toMillis())
+                .isGreaterThanOrEqualTo(22_000L)
+                .isLessThan(29_750L);
+    }
+
+    @Test
     void refusesLegacyHelpWithoutEverExecutingTheRequestedOperation() throws Exception {
         Path entry = temp.resolve("legacy.mjs");
         Files.writeString(entry, """
