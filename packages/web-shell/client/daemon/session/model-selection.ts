@@ -24,6 +24,29 @@ export function selectSessionModel(
   );
 }
 
+export function applyQueuedModelBoundaryResult(
+  sessionId: string,
+  result: unknown,
+  selection: { cancelPending?: string } | undefined,
+  isOwner: (current: DaemonConnectionState) => boolean,
+  setConnection: (
+    updater: (current: DaemonConnectionState) => DaemonConnectionState,
+  ) => void,
+): boolean {
+  if (!selection) return false;
+  const meta = (
+    result as { _meta?: Record<string, unknown> } | null | undefined
+  )?._meta;
+  const boundary = meta?.['modelBoundary'];
+  if (!boundary) return false;
+  setConnection((current) => {
+    if (!isOwner(current)) return current;
+    const next = readModelBoundary(sessionId, boundary, current.modelBoundary);
+    return next === undefined ? current : { ...current, modelBoundary: next };
+  });
+  return true;
+}
+
 export function readModelBoundary(
   sessionId: string,
   value: unknown,

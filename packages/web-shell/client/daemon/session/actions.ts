@@ -72,7 +72,7 @@ import {
 import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
 import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
-import { readModelBoundary, selectSessionModel } from './model-selection.js';
+import * as modelSelection from './model-selection.js';
 import { retainTranscriptTooLarge } from './transcript-too-large.js';
 import {
   cancelActiveShellCommand,
@@ -82,7 +82,6 @@ import {
 import {
   applyConfigOptions,
   applySessionConfigContext,
-  getCurrentModel,
   getPlanExecutionMode,
   mapProviderStatus,
   mapSessionContextModels,
@@ -257,11 +256,9 @@ export function resolveCreateWatchdogTimeoutMs(
   // which would report a timeout on a create that had barely started.
   return Math.min(watchdogTimeoutMs, MAX_TIMER_DELAY_MS);
 }
-
 function clearPendingLoadTimeout(load: PendingSessionLoad): void {
   if (load.timeout !== undefined) clearTimeout(load.timeout);
 }
-
 export function takePendingRestoredSession(
   load: PendingSessionLoad | undefined,
 ): DaemonSessionClient | undefined {
@@ -270,7 +267,6 @@ export function takePendingRestoredSession(
   load.restoredSession = undefined;
   return restored;
 }
-
 export function detachPendingRestoredSession(
   load: PendingSessionLoad | undefined,
 ): void {
@@ -283,7 +279,6 @@ export function detachPendingRestoredSession(
     );
   });
 }
-
 export interface CreateDaemonSessionActionsArgs {
   store: DaemonTranscriptStore;
   sessionRef: RefBox<DaemonSessionClient | undefined>;
@@ -2738,7 +2733,7 @@ export function createDaemonSessionActions({
                 ...current,
                 providers,
                 models: models.models,
-                modelBoundary: readModelBoundary(
+                modelBoundary: modelSelection.readModelBoundary(
                   status.sessionId,
                   status.state['modelBoundary'],
                   current.modelBoundary,
@@ -2867,27 +2862,22 @@ export function createDaemonSessionActions({
         const result = await trackSessionConfigMutation(
           session,
           selection
-            ? selectSessionModel(session, modelId, selection)
+            ? modelSelection.selectSessionModel(session, modelId, selection)
             : session.setModel(modelId),
           'Set model timed out',
           undefined,
           false,
         );
         if (!isOwner()) return result;
-        const meta = result?.['_meta'] as Record<string, unknown> | undefined;
-        const boundary = selection && meta?.['modelBoundary'];
-        if (boundary) {
-          setConnection((current) => {
-            if (!isOwner(current)) return current;
-            const next = readModelBoundary(
-              session.sessionId,
-              boundary,
-              current.modelBoundary,
-            );
-            return next === undefined
-              ? current
-              : { ...current, modelBoundary: next };
-          });
+        if (
+          modelSelection.applyQueuedModelBoundaryResult(
+            session.sessionId,
+            result,
+            selection,
+            isOwner,
+            setConnection,
+          )
+        ) {
           return result;
         }
         const modelGeneration = isOwner()
@@ -2938,7 +2928,8 @@ export function createDaemonSessionActions({
           sessionRef.current === session &&
           modelGeneration === modelMutationGeneration
         ) {
-          const confirmed = context && getCurrentModel(context);
+          const confirmed =
+            context && mapSessionContextModels(context)?.currentModel;
           setConnection((current) => {
             if (
               sessionRef.current !== session ||
@@ -2969,7 +2960,7 @@ export function createDaemonSessionActions({
                       current,
                       context.state.configOptions ?? [],
                     ),
-                    modelBoundary: readModelBoundary(
+                    modelBoundary: modelSelection.readModelBoundary(
                       session.sessionId,
                       context.state['modelBoundary'],
                       current.modelBoundary,
