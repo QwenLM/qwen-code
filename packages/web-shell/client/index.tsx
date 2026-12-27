@@ -397,6 +397,8 @@ export type {
   LoadingPhrasesResolver,
   WebShellAtProviderTab,
   WebShellAtItem,
+  WebShellAssetProvider,
+  WebShellAssetReference,
   WebShellAtProvider,
   WebShellWorkspaceDirectoryPicker,
   WebShellBottomStatusItem,
