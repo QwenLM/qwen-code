@@ -64,6 +64,10 @@ export const CHANNEL_EVENTS_MESSAGES_EN: Record<string, ChannelEventsMessage> =
       'Check the bound session, recent delivery errors, and the channel’s dead-letter log.',
     'channelEvents.hint.budget':
       'Wait for the GitHub API quota to reset, then check the next poll.',
+    'channelEvents.hint.cursorAgedOut':
+      'Poll this repository more frequently or reduce its backlog so events are drained before the cursor ages out.',
+    'channelEvents.hint.repoFailed':
+      'Check the repository’s access, configuration, and error details.',
     'channelEvents.hint.ambiguous':
       'Check the destination for a reply before retrying.',
     'channelEvents.typeAll': 'All',
@@ -176,6 +180,10 @@ export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
       'バインドセッション、最近の配信エラー、チャンネルのデッドレターログを確認してください。',
     'channelEvents.hint.budget':
       'GitHub API の制限がリセットされたら、次のポーリング結果を確認してください。',
+    'channelEvents.hint.cursorAgedOut':
+      'カーソルが期限切れになる前にイベントを処理できるよう、このリポジトリのポーリング間隔を短くするか滞留を減らしてください。',
+    'channelEvents.hint.repoFailed':
+      'リポジトリのアクセス権限、設定、エラー詳細を確認してください。',
     'channelEvents.hint.ambiguous':
       '再試行する前に送信先に返信があるか確認してください。',
     'channelEvents.typeAll': 'すべて',
@@ -274,6 +282,9 @@ export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
       '请检查绑定会话、最近的投递错误和频道的死信日志。',
     'channelEvents.hint.budget':
       '请等待 GitHub API 配额重置，再查看下一次轮询结果。',
+    'channelEvents.hint.cursorAgedOut':
+      '请缩短该仓库的轮询间隔或减少积压，确保在游标过期前处理完事件。',
+    'channelEvents.hint.repoFailed': '请检查该仓库的访问权限、配置和错误详情。',
     'channelEvents.hint.ambiguous': '重试前请先检查目标位置是否已有回复。',
     'channelEvents.typeAll': '全部',
     'channelEvents.type.inbound': '入站',
@@ -373,6 +384,10 @@ export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
       'Проверьте привязанную сессию, недавние ошибки доставки и журнал dead-letter канала.',
     'channelEvents.hint.budget':
       'Дождитесь обновления квоты GitHub API и проверьте следующий опрос.',
+    'channelEvents.hint.cursorAgedOut':
+      'Сократите интервал опроса этого репозитория или уменьшите накопившийся объём, чтобы обрабатывать события до устаревания курсора.',
+    'channelEvents.hint.repoFailed':
+      'Проверьте доступ к репозиторию, его конфигурацию и сведения об ошибке.',
     'channelEvents.hint.ambiguous':
       'Перед повторной попыткой проверьте, опубликован ли ответ.',
     'channelEvents.typeAll': 'Все',

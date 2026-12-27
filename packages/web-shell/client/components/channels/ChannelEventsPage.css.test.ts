@@ -187,7 +187,7 @@ describe('ChannelEventsPage container layout contract', () => {
     });
   });
 
-  it('reserves desktop target width and caps the actor only beside a target', () => {
+  it('reserves desktop target width and lets the actor yield only beside a target', () => {
     const desktop = eventRowTemplates().find(
       (entry) => entry.at.length === 0 && entry.value.startsWith('68px '),
     );
@@ -195,18 +195,21 @@ describe('ChannelEventsPage container layout contract', () => {
       '68px minmax(90px, max-content) max-content minmax(80px, max-content) minmax(8em, 1fr) fit-content(42%)',
     );
 
-    const actorCaps: Record<string, string[]> = {
-      '.actor': [],
-      '.actorWithTarget': [],
+    const declarations: Record<string, Record<string, string[]>> = {
+      '.actor': { 'max-width': [], 'flex-shrink': [] },
+      '.actorWithTarget': { 'max-width': [], 'flex-shrink': [] },
     };
-    root.walkDecls('max-width', (decl) => {
+    root.walkDecls(/^(max-width|flex-shrink)$/, (decl) => {
       const parent = decl.parent;
       if (parent?.type !== 'rule') return;
       for (const selector of parent.selectors.map(tidy)) {
-        actorCaps[selector]?.push(tidy(decl.value));
+        declarations[selector]?.[decl.prop]?.push(tidy(decl.value));
       }
     });
-    expect(actorCaps).toEqual({ '.actor': [], '.actorWithTarget': ['45%'] });
+    expect(declarations).toEqual({
+      '.actor': { 'max-width': [], 'flex-shrink': [] },
+      '.actorWithTarget': { 'max-width': [], 'flex-shrink': ['9999'] },
+    });
   });
 
   it('makes compact outcome, target and marker span the full row', () => {

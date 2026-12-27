@@ -179,7 +179,7 @@ async function installResultEventsPage(
 for (const width of [1440, 390, 320]) {
   test.describe(`Channel event results at ${width}px`, () => {
     test.use({ viewport: { width, height: 844 }, hasTouch: width < 768 });
-    const resultSmoke = width === 1440 ? ' @smoke' : '';
+    const resultSmoke = width === 390 ? ' @smoke' : '';
 
     test(`filters the loaded window and keeps recovery separate from failure${resultSmoke}`, async ({
       page,
@@ -301,8 +301,7 @@ for (const width of [1440, 390, 320]) {
       await expect(page.getByTestId('channel-events-list')).toHaveCount(0);
     });
 
-    const emptySmoke = width === 390 ? ' @smoke' : '';
-    test(`shows a truncated empty window instead of an empty journal${emptySmoke}`, async ({
+    test('shows a truncated empty window instead of an empty journal', async ({
       page,
       baseURL,
     }) => {
@@ -453,8 +452,9 @@ for (const { width, language } of [
 for (const width of [320, 360, 1300]) {
   test.describe(`Channel event Russian layout at ${width}px`, () => {
     test.use({ viewport: { width, height: 844 }, hasTouch: width < 768 });
+    const russianSmoke = width === 320 ? ' @smoke' : '';
 
-    test('keeps channel and type badges separate and the target link clickable', async ({
+    test(`keeps channel and type badges separate and the target link clickable${russianSmoke}`, async ({
       page,
       baseURL,
     }) => {
@@ -490,30 +490,11 @@ for (const width of [320, 360, 1300]) {
       if (width < 768) {
         await expectRowButtonsInViewport(rows, width);
       }
-      if (width === 1300) {
-        const containerWidth = await page.evaluate(() => {
-          const list = document.querySelector(
-            '[data-testid="channel-events-list"]',
-          );
-          let node = list?.parentElement;
-          while (node) {
-            const style = getComputedStyle(node);
-            if (
-              style.containerName === 'panel-body' &&
-              style.containerType === 'inline-size'
-            ) {
-              return (
-                node.clientWidth -
-                parseFloat(style.paddingLeft || '0') -
-                parseFloat(style.paddingRight || '0')
-              );
-            }
-            node = node.parentElement;
-          }
-          return 0;
-        });
-        expect(containerWidth).toBeGreaterThan(820);
-      }
+      const trackCount = await rows.first().evaluate((row) => {
+        const columns = getComputedStyle(row).gridTemplateColumns.trim();
+        return columns ? columns.split(/\s+/).length : 0;
+      });
+      expect(trackCount).toBe(width === 1300 ? 6 : 3);
       const targetLink = rows.getByRole('link', { name: /owner\/repo#42/ });
       await expect(targetLink).toBeVisible();
       expect((await targetLink.boundingBox())?.width ?? 0).toBeGreaterThan(20);
@@ -525,3 +506,36 @@ for (const width of [320, 360, 1300]) {
     });
   });
 }
+
+const compactActor = 'alexander_petrovich_smirnov_01';
+
+test('keeps a fitting sender id beside a short target in the compact layout', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installResultEventsPage(page, baseURL!, false, [
+    {
+      type: 'inbound',
+      outcome: 'skipped',
+      reason: 'sender_denied',
+      actor: compactActor,
+      thread: 'pr:42',
+      channel: 'git-ops',
+      at: new Date(0).toISOString(),
+    },
+  ]);
+  await page.goto('/channel-events?language=en-US');
+  const rows = page.getByTestId('channel-events-list').getByRole('listitem');
+  await expect(rows).toHaveCount(1);
+  const actor = rows.getByText(`@${compactActor}`, { exact: true });
+  await expect(actor).toBeVisible();
+  const widths = await actor.evaluate((node) => ({
+    scrollWidth: node.scrollWidth,
+    clientWidth: node.clientWidth,
+  }));
+  expect(widths.scrollWidth).toBeLessThanOrEqual(widths.clientWidth);
+  await expect(rows.getByText('pr:42', { exact: true })).toBeVisible();
+  await expectBadgeRowsSeparated(rows);
+  await expectRowsFit(rows);
+});

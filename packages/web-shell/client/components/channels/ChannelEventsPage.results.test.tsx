@@ -247,6 +247,8 @@ describe('event guidance mapping', () => {
     ['degraded', 'bindings_partial', 'bindings'],
     ['degraded', 'bindings_unreachable', 'bindings'],
     ['degraded', 'watch_budget_low', 'budget'],
+    ['repo_failed', undefined, 'repoFailed'],
+    ['cursor_aged_out', undefined, 'cursorAgedOut'],
     ['failed_ambiguous', undefined, 'ambiguous'],
     ['failed_ambiguous', 'sender_denied', 'ambiguous'],
     ['failed', undefined, undefined],
@@ -934,5 +936,41 @@ describe('channel event window states', () => {
       );
       expect(row?.textContent).toContain(hint);
     }
+  });
+
+  it('renders guidance for repository poll and cursor failures', async () => {
+    eventsState.current.data = {
+      events: [
+        event({
+          type: 'poll',
+          outcome: 'repo_failed',
+          error: 'upstream 503',
+          at: '2026-11-02T02:00:00.000Z',
+        }),
+        event({
+          type: 'poll',
+          outcome: 'cursor_aged_out',
+          at: '2026-11-02T02:01:00.000Z',
+        }),
+      ],
+      truncated: false,
+    };
+    await renderPage();
+    const rows = Array.from(container.querySelectorAll('li'));
+    expect(rows).toHaveLength(2);
+    expect(
+      rows.some((row) =>
+        row.textContent?.includes(
+          'Check the repository’s access, configuration, and error details.',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      rows.some((row) =>
+        row.textContent?.includes(
+          'Poll this repository more frequently or reduce its backlog so events are drained before the cursor ages out.',
+        ),
+      ),
+    ).toBe(true);
   });
 });

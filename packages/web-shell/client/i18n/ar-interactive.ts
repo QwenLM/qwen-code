@@ -5310,6 +5310,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تحقق من الجلسة المرتبطة وأخطاء التسليم الأخيرة وسجل dead-letter في القناة.',
   'channelEvents.hint.budget':
     'انتظر تجدد حصة GitHub API ثم تحقق من الاستطلاع التالي.',
+  'channelEvents.hint.cursorAgedOut':
+    'قم بزيادة تكرار استطلاع هذا المستودع أو قلّل التراكم حتى تُعالج الأحداث قبل انتهاء صلاحية المؤشر.',
+  'channelEvents.hint.repoFailed':
+    'تحقق من صلاحية الوصول إلى المستودع وإعداده وتفاصيل الخطأ.',
   'channelEvents.hint.ambiguous':
     'تحقق من وجود رد في الوجهة قبل إعادة المحاولة.',
   'channelEvents.typeAll': 'الكل',

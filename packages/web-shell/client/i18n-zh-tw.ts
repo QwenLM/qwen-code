@@ -4861,6 +4861,9 @@ export const ZH_TW: Record<string, MessageValue> = {
     '請檢查繫結會話、最近的投遞錯誤與頻道的死信日誌。',
   'channelEvents.hint.budget':
     '請等待 GitHub API 配額重設，再查看下一次輪詢結果。',
+  'channelEvents.hint.cursorAgedOut':
+    '請縮短該倉庫的輪詢間隔或減少積壓，確保在游標過期前處理完事件。',
+  'channelEvents.hint.repoFailed': '請檢查該倉庫的存取權限、設定與錯誤詳情。',
   'channelEvents.hint.ambiguous': '重試前請先檢查目標位置是否已有回覆。',
   'channelEvents.typeAll': '全部',
   'channelEvents.type.inbound': '入站',

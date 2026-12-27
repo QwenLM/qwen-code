@@ -203,7 +203,7 @@
 }
 
 .actorWithTarget {
-  max-width: 45%;
+  flex-shrink: 9999;
 }
 
 .marker {

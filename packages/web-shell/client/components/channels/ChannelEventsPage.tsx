@@ -203,11 +203,19 @@ const HINTS = new Map([
 ]);
 
 export const CHANNEL_EVENT_HINT_IDS = Array.from(
-  new Set([...HINTS.values(), 'ambiguous', 'deadLetter']),
+  new Set([
+    ...HINTS.values(),
+    'ambiguous',
+    'deadLetter',
+    'cursorAgedOut',
+    'repoFailed',
+  ]),
 );
 
 export function eventHint(outcome: string, reason?: string, error?: string) {
   if (outcome === 'failed_ambiguous') return 'ambiguous';
+  if (outcome === 'cursor_aged_out') return 'cursorAgedOut';
+  if (outcome === 'repo_failed') return 'repoFailed';
   if (reason === 'dead_letter') {
     if (!isFilteredDeadLetter(error)) {
       if (error?.includes('binding snapshot never completed'))
