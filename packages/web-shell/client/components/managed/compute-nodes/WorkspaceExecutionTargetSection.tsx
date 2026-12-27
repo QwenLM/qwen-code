@@ -38,8 +38,9 @@ export interface WorkspaceExecutionTargetSectionProps
   readonly selectedNodeId: string;
   readonly onSelectedNodeIdChange: (nodeId: string) => void;
   readonly onRefreshNodes?: () => void;
-  readonly onContinueRemoteBind: (node: WorkerGatewayNode) => void;
+  readonly onContinueRemoteBind?: (node: WorkerGatewayNode) => void;
   readonly onCancel?: () => void;
+  readonly remoteContent?: React.ReactNode;
   readonly disabled?: boolean;
 }
 
@@ -73,6 +74,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
     onRefreshNodes,
     onContinueRemoteBind,
     onCancel,
+    remoteContent,
     disabled = false,
     className,
     ...rest
@@ -100,13 +102,20 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
 
   useEffect(() => {
     if (
+      !disabled &&
       target === 'remote-worker' &&
       selectedOnlineNode &&
       selectedOnlineNode.nodeId !== selectedNodeId
     ) {
       onSelectedNodeIdChange(selectedOnlineNode.nodeId);
     }
-  }, [target, selectedOnlineNode, selectedNodeId, onSelectedNodeIdChange]);
+  }, [
+    disabled,
+    target,
+    selectedOnlineNode,
+    selectedNodeId,
+    onSelectedNodeIdChange,
+  ]);
 
   const handleTargetKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
@@ -385,43 +394,49 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
             </p>
           )}
 
-          <div className="flex min-w-0 flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
-            {onCancel && (
-              <Button
-                type="button"
-                variant="outline"
-                className="shrink-0"
-                onClick={onCancel}
-                disabled={disabled}
-              >
-                {copy.cancel}
-              </Button>
-            )}
-            <Button
-              type="button"
-              className="min-w-0 max-w-full shrink"
-              disabled={disabled || !selectedOnlineNode}
-              data-testid="workspace-remote-continue-bind"
-              onClick={() => {
-                if (selectedOnlineNode) {
-                  onContinueRemoteBind(selectedOnlineNode);
-                }
-              }}
-            >
-              <span className="min-w-0 truncate">
-                {selectedOnlineNode
-                  ? copy.continueOnNode(
-                      selectedOnlineNode.displayName?.trim() ||
-                        selectedOnlineNode.nodeId,
-                    )
-                  : copy.bindRemoteDirectoryAction}
-              </span>
-              <ArrowRightIcon
-                className="ms-1.5 size-4 shrink-0"
-                aria-hidden="true"
-              />
-            </Button>
-          </div>
+          {remoteContent}
+
+          {(onContinueRemoteBind || onCancel) && (
+            <div className="flex min-w-0 flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+              {onCancel && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="shrink-0"
+                  onClick={onCancel}
+                  disabled={disabled}
+                >
+                  {copy.cancel}
+                </Button>
+              )}
+              {onContinueRemoteBind && (
+                <Button
+                  type="button"
+                  className="min-w-0 max-w-full shrink"
+                  disabled={disabled || !selectedOnlineNode}
+                  data-testid="workspace-remote-continue-bind"
+                  onClick={() => {
+                    if (selectedOnlineNode) {
+                      onContinueRemoteBind(selectedOnlineNode);
+                    }
+                  }}
+                >
+                  <span className="min-w-0 truncate">
+                    {selectedOnlineNode
+                      ? copy.continueOnNode(
+                          selectedOnlineNode.displayName?.trim() ||
+                            selectedOnlineNode.nodeId,
+                        )
+                      : copy.bindRemoteDirectoryAction}
+                  </span>
+                  <ArrowRightIcon
+                    className="ms-1.5 size-4 shrink-0"
+                    aria-hidden="true"
+                  />
+                </Button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

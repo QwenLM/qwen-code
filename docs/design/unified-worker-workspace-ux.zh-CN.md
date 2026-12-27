@@ -12,7 +12,8 @@
 ## 范围与约束
 
 - **仅限 Web Shell 前端改动**。绑定弹窗处理焦点、取消和超时。后端 API、表结构和配对弹窗保持不变。
-- **复用既有绑定协议与弹窗**：远程目录探测与绑定继续完全复用 `createWorkerGatewayClient` 与 `WorkerWorkspaceBindDialog`，不重复实现接口逻辑。
+- **复用既有绑定协议与弹窗**：目录型（catalog 驱动）远程绑定（Managed provider 未暴露 `binding.personalWorker` 时）继续走 `createWorkerGatewayClient` 与 `WorkerWorkspaceBindDialog`；当 Managed provider 暴露 `binding.personalWorker`（#22632）时，内联 Personal Worker 创建在同一目标分区内部复用 `binding.personalWorker`（`listNodes` / `listDirectory` / `probeDirectory` / `createWorkspace`）、`PersonalWorkerDirectoryBrowser` 与 `binding.get` 回读校验。
+- **新建工作区只有一个位置选择器**：`WorkspaceBindingCreator` 的「新建工作区」弹窗最多只渲染一个执行位置选择器（`useWorkspaceBindingWorkerSupport` 输出的 `WorkspaceExecutionTargetSection`）。#22632 独立的 `workspaceLocation` 下拉选择器（`managed-workspace-location-select`）已移除，绝不与 `WorkspaceExecutionTargetSection` 同时出现。
 - **未启用 Worker 网关时零干扰**：普通本地守护进程模式以及未启用 Worker 网关的托管部署保持原有简洁界面，不增加额外控件或徽标。
 - **非阻塞优雅降级**：`/v1/personal-workers/*` 慢响应、不可用或失败时，绝不阻塞本地工作区渲染或本地工作区创建。
 
@@ -38,6 +39,21 @@
 
 同时嵌入 `AddWorkspaceDialog`（侧边栏 `+` 入口及 `WorkspaceBindingCreator` 的目录选择弹窗）以及 `WorkspaceBindingCreator` 的「新建工作区」弹窗：
 
+在 `WorkspaceBindingCreator` 的「新建工作区」弹窗内部，远程路径按 Managed provider 是否实现 `workspaceBinding.personalWorker` 分为互斥的两种模式（绝不同时渲染两个位置选择器）：
+
+- **目录型模式（无 `binding.personalWorker`）**：沿用下文目录驱动的行为 —— `targetSectionNode` 由 `PersonalWorkerCatalogProvider` 驱动；当 catalog `executionTarget === 'remote-worker'` 时隐藏 `#managed-new-workspace-name`；点击 **在 \<节点\> 上绑定目录** 移交至 `WorkerWorkspaceBindDialog`（保留 30 秒超时与关闭后焦点归还）。
+- **内联 Personal Worker 模式（存在 `binding.personalWorker`，来自 #22632）**：
+  - `useWorkspaceBindingWorkerSupport` 接收 `inlinePersonalWorker` 参数，渲染唯一的 `WorkspaceExecutionTargetSection`，节点数据来自 `binding.personalWorker.listNodes`（`nodes`、`loading`、`error` 与重试计数器刷新）。只要节点非空或 `listNodes` 报错（`error` 非空，即使节点为空）就渲染该分区，提供内联 `workspace-remote-error-refresh` 重试按钮，同时本机创建保持可用。内联远程路径不使用 `RemoteWorkerGatewayHint` 或模态 `WorkerWorkspaceBindDialog` 移交（hook 的 `bindDialogNode` 仅继续服务于 `directoryPicker` 的远程目标）。
+  - `PersonalWorkerDirectoryBrowser`（包含根目录快捷按钮、`LIST_DIR` 目录树、手动路径回退与 `PROBE_DIR` 探测、`isolationClass`（`session` / `workspace`）选择器）作为 `remoteContent` 传入并挂载在 `WorkspaceExecutionTargetSection` 远程分支内部、节点单选列表（`workspace-remote-worker-picker`）下方。内联模式下不传入 `onContinueRemoteBind` 与分区 `onCancel`，因此 `WorkspaceExecutionTargetSection` 只渲染 `{remoteContent}`，不渲染自己的 Continue/Cancel 按钮栏。
+  - 同一个共享工作区名称输入框（`#managed-new-workspace-name`，远程可留空并以 `personalWorkerPath` 末段作占位符）、共享状态（`role="status"`）与错误（`role="alert"`）段落，以及唯一的 `DialogFooter`（关闭、冻结时的放弃、文案为「新建工作区」或「重试」的提交按钮）同时服务本地与远程创建。仅本机控件（`WorkspaceExecutionSelect` 与本机目录根/浏览控件）只在 `activeExecutionTarget !== 'remote-worker'` 时渲染；冻结时显示 pending 路径文本（`pendingWorkspace.personalWorkerPath` / `localPath` / `cwdRelative`）。
+  - 远程目标与节点选择状态：未冻结（`!pendingWorkspace`）时由 `creationTarget`（`'local' | 'remote-worker'`）与 `selectedRemoteNodeId` 决定 `effectiveTarget`。选中远程节点（`handleSelectedRemoteNodeChange`）将 `personalWorkerPath` 重置为该节点首个 `allowedRoots[0] ?? ''` 并清除 `workspaceError`；切到 **远程 Worker 节点** 时，若当前节点仍在线且 `ACTIVE` 则保留，否则选首个在线 `ACTIVE` 节点。重复选中已勾选单选项或分区同步选中态不会覆盖用户手输路径。
+  - 远程提交校验（提交按钮 `disabled` 条件与 `createWorkspace` 内部双重校验一致）：选中节点存在且满足 `node.online && node.status === 'ACTIVE'`；`personalWorkerPath.trim()` 非空且 `personalWorkerPath.length <= 1024`；当前不在浏览目录中（通过 `PersonalWorkerDirectoryBrowser` 的 `onBrowsingChange` 同步的 `personalWorkerBrowsing` state/ref 守卫）；无在途 `busy` / `pending` / `workspaceCreating`；`workspaceName` 留空（默认取 canonical path 末段）或通过 `validWorkspaceName` 校验。提交时先调用 `probeDirectory`，确认 `exists && isDirectory && allowed` 且规范化路径不超过 1024 字符后才冻结创建参数。
+  - 幂等创建与回读：冻结的 `PendingWorkspace`（`personalWorkerNodeId`、规范化 `personalWorkerPath`、`displayName`、`personalWorkerIsolationClass`、`idempotencyKey`）先写入 `sessionStorage`，再调用 `binding.personalWorker.createWorkspace({ nodeId, path, displayName, isolationClass }, { clientId, idempotencyKey, signal })`。随后校验返回的 `registered.isolationClass === requestedIsolation`（不一致时清除冻结凭证并显示本地化隔离冲突提示，要求用户显式切换隔离级别后重试），再调用 `binding.get(registered.workspaceId)` 回读，确认 `state === 'active' && canCreateSession` 后才选中新工作区、清除凭证、重置 `creationTarget`/`selectedRemoteNodeId`/`personalWorkerPath`/`personalWorkerIsolation` 并关闭弹窗。结果不明的网络错误（以及 408/429）保留冻结凭证以便用同一 `idempotencyKey` 重试；首次提交遇到 4xx（408/429 除外）清除凭证让用户修改后重新提交。点击「放弃」（Abandon）会从 `sessionStorage` 删除凭证、清空 `pendingWorkspace` 与 `workspaceError` 并解锁目标/路径控件。
+  - `pendingWorkspace` 冻结期间，目标/节点单选与名称输入框禁用（`WorkspaceExecutionTargetSection` 的 `disabled` 同时抑制其「自动同步首个在线节点」effect，避免覆盖冻结节点），不渲染 `remoteContent`（`!pendingWorkspace`），只保留 **重试** / **放弃** / **关闭** 操作冻结请求。关闭弹窗会把 `creationTarget` 重置为 `'local'`（`pendingWorkspace` 保留在 `sessionStorage` 中以便重开/刷新恢复）。
+  - 宿主创建不可用时的回退：当宿主 `canCreateWorkspace` 为 false（`hostWorkspaceCreationSupported === false`）且 `binding.personalWorker` 已加载到节点时，仅在 `workspaceDialogOpen` 为 true 时生效的 effect 会切到 `remote-worker` 并预选首个在线 `ACTIVE` 节点（或首个节点），每次回到本机目标最多自动切换一次。`listNodes` 失败会结束 `personalWorkerNodesLoading` 但不标记已加载成功，渲染分区错误提示与重试按钮，并把未冻结的远程目标重置为本机（已冻结的远程 `pendingWorkspace` 仍保持 `remote-worker`）。若后续 `listNodes` 结果中不再包含未冻结的选中节点，也会重置为本机并清空 `personalWorkerPath`。
+
+目录型模式的细节（用于 `AddWorkspaceDialog`，以及 `binding.personalWorker` 不存在时的 `WorkspaceBindingCreator`）：
+
 - **Worker 网关未启用（`supported === false` 或未开启）**：不渲染任何额外 UI。
 - **Worker 网关已启用但尚无已配对节点**。两种模式均保留本机表单。`RemoteWorkerGatewayHint` 提示用户在远程电脑的项目目录中运行 `qwen worker connect --server <网关地址> --start`，并请网关管理员批准配对码。
 - **Worker 网关已启用且存在节点（`nodes.length > 0`）**：
@@ -51,6 +67,14 @@
   - 宿主 `Source` 与执行目标互斥：在 `AddWorkspaceDialog` 中，当 `Source` 位置选择器选中远程计算机源（`location.remote`）时隐藏「本机 vs 远程 Worker」目标选择器，并在每次 `selectedLocation` 变化时将 `executionTarget` 重置为 `local`，杜绝显示「This machine」却提交到远程计算机的误标。
 
 节点请求重试期间仍可切回本机。若响应表明网关不受支持，立即恢复本机表单。绑定请求超过 30 秒后解除表单锁定，迟到的响应不会完成或解锁下一次尝试。
+
+#### 与 #22632 的关系及合并顺序（已落定）
+
+#22633 PR 正文最初建议先合入 #22633，再 rebase #22632 使 `PersonalWorkerDirectoryBrowser` 挂到统一目标分区内部。实际合入顺序相反：**#22632 先合入了 `main`**（`3a60f902c1`，同期 #22634 `cf72aba967` 也已合入），导致 `WorkspaceBindingCreator.tsx` 出现合并冲突（也是唯一冲突文件，#22633 其余改动文件均无重叠）。PR 正文中「先合 #22633、再 rebase #22632」的合并顺序说明已被下述集成方案取代：
+
+- #22633 合入 `origin/main`，在解决 `WorkspaceBindingCreator.tsx` 冲突时保留 #22632 的内联 Personal Worker 协议（`binding.personalWorker.listNodes` / `listDirectory` / `probeDirectory` / `createWorkspace`（携带 `clientId` / `idempotencyKey`）、`binding.get` ACTIVE 回读、`sessionStorage` 冻结重试凭证）以及 `PersonalWorkerDirectoryBrowser` + `isolationClass` 界面，并通过 `remoteContent` 挂载在 `WorkspaceExecutionTargetSection` 的远程分支（`workspace-remote-worker-picker`）内部。
+- 移除 #22632 独立的 `workspaceLocation` `<Select>` 下拉（`managed-workspace-location-select`）、`handleWorkspaceLocationChange` 与 `HOST_LOCATION_VALUE`，`WorkspaceExecutionTargetSection` 是唯一的位置选择器。
+- `WorkspaceExecutionTargetSection` 新增可选 `remoteContent` 并将 `onContinueRemoteBind` 改为可选（按钮栏在 `onContinueRemoteBind` 或 `onCancel` 存在时才渲染）；`useWorkspaceBindingWorkerSupport` 新增可选 `inlinePersonalWorker` 参数，因此纯目录型调用方（`AddWorkspaceDialog`、`directoryPicker`、无 `personalWorker` 的 provider）行为与合并前完全一致。
 
 ### 3. 本地与远程 Worker 身份标识
 
@@ -75,8 +99,9 @@
 
 ## 验收标准
 
-1. 在 `managed-local` 模式且存在在线远程 Worker 节点时，从侧边栏添加工作区或托管模式新建工作区可直接选择 **本机（Local）** 或 **远程 Worker 节点**，查看在线/离线节点与允许根目录，并无缝进入 `WorkerWorkspaceBindDialog` 完成绑定，无重复绑定接口代码。
+1. 在 `managed-local` 模式且存在在线远程 Worker 节点时，从侧边栏添加工作区或托管模式新建工作区均可看到 **本机（Local）** 或 **远程 Worker 节点** 以及节点状态与允许根目录。`WorkspaceBindingCreator` 的新建工作区弹窗只渲染一个位置选择器（`WorkspaceExecutionTargetSection`，绝不出现 `managed-workspace-location-select`）：目录型模式下点击继续移交至 `WorkerWorkspaceBindDialog`；存在 `binding.personalWorker` 时，`PersonalWorkerDirectoryBrowser` 与 `isolationClass` 选择器挂载在目标分区内部，通过 `probeDirectory` + 幂等 `personalWorker.createWorkspace` + ACTIVE 状态 `binding.get` 回读完成创建。
 2. 未启用 Worker 网关时，工作区创建弹窗与所有工作区列表保持零额外视觉干扰，且不发阻塞请求。
 3. 同名本机与远程工作区（如本机 `fastjson2` 与 MacBook Pro `fastjson2`）在侧边栏列表、筛选菜单、工作区切换器与当前会话顶部均清晰可辨，并可通过提示查看远端路径。
-4. 当 `/v1/personal-workers/*` 临时失败或慢响应时，本机工作区渲染与创建不受阻塞，`pw_` 工作区仍可优雅降级显示远程节点徽标而非误标为本机。
+4. 当 `/v1/personal-workers/*` 临时失败或慢响应时，本机工作区渲染与创建不受阻塞，`pw_` 工作区仍可优雅降级显示远程节点徽标而非误标为本机。内联模式下 `listNodes` 失败在分区中显示错误提示与内联重试按钮，不影响本机创建。
 5. 组件与集成单元测试、`@qwen-code/web-shell` typecheck、生产构建、格式化与 lint 全部通过。
+6. 内联模式下，本机创建继续使用共享名称输入框与底部按钮栏并调用 `binding.createWorkspace`；远程提交只有在选中节点在线且状态为 `ACTIVE`、路径非空且不超过 1024 字符、未在浏览目录中、名称合法时才可提交。冻结的远程 pending 请求锁定目标选择，并支持同幂等键重试与放弃。

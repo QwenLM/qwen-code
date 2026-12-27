@@ -50,6 +50,18 @@ export interface WorkspaceBindingWorkerSupportOptions {
   readonly onWorkspaceCreationOpenChange?: (open: boolean) => void;
   readonly onBoundWorkspace: (workspace: PersonalWorkspaceRecord) => void;
   readonly returnFocusRef?: RefObject<HTMLElement | null>;
+  readonly inlinePersonalWorker?: {
+    readonly nodes: readonly WorkerGatewayNode[];
+    readonly loading: boolean;
+    readonly error?: string;
+    readonly refresh: () => void;
+    readonly target: WorkspaceExecutionTarget;
+    readonly onTargetChange: (target: WorkspaceExecutionTarget) => void;
+    readonly selectedNodeId: string;
+    readonly onSelectedNodeIdChange: (nodeId: string) => void;
+    readonly disabled?: boolean;
+    readonly remoteContent?: ReactNode;
+  };
 }
 
 export function useWorkspaceBindingWorkerSupport({
@@ -67,6 +79,7 @@ export function useWorkspaceBindingWorkerSupport({
   onWorkspaceCreationOpenChange,
   onBoundWorkspace,
   returnFocusRef,
+  inlinePersonalWorker,
 }: WorkspaceBindingWorkerSupportOptions) {
   const catalog = usePersonalWorkerCatalog();
   const workerCopy = useWorkerWorkspaceMessages();
@@ -216,7 +229,22 @@ export function useWorkspaceBindingWorkerSupport({
 
   const showGatewayHint = canChooseWorker && !showTargetSelector;
 
-  const targetSectionNode = showTargetSelector ? (
+  const targetSectionNode = inlinePersonalWorker ? (
+    inlinePersonalWorker.nodes.length > 0 || inlinePersonalWorker.error ? (
+      <WorkspaceExecutionTargetSection
+        target={inlinePersonalWorker.target}
+        onTargetChange={inlinePersonalWorker.onTargetChange}
+        nodes={inlinePersonalWorker.nodes}
+        loading={inlinePersonalWorker.loading}
+        error={inlinePersonalWorker.error ?? null}
+        selectedNodeId={inlinePersonalWorker.selectedNodeId}
+        onSelectedNodeIdChange={inlinePersonalWorker.onSelectedNodeIdChange}
+        onRefreshNodes={inlinePersonalWorker.refresh}
+        remoteContent={inlinePersonalWorker.remoteContent}
+        disabled={inlinePersonalWorker.disabled ?? busy}
+      />
+    ) : null
+  ) : showTargetSelector ? (
     <WorkspaceExecutionTargetSection
       target={executionTarget}
       onTargetChange={setExecutionTarget}
@@ -238,7 +266,10 @@ export function useWorkspaceBindingWorkerSupport({
     />
   ) : null;
 
-  const gatewayHintNode = showGatewayHint ? <RemoteWorkerGatewayHint /> : null;
+  const gatewayHintNode =
+    !inlinePersonalWorker && showGatewayHint ? (
+      <RemoteWorkerGatewayHint />
+    ) : null;
 
   const bindDialogNode =
     creationInteractive && bindWorkerNode && catalog.client ? (
@@ -262,7 +293,11 @@ export function useWorkspaceBindingWorkerSupport({
     ) : null;
 
   return {
-    executionTarget: showTargetSelector ? executionTarget : 'local',
+    executionTarget: inlinePersonalWorker
+      ? inlinePersonalWorker.target
+      : showTargetSelector
+        ? executionTarget
+        : 'local',
     bindDialogOpen: Boolean(
       creationInteractive && bindWorkerNode && catalog.client,
     ),
