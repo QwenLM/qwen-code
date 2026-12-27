@@ -926,7 +926,15 @@ fn start_daemon_from_tray(app: AppHandle) {
     }
     match resolve_tray_workspace(&app) {
         Ok((workspace, create_if_missing)) => {
-            let _ = start_runtime_async(app.clone(), workspace, create_if_missing);
+            let started = start_runtime_async(app.clone(), workspace, create_if_missing);
+            if !started
+                && app
+                    .state::<ApplicationState>()
+                    .stop_unconfirmed
+                    .load(Ordering::SeqCst)
+            {
+                show_stop_unconfirmed_error(&app);
+            }
             request_refresh(&app);
         }
         Err(error) => {
@@ -993,7 +1001,15 @@ fn restart_daemon_from_tray(app: AppHandle) {
         }
         match resolve_tray_workspace(&app) {
             Ok((workspace, create_if_missing)) => {
-                let _ = start_runtime_async(app.clone(), workspace, create_if_missing);
+                let started = start_runtime_async(app.clone(), workspace, create_if_missing);
+                if !started
+                    && app
+                        .state::<ApplicationState>()
+                        .stop_unconfirmed
+                        .load(Ordering::SeqCst)
+                {
+                    show_stop_unconfirmed_error(&app);
+                }
             }
             Err(error) => {
                 let _ = navigate_to_bootstrap(&app);

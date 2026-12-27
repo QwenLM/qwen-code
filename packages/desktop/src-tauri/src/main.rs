@@ -670,11 +670,14 @@ async fn choose_workspace(
         .into_path()
         .map_err(|error| format!("Failed to read selected workspace: {error}"))?;
     let _action_guard = begin_runtime_start_action(&app)?;
-    if !start_runtime_async(app, workspace.clone(), false) {
-        return Err(
-            "Qwen Code is exiting or installing an update; the workspace could not start."
-                .to_string(),
-        );
+    if !start_runtime_async(app.clone(), workspace.clone(), false) {
+        let state = app.state::<ApplicationState>();
+        return Err(runtime_start_block_reason(
+            state.stop_unconfirmed.load(Ordering::SeqCst),
+            state.exit_confirmed.load(Ordering::SeqCst),
+        )
+        .unwrap_or("Qwen Code is exiting or installing an update; the workspace could not start.")
+        .to_string());
     }
     Ok(Some(workspace.to_string_lossy().into_owned()))
 }
@@ -776,10 +779,13 @@ fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<bool
         None => initial_workspace(app)?,
     };
     if !start_runtime_async(app.clone(), workspace, create_if_missing) {
-        return Err(
-            "Qwen Code is exiting or installing an update; the Conversations folder could not restart the local daemon."
-                .to_string(),
-        );
+        let state = app.state::<ApplicationState>();
+        return Err(runtime_start_block_reason(
+            state.stop_unconfirmed.load(Ordering::SeqCst),
+            state.exit_confirmed.load(Ordering::SeqCst),
+        )
+        .unwrap_or("Qwen Code is exiting or installing an update; the Conversations folder could not restart the local daemon.")
+        .to_string());
     }
     Ok(true)
 }
@@ -793,11 +799,14 @@ fn restart_runtime(webview: WebviewWindow, app: AppHandle) -> Result<(), String>
         Some(workspace) => workspace,
         None => initial_workspace(&app)?,
     };
-    if !start_runtime_async(app, workspace, create_if_missing) {
-        return Err(
-            "Qwen Code is exiting or installing an update; the local daemon cannot restart right now."
-                .to_string(),
-        );
+    if !start_runtime_async(app.clone(), workspace, create_if_missing) {
+        let state = app.state::<ApplicationState>();
+        return Err(runtime_start_block_reason(
+            state.stop_unconfirmed.load(Ordering::SeqCst),
+            state.exit_confirmed.load(Ordering::SeqCst),
+        )
+        .unwrap_or("Qwen Code is exiting or installing an update; the local daemon cannot restart right now.")
+        .to_string());
     }
     Ok(())
 }
