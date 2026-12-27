@@ -3171,8 +3171,13 @@ async function addRuntimeMcpServer(
       options,
     )) as unknown as Record<string, unknown>;
   } catch (err) {
+    // SDK adds bypass the pool. Only their admission refusals guarantee
+    // the previous transport has not been disconnected.
+    const admission =
+      request.config.type === 'sdk' ? { priorIntact: true } : {};
     if (err instanceof McpBudgetWouldExceedError) {
       throw new RequestError(-32099, err.message, {
+        ...admission,
         errorKind: err.code,
         serverName: err.serverName,
       });
@@ -3186,6 +3191,7 @@ async function addRuntimeMcpServer(
     }
     if (err instanceof InvalidMcpConfigError) {
       throw new RequestError(-32099, err.message, {
+        ...admission,
         errorKind: err.code,
         serverName: err.serverName,
         reason: err.reason,

@@ -73,6 +73,21 @@ describe('session-scoped client MCP lifetime', () => {
     return { bus, registry, bridge, frames, connect, register };
   }
 
+  async function expectRoundTrip(
+    registry: ClientMcpSenderRegistry,
+    frames: unknown[],
+    connection: ClientMcpWsConnection,
+  ) {
+    const reply = registry.lookup('desktop-node-repl')!(msg(7), {
+      sessionId: 'session-1',
+    });
+    expect(connection.pendingCount()).toBe(1);
+    const { id } = frames.at(-1) as { id: string };
+    const payload = { jsonrpc: '2.0', id: 7, result: {} };
+    await connection.handleFrame({ type: 'mcp_message', id, payload });
+    await expect(reply).resolves.toEqual(payload);
+  }
+
   it('protects a first-party channel_loop sender from WS replacement but allows refresh', async () => {
     const { registry, bridge } = setup();
     const provider = createClientMcpServerProvider(registry, bridge, 'browser');
@@ -162,12 +177,12 @@ describe('session-scoped client MCP lifetime', () => {
     await vi.waitFor(() =>
       expect(bridge.subscribeEvents).toHaveBeenCalledTimes(2),
     );
-    expect(registry.hasSession('desktop-node-repl', 'session-1')).toBe(true);
+    expect(registry.lookup('desktop-node-repl')).toBeDefined();
     expect(frames).toEqual([]);
 
     closeSession?.();
     await vi.waitFor(() =>
-      expect(registry.hasSession('desktop-node-repl', 'session-1')).toBe(false),
+      expect(registry.lookup('desktop-node-repl')).toBeUndefined(),
     );
     expect(frames).toEqual([
       expect.objectContaining({ type: 'mcp_error', code: 'session_closed' }),
@@ -210,7 +225,12 @@ describe('session-scoped client MCP lifetime', () => {
     expect(bus.subscriberCount).toBe(0);
   });
 
-  it.each(['skipped', 'invalid_config', 'mcp_budget_would_exceed'])(
+  it.each([
+    'skipped',
+    'invalid_config',
+    'mcp_budget_would_exceed',
+    'priorIntact',
+  ])(
     'keeps the old sender and hold on a refused replacement (%s)',
     async (reason) => {
       const { bus, registry, bridge, frames, connect, register } = setup();
@@ -224,19 +244,17 @@ describe('session-scoped client MCP lifetime', () => {
         });
       } else {
         bridge.addSessionRuntimeMcpServer.mockRejectedValueOnce(
-          Object.assign(new Error(reason), { data: { errorKind: reason } }),
+          Object.assign(new Error(reason), {
+            data:
+              reason === 'priorIntact'
+                ? { priorIntact: true }
+                : { errorKind: reason },
+          }),
         );
       }
       expect(await register(next)).toMatchObject({ code: 'register_failed' });
       await next.dispose();
-      const reply = registry.lookup('desktop-node-repl')!(msg(7), {
-        sessionId: 'session-1',
-      });
-      expect(old.pendingCount()).toBe(1);
-      const { id } = frames.at(-1) as { id: string };
-      const payload = { jsonrpc: '2.0', id: 7, result: {} };
-      await old.handleFrame({ type: 'mcp_message', id, payload });
-      await expect(reply).resolves.toEqual(payload);
+      await expectRoundTrip(registry, frames, old);
       expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
       expect(bus.subscriberCount).toBe(1);
       await old.dispose();
@@ -305,10 +323,10 @@ describe('session-scoped client MCP lifetime', () => {
         await refuseLatest();
       } else {
         await refuseLatest();
-        expect(registry.hasSession('desktop-node-repl', 'session-1')).toBe(
-          false,
-        );
-        expect(bus.subscriberCount).toBe(1);
+        expect(
+          registry.ownsSession('desktop-node-repl', 'session-1', 'next'),
+        ).toBe(true);
+        expect(bus.subscriberCount).toBe(2);
         await refuseOlder();
       }
       expect(
@@ -321,13 +339,86 @@ describe('session-scoped client MCP lifetime', () => {
     },
   );
 
-  it.each([
-    ['accepted', 'was superseded', 'next'],
-    ['failed', 'discovery failed', 'next'],
-    ['disconnected', 'budget_warning_only', 'old'],
-  ])(
-    'does not restore an unsafe fallback after the latest refusal (%s)',
-    async (outcome, message, removedBy) => {
+  it.each(['dispose', 'unregister', 'accepted', 'failed'] as const)(
+    'waits for the child decision when a pending replacement disconnects (%s)',
+    async (action) => {
+      const { bus, registry, bridge, frames, connect, register } = setup();
+      const old = connect('old');
+      const next = connect('next');
+      await register(old);
+      const add = parkSessionAdd(bridge);
+      const pending = register(next);
+      if (action === 'unregister') {
+        await next.handleFrame({
+          type: 'mcp_unregister',
+          server: 'desktop-node-repl',
+        });
+      } else {
+        await next.dispose();
+      }
+      expect(bus.subscriberCount).toBe(1);
+      expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
+      // B may have already replaced A in the child. Never send B's discovery to A.
+      await expect(
+        registry.lookup('desktop-node-repl')!(msg(1), {
+          sessionId: 'session-1',
+        }),
+      ).rejects.toThrow('No session-scoped MCP sender');
+      if (action === 'accepted') add.resolve({ toolCount: 1 });
+      else if (action === 'failed') add.reject(new Error('discovery failed'));
+      else add.resolve({ skipped: true, reason: 'budget_warning_only' });
+      expect(await pending).toMatchObject({ kind: 'error' });
+      if (action === 'accepted' || action === 'failed') {
+        expect(registry.lookup('desktop-node-repl')).toBeUndefined();
+        expect(bus.subscriberCount).toBe(0);
+      } else {
+        expect(
+          registry.ownsSession('desktop-node-repl', 'session-1', 'old'),
+        ).toBe(true);
+        await expectRoundTrip(registry, frames, old);
+        expect(bus.subscriberCount).toBe(1);
+        expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
+      }
+      await old.dispose();
+      expect(bridge.removeSessionRuntimeMcpServer).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['older', 'latest'] as const)(
+    'keeps a successful earlier replacement when the later one is refused (%s first)',
+    async (first) => {
+      const { bus, registry, bridge, connect, register, frames } = setup();
+      const old = connect('old');
+      const next = connect('next');
+      await register(old);
+      const b = parkSessionAdd(bridge);
+      const older = register(next);
+      const c = parkSessionAdd(bridge);
+      const latest = register(connect('latest'));
+      const accept = async () => {
+        b.resolve({ toolCount: 1 });
+        expect(await older).toMatchObject({ kind: 'registered' });
+      };
+      if (first === 'older') await accept();
+      c.resolve({ skipped: true, reason: 'budget_warning_only' });
+      expect(await latest).toMatchObject({ code: 'register_failed' });
+      await expectRoundTrip(registry, frames, next);
+      expect(old.pendingCount()).toBe(0);
+      if (first === 'latest') await accept();
+      await old.dispose();
+      expect(
+        registry.ownsSession('desktop-node-repl', 'session-1', 'next'),
+      ).toBe(true);
+      expect(bus.subscriberCount).toBe(1);
+      expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
+      await next.dispose();
+      expect(bus.subscriberCount).toBe(0);
+    },
+  );
+
+  it.each(['failed', 'disconnected'] as const)(
+    'never revives an unsafe predecessor after a later refusal (%s)',
+    async (outcome) => {
       const { bus, registry, bridge, connect, register } = setup();
       const old = connect('old');
       await register(old);
@@ -339,27 +430,14 @@ describe('session-scoped client MCP lifetime', () => {
       });
       expect(await register(connect('latest'))).toMatchObject({
         code: 'register_failed',
-        message: expect.stringContaining('budget_warning_only'),
       });
-      expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
-      expect(registry.hasSession('desktop-node-repl', 'session-1')).toBe(false);
-      await expect(
-        registry.lookup('desktop-node-repl')!(msg(1), {
-          sessionId: 'session-1',
-        }),
-      ).rejects.toThrow('No session-scoped MCP sender');
-      if (outcome === 'accepted') {
-        add.resolve({ toolCount: 1 });
-      } else if (outcome === 'disconnected') {
+      if (outcome === 'disconnected') {
         await old.dispose();
         add.resolve({ skipped: true, reason: 'budget_warning_only' });
       } else {
         add.reject(new Error('discovery failed'));
       }
-      expect(await pending).toMatchObject({
-        code: 'register_failed',
-        message: expect.stringContaining(message),
-      });
+      expect(await pending).toMatchObject({ code: 'register_failed' });
       expect(registry.lookup('desktop-node-repl')).toBeUndefined();
       expect(bus.subscriberCount).toBe(0);
       expect(
@@ -367,7 +445,7 @@ describe('session-scoped client MCP lifetime', () => {
       ).toHaveBeenCalledExactlyOnceWith(
         'session-1',
         'desktop-node-repl',
-        removedBy,
+        'next',
       );
     },
   );
@@ -416,13 +494,15 @@ describe('session-scoped client MCP lifetime', () => {
     expect(bus.subscriberCount).toBe(0);
   });
 
-  it('does not restore a sender after the child has torn down the old transport', async () => {
+  it.each([
+    { errorKind: 'mcp_server_spawn_failed' },
+    { errorKind: 'invalid_config', priorIntact: false },
+    { errorKind: 'unknown' },
+  ])('does not assume a prior transport is intact on %o', async (data) => {
     const { bus, registry, bridge, connect, register } = setup();
     await register(connect('old'));
     bridge.addSessionRuntimeMcpServer.mockRejectedValueOnce(
-      Object.assign(new Error('spawn failed'), {
-        data: { errorKind: 'mcp_server_spawn_failed' },
-      }),
+      Object.assign(new Error('add failed'), { data }),
     );
     expect(await register(connect('next'))).toMatchObject({
       code: 'register_failed',

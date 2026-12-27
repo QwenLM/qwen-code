@@ -65,14 +65,17 @@ interface SessionSender {
   registration?: object;
   release?: () => void;
   firstParty?: boolean;
+  pending?: boolean;
+  detached?: boolean;
 }
 
-// Discovery uses the newest sender. A refused candidate can leave the route
-// temporarily idle until the other adds tell us whether the old client survived.
-interface SessionRoute {
-  current?: SessionSender;
-  previous?: SessionSender;
-  pending?: Set<object>;
+// Registration order, not reply order. At most one confirmed sender at
+// the bottom, followed by outstanding adds. Discovery uses the newest.
+type SessionRoute = SessionSender[];
+
+function currentSender(route?: SessionRoute): SessionSender | undefined {
+  const latest = route?.at(-1);
+  return latest?.detached ? undefined : latest;
 }
 
 /**
@@ -140,7 +143,7 @@ export class ClientMcpSenderRegistry {
   ): void {
     let bySession = this.sessionSenders.get(serverName);
     const existing = bySession?.get(sessionId);
-    if (existing?.current?.firstParty && options?.firstParty !== true) {
+    if (currentSender(existing)?.firstParty && options?.firstParty !== true) {
       throw new Error(
         `client MCP server '${serverName}' is bound as a first-party runtime server and cannot be replaced`,
       );
@@ -149,26 +152,20 @@ export class ClientMcpSenderRegistry {
       bySession = new Map();
       this.sessionSenders.set(serverName, bySession);
     }
-    const current = {
+    const pending = options?.pending === true && registration !== undefined;
+    const route = existing ?? [];
+    if (!pending) {
+      for (const entry of route.splice(0)) entry.release?.();
+    }
+    route.push({
       sender,
       owner,
       registration,
       release,
       firstParty: options?.firstParty,
-    };
-    if (options?.pending && registration) {
-      const previous = existing?.pending
-        ? existing.previous
-        : existing?.current;
-      const pending = existing?.pending ?? new Set<object>();
-      pending.add(registration);
-      if (existing?.pending) existing.current?.release?.();
-      bySession.set(sessionId, { current, previous, pending });
-    } else {
-      existing?.previous?.release?.();
-      existing?.current?.release?.();
-      bySession.set(sessionId, { current });
-    }
+      pending,
+    });
+    bySession.set(sessionId, route);
     this.sessionScopedServerNames.add(serverName);
   }
 
@@ -179,54 +176,45 @@ export class ClientMcpSenderRegistry {
     outcome: 'accepted' | 'refused' | 'failed',
   ): 'accepted' | 'keep' | 'remove' {
     const route = this.sessionSenders.get(serverName)?.get(sessionId);
-    if (!route?.pending?.delete(registration)) {
-      // A late successful add after disposal still needs child-side cleanup.
-      return !route && outcome === 'accepted' ? 'remove' : 'keep';
-    }
-    const latest = route.current?.registration === registration;
-    // Even a superseded add may have disconnected the previous client.
+    if (!route) return 'keep';
+    const index = route.findIndex(
+      (entry) => entry.registration === registration && entry.pending,
+    );
+    if (index < 0) return 'keep';
+    const candidate = route[index];
+
+    // Only a refusal proves that earlier transports are still usable.
+    // A newer add may still be pending when this reply arrives.
     if (outcome !== 'refused') {
-      route.previous?.release?.();
-      delete route.previous;
+      for (const prior of route.splice(0, index)) prior.release?.();
+      if (
+        outcome === 'accepted' &&
+        !candidate.detached &&
+        !route.some(
+          (entry) => entry !== candidate && entry.owner === candidate.owner,
+        )
+      ) {
+        candidate.pending = false;
+        return 'accepted';
+      }
     }
-    if (latest && outcome === 'accepted') {
-      delete route.pending;
-      return 'accepted';
-    }
-    if (latest) {
-      route.current?.release?.();
-      delete route.current;
-    }
-    if (route.current) return 'keep';
-    if (!route.previous) {
-      this.dropRoute(serverName, sessionId);
-      return 'remove';
-    }
-    if (route.pending.size === 0) {
-      route.current = route.previous;
-      delete route.previous;
-      delete route.pending;
-    }
-    return 'keep';
+    route.splice(outcome === 'refused' ? index : 0, 1);
+    candidate.release?.();
+    if (route.length) return 'keep';
+    this.dropRoute(serverName, sessionId);
+    return 'remove';
   }
 
   ownsSession(serverName: string, sessionId: string, owner: string): boolean {
     return (
-      this.sessionSenders.get(serverName)?.get(sessionId)?.current?.owner ===
-      owner
-    );
-  }
-
-  /** Whether any connection currently owns a sender route for the session. */
-  hasSession(serverName: string, sessionId: string): boolean {
-    return (
-      this.sessionSenders.get(serverName)?.get(sessionId)?.current !== undefined
+      currentSender(this.sessionSenders.get(serverName)?.get(sessionId))
+        ?.owner === owner
     );
   }
 
   hasFirstPartySession(serverName: string, sessionId: string): boolean {
     return (
-      this.sessionSenders.get(serverName)?.get(sessionId)?.current
+      currentSender(this.sessionSenders.get(serverName)?.get(sessionId))
         ?.firstParty === true
     );
   }
@@ -239,19 +227,25 @@ export class ClientMcpSenderRegistry {
   ): boolean {
     const route = this.sessionSenders.get(serverName)?.get(sessionId);
     if (!route) return false;
-    const matches = (entry?: SessionSender) =>
-      entry?.owner === owner &&
-      (registration === undefined || entry.registration === registration);
-    if (matches(route.current)) {
-      route.current?.release?.();
-      route.previous?.release?.();
-    } else if (matches(route.previous)) {
-      route.previous?.release?.();
-      delete route.previous;
-      if (route.current) return false;
-    } else {
+    const index = route.findLastIndex(
+      (entry) =>
+        !entry.detached &&
+        entry.owner === owner &&
+        (registration === undefined || entry.registration === registration),
+    );
+    if (index < 0) return false;
+    const entry = route[index];
+    entry.release?.();
+    if (entry.pending) {
+      // The child can already have replaced the old transport. Keep the
+      // attempt until its reply, without forwarding to a disconnected peer
+      // or removing the still-live predecessor by name.
+      entry.detached = true;
+      delete entry.release;
       return false;
     }
+    route.splice(index, 1);
+    if (route.length) return false;
     this.dropRoute(serverName, sessionId);
     return true;
   }
@@ -287,7 +281,9 @@ export class ClientMcpSenderRegistry {
     if (!entry && !sessionEntries) return undefined;
     return (payload, context) => {
       if (context?.sessionId) {
-        const sessionEntry = sessionEntries?.get(context.sessionId)?.current;
+        const sessionEntry = currentSender(
+          sessionEntries?.get(context.sessionId),
+        );
         if (sessionEntry) return sessionEntry.sender(payload);
         if (this.sessionScopedServerNames.has(serverName)) {
           return Promise.reject(
@@ -514,11 +510,16 @@ async function registerSessionScopedClientMcpServer(
     toolCount = (result as { toolCount: number }).toolCount;
   } catch (err) {
     // Only admission refusals leave the prior child transport intact.
-    const kind = (err as { data?: { errorKind?: unknown } })?.data?.errorKind;
+    const data = (
+      err as { data?: { priorIntact?: unknown; errorKind?: unknown } }
+    )?.data;
     const refused =
       skipped ||
-      kind === 'invalid_config' ||
-      kind === 'mcp_budget_would_exceed';
+      data?.priorIntact === true ||
+      // Older ACP children only sent the error kind.
+      (data?.priorIntact === undefined &&
+        (data?.errorKind === 'invalid_config' ||
+          data?.errorKind === 'mcp_budget_would_exceed'));
     if (
       registry.settleSessionRegistration(
         serverName,

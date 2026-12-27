@@ -28,9 +28,11 @@ import {
   getMCPServerStatus,
   InvalidMcpConfigError,
   McpBudgetWouldExceedError,
+  McpServerSpawnFailedError,
   sessionIdContext,
   type Config,
 } from '@qwen-code/qwen-code-core';
+import { CLIENT_MCP_OVER_WS_CONFIG_FLAG } from '@qwen-code/acp-bridge/bridgeTypes';
 import { AgentSideConnection } from '@agentclientprotocol/sdk';
 import {
   loadSettings,
@@ -1121,11 +1123,20 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
   });
 
   it.each([
-    ['invalid_config', new InvalidMcpConfigError('my-srv', 'not allowed')],
-    ['mcp_budget_would_exceed', new McpBudgetWouldExceedError('my-srv')],
+    [
+      'invalid_config',
+      new InvalidMcpConfigError('my-srv', 'not allowed'),
+      true,
+    ],
+    ['mcp_budget_would_exceed', new McpBudgetWouldExceedError('my-srv'), true],
+    [
+      'mcp_server_spawn_failed',
+      new McpServerSpawnFailedError('my-srv', {}),
+      undefined,
+    ],
   ] as const)(
     'session runtime-add preserves %s for sender rollback',
-    async (errorKind, error) => {
+    async (errorKind, error, priorIntact) => {
       const { agent, agentPromise } = await getAgent();
       const { sessions } = agent as unknown as {
         sessions: Map<string, { getConfig: () => Config }>;
@@ -1134,14 +1145,22 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       sessions.set('session-a', { getConfig: () => mockConfig });
       mockManager.addRuntimeMcpServer.mockRejectedValueOnce(error);
       try {
-        await expect(
-          agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd, {
+        const result = agent.extMethod(
+          SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
+          {
             sessionId: 'session-a',
             name: 'my-srv',
-            config: { command: 'node', args: ['server.js'] },
+            config: { [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: true },
             originatorClientId: 'client-1',
-          }),
-        ).rejects.toMatchObject({ data: { errorKind, serverName: 'my-srv' } });
+          },
+        );
+        await expect(result).rejects.toMatchObject({
+          data: { errorKind, serverName: 'my-srv' },
+        });
+        if (priorIntact)
+          await expect(result).rejects.toHaveProperty('data.priorIntact', true);
+        else
+          await expect(result).rejects.not.toHaveProperty('data.priorIntact');
       } finally {
         mockConnectionState.resolve();
         await agentPromise;
@@ -1168,6 +1187,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     expect(err).toBeInstanceOf(Error);
     const data = (err as { data?: Record<string, unknown> }).data;
     expect(data?.['errorKind']).toBe('mcp_budget_would_exceed');
+    expect(data).not.toHaveProperty('priorIntact');
     expect(data?.['serverName']).toBe('my-srv');
 
     mockConnectionState.resolve();
