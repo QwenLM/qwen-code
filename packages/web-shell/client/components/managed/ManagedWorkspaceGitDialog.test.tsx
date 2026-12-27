@@ -7,7 +7,7 @@ import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { JavaManagedAgentClient } from './java-managed-agent-client';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
-import type { Locator, Result } from './managed-workspace-git';
+import type { Locator } from './managed-workspace-git';
 
 const status = {
   v: 2,
@@ -41,7 +41,7 @@ const diff = {
 };
 const session = { sessionId: 's1' };
 const workspace = { workspaceId: 'ws', cwdRelative: '.' };
-function response(result: Result) {
+function response(result: unknown) {
   return Response.json(result);
 }
 
@@ -374,6 +374,68 @@ describe('Managed workspace Git', () => {
       );
     },
   );
+  it('does not refetch or duplicate loaded log pages when the client object identity changes', async () => {
+    const entry = {
+      sha: 'abcd',
+      shortSha: 'abc',
+      authorDate: 1,
+      authorName: 'Alice',
+      authorEmail: 'a@b.c',
+      parents: [],
+      subject: 'first',
+    };
+    fetch
+      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+      .mockResolvedValueOnce(response({ operation: 'diff', data: diff }))
+      .mockResolvedValueOnce(
+        response({
+          operation: 'log',
+          data: { v: 1, available: true, entries: [entry], hasMore: true },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          operation: 'log',
+          data: {
+            v: 1,
+            available: true,
+            entries: [{ ...entry, sha: 'efgh', subject: 'second' }],
+            hasMore: false,
+          },
+        }),
+      );
+    function Host() {
+      const [tick, setTick] = useState(0);
+      return (
+        <>
+          <button onClick={() => setTick(tick + 1)}>Host render {tick}</button>
+          <ManagedWorkspaceGitDialog
+            client={{
+              readWorkspaceGit: (...args) => client.readWorkspaceGit(...args),
+            }}
+            locator={session}
+            onClose={onClose}
+          />
+        </>
+      );
+    }
+    await act(async () =>
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <Host />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    await click('History');
+    await click('Load more');
+    expect(portal.querySelectorAll('ol li')).toHaveLength(2);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    await act(async () => container.querySelector('button')!.click());
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(portal.querySelectorAll('ol li')).toHaveLength(2);
+  });
   it('closes by Escape and ignores a late status even before host unmount', async () => {
     const pending = Promise.withResolvers<Response>();
     fetch.mockReturnValueOnce(pending.promise);
@@ -391,6 +453,27 @@ describe('Managed workspace Git', () => {
       pending.resolve(response({ operation: 'status', data: status })),
     );
     expect(fetch).toHaveBeenCalledOnce();
+  });
+  it('shows a dedicated non-repository state on 409 without reading diff or leaking diagnostics', async () => {
+    fetch.mockResolvedValueOnce(
+      Response.json(
+        {
+          error: {
+            code: 'workspace_git_not_repository',
+            message: '/private/secret is not a git repository',
+          },
+        },
+        { status: 409 },
+      ),
+    );
+    await render();
+    expect(portal.textContent).toContain(
+      'This workspace is not a git repository.',
+    );
+    expect(portal.textContent).not.toContain('Git is not available');
+    expect(portal.textContent).not.toContain('secret');
+    expect(portal.querySelector('[role=alert]')).toBeNull();
+    expect(requests()).toEqual([{ ...session, operation: 'status' }]);
   });
   it.each([
     Response.json(

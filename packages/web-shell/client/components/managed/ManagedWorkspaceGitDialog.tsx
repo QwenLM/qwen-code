@@ -5,7 +5,10 @@ import { GitDiffHunks } from '../changes/GitDiffHunks';
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
-import type { JavaManagedAgentClient } from './java-managed-agent-client';
+import {
+  JavaManagedAgentHttpError,
+  type JavaManagedAgentClient,
+} from './java-managed-agent-client';
 import type { Locator, Query, Result } from './managed-workspace-git';
 
 interface Props {
@@ -69,14 +72,18 @@ export function ManagedWorkspaceGitDialog({ client, locator, onClose }: Props) {
 function Repository({ client, locator }: Omit<Props, 'onClose'>) {
   const { t } = useI18n();
   const [target] = useState(locator);
+  const clientRef = useRef(client);
+  clientRef.current = client;
   const read = useCallback<ReadGit>(
-    (query, signal) => client.readWorkspaceGit({ ...target, ...query }, signal),
-    [client, target],
+    (query, signal) =>
+      clientRef.current.readWorkspaceGit({ ...target, ...query }, signal),
+    [target],
   );
   const [history, setHistory] = useState(false);
   const [snapshot, setSnapshot] = useState<{
     read: ReadGit;
     status?: Extract<Result, { operation: 'status' }>['data'];
+    notRepo?: boolean;
   }>();
   useEffect(() => {
     const controller = new AbortController();
@@ -85,6 +92,7 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
         if (controller.signal.aborted) return;
         if (
           result.operation !== 'status' ||
+          typeof result.data.branch !== 'string' ||
           !result.data.branch ||
           typeof result.data.hasHead !== 'boolean' ||
           typeof result.data.detached !== 'boolean' ||
@@ -100,15 +108,28 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
           setSnapshot({ read, status: result.data });
         }
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setSnapshot({ read });
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setSnapshot({
+            read,
+            notRepo:
+              error instanceof JavaManagedAgentHttpError &&
+              error.code === 'workspace_git_not_repository',
+          });
+        }
       });
     return () => controller.abort();
   }, [read]);
   if (snapshot?.read !== read)
     return <p role="status">{t('gitDiff.loading')}</p>;
   const { status } = snapshot;
-  if (!status?.branch) return <p role="alert">{t('gitDiff.unavailable')}</p>;
+  if (!status?.branch) {
+    return snapshot?.notRepo ? (
+      <p>{t('changeOverview.notGit')}</p>
+    ) : (
+      <p role="alert">{t('gitDiff.unavailable')}</p>
+    );
+  }
   const branch = sanitizeControlChars(status.branch);
   return (
     <div className="min-h-0 space-y-3 overflow-y-auto [overflow-wrap:anywhere] tabular-nums">
@@ -120,7 +141,7 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
         {(['staged', 'unstaged', 'untracked', 'conflicted'] as const).map(
           (name) => (
-            <span key={name}>{t(`git.${name}`, { count: status[name]! })}</span>
+            <span key={name}>{t(`git.${name}`, { count: status[name] })}</span>
           ),
         )}
       </div>
@@ -284,12 +305,14 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
                 <bdi className="min-w-0 flex-1 basis-40 font-mono text-xs">
                   {label}
                 </bdi>
-                {file.isUntracked && t('gitDiff.untracked')}
-                {file.isDeleted && t('gitDiff.deleted')}
-                <span>
-                  {file.isBinary
-                    ? t('gitDiff.binary')
-                    : `+${file.truncated ? '≥' : ''}${file.added ?? 0} −${file.removed ?? 0}`}
+                <span className="ms-auto flex shrink-0 items-center gap-2">
+                  {file.isUntracked && <span>{t('gitDiff.untracked')}</span>}
+                  {file.isDeleted && <span>{t('gitDiff.deleted')}</span>}
+                  <span>
+                    {file.isBinary
+                      ? t('gitDiff.binary')
+                      : `+${file.truncated ? '≥' : ''}${file.added ?? 0} −${file.removed ?? 0}`}
+                  </span>
                 </span>
               </button>
               {file.truncated && <p role="note">{t('gitDiff.truncated')}</p>}

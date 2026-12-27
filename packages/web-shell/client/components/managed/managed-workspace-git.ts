@@ -16,9 +16,22 @@ export type Query =
   | { operation: 'log'; skip?: number; limit?: number };
 
 type Public<T> = Omit<T, 'workspaceCwd' | 'worktreeSupported'>;
+type Status = Pick<
+  DaemonWorkspaceGitStatus,
+  'hasUpstream' | 'ahead' | 'behind' | 'stashCount' | 'operation' | 'computedAt'
+> & {
+  v: 2;
+  branch: string;
+  detached: boolean;
+  hasHead: boolean;
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  conflicted: number;
+};
 
 export type Result =
-  | { operation: 'status'; data: Public<DaemonWorkspaceGitStatus> }
+  | { operation: 'status'; data: Status }
   | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
   | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
   | { operation: 'log'; data: Public<DaemonGitLog> };
