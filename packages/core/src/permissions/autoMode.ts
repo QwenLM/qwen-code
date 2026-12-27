@@ -263,20 +263,33 @@ function getNormalizedGlobalQwenPrefixes(): string[] {
   return prefixes;
 }
 
+/**
+ * Protected surfaces relative to a `.qwen` directory: configuration,
+ * extensibility, credential, and team-memory paths that must never be
+ * auto-approved, however the write was spelled.
+ */
+function isProtectedQwenSurface(relativePath: string): boolean {
+  return (
+    /^settings(?:\.[^/]*)?\.json(?:\.[^/]*)?$/.test(relativePath) ||
+    /^qwen\.local\.md(?:\.[^/]*)?$/.test(relativePath) ||
+    /^\.mcp\.json(?:\.[^/]*)?$/.test(relativePath) ||
+    /^(?:oauth_creds|google_accounts|subscription_credentials)\.json(?:\.[^/]*)?$/.test(
+      relativePath,
+    ) ||
+    /^mcp-oauth-tokens[^/]*\.json(?:\.[^/]*)?$/.test(relativePath) ||
+    /^(rules|commands|agents|skills|hooks|fork-profiles|extensions|workflows|team-memory|output-styles)(?:\/|$)/.test(
+      relativePath,
+    )
+  );
+}
+
 function matchesGlobalQwenSurface(normalizedPath: string): boolean {
   for (const normalizedGlobalQwen of getNormalizedGlobalQwenPrefixes()) {
     const prefix = `${normalizedGlobalQwen}/`;
     if (normalizedPath === normalizedGlobalQwen) return true;
     if (!normalizedPath.startsWith(prefix)) continue;
     const relativePath = normalizedPath.slice(prefix.length);
-    if (
-      /^settings(?:\.[^/]*)?\.json$/.test(relativePath) ||
-      /^qwen\.local\.md$/.test(relativePath) ||
-      /^\.mcp\.json$/.test(relativePath) ||
-      /^(rules|commands|agents|skills|hooks|fork-profiles)(?:\/|$)/.test(
-        relativePath,
-      )
-    ) {
+    if (isProtectedQwenSurface(relativePath)) {
       return true;
     }
   }
@@ -288,10 +301,10 @@ let userAutoMemoryRootsCache: string[] | undefined;
 
 /**
  * Normalized forms of the canonical user auto-memory root. The store lives
- * under the runtime memory base (`QWEN_RUNTIME_DIR`,
- * `advanced.runtimeOutputDir`, or the global Qwen dir by default), so the
- * exemption must follow `getUserAutoMemoryRoot()` rather than assuming
- * `~/.qwen/memories/`.
+ * under the runtime memory base (`QWEN_CODE_MEMORY_BASE_DIR` when set, else
+ * `QWEN_RUNTIME_DIR`, `advanced.runtimeOutputDir`, or the global Qwen dir
+ * by default), so the exemption must follow `getUserAutoMemoryRoot()`
+ * rather than assuming `~/.qwen/memories/`.
  */
 function getNormalizedUserAutoMemoryRoots(): string[] {
   const memoryBaseDir = getMemoryBaseDir();
@@ -348,42 +361,64 @@ function getNormalizedUserAutoMemoryRoots(): string[] {
  * protected, as do traversal out of the store and nested `.qwen` config
  * inside it.
  */
-const PROTECTED_QWEN_SURFACE =
-  /^(?:settings(?:\.[^/]*)?\.json|qwen\.local\.md|\.mcp\.json|(?:rules|commands|agents|skills|hooks|fork-profiles)(?:\/|$))/;
-
-function isUserAutoMemorySubpath(normalizedPath: string): boolean {
+function matchesUserAutoMemoryRoot(normalizedPath: string): boolean {
   if (normalizedPath.split('/').includes('..')) return false;
-  for (const root of getNormalizedUserAutoMemoryRoots()) {
+  const underRoot = (root: string): boolean | undefined => {
     if (normalizedPath === root) return true;
-    if (!normalizedPath.startsWith(`${root}/`)) continue;
+    if (!normalizedPath.startsWith(`${root}/`)) return undefined;
     const relativePath = normalizedPath.slice(root.length + 1);
     return !relativePath.split('/').includes('.qwen');
+  };
+  for (const root of getNormalizedUserAutoMemoryRoots()) {
+    const matched = underRoot(root);
+    if (matched !== undefined) return matched;
   }
-  // When the store root itself is a symlink into the memory base (e.g.
-  // `memories -> .qwen`), resolved write candidates land beside the store
-  // rather than under it. Those stay exempt only while they avoid every
-  // protected config surface, so the symlink cannot widen the exemption
-  // to settings/skills/etc.
-  try {
-    if (!fs.lstatSync(getUserAutoMemoryRoot()).isSymbolicLink()) return false;
-  } catch {
+  // A store symlinked into another `.qwen` tree (e.g.
+  // `~/.qwen/memories -> ~/.dotfiles/.qwen/memories`) resolves beside the
+  // spelled root, so its target is also a root — but only while the target
+  // is still named like the store. `memories -> .qwen` must not turn the
+  // enclosing config directory into an exempt root. Only paths carrying a
+  // `.qwen` segment can need this, so ordinary writes skip the fs call.
+  if (!normalizedPath.split('/').includes('.qwen')) return false;
+  const resolvedRoot = realpathNearestExisting(getUserAutoMemoryRoot());
+  if (path.basename(resolvedRoot).toLowerCase() !== USER_AUTO_MEMORY_DIRNAME) {
     return false;
   }
-  const anchors = normalizeRootVariants([
-    getMemoryBaseDir(),
-    path.resolve(getMemoryBaseDir()),
-    realpathNearestExisting(getMemoryBaseDir()),
-  ]);
-  for (const anchor of anchors) {
-    if (!normalizedPath.startsWith(`${anchor}/`)) continue;
-    const relativePath = normalizedPath.slice(anchor.length + 1);
-    if (relativePath.split('/').includes('.qwen')) return false;
-    return !PROTECTED_QWEN_SURFACE.test(relativePath);
+  for (const root of normalizeRootVariants([resolvedRoot])) {
+    const matched = underRoot(root);
+    if (matched !== undefined) return matched;
   }
   return false;
 }
 
-function matchesDangerousPath(normalizedPath: string): boolean {
+function isUserAutoMemorySubpath(
+  normalizedPath: string,
+  spelledThroughStore: boolean,
+): boolean {
+  if (matchesUserAutoMemoryRoot(normalizedPath)) return true;
+  if (!spelledThroughStore) return false;
+  // The write was spelled through the store, but resolving it landed
+  // outside the spelled root: the store root is a symlink (e.g.
+  // `memories -> .qwen`), or a link inside the store escapes it. Exempt
+  // only targets still inside the resolved store that avoid every
+  // protected config surface. Direct sibling writes never reach this
+  // branch, so a symlinked store cannot exempt paths beside it, and an
+  // escaping inner link is classified by its target.
+  const resolvedRoot = realpathNearestExisting(getUserAutoMemoryRoot());
+  for (const root of normalizeRootVariants([resolvedRoot])) {
+    if (normalizedPath === root) return true;
+    if (!normalizedPath.startsWith(`${root}/`)) continue;
+    const relativePath = normalizedPath.slice(root.length + 1);
+    if (relativePath.split('/').includes('.qwen')) return false;
+    return !isProtectedQwenSurface(relativePath);
+  }
+  return false;
+}
+
+function matchesDangerousPath(
+  normalizedPath: string,
+  spelledThroughStore: boolean,
+): boolean {
   const segments = normalizedPath.split('/').filter(Boolean);
   if (segments.length === 0) return false;
 
@@ -399,7 +434,9 @@ function matchesDangerousPath(normalizedPath: string): boolean {
     if (segment === '.qwen') {
       const relativePath = segments.slice(i + 1).join('/');
       if (isSafeProjectQwenSubpath(relativePath)) continue;
-      if (isUserAutoMemorySubpath(normalizedPath)) continue;
+      if (isUserAutoMemorySubpath(normalizedPath, spelledThroughStore)) {
+        continue;
+      }
     }
     return true;
   }
@@ -415,37 +452,31 @@ function getAutoModeWritePathCandidates(filePath: string): string[] {
   // a broken link inside an exempt store pointing at a protected target
   // must be classified by its target, since the atomic writer follows
   // broken links. The raw candidates above stay, so `..` traversal in
-  // the spelled path is still caught.
-  try {
-    candidates.add(realpathNearestExisting(filePath));
-  } catch {
-    // Best-effort only; raw candidates still apply.
-  }
-
-  try {
-    candidates.add(fs.realpathSync.native(filePath));
-  } catch {
-    const parentDir = path.dirname(filePath);
-    try {
-      candidates.add(
-        path.join(fs.realpathSync.native(parentDir), path.basename(filePath)),
-      );
-    } catch {
-      // Best-effort only: new files often do not exist yet, and the raw path
-      // still catches direct protected-path writes.
-    }
-  }
+  // the spelled path is still caught. `realpathNearestExisting` covers
+  // the existing-file, dangling-leaf, and new-file-under-existing-parent
+  // spellings, so no second resolution pass is needed.
+  candidates.add(realpathNearestExisting(filePath));
 
   return [...candidates];
 }
 
 export function isAutoModeProtectedWritePath(filePath: string): boolean {
+  // Whether the write as spelled traverses the user auto-memory store.
+  // The raw spelling keeps any `..`, so traversal out of the store does
+  // not count even though the posix-normalized candidate collapses it.
+  const spelledThroughStore =
+    !normalizePathForAutoModePattern(filePath).split('/').includes('..') &&
+    matchesUserAutoMemoryRoot(
+      normalizePathForAutoModePattern(
+        path.posix.normalize(filePath.replace(/\\/g, '/')),
+      ),
+    );
   return getAutoModeWritePathCandidates(filePath).some((candidate) => {
     const normalized = normalizePathForAutoModePattern(candidate);
     return (
       matchesConfiguredContextFile(normalized) ||
       matchesGlobalQwenSurface(normalized) ||
-      matchesDangerousPath(normalized)
+      matchesDangerousPath(normalized, spelledThroughStore)
     );
   });
 }
