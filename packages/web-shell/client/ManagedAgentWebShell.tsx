@@ -20,6 +20,8 @@ import type { ManagedArchivedSessionsStatus } from './components/managed/Managed
 import { ManagedAcpConversation } from './components/managed/ManagedAcpConversation';
 import type { ManagedAcpTransportMode } from './components/managed/managed-acp-client';
 import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
+import { PersonalWorkerCatalogProvider } from './components/managed/compute-nodes/PersonalWorkerCatalogProvider';
+import type { WorkerGatewayRequester } from './components/managed/compute-nodes/worker-gateway-client';
 import {
   createJavaManagedAgentProvider,
   type JavaManagedAgentProviderOptions,
@@ -114,6 +116,7 @@ function HostNavigationSlot({
 }
 
 /** Change productScope with tenant/actor identity so saved selections and output caches are discarded. */
+
 export interface ManagedAgentWebShellProps
   extends Omit<JavaManagedAgentProviderOptions, 'baseUrl'>,
     ManagedSessionsNavigationProps {
@@ -157,6 +160,8 @@ export interface ManagedAgentWebShellProps
   showModelHealth?: boolean;
   /** Optional host callback mapping a validated W3C traceId to an http(s) URL in Trajectory details. */
   buildTraceUrl?: (traceId: string) => string | undefined;
+  /** Optional same-origin requester for managed-local Personal Worker management APIs. */
+  personalWorkerRequester?: WorkerGatewayRequester;
 }
 
 class MissingManagedProviderError extends Error {}
@@ -570,52 +575,59 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                               onSessionChange={selectSession}
                             />
                           ) : (
-                            <ManagedSessionsPage
-                              key={provider.storageKey}
-                              renderNavigation={
-                                navigationTarget
-                                  ? (navigation) => (
-                                      <HostNavigationSlot
-                                        target={navigationTarget}
-                                        slotRef={registerHostSlot}
-                                      >
-                                        {navigation}
-                                      </HostNavigationSlot>
-                                    )
-                                  : undefined
-                              }
-                              renderArchivedNavigation={(archived) =>
-                                archivedNavigationTarget ? (
-                                  <HostNavigationSlot
-                                    target={archivedNavigationTarget}
-                                    slotRef={registerHostSlot}
-                                  >
-                                    {archived}
-                                  </HostNavigationSlot>
-                                ) : null
-                              }
-                              sessionId={selectedSessionId}
-                              onSelectSession={selectSession}
-                              hostSessionOnly={hostSessionOnly}
-                              managedAgentProvider={provider}
-                              enableDeploymentUpgrade={
-                                props.enableDeploymentUpgrade
-                              }
-                              enableServiceStatus={props.enableServiceStatus}
-                              navigationTarget={navigationTarget}
-                              archivedNavigationTarget={
-                                archivedNavigationTarget
-                              }
-                              onArchivedSessionsStatusChange={
-                                onArchivedSessionsStatusChange
-                                  ? handleArchivedStatusChange.current
-                                  : undefined
-                              }
-                              navigationActive={navigationActive}
-                              navigationSearch={navigationSearch}
-                              onRightPanelOpen={onRightPanelOpen}
-                              buildTraceUrl={props.buildTraceUrl}
-                            />
+                            <PersonalWorkerCatalogProvider
+                              enabled={Boolean(props.personalWorkerRequester)}
+                              request={props.personalWorkerRequester}
+                              scopeKey={provider.storageKey}
+                              managedProviderStorageKey={provider.storageKey}
+                            >
+                              <ManagedSessionsPage
+                                key={provider.storageKey}
+                                renderNavigation={
+                                  navigationTarget
+                                    ? (navigation) => (
+                                        <HostNavigationSlot
+                                          target={navigationTarget}
+                                          slotRef={registerHostSlot}
+                                        >
+                                          {navigation}
+                                        </HostNavigationSlot>
+                                      )
+                                    : undefined
+                                }
+                                renderArchivedNavigation={(archived) =>
+                                  archivedNavigationTarget ? (
+                                    <HostNavigationSlot
+                                      target={archivedNavigationTarget}
+                                      slotRef={registerHostSlot}
+                                    >
+                                      {archived}
+                                    </HostNavigationSlot>
+                                  ) : null
+                                }
+                                sessionId={selectedSessionId}
+                                onSelectSession={selectSession}
+                                hostSessionOnly={hostSessionOnly}
+                                managedAgentProvider={provider}
+                                enableDeploymentUpgrade={
+                                  props.enableDeploymentUpgrade
+                                }
+                                enableServiceStatus={props.enableServiceStatus}
+                                navigationTarget={navigationTarget}
+                                archivedNavigationTarget={
+                                  archivedNavigationTarget
+                                }
+                                onArchivedSessionsStatusChange={
+                                  onArchivedSessionsStatusChange
+                                    ? handleArchivedStatusChange.current
+                                    : undefined
+                                }
+                                navigationActive={navigationActive}
+                                navigationSearch={navigationSearch}
+                                onRightPanelOpen={onRightPanelOpen}
+                                buildTraceUrl={props.buildTraceUrl}
+                              />
+                            </PersonalWorkerCatalogProvider>
                           )}
                           {/* The managed-only shell has no App toast state; host
                           the window toast channel here so nested controls'

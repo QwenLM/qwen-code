@@ -19,6 +19,7 @@ import {
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
 import { ManagedAgentWebShell } from './components/LazyPages';
+import type { WorkerGatewayRequester } from './components/managed/compute-nodes/worker-gateway-client';
 import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
 import { managedModelKey } from './components/managed/use-managed-creation-model';
 import {
@@ -465,6 +466,9 @@ export function ManagedStandaloneApp({
                     options={state.gatewayOptions}
                     enableDeploymentUpgrade={state.enableDeploymentUpgrade}
                     language={language}
+                    personalWorkerRequester={
+                      state.localOpsAvailable ? localOpsRequest : undefined
+                    }
                   />
                 </ImageProxyContext.Provider>
               </ManagedLocalUpdateContext.Provider>
@@ -518,10 +522,12 @@ function ManagedGatewaySurface({
   options,
   enableDeploymentUpgrade,
   language,
+  personalWorkerRequester,
 }: {
   options: JavaManagedAgentProviderOptions;
   enableDeploymentUpgrade?: boolean;
   language: WebShellLanguage;
+  personalWorkerRequester?: WorkerGatewayRequester;
 }) {
   const [sessionId, setSessionId] = useState(selectedGatewaySession);
   const provider = useMemo(
@@ -596,6 +602,7 @@ function ManagedGatewaySurface({
           themePresets={browser.appearance}
           enableDeploymentUpgrade={enableDeploymentUpgrade}
           language={activeLanguage}
+          personalWorkerRequester={personalWorkerRequester}
           sessionId={sessionId}
           onSessionChange={(next) => {
             setSessionId(next);

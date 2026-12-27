@@ -24,6 +24,7 @@ import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-cl
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
+import { createPersonalWorkerBinding } from './compute-nodes/personal-worker-binding';
 import { createWorkerGatewayClient } from './compute-nodes/worker-gateway-client';
 import type {
   ManagedAgentCommandOptions,
@@ -1293,19 +1294,7 @@ export function createJavaManagedAgentProvider(
           workspaceBinding: {
             agentId,
             modelPresets: options.modelPresets,
-            personalWorker: {
-              listNodes: (request) =>
-                workerGateway.listNodes({ signal: request?.signal }),
-              listDirectory: (nodeId, path, request) =>
-                workerGateway.listDirectory(nodeId, path, request?.signal),
-              probeDirectory: (nodeId, path, request) =>
-                workerGateway.probeDirectory(nodeId, path, request?.signal),
-              createWorkspace: (request, command) =>
-                workerGateway.createWorkspace(
-                  { ...request, idempotencyKey: command.idempotencyKey },
-                  command.signal,
-                ),
-            },
+            personalWorker: createPersonalWorkerBinding(workerGateway),
             registration: {
               listNodes: (request) => client.listRuntimeNodes(request.signal),
               async checkDirectory(request, options) {

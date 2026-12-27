@@ -81,7 +81,7 @@ The route inherits all existing front-door protections: loopback peer and host e
 
 ### Main workspace dialog
 
-`WorkspaceBindingCreator` obtains an optional Personal Worker client from the Managed provider. When available, the create dialog displays a location selector with `Managed host` and online/known Personal Worker nodes. Selecting a node:
+`WorkspaceBindingCreator` obtains an optional Personal Worker client from the Managed provider. When available, the create dialog renders a single unified location selector (`WorkspaceExecutionTargetSection` with **This machine (Local)** vs **Remote Worker node** and its node list, integrating #22633; the earlier standalone `managed-workspace-location-select` picker was replaced on merge so two location selectors never render together). The browser below mounts inside that target section's remote-worker block. Selecting a node:
 
 1. initializes the browser at the first `allowedRoot`;
 2. calls `LIST_DIR` for that root;
