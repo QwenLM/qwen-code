@@ -2,7 +2,13 @@
 
 [English](2026-12-26-managed-harness-session-ownership.md) | [简体中文](2026-12-26-managed-harness-session-ownership.zh-CN.md)
 
-**S3 第一阶段 · 2026-12-26 · 仅提案。** 不改产品、协议、数据库结构或测试。下列验收标准不是验证结果。
+**S3 · 2026-12-27 · 部分实现。** 下文的整体验收标准仍是目标，不是验证结果。
+
+## 已实现切片：驻留连接
+
+[Hosted 会话打开路径](../../packages/serve/src/hosted-harness-session/session-open.ts)用路由 ID 定位驻留会话，不将其当作身份证明。复用或因新调度代际驱逐驻留会话前，将会话头的 `sessionId` 与路由 ID 核对，将 `tenantId`、`workspaceId` 与本次解析的 Store 描述及初始化时保存的描述核对。被动和主动恢复加载、MCP 管理、取消、清理和生命周期连接使用同一判断。保留各分支的 `409` 错误、Store 地址检查及生命周期路径更严格的完整描述比较。兼容的被动重连返回原客户端 ID，不替换写入者。
+
+本片只核对本地一致性。`workspaceId` 是 Store 命名空间，不证明注册绑定。不新增 Store 读取、连接器缓存校验或冷恢复校验，不改授权、租约、协议、数据库结构或部署方式。历史记录与混合版本仍待决。
 
 ## 决策与范围
 

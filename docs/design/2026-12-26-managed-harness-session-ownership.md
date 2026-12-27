@@ -2,7 +2,13 @@
 
 [English](2026-12-26-managed-harness-session-ownership.md) | [简体中文](2026-12-26-managed-harness-session-ownership.zh-CN.md)
 
-**S3 phase 1 · 2026-12-26 · Proposal only.** No product, protocol, schema or test changes. The acceptance criteria below are not results.
+**S3 · 2026-12-27 · Partial implementation.** The broader acceptance criteria below remain targets, not results.
+
+## Implemented slice: resident attachment
+
+[Hosted Session open](../../packages/serve/src/hosted-harness-session/session-open.ts) uses the route ID to locate a resident, not as proof of its identity. Before reuse or eviction for a newer placement, compare the header’s `sessionId` with the route ID and its `tenantId` and `workspaceId` with both the parsed Store descriptor and the descriptor saved at initialization. Apply the same check to passive and driven loads, MCP management, cancellation, cleanup and lifecycle attachment. Preserve branch-specific `409` errors, Store address checks and the stricter lifecycle descriptor comparison. A compatible passive reattachment returns the existing client ID without replacing the writer.
+
+This checks local consistency only. `workspaceId` is a Store namespace, not evidence of registration. No new Store read, connector cache check, cold recovery check, authorization, lease, protocol, schema or deployment change. Historical records and mixed versions remain open.
 
 ## Decision and scope
 
