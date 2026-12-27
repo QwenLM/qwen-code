@@ -2391,6 +2391,62 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.never': 'Never run',
   'scheduledTasks.repeats': 'Repeats',
   'scheduledTasks.runsOnce': 'Runs once',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'scheduledTasks.list.search': 'Name, prompt, workspace or #PR',
+        'scheduledTasks.list.filters': 'Filters',
+        'scheduledTasks.list.clear': 'Clear filters',
+        'scheduledTasks.list.empty': 'No matching tasks',
+        'scheduledTasks.list.all': 'All',
+        'scheduledTasks.list.enabled': 'Enabled',
+        'scheduledTasks.list.paused': 'Paused',
+        'scheduledTasks.list.attention': 'Needs attention',
+        'scheduledTasks.list.mode': 'Session mode',
+        'scheduledTasks.list.feature': 'Feature',
+        'scheduledTasks.list.gate': 'Gate',
+        'scheduledTasks.list.webhook': 'Webhook',
+        'scheduledTasks.list.watch': 'PR Watch',
+        'scheduledTasks.list.created': 'Newest first',
+        'scheduledTasks.list.next': 'Next run',
+        'scheduledTasks.list.recent': 'Last triggered',
+        'scheduledTasks.list.first': 'Needs attention first',
+        'scheduledTasks.more': 'More task actions',
+        'scheduledTasks.triggered': 'Triggered',
+        'scheduledTasks.noTrigger': 'No trigger recorded',
+        'scheduledTasks.dispatchFailed': 'Dispatch failed · no session',
+        'scheduledTasks.fallback': 'Fell back to task session',
+        'scheduledTasks.quiet': 'Gate quiet · no prompt sent',
+        'scheduledTasks.delivered': 'Gate delivered',
+        'scheduledTasks.runDiag.withheld':
+          'Skipped. Check the task preconditions.',
+        'scheduledTasks.runDiag.gateFailed':
+          'gate failed — check the gate command and its dependencies.',
+        'scheduledTasks.runDiag.gateBlocked':
+          'gate blocked — check workspace trust and command permissions.',
+        'scheduledTasks.runKind.catchUp': 'Catch-up (late)',
+        'scheduledTasks.runKind.manual': 'Manual',
+        'scheduledTasks.runKind.withheld': 'Skipped',
+        'scheduledTasks.runKind.gateFailed': 'Gate failed',
+        'scheduledTasks.runKind.gateBlocked': 'Gate blocked',
+        'scheduledTasks.runKind.sessionDispatchFailed':
+          'New session failed, not dispatched. Check the model and group before retrying.',
+        'scheduledTasks.runKind.sessionDispatchFallback':
+          'New session failed. Fell back to the task session. Check it before retrying.',
+        'scheduledTasks.summary': 'Configuration summary',
+        'scheduledTasks.advanced': 'Advanced settings',
+        'scheduledTasks.sessionModel': 'Use session model',
+        'scheduledTasks.oneShotSchedule': (v) =>
+          `Runs once at the next match (${v?.schedule})`,
+        'scheduledTasks.previousCheck': (v) => `Previous check · ${v?.result}`,
+        'scheduledTasks.confirmOneShot': (v) =>
+          `Run “${v?.name}” now? This uses its only run. It will not run at its scheduled time.`,
+        'scheduledTasks.nextRunLocal': (v) =>
+          `Next run: ${v?.when} (browser local time)`,
+        'scheduledTasks.dailyTriggers': (v) =>
+          `${v?.count} scheduled triggers per day (24 hours).`,
+        'scheduledTasks.gateTip': 'Gate can skip runs when nothing changes.',
+      }),
   'scheduledTasks.lastFired': (v) => `Last run: ${v?.when ?? ''}`,
   'scheduledTasks.lastChecked': (v) => `Last checked: ${v?.when ?? ''}`,
   'scheduledTasks.runNow': 'Run now',
@@ -2428,13 +2484,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.viewHistory': (v) => `View conversation (${v?.count ?? 0})`,
   'scheduledTasks.viewHistoryEmpty': 'View conversation',
   'scheduledTasks.viewHistoryHint': "Open the task's session to see its runs",
-  'scheduledTasks.runKind.catchUp': 'late',
-  'scheduledTasks.runKind.manual': 'manual',
-  'scheduledTasks.runKind.withheld': 'skipped',
-  'scheduledTasks.runKind.sessionDispatchFailed':
-    'new session failed, nothing ran',
-  'scheduledTasks.runKind.sessionDispatchFallback':
-    'new session failed, ran in the task session',
   'scheduledTasks.openRunSession': 'Open this run session',
   'scheduledTasks.runContext.title': 'Scheduled task run',
   'scheduledTasks.runContext.taskId': 'Task ID',
@@ -2446,7 +2495,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.error.oneShotConsumedButFailed':
     'The task was deleted but the prompt could not be delivered — it never ran. Recreate it to try again.',
   'scheduledTasks.dueNow': 'Due now',
-  'scheduledTasks.nextRunTooltip': (v) => `Next run: ${v?.when ?? ''}`,
   'scheduledTasks.dur.d': 'd',
   'scheduledTasks.dur.h': 'h',
   'scheduledTasks.dur.m': 'm',
@@ -2686,8 +2734,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.gate.lastBlocked': 'blocked',
   'scheduledTasks.gate.status': (v) =>
     `quiet ×${v?.quiet ?? 0} · last delivered ${v?.delivered ?? 'never'} · ${v?.failures ?? 0} ${v?.failures === 1 ? 'failure' : 'failures'}`,
-  'scheduledTasks.runKind.gateFailed': 'gate failed',
-  'scheduledTasks.runKind.gateBlocked': 'gate blocked',
   'turnOutputs.filesEdited': (v) => `Edited ${v?.count ?? 0} files`,
   'turnOutputs.imagePreview': 'Image Preview',
   'turnOutputs.viewChanges': 'View changes',

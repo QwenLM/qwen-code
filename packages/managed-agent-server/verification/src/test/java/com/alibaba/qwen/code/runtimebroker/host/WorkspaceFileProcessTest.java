@@ -5,13 +5,16 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -345,12 +348,16 @@ class WorkspaceFileProcessTest {
         assertThat(live.exitCode()).isZero();
         assertThat(identity.exitCode()).isZero();
         assertThat(identity.stdout()).isEqualTo(live.stdout());
-            var keysRun = HostCommandRunner.runGitIdentity(
+        var keysRun = HostCommandRunner.runGitIdentity(
                 List.of(nodePath(), "-p", "Object.keys(process.env).sort().join(',')"), input);
         assertThat(keysRun.exitCode()).isZero();
-        var allowedKeys = java.util.Set.of("path", "home", "systemroot");
-        for (String key : new String(keysRun.stdout(), java.nio.charset.StandardCharsets.UTF_8).trim().split(",")) {
-            assertThat(allowedKeys.contains(key.toLowerCase(java.util.Locale.ROOT))).as("env key %s", key).isTrue();
+        var allowedKeys = Set.of("path", "home", "systemroot");
+        for (String key : new String(keysRun.stdout(), StandardCharsets.UTF_8).trim().split(",")) {
+            // CoreFoundation adds this key even to a child started with an empty environment.
+            if (System.getProperty("os.name").startsWith("Mac") && key.equals("__CF_USER_TEXT_ENCODING")) {
+                continue;
+            }
+            assertThat(allowedKeys.contains(key.toLowerCase(Locale.ROOT))).as("env key %s", key).isTrue();
         }
     }
 

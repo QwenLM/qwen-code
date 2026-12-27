@@ -378,7 +378,9 @@ export function SubAgentPanel({
               {showSectionCaps && (
                 <div className={styles.sectionCap}>{t('subagent.result')}</div>
               )}
-              <SubAgentResult content={tool.subContent || resultText} />
+              <SubAgentResult
+                content={taskExec?.result || tool.subContent || resultText}
+              />
             </div>
           )}
 

@@ -26,8 +26,16 @@ public final class HarnessConflictCodes {
             "workspace_unavailable", "hosted_session_closing",
             "hosted_session_open_busy");
 
+    private static final Set<String> POOL_OWNERSHIP_WAIT_CODES = Set.of(
+            "harness_owner_still_live", "harness_placement_changed",
+            "harness_placement_quiescing", "harness_placement_released");
+
     public static boolean isTransient(String code) {
         return code != null && TRANSIENT.contains(code);
+    }
+
+    public static boolean isPoolOwnershipWait(String code) {
+        return code != null && POOL_OWNERSHIP_WAIT_CODES.contains(code);
     }
 
     // Tolerates whitespace around the colon and still matches a body
