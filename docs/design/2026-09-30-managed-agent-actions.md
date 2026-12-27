@@ -241,9 +241,16 @@ the Hosted prompt ID when a matching Java Turn exists.
 
 - **List:** `GET …/actions` and WebShell `actions/query` page the Session's
   `requested` Actions, newest first, with the Turn list's cursor and limit
-  rules.
+  rules. While an Action is still `requested`, if its latest admitted response
+  operation ended in `FAILED` with a failure code (such as
+  `action_response_delivery_failed` or `action_response_decision_expired`),
+  both list and get project that terminal code as `response_failure_code`
+  (`responseFailureCode` on WebShell); pending, running, or re-admitted
+  responses omit it so settling approvals stay hidden until a terminal outcome
+  is recorded.
 - **Get:** `GET …/actions/{actionId}` and WebShell `actions/get` return an
-  Action in any state; a decided Action carries `decision_receipt_id`.
+  Action in any state; a decided Action carries `decision_receipt_id`, and a
+  non-`requested` Action omits `response_failure_code` (`responseFailureCode`).
 - **Respond:** `POST …/actions/{actionId}/responses` and WebShell
   `actions/respond` answer `202` with an `action_response` command operation.
   The request is checked against the Action's kind, revisions, options, state

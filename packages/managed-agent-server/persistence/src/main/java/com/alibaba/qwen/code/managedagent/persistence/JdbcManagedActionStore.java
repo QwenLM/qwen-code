@@ -50,12 +50,24 @@ import static com.alibaba.qwen.code.managedagent.persistence.ManagedActionJourna
 @Repository
 @Qualifier("managedAgentTransactionManager")
 public class JdbcManagedActionStore implements ManagedActionStore {
+    private static final String RESPONSE_FAILURE_SELECT =
+            ", CASE WHEN r.state = 'requested' THEN o.failure_code ELSE NULL END"
+                    + " AS response_failure_code";
+    private static final String RESPONSE_FAILURE_JOIN =
+            " LEFT JOIN ma_request_receipt d ON d.namespace = 'ACTION_DECISION'"
+                    + " AND d.tenant_id = r.tenant_id AND d.session_id = r.session_id"
+                    + " AND d.action_id = r.action_id AND d.action_version = r.action_version"
+                    + " LEFT JOIN ma_operation o ON o.operation_ref = d.result_operation_ref"
+                    + " AND o.tenant_id = r.tenant_id AND o.session_id = r.session_id"
+                    + " AND o.operation_kind = 'ACTION_RESPONSE' AND o.state = 'FAILED'";
+
     private static final RowMapper<Action> ACTION = (row, index) -> new Action(
             row.getString("action_id"),
             row.getString("state"),
             read(row.getString("options_json")),
             row.getString("decision_receipt_id"),
-            row.getString("decision_digest"));
+            row.getString("decision_digest"),
+            row.getString("response_failure_code"));
 
     private final JdbcTemplate jdbc;
     private final AgentStateStore sessions;
@@ -363,7 +375,12 @@ public class JdbcManagedActionStore implements ManagedActionStore {
         }
         return jdbc
                 .query(
-                        "SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns() + " FROM ma_session_record WHERE record_kind = 'ACTION' AND tenant_id = ? AND session_id = ? AND action_id = ?",
+                        "SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns("r")
+                                + RESPONSE_FAILURE_SELECT
+                                + " FROM ma_session_record r"
+                                + RESPONSE_FAILURE_JOIN
+                                + " WHERE r.record_kind = 'ACTION' AND r.tenant_id = ?"
+                                + " AND r.session_id = ? AND r.action_id = ?",
                         ACTION,
                         tenantId, sessionId, id)
                 .stream()
@@ -381,8 +398,10 @@ public class JdbcManagedActionStore implements ManagedActionStore {
         }
         args.add(limit);
         return jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns("r")
+                        + RESPONSE_FAILURE_SELECT
                         + " FROM ma_session_record r JOIN ma_session s ON s.tenant_id=r.tenant_id"
                         + " AND s.session_id=r.session_id AND s.is_publication_retention_registered = 1"
+                        + RESPONSE_FAILURE_JOIN
                         + " WHERE r.tenant_id=? AND r.record_kind='ACTION'"
                         + " AND r.state='requested' AND s.deleted_at IS NULL AND (s.session_id=?"
                         + " OR s.parent_session_id=? AND s.public_child_agents_version=1)" + cursor
@@ -397,16 +416,21 @@ public class JdbcManagedActionStore implements ManagedActionStore {
         List<Object> args = new ArrayList<>(List.of(tenantId, sessionId));
         String cursor = "";
         if (before != null) {
-            cursor = " AND (gmt_create < ? OR gmt_create = ? AND action_id < ?)";
+            cursor = " AND (r.gmt_create < ? OR r.gmt_create = ? AND r.action_id < ?)";
             args.add(before);
             args.add(before);
             args.add(beforeId);
         }
         args.add(limit);
         return jdbc.query(
-                "SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns() + " FROM ma_session_record WHERE record_kind = 'ACTION' AND tenant_id = ? AND session_id = ? AND state = 'requested'"
+                "SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns("r")
+                        + RESPONSE_FAILURE_SELECT
+                        + " FROM ma_session_record r"
+                        + RESPONSE_FAILURE_JOIN
+                        + " WHERE r.record_kind = 'ACTION' AND r.tenant_id = ?"
+                        + " AND r.session_id = ? AND r.state = 'requested'"
                         + cursor
-                        + " ORDER BY gmt_create DESC, action_id DESC LIMIT ?",
+                        + " ORDER BY r.gmt_create DESC, r.action_id DESC LIMIT ?",
                 ACTION,
                 args.toArray());
     }
