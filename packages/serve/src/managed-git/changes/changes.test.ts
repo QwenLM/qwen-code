@@ -297,6 +297,18 @@ it('keeps clean eol and encoding attributes out of diffs and applies real edits 
   }
 });
 
+it('tolerates non-fatal git add line-ending warnings on exit 0', async () => {
+  write('.gitattributes', '*.txt text eol=crlf\n');
+  write('base.txt', 'one\ntwo\n');
+  git('add', '.');
+  git('commit', '-qm', 'lf base');
+  ctx.baseCommit = git('rev-parse', 'HEAD');
+  write('c.txt', 'x\ny\n');
+  const listed = await changes();
+  expect(listed.files.map((file) => file.path)).toEqual(['c.txt']);
+  expect((await patch(listed.snapshot)).operation).toBe('patch');
+});
+
 it.skipIf(process.platform === 'win32')(
   'rejects nonignored FIFOs in ordinary directories on list and old snapshot export',
   async () => {

@@ -174,13 +174,13 @@ async function inspect(
             GIT_CEILING_DIRECTORIES: dirname(root),
           },
         },
-        (error, stdout, stderr) => {
+        (error, stdout) => {
           if (
             isPatchDiff &&
             error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
           )
             reject(new PatchTooLarge());
-          else if (stderr.length || (error && !(allowOne && error.code === 1)))
+          else if (error && !(allowOne && error.code === 1))
             reject(new Error());
           else resolve(stdout);
         },
@@ -301,21 +301,28 @@ async function inspect(
 
     let walked = 0;
     let remaining = limit;
-    async function walkFiles(absDir: string, relDir: string): Promise<void> {
+    const pending: Array<{ abs: string; rel: string }> = [
+      { abs: root, rel: '' },
+    ];
+    while (pending.length) {
       signal.throwIfAborted();
-      const entries: Array<{ name: string; rel: string; info: Stats }> = [];
-      for (const name of await readdir(absDir)) {
-        const rel = relDir ? `${relDir}/${name}` : name;
-        if (name.toLowerCase() === '.git') {
-          if (absDir === root) continue;
-          unavailable();
+      const batch = pending.splice(0, 32);
+      const entries: Array<{ rel: string; abs: string; info: Stats }> = [];
+      for (const dir of batch) {
+        for (const name of await readdir(dir.abs)) {
+          const rel = dir.rel ? `${dir.rel}/${name}` : name;
+          if (name.toLowerCase() === '.git') {
+            if (!dir.rel) continue;
+            unavailable();
+          }
+          if (!visible(rel)) continue;
+          const abs = join(dir.abs, name);
+          entries.push({ rel, abs, info: await lstat(abs) });
         }
-        if (!visible(rel)) continue;
-        entries.push({ name, rel, info: await lstat(join(absDir, name)) });
       }
       walked += entries.length;
       if (walked > 100000) unavailable();
-      if (!entries.length) return;
+      if (!entries.length) continue;
       const ignored = new Set(
         names(
           await git(['check-ignore', '-z', '--stdin'], {
@@ -324,9 +331,9 @@ async function inspect(
           }),
         ),
       );
-      for (const { name, rel, info } of entries) {
+      for (const { rel, abs, info } of entries) {
         if (ignored.has(rel)) continue;
-        if (info.isDirectory()) await walkFiles(join(absDir, name), rel);
+        if (info.isDirectory()) pending.push({ abs, rel });
         else {
           if (!info.isFile() || info.nlink !== 1) unavailable();
           remaining -= info.size;
@@ -334,7 +341,6 @@ async function inspect(
         }
       }
     }
-    await walkFiles(root, '');
 
     const netIndex = join(temp, `net-index-${captureSeq++}`);
     await git(['read-tree', baseCommit], { index: netIndex });
