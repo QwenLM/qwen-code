@@ -85,6 +85,20 @@ describe.skipIf(process.platform === 'win32')(
       ).toMatchObject({ error: { code: 'workspace_git_not_repository' } });
       expect(read).toHaveBeenCalledTimes(1);
     });
+    it('stops before dispatch at a nested checkout marker', async () => {
+      await fs.writeFile(path.join(root, 'src', '.git'), 'gitdir: elsewhere');
+      expect(
+        await runManagedWorkspaceGit(
+          root,
+          '.',
+          { protocolVersion: 1, operation: 'diffFile', path: 'src/private' },
+          await identity(root),
+          undefined,
+          read,
+        ),
+      ).toMatchObject({ error: { code: 'invalid_request' } });
+      expect(read).not.toHaveBeenCalled();
+    });
     it('reads a HEAD deletion when a file replaces its parent directory', async () => {
       const dir = path.join(root, 'dir');
       const file = 'dir/old.txt';

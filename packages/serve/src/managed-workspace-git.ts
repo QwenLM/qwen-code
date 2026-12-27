@@ -7,12 +7,7 @@
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
-import type {
-  DaemonGitLog,
-  DaemonWorkspaceGitDiff,
-  DaemonWorkspaceGitDiffHunks,
-  DaemonWorkspaceGitStatus,
-} from '@qwen-code/sdk/daemon';
+import type { GitReader, Query } from './workspace-git-read.js';
 import {
   isPrivateWorkspaceSegment,
   isWorkspaceFilePath,
@@ -20,19 +15,6 @@ import {
   workspaceFileDirectories,
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
-
-type Query =
-  | { operation: 'status' }
-  | { operation: 'diff' }
-  | { operation: 'diffFile'; path: string }
-  | { operation: 'log'; skip?: number; limit?: number };
-type Public<T> = Omit<T, 'workspaceCwd' | 'worktreeSupported'>;
-type Result =
-  | { operation: 'status'; data: Public<DaemonWorkspaceGitStatus> }
-  | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
-  | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
-  | { operation: 'log'; data: Public<DaemonGitLog> };
-type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 
 const MAX_METADATA_ENTRIES = 20_000;
 const MAX_METADATA_DEPTH = 32;
@@ -99,7 +81,8 @@ async function validDiffPath(
     file = path.join(file, segment);
     const info = await stat(file);
     if (!info || info.isFile()) return true;
-    if (info.isSymbolicLink()) return false;
+    if (!info.isDirectory() || (await stat(path.join(file, '.git'))))
+      return false;
   }
   return true;
 }

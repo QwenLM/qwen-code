@@ -96,8 +96,15 @@ class ReadError extends Error {
 }
 
 const run = promisify(execFile);
-const reserved = '.qwen-managed-worktrees';
-const scope = ['--', `:(top,exclude,icase)${reserved}`];
+// Diff needs both rename endpoints and counts non-queryable rows as hidden.
+const scope = ['--', ':(top,exclude,icase).qwen-managed-worktrees'];
+const statusScope = [
+  '--',
+  ...['.git', '.qwen-child-workspaces', '.qwen-managed-*'].flatMap((name) => [
+    `:(top,exclude,icase,glob)**/${name}`,
+    `:(top,exclude,icase,glob)**/${name}/**`,
+  ]),
+];
 const diff = [
   'diff',
   '--no-color',
@@ -190,7 +197,8 @@ async function canDiffFile(root: string, path: string) {
     const info = await stat(current);
     // A deleted HEAD path can now be a directory or have a file as its parent.
     if (!info || info.isFile()) break;
-    if (!info.isDirectory()) return false;
+    if (!info.isDirectory() || (await stat(join(current, '.git'))))
+      return false;
   }
   return true;
 }
@@ -310,6 +318,7 @@ async function summary(
       if (deleted.has(path)) row.isDeleted = true;
     for (const path of paths) {
       if (Date.now() > deadline) throw new ReadError();
+      if (path.endsWith('/')) continue;
       const file = await untracked(root, path);
       const added = file?.added ?? 0;
       stats.linesAdded += added;
@@ -519,9 +528,11 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
         '--porcelain=v1',
         '--branch',
         '-z',
-        '--untracked-files=normal',
+        operation === 'status'
+          ? '--untracked-files=all'
+          : '--untracked-files=no',
         '--ignore-submodules=all',
-        ...scope,
+        ...statusScope,
       ),
     );
     const branch = parseStatusBranchLine(header ?? '');
