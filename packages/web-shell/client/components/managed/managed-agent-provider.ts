@@ -830,6 +830,11 @@ export interface ManagedAgentProvider {
       sessionId: string,
       options: ManagedAgentRequestOptions & { includeChildren?: boolean },
     ): Promise<ManagedAgentPendingAction[]>;
+    respond(
+      action: ManagedAgentPendingAction,
+      response: ManagedAgentActionResponse,
+      options: ManagedAgentCommandOptions & ManagedAgentOperationObserver,
+    ): Promise<void>;
     /** Stable reservation namespace; without an actor scope only the original instance can retry. */
     readonly responseScope?: {
       readonly key: string;
@@ -839,11 +844,6 @@ export interface ManagedAgentProvider {
       sessionId: string,
       operationId: string,
       options: ManagedAgentRequestOptions & ManagedAgentOperationObserver,
-    ): Promise<void>;
-    respond(
-      action: ManagedAgentPendingAction,
-      response: ManagedAgentActionResponse,
-      options: ManagedAgentCommandOptions & ManagedAgentOperationObserver,
     ): Promise<void>;
   };
   readonly toolResults?: ManagedToolResultReader;

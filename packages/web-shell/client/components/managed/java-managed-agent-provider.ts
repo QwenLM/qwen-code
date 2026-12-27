@@ -1149,7 +1149,7 @@ export function createJavaManagedAgentProvider(
     actions: {
       responseScope: {
         key: JSON.stringify([
-          serverKey(options),
+          normalizeProviderBaseUrl(options.baseUrl),
           options.productScope?.trim() || null,
         ]),
         identity: options.productScope?.trim()
@@ -2118,16 +2118,18 @@ function requireMcpManagementSnapshot(
   return snapshot;
 }
 
-function serverKey(options: JavaManagedAgentProviderOptions): string {
+function normalizeProviderBaseUrl(baseUrl: string): string {
   const base = new URL(
-    options.baseUrl,
+    baseUrl,
     typeof window === 'undefined' ? 'http://localhost' : window.location.origin,
   );
+  base.search = '';
+  base.hash = '';
   return `${base.origin}${base.pathname.replace(/\/+$/, '')}`;
 }
 
 function storageKey(options: JavaManagedAgentProviderOptions): string {
-  const baseKey = serverKey(options);
+  const baseKey = normalizeProviderBaseUrl(options.baseUrl);
   const scope = options.productScope ?? 'default';
   const prefix = `${baseKey}:managed:${scope}`;
   return options.enableWorkspaceBinding

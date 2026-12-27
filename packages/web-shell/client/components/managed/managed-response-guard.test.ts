@@ -62,9 +62,9 @@ describe('page-local managed responses', () => {
     ).toBe(false);
     expect(options.fetch).toHaveBeenCalledTimes(1);
   });
-  it('does not partition the same Action by default agent or workspace UI', async () => {
+  it('normalizes the endpoint across query, fragment, default agent and workspace changes but keeps actors isolated', async () => {
     const options = {
-      baseUrl: 'https://fixture.invalid/',
+      baseUrl: 'https://fixture.invalid/api///?view=one#first',
       productScope: 'host:actor',
       fetch: vi.fn<typeof fetch>().mockRejectedValue(new Error('lost')),
     };
@@ -75,7 +75,7 @@ describe('page-local managed responses', () => {
     for (const enableWorkspaceBinding of [false, true]) {
       const next = createJavaManagedAgentProvider({
         ...options,
-        baseUrl: 'https://fixture.invalid',
+        baseUrl: 'https://fixture.invalid/api?view=two#second',
         agentId: 'alternate',
         enableWorkspaceBinding,
       });
@@ -87,6 +87,31 @@ describe('page-local managed responses', () => {
       ).toBe(false);
     }
     expect(options.fetch).toHaveBeenCalledTimes(1);
+    expect(first.storageKey).toBe(
+      'https://fixture.invalid/api:managed:host:actor',
+    );
+    const other = createJavaManagedAgentProvider({
+      ...options,
+      productScope: 'host:other',
+    });
+    await expect(
+      sendManagedResponse(other, action, 'deny', {
+        ...command,
+        idempotencyKey: 'a:deny',
+      }),
+    ).rejects.toThrow('lost');
+    expect(options.fetch).toHaveBeenCalledTimes(2);
+    const restored = createJavaManagedAgentProvider({
+      ...options,
+      baseUrl: 'https://fixture.invalid/api',
+    });
+    expect(
+      await sendManagedResponse(restored, action, 'deny', {
+        ...command,
+        idempotencyKey: 'a:deny',
+      }),
+    ).toBe(false);
+    expect(options.fetch).toHaveBeenCalledTimes(2);
   });
   it('retains the decision after failed delivery and only explicitly retries the original key', async () => {
     const { provider, respond } = fixture();
