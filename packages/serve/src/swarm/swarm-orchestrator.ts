@@ -417,7 +417,11 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
 
       if (active.pendingWakeMembers.has(memberName)) {
         active.pendingWakeMembers.delete(memberName);
-        await this.deliverPendingWakeForMember(active, memberName);
+        // A rejected wake must not end the member's event subscription;
+        // deliverPendingWakeForMember already rolled the claim back.
+        await this.deliverPendingWakeForMember(active, memberName).catch(
+          () => {},
+        );
       }
       this.scheduleStallWatchdog(active);
     }
@@ -508,11 +512,26 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     if (!claimed || active.disposed || !active.mcpOwners.has(member.sessionId))
       return false;
     this.emitUpdated(active, head, `wake_${memberName}`);
-    await this.sendSessionPrompt(
-      member.sessionId,
-      formatBoardMessages(unseen),
-      buildWakePrompt(memberName, unseen),
-    );
+    try {
+      await this.sendSessionPrompt(
+        member.sessionId,
+        formatBoardMessages(unseen),
+        buildWakePrompt(memberName, unseen),
+      );
+    } catch (error) {
+      // The prompt never reached the queue, so undo the claim: a member left
+      // `working` with an advanced cursor drops this post permanently and
+      // keeps the stall watchdog from ever firing.
+      active.pendingWakeMembers.add(memberName);
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === memberName);
+        if (m?.state !== 'working' || m.lastDeliveredSeq !== latestSeq) return;
+        m.state = member.state;
+        m.lastDeliveredSeq = member.lastDeliveredSeq;
+        m.updatedAt = Date.now();
+      });
+      throw error;
+    }
     return true;
   }
 
@@ -1329,11 +1348,20 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
 
     if (!deduplicated) {
       this.emitUpdated(active, head, 'post_added');
-      // Wake every qualifying peer
+      // Wake every qualifying peer. The post is already durable, so a rejected
+      // wake is reported and left for retry instead of failing the call.
       for (const member of roster) {
         if (member.name === callerName || member.state === 'killed') continue;
         if (!qualifiesForMember(post, member)) continue;
-        await this.deliverPendingWakeForMember(active, member.name);
+        try {
+          await this.deliverPendingWakeForMember(active, member.name);
+        } catch (error) {
+          warnings.push(
+            `Could not wake @${member.name}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
       }
       this.scheduleStallWatchdog(active);
     }

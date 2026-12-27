@@ -682,4 +682,78 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       name: 'reviewer',
     });
   });
+
+  it('keeps a post durable and rolls the wake claim back when the bridge rejects the prompt', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    const events = vi.fn();
+    swarm.subscribe(events);
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    await swarm.addWorkers('demo', 'coordinator', {
+      name: 'reviewer',
+      brief: 'check',
+    });
+    const reviewer = async () =>
+      (await swarm.getActiveSwarmForSession('coord')!.store.readRoster()).find(
+        (m) => m.name === 'reviewer',
+      )!;
+    const waitingEvents = () =>
+      events.mock.calls.filter(
+        ([event]) => (event as { reason?: string }).reason === 'member_waiting',
+      ).length;
+
+    // The worker parks first, so the next post is what has to wake it.
+    fake.ensureStream('worker-session-1').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(async () =>
+      expect(await reviewer()).toMatchObject({
+        state: 'waiting',
+        lastDeliveredSeq: 1,
+      }),
+    );
+
+    // A rejected admission must not fail the durable post, lose the wake, or
+    // pin the member in `working` without a queued prompt.
+    vi.mocked(fake.runtime.bridge.sendPrompt).mockRejectedValueOnce(
+      new Error('queue full'),
+    );
+    const posted = await swarm.postMessage('demo', 'coordinator', {
+      text: '@reviewer please look',
+    });
+    expect(posted.seq).toBe(2);
+    expect(posted.warnings).toEqual(['Could not wake @reviewer: queue full']);
+    expect(await reviewer()).toMatchObject({
+      state: 'waiting',
+      lastDeliveredSeq: 1,
+    });
+
+    // The requeued wake is retried off the member's own event stream; a second
+    // rejection must not tear that subscription down.
+    const parked = waitingEvents();
+    vi.mocked(fake.runtime.bridge.sendPrompt).mockRejectedValueOnce(
+      new Error('queue full'),
+    );
+    fake.ensureStream('worker-session-1').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(() => expect(waitingEvents()).toBe(parked + 1));
+    expect(await reviewer()).toMatchObject({
+      state: 'waiting',
+      lastDeliveredSeq: 1,
+    });
+
+    // With the bridge healthy again the still-unseen post is delivered.
+    fake.ensureStream('worker-session-1').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(async () =>
+      expect((await reviewer()).lastDeliveredSeq).toBe(2),
+    );
+    expect(
+      fake.prompts.filter((p) => p.sessionId === 'worker-session-1').at(-1)
+        ?.text,
+    ).toContain('please look');
+    await swarm.stopSwarm('coord');
+  });
 });
