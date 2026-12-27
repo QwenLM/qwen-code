@@ -2175,6 +2175,9 @@ function toPendingAction(action: JavaAgentAction): ManagedAgentPendingAction[] {
       policyRevision: action.policyRevision,
       createdAt: action.createdAt,
       expiresAt: action.expiresAt,
+      ...(action.responseFailureCode
+        ? { responseFailureCode: action.responseFailureCode }
+        : {}),
       ...(action.kind === 'question'
         ? { kind: 'question' as const, questions: action.questions }
         : {

@@ -15,7 +15,6 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
-import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -24,7 +23,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -50,13 +48,6 @@ import static com.alibaba.qwen.code.managedagent.persistence.ManagedActionJourna
 @Repository
 @Qualifier("managedAgentTransactionManager")
 public class JdbcManagedActionStore implements ManagedActionStore {
-    private static final RowMapper<Action> ACTION = (row, index) -> new Action(
-            row.getString("action_id"),
-            row.getString("state"),
-            read(row.getString("options_json")),
-            row.getString("decision_receipt_id"),
-            row.getString("decision_digest"));
-
     private final JdbcTemplate jdbc;
     private final AgentStateStore sessions;
     private final PackageChildGrantAdmission packageChildGrants;
@@ -358,57 +349,18 @@ public class JdbcManagedActionStore implements ManagedActionStore {
     }
 
     public Optional<Action> find(String tenantId, String sessionId, String id) {
-        if (!JdbcManagedActionStore.ACTION_ID.matcher(id).matches()) {
-            return Optional.empty();
-        }
-        return jdbc
-                .query(
-                        "SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns() + " FROM ma_session_record WHERE record_kind = 'ACTION' AND tenant_id = ? AND session_id = ? AND action_id = ?",
-                        ACTION,
-                        tenantId, sessionId, id)
-                .stream()
-                .findFirst();
+        return ManagedActionReads.find(jdbc, tenantId, sessionId, id);
     }
 
     public List<ScopedAction> listWithChildren(String tenant, String parent, Long before,
             String beforeSession, String beforeId, int limit) {
-        List<Object> args = new ArrayList<>(List.of(tenant, parent, parent));
-        String cursor = "";
-        if (before != null) {
-            cursor = " AND (r.gmt_create < ? OR r.gmt_create = ? AND (r.session_id < ?"
-                    + " OR r.session_id = ? AND r.action_id < ?))";
-            args.addAll(List.of(before, before, beforeSession, beforeSession, beforeId));
-        }
-        args.add(limit);
-        return jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns("r")
-                        + " FROM ma_session_record r JOIN ma_session s ON s.tenant_id=r.tenant_id"
-                        + " AND s.session_id=r.session_id AND s.is_publication_retention_registered = 1"
-                        + " WHERE r.tenant_id=? AND r.record_kind='ACTION'"
-                        + " AND r.state='requested' AND s.deleted_at IS NULL AND (s.session_id=?"
-                        + " OR s.parent_session_id=? AND s.public_child_agents_version=1)" + cursor
-                        + " ORDER BY r.gmt_create DESC, r.session_id DESC, r.action_id DESC LIMIT ?",
-                (row, index) -> new ScopedAction(row.getString("session_id"),
-                        ACTION.mapRow(row, index)),
-                args.toArray());
+        return ManagedActionReads.listWithChildren(jdbc, tenant, parent, before, beforeSession,
+                beforeId, limit);
     }
 
     public List<Action> list(
             String tenantId, String sessionId, Long before, String beforeId, int limit) {
-        List<Object> args = new ArrayList<>(List.of(tenantId, sessionId));
-        String cursor = "";
-        if (before != null) {
-            cursor = " AND (gmt_create < ? OR gmt_create = ? AND action_id < ?)";
-            args.add(before);
-            args.add(before);
-            args.add(beforeId);
-        }
-        args.add(limit);
-        return jdbc.query(
-                "SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns() + " FROM ma_session_record WHERE record_kind = 'ACTION' AND tenant_id = ? AND session_id = ? AND state = 'requested'"
-                        + cursor
-                        + " ORDER BY gmt_create DESC, action_id DESC LIMIT ?",
-                ACTION,
-                args.toArray());
+        return ManagedActionReads.list(jdbc, tenantId, sessionId, before, beforeId, limit);
     }
 
     @Override
