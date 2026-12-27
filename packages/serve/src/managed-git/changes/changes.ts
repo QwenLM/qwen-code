@@ -190,6 +190,10 @@ async function inspect(
           '-c',
           `core.hooksPath=${devNull}`,
           '-c',
+          `core.excludesFile=${devNull}`,
+          '-c',
+          `core.attributesFile=${devNull}`,
+          '-c',
           'core.untrackedCache=false',
           ...args,
         ],
@@ -214,6 +218,8 @@ async function inspect(
               : {}),
             PATH: process.env['PATH'],
             SYSTEMROOT: process.env['SYSTEMROOT'],
+            HOME: devNull,
+            XDG_CONFIG_HOME: devNull,
             LC_ALL: 'C',
             GIT_CONFIG_GLOBAL: devNull,
             GIT_CONFIG_NOSYSTEM: '1',
@@ -413,6 +419,7 @@ async function inspect(
 
     let remaining = limit;
     async function readVerified(file: string, stat: Stats) {
+      // Pin the opened inode and read from the handle; callers may run later checks after bytes are read.
       const handle = await open(
         file,
         constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -484,13 +491,19 @@ async function inspect(
       const rel = dirRel ? `${dirRel}/.gitattributes` : '.gitattributes';
       if (!visible(rel) || materialize.has(rel)) continue;
       safe(rel);
-      const st = await statIfPresent(join(root, rel));
+      const file = join(root, rel);
+      const st = await statIfPresent(file);
       if (!st) continue;
-      if (!st.isFile() || st.nlink !== 1) unavailable();
+      if (
+        !st.isFile() ||
+        st.nlink !== 1 ||
+        (await realpath(file)).normalize('NFC') !== file.normalize('NFC')
+      )
+        unavailable();
       remaining -= st.size;
       if (remaining < 0) unavailable();
       materialize.set(rel, {
-        bytes: await readVerified(join(root, rel), st),
+        bytes: await readVerified(file, st),
         mode: st.mode & 0o100 ? '100755' : '100644',
       });
     }
@@ -513,6 +526,23 @@ async function inspect(
       await mkdir(join(miniGitDir, 'objects'), { recursive: true });
       await mkdir(join(miniGitDir, 'refs'), { recursive: true });
       await writeFile(join(miniGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+      const infoAttrSrc = join(commonDir, 'info', 'attributes');
+      const infoAttrStat = await statIfPresent(infoAttrSrc);
+      if (infoAttrStat) {
+        if (
+          !infoAttrStat.isFile() ||
+          infoAttrStat.nlink !== 1 ||
+          (await realpath(infoAttrSrc)).normalize('NFC') !==
+            infoAttrSrc.normalize('NFC')
+        )
+          unavailable();
+        await mkdir(join(miniGitDir, 'info'), { recursive: true });
+        await writeFile(
+          join(miniGitDir, 'info', 'attributes'),
+          await readVerified(infoAttrSrc, infoAttrStat),
+          { flag: 'wx' },
+        );
+      }
       const stdinPaths =
         regular
           .map((entry) =>
