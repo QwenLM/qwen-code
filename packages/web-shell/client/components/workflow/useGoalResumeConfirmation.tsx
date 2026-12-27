@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type { GoalSnapshotV2 } from '@qwen-code/sdk/daemon';
 import { GoalActionConfirm } from '../GoalActionConfirm';
 import { needsGoalAuthorization } from '../../utils/goalGate';
@@ -24,12 +30,17 @@ export function useGoalResumeConfirmation({
   goal,
   onResume,
   busy = false,
+  focusFallback,
 }: {
   goal: Goal | null;
   onResume?: (expected?: GoalControlExpectation) => void;
   busy?: boolean;
+  focusFallback?: () => HTMLElement | null;
 }): GoalResumeConfirmation {
   const [pending, setPending] = useState<GoalControlExpectation | null>(null);
+  const restoreFocusRef = useRef(false);
+  const focusFallbackRef = useRef(focusFallback);
+  focusFallbackRef.current = focusFallback;
   const pendingStale = Boolean(
     pending && (!goal || goalChangedSince(goal, pending)),
   );
@@ -37,6 +48,15 @@ export function useGoalResumeConfirmation({
   useEffect(() => {
     if (pendingStale) setPending(null);
   }, [pendingStale]);
+
+  useEffect(() => {
+    if (!restoreFocusRef.current || busy) return;
+    restoreFocusRef.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body || !active.isConnected) {
+      focusFallbackRef.current?.()?.focus();
+    }
+  }, [busy, goal?.goalId, goal?.revision, goal?.status]);
 
   const requestResume = useCallback(() => {
     if (!onResume) return;
@@ -60,6 +80,7 @@ export function useGoalResumeConfirmation({
         onConfirm={() => {
           const expected = pending;
           setPending(null);
+          restoreFocusRef.current = true;
           onResume?.(expected);
         }}
         onClose={() => setPending(null)}

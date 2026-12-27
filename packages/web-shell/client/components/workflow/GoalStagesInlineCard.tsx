@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type {
   DaemonSessionArtifact,
   DaemonSessionTaskStatus,
@@ -70,6 +70,7 @@ export function GoalStagesInlineCard({
   goalContext,
 }: GoalStagesInlineCardProps) {
   const { t } = useI18n();
+  const cardRef = useRef<HTMLElement>(null);
   const [collapsed, setCollapsed] = useState(false);
 
   const goal = goalContext.snapshot?.goal ?? null;
@@ -115,6 +116,10 @@ export function GoalStagesInlineCard({
     goal,
     onResume: goalContext.onResume,
     busy: goalContext.busy,
+    focusFallback: () =>
+      cardRef.current?.querySelector<HTMLElement>(
+        '[data-testid="goal-stages-inline-toggle"]',
+      ) ?? null,
   });
 
   if (todos.length === 0) return null;
@@ -133,6 +138,7 @@ export function GoalStagesInlineCard({
 
   return (
     <section
+      ref={cardRef}
       className={styles.card}
       data-testid="goal-stages-inline-card"
       aria-label={t('workflow.goal.inlineTitle')}

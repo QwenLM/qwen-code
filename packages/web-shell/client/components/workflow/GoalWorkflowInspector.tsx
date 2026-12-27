@@ -88,12 +88,17 @@ export function GoalWorkflowInspector({
   const tabButtonRefs = useRef<
     Partial<Record<GoalInspectorTab, HTMLButtonElement | null>>
   >({});
+  const rootRef = useRef<HTMLDivElement>(null);
 
   const goal = goalContext.snapshot?.goal ?? null;
   const { requestResume, confirmDialog } = useGoalResumeConfirmation({
     goal,
     onResume: goalContext.onResume,
     busy: goalContext.busy,
+    focusFallback: () =>
+      rootRef.current?.querySelector<HTMLElement>(
+        '[data-testid="workflow-goal-pause"], [data-testid="workflow-goal-resume"], [data-testid="workflow-goal-expand"]',
+      ) ?? null,
   });
   const stageDetails = goalContext.stageDetails;
   const goalComplete = goal?.status === 'complete';
@@ -264,7 +269,11 @@ export function GoalWorkflowInspector({
   ].filter((group) => group.members.length > 0);
 
   return (
-    <div className={styles.inspector} data-testid="workflow-inspector">
+    <div
+      ref={rootRef}
+      className={styles.inspector}
+      data-testid="workflow-inspector"
+    >
       <header className={styles.swarmHeader}>
         <h2 className={styles.swarmTitle}>{t('workflow.goal.inlineTitle')}</h2>
         <div className={styles.swarmHeaderRight}>

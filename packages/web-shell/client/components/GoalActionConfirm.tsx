@@ -70,16 +70,7 @@ export function GoalActionConfirm({
             target.focus();
             return document.activeElement === target;
           };
-          if (focusTarget()) return;
-          if (!target.isConnected) return;
-          const observer = new MutationObserver(() => {
-            if (focusTarget() || !target.isConnected) observer.disconnect();
-          });
-          observer.observe(target, {
-            attributes: true,
-            attributeFilter: ['disabled', 'aria-disabled'],
-          });
-          window.setTimeout(() => observer.disconnect(), 5_000);
+          focusTarget();
         }}
       >
         <AlertDialogHeader>

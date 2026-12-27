@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonSessionArtifact,
   DaemonSessionGoalStage,
@@ -91,10 +91,15 @@ function GoalEmptyInspector({
   goal: NonNullable<GoalSnapshotV2['goal']>;
 }) {
   const { t } = useI18n();
+  const rootRef = useRef<HTMLDivElement>(null);
   const { requestResume, confirmDialog } = useGoalResumeConfirmation({
     goal,
     onResume: goalContext.onResume,
     busy: goalContext.busy,
+    focusFallback: () =>
+      rootRef.current?.querySelector<HTMLElement>(
+        '[data-testid="workflow-goal-pause"], [data-testid="workflow-goal-resume"]',
+      ) ?? rootRef.current,
   });
   const isTurnRunning = Boolean(goalContext.isTurnRunning);
   const canPause = Boolean(goal.status === 'active' && goalContext.onPause);
@@ -108,8 +113,10 @@ function GoalEmptyInspector({
   );
   return (
     <div
+      ref={rootRef}
       className={styles.inspector}
       data-testid="workflow-inspector-goal-empty"
+      tabIndex={-1}
     >
       <section className={styles.summary}>
         <div className={styles.goalHeader}>
