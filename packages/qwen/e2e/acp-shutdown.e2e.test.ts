@@ -4,69 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { reply, startFakeModel } from './helpers/fake-model.js';
 import {
+  alive,
   fakeProviderSettings,
+  killAll,
   killGroup,
   newSandbox,
+  processTree,
   qwen,
+  until,
 } from './helpers/run-qwen.js';
 
 const SESSION_ID = '22222222-2222-4222-8222-222222222222';
-
-async function until<T>(
-  what: string,
-  probe: () => Promise<T | undefined> | T | undefined,
-  onTimeout?: () => string,
-): Promise<T> {
-  const deadline = Date.now() + 45_000;
-  for (;;) {
-    const value = await probe();
-    if (value !== undefined) return value;
-    if (Date.now() > deadline) {
-      const detail = onTimeout ? `\n${onTimeout()}` : '';
-      throw new Error(`timed out waiting for ${what}${detail}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function processTree(root: number): number[] {
-  const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], {
-    encoding: 'utf8',
-  })
-    .trim()
-    .split('\n')
-    .map((line) => line.trim().split(/\s+/).map(Number));
-  const tree = [root];
-  for (const pid of tree) {
-    for (const [child, parent] of rows) if (parent === pid) tree.push(child!);
-  }
-  return tree;
-}
-
-function killAll(pids: number[]): void {
-  for (const pid of pids) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Already gone.
-    }
-  }
-}
 
 describe.skipIf(process.platform === 'win32')(
   'ACP child clean shutdown',

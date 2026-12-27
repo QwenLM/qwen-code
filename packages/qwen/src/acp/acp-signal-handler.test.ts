@@ -88,19 +88,25 @@ describe('installAcpSignalHandlers', () => {
   });
 
   it('handles SIGINT cleanly when no prior listeners were registered', () => {
-    const { emitter, proc } = createFakeProcess();
+    const { emitter, operations, proc } = createFakeProcess();
     const before = snapshotSignalListeners(proc);
     const harnessInt = vi.fn();
     emitter.on('SIGINT', harnessInt);
 
     const exitCli = vi.fn(async () => {});
-    installAcpSignalHandlers({ before, exitCli, proc });
+    const restore = installAcpSignalHandlers({ before, exitCli, proc });
 
     emitter.emit('SIGINT');
 
     expect(harnessInt).not.toHaveBeenCalled();
     expect(exitCli).toHaveBeenCalledOnce();
     expect(exitCli).toHaveBeenCalledWith(0);
+
+    operations.length = 0;
+    restore();
+    expect(proc.listeners('SIGINT')).toEqual([harnessInt]);
+    expect(proc.listeners('SIGTERM')).toEqual([]);
+    expect(operations).toEqual(['off:SIGTERM', 'on:SIGINT', 'off:SIGINT']);
   });
 
   it('falls back to proc.exit(1) if exitCli rejects', async () => {
