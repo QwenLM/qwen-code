@@ -387,6 +387,14 @@ Admission of the dedicated Managed database catalog, including whether embedding
 | --- | --- | --- | --- | --- |
 | `initialize-enabled` | `QWEN_MANAGED_AGENT_SCHEMA_INITIALIZE_ENABLED` | boolean | `true` | Whether embedded persistence initializes a fresh Managed catalog. Defaults to true to preserve existing imports and standalone behavior. Set false for deployment-managed schemas to validate the existing baseline instead of executing DDL. Missing, partial and foreign catalogs are refused. |
 
+## `qwen.managed-agent.security`
+
+Optional startup admission, not isolation certification.
+
+| Property | Variable | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `profile` | — | string | — | Unset preserves existing checks. Set `QWEN_MANAGED_AGENT_SECURITY_PROFILE=trusted-local` on `qwen serve --managed` only for one trusted host and domain without external forwarding. Requires a compatible launcher and server, `127.0.0.1` or `::1`, signed authentication and no extra listeners, Channels or Worker Gateway. Empty, unknown, `enterprise` and `untrusted-saas` values refuse startup. |
+
 ## `qwen.managed-agent.session-resource-gc`
 
 Optional collection of retired MySQL-only Session resources with SQL polling and RocketMQ wakeups.

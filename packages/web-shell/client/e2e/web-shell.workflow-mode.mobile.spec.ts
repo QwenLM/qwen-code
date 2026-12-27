@@ -115,8 +115,10 @@ for (const { language, theme } of [
       path: testInfo.outputPath(`workflow-${language}-${theme}-off.png`),
     });
     await page.keyboard.press('Escape');
+    await expect(details).toBeHidden();
     await expect(
-      page.locator('[data-web-shell-composer-submit]'),
+      page.locator('[data-web-shell-composer-editor]'),
     ).toBeVisible();
+    await expect(page.locator('[data-web-shell-composer-submit]')).toBeHidden();
   });
 }

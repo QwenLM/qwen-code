@@ -144,6 +144,10 @@ export const SHELL_RECORD_ARTIFACT_REMINDER =
 export const SHELL_PR_BINDING_DIRECTORY_NOTICE =
   'PR auto-binding fell back to the launch directory: this command\'s directory change is not statically resolvable. Set the shell tool\'s "directory" parameter to the repository you create the PR in, or register the PR on the session after creating it.';
 
+/** A managed capture must be whole, so nothing may hold the output open. */
+export const SHELL_LEFTOVERS_STOPPED_NOTICE =
+  'This command exited while a background process that it started still had its stdout or stderr open. The processes left in its process group were stopped. Redirect the output of a background process, for example: server > server.log 2>&1 &';
+
 function getShellOutputThreshold(config: Config): number {
   return config.isTruncateToolOutputThresholdExplicit()
     ? config.getTruncateToolOutputThreshold()
@@ -4381,6 +4385,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? SHELL_PR_BINDING_DIRECTORY_NOTICE
         : null;
     const appendedMetadata = [
+      result.leftoversStopped ? SHELL_LEFTOVERS_STOPPED_NOTICE : null,
       longRunHint,
       attributionWarning,
       prBindingDirectoryNotice,

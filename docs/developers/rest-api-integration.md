@@ -233,7 +233,7 @@ These are the ones a REST integration needs. Treat the rest as internal.
 | Route                                                                                                                                                                   | Purpose                                                                                   |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | [`POST /session/:id/prompt`](./qwen-serve-protocol.md#post-sessionidprompt)                                                                                             | Submit. Returns `202` on **admission**, not completion                                    |
-| [`POST /session/:id/cancel`](./qwen-serve-protocol.md#post-sessionidcancel)                                                                                             | Cancel the active prompt only                                                             |
+| [`POST /session/:id/cancel`](./qwen-serve-protocol.md#post-sessionidcancel)                                                                                             | Cancel the active prompt only; queued prompts behind it continue                          |
 | [`POST /session/:id/retry-now`](./qwen-serve-protocol.md#post-sessionidretry-now)                                                                                       | Skip the active model-retry backoff wait                                                  |
 | [`GET /session/:id/events`](./qwen-serve-protocol.md#get-sessionidevents-sse)                                                                                           | SSE stream. Subscribe **before** prompting                                                |
 | [`GET /session/:id/transcript`](./qwen-serve-protocol.md#get-sessionidtranscript)                                                                                       | Conversation history                                                                      |
@@ -401,6 +401,125 @@ curl -sX POST "$DAEMON_URL/session/$SID/permission/$REQUEST_ID" \
 | Errors           | [Error taxonomy](./daemon/18-error-taxonomy.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Observability    | [Observability](./daemon/19-observability.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Full flag list   | [Configuration](./daemon/17-configuration.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+
+## External supervisor recipe
+
+When another agent runtime or orchestrator drives `qwen serve` sessions
+autonomously — rather than a human UI — build on [Minimal flow](#minimal-flow)
+with a split monitoring loop, queued-prompt steering, and an explicit approval
+strategy. If the orchestrating agent speaks MCP and does not need raw HTTP,
+start with [Drive the daemon through MCP](#drive-the-daemon-through-mcp).
+
+### Monitoring cadence: what to subscribe vs. what to poll
+
+Keep progress detail on SSE and liveness checks on a light status poll:
+
+- **Subscribe to `GET /session/:id/events`** for real-time output,
+  `permission_request` frames, and turn terminals (`turn_complete` /
+  `turn_error`, correlated by `promptId`). On cold reconnects, pass
+  `?maxQueued=1024` (range `16`–`2048`, default `256`; preflight
+  `slow_client_warning`) so live frames arriving during replay do not trip
+  `slow_client_warning` (at 75% backlog) or `client_evicted`. Because the
+  replay ring is bounded (`--event-ring-size`, default `8000`; see
+  [SSE Event Bus](./daemon/10-event-bus.md)), treat any
+  `state_resync_required` frame (`ring_evicted`, `epoch_reset`,
+  `seeded_replay_not_in_ring`, or `replay_budget_exceeded`) as a signal to
+  resync through `POST /session/:id/load` rather than assuming replay is
+  lossless.
+- **Poll `GET /session/:id/status` lightly** (for example every 1–3 s over
+  loopback) for cheap liveness: `hasActivePrompt`, `clientCount`,
+  `isWaitingForPermission`, `pendingInteractionCount`, and live `retryStatus`.
+  `404` means no live session owner; `503` means the owning runtime is
+  temporarily unavailable (see
+  [`GET /session/:id/status`](./qwen-serve-protocol.md#get-sessionidstatus)).
+  During long idle windows between turns, call `POST /session/:id/heartbeat`
+  before `--session-idle-timeout-ms` expires.
+- **Reconcile the FIFO after reconnects with `GET /session/:id/pending-prompts`**
+  (the authoritative `running` / `queued` list; see
+  [`GET /session/:id/pending-prompts`](./qwen-serve-protocol.md#get-sessionidpending-prompts)).
+  Do not key turn completion on `pending_prompt_completed`: it is queue-view
+  bookkeeping only — the first prompt on an idle session emits no queue events,
+  and an errored turn still reports `state: "completed"` while the failure
+  rides on `turn_error` (see
+  [Pending prompt queue](./daemon/09-event-schema.md#pending-prompt-queue)).
+
+```bash
+# 1. Subscribe to SSE with extra live backlog headroom for reconnect replay
+curl -N "$DAEMON_URL/session/$SID/events?maxQueued=1024" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") \
+  -H 'Accept: text/event-stream' -H 'Last-Event-ID: 0'
+
+# 2. Light liveness poll (every 1-3 s locally)
+curl -sH @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") \
+  "$DAEMON_URL/session/$SID/status" | jq '{hasActivePrompt, isWaitingForPermission, pendingInteractionCount, clientCount}'
+
+# 3. Reconcile active and queued prompts after a disconnect
+curl -sH @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") \
+  "$DAEMON_URL/session/$SID/pending-prompts" | jq '.pendingPrompts'
+```
+
+### Steering a running turn (queued prompt + cancel)
+
+A `POST /session/:id/prompt` sent while a turn is active queues behind it in
+the session's FIFO rather than interrupting. `POST /session/:id/cancel` (`204`)
+cancels **only the active prompt** (and resolves any pending permission on that
+turn as `cancelled`); once the active turn finishes winding down with
+`stopReason: "cancelled"`, the daemon promotes the next queued prompt
+automatically without a second `POST /prompt` (see the multi-prompt contract in
+[`POST /session/:id/cancel`](./qwen-serve-protocol.md#post-sessionidcancel)).
+
+To redirect a long-running session onto a new instruction, enqueue the steering
+prompt first and then cancel the active turn:
+
+```bash
+# Queue the replacement instruction behind the running turn
+curl -sX POST "$DAEMON_URL/session/$SID/prompt" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") -H 'Content-Type: application/json' \
+  -d '{"prompt":[{"type":"text","text":"Stop the refactor and only update the tests."}]}'
+
+# Cancel only the active turn; the queued prompt starts automatically after it winds down
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "$DAEMON_URL/session/$SID/cancel" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN")
+# → 204
+```
+
+### Policy-based permission voting
+
+When a supervisor answers `permission_request` frames programmatically (for
+example from an allow/deny policy with an audit log), always vote on the
+canonical session-scoped route `POST /session/:id/permission/:requestId` rather
+than the legacy process-global `POST /permission/:requestId` route, which
+returns `404` for sessions owned by non-primary runtimes (see
+[Permissions](#permissions) and
+[Permission mediation](./daemon/04-permission-mediation.md)). Inspect the
+`options` offered on the `permission_request` frame (`invalid_option_id`
+returns `400`), and enforce a supervisor-side deadline if
+`--permission-response-timeout-ms` remains at its default `0`.
+
+```bash
+export REQUEST_ID='<data.requestId>'
+
+# Allow once (use an optionId offered on the permission_request frame)
+curl -sX POST "$DAEMON_URL/session/$SID/permission/$REQUEST_ID" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") -H 'Content-Type: application/json' \
+  -d '{"outcome":{"outcome":"selected","optionId":"proceed_once"}}'
+
+# Or cancel/deny the pending request
+curl -sX POST "$DAEMON_URL/session/$SID/permission/$REQUEST_ID" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$QWEN_SERVER_TOKEN") -H 'Content-Type: application/json' \
+  -d '{"outcome":{"outcome":"cancelled"}}'
+```
+
+### Choosing an approval automation approach
+
+Three built-in mechanisms handle tool approvals at different layers; choose the
+narrowest one that matches your trust boundary:
+
+| Approach                                                                 | Where it enforces                                     | Strengths & limits                                                                                                                                                                                                                                                              | Reference                                                                                                                                  |
+| ------------------------------------------------------------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Approval modes** (`tools.approvalMode`)                                | Inside the ACP child before `permission_request`      | Lowest integration effort (`plan`, `default`, `auto-edit`, `auto`, `yolo`). Coarse-grained; untrusted workspaces clamp to `default` (ask), and auto-approved calls emit no `permission_request`.                                                                                | [Approval Mode](../users/features/approval-mode.md)                                                                                        |
+| **API permission voting** (session-scoped HTTP vote)                     | External supervisor over HTTP                         | Custom allow/deny policies, audit trails, and multi-client mediation (`first-responder`, `designated`, `consensus`, `local-only`). Only sees calls that emit `permission_request` — pin `tools.approvalMode` to `default` if every tool call must pass through your supervisor. | [Permissions](#permissions) · [Permission mediation](./daemon/04-permission-mediation.md)                                                  |
+| **Required external Tool Guard** (`--external-tool-guard-mode=required`) | Final pre-execution boundary between daemon and child | Fail-closed allow/deny hook over loopback HTTP(S) (`POST /v1/handshake`, `POST /v1/prepare`), independent of approval mode; advertised as `external_tool_guard` in `/capabilities`. Restricts delegated and background turns while active.                                      | [Required external Tool Guard](../users/qwen-serve-config.md#required-external-tool-guard) · [Configuration](./daemon/17-configuration.md) |
 
 ## Choosing a workspace when ACP capacity is exhausted
 
