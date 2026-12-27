@@ -38,15 +38,9 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
         : undefined;
   const showRun =
     run !== undefined &&
-    (run.sessionDispatchFailed
-      ? true
-      : run.withheld
-        ? true
-        : runGate
-          ? !(showGate && gate === runGate)
-          : showGate
-            ? activity?.kind === 'run'
-            : true);
+    (run.sessionDispatchFailed ||
+      (activity?.kind === 'run' &&
+        (runGate ? !(showGate && gate === runGate) : true)));
   return (
     <div className={styles.cardStatus}>
       {showGate && gate && (

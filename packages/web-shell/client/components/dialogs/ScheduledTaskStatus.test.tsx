@@ -106,6 +106,18 @@ it('never labels a gate-failed or blocked run as Triggered', () => {
   expect(cleared.querySelector(`.${styles.warning}`)).not.toBeNull();
 });
 
+it('lets a newer quiet gate check supersede an older failed or blocked run', () => {
+  const quietAfterFailure = status([{ at: 1, gate: 'failed' }], 'quiet');
+  expect(quietAfterFailure.textContent).toContain('Gate quiet');
+  expect(quietAfterFailure.textContent).not.toContain('Gate failed');
+  expect(quietAfterFailure.querySelector(`.${styles.warning}`)).toBeNull();
+
+  const quietAfterBlocked = status([{ at: 1, gate: 'blocked' }], 'quiet');
+  expect(quietAfterBlocked.textContent).toContain('Gate quiet');
+  expect(quietAfterBlocked.textContent).not.toContain('Gate blocked');
+  expect(quietAfterBlocked.querySelector(`.${styles.warning}`)).toBeNull();
+});
+
 it('ignores leftover gateStatus when no gate is configured', () => {
   const card = status([], 'failed', null);
   expect(card.textContent).toBe('No trigger recorded');
