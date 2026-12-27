@@ -23,7 +23,8 @@ import {
   layoutRowForEvent,
   measureElementPosition,
 } from '../utils/measure-element-position.js';
-import { ToolCallStatus } from '../types.js';
+import { StreamingContext } from '../contexts/StreamingContext.js';
+import { StreamingState, ToolCallStatus } from '../types.js';
 import { toggleInSet } from '../utils/toggle-in-set.js';
 import { MULTI_CLICK_MS } from '../selection/use-text-selection.js';
 import {
@@ -119,16 +120,18 @@ const mouseEvent = (
 
 function renderCollapsedTool(viewport = true, tools = [tool]) {
   const view = renderWithProviders(
-    <VirtualViewportContext.Provider value={viewport}>
-      <Box width={100}>
-        <CollapsibleToolGroupMessage
-          toolCalls={tools}
-          groupId={1}
-          contentWidth={96}
-          isPending={false}
-        />
-      </Box>
-    </VirtualViewportContext.Provider>,
+    <StreamingContext.Provider value={StreamingState.Responding}>
+      <VirtualViewportContext.Provider value={viewport}>
+        <Box width={100}>
+          <CollapsibleToolGroupMessage
+            toolCalls={tools}
+            groupId={1}
+            contentWidth={96}
+            isPending={false}
+          />
+        </Box>
+      </VirtualViewportContext.Provider>
+    </StreamingContext.Provider>,
     { settings: collapsedSettings, config: {} as Config },
   );
   return {
