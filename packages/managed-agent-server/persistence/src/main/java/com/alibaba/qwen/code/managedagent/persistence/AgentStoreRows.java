@@ -331,7 +331,7 @@ final class AgentStoreRows {
                         + " AND session_id = ? FOR UPDATE", Integer.class, tenantId, sessionId);
     }
 
-    record LockedSessionPolicy(SessionRecord session, boolean planEnabled,
+    record LockedSessionPolicy(SessionRecord session,
             String effectiveApprovalMode, Long approvalRevision) {
     }
 
@@ -371,7 +371,7 @@ final class AgentStoreRows {
                         SessionRecord session = readSession(rows, streams.getFirst());
                         String selected = rows.getString("selected_approval_mode");
                         String effectiveMode = selected != null ? selected : rows.getString("approval_mode");
-                        return new LockedSessionPolicy(session, rows.getBoolean("is_plan_enabled"),
+                        return new LockedSessionPolicy(session,
                                 effectiveMode, nullableLong(rows, "approval_revision"));
                     },
                     tenantId,

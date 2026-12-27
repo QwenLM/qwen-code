@@ -887,6 +887,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/workspaces/git/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read Workspace or Session Git state
+         * @description Requires an actor and Workspace reader access or a visible Session with create access. Runs only on the selected storage with workspaceGit v1. No credentials or network Git.
+         */
+        post: operations["webShellWorkspaceGitRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/github/prs/list": {
         parameters: {
             query?: never;
@@ -2954,6 +2974,8 @@ export interface components {
             /** Format: int64 */
             expiresAt: number;
             decisionReceiptId?: string;
+            /** @description Terminal failure code of the latest admitted response operation for this Action while the Action is still requested (for example action_response_delivery_failed or action_response_decision_expired). Omitted while no response has been admitted, while a response is still pending or running, or once the Action is no longer requested. */
+            responseFailureCode?: string;
             turnId?: string;
             functionCallId: string;
             toolName: string;
@@ -2977,6 +2999,8 @@ export interface components {
             /** Format: int64 */
             expiresAt: number;
             decisionReceiptId?: string;
+            /** @description Terminal failure code of the latest admitted response operation for this Action while the Action is still requested (for example action_response_delivery_failed or action_response_decision_expired). Omitted while no response has been admitted, while a response is still pending or running, or once the Action is no longer requested. */
+            responseFailureCode?: string;
             options: components["schemas"]["WebShellActionOption"][];
             turnId?: string;
             functionCallId: string;
@@ -3656,6 +3680,117 @@ export interface components {
         WebShellSessionPrsResponse: {
             sessionId: string;
             prs: components["schemas"]["WebShellSessionPr"][];
+        };
+        WebShellWorkspaceGitReadRequest: ({
+            sessionId: string;
+        } | {
+            workspaceId: string;
+            cwdRelative: string;
+        }) & ({
+            /** @constant */
+            operation: "status";
+        } | {
+            /** @constant */
+            operation: "diff";
+        } | {
+            /** @constant */
+            operation: "diffFile";
+            /** @description Literal repository-relative file path. */
+            path: string;
+        } | {
+            /** @constant */
+            operation: "log";
+            /** @default 0 */
+            skip?: number;
+            /** @default 50 */
+            limit?: number;
+        });
+        WebShellWorkspaceGitReadResponse: {
+            /** @constant */
+            operation: "status";
+            data: components["schemas"]["WebShellGitStatus"];
+        } | {
+            /** @constant */
+            operation: "diff";
+            data: components["schemas"]["WebShellGitDiff"];
+        } | {
+            /** @constant */
+            operation: "diffFile";
+            data: components["schemas"]["WebShellGitFileDiff"];
+        } | {
+            /** @constant */
+            operation: "log";
+            data: components["schemas"]["WebShellGitLog"];
+        };
+        WebShellGitFile: {
+            path: string;
+            oldPath?: string;
+            added?: number;
+            removed?: number;
+            isBinary: boolean;
+            isUntracked: boolean;
+            isDeleted: boolean;
+            truncated: boolean;
+        };
+        WebShellGitHunk: {
+            oldStart: number;
+            oldLines: number;
+            newStart: number;
+            newLines: number;
+            lines: string[];
+        };
+        WebShellGitCommit: {
+            sha: string;
+            shortSha: string;
+            authorName: string;
+            authorEmail: string;
+            authorDate: number;
+            subject: string;
+            refs?: string;
+            parents: string[];
+        };
+        WebShellGitStatus: {
+            /** @constant */
+            v: 2;
+            branch: string;
+            detached: boolean;
+            hasHead: boolean;
+            staged: number;
+            unstaged: number;
+            untracked: number;
+            conflicted: number;
+            hasUpstream?: boolean;
+            ahead?: number;
+            behind?: number;
+            stashCount?: number;
+            computedAt?: number;
+            /** @enum {string} */
+            operation?: "merge" | "rebase" | "cherry-pick" | "revert" | "bisect";
+        };
+        WebShellGitDiff: {
+            /** @constant */
+            v: 1;
+            available: boolean;
+            filesCount: number;
+            linesAdded: number;
+            linesRemoved: number;
+            hiddenCount: number;
+            files: components["schemas"]["WebShellGitFile"][];
+        };
+        WebShellGitFileDiff: {
+            /** @constant */
+            v: 1;
+            available: boolean;
+            path: string;
+            truncated?: boolean;
+            hunks: components["schemas"]["WebShellGitHunk"][];
+        };
+        WebShellGitLog: {
+            /** @constant */
+            v: 1;
+            available: boolean;
+            hasMore: boolean;
+            entries: components["schemas"]["WebShellGitCommit"][];
         };
         WebShellWorkspaceGitHubPrListRequest: {
             workspaceId: string;
@@ -7606,6 +7741,45 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellWorkspaceGitRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitReadRequest"];
+            };
+        };
+        responses: {
+            /** @description Git result for the requested operation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitReadResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Git worker failed or returned invalid data. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            503: components["responses"]["Unavailable"];
         };
     };
     webShellWorkspaceGitHubPrsList: {
