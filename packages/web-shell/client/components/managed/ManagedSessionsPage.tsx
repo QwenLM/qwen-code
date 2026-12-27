@@ -6,6 +6,7 @@ import {
 import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { AutoRecapHint } from '../composer/AutoRecapHint';
+import { startsWithShellBang } from '../composer/shell-mode-input';
 import { managedSideQueryCommand } from './managed-side-query-command';
 import {
   useCallback,
@@ -46,7 +47,6 @@ import type {
   ComposerSubmitCommit,
 } from '../../hooks/useComposerCore';
 import {
-  clearComposerDraftIfMatches,
   captureComposerDraftGuard,
   getComposerDraftStorageKey,
 } from '../../hooks/useComposerCore';
@@ -65,7 +65,10 @@ import {
 } from '../../utils/composerInputState';
 import { useManagedFileReferences } from './use-managed-file-references';
 import type { ComposerSubmitMetadata } from '../../hooks/useComposerCore';
-import { useManagedSession } from './use-managed-session';
+import {
+  useManagedSession,
+  type ManagedRequestClock,
+} from './use-managed-session';
 import {
   ManagedSessionActions,
   ManagedLifecycleConfirmation,
@@ -76,6 +79,7 @@ import { downloadManagedSession } from './managed-session-export';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type { ManagedLifecycleAction } from './managed-agent-provider';
 import { useManagedRecovery } from './use-managed-recovery';
+import { ManagedExternalReattachBanner } from './ManagedExternalReattachBanner';
 import {
   useManagedTurnCancel,
   type ManagedTurnCancelObserver,
@@ -89,6 +93,7 @@ import {
 } from './managed-question-response';
 import { useManagedContextCompression } from './use-managed-context-compression';
 import { useManagedModelChange } from './use-managed-model-change';
+import { useManagedModelHealth } from './use-managed-model-health';
 import { useManagedApprovalChange } from './use-managed-approval-change';
 import { ManagedPermissionRulesDialog } from './ManagedPermissionRulesDialog';
 import { useManagedSkills } from './use-managed-skills';
@@ -97,18 +102,21 @@ import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedSessionProgress } from './ManagedSessionProgress';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
+import { ManagedPendingInbox } from './ManagedPendingInbox';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
   ManagedGatewayContext,
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
+import { ManagedStatusEmbeddedEntry } from './status/ManagedStatusLauncher';
 import {
   EMPTY_MANAGED_SEARCH_STATE,
   fetchManagedSessionCatalogOrSearch,
   managedSearchTargetKey,
   planManagedSessionListFetch,
   replaceManagedSessionCatalog,
+  withManagedListAttention,
   resolveManagedSearchTarget,
   syncManagedSessionSummary,
   useManagedSidebarBridge,
@@ -120,6 +128,8 @@ import {
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
+import { useManagedGitHubPrs } from './use-managed-github-prs';
 import {
   ManagedArchivedSessions,
   type ManagedArchivedSessionsStatus,
@@ -131,6 +141,7 @@ import {
   defaultManagedRightPanelLabelKey,
   hasAnyManagedRightPanelSurface,
   isManagedRightPanelAvailable,
+  managedPanelFiles,
   markManagedPanelClosed,
   readPersistedManagedPanelSession,
   useManagedRightPanelLayout,
@@ -177,15 +188,27 @@ import type {
 } from './managed-agent-provider';
 import { ManagedLocalFilesControl } from '../ManagedLocalFilesControl';
 import type { PromptImage, PromptFile } from '../../adapters/promptTypes';
-import {
-  encodeManagedInput,
-  isManagedInput,
-  restoreManagedAttachments,
-} from './managed-input';
+import { encodeManagedInput } from './managed-input';
 import {
   readManagedPending,
   saveManagedPending,
 } from './managed-pending-storage';
+import {
+  pendingDraftSnapshot,
+  readPending,
+  type PendingElsewhereAction,
+  type PendingPrompt,
+} from './managed-pending-prompt';
+import {
+  ManagedComposerStatus,
+  useManagedComposerStatus,
+} from './managed-composer-status';
+import {
+  clearAcceptedManagedDraft,
+  submitRetriedTurn,
+  useRestorePendingDraft,
+  type ManagedComposerSubmit,
+} from './managed-pending-restore';
 import {
   appendOptimisticManagedMessage,
   createOptimisticManagedMessage,
@@ -235,20 +258,6 @@ function stabilizeTurnArtifacts(
   return stabilized;
 }
 
-interface PendingPrompt {
-  idempotencyKey: string;
-  text: string;
-  draftText?: string;
-  queued?: boolean;
-  sessionId?: string;
-  // Captured at submit time: the owner can be absent from the filtered or
-  // paginated session page, so the page cannot re-derive it.
-  workspaceId?: string;
-  input?: ManagedInputBlock[];
-}
-
-type PendingElsewhereAction = 'retry' | 'discard';
-
 interface ManagedSessionListError {
   readonly httpError?: JavaManagedAgentHttpError;
 }
@@ -257,57 +266,16 @@ function mergeManagedSessionCatalog(
   current: ManagedAgentSessionSummary[],
   page: ManagedAgentSessionSummary[],
 ): ManagedAgentSessionSummary[] {
-  const known = new Map(current.map((session) => [session.sessionId, session]));
-  const merged = new Map<string, ManagedAgentSessionSummary>();
-  for (const session of page) {
-    const previous = known.get(session.sessionId);
-    merged.set(
+  const merged = new Map(
+    replaceManagedSessionCatalog(current, page).map((session) => [
       session.sessionId,
-      previous && previous.updatedAt >= session.updatedAt ? previous : session,
-    );
-  }
+      session,
+    ]),
+  );
   for (const session of current) {
     if (!merged.has(session.sessionId)) merged.set(session.sessionId, session);
   }
   return [...merged.values()];
-}
-
-function readPending(
-  key: string,
-  restored?: unknown,
-): PendingPrompt | undefined {
-  try {
-    const value: unknown =
-      restored ?? JSON.parse(sessionStorage.getItem(key) ?? 'null');
-    if (typeof value !== 'object' || value === null) return undefined;
-    const pending = value as Record<string, unknown>;
-    if (
-      typeof pending['idempotencyKey'] !== 'string' ||
-      typeof pending['text'] !== 'string' ||
-      (pending['queued'] !== undefined &&
-        typeof pending['queued'] !== 'boolean') ||
-      (pending['input'] !== undefined && !isManagedInput(pending['input']))
-    )
-      return undefined;
-    if (
-      pending['sessionId'] !== undefined &&
-      typeof pending['sessionId'] !== 'string'
-    )
-      return undefined;
-    if (
-      pending['draftText'] !== undefined &&
-      typeof pending['draftText'] !== 'string'
-    )
-      return undefined;
-    if (
-      pending['workspaceId'] !== undefined &&
-      typeof pending['workspaceId'] !== 'string'
-    )
-      return undefined;
-    return value as PendingPrompt;
-  } catch {
-    return undefined;
-  }
 }
 
 async function persistPending(
@@ -333,6 +301,7 @@ export function ManagedSessionsPage({
   onSessionWorkspaceChange,
   managedAgentProvider,
   enableDeploymentUpgrade,
+  enableServiceStatus = false,
   hostSessionOnly = false,
   navigationTarget,
   archivedNavigationTarget,
@@ -366,6 +335,7 @@ export function ManagedSessionsPage({
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   managedAgentProvider?: ManagedAgentProvider;
   enableDeploymentUpgrade?: boolean;
+  enableServiceStatus?: boolean;
   hostSessionOnly?: boolean;
   /** Null keeps home layout while its sidebar slot is temporarily unmounted. */
   navigationTarget?: HTMLElement | null;
@@ -405,6 +375,7 @@ export function ManagedSessionsPage({
         onSessionWorkspaceChange={onSessionWorkspaceChange}
         provider={managedAgentProvider}
         showUpgrade={enableDeploymentUpgrade === true && !hostSessionOnly}
+        enableServiceStatus={enableServiceStatus === true}
         hostSessionOnly={hostSessionOnly}
         cancellationEnabled={managedAgentProvider.canCancel}
         navigationTarget={navigationTarget}
@@ -503,6 +474,27 @@ const FAILURE_AR_MESSAGES: Record<keyof typeof FAILURE_MESSAGES, string> = {
   hosted_turn_failed: 'فشل الدور. افحص سجلات الخادم لهذه الجلسة لتحديد السبب.',
 };
 
+const FAILURE_JA_MESSAGES: Record<keyof typeof FAILURE_MESSAGES, string> = {
+  model_payment_required:
+    'モデル API の支払いが必要です (HTTP 402)。再試行する前に、プロバイダーのアカウント残高と請求状況を確認してください。',
+  model_authentication_failed:
+    'モデル API の認証に失敗しました (HTTP 401)。設定されているプロバイダーの認証情報を確認してください。',
+  model_access_denied:
+    'モデル API へのアクセスが拒否されました (HTTP 403)。プロバイダーのアカウントとモデルの権限を確認してください。',
+  model_request_timeout:
+    'モデル API のリクエストがタイムアウトしました。しばらくしてから再試行してください。',
+  model_rate_limited:
+    'モデル API のレート制限を超過しました (HTTP 429)。しばらく待ってから再試行してください。',
+  model_request_rejected:
+    'モデル API がリクエストを拒否しました。モデルの設定と入力を確認してください。',
+  model_service_unavailable:
+    'モデル API サービスが利用できません。しばらくしてから再試行してください。',
+  model_request_failed:
+    'モデル API のリクエストに失敗しました。再試行する前に、このセッションのサーバーログを確認してください。',
+  hosted_turn_failed:
+    'ターンが失敗しました。原因を特定するには、このセッションのサーバーログを確認してください。',
+};
+
 function ManagedSessionsContent({
   sessionId,
   workspaceCreationOpen,
@@ -519,6 +511,7 @@ function ManagedSessionsContent({
   onSessionWorkspaceChange,
   provider,
   showUpgrade,
+  enableServiceStatus,
   hostSessionOnly,
   cancellationEnabled,
   navigationTarget,
@@ -553,6 +546,7 @@ function ManagedSessionsContent({
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   provider: ManagedAgentProvider;
   showUpgrade: boolean;
+  enableServiceStatus: boolean;
   hostSessionOnly: boolean;
   cancellationEnabled: boolean;
   navigationTarget?: HTMLElement | null;
@@ -595,7 +589,20 @@ function ManagedSessionsContent({
     () => getManagedClientId(provider.storageKey),
     [provider.storageKey],
   );
-  const detail = useManagedSession(provider, clientId, sessionId);
+  const recoveryRequestSeqRef = useRef(0);
+  const recoveryRequestClock = useMemo<ManagedRequestClock>(
+    () => ({
+      next: () => ++recoveryRequestSeqRef.current,
+      latest: () => recoveryRequestSeqRef.current,
+    }),
+    [],
+  );
+  const detail = useManagedSession(
+    provider,
+    clientId,
+    sessionId,
+    recoveryRequestClock,
+  );
   const summary = detail.summary;
   const deliverablesState = useManagedDeliverables({
     sessionId,
@@ -673,6 +680,25 @@ function ManagedSessionsContent({
     detail.summary,
     interactive,
     detail.refreshSummary,
+    detail.summaryRequestSeq,
+    recoveryRequestClock,
+    detail.summaryTurnConflictRef,
+  );
+  const confirmExternalReattach = useMemo(
+    () =>
+      sessionId && provider.recovery?.confirmReattach
+        ? (request: {
+            idempotencyKey: string;
+            reason?: string;
+            requestId: string;
+            signal?: AbortSignal;
+          }) =>
+            provider.recovery!.confirmReattach!(sessionId, {
+              clientId,
+              ...request,
+            })
+        : undefined,
+    [clientId, provider.recovery, sessionId],
   );
   // The recovery hold can disagree with the raw summary while the hook keeps a
   // confirmed verdict through one replica miss, so send gates follow the hook.
@@ -912,6 +938,9 @@ function ManagedSessionsContent({
   const pageError = raisedError?.pageLevel ? raisedError.message : undefined;
   const [discarded, setDiscarded] = useState(false);
   const [text, setText] = useState('');
+  const composerStatus = useManagedComposerStatus(
+    `${provider.storageKey}:${sessionId ?? ''}`,
+  );
   const [hasComposerAttachments, setHasComposerAttachments] = useState(false);
   const [busy, setBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(true);
@@ -923,6 +952,7 @@ function ManagedSessionsContent({
   const sendsBlocked = Boolean(
     sessionId &&
       (sessionEnded ||
+        detail.summaryTurnConflict === true ||
         ((!recoveryCanSend || recovery.value?.nextTurnAllowed === false) &&
           !userMessages.supported)),
   );
@@ -1044,9 +1074,40 @@ function ManagedSessionsContent({
     knownCapabilities.sessionId === sessionId
       ? knownCapabilities.capabilities
       : undefined);
+  const lastFilesSummaryRef = useRef<{
+    provider: ManagedAgentProvider;
+    sessionId: string;
+    summary: ManagedAgentSessionSummary;
+  } | null>(null);
+  const filesTerminated =
+    sessionEnded ||
+    detail.signals?.session?.final ||
+    detail.signals?.session?.authFailure;
+  useEffect(() => {
+    if (filesTerminated) {
+      lastFilesSummaryRef.current = null;
+      return;
+    }
+    if (summary && summary.sessionId === sessionId)
+      lastFilesSummaryRef.current = { provider, sessionId, summary };
+  }, [filesTerminated, summary, sessionId, provider]);
+  const knownFiles = lastFilesSummaryRef.current;
+  const filesSummary = filesTerminated
+    ? undefined
+    : (summary ??
+      (knownFiles &&
+      knownFiles.provider === provider &&
+      knownFiles.sessionId === sessionId
+        ? knownFiles.summary
+        : undefined));
+  const panelFiles = useMemo(
+    () => managedPanelFiles(provider, sessionId, filesSummary),
+    [provider, sessionId, filesSummary],
+  );
   const rightPanelAvailable = isManagedRightPanelAvailable(
     provider,
     panelCapabilities,
+    panelFiles,
   );
   useEffect(() => {
     if (detail.summary && !rightPanelAvailable) setOutputTarget(undefined);
@@ -1079,6 +1140,15 @@ function ManagedSessionsContent({
     label: string;
   }>();
   useEffect(() => setArtifactLibraryWorkspace(undefined), [provider]);
+  const githubPrs = useManagedGitHubPrs({
+    provider,
+    interactive,
+    clientId,
+    t,
+    setSessions,
+    setListRevision,
+    applyOpenSessionPrs: detail.applyPrs,
+  });
   const loadToolDetails = useMemo<ToolDetailsLoader | undefined>(() => {
     const reader = provider.toolDetails;
     if (!sessionId || !reader) return undefined;
@@ -1113,6 +1183,7 @@ function ManagedSessionsContent({
   const pendingHere = pending?.sessionId === sessionId ? pending : undefined;
   const pendingElsewhere = pending !== undefined && pendingHere === undefined;
   const pendingRef = useRef(pending);
+  const failedRetryTurnRef = useRef<string | undefined>(undefined);
   // 跨会话只拦提交：Retry / Discard 先回到归属会话，再复用该会话原有的
   // 重试与草稿恢复逻辑，避免在异会话里直接操作另一条会话的输入。
   const pendingElsewhereIntent = useRef<
@@ -1127,7 +1198,20 @@ function ManagedSessionsContent({
   // clicked any other element inside that pane.
   const discardParked = useRef<HTMLElement | null>(null);
   const composerRef = useRef<EditorHandle | null>(null);
+  const [composerShellMode, setComposerShellMode] = useState(false);
   const composerContainerRef = useRef<HTMLDivElement | null>(null);
+  const focusAfterExternalReattach = useCallback(() => {
+    const composer = composerContainerRef.current?.querySelector<HTMLElement>(
+      '[contenteditable="true"], textarea:not([disabled])',
+    );
+    (composer ?? pageRef.current)?.focus();
+  }, []);
+  const markSessionClosed = detail.markSessionClosed;
+  const markSessionEnded = recovery.markSessionEnded;
+  const markExternalReattachSessionEnded = useCallback(() => {
+    markSessionClosed();
+    markSessionEnded();
+  }, [markSessionClosed, markSessionEnded]);
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
   const lifetime = useRef<AbortController | undefined>(undefined);
@@ -1137,14 +1221,9 @@ function ManagedSessionsContent({
   const selection = useRef(sessionId);
   selection.current = sessionId;
   const navigationSummaries = useMemo(
-    () => [
-      ...new Map(
-        [...sessions, ...(detail.summary ? [detail.summary] : [])].map(
-          (session) => [session.sessionId, session],
-        ),
-      ).values(),
-    ],
-    [sessions, detail.summary],
+    () =>
+      summary ? syncManagedSessionSummary(sessions, summary, true) : sessions,
+    [sessions, summary],
   );
   const lifecycleSummaries = useMemo(
     () => [
@@ -1245,6 +1324,7 @@ function ManagedSessionsContent({
       onHooks={
         provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
       }
+      {...githubPrs.sessionActions(session)}
       onExport={
         provider.exportSnapshot
           ? (id, format) => void exportSession(id, format)
@@ -1267,17 +1347,21 @@ function ManagedSessionsContent({
         ? FAILURE_AR_MESSAGES[
             summary.failure.code as keyof typeof FAILURE_MESSAGES
           ]
-        : FAILURE_MESSAGES[
-            summary.failure.code as keyof typeof FAILURE_MESSAGES
-          ]?.[
-            language === 'zh-TW'
-              ? 2
-              : language === 'zh-CN'
-                ? 1
-                : language === 'ru'
-                  ? 3
-                  : 0
-          ]) ?? summary.failure.message)
+        : language === 'ja'
+          ? FAILURE_JA_MESSAGES[
+              summary.failure.code as keyof typeof FAILURE_MESSAGES
+            ]
+          : FAILURE_MESSAGES[
+              summary.failure.code as keyof typeof FAILURE_MESSAGES
+            ]?.[
+              language === 'zh-TW'
+                ? 2
+                : language === 'zh-CN'
+                  ? 1
+                  : language === 'ru'
+                    ? 3
+                    : 0
+            ]) ?? summary.failure.message)
     : undefined;
   const recoveryError =
     recovery.value &&
@@ -1509,6 +1593,13 @@ function ManagedSessionsContent({
     detail.refreshSummary,
     interactive,
   );
+  const modelHealthWorkspaceId = sessionWorkspaceId ?? workspaceId;
+  const { healthByModelId, refreshModelHealth } = useManagedModelHealth(
+    provider,
+    modelHealthWorkspaceId
+      ? { workspaceId: modelHealthWorkspaceId }
+      : undefined,
+  );
   const approvalChange = useManagedApprovalChange(
     provider,
     clientId,
@@ -1539,6 +1630,7 @@ function ManagedSessionsContent({
   const [retriedTurnErrorId, setRetriedTurnErrorId] = useState<string>();
   useEffect(() => {
     setRetriedTurnErrorId(undefined);
+    failedRetryTurnRef.current = undefined;
   }, [provider, sessionId, summary?.activeTurnId]);
   const canRetryFailedTurn =
     !pendingHere &&
@@ -1691,7 +1783,7 @@ function ManagedSessionsContent({
   // effect below reads them through refs: depending on them directly would
   // re-run a guard that can only early-return, and wrapping either in
   // useCallback would change when their large closures are captured.
-  const submitRef = useRef<(overrideText?: string) => void>(() => {});
+  const submitRef = useRef<ManagedComposerSubmit>(() => {});
   const discardPendingRef = useRef<() => Promise<boolean>>(async () => false);
   const pendingHereRef = useRef(pendingHere);
   pendingHereRef.current = pendingHere;
@@ -1702,14 +1794,32 @@ function ManagedSessionsContent({
   // MessageItem compares this prop by identity, so an inline arrow would
   // re-render every visible message row on each page render.
   const retryMessage = useCallback(() => {
-    if (pendingHereRef.current || requestFailureRef.current) {
+    if (pendingHereRef.current) {
       void submitRef.current();
+      return;
+    }
+    const failedTurnRetry = failedRetryTurnRef.current;
+    if (requestFailureRef.current) {
+      if (failedTurnRetry !== undefined) {
+        submitRetriedTurn(submitRef.current, failedTurnRetry);
+        return;
+      }
+      const composer = composerRef.current;
+      if (
+        typeof composer?.submit === 'function' &&
+        (composer.getText() || composer.getReplyQuotes?.().length)
+      ) {
+        composer.submit();
+      } else {
+        void submitRef.current();
+      }
       return;
     }
     const target = retryTargetRef.current;
     if (!target) return;
+    failedRetryTurnRef.current = target.promptText;
     setRetriedTurnErrorId(target.errorMessageId);
-    void submitRef.current(target.promptText);
+    submitRetriedTurn(submitRef.current, target.promptText);
   }, []);
   // An unconfirmed send disables the composer, so retry alone would strand the
   // only copy of the draft. Discard sits with the failure it resolves. The ref
@@ -2059,12 +2169,13 @@ function ManagedSessionsContent({
           const applyUpdates = (rows: ManagedAgentSessionSummary[]) => {
             let changed = false;
             const next = rows.map((row) => {
-              const update = updates.get(row.sessionId);
+              const detail = updates.get(row.sessionId);
+              if (!detail) return row;
+              const update = withManagedListAttention(detail, row);
               if (
-                update &&
-                (update.updatedAt > row.updatedAt ||
-                  (update.updatedAt === row.updatedAt &&
-                    !valuesEqual(row, update)))
+                update.updatedAt > row.updatedAt ||
+                (update.updatedAt === row.updatedAt &&
+                  !valuesEqual(row, update))
               ) {
                 changed = true;
                 return update;
@@ -2230,19 +2341,33 @@ function ManagedSessionsContent({
     images?: PromptImage[],
     files?: PromptFile[],
     metadata?: ComposerSubmitMetadata,
+    options?: { retryTurn?: boolean },
   ) {
+    const retryTurn = options?.retryTurn === true;
+    composerStatus.clear();
     if (
-      submittedText.startsWith('!') &&
+      !pendingRef.current &&
+      !retryTurn &&
+      startsWithShellBang(submittedText) &&
       (metadata?.shellMode === true || !/[\r\n]/.test(submittedText))
     ) {
       await runUserShellCommand(
         submittedText.slice(1),
         commit,
-        Boolean(images?.length || files?.length),
+        Boolean(
+          images?.length ||
+            files?.length ||
+            metadata?.inputAnnotations?.some(
+              ({ reference }) => reference.kind === 'table-selection',
+            ),
+        ),
       );
       return;
     }
-    const sideCommand = managedSideQueryCommand(submittedText);
+    const sideCommand =
+      pendingRef.current || retryTurn
+        ? undefined
+        : managedSideQueryCommand(submittedText);
     if (sideCommand) {
       if (
         !interactive ||
@@ -2259,7 +2384,9 @@ function ManagedSessionsContent({
                 ? 'BTW/обзор недоступны для этой сессии.'
                 : language === 'ar'
                   ? 'الأسئلة الجانبية والملخص غير متاحين لهذه الجلسة.'
-                  : 'BTW/recap is unavailable for this session.',
+                  : language === 'ja'
+                    ? 'このセッションでは BTW/要約を利用できません。'
+                    : 'BTW/recap is unavailable for this session.',
           true,
         );
         return;
@@ -2278,7 +2405,9 @@ function ManagedSessionsContent({
                 ? 'BTW принимает только текст; /recap не принимает аргументы.'
                 : language === 'ar'
                   ? 'يقبل BTW نصاً فقط؛ ولا يقبل /recap أي وسائط.'
-                  : 'BTW accepts text only; /recap accepts no arguments.',
+                  : language === 'ja'
+                    ? 'BTW はテキストのみ受け付けます。/recap は引数を受け付けません。'
+                    : 'BTW accepts text only; /recap accepts no arguments.',
           true,
         );
         return;
@@ -2298,7 +2427,9 @@ function ManagedSessionsContent({
                 ? 'Генерация BTW/обзора недоступна для этой сессии.'
                 : language === 'ar'
                   ? 'توليد الأسئلة الجانبية/الملخص غير متاح لهذه الجلسة.'
-                  : 'BTW/recap generation is unavailable for this session.',
+                  : language === 'ja'
+                    ? 'このセッションでは BTW/要約の生成を利用できません。'
+                    : 'BTW/recap generation is unavailable for this session.',
           true,
         );
         return;
@@ -2333,15 +2464,26 @@ function ManagedSessionsContent({
     }
     setDiscarded(false);
     let attempt = pendingRef.current;
+    if (!retryTurn && !attempt) failedRetryTurnRef.current = undefined;
     const ownerSession = attempt ? attempt.sessionId : sessionId;
     const draftKey = getComposerDraftStorageKey(
       undefined,
       `managed:${provider.storageKey}:${ownerSession ?? 'new'}`,
     );
     const isDraftUnchanged = captureComposerDraftGuard(draftKey);
+    const currentComposerText = composerRef.current?.getText();
     const submittedFromComposer =
-      submittedText === text ||
-      submittedText === composerRef.current?.getText();
+      !retryTurn &&
+      (submittedText === text ||
+        submittedText === currentComposerText ||
+        (metadata?.draftText !== undefined &&
+          (metadata.draftText === text ||
+            metadata.draftText === currentComposerText)));
+    const draftInlineTagPlacements = [
+      ...(composerRef.current?.getInlineTagPlacements?.() ?? []),
+    ];
+    const draftQuotes = [...(composerRef.current?.getReplyQuotes?.() ?? [])];
+    const draftDirectFileCount = files?.length ?? 0;
     if (!attempt) {
       if (
         (!submittedText.trim() && !images?.length && !files?.length) ||
@@ -2382,6 +2524,10 @@ function ManagedSessionsContent({
         setBusy(false);
       }
       if (abort.signal.aborted || selection.current !== sessionId) return;
+      const draftInlineTags =
+        draftInlineTagPlacements.length > 0
+          ? draftInlineTagPlacements.map(({ tag }) => tag)
+          : (composerRef.current?.getInlineTags?.() ?? []);
       attempt = {
         idempotencyKey: managedRequestId(),
         queued:
@@ -2391,7 +2537,21 @@ function ManagedSessionsContent({
             !!userMessages.snapshot?.messages.length ||
             !!userMessages.snapshot?.paused),
         text: submittedText,
-        draftText: composerRef.current?.getText(),
+        ...pendingDraftSnapshot(
+          retryTurn,
+          submittedText,
+          {
+            draftText: currentComposerText,
+            draftQuotes,
+            draftDirectFileCount,
+            draftHasInput: Boolean(composerRef.current?.hasInput?.()),
+            ...(draftInlineTags.length > 0 ? { draftInlineTags } : {}),
+            ...(draftInlineTagPlacements.length > 0
+              ? { draftInlineTagPlacements }
+              : {}),
+          },
+          metadata?.draftTags ?? composerRef.current?.getTags?.(),
+        ),
         sessionId,
         workspaceId: summary?.workspace?.workspaceId,
         ...(input.some(
@@ -2516,25 +2676,21 @@ function ManagedSessionsContent({
       if (attempt.queued) void userMessages.refresh();
       pendingRef.current = undefined;
       setPending(undefined);
+      failedRetryTurnRef.current = undefined;
       await persistPending(pendingKey, undefined);
       if (abort.signal.aborted) return;
       setListRevision((current) => current + 1);
       const clearDraft = submittedFromComposer && isDraftUnchanged();
       composerCommit.current?.();
       composerCommit.current = undefined;
-      if (clearDraft)
-        for (const draft of [attempt.draftText, attempt.text]) {
-          if (draft !== undefined) clearComposerDraftIfMatches(draftKey, draft);
-        }
-      const editor = composerRef.current;
-      if (
-        clearDraft &&
-        selection.current === attempt.sessionId &&
-        editor &&
-        [attempt.draftText, attempt.text].includes(editor.getText())
-      ) {
-        editor.clear();
-        setText('');
+      if (clearDraft) {
+        clearAcceptedManagedDraft(
+          attempt,
+          draftKey,
+          composerRef.current,
+          selection.current,
+          setText,
+        );
       }
       if (selection.current === selectedAtSubmit) {
         if (summary?.workspace)
@@ -2551,14 +2707,16 @@ function ManagedSessionsContent({
       }
       if (abort.signal.aborted) return;
       if (isNonRetryableClientError(failure)) {
+        failedRetryTurnRef.current = attempt.retryTurn
+          ? attempt.text
+          : undefined;
         pendingRef.current = undefined;
         setPending(undefined);
         await persistPending(pendingKey, undefined);
         if (abort.signal.aborted) return;
-        if (selection.current === selectedAtSubmit && submittedFromComposer)
-          setText(attempt.text);
-        if (selection.current === selectedAtSubmit && submittedFromComposer)
-          restoreManagedAttachments(composerRef.current, attempt.input);
+        if (selection.current === selectedAtSubmit && submittedFromComposer) {
+          restorePendingDraft(attempt);
+        }
       }
       if (selection.current === selectedAtSubmit) {
         const cause =
@@ -2615,7 +2773,9 @@ function ManagedSessionsContent({
                   ? 'Обзор'
                   : language === 'ar'
                     ? 'ملخص'
-                    : 'Recap'}
+                    : language === 'ja'
+                      ? '要約'
+                      : 'Recap'}
           </Button>
         )}
       </>
@@ -2816,10 +2976,9 @@ function ManagedSessionsContent({
     if (abort?.signal.aborted) return false;
     pendingRef.current = undefined;
     setPending(undefined);
+    failedRetryTurnRef.current = undefined;
     setOptimisticMessage(undefined);
-    setText(current.text);
-    composerRef.current?.setText(current.text);
-    restoreManagedAttachments(composerRef.current, current.input);
+    restorePendingDraft(current);
     composerCommit.current = undefined;
     setError(undefined);
     // A create that committed server-side before an unconfirmed failure is
@@ -3065,6 +3224,7 @@ function ManagedSessionsContent({
                   setArtifactLibraryWorkspace({ workspaceId, label })
               : undefined
           }
+          onOpenGitHubPrs={githubPrs.openWorkspace}
         />
       ) : (
         (gateway ? unfilteredSessions : sessions)
@@ -3075,7 +3235,9 @@ function ManagedSessionsContent({
           )
           .map((session) => {
             const current =
-              summary?.sessionId === session.sessionId ? summary : session;
+              summary?.sessionId === session.sessionId
+                ? withManagedListAttention(summary, session)
+                : session;
             if (home || gateway) {
               return (
                 <ManagedSessionNavigationRow
@@ -3164,7 +3326,16 @@ function ManagedSessionsContent({
     <ManagedSheetContext.Provider
       value={sidebarHostFilters?.useActionSheet === true}
     >
-      {navigation}
+      <div className="flex min-h-0 flex-col gap-2">
+        {navigation}
+        {enableServiceStatus && !gateway && !home && !hostSessionOnly && (
+          <ManagedStatusEmbeddedEntry
+            provider={provider}
+            clientId={clientId}
+            onSelectSession={openSession}
+          />
+        )}
+      </div>
     </ManagedSheetContext.Provider>
   );
   // The host composer footer must not disagree with the composer it sits under,
@@ -3186,6 +3357,16 @@ function ManagedSessionsContent({
         !summary?.workspace ||
         summary.capabilities.workspaceTurns) &&
       (!provider.workspaceBinding || (sessionId && summary)),
+  );
+  const restorePendingDraft = useRestorePendingDraft(
+    pendingHere,
+    !pendingElsewhereIntent.current &&
+      !restoreBusy &&
+      !busy &&
+      !pendingRestoreFailed &&
+      composerVisible,
+    composerRef,
+    setText,
   );
   const runUserShellCommandRef = useRef(runUserShellCommand);
   runUserShellCommandRef.current = runUserShellCommand;
@@ -3475,6 +3656,15 @@ function ManagedSessionsContent({
                 }
                 hideWorkspaceIcon={!showManagedSessionHeader}
                 workspaceName={summary.workspace?.workspaceId}
+                onOpenFiles={
+                  panelFiles
+                    ? () =>
+                        openRightPanel({
+                          sessionId: summary.sessionId,
+                          kind: 'files',
+                        })
+                    : undefined
+                }
                 location={
                   showManagedSessionHeader
                     ? (() => {
@@ -3597,6 +3787,7 @@ function ManagedSessionsContent({
                           kind: defaultManagedRightPanelKind(
                             provider,
                             summary.capabilities,
+                            panelFiles,
                           ),
                         })
                       }
@@ -3605,6 +3796,7 @@ function ManagedSessionsContent({
                         defaultManagedRightPanelLabelKey(
                           provider,
                           summary.capabilities,
+                          panelFiles,
                         ),
                       )}
                     </Button>
@@ -3728,6 +3920,8 @@ function ManagedSessionsContent({
                 }
                 interactive={interactive}
                 creationSkills={creationSkills}
+                modelHealthById={healthByModelId}
+                onRefreshModelHealth={refreshModelHealth}
                 onWorkspaceCreated={(id) => {
                   setWorkspaceRevision((current) => current + 1);
                   onWorkspaceCreated?.(id);
@@ -4022,6 +4216,25 @@ function ManagedSessionsContent({
                         )}
                       </div>
                     )}
+                    <ManagedExternalReattachBanner
+                      sessionId={sessionId}
+                      recovery={
+                        detail.summary?.sessionId === sessionId
+                          ? recovery.value
+                          : undefined
+                      }
+                      interactive={interactive}
+                      onConfirmReattach={confirmExternalReattach}
+                      onRefreshRecovery={recovery.refresh}
+                      onReattachConfirmed={recovery.invalidateActions}
+                      onReattachRejected={recovery.invalidateActions}
+                      onSessionEnded={markExternalReattachSessionEnded}
+                      onFocusFallback={focusAfterExternalReattach}
+                      runningTurnKey={
+                        active ? (summary?.activeTurnId ?? '') : undefined
+                      }
+                      className={`${shellStyles.footer} pb-2 max-sm:pb-0 [@media(max-height:520px)]:pb-0`}
+                    />
                     <div className={home ? shellStyles.footer : undefined}>
                       <ManagedSessionProgress
                         summary={summary}
@@ -4034,6 +4247,25 @@ function ManagedSessionsContent({
                       />
                     </div>
                   </>
+                }
+                tableComposer={
+                  sessionId && currentSummary
+                    ? {
+                        scope: JSON.stringify([
+                          provider.storageKey,
+                          sessionWorkspaceId,
+                          sessionId,
+                        ]),
+                        editor: composerRef,
+                        enabled:
+                          !composerDisabled &&
+                          !composerShellMode &&
+                          !detail.loading &&
+                          currentSummary.capabilities.canSend === true &&
+                          (!workspaceId || workspaceId === sessionWorkspaceId),
+                        isCurrent: () => selection.current === sessionId,
+                      }
+                    : undefined
                 }
                 composerVisible={composerVisible}
                 composerContainerRef={composerContainerRef}
@@ -4050,6 +4282,7 @@ function ManagedSessionsContent({
                     {fileReferences.error && (
                       <p role="alert">{fileReferences.error}</p>
                     )}
+                    <ManagedComposerStatus notice={composerStatus.notice} />
                   </>
                 }
                 commands={[
@@ -4067,7 +4300,9 @@ function ManagedSessionsContent({
                                   ? 'Задать частный уточняющий вопрос'
                                   : language === 'ar'
                                     ? 'طرح سؤال متابعة خاص'
-                                    : 'Ask a private follow-up',
+                                    : language === 'ja'
+                                      ? '非公開のフォローアップ質問をする'
+                                      : 'Ask a private follow-up',
                           source: 'builtin-command',
                           displayCategory: 'system' as const,
                         },
@@ -4086,7 +4321,9 @@ function ManagedSessionsContent({
                                   ? 'Обзор завершённого разговора'
                                   : language === 'ar'
                                     ? 'تلخيص المحادثة المكتملة'
-                                    : 'Recap the completed conversation',
+                                    : language === 'ja'
+                                      ? '完了した会話を要約する'
+                                      : 'Recap the completed conversation',
                           source: 'builtin-command',
                           displayCategory: 'system' as const,
                         },
@@ -4136,14 +4373,12 @@ function ManagedSessionsContent({
                     currentSummary?.capabilities.userShell === true &&
                     provider.runUserShell !== undefined,
                   oneShotShellMode: true,
-                  composerInput:
-                    pending && pending.sessionId === sessionId
-                      ? { text: pending.text }
-                      : undefined,
-                  composerInputVersion: 0,
+                  onShellModeChange: setComposerShellMode,
+                  onImageIngestionNotice: composerStatus.notify,
                   onInputTextChange: setText,
                   onAttachmentsChange: setHasComposerAttachments,
                   btwEnabled: sideQueries.available('btw'),
+                  reservedSlashCommandNames: ['btw', 'recap'],
                   skills: skills.skills,
                   onSkillsOpenChange: skills.supported
                     ? skills.onOpenChange
@@ -4174,6 +4409,8 @@ function ManagedSessionsContent({
                     : displayedModel
                       ? [{ id: displayedModel, label: displayedModel }]
                       : [],
+                  modelHealthById: healthByModelId,
+                  onRefreshModelHealth: refreshModelHealth,
                   modelControlsDisabled:
                     !interactive ||
                     !modelChange.supported ||
@@ -4607,6 +4844,11 @@ function ManagedSessionsContent({
                 onClose={() => setArtifactLibraryWorkspace(undefined)}
               />
             )}
+          <ManagedGitHubPrsDialogs
+            controller={githubPrs}
+            sessions={lifecycleSummaries}
+            onOpenSession={openSession}
+          />
         </section>
         {deliverablePanel &&
           (deliverablePanelDocked ? (
@@ -4687,6 +4929,7 @@ function ManagedSessionsContent({
                   : provider.toolResults
               }
               provider={provider}
+              files={panelFiles}
               capabilities={panelCapabilities}
               running={Boolean(active)}
               sessionId={sessionId}
@@ -4777,6 +5020,15 @@ function ManagedSessionsContent({
   return gateway ? (
     <ManagedStandaloneSidebar
       navigation={navigation}
+      pendingInbox={
+        provider.actions && (
+          <ManagedPendingInbox
+            provider={provider}
+            clientId={clientId}
+            onOpenSession={openSession}
+          />
+        )
+      }
       busy={busy}
       onNew={newSession}
       onRefresh={refresh}
@@ -4789,6 +5041,11 @@ function ManagedSessionsContent({
       loading={listLoading}
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
+      statusContext={
+        provider.status
+          ? { provider, clientId, onSelectSession: openSession }
+          : undefined
+      }
       searchSessions={sessions}
       unfilteredSessions={unfilteredSessions}
       settledSearchQuery={settledListQuery}

@@ -3457,21 +3457,27 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       // but `McpClient.connect()`'s catch block could still fire afterwards
       // and call `updateStatus(DISCONNECTED)`. The `isDisconnecting` guard
       // inside `McpClient.updateStatus` must prevent that resurrection.
-      closableClient(
-        { close: vi.fn() },
-        { connect: vi.fn().mockRejectedValue(new Error('connect failed')) },
+      let failConnect: (error: Error) => void = () => {};
+      const connect = vi.fn(
+        () =>
+          new Promise<void>((_, reject) => {
+            failConnect = reject;
+          }),
       );
+      closableClient({ close: vi.fn() }, { connect });
       const client = newClient('racy-server');
 
       // Kick off connect() but don't await it; it will reject and run its
       // catch block which calls updateStatus(DISCONNECTED).
       const connectPromise = client.connect();
+      await vi.waitFor(() => expect(connect).toHaveBeenCalled());
 
       // Simulate the disable path running before connect's catch fires.
       await client.disconnect();
       removeMCPServerStatus('racy-server');
 
       // Now let the rejected connect propagate.
+      failConnect(new Error('connect failed'));
       await expect(connectPromise).rejects.toThrow('connect failed');
 
       // The entry must remain absent — no resurrection.
@@ -3483,6 +3489,20 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       // `removeMCPServerStatus` already dropped (persisting until process
       // exit and misattributing to a later re-added incarnation).
       expect(getMCPServerLastError('racy-server')).toBeUndefined();
+    });
+
+    it('does not start a transport that was created after the client was closed', async () => {
+      const transport = { close: vi.fn() };
+      const connect = vi.fn();
+      closableClient(transport, { connect });
+      const client = newClient('closed-early');
+
+      const connecting = client.connect();
+      await client.disconnect();
+
+      await expect(connecting).rejects.toThrow('Connection closed');
+      expect(connect).not.toHaveBeenCalled();
+      expect(transport.close).toHaveBeenCalled();
     });
 
     it('disconnect() propagates DISCONNECTED to the global registry', async () => {

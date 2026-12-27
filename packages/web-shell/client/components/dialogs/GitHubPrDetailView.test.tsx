@@ -88,7 +88,7 @@ function filesPayload(
         deletions: 0,
       },
       {
-        path: 'packages/cli/src/serve/routes/workspace-github-prs.ts',
+        path: 'packages/serve/src/routes/workspace-github-prs.ts',
         additions: 42,
         deletions: 6,
       },
@@ -107,8 +107,6 @@ function mount(
   props: {
     pr?: DaemonGitHubPullRequest;
     language?: WebShellLanguage;
-    gitCwd?: string;
-    gitSessionId?: string;
     onBack?: () => void;
     extraActions?: React.ReactNode;
     extraSections?: React.ReactNode;
@@ -124,8 +122,6 @@ function mount(
         <GitHubPrDetailView
           pr={props.pr ?? samplePr()}
           workspaceCwd="/repo"
-          gitCwd={props.gitCwd}
-          gitSessionId={props.gitSessionId}
           now={NOW_SECONDS}
           onBack={onBack}
           extraActions={props.extraActions}
@@ -156,16 +152,13 @@ describe('GitHubPrDetailView', () => {
     workspaceGitHubPullRequestFiles.mockResolvedValue(
       filesPayload({ hiddenCount: 12 }),
     );
-    const { onBack } = mount({
-      gitCwd: '/repo/.qwen/worktrees/wt-1',
-      gitSessionId: 'sess-1',
-    });
+    const { onBack } = mount();
     await flush();
 
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
       108,
-      '/repo/.qwen/worktrees/wt-1',
-      'sess-1',
+      undefined,
+      undefined,
     );
     const text = container.textContent ?? '';
     expect(text).toContain('#108');

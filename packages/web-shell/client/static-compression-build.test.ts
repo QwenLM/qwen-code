@@ -211,7 +211,13 @@ describe('staticCompression Vite plugin', () => {
     expect(emittedAssets).toContain(`${entryJs}.br`);
     expect(emittedAssets).toContain(`${entryJs}.gz`);
 
+    // Pre-seed dryOutDir with a compressible asset above MIN_COMPRESS_BYTES so
+    // the test genuinely fails if the `config.build.write !== false` guard is
+    // removed (an empty/missing dryOutDir would pass vacuously via ENOENT).
     const dryOutDir = join(projectDir, 'dry-dist');
+    await mkdir(dryOutDir, { recursive: true });
+    const seededDryAsset = join(dryOutDir, 'old-abc12345.js');
+    await writeFile(seededDryAsset, 'export const stale = 1;\n'.repeat(100));
     await build({
       configFile: false,
       root: projectDir,
@@ -220,42 +226,84 @@ describe('staticCompression Vite plugin', () => {
       build: { outDir: dryOutDir, write: false },
     });
 
-    expect(existsSync(dryOutDir)).toBe(false);
+    expect(existsSync(seededDryAsset)).toBe(true);
+    expect(existsSync(`${seededDryAsset}.br`)).toBe(false);
+    expect(existsSync(`${seededDryAsset}.gz`)).toBe(false);
   });
 
-  it('is enabled in vite.config.ts only for build commands, not dev serve', () => {
+  it('is enabled in vite.config.ts for build commands unless QWEN_CI_TEST_TREE=1, and never for dev serve', () => {
     const factory = viteConfig as (env: ConfigEnv) => UserConfig;
     const flattenPlugins = (config: UserConfig): Plugin[] =>
       (config.plugins ?? [])
         .flat(Infinity)
         .filter((p): p is Plugin => Boolean(p && typeof p === 'object'));
 
-    const buildPlugins = flattenPlugins(
-      factory({
-        command: 'build',
-        mode: 'production',
-        isSsrBuild: false,
-        isPreview: false,
-      }),
-    );
-    const servePlugins = flattenPlugins(
-      factory({
-        command: 'serve',
-        mode: 'development',
-        isSsrBuild: false,
-        isPreview: false,
-      }),
-    );
+    const previous = process.env['QWEN_CI_TEST_TREE'];
+    try {
+      delete process.env['QWEN_CI_TEST_TREE'];
+      const buildPlugins = flattenPlugins(
+        factory({
+          command: 'build',
+          mode: 'production',
+          isSsrBuild: false,
+          isPreview: false,
+        }),
+      );
+      const servePlugins = flattenPlugins(
+        factory({
+          command: 'serve',
+          mode: 'development',
+          isSsrBuild: false,
+          isPreview: false,
+        }),
+      );
 
-    const buildPlugin = buildPlugins.find(
-      (plugin) => plugin.name === 'web-shell-static-compression',
-    );
-    expect(buildPlugin).toBeDefined();
-    expect(buildPlugin?.apply).toBe('build');
-    expect(
-      servePlugins.some(
+      const buildPlugin = buildPlugins.find(
         (plugin) => plugin.name === 'web-shell-static-compression',
-      ),
-    ).toBe(false);
+      );
+      expect(buildPlugin).toBeDefined();
+      expect(buildPlugin?.apply).toBe('build');
+      expect(
+        servePlugins.some(
+          (plugin) => plugin.name === 'web-shell-static-compression',
+        ),
+      ).toBe(false);
+
+      process.env['QWEN_CI_TEST_TREE'] = '1';
+      const ciTestTreeBuildPlugins = flattenPlugins(
+        factory({
+          command: 'build',
+          mode: 'production',
+          isSsrBuild: false,
+          isPreview: false,
+        }),
+      );
+      expect(
+        ciTestTreeBuildPlugins.some(
+          (plugin) => plugin.name === 'web-shell-static-compression',
+        ),
+      ).toBe(false);
+
+      process.env['QWEN_CI_TEST_TREE'] = '0';
+      const nonMatchingEnvBuildPlugins = flattenPlugins(
+        factory({
+          command: 'build',
+          mode: 'production',
+          isSsrBuild: false,
+          isPreview: false,
+        }),
+      );
+      expect(
+        nonMatchingEnvBuildPlugins.some(
+          (plugin) => plugin.name === 'web-shell-static-compression',
+        ),
+      ).toBe(true);
+    } finally {
+      if (previous === undefined) {
+        delete process.env['QWEN_CI_TEST_TREE'];
+      } else {
+        process.env['QWEN_CI_TEST_TREE'] = previous;
+      }
+    }
   });
 });

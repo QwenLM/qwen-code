@@ -183,9 +183,9 @@ describe('auto.classify — two-stage decision', () => {
     expect(result.stage).toBe('fast');
   });
 
-  it('does not collect comparison metadata on the original LLM path', async () => {
+  it('collects usage without exposing comparison IDs on the original LLM path', async () => {
     const mockInvoke: ClassifierInvokeFn = vi.fn(async (options) => {
-      expect(options).not.toHaveProperty('onRequestMetadata');
+      expect(options.onRequestMetadata).toBeTypeOf('function');
       return options.stage === 'fast'
         ? { shouldBlock: true, reason: 'review' }
         : { shouldBlock: false, reason: 'allowed' };
@@ -213,6 +213,49 @@ describe('auto.classify — two-stage decision', () => {
     expect(result.shouldBlock).toBe(false);
     expect(result.reason).toBe('actually fine');
     expect(result.stage).toBe('thinking');
+  });
+
+  it.each(['fast', 'thinking'] as const)(
+    'stops on an explicit %s cancellation without an aborted outer signal',
+    async (stage) => {
+      const invoke = vi.fn<ClassifierInvokeFn>();
+      if (stage === 'thinking') {
+        invoke.mockResolvedValueOnce({ shouldBlock: true, reason: 'review' });
+      }
+      invoke.mockRejectedValue(new DOMException('Cancelled', 'AbortError'));
+      sessionInvoke = invoke;
+      const signal = new AbortController().signal;
+
+      await expect(classify(signal)).rejects.toMatchObject({
+        name: 'AbortError',
+        observation: {
+          outcome: 'aborted',
+          stages: expect.arrayContaining([
+            expect.objectContaining({ stage, outcome: 'aborted' }),
+          ]),
+        },
+      });
+      expect(signal.aborted).toBe(false);
+      expect(invoke.mock.calls.map(([call]) => call.stage)).toEqual(
+        stage === 'fast' ? ['fast'] : ['fast', 'thinking'],
+      );
+    },
+  );
+
+  it('keeps timeout failures distinct from explicit cancellation', async () => {
+    const invoke = vi.fn<ClassifierInvokeFn>().mockRejectedValue(
+      new DOMException('Request timed out', 'TimeoutError'),
+    );
+    sessionInvoke = invoke;
+
+    expect(await classify()).toMatchObject({
+      unavailable: true,
+      outcome: 'unavailable',
+    });
+    expect(invoke.mock.calls.map(([call]) => call.stage)).toEqual([
+      'fast',
+      'thinking',
+    ]);
   });
 
   it('gives the two stages different instructions and only retries the second', async () => {
@@ -387,7 +430,7 @@ describe('auto.classify', () => {
     expect(result.parsingError).toBe(true);
   });
 
-  it('should return shouldBlock=true on abort signal', async () => {
+  it('stops before classification on an abort signal', async () => {
     const abortController = new AbortController();
     abortController.abort();
 
@@ -398,15 +441,10 @@ describe('auto.classify', () => {
       );
     sessionInvoke = mockInvoke;
 
-    const result = await auto.classify(testSession(), 
-      [],
-      'Bash',
-      { command: 'echo' },
-      emptyLookup,
-      abortController.signal,
-    );
-    expect(result.shouldBlock).toBe(true);
-    expect(result.unavailable).toBe(true);
+    await expect(auto.classify(testSession(),
+      [], 'Bash', { command: 'echo' }, emptyLookup, abortController.signal,
+    )).rejects.toThrow();
+    expect(mockInvoke).not.toHaveBeenCalled();
   });
 
   it('should return shouldBlock=true when tool declares no classifier-relevant input (fail-closed)', async () => {

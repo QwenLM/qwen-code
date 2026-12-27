@@ -31,6 +31,7 @@ def report(suites):
 FULL = {
     'cli': {'1': [('src/a.test.ts', 40)], '2': [('src/b.test.ts', 20)]},
     'core': {'1': [('src/c.test.ts', 30)], '2': [('src/d.test.ts', 5)]},
+    'serve': {'1': [('src/e.test.ts', 25)], '2': [('src/f.test.ts', 5)]},
     'web-shell': {'1': [('App.test.tsx', 60)], '2': [('utils/x.test.ts', 12)]},
 }
 
@@ -96,6 +97,7 @@ describe.skipIf(process.platform === 'win32')('refresh-unit-weights', () => {
       'cli/src/a.test.ts': 40,
       'cli/src/b.test.ts': 20,
       'core/src/c.test.ts': 30,
+      'serve/src/e.test.ts': 25,
       'web-shell/client/App.test.tsx': 60,
       'web-shell/client/utils/x.test.ts': 12,
     });

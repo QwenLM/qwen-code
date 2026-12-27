@@ -61,6 +61,10 @@ import type {
   SessionAgentTerminalStatus,
   ToolResultDisplay,
 } from '@qwen-code/qwen-code-core';
+import {
+  META_KEYS,
+  QWEN_AGENT_MESSAGE_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export const MISSING_TRANSCRIPT_TOOL_RESULT_MESSAGE =
   'Tool result missing from saved history; the previous run likely ended ' +
@@ -307,7 +311,9 @@ function buildUpdateMeta(
   const meta: Record<string, unknown> = {
     ...(options.extra ?? {}),
     ...(timestamp !== undefined ? { timestamp } : {}),
-    ...(Object.keys(qwenTranscript).length > 0 ? { qwenTranscript } : {}),
+    ...(Object.keys(qwenTranscript).length > 0
+      ? { [META_KEYS.transcript]: qwenTranscript }
+      : {}),
   };
   return Object.keys(meta).length > 0 ? meta : undefined;
 }
@@ -569,8 +575,8 @@ export function createAgentRecordTranscriptUpdate(
       segmentId: runId ? `agent:${runId}` : `agent-record:${input.recordId}`,
       extra: {
         source: 'agent_message',
-        qwenAgentMessage: agentMeta,
-        qwenDiscreteMessage: true,
+        [QWEN_AGENT_MESSAGE_META_KEY]: agentMeta,
+        [META_KEYS.discreteMessage]: true,
       },
     });
   }
@@ -626,8 +632,8 @@ export function createAgentRecordTranscriptUpdate(
     segmentId: `mention:${input.recordId}`,
     extra: {
       source: 'agent_mention',
-      qwenAgentMessage: mentionMeta,
-      qwenDiscreteMessage: true,
+      [QWEN_AGENT_MESSAGE_META_KEY]: mentionMeta,
+      [META_KEYS.discreteMessage]: true,
     },
   });
 }
@@ -1400,7 +1406,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         ? {
             extra: {
               source: 'realtime_voice',
-              qwenDiscreteMessage: true,
+              [META_KEYS.discreteMessage]: true,
             },
           }
         : {}),
@@ -1413,7 +1419,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           role: 'assistant',
           text: this.formatGap(gap),
           ...meta,
-          extra: { source: 'history_gap', qwenDiscreteMessage: true },
+          extra: { source: 'history_gap', [META_KEYS.discreteMessage]: true },
         }),
       );
     }
@@ -1510,10 +1516,23 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       : [];
     const replayedInputAnnotations =
       savedInputAnnotationList.filter(isObjectRecord);
+    const omitted = payload?.['omittedArtifacts'];
+    const sessionArtifacts = Array.isArray(omitted)
+      ? omitted.flatMap((item: unknown) => {
+          if (!isObjectRecord(item)) return [];
+          const { title, artifactId, reason } = item;
+          return typeof title === 'string' &&
+            typeof artifactId === 'string' &&
+            typeof reason === 'string'
+            ? [{ title, metadata: { artifactId, portableStatus: reason } }]
+            : [];
+        })
+      : [];
     const userMeta: UpdateMetaOptions = {
       ...meta,
       extra: {
         ...meta.extra,
+        ...(sessionArtifacts.length ? { sessionArtifacts } : {}),
         ...(typeof record.daemonPromptId === 'string' &&
         record.daemonPromptId.trim().length > 0
           ? { promptId: record.daemonPromptId }
@@ -1548,7 +1567,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
             extra: {
               ...userMeta.extra,
               source: 'mid_turn_message_injected',
-              qwenDiscreteMessage: true,
+              [META_KEYS.discreteMessage]: true,
             },
           }
         : userMeta;
@@ -1586,7 +1605,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
               ? {
                   extra: {
                     source: 'background_notification',
-                    qwenDiscreteMessage: true,
+                    [META_KEYS.discreteMessage]: true,
                     ...(backgroundTask ? { backgroundTask } : {}),
                   },
                 }
@@ -1884,6 +1903,9 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           ? { agent: agentIdentityFromTaskExecution(resultDisplay) }
           : {}),
         ...meta,
+        ...(result?.['status'] === 'cancelled' && toolName.startsWith('mcp__')
+          ? { extra: { ...meta.extra, wasCancelled: true } }
+          : {}),
       }),
     );
 
@@ -2001,7 +2023,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           text: '',
           ...meta,
           extra: {
-            qwenDiscreteMessage: true,
+            [META_KEYS.discreteMessage]: true,
             promptCancelled: {
               promptId,
               cancelledAt,
@@ -2025,7 +2047,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           ...meta,
           extra: {
             source: 'background_task_completed',
-            qwenDiscreteMessage: true,
+            [META_KEYS.discreteMessage]: true,
             ...(isObjectRecord(payload['backgroundTask'])
               ? { backgroundTask: payload['backgroundTask'] }
               : {}),
@@ -2106,7 +2128,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
             ...meta,
             extra: {
               source: 'goal_control',
-              'qwen.session.recordId': record.uuid,
+              [META_KEYS.recordId]: record.uuid,
             },
           }),
         );
@@ -2119,7 +2141,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           extra: {
             goalState: payload.snapshot,
             goalStatus,
-            'qwen.session.recordId': record.uuid,
+            [META_KEYS.recordId]: record.uuid,
           },
         }),
       );
@@ -2355,16 +2377,13 @@ function withTranscriptSegmentId(
 ): SessionUpdate {
   const record = update as unknown as Record<string, unknown>;
   const meta = isObjectRecord(record['_meta']) ? record['_meta'] : undefined;
-  const transcript =
-    meta && isObjectRecord(meta['qwenTranscript'])
-      ? meta['qwenTranscript']
-      : undefined;
+  const transcript = meta?.[META_KEYS.transcript];
   return {
     ...record,
     _meta: {
       ...(meta ?? {}),
-      qwenTranscript: {
-        ...(transcript ?? {}),
+      [META_KEYS.transcript]: {
+        ...(isObjectRecord(transcript) ? transcript : {}),
         segmentId,
       },
     },
@@ -2373,7 +2392,9 @@ function withTranscriptSegmentId(
 
 function hasExplicitTranscriptSegmentId(update: SessionUpdate): boolean {
   const meta = (update as unknown as Record<string, unknown>)['_meta'];
-  const transcript = isObjectRecord(meta) ? meta['qwenTranscript'] : undefined;
+  const transcript = isObjectRecord(meta)
+    ? meta[META_KEYS.transcript]
+    : undefined;
   return (
     isObjectRecord(transcript) &&
     typeof transcript['segmentId'] === 'string' &&
@@ -2430,7 +2451,7 @@ function isTranscriptSegmentBoundary(update: SessionUpdate): boolean {
 function isTranscriptDiscreteMessage(update: SessionUpdate): boolean {
   const record = update as unknown as Record<string, unknown>;
   const meta = isObjectRecord(record['_meta']) ? record['_meta'] : undefined;
-  return meta?.['qwenDiscreteMessage'] === true;
+  return meta?.[META_KEYS.discreteMessage] === true;
 }
 
 function projectGoalControlCommand(

@@ -623,7 +623,7 @@ class ManagedSessionStoreIntegrationTest {
     }
 
     @Test
-    void readsInlineMessagesInBatchOrderAndPreservesWriterScope() throws Exception {
+    void readsInlineResourcesInBatchOrderAndPreservesWriterScope() throws Exception {
         String session = "message-batch-" + UUID.randomUUID();
         String base = historySession(session);
         byte[] body = "{\"message\":\"你好\"}".getBytes(StandardCharsets.UTF_8);
@@ -669,7 +669,19 @@ class ManagedSessionStoreIntegrationTest {
         request.putArray("resourceIds").add("message-a").add("missing");
         mvc.perform(batch.content(request.toString())).andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code").value(ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND));
+        String contextKind = jdbc.queryForObject("SELECT kind FROM ma_resource WHERE session_id = ?"
+                + " AND resource_id = 'resource-context'", String.class, session);
+        assertThat(contextKind).isNotEqualTo("managed-message");
         request.putArray("resourceIds").add("message-a").add("resource-context");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].kind").value("managed-message"))
+                .andExpect(jsonPath("$[1].resourceId").value("resource-context"))
+                .andExpect(jsonPath("$[1].kind").value(contextKind));
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                + " kind, schema_version, byte_length, sha256, storage_kind, object_key, state, gmt_create)"
+                + " VALUES (?, ?, ?, 'external', 'managed-message', 1, ?, ?, 'OSS_OBJECT', 'external-key', 'REFERENCED', 1)",
+                TENANT, WORKSPACE, session, body.length, sha256(body));
+        request.putArray("resourceIds").add("message-a").add("external");
         mvc.perform(batch.content(request.toString())).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value(ManagedSessionStoreModels.ERROR_MESSAGE_READ_BATCH_UNSUPPORTED));
         byte[] oversize = new byte[ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES + 1];

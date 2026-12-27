@@ -192,6 +192,51 @@ const mount = (cl: unknown, o?: Partial<Sdk.DaemonInboxAgentState>) =>
 const selAll = () => btn('Select all executable');
 
 describe('InboxAgent Copilot UI', () => {
+  it('reads past unrelated pages, narrows by state and keeps manual analysis explicit', async () => {
+    const done = { id: 'done', title: 'Finished work', state: 'completed' };
+    const active = { id: 'active', title: 'Check changes', state: 'verifying' };
+    const pages = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [done], nextCursor: 'a+b' })
+      .mockResolvedValueOnce({ items: [active, done] })
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [active, done] });
+    const client = mkClient({
+      getInboxAgentSettings: vi
+        .fn()
+        .mockResolvedValue({ settings: { mode: 'assist' } }),
+      getInboxAgentStatus: vi.fn().mockResolvedValue({ mode: 'assist' }),
+      listInboxCases: pages,
+      getInboxCase: vi.fn().mockResolvedValue({
+        case: { ...active, policyIds: [], eventRefs: [] },
+        history: [{ at: 1000, state: 'verifying', reason: 'verify' }],
+      }),
+    });
+    mount(client, { defaultModelId: 'model-b' });
+    await screen.findByText('No cases in this view');
+    click(btn('In progress'));
+    click(await screen.findByText('Check changes'));
+    const history = await screen.findByText('History');
+    expect(history.closest('details')?.open).toBe(false);
+    expect(screen.queryByText('Finished work')).toBeNull();
+    expect(pages.mock.calls[2][0]).toEqual({ cursor: 'a+b' });
+    click(screen.getByText('Filters'));
+    fireEvent.change(screen.getByLabelText('Cases'), {
+      target: { value: 'running' },
+    });
+    await screen.findByText('No matches');
+    expect(pages.mock.calls[3][0].state).toBe('running');
+    click(btn('Completed'));
+    await screen.findByText('Finished work');
+    expect(screen.queryByText('Check changes')).toBeNull();
+    click(btn('Manual'));
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe(
+      'model-b',
+    );
+    expect(client.analyzeInbox).not.toHaveBeenCalled();
+  });
+
   it('pre-selects matching defaultModelId, ignores unmatched defaultModelId, and keeps manual switches', () => {
     const client = mkClient();
     const { rerender } = mount(client, { defaultModelId: 'model-b' });
@@ -205,6 +250,97 @@ describe('InboxAgent Copilot UI', () => {
     mount(client, { defaultModelId: 'missing-model' });
     const sel2 = screen.getByRole('combobox') as HTMLSelectElement;
     eq([sel2.value, btn('Analyze').disabled], ['', true]);
+  });
+
+  it('resets an unavailable manual model after agent state refresh', async () => {
+    const client = mkClient();
+    client.analyzeInbox
+      .mockResolvedValueOnce(mkAnalysis())
+      .mockResolvedValueOnce(mkAnalysis({ answer: 'Fresh model B plan' }));
+    client.executeInboxActions.mockResolvedValueOnce({
+      results: [mkAudit()],
+    });
+    const { rerender } = render(
+      wrap(client, mkInit({ defaultModelId: 'model-a' })),
+    );
+    const sel = screen.getByRole('combobox') as HTMLSelectElement;
+    expect(sel.value).toBe('model-a');
+    click(btn('Analyze'));
+    await screen.findByTestId('inbox-agent-action-plan');
+    click(cb('act-playbook'));
+    expect(stOf(cb('act-playbook'))).toBe('checked');
+    click(btnById('inbox-agent-approve-run'));
+    await waitFor(() => expect(out('act-clean').textContent).toBe('Succeeded'));
+    expect(cb('act-clean').disabled).toBe(true);
+
+    rerender(
+      wrap(
+        client,
+        mkInit({
+          models: [{ id: 'model-b', label: 'Model B' }],
+          defaultModelId: 'model-b',
+        }),
+      ),
+    );
+    expect(sel.value).toBe('model-b');
+    expect(qId('inbox-agent-action-plan')).toBeNull();
+    expect(qId('inbox-action-checkbox-act-clean')).toBeNull();
+    expect(qId('inbox-action-outcome-act-clean')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Ask about these events…'), {
+      target: { value: 'Use refreshed model' },
+    });
+    click(btn('Ask'));
+    await screen.findByTestId('inbox-agent-action-plan');
+    expect(client.analyzeInbox).toHaveBeenCalledTimes(2);
+    expect(client.analyzeInbox).toHaveBeenLastCalledWith(
+      { modelServiceId: 'model-b', question: 'Use refreshed model' },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('does not let an aborted request clear the pending controller of a newer analysis', async () => {
+    const client = mkClient();
+    const first = Promise.withResolvers<Sdk.DaemonInboxAnalysis>();
+    const second = Promise.withResolvers<Sdk.DaemonInboxAnalysis>();
+    client.analyzeInbox
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const init = mkInit({ defaultModelId: 'model-a' });
+    const onClose = vi.fn();
+    let seq = 0;
+    const view = () => (
+      <I18nProvider language="en">
+        <InboxAgent
+          client={client as unknown as Sdk.DaemonClient}
+          initial={init}
+          workspaces={WS}
+          narrow={false}
+          onClose={onClose}
+          analysisSequence={seq}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(view());
+    click(btn('Analyze'));
+    const firstSignal = client.analyzeInbox.mock.calls[0]?.[1] as AbortSignal;
+    seq = 1;
+    rerender(view());
+    expect(firstSignal.aborted).toBe(true);
+    click(btn('Analyze'));
+    const secondSignal = client.analyzeInbox.mock.calls[1]?.[1] as AbortSignal;
+    expect(secondSignal.aborted).toBe(false);
+    await act(async () => {
+      first.resolve(mkAnalysis({ answer: 'Stale first answer' }));
+      await Promise.resolve();
+    });
+    seq = 2;
+    rerender(view());
+    expect(secondSignal.aborted).toBe(true);
+    await act(async () => {
+      second.resolve(mkAnalysis({ answer: 'Stale second answer' }));
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('inbox-agent-action-plan')).toBeNull();
   });
 
   it('renders stats, checklist, plain-text prompt preview, read-only escalations, execute double-submit guard, and undo', async () => {

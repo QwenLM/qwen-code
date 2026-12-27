@@ -63,7 +63,7 @@ describe('formatCompactSummary', () => {
     [
       'unclosed analysis then summary',
       '<analysis>draft\n<summary>Body</summary>',
-      '<analysis>draft\nSummary:\nBody',
+      'Summary:\nBody',
     ],
     [
       'analysis containing summary',
@@ -90,7 +90,12 @@ describe('formatCompactSummary', () => {
     [
       'paired literal without draft',
       '<summary>Keep `<analysis>example</analysis>`.</summary>',
-      'Summary:\nKeep ``.',
+      'Summary:\nKeep `<analysis>example</analysis>`.',
+    ],
+    [
+      'mid-text analysis without summary',
+      'Before <analysis>literal</analysis> after',
+      'Before <analysis>literal</analysis> after',
     ],
     [
       'later closing analysis',

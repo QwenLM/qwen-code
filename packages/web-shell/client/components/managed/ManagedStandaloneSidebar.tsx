@@ -42,9 +42,11 @@ import {
 } from '../ui/dialog';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
 import type {
+  ManagedAgentProvider,
   ManagedAgentSessionSummary,
   ManagedSessionSearchMatch,
 } from './managed-agent-provider';
+import { useManagedStatusLauncher } from './status/ManagedStatusLauncher';
 import {
   computeManagedStandaloneSearchItems,
   ManagedStandaloneSearchResults,
@@ -57,9 +59,13 @@ export const ManagedSheetContext = createContext(false);
 export const ManagedLocalOpsContext = createContext<
   (() => ReactNode) | undefined
 >(undefined);
+export const ManagedLocalUpdateContext = createContext<
+  ((props: { collapsed: boolean }) => ReactNode) | undefined
+>(undefined);
 
 export function ManagedStandaloneSidebar({
   navigation,
+  pendingInbox,
   children,
   busy,
   onNew,
@@ -69,6 +75,7 @@ export function ManagedStandaloneSidebar({
   loading,
   open,
   onOpenChange,
+  statusContext,
   searchSessions,
   unfilteredSessions,
   settledSearchQuery,
@@ -83,6 +90,7 @@ export function ManagedStandaloneSidebar({
   onSelectSession,
 }: {
   navigation: ReactNode;
+  pendingInbox?: ReactNode;
   children: ReactNode;
   busy: boolean;
   onNew: () => void;
@@ -92,6 +100,11 @@ export function ManagedStandaloneSidebar({
   loading: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  statusContext?: {
+    provider: ManagedAgentProvider;
+    clientId: string;
+    onSelectSession?: (sessionId: string) => void;
+  };
   searchSessions?: readonly ManagedAgentSessionSummary[];
   unfilteredSessions?: readonly ManagedAgentSessionSummary[];
   settledSearchQuery?: string;
@@ -108,6 +121,13 @@ export function ManagedStandaloneSidebar({
   const { t } = useI18n();
   const theme = useTheme();
   const renderLocalOps = useContext(ManagedLocalOpsContext);
+  const statusSlot = useManagedStatusLauncher({
+    enabled: Boolean(statusContext?.provider.status) && !renderLocalOps,
+    provider: statusContext?.provider,
+    clientId: statusContext?.clientId ?? '',
+    onSelectSession: statusContext?.onSelectSession,
+  });
+  const renderLocalUpdate = useContext(ManagedLocalUpdateContext);
   const id = useId();
   const searchListId = useId();
   const sidebarRef = useRef<HTMLElement>(null);
@@ -346,6 +366,7 @@ export function ManagedStandaloneSidebar({
                 </Button>
               )}
             </div>
+            {pendingInbox}
             {list}
             {searchOpen && (
               <SearchDialogShell
@@ -380,8 +401,10 @@ export function ManagedStandaloneSidebar({
               </SearchDialogShell>
             )}
           </div>
+          {!folded && statusSlot?.footer}
           {folded && (
             <div className="mt-auto flex flex-col items-center gap-1 pt-2">
+              {statusSlot?.collapsed}
               {renderLocalOps && (
                 <Button
                   size="icon"
@@ -400,6 +423,7 @@ export function ManagedStandaloneSidebar({
               />
             </div>
           )}
+          {renderLocalUpdate?.({ collapsed: folded })}
         </SidebarShell>
       </div>
       {renderLocalOps && (
@@ -439,8 +463,10 @@ export function ManagedStandaloneSidebar({
             <MenuIcon />
           </Button>
         )}
+        {compact && statusSlot?.mobileAlert}
         {children}
       </div>
+      {statusSlot?.dialog}
     </div>
   );
 }

@@ -163,8 +163,8 @@ describe('normalizeAttachmentForAPI', () => {
     it('uses the exact full-reminder AskUser approval boundary', () => {
       const text = normalizePlanMode();
 
-      expect(text).toContain('Launch up to 3 `Explore` agents IN PARALLEL');
-      expect(text).not.toContain('Launch 3 `Explore` agents IN PARALLEL');
+      expect(text).toContain('Launch up to 3 Explore agents IN PARALLEL');
+      expect(text).not.toContain('Launch 3 Explore agents IN PARALLEL');
       expect(text).toContain(
         `This is critical - your turn should only end with either using the AskUserQuestion tool OR calling ExitPlanMode. Do not stop unless it's for these 2 reasons\n${memoryOnlyEndingException}`,
       );
@@ -188,23 +188,23 @@ describe('normalizeAttachmentForAPI', () => {
         'Read and explore the relevant files directly to efficiently understand the codebase.',
       );
       expect(text).toContain('Produce a detailed implementation plan');
-      expect(text).not.toContain('Launch up to 3 `Explore` agents');
+      expect(text).not.toContain('Launch up to 3 Explore agents');
       expect(text).not.toContain('Launch a `Plan` agent');
     });
 
-    it('uses each agent only when that concrete type is available', () => {
+    it('keeps Phase 1 independent of the current tool listing', () => {
       const exploreOnly = normalizePlanMode({
         availableAgentTypes: ['Explore'],
       });
-      expect(exploreOnly).toContain('Launch up to 3 `Explore` agents');
+      expect(exploreOnly).toContain('Launch up to 3 Explore agents');
       expect(exploreOnly).not.toContain('Launch a `Plan` agent');
 
       const planOnly = normalizePlanMode({ availableAgentTypes: ['Plan'] });
-      expect(planOnly).not.toContain('Launch up to 3 `Explore` agents');
+      expect(planOnly).toContain('Launch up to 3 Explore agents');
       expect(planOnly).toContain('Launch a `Plan` agent');
 
       const neither = normalizePlanMode({ availableAgentTypes: [] });
-      expect(neither).not.toContain('Launch up to 3 `Explore` agents');
+      expect(neither).toContain('Launch up to 3 Explore agents');
       expect(neither).not.toContain('Launch a `Plan` agent');
     });
 
@@ -227,44 +227,68 @@ describe('normalizeAttachmentForAPI', () => {
       expect(text).not.toContain('plan approval or to simply exit');
     });
 
-    it('does not require an interview-phase question when no ambiguity remains', () => {
-      const text = normalizePlanMode({ interviewPhase: true });
+    it.each([
+      { availableAgentTypes: ['Explore'] },
+      { availableAgentTypes: ['Plan'] },
+      { availableAgentTypes: [] },
+    ])(
+      'replays legacy interview data with the current workflow: $availableAgentTypes',
+      ({ availableAgentTypes }) => {
+        const legacy = normalizePlanMode({
+          interviewPhase: true,
+          explorationTools: ['Read', 'Bash'],
+          availableAgentTypes,
+        });
+        expect(legacy).toBe(normalizePlanMode({ availableAgentTypes }));
+        expect(legacy).toContain('### Phase 1: Initial Understanding');
+        expect(legacy).not.toContain('1. **Explore**');
+        expect(legacy).not.toContain('interview-phase');
+        expectDetailedMemoryOnlyRules(legacy);
+      },
+    );
 
-      expect(text).toContain(
-        'ask targeted questions only when you are blocked on a genuine user decision',
-      );
-      expect(text).toContain(
-        'Ask clarifying questions only if a genuine ambiguity remains.',
-      );
-      expect(text).not.toContain(
-        'ask your first round of clarifying questions',
-      );
-      expect(text).toContain(
-        `This is critical - your turn should only end with either using the AskUserQuestion tool OR calling ExitPlanMode. Do not stop unless it's for these 2 reasons\n${memoryOnlyEndingException}`,
-      );
-      expect(text.split(memoryOnlyEndingException)).toHaveLength(2);
-      expectDetailedMemoryOnlyRules(text);
-    });
-
-    it('uses direct tools in interview phase when plan agents are disabled', () => {
+    it('renders the current direct-exploration Phase 1 verbatim', () => {
       vi.stubEnv(ENV_DISABLE_EXPLORE_PLAN_AGENTS, '1');
+      const text = normalizePlanMode({ availableAgentTypes: [] });
+      const phase1 = text.slice(
+        text.indexOf('### Phase 1:'),
+        text.indexOf('\n\n### Phase 2:'),
+      );
+      expect(phase1).toBe(`### Phase 1: Initial Understanding
+Goal: Gain a comprehensive understanding of the user's request by reading through code and asking them questions.
 
-      const text = normalizePlanMode({ interviewPhase: true });
+1. Focus on understanding the user's request and the code associated with their request. Actively search for existing functions, utilities, and patterns that can be reused — avoid proposing new code when suitable implementations already exist.
 
-      expect(text).toContain('use Read/Glob/Grep directly to gather evidence');
-      expect(text).not.toContain('use the `Explore` agent');
-      expect(text).not.toContain('use the `explore` agent');
+2. Read and explore the relevant files directly to efficiently understand the codebase.`);
     });
 
-    it('uses direct tools in interview phase when Explore is unavailable', () => {
-      const text = normalizePlanMode({
-        interviewPhase: true,
-        availableAgentTypes: ['Plan'],
-      });
+    it('renders the current Explore-enabled Phase 1 verbatim', () => {
+      const text = normalizePlanMode({ availableAgentTypes: ['Explore'] });
+      const phase1 = text.slice(
+        text.indexOf('### Phase 1:'),
+        text.indexOf('\n\n### Phase 2:'),
+      );
+      expect(phase1).toBe(`### Phase 1: Initial Understanding
+Goal: Gain a comprehensive understanding of the user's request by reading through code and asking them questions. Critical: In this phase you should only use the Explore subagent type.
 
-      expect(text).toContain('use Read/Glob/Grep directly to gather evidence');
-      expect(text).not.toContain('use the `Explore` agent');
+1. Focus on understanding the user's request and the code associated with their request. Actively search for existing functions, utilities, and patterns that can be reused — avoid proposing new code when suitable implementations already exist.
+
+2. **Launch up to 3 Explore agents IN PARALLEL** (single message, multiple tool calls) to efficiently explore the codebase.
+   - Use 1 agent when the task is isolated to known files, the user provided specific file paths, or you're making a small targeted change.
+   - Use multiple agents when: the scope is uncertain, multiple areas of the codebase are involved, or you need to understand existing patterns before planning.
+   - Quality over quantity - 3 agents maximum, but you should try to use the minimum number of agents necessary (usually just 1)
+   - If using multiple agents: Provide each agent with a specific search focus or area to explore. Example: One agent searches for existing implementations, another explores related components, a third investigating testing patterns`);
     });
+
+    it.each(['full', 'sparse'] as const)(
+      'does not add Phase 1 to the %s subagent reminder',
+      (reminderType) => {
+        const text = normalizePlanMode({ isSubAgent: true, reminderType });
+        expect(text).not.toContain('### Phase 1:');
+        expect(text).not.toContain('1. **Explore**');
+        expect(text).toContain("Answer the user's query comprehensively");
+      },
+    );
 
     it.each(['full', 'sparse'] as const)(
       'prefers synchronous clarification in the %s async-enabled reminder',
@@ -586,7 +610,10 @@ describe('normalizeAttachmentForAPI', () => {
       'The user sent a new message while you were working:',
     );
     expect(text).toContain('Please run the tests');
-    expect(text).toContain("you MUST address the user's message above");
+    expect(text).toContain(
+      'Address the message above as you continue this turn.',
+    );
+    expect(text).not.toContain('After completing your current task');
   });
 
   it('queued peer message → user message with mid-turn teammate envelope', () => {

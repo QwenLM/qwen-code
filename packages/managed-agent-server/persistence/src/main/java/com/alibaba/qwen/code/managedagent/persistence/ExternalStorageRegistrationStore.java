@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
@@ -56,6 +57,14 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 || registration == null) {
             throw new RuntimeBrokerException(400, "invalid_external_storage_registration",
                     "Invalid external storage registration.", false);
+        }
+        if (registration.alias().privateOwnerActorId() != null) {
+            try {
+                ManagedWorkspaceRegistry.actorKey(tenant, registration.alias().privateOwnerActorId());
+            } catch (IllegalArgumentException invalidActor) {
+                throw new RuntimeBrokerException(400, "invalid_external_storage_registration",
+                        "Invalid external storage private owner actor.", false);
+            }
         }
         WorkspaceStorageKindGuard.requireFreshTransaction();
         String encoded = encode(registration);

@@ -219,7 +219,9 @@ vi.mock('./useChangeOverview', () => ({
       loading: false,
       units: [],
       commitsTruncated: false,
+      gitCwd: typeof args[0] === 'string' && args[0] ? args[0] : undefined,
       refresh: vi.fn(),
+      refreshGeneration: 0,
     };
   },
 }));
@@ -4780,7 +4782,7 @@ describe('ArtifactPanel add menu', () => {
     expect(menuText).not.toContain('Existing side task');
   });
 
-  it('opens the change overview from the add menu', () => {
+  it('opens the unified Changes panel from the single add-menu entry', () => {
     const onOpenChangeOverview = vi.fn();
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -4817,15 +4819,21 @@ describe('ArtifactPanel add menu', () => {
     });
 
     openAddMenu(container);
-    const item = Array.from(
+    const items = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((el) => el.textContent?.includes('Change overview'));
-    expect(item).toBeDefined();
-    act(() => item?.click());
+    );
+    const changeItems = items.filter((el) =>
+      el.textContent?.includes('Changes'),
+    );
+    expect(changeItems).toHaveLength(1);
+    expect(
+      document.body.querySelector('[role="menu"]')?.textContent,
+    ).not.toContain('Change overview');
+    act(() => changeItems[0]?.click());
     expect(onOpenChangeOverview).toHaveBeenCalledOnce();
   });
 
-  it('hides the change overview from the add menu when unavailable', () => {
+  it('hides the Changes entry when only changeOverview is listed and unavailable', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -4849,8 +4857,10 @@ describe('ArtifactPanel add menu', () => {
             activeTabId="artifact"
             reviewChanges={[]}
             selectedReviewPath={null}
+            items={['changeOverview', 'terminal']}
             changeOverviewAvailable={false}
             onOpenChangeOverview={vi.fn()}
+            onOpenTerminal={vi.fn()}
             onSelectTab={() => {}}
             onCloseTab={() => {}}
             onOpenFilePreview={() => {}}
@@ -4862,10 +4872,12 @@ describe('ArtifactPanel add menu', () => {
 
     openAddMenu(container);
     const menuText = document.body.querySelector('[role="menu"]')?.textContent;
+    expect(menuText).toContain('Terminal');
+    expect(menuText).not.toContain('Changes');
     expect(menuText).not.toContain('Change overview');
   });
 
-  it('offers the change overview as an empty-state action when no tab is open', () => {
+  it('offers one Changes empty-state action when no tab is open', () => {
     const onOpenChangeOverview = vi.fn();
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -4892,17 +4904,24 @@ describe('ArtifactPanel add menu', () => {
       );
     });
 
-    const action = Array.from(
+    const buttons = Array.from(
       container.querySelectorAll<HTMLButtonElement>(
         '[data-testid="right-panel-empty-actions"] button',
       ),
-    ).find((button) => button.textContent?.includes('Change overview'));
-    expect(action).toBeDefined();
-    act(() => action?.click());
+    );
+    const changeButtons = buttons.filter((button) =>
+      button.textContent?.includes('Changes'),
+    );
+    expect(changeButtons).toHaveLength(1);
+    expect(container.textContent).not.toContain('Change overview');
+    act(() => changeButtons[0]?.click());
     expect(onOpenChangeOverview).toHaveBeenCalledOnce();
   });
 
-  it('respects the items allowlist and hides the change overview entry', () => {
+  it('respects a review-only items allowlist and skips git overview fetches', () => {
+    changeOverviewHook.args = undefined;
+    const onOpenLatestReview = vi.fn();
+    const onOpenChangeOverview = vi.fn();
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -4915,20 +4934,23 @@ describe('ArtifactPanel add menu', () => {
             artifacts={[]}
             tabs={[
               {
-                id: 'artifact',
-                kind: 'artifact',
-                title: 'Report',
-                artifactId: 'report',
+                id: 'review',
+                kind: 'review',
+                title: 'Changes',
                 workspaceCwd: '/primary',
                 workspaceId: 'primary-id',
+                sourceSessionId: 's1',
+                changes: [],
               },
             ]}
-            activeTabId="artifact"
+            activeTabId="review"
             reviewChanges={[]}
             selectedReviewPath={null}
             items={['review']}
+            latestReviewAvailable
+            onOpenLatestReview={onOpenLatestReview}
             changeOverviewAvailable
-            onOpenChangeOverview={vi.fn()}
+            onOpenChangeOverview={onOpenChangeOverview}
             onSelectTab={() => {}}
             onCloseTab={() => {}}
             onOpenFilePreview={() => {}}
@@ -4938,12 +4960,10 @@ describe('ArtifactPanel add menu', () => {
       );
     });
 
-    openAddMenu(container);
-    const menuText = document.body.querySelector('[role="menu"]')?.textContent;
-    expect(menuText).not.toContain('Change overview');
+    expect(changeOverviewHook.args).toEqual(['/primary', 's1', false]);
   });
 
-  it('hides the change overview entry once its singleton tab is already open', () => {
+  it('hides the Changes entry once its singleton review tab is already open', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -4964,11 +4984,11 @@ describe('ArtifactPanel add menu', () => {
                 workspaceId: 'primary-id',
               },
               {
-                id: 'change_overview',
-                kind: 'change_overview',
-                title: 'Change overview',
+                id: 'review',
+                kind: 'review',
+                title: 'Changes',
                 workspaceCwd: '/primary',
-                sessionId: 's1',
+                sourceSessionId: 's1',
               },
             ]}
             activeTabId="artifact"
@@ -4976,6 +4996,7 @@ describe('ArtifactPanel add menu', () => {
             selectedReviewPath={null}
             changeOverviewAvailable
             onOpenChangeOverview={vi.fn()}
+            onOpenTerminal={vi.fn()}
             onSelectTab={() => {}}
             onCloseTab={() => {}}
             onOpenFilePreview={() => {}}
@@ -4987,10 +5008,12 @@ describe('ArtifactPanel add menu', () => {
 
     openAddMenu(container);
     const menuText = document.body.querySelector('[role="menu"]')?.textContent;
+    expect(menuText).toContain('Terminal');
+    expect(menuText).not.toContain('Changes');
     expect(menuText).not.toContain('Change overview');
   });
 
-  it('renders the change overview panel for a change_overview tab and wires the hook', () => {
+  it('renders the unified Changes panel for a review tab and wires the hook', () => {
     changeOverviewHook.args = undefined;
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -5004,15 +5027,16 @@ describe('ArtifactPanel add menu', () => {
             artifacts={[]}
             tabs={[
               {
-                id: 'change_overview',
-                kind: 'change_overview',
-                title: 'Change overview',
+                id: 'review',
+                kind: 'review',
+                title: 'Changes',
                 workspaceCwd: '/primary',
                 workspaceId: 'primary-id',
-                sessionId: 's1',
+                sourceSessionId: 's1',
+                initialScope: 'uncommitted',
               },
             ]}
-            activeTabId="change_overview"
+            activeTabId="review"
             reviewChanges={[]}
             selectedReviewPath={null}
             changeOverviewAvailable
@@ -5026,14 +5050,12 @@ describe('ArtifactPanel add menu', () => {
       );
     });
 
-    expect(changeOverviewHook.args).toEqual(['/primary', 's1']);
+    expect(changeOverviewHook.args).toEqual(['/primary', 's1', true]);
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    // The panel body renders (the mocked hook yields an empty scope), not a
-    // blank slot — replacing the render branch with a <div/> fails this.
     expect(container.textContent).toContain('No changes in this scope');
   });
 
-  it('shows the workspace-not-found state when the change_overview workspace is gone', () => {
+  it('shows the workspace-not-found state when the Changes tab workspace is gone', () => {
     changeOverviewHook.args = undefined;
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -5047,15 +5069,16 @@ describe('ArtifactPanel add menu', () => {
             artifacts={[]}
             tabs={[
               {
-                id: 'change_overview',
-                kind: 'change_overview',
-                title: 'Change overview',
+                id: 'review',
+                kind: 'review',
+                title: 'Changes',
                 workspaceCwd: '/removed',
                 workspaceId: 'removed-id',
-                sessionId: 's1',
+                sourceSessionId: 's1',
+                initialScope: 'uncommitted',
               },
             ]}
-            activeTabId="change_overview"
+            activeTabId="review"
             reviewChanges={[]}
             selectedReviewPath={null}
             changeOverviewAvailable
@@ -5069,8 +5092,6 @@ describe('ArtifactPanel add menu', () => {
       );
     });
 
-    // The accurate not-found guard fires instead of an endless retry, and the
-    // hook never runs for a workspace the daemon no longer advertises.
     expect(container.querySelector('[role="alert"]')).not.toBeNull();
     expect(changeOverviewHook.args).toBeUndefined();
   });

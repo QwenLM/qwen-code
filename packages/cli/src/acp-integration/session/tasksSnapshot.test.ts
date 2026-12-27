@@ -628,6 +628,40 @@ describe('buildSessionTasksStatus monitor correlation', () => {
 });
 
 describe('buildSessionTasksStatus workflow graph', () => {
+  it('includes video jobs without requiring workflow support', () => {
+    const config = configWith([]);
+    const tasks = [
+      { taskId: 'vid_1', sessionId: 'session-1', phase: 'running' },
+    ];
+    Object.assign(config, {
+      getVideoTaskManager: () => ({ list: () => tasks }),
+    });
+    expect(
+      buildSessionTasksStatus('session-1', config, 2_000).videoTasks,
+    ).toEqual(tasks);
+  });
+
+  it('exposes starting background workflow ids only for workflow snapshots', () => {
+    const config = configWith([]);
+    const listStartingBackgroundRunIds = vi.fn(() => ['wf-start']);
+    Object.assign(config, {
+      getWorkflowRunRegistry: () => ({
+        list: () => [],
+        listStartingBackgroundRunIds,
+      }),
+    });
+    expect(
+      buildSessionTasksStatus('session-1', config, 2_000, [], {
+        includeWorkflows: true,
+      }).startingWorkflowRunIds,
+    ).toEqual(['wf-start']);
+    expect(
+      buildSessionTasksStatus('session-1', config, 2_000)
+        .startingWorkflowRunIds,
+    ).toBeUndefined();
+    expect(listStartingBackgroundRunIds).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves the owner of project history viewed from another chat', () => {
     const source = { ...workflowSnapshot(), parentSessionId: 'original-chat' };
     const result = buildSessionTasksStatus(

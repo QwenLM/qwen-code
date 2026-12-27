@@ -1,6 +1,6 @@
 /**
  * Async a1 CLI transport for the Aone channel. Re-implements the transport
- * shape of packages/cli/src/serve/server/aone-mrs.ts locally: channel
+ * shape of packages/serve/src/server/aone-mrs.ts locally: channel
  * packages cannot import from packages/cli, and the review subsystem's
  * aone-client.ts is execFileSync with blocking retries — unacceptable on
  * a polling channel's event loop.

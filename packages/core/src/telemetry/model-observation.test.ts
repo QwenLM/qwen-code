@@ -5,6 +5,8 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { OpenAIContentConverter } from '../core/openaiContentGenerator/converter.js';
+import { buildAnthropicUsageMetadata } from '../core/anthropicContentGenerator/usage.js';
 import {
   startModelInvocationObservation,
   withModelObservationScope,
@@ -51,20 +53,17 @@ describe('model invocation observer', () => {
           startModelInvocationObservation(input),
         ),
     )!;
-    tracker.update(
-      {
-        promptTokenCount: 10,
-        candidatesTokenCount: 3,
-        thoughtsTokenCount: NaN,
-      },
-      'resolved-model',
-    );
+    tracker.update({
+      promptTokenCount: 10,
+      candidatesTokenCount: 3,
+      thoughtsTokenCount: NaN,
+    });
     tracker.finish('success');
     tracker.finish('error', new Error('business parse error'));
     expect(observe).toHaveBeenCalledOnce();
     expect(observe.mock.calls[0][0]).toMatchObject({
       source: 'compression',
-      model: 'resolved-model',
+      model: 'qwen-test',
       outcome: 'success',
       backoffRetryOrdinal: 2,
       usage: { promptTokenCount: 10, candidatesTokenCount: 3 },
@@ -73,6 +72,108 @@ describe('model invocation observer', () => {
       'thoughtsTokenCount',
     );
     expect(failed).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'OpenAI missing cached field',
+      () =>
+        OpenAIContentConverter.convertOpenAIResponseToLlm(
+          {
+            object: 'chat.completion',
+            id: 'chatcmpl-absent',
+            created: 1,
+            model: 'qwen-test',
+            choices: [],
+            usage: {
+              prompt_tokens: 100,
+              completion_tokens: 20,
+              total_tokens: 120,
+            },
+          } as never,
+          { model: 'qwen-test', modalities: {}, startTime: 0 },
+        ).usageMetadata,
+    ],
+    [
+      'Anthropic missing cache fields',
+      () =>
+        buildAnthropicUsageMetadata({
+          inputTokens: 100,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 20,
+        }),
+    ],
+  ])(
+    'drops converter-synthesized zero cached tokens for %s',
+    (_name, makeUsage) => {
+      const observe = vi.fn();
+      const tracker = withModelObservationScope(
+        {
+          sessionId: input.sessionId,
+          source: 'main',
+          observe,
+          observationFailed: vi.fn(),
+        },
+        () => startModelInvocationObservation(input),
+      )!;
+      tracker.update(makeUsage());
+      tracker.finish('success');
+      expect(observe).toHaveBeenCalledOnce();
+      expect(observe.mock.calls[0][0].usage?.promptTokenCount).toBe(100);
+      expect(observe.mock.calls[0][0].usage).not.toHaveProperty(
+        'cachedContentTokenCount',
+      );
+    },
+  );
+
+  it.each([
+    [
+      'OpenAI explicitly reported zero',
+      () =>
+        OpenAIContentConverter.convertOpenAIResponseToLlm(
+          {
+            object: 'chat.completion',
+            id: 'chatcmpl-zero',
+            created: 1,
+            model: 'qwen-test',
+            choices: [],
+            usage: {
+              prompt_tokens: 100,
+              completion_tokens: 20,
+              total_tokens: 120,
+              prompt_tokens_details: { cached_tokens: 0 },
+            },
+          } as never,
+          { model: 'qwen-test', modalities: {}, startTime: 0 },
+        ).usageMetadata,
+    ],
+    [
+      'Anthropic explicitly reported zero',
+      () =>
+        buildAnthropicUsageMetadata({
+          inputTokens: 100,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 20,
+          cacheReadTokensReported: true,
+        }),
+    ],
+  ])('preserves measured zero cached tokens for %s', (_name, makeUsage) => {
+    const observe = vi.fn();
+    const tracker = withModelObservationScope(
+      {
+        sessionId: input.sessionId,
+        source: 'main',
+        observe,
+        observationFailed: vi.fn(),
+      },
+      () => startModelInvocationObservation(input),
+    )!;
+    tracker.update(makeUsage());
+    tracker.finish('success');
+    expect(observe).toHaveBeenCalledOnce();
+    expect(observe.mock.calls[0][0].usage?.cachedContentTokenCount).toBe(0);
   });
 
   it('closes an idle iterator once without depending on telemetry', () => {

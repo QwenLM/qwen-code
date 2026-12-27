@@ -670,7 +670,7 @@ Always use formal tone.
       vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
     });
 
-    it('writes to config-bound path when available', () => {
+    it('preserves the bound project rule when updating the user preference', () => {
       const config = {
         getOutputLanguageFilePath: vi
           .fn()
@@ -681,7 +681,7 @@ Always use formal tone.
       writeOutputLanguageAndRegisterPath('Chinese', config);
 
       expect(fs.writeFileSync).toHaveBeenCalledWith(
-        '/proj/.qwen/output-language.md',
+        path.join('/mock/home/.qwen', 'output-language.md'),
         expect.stringContaining('Chinese'),
         'utf-8',
       );

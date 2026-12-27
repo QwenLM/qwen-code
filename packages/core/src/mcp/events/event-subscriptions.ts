@@ -28,7 +28,7 @@ export const UNREAD_NOTICE_INTERVAL_MS = 60_000;
 /**
  * How long a subscription waits for its session to take up a server's new
  * connection. In a daemon the pool reports the connection before the session
- * holds it.
+ * holds it, and another session's connection to the same server may be first.
  */
 export const CONNECTION_ATTACH_WAIT_MS = 30_000;
 const CONNECTION_ATTACH_RECHECK_MS = 500;
@@ -55,6 +55,7 @@ export interface EventSubscriptionsHost {
   outputFile(id: string): string;
   /** False when the server was removed from the session or disabled. */
   hasServer(server: string): boolean;
+  serverConfigId(server: string): string | undefined;
   /** The Events client of the server's current connection. */
   eventsClient(server: string): McpEventsConnection | undefined;
   /**
@@ -69,6 +70,7 @@ export interface EventSubscriptionsHost {
 interface Subscription {
   id: string;
   request: SubscribeRequest;
+  serverConfigId: string | undefined;
   abort: AbortController;
   stream: EventSubscription;
   cursor: string | null;
@@ -79,7 +81,8 @@ interface Subscription {
   /** Continues the loop that a full buffer paused. */
   resume?: () => void;
   changes: number;
-  lostEventsSupport?: boolean;
+  /** Unread events stay readable after the subscription ends. */
+  keepUnread?: boolean;
   /** When the server reported a connection that this session does not hold. */
   attachWaitSince?: number;
   wake?: () => void;
@@ -101,11 +104,11 @@ export class McpEventSubscriptions {
   private readonly subscriptions = new Map<string, Subscription>();
   private pending = new AbortController();
   private readStart = 0;
-  // A stopped task owns its last batch until it is read or the registry
-  // drops the task (including on a session reset).
-  private readonly completed = new WeakMap<
+  // A finished task owns its last batch while its server is still valid
+  // and the task stays in the registry.
+  private completed = new WeakMap<
     MonitorTask,
-    Pick<Subscription, 'request' | 'unread' | 'gap'>
+    Pick<Subscription, 'request' | 'serverConfigId' | 'unread' | 'gap'>
   >();
 
   constructor(private readonly host: EventSubscriptionsHost) {}
@@ -120,6 +123,7 @@ export class McpEventSubscriptions {
     const state: Omit<Subscription, 'stream'> = {
       id,
       request,
+      serverConfigId: this.host.serverConfigId(request.server),
       abort: new AbortController(),
       cursor: null,
       unread: [],
@@ -175,7 +179,12 @@ export class McpEventSubscriptions {
     }
     if (request.timeoutMs !== undefined) {
       subscription.deadline = setTimeout(
-        () => this.end(subscription, 'The subscription reached its deadline.'),
+        () =>
+          this.end(
+            subscription,
+            'The subscription reached its deadline.',
+            true,
+          ),
         Math.min(request.timeoutMs, MAX_SUBSCRIPTION_TIMEOUT_MS),
       );
       subscription.deadline.unref?.();
@@ -275,7 +284,11 @@ export class McpEventSubscriptions {
             }
           }
           if (signal.aborted) return;
-          return this.end(subscription, 'The server ended the subscription.');
+          return this.end(
+            subscription,
+            'The server ended the subscription.',
+            true,
+          );
         } catch (error) {
           if (signal.aborted) return;
           if (!isConnectionClosed(error)) throw error;
@@ -297,7 +310,7 @@ export class McpEventSubscriptions {
       // The SDK error message can contain server text. An automatic turn
       // should receive only a local reason.
       const kind = error instanceof EventsError ? ` (${error.kind})` : '';
-      this.end(subscription, `MCP event subscription failed${kind}.`);
+      this.end(subscription, `MCP event subscription failed${kind}.`, true);
     } finally {
       stop();
     }
@@ -315,9 +328,12 @@ export class McpEventSubscriptions {
     if (connection && connection.connectionId !== connectionId) {
       return 'The MCP server changed. A new approval is required.';
     }
+    // Statuses are shared by server name, so CONNECTED may be about another
+    // session's connection.
+    const attached = connection?.connected;
     const checkingAttachment =
       status === undefined && subscription.attachWaitSince !== undefined;
-    if (connection || (status && status !== MCPServerStatus.CONNECTED)) {
+    if (attached || (status && status !== MCPServerStatus.CONNECTED)) {
       subscription.attachWaitSince = undefined;
     } else if (status === MCPServerStatus.CONNECTED) {
       subscription.attachWaitSince ??= Date.now();
@@ -327,11 +343,11 @@ export class McpEventSubscriptions {
       Date.now() - subscription.attachWaitSince >= CONNECTION_ATTACH_WAIT_MS;
     if (
       ((status === MCPServerStatus.CONNECTED || checkingAttachment) &&
-        connection &&
+        attached &&
         !connection.client.supported) ||
       attachTimedOut
     ) {
-      subscription.lostEventsSupport = true;
+      subscription.keepUnread = true;
       return `MCP server "${server}" reconnected without events.`;
     }
     return undefined;
@@ -408,7 +424,7 @@ export class McpEventSubscriptions {
     const rotated = [...tasks.slice(start), ...tasks.slice(0, start)];
     const entries = rotated.map((task) => {
       const active = this.subscriptions.get(task.monitorId);
-      return { task, active, subscription: active ?? this.completed.get(task) };
+      return { task, active, subscription: active ?? this.getCompleted(task) };
     });
     let remaining = entries.reduce(
       (total, { subscription }) => total + (subscription?.unread.length ?? 0),
@@ -468,10 +484,40 @@ export class McpEventSubscriptions {
     for (const subscription of [...this.subscriptions.values()]) {
       this.end(subscription, reason);
     }
+    this.completed = new WeakMap();
+  }
+
+  discardInvalidCompleted(): void {
+    for (const task of this.host.monitors.getAll()) {
+      this.getCompleted(task);
+    }
+  }
+
+  private getCompleted(task: MonitorTask) {
+    const completed = this.completed.get(task);
+    if (!completed) return undefined;
+
+    const { server, connectionId } = completed.request;
+    if (this.host.serverConfigId(server) === completed.serverConfigId) {
+      const currentConnection = this.host.eventsClient(server);
+      if (
+        !currentConnection ||
+        currentConnection.connectionId === connectionId
+      ) {
+        return completed;
+      }
+    }
+    this.completed.delete(task);
+    return undefined;
   }
 
   /** Ends a running subscription with a final notification. */
-  private end(subscription: Subscription, reason: string): void {
+  private end(
+    subscription: Subscription,
+    reason: string,
+    keepUnread = false,
+  ): void {
+    subscription.keepUnread ||= keepUnread;
     this.host.monitors.fail(subscription.id, reason);
     subscription.abort.abort();
   }
@@ -482,11 +528,13 @@ export class McpEventSubscriptions {
     const task = this.host.monitors.get(subscription.id);
     if (
       task &&
-      (task.status === 'completed' || subscription.lostEventsSupport) &&
+      subscription.serverConfigId !== undefined &&
+      (task.status === 'completed' || subscription.keepUnread) &&
       subscription.unread.length
     ) {
-      const { request, unread, gap } = subscription;
-      this.completed.set(task, { request, unread, gap });
+      const { request, serverConfigId, unread, gap } = subscription;
+      this.completed.set(task, { request, serverConfigId, unread, gap });
+      this.getCompleted(task);
     }
     clearInterval(subscription.noticeTimer);
     clearTimeout(subscription.deadline);

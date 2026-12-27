@@ -24,6 +24,7 @@ import {
 } from '../managed/managed-sidebar-bridge';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuRadioGroup,
@@ -35,7 +36,12 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 
-export { sessionSortStamp } from './session-display-options';
+export {
+  SESSION_FOLD_WORKING_STORAGE_KEY,
+  readFoldWorkingSessions,
+  sessionSortStamp,
+  writeFoldWorkingSessions,
+} from './session-display-options';
 
 export function readSessionSort(
   host: string,
@@ -155,6 +161,8 @@ export function writeWorkspaceFilter(
 export function SessionSortMenu({
   detailed,
   onDetailedChange,
+  foldWorking = false,
+  onFoldWorkingChange,
   value,
   onChange,
   workspaceValue,
@@ -173,6 +181,8 @@ export function SessionSortMenu({
 }: {
   detailed: boolean;
   onDetailedChange: (next: boolean) => void;
+  foldWorking?: boolean;
+  onFoldWorkingChange?: (next: boolean) => void;
   value: SessionSort;
   onChange: (value: SessionSort) => void;
   workspaceValue: WorkspaceFilter;
@@ -249,6 +259,8 @@ export function SessionSortMenu({
         createdAtEnabled={createdAtEnabled}
         detailed={detailed}
         onDetailedChange={onDetailedChange}
+        foldWorking={foldWorking}
+        onFoldWorkingChange={onFoldWorkingChange}
         currentWorkspaceLabel={currentWorkspaceLabel}
         triggerClassName={triggerClassName}
       />
@@ -426,6 +438,14 @@ export function SessionSortMenu({
             </DropdownMenuRadioGroup>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        {onFoldWorkingChange && (
+          <DropdownMenuCheckboxItem
+            checked={foldWorking}
+            onCheckedChange={(checked) => onFoldWorkingChange(checked === true)}
+          >
+            {t('sidebar.foldWorking')}
+          </DropdownMenuCheckboxItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() =>
@@ -434,6 +454,7 @@ export function SessionSortMenu({
               onWorkspaceChange,
               onChange,
               onDetailedChange,
+              onFoldWorkingChange,
               recencyEnabled,
             })
           }

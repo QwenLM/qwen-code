@@ -52,6 +52,11 @@ export interface SessionPrCommentActivity {
   excerpt?: string;
 }
 
+export interface SessionPrUnresolvedReviewThreadAuthor {
+  author: string;
+  count: number;
+}
+
 export function isSessionPrVerificationStatus(
   value: unknown,
 ): value is SessionPrVerificationStatus {
@@ -116,11 +121,28 @@ export interface SessionPrActivity {
   reviewDecision?: SessionPrReviewDecision;
   approvedBy?: string[];
   approvedByTotal?: number;
+  /**
+   * Bounded list of distinct active `CHANGES_REQUESTED` reviewer logins
+   * ordered newest request first (at most 5). `[]` means the review query ran
+   * and observed none; `undefined` means unobserved.
+   */
+  changesRequestedBy?: string[];
+  /** Total distinct `CHANGES_REQUESTED` reviewers when exceeding the capped list. */
+  changesRequestedByTotal?: number;
   latestComment?: SessionPrCommentActivity;
   verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
   /** True when earlier review threads were outside the sampled window, making the count a lower bound. */
   unresolvedReviewThreadsTruncated?: true;
+  /**
+   * Bounded breakdown of unresolved review threads by initiating comment
+   * author (at most 5, ordered by thread count descending then login). Only
+   * present when `unresolvedReviewThreads > 0` and at least one known author
+   * was observed.
+   */
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthor[];
+  /** Total distinct unresolved thread authors when exceeding the capped list. */
+  unresolvedReviewThreadAuthorsTotal?: number;
 }
 
 export interface SessionPr {
@@ -218,6 +240,8 @@ export const SESSION_PR_URL_MAX_LENGTH = 2048;
 export const SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT = 5;
 export const SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH = 512;
 export const SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT = 5;
+export const SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT = 5;
+export const SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT = 5;
 export const SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH = 100;
 /** Upper bound for a persisted branch ref; git names are far shorter. */
 export const SESSION_PR_REF_NAME_MAX_LENGTH = 255;
@@ -370,6 +394,52 @@ function isValidCommentActivity(
   return isValidSessionPrCommentActivity(value);
 }
 
+export function isValidSessionPrUnresolvedReviewThreadAuthors(
+  value: unknown,
+): value is SessionPrUnresolvedReviewThreadAuthor[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT
+  ) {
+    return false;
+  }
+  return value.every((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      return false;
+    }
+    const item = entry as Record<string, unknown>;
+    return (
+      Object.keys(item).length === 2 &&
+      typeof item['author'] === 'string' &&
+      item['author'].length > 0 &&
+      item['author'].length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
+      !hasControlCharacter(item['author']) &&
+      typeof item['count'] === 'number' &&
+      Number.isInteger(item['count']) &&
+      item['count'] > 0 &&
+      item['count'] <= 10_000
+    );
+  });
+}
+
+function isValidReviewerLoginList(
+  value: unknown,
+  limit: number,
+): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= limit &&
+    value.every(
+      (login) =>
+        typeof login === 'string' &&
+        login.length > 0 &&
+        login.length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
+        !hasControlCharacter(login),
+    )
+  );
+}
+
 function isValidActivity(value: unknown): value is SessionPrActivity {
   if (value === null || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
@@ -397,20 +467,25 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
       v['reviewDecision'] === 'changes_requested' ||
       v['reviewDecision'] === 'review_required') &&
     (v['approvedBy'] === undefined ||
-      (Array.isArray(v['approvedBy']) &&
-        v['approvedBy'].length <= SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT &&
-        v['approvedBy'].every(
-          (login) =>
-            typeof login === 'string' &&
-            login.length > 0 &&
-            login.length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
-            !hasControlCharacter(login),
-        ))) &&
+      isValidReviewerLoginList(
+        v['approvedBy'],
+        SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+      )) &&
     (v['approvedByTotal'] === undefined ||
       (typeof v['approvedByTotal'] === 'number' &&
         Number.isInteger(v['approvedByTotal']) &&
         v['approvedByTotal'] > 0 &&
         v['approvedByTotal'] <= 10_000)) &&
+    (v['changesRequestedBy'] === undefined ||
+      isValidReviewerLoginList(
+        v['changesRequestedBy'],
+        SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT,
+      )) &&
+    (v['changesRequestedByTotal'] === undefined ||
+      (typeof v['changesRequestedByTotal'] === 'number' &&
+        Number.isInteger(v['changesRequestedByTotal']) &&
+        v['changesRequestedByTotal'] > 0 &&
+        v['changesRequestedByTotal'] <= 10_000)) &&
     (v['failingChecks'] === undefined ||
       (Array.isArray(v['failingChecks']) &&
         v['failingChecks'].length <= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT &&
@@ -451,7 +526,20 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
         v['unresolvedReviewThreads'] > 0 &&
         v['unresolvedReviewThreads'] <= 10_000)) &&
     (v['unresolvedReviewThreadsTruncated'] === undefined ||
-      v['unresolvedReviewThreadsTruncated'] === true)
+      v['unresolvedReviewThreadsTruncated'] === true) &&
+    (v['unresolvedReviewThreadAuthors'] === undefined ||
+      (typeof v['unresolvedReviewThreads'] === 'number' &&
+        v['unresolvedReviewThreads'] > 0 &&
+        isValidSessionPrUnresolvedReviewThreadAuthors(
+          v['unresolvedReviewThreadAuthors'],
+        ))) &&
+    (v['unresolvedReviewThreadAuthorsTotal'] === undefined ||
+      (typeof v['unresolvedReviewThreads'] === 'number' &&
+        v['unresolvedReviewThreads'] > 0 &&
+        typeof v['unresolvedReviewThreadAuthorsTotal'] === 'number' &&
+        Number.isInteger(v['unresolvedReviewThreadAuthorsTotal']) &&
+        v['unresolvedReviewThreadAuthorsTotal'] > 0 &&
+        v['unresolvedReviewThreadAuthorsTotal'] <= 10_000))
   );
 }
 
@@ -1425,9 +1513,12 @@ export function sameSessionPrActivity(
     left.pendingChecksTotal === right.pendingChecksTotal &&
     left.reviewDecision === right.reviewDecision &&
     left.approvedByTotal === right.approvedByTotal &&
+    left.changesRequestedByTotal === right.changesRequestedByTotal &&
     left.unresolvedReviewThreads === right.unresolvedReviewThreads &&
     left.unresolvedReviewThreadsTruncated ===
       right.unresolvedReviewThreadsTruncated &&
+    left.unresolvedReviewThreadAuthorsTotal ===
+      right.unresolvedReviewThreadAuthorsTotal &&
     sameComment &&
     sameSessionPrVerification(left.verification, right.verification) &&
     (left.failingChecks ?? []).length === (right.failingChecks ?? []).length &&
@@ -1438,9 +1529,24 @@ export function sameSessionPrActivity(
     (left.pendingChecks ?? []).every(
       (name, index) => name === right.pendingChecks?.[index],
     ) &&
+    (left.approvedBy === undefined) === (right.approvedBy === undefined) &&
     (left.approvedBy ?? []).length === (right.approvedBy ?? []).length &&
     (left.approvedBy ?? []).every(
       (login, index) => login === right.approvedBy?.[index],
+    ) &&
+    (left.changesRequestedBy === undefined) ===
+      (right.changesRequestedBy === undefined) &&
+    (left.changesRequestedBy ?? []).length ===
+      (right.changesRequestedBy ?? []).length &&
+    (left.changesRequestedBy ?? []).every(
+      (login, index) => login === right.changesRequestedBy?.[index],
+    ) &&
+    (left.unresolvedReviewThreadAuthors ?? []).length ===
+      (right.unresolvedReviewThreadAuthors ?? []).length &&
+    (left.unresolvedReviewThreadAuthors ?? []).every(
+      (entry, index) =>
+        entry.author === right.unresolvedReviewThreadAuthors?.[index]?.author &&
+        entry.count === right.unresolvedReviewThreadAuthors?.[index]?.count,
     )
   );
 }

@@ -10,8 +10,9 @@
 // 2. 不感知具体工具：规则只按工具名筛选，内容是否命中由宿主的自检判断。
 
 // 模式词表统一由本包持有，值为落盘/上报用的 camelCase 字符串。
-// Default=写入/执行先询问；AcceptEdits=编辑预放行；Auto=宿主分类后拿不准才问；
-// DontAsk=不弹窗、原本要问的直接拒绝；Yolo=全放行，deny 也不拦。
+// Default=写入/执行先询问；AcceptEdits=编辑预放行；Auto=按风险策略自动审查；
+// DontAsk=不弹窗、原本要问的直接拒绝；Yolo=自动批准可跳过的 ask。
+// 明确 deny 不由模式覆盖；工具交互、托管策略、强安全检查及 hook 审批保留各自约束。
 export const PermissionModes = {
   Default: 'default',
   AcceptEdits: 'acceptEdits',

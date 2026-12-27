@@ -127,7 +127,7 @@ const RATIO_ENTRIES: Array<[string, RatioEntry[]]> = [
       ['.sessionText', 13, 1.53847, 20],
       ['.detailedRow .sessionText', 13, 1.38462, 18, false],
       [
-        '.sidebar[data-action-sheet] .detailedRow:not(:has(.sessionTreeToggle)) .sessionText',
+        ".sidebar[data-action-sheet] .detailedRow:not([data-has-tree-toggle='true']) .sessionText",
         13,
         1.23077,
         16,

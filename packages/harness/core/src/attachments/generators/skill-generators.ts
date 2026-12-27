@@ -18,10 +18,12 @@ import { truncateString } from '../../utils/textUtils.js';
 import type { Config } from '../../config/config.js';
 import type { Model } from '../../provider/model/model.js';
 import { getSkillListingColumnsPerToken } from '../../config/models.js';
+import { normalizeSkillMetadataText } from '../../skills/skill-presentation.js';
 
 import {
   DEFAULT_SKILL_LISTING_MAX_DESC_CHARS,
   DEFAULT_SKILL_LISTING_BUDGET_FRACTION,
+  EXTERNAL_SKILL_LISTING_MAX_DESC_CHARS,
 } from '../../skills/skillListingDefaults.js';
 
 /** Options for skill listing generation, sourced from settings and the model. */
@@ -77,41 +79,126 @@ export async function getSkillListingConfig(
   };
 }
 
-/** Logical description before display truncation and shared budget allocation. */
-function getSkillDescription(
+/** Skips the model lookup when there is nothing to list. */
+export async function getSkillListingConfigFor(
+  skills: readonly SkillDefinition[] | null,
+  ...args: Parameters<typeof getSkillListingConfig>
+): Promise<SkillListingConfig | undefined> {
+  return skills?.length ? getSkillListingConfig(...args) : undefined;
+}
+
+interface SkillListingEntry {
+  skill: SkillDefinition;
+  description: string;
+  whenToUse?: string;
+}
+
+function getDirectoryScopeHint(skill: SkillDefinition): string {
+  if (!skill.directoryScope) return '';
+  const normalizedScope = normalizeSkillMetadataText(
+    skill.directoryScope,
+  ).trim();
+  return normalizedScope ? ` (for files under ${normalizedScope}/)` : '';
+}
+
+function getSkillListingEntry(
   skill: SkillDefinition,
   config?: SkillListingConfig,
-): string | undefined {
+): SkillListingEntry {
   const visibility = config?.getVisibilityOverride
     ? config.getVisibilityOverride(skill.name, skill)
     : config?.visibilityOverrides?.[skill.name];
-  if (visibility === 'name-only') return undefined;
-  return skill.whenToUse
-    ? `${skill.description} - ${skill.whenToUse}`
-    : skill.description;
+  if (visibility === 'name-only') return { skill, description: '' };
+
+  return {
+    skill,
+    description: `${normalizeSkillMetadataText(skill.description)}${getDirectoryScopeHint(skill)}`,
+    whenToUse:
+      normalizeSkillMetadataText(skill.whenToUse ?? '').trim() || undefined,
+  };
+}
+
+function truncateSkillListingDescription(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+
+  const prefix = truncateString(text, Math.max(0, maxChars - 1), '');
+  const entityStart = prefix.lastIndexOf('&');
+  if (entityStart >= 0 && prefix.length - entityStart < 5) {
+    const entity = /^&(?:amp|lt|gt);/.exec(text.slice(entityStart, entityStart + 5));
+    if (entity && prefix.length < entityStart + entity[0].length) {
+      return prefix.slice(0, entityStart) + '\u2026';
+    }
+  }
+  return prefix + '\u2026';
+}
+
+function formatSkillListingDescription(
+  { description, whenToUse }: SkillListingEntry,
+  maxChars: number,
+): string {
+  if (description.length > maxChars) {
+    return truncateSkillListingDescription(description, maxChars);
+  }
+  if (!whenToUse) return description;
+
+  const opening = description ? ' [' : '[';
+  // Reserve the closing bracket before truncating the condition.
+  const conditionBudget = maxChars - description.length - opening.length - 1;
+  if (conditionBudget <= 0) return description;
+
+  const condition = truncateSkillListingDescription(whenToUse, conditionBudget);
+  if (condition === '\u2026' && condition !== whenToUse) return description;
+  return `${description}${opening}${condition}]`;
+}
+
+function renderSkillListingLine(
+  entry: SkillListingEntry,
+  maxDescChars: number,
+  preserveNames?: boolean,
+): string {
+  const { skill } = entry;
+  const name = normalizeSkillMetadataText(skill.name);
+  const sourceLimit = skill.isBuiltin
+    ? DEFAULT_SKILL_LISTING_MAX_DESC_CHARS
+    : EXTERNAL_SKILL_LISTING_MAX_DESC_CHARS;
+  const description = formatSkillListingDescription(
+    entry,
+    Math.min(maxDescChars, sourceLimit),
+  );
+  if (!description) {
+    return `- ${name}`;
+  }
+
+  const line = `- ${name}: ${description}`;
+  return skill.agent && !preserveNames
+    ? `${line} (agent: ${normalizeSkillMetadataText(skill.agent)})`
+    : line;
+}
+
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+
+// string-width segments every grapheme; printable ASCII is one column each.
+function lineWidth(line: string): number {
+  return PRINTABLE_ASCII.test(line) ? line.length : stringWidth(line);
+}
+
+function measureListingWidth(lineWidths: number[]): number {
+  return lineWidths.reduce(
+    (sum, width) => sum + width,
+    Math.max(0, lineWidths.length - 1),
+  );
 }
 
 /** Format entries using the model's listing budget. */
 function formatSkillListingLines(
-  entries: Array<{ skill: SkillDefinition; description: string | undefined }>,
+  entries: SkillListingEntry[],
   config?: SkillListingConfig,
 ): string[] {
   const maxDescChars =
     config?.maxDescChars ?? DEFAULT_SKILL_LISTING_MAX_DESC_CHARS;
-  const lines = entries.map(({ skill, description }) => {
-    if (description === undefined) {
-      return `- ${skill.name}`;
-    }
-
-    const shortened =
-      description.length > maxDescChars
-        ? truncateString(description, Math.max(0, maxDescChars - 1), '') + '\u2026'
-        : description;
-    const line = `- ${skill.name}: ${shortened}`;
-    return skill.agent && !config?.preserveNames
-      ? `${line} (agent: ${skill.agent})`
-      : line;
-  });
+  const lines = entries.map((entry) =>
+    renderSkillListingLine(entry, maxDescChars, config?.preserveNames),
+  );
 
   const budgetFraction =
     config?.budgetFraction ?? DEFAULT_SKILL_LISTING_BUDGET_FRACTION;
@@ -122,40 +209,47 @@ function formatSkillListingLines(
       estimatedContextTokens * (config?.columnsPerToken ?? 4) * budgetFraction,
     ),
   );
-  const lineWidths = lines.map((line) => stringWidth(line));
-  const listingWidth = lineWidths.reduce(
-    (sum, width) => sum + width,
-    lines.length - 1,
-  );
-  if (listingWidth > maxColumns) {
-    // 所有入口统一使用软预算：保留名称、内置简介和显式 name-only。
-    const minimal = entries.map(({ skill, description }, i) =>
-      skill.isBuiltin || description === undefined
-        ? lines[i]
-        : `- ${skill.name}`,
-    );
-    const minimalWidths = minimal.map((line) => stringWidth(line));
-    let remaining =
-      maxColumns -
-      minimalWidths.reduce((sum, width) => sum + width, lines.length - 1);
-    const candidates = entries
-      .map(({ skill }, index) => ({
-        index,
-        score: config?.getUsageScore?.(skill.name) ?? 0,
-      }))
-      .filter(({ index }) => minimal[index] !== lines[index]);
-    candidates.sort((a, b) => b.score - a.score);
-    for (const { index } of candidates) {
-      const extra = lineWidths[index] - minimalWidths[index];
-      if (extra <= remaining) {
-        remaining -= extra;
-        minimal[index] = lines[index];
-      }
-    }
-    return minimal;
+  const lineWidths = lines.map(lineWidth);
+  if (measureListingWidth(lineWidths) <= maxColumns) {
+    return lines;
   }
 
-  return lines;
+  // 超预算时保留全部名称和内置简介，按使用分补回能放下的外部简介。
+  const minimal = entries.map(({ skill }, i) =>
+    skill.isBuiltin ? lines[i] : `- ${normalizeSkillMetadataText(skill.name)}`,
+  );
+  const minimalWidths = minimal.map((line, i) =>
+    line === lines[i] ? lineWidths[i] : lineWidth(line),
+  );
+  let remaining = maxColumns - measureListingWidth(minimalWidths);
+  const candidates = entries
+    .map(({ skill }, index) => ({
+      index,
+      score: config?.getUsageScore?.(skill.name) ?? 0,
+    }))
+    .filter(({ index }) => minimal[index] !== lines[index]);
+  candidates.sort((a, b) => b.score - a.score);
+  for (const { index } of candidates) {
+    const extra = lineWidths[index] - minimalWidths[index];
+    if (extra <= remaining) {
+      remaining -= extra;
+      minimal[index] = lines[index];
+    }
+  }
+  return minimal;
+}
+
+export function formatSkillListingEntries(
+  skills: SkillDefinition[],
+  config?: SkillListingConfig,
+): Array<{ name: string; source: SkillDefinition['source']; renderedLine: string }> {
+  const entries = skills.map((skill) => getSkillListingEntry(skill, config));
+  const lines = formatSkillListingLines(entries, config);
+  return skills.map((skill, index) => ({
+    name: skill.name,
+    source: skill.source,
+    renderedLine: lines[index],
+  }));
 }
 
 /** Format the provided skills using the same rules as the model listing. */
@@ -164,11 +258,9 @@ export function formatSkillListing(
   config?: SkillListingConfig,
 ): string {
   if (skills.length === 0) return 'No skills are currently available.';
-  const entries = skills.map((skill) => ({
-    skill,
-    description: getSkillDescription(skill, config),
-  }));
-  return formatSkillListingLines(entries, config).join('\n');
+  return formatSkillListingEntries(skills, config)
+    .map((entry) => entry.renderedLine)
+    .join('\n');
 }
 
 /** Key under which an agent's already-sent skill digests are tracked. */
@@ -198,13 +290,21 @@ export async function getSkillListingAttachments(
   );
   const changed = skills.flatMap((skill) => {
     const previous = sent?.get(skill.name);
-    const description = getSkillDescription(skill, config);
-    const digest = sha1(JSON.stringify([skill.name, description ?? '']));
+    const entry = getSkillListingEntry(skill, config);
+    const digestFields: Array<string | boolean> = [
+      skill.name,
+      entry.description,
+    ];
+    // A literal bracketed description and a separate condition truncate differently.
+    if (entry.whenToUse) digestFields.push(entry.whenToUse);
+    // A same-name override can change the cap even when the text is identical.
+    if (skill.isBuiltin) digestFields.push(true);
+    const digest = sha1(JSON.stringify(digestFields));
     const previousDigest =
       typeof previous === 'string' ? previous : previous?.digest;
     return digest === previousDigest
       ? []
-      : [{ skill, description, digest, previous }];
+      : [{ ...entry, digest, previous }];
   });
   if (changed.length === 0 && removedNames.length === 0) return [];
 

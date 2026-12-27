@@ -1229,7 +1229,7 @@ test.describe('touch task chips', () => {
     isMobile: true,
   });
 
-  test('scrolls one row and reveals the focused chip with its help button @smoke', async ({
+  test('scrolls one row and reveals the focused chip with its help button', async ({
     page,
   }, testInfo) => {
     await openSession(page, testInfo, [
@@ -1286,7 +1286,7 @@ test.describe('touch task chips', () => {
   });
 });
 
-test('streaming status and background shell chips share a single row on wide viewports and wrap cleanly on narrow viewports @smoke', async ({
+test('streaming status and background shell chips share a single row on wide viewports and wrap cleanly on narrow viewports', async ({
   page,
 }, testInfo) => {
   const firstShell = shellTask({
@@ -1414,7 +1414,7 @@ test('streaming status and background shell chips share a single row on wide vie
   );
 });
 
-test('a single shell chip with a long name stays inside the composer and keeps elapsed time at narrow widths @smoke', async ({
+test('a single shell chip with a long name stays inside the composer and keeps elapsed time at narrow widths', async ({
   page,
 }, testInfo) => {
   const longName =
@@ -1479,7 +1479,7 @@ test('a single shell chip with a long name stays inside the composer and keeps e
   }
 });
 
-test('expanding a multi-task shell list spans full width above the shared row and clamps list descendants @smoke', async ({
+test('expanding a multi-task shell list spans full width above the shared row and clamps list descendants', async ({
   page,
 }, testInfo) => {
   const firstShell = shellTask({
@@ -1635,7 +1635,7 @@ async function openRtlSession(
   };
 }
 
-test('the shared composer status row anchors chips to the inline-end edge in RTL @smoke', async ({
+test('the shared composer status row anchors chips to the inline-end edge in RTL', async ({
   page,
 }, testInfo) => {
   const { armer } = await openRtlSession(page, testInfo, 'shell-rtl-wide');
@@ -1654,7 +1654,7 @@ test('the shared composer status row anchors chips to the inline-end edge in RTL
   expectWithinComposer(rtlWide.controlOverhang);
 });
 
-test('the shared composer status row clamps the chip row inside a narrow RTL composer @smoke', async ({
+test('the shared composer status row clamps the chip row inside a narrow RTL composer', async ({
   page,
 }, testInfo) => {
   const { armer } = await openRtlSession(page, testInfo, 'shell-rtl-narrow');
@@ -1667,7 +1667,7 @@ test('the shared composer status row clamps the chip row inside a narrow RTL com
   expectWithinComposer(rtlNarrow.controlOverhang);
 });
 
-test('the shared status row collapses when empty and only tightens the streaming line when chips share it @smoke', async ({
+test('the shared status row collapses when empty and only tightens the streaming line when chips share it', async ({
   page,
 }, testInfo) => {
   const shell = shellTask({
@@ -1780,7 +1780,7 @@ const suggestionEvents: DaemonEvent[] = [
   turnCompleteEvent('suggestion-setup', { id: 3 }),
 ];
 
-test('the new-session suggestion tip wraps inside the composer on a narrow viewport @smoke', async ({
+test('the new-session suggestion tip wraps inside the composer on a narrow viewport', async ({
   page,
 }, testInfo) => {
   await openSession(page, testInfo, [], suggestionEvents, {
@@ -1805,7 +1805,7 @@ test('the new-session suggestion tip wraps inside the composer on a narrow viewp
   expect(measured!.childHeight).toBeGreaterThan(30);
 });
 
-test('the Esc-clear hint wraps inside the composer on a narrow viewport in a longer locale @smoke', async ({
+test('the Esc-clear hint wraps inside the composer on a narrow viewport in a longer locale', async ({
   page,
 }, testInfo) => {
   await page.addInitScript(() => {
@@ -1833,7 +1833,7 @@ test('the Esc-clear hint wraps inside the composer on a narrow viewport in a lon
   expect(measured!.childHeight).toBeGreaterThan(30);
 });
 
-test('settledRowGeometry rejects when the composer row never stops moving @smoke', async ({
+test('settledRowGeometry rejects when the composer row never stops moving', async ({
   page,
 }, testInfo) => {
   const shell = shellTask({ id: 'shell-never-settles' });

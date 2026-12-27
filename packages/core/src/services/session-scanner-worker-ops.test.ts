@@ -219,7 +219,9 @@ describe.skipIf(!binary)(
         const restore = await reader.readRestoreProjection(sid1, {
           replay: { kind: 'recent', limit: 10, hideInheritedHistory: false },
         });
-        const page = await reader.readPage(sid1, {
+        // The restore above marks sid1 as recently cold-selected, so page sid2
+        // to keep the worker's select-transcript-page routing under test.
+        const page = await reader.readPage(sid2, {
           limit: 10,
         });
         setNativeTranscriptSelectModeHookForTest(undefined);

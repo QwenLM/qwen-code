@@ -13,6 +13,7 @@ import {
   addMCPStatusChangeListener,
   removeMCPStatusChangeListener,
 } from '../../tools/mcp-status.js';
+import { connectionIdOf } from '../../tools/mcp-pool-key.js';
 import { getMonitorOutputPath } from '../../services/monitorRegistry.js';
 import { StructuredToolError } from '../../tools/priorReadEnforcement.js';
 import { ToolErrorType } from '../../tools/tool-error.js';
@@ -51,6 +52,12 @@ export function getMcpEventSubscriptions(
 ): McpEventSubscriptions {
   let subscriptions = sessions.get(config);
   if (subscriptions) return subscriptions;
+  const getServerConfig = (server: string) => {
+    const servers = config.getMcpServers() ?? {};
+    return Object.hasOwn(servers, server) && !config.isMcpServerDisabled(server)
+      ? servers[server]
+      : undefined;
+  };
   const created = new McpEventSubscriptions({
     monitors: config.getMonitorRegistry(),
     outputFile: (id) =>
@@ -59,9 +66,11 @@ export function getMcpEventSubscriptions(
         config.getSessionId(),
         id,
       ),
-    hasServer: (server) =>
-      Object.hasOwn(config.getMcpServers() ?? {}, server) &&
-      !config.isMcpServerDisabled(server),
+    hasServer: (server) => getServerConfig(server) !== undefined,
+    serverConfigId: (server) => {
+      const serverConfig = getServerConfig(server);
+      return serverConfig && connectionIdOf(server, serverConfig);
+    },
     eventsClient: (server) => eventsClients(config).get(server),
     onServerStatus: (listener) => {
       addMCPStatusChangeListener(listener);
@@ -73,6 +82,7 @@ export function getMcpEventSubscriptions(
       created.stopAll('The session switched to YOLO mode.');
     }
   });
+  config.onMcpServerConfigChange(() => created.discardInvalidCompleted());
   subscriptions = created;
   sessions.set(config, subscriptions);
   return subscriptions;

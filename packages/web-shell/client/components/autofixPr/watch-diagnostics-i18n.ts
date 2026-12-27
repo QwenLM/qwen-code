@@ -28,6 +28,29 @@ const en = {
   truncatedDetail:
     'Only the first watch state files were scanned; diagnostics are truncated.',
 };
+const ja = {
+  summaryPrefix: '監視エンジン:',
+  pending: '{count} 件が保留中',
+  checksPending: '{count} 件がチェック待ち',
+  files: '{count} 件の状態ファイルに問題',
+  unavailable: 'ウォッチストアを利用できません',
+  truncated: '結果を省略しました',
+  detailsLabel: '監視エンジンの診断',
+  observedAt: '{time} に観測',
+  detailObservedAt: '全体表示 {time}',
+  checksUnconfirmed: 'チェック未確認',
+  checksAwaitedSince: '{time} から待機中',
+  pendingSummary: '{count} 件が保留中: {kinds}',
+  pendingSummaryNoKinds: '{count} 件が保留中',
+  ended: 'ウォッチが終了しました',
+  badgePending: '保留中の監視イベント: {count}',
+  badgeChecks: '監視チェックが未確認です',
+  unavailableDetail:
+    'デーモンが PR ウォッチ状態ディレクトリの一覧を取得できませんでした。',
+  filesDetail: '{count} 件の監視状態ファイルが読み取れないか無効です。',
+  truncatedDetail:
+    'スキャンされたのは先頭の watch 状態ファイルのみ; 診断情報は切り捨てられています。',
+};
 
 export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
   en,
@@ -120,4 +143,6 @@ export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
     truncatedDetail:
       'تم فحص الجزء الأول فقط من ملفات حالة المراقبة؛ التشخيص مقتطع.',
   },
+
+  ja,
 };

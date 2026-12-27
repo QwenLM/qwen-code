@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { theme } from '../../semantic-colors.js';
 import {
   useState,
   useRef,
@@ -666,7 +667,7 @@ function VirtualizedList<T>(
           debugLogger.debug(`renderItem threw at index ${i}`, err);
           content = (
             <Box flexDirection="column" flexShrink={0}>
-              <Text color="red">[render error]</Text>
+              <Text color={theme.status.error}>[render error]</Text>
             </Box>
           );
         }

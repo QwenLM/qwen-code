@@ -14,7 +14,7 @@ test.describe('Web Shell enhanced table controls (Slice A)', () => {
   });
 
   for (const theme of ['dark', 'light'] as const) {
-    test(`@smoke desktop ${theme} theme supports scroll edges, header click sort, freeze controls, clear-all filters, and quick search`, async ({
+    test(`desktop ${theme} theme supports scroll edges, header click sort, freeze controls, clear-all filters, and quick search`, async ({
       page,
     }, testInfo) => {
       const baseURL = String(testInfo.project.use.baseURL);

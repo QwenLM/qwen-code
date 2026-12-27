@@ -98,9 +98,11 @@ ALTER TABLE ma_tool_execution
 
 - **`TurnExecutionStore`**：
   - `mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings)` —— 不开事务的比较并写入（compare-and-set）合并，仅更新 `ma_turn.phase_timings_json`：一个 Turn 的首次写入只有一条条件 UPDATE；并发写入失败时重读该列再重试（最多三次，尽力而为）。
-- **`SessionQueryStore`**（返回 `TurnPhaseDiagnostics(String turnId, String promptId, TurnPhaseTimings phaseTimings, String traceId)`）：
+- **`SessionQueryStore`**（返回 `TurnPhaseDiagnostics(String turnId, String promptId, TurnPhaseTimings phaseTimings, String traceId)` 与 `TurnPhaseDiagnosticsPage(List<TurnPhaseDiagnostics> items, boolean hasMore)`）：
   - `findTurnPhaseDiagnostics(String tenantId, String sessionId, String turnId)`
   - `listTurnPhaseDiagnostics(String tenantId, String sessionId)`
+  - `listTurnPhaseDiagnosticsPage(String tenantId, String sessionId, String afterTurnId, int limit)` —— 基于 `uk_ma_turn_business_key`（游标锚点校验）与 `idx_ma_turn_session_created`（`LIMIT limit + 1`）的 SQL keyset 分页。
+  - `findTurnPhaseDiagnosticsByTurnIds(String tenantId, String sessionId, Collection<String> turnIds)` —— SQL `turn_id IN (...)` 批量下推读取，按 `gmt_create ASC, turn_id ASC` 排序。
   - `findTurnPhaseDiagnosticsByPromptIds(String tenantId, String sessionId, Collection<String> promptIds)`
 - **`ToolExecutionRepository`**（返回 `ToolExecutionPhaseDiagnostics(String executionCallId, String turnId, String toolCallId, ToolPhaseTimings phaseTimings, String traceId)`）：
   - `mergePhaseTimings(String executionCallId, ToolPhaseTimings timings)` —— 事务内行锁合并，仅更新 `ma_tool_execution.phase_timings_json`，并在缺失 `approvalWaitMs` 时按多租户隔离条件尽力回填已落定 `ma_session_record` `ACTION` 行的审批耗时。

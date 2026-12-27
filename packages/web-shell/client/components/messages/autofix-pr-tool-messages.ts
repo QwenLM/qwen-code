@@ -235,6 +235,135 @@ const en: AutofixPrToolCopy = {
     `${code ? `refused (${code})` : 'failed'}${message ? `: ${message}` : ''}`,
   withDetail: (label, detail) => `${label}: ${detail}`,
 };
+const ja: AutofixPrToolCopy = {
+  actions: {
+    prepare: '準備',
+    snapshot: 'スナップショット',
+    'ci-log': 'CI ログ',
+    push: 'プッシュ',
+    sync: '同期',
+    reply: '返信',
+    rerun: 'CI を再実行',
+    'round-begin': 'ラウンドチェック',
+    'round-finish': 'ラウンドを終了',
+    schedule: 'スケジュール',
+    'fix-end': '修正結果',
+    status: 'ステータス',
+    cleanup: 'クリーンアップ',
+    unattended: '自動修正',
+    attended: '有人型の修正',
+  },
+  prepare: {
+    prepared: '準備完了',
+    resumed: '再開済み',
+    tookOver: '引き継ぎました',
+    worktree: 'ワークツリー',
+    inPlace: 'in-place',
+    autonomous: '自律',
+  },
+  schedule: {
+    every: (minutes) => `毎 ${minutes} 分`,
+    repliesOff: '返信オフ',
+  },
+  roundAction: {
+    fix: '要修正',
+    wait: '待機中',
+    stop: '停止済み',
+    resync: '要再同期',
+    blocked: 'ブロック済み',
+    budget: '時間制限に達しました',
+    skip: 'スキップ済み',
+    events: (count) =>
+      count === 1 ? '1 件のイベント' : `${count} 件のイベント`,
+    autoDiscarded: 'worktree の変更は自動的に破棄されました',
+    abandonedFix: '放棄された修正を破棄しました',
+    resyncAttempts: (count) => `再同期の試行回数: ${count}`,
+    timedOut: 'タイムアウトしました',
+  },
+  roundFinish: {
+    pushed: (sha) => (sha ? `プッシュ済み ${sha}` : 'プッシュ済み'),
+    notPushed: '未プッシュ',
+    adopted: 'すでにリモートに存在します',
+    replied: '返信済み',
+    notReplied: '未返信',
+    sync: '同期で停止',
+    push: 'プッシュで停止',
+    discard: '破棄で停止',
+    replyFailed: (code, message) =>
+      `返信拒否${code ? ` (${code})` : ''}${message ? `: ${message}` : ''}`,
+    maxPushesReached: 'プッシュ回数の上限に達しました',
+    resolveRetryFailed: (reason) => `解決の再試行に失敗しました: ${reason}`,
+  },
+  push: {
+    pushed: (sha) => (sha ? `プッシュ済み ${sha}` : 'プッシュ済み'),
+    nothing: 'プッシュするものがありません',
+  },
+  sync: {
+    synced: '同期済み',
+    headMoved: 'HEAD が移動しました',
+    unpushed: (count) => `${count} 未プッシュ`,
+    dropped: (count) => `${count} 破棄済み`,
+    needsMerge: '要マージ',
+    blocked: '同期がブロックされています',
+    discardedChanges: '未コミットの変更を破棄しました',
+  },
+  reply: {
+    posted: (count) =>
+      count === 1 ? '1 件の返信を投稿' : `投稿 ${count} 件の返信`,
+    skipped: (count) => (count === 1 ? 'スキップ 1' : `スキップ ${count}`),
+    nothing: '投稿するものがありません',
+    resolved: (count) =>
+      count === 1
+        ? '1 件のスレッドを解決しました'
+        : `解決済み ${count} スレッド`,
+    leftOpen: (count) =>
+      count === 1
+        ? '1 件のスレッドを開いたまま'
+        : `開いたまま ${count} スレッド`,
+  },
+  ciLog: {
+    captured: (count) => (count === 1 ? '1 件のジョブ' : `${count} 件のジョブ`),
+  },
+  rerun: {
+    requested: (count) =>
+      `再実行をリクエストしました${count ? ` (${count} チェック)` : ''}`,
+    deferred: '再実行を延期しました',
+    notRequested: '未再実行',
+  },
+  cleanup: {
+    removed: '削除済み',
+    kept: '保持済み',
+  },
+  fixEnd: {
+    claimed: '修正を主張',
+    completed: '完了済み',
+    failed: '失敗',
+    cancelled: 'キャンセル済み',
+    lostSnapshot: 'スナップショット消失',
+  },
+  status: {
+    needsHuman: (count) => `要人手対応: ${count}`,
+    ended: 'ウォッチが終了しました',
+    merged: 'PR マージ済み',
+    closed: 'PR クローズ済み',
+    fixing: '修正中',
+    watching: '監視中',
+    notScheduled: '未スケジュール',
+    noWatch: '監視なし',
+    watches: (count) =>
+      count === 1 ? '1 件のウォッチ' : `${count} 件のウォッチ`,
+    unreadable: (count) => `読み取り不可: ${count}`,
+  },
+  unattended: {
+    allowed: '自動修正を許可',
+    already: '許可済み',
+  },
+  attended: '修正には承認が必要です',
+  cancelled: 'キャンセル済み',
+  error: (code, message) =>
+    `${code ? `拒否 (${code})` : '失敗'}${message ? `: ${message}` : ''}`,
+  withDetail: (label, detail) => `${label}: ${detail}`,
+};
 
 const zhCN: AutofixPrToolCopy = {
   actions: {
@@ -727,6 +856,8 @@ export const AUTOFIX_PR_TOOL_MESSAGES: Record<
   'zh-TW': zhTW,
   ru,
   ar,
+
+  ja,
 };
 
 const MAX_DETAIL_LENGTH = 120;

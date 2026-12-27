@@ -1,4 +1,4 @@
-import { useState, useEffect, useId, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useId, useRef } from 'react';
 import { useStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
@@ -45,8 +45,6 @@ interface StreamingStatusProps {
    * so the status line reflects what the next Esc will do.
    */
   cancelArmed?: boolean;
-  /** Optional control rendered after the status metadata, e.g. the minigame. */
-  trailing?: ReactNode;
   /** Optional compression state folded into this single status line. */
   compression?: ComposerCompressionStripProps;
 }
@@ -97,7 +95,6 @@ export function StreamingStatus({
   showResponseTokensPerSecond = false,
   onCancel,
   cancelArmed = false,
-  trailing,
   compression,
 }: StreamingStatusProps) {
   const streamingState = useStreamingState();
@@ -413,7 +410,6 @@ export function StreamingStatus({
                 {cancelLabel}
               </button>
             </span>
-            {trailing}
           </>
         )}
       </div>

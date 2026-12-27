@@ -629,4 +629,231 @@ describe('getArtifactsByTurn same-turn web_preview_snapshot deduplication', () =
         ?.map((a) => a.id),
     ).toEqual(['snap-unmapped-b']);
   });
+
+  it('keeps a single workspace HTML deliverable plus one saved preview when a full report publishes without a retry fragment', () => {
+    const publishedUrl = 'file:///runtime/artifacts/report-hash/index.html';
+    const messages = [
+      userMessage('u1', 'Create a downloadable HTML report', 'turn-1'),
+      toolGroup('tg1', [
+        { callId: 'write-1', toolName: 'write_file', status: 'completed' },
+        { callId: 'pub-1', toolName: 'artifact', status: 'completed' },
+      ]),
+    ];
+    const reportHtml = {
+      id: 'ws-report',
+      kind: 'html',
+      storage: 'workspace',
+      source: 'tool',
+      status: 'available',
+      title: 'report.html',
+      workspacePath: 'report.html',
+      toolCallId: 'write-1',
+      toolName: 'write_file',
+      turnId: 'turn-1',
+      retention: 'restorable',
+      clientRetained: false,
+      createdAt: '2026-12-22T02:00:00.000Z',
+      updatedAt: '2026-12-22T02:00:00.000Z',
+    } as DaemonSessionArtifact;
+    const localPublished = {
+      id: 'pub-local',
+      kind: 'html',
+      storage: 'published',
+      source: 'tool',
+      status: 'available',
+      title: 'report',
+      toolCallId: 'pub-1',
+      toolName: 'artifact',
+      turnId: 'turn-1',
+      url: publishedUrl,
+      retention: 'ephemeral',
+      clientRetained: false,
+      createdAt: '2026-12-22T02:00:01.000Z',
+      updatedAt: '2026-12-22T02:00:01.000Z',
+    } as DaemonSessionArtifact;
+    const previewSnapshot = savedSnapshot({
+      id: 'snap-report',
+      title: 'report',
+      turnId: 'turn-1',
+      toolCallId: 'pub-1',
+      publishedUrl,
+      createdAt: '2026-12-22T02:00:01.000Z',
+      updatedAt: '2026-12-22T02:00:01.000Z',
+    });
+
+    expect(
+      getArtifactsByTurn(messages, [
+        reportHtml,
+        localPublished,
+        previewSnapshot,
+      ])
+        .get('u1')
+        ?.map((a) => a.id),
+    ).toEqual(['ws-report', 'snap-report']);
+  });
+
+  it('keeps the original report accessible after a failed publish without exposing an unregistered retry file', () => {
+    const publishedUrl = 'file:///runtime/artifacts/report-retry/index.html';
+    const messages = [
+      userMessage('u1', 'Create and publish report.html', 'turn-1'),
+      toolGroup('tg1', [
+        { callId: 'write-1', toolName: 'write_file', status: 'completed' },
+        { callId: 'pub-fail', toolName: 'artifact', status: 'failed' },
+        { callId: 'write-tmp', toolName: 'write_file', status: 'completed' },
+        { callId: 'pub-retry', toolName: 'artifact', status: 'completed' },
+      ]),
+    ];
+    const reportHtml = {
+      id: 'ws-report',
+      kind: 'html',
+      storage: 'workspace',
+      source: 'tool',
+      status: 'available',
+      title: 'report.html',
+      workspacePath: 'report.html',
+      toolCallId: 'write-1',
+      toolName: 'write_file',
+      turnId: 'turn-1',
+      retention: 'restorable',
+      clientRetained: false,
+      createdAt: '2026-12-22T02:00:00.000Z',
+      updatedAt: '2026-12-22T02:00:00.000Z',
+    } as DaemonSessionArtifact;
+    // write-tmp used record_as_artifact: false (updateOnly), so no workspace
+    // artifact was created for the temporary file; only the retry publish
+    // returns localPublished + retrySnapshot.
+    const localPublished = {
+      id: 'pub-retry-local',
+      kind: 'html',
+      storage: 'published',
+      source: 'tool',
+      status: 'available',
+      title: 'report',
+      toolCallId: 'pub-retry',
+      toolName: 'artifact',
+      turnId: 'turn-1',
+      url: publishedUrl,
+      retention: 'ephemeral',
+      clientRetained: false,
+      createdAt: '2026-12-22T02:00:02.000Z',
+      updatedAt: '2026-12-22T02:00:02.000Z',
+    } as DaemonSessionArtifact;
+    const retrySnapshot = savedSnapshot({
+      id: 'snap-retry',
+      title: 'report',
+      turnId: 'turn-1',
+      toolCallId: 'pub-retry',
+      publishedUrl,
+      createdAt: '2026-12-22T02:00:02.000Z',
+      updatedAt: '2026-12-22T02:00:02.000Z',
+    });
+
+    expect(
+      getArtifactsByTurn(messages, [reportHtml, localPublished, retrySnapshot])
+        .get('u1')
+        ?.map((a) => a.id),
+    ).toEqual(['ws-report', 'snap-retry']);
+  });
+
+  it('keeps two intentionally separate HTML reports separate in the same turn and preserves earlier-turn snapshots across edits', () => {
+    const urlA = 'file:///runtime/artifacts/report-a/index.html';
+    const urlB = 'file:///runtime/artifacts/report-b/index.html';
+    const messages = [
+      userMessage('u1', 'Generate two reports', 'turn-1'),
+      toolGroup('tg1', [
+        { callId: 'w-a', toolName: 'write_file', status: 'completed' },
+        { callId: 'p-a', toolName: 'artifact', status: 'completed' },
+        { callId: 'w-b', toolName: 'write_file', status: 'completed' },
+        { callId: 'p-b', toolName: 'artifact', status: 'completed' },
+      ]),
+      userMessage('u2', 'Edit report A', 'turn-2'),
+      toolGroup('tg2', [
+        { callId: 'w-a-2', toolName: 'edit', status: 'completed' },
+        { callId: 'p-a-2', toolName: 'artifact', status: 'completed' },
+      ]),
+    ];
+    const reportA = {
+      id: 'ws-a',
+      kind: 'html',
+      storage: 'workspace',
+      source: 'tool',
+      status: 'available',
+      title: 'report-a.html',
+      workspacePath: 'report-a.html',
+      turnAttributions: [
+        {
+          turnId: 'turn-1',
+          action: 'created',
+          revision: 1,
+          updatedAt: '2026-12-22T02:00:00.000Z',
+        },
+        {
+          turnId: 'turn-2',
+          action: 'updated',
+          revision: 2,
+          updatedAt: '2026-12-22T02:05:00.000Z',
+        },
+      ],
+      retention: 'restorable',
+      clientRetained: false,
+      createdAt: '2026-12-22T02:00:00.000Z',
+      updatedAt: '2026-12-22T02:05:00.000Z',
+    } as DaemonSessionArtifact;
+    const reportB = {
+      id: 'ws-b',
+      kind: 'html',
+      storage: 'workspace',
+      source: 'tool',
+      status: 'available',
+      title: 'report-b.html',
+      workspacePath: 'report-b.html',
+      turnId: 'turn-1',
+      retention: 'restorable',
+      clientRetained: false,
+      createdAt: '2026-12-22T02:00:01.000Z',
+      updatedAt: '2026-12-22T02:00:01.000Z',
+    } as DaemonSessionArtifact;
+    const snapAT1 = savedSnapshot({
+      id: 'snap-a-t1',
+      title: 'Report',
+      turnId: 'turn-1',
+      toolCallId: 'p-a',
+      publishedUrl: urlA,
+      createdAt: '2026-12-22T02:00:00.500Z',
+      updatedAt: '2026-12-22T02:00:00.500Z',
+    });
+    const snapBT1 = savedSnapshot({
+      id: 'snap-b-t1',
+      title: 'Report',
+      turnId: 'turn-1',
+      toolCallId: 'p-b',
+      publishedUrl: urlB,
+      createdAt: '2026-12-22T02:00:01.500Z',
+      updatedAt: '2026-12-22T02:00:01.500Z',
+    });
+    const snapAT2 = savedSnapshot({
+      id: 'snap-a-t2',
+      title: 'Report',
+      turnId: 'turn-2',
+      toolCallId: 'p-a-2',
+      publishedUrl: urlA,
+      createdAt: '2026-12-22T02:05:01.000Z',
+      updatedAt: '2026-12-22T02:05:01.000Z',
+    });
+
+    const grouped = getArtifactsByTurn(messages, [
+      reportA,
+      reportB,
+      snapAT1,
+      snapBT1,
+      snapAT2,
+    ]);
+    expect(grouped.get('u1')?.map((a) => a.id)).toEqual([
+      'ws-a',
+      'ws-b',
+      'snap-a-t1',
+      'snap-b-t1',
+    ]);
+    expect(grouped.get('u2')?.map((a) => a.id)).toEqual(['ws-a', 'snap-a-t2']);
+  });
 });

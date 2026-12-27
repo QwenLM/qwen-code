@@ -10,10 +10,12 @@ import { ZH } from '../../i18n-zh-cn.js';
 import { ZH_TW } from '../../i18n-zh-tw.js';
 import { RU } from '../../i18n-ru.js';
 import { AR } from '../../i18n-ar.js';
+import { JA } from '../../i18n-ja.js';
 import * as forkReal from './fork-to-managed-messages.js';
 import {
   DAEMON_OPS_MESSAGES_AR,
   DAEMON_OPS_MESSAGES_EN,
+  DAEMON_OPS_MESSAGES_JA,
   DAEMON_OPS_MESSAGES_RU,
   DAEMON_OPS_MESSAGES_ZH,
   DAEMON_OPS_MESSAGES_ZH_TW,
@@ -33,6 +35,7 @@ describe('fork-to-managed-messages catalog parity', () => {
       ],
       ['RU', forkReal.FORK_TO_MANAGED_MESSAGES_RU, DAEMON_OPS_MESSAGES_RU],
       ['AR', forkReal.FORK_TO_MANAGED_MESSAGES_AR, DAEMON_OPS_MESSAGES_AR],
+      ['JA', forkReal.FORK_TO_MANAGED_MESSAGES_JA, DAEMON_OPS_MESSAGES_JA],
     ];
     for (const [name, forkCatalog, daemonOpsCatalog] of pairs) {
       for (const [key, value] of Object.entries(forkCatalog)) {
@@ -62,6 +65,7 @@ describe('fork-to-managed-messages catalog parity', () => {
       ['ZH_TW', forkReal.FORK_TO_MANAGED_MESSAGES_ZH_TW],
       ['RU', forkReal.FORK_TO_MANAGED_MESSAGES_RU],
       ['AR', forkReal.FORK_TO_MANAGED_MESSAGES_AR],
+      ['JA', forkReal.FORK_TO_MANAGED_MESSAGES_JA],
     ];
 
     const sampleVars = {
@@ -110,6 +114,7 @@ describe('fork-to-managed-messages catalog parity', () => {
       ['ZH_TW', ZH_TW],
       ['RU', RU],
       ['AR', AR],
+      ['JA', JA],
     ];
     for (const [name, catalog] of merged) {
       for (const key of enKeys) {

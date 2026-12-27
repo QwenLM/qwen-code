@@ -28,6 +28,7 @@ export interface SkillStateHandles {
 }
 export interface SkillStateIdentity extends SkillStateHandles {
   source?: string;
+  directoryScope?: string;
   managed?: { disabled: boolean; userCanDisable?: boolean };
   disabled?: boolean;
   disableModelInvocation?: boolean;
@@ -125,10 +126,16 @@ export function resolveSkillState(
           ? 'off'
           : 'on',
     };
-  const legacyName = skill.name.toLowerCase();
+  const legacyNames = [skill.name.toLowerCase()];
+  if (skill.directoryScope && skill.unqualifiedName) {
+    legacyNames.push(skill.unqualifiedName.toLowerCase());
+  }
   const isLegacyDisabled = (scope: SkillOverrideScope) => {
     const names = layers.legacyDisabled?.[scope];
-    return names !== undefined && Object.hasOwn(names, legacyName);
+    return (
+      names !== undefined &&
+      legacyNames.some((name) => Object.hasOwn(names, name))
+    );
   };
   if (!usesSkillOverrides(skill))
     return {

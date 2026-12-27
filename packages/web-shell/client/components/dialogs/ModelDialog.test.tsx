@@ -837,3 +837,47 @@ describe('ModelDialog connection.currentModel mode guard', () => {
     expect(onSelect).toHaveBeenCalledWith('gpt-4');
   });
 });
+
+it('edits a unique video configuration without selecting it or exposing its key', () => {
+  const onClick = vi.fn(),
+    onSelect = vi.fn();
+  const configuration = {
+    key: 'key',
+    modelId: 'clip',
+    authType: 'openai',
+    purpose: 'video' as const,
+    baseUrl: 'https://example.com/api/v1',
+    videoProtocol: 'dashscope-video' as const,
+    envKey: 'SECRET_REF',
+  };
+  const model = { ...configuration, id: 'openai:clip', baseModelId: 'clip' };
+  const render = (
+    configurations: (typeof configuration & {
+      canEditContextWindow?: boolean;
+    })[],
+  ) =>
+    mount(
+      <ModelDialog
+        mode="video"
+        currentModelId={model.id}
+        models={[model]}
+        editModel={{ configurations, onClick }}
+        onSelect={onSelect}
+      />,
+    );
+  render([configuration]);
+  expect(container!.textContent).toContain('DashScope Video');
+  expect(container!.textContent).not.toContain('SECRET_REF');
+  expect(container!.textContent).not.toContain('Text only');
+  const edit = () =>
+    container!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Edit configuration clip"]',
+    );
+  act(() => edit()!.click());
+  expect(onClick).toHaveBeenCalledWith(configuration);
+  expect(onSelect).not.toHaveBeenCalled();
+  render([configuration, configuration]);
+  expect(edit()).toBeNull();
+  render([{ ...configuration, canEditContextWindow: false }]);
+  expect(edit()).toBeNull();
+});

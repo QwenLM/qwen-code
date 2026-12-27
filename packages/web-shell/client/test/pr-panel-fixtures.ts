@@ -13,6 +13,10 @@ import type {
   PrDiscussionData,
   PrDiscussionResponse,
 } from '../components/pr-panel/pr-discussion-types.js';
+import type {
+  PrFileDiffData,
+  PrFileDiffResponse,
+} from '../components/pr-panel/pr-file-diff-types.js';
 
 export const SAMPLE_NOW_SECONDS = 1_800_000_000;
 export const SAMPLE_PR_URL = 'https://github.com/org/repo/pull/108';
@@ -179,6 +183,34 @@ export const makeSampleDiscussionResponse = (
   workspaceCwd: '/repo',
   fetchedAt: SAMPLE_NOW_SECONDS * 1000,
   discussion: makeSampleDiscussion(o),
+});
+
+export const makeSampleFileDiffResponse = (
+  fileOverrides: Partial<PrFileDiffData> = {},
+  envelopeOverrides: Partial<PrFileDiffResponse> = {},
+): PrFileDiffResponse => ({
+  v: 1,
+  workspaceCwd: '/repo',
+  prNumber: 108,
+  headSha: SAMPLE_HEAD_SHA,
+  fetchedAt: SAMPLE_NOW_SECONDS * 1000,
+  file: {
+    path: 'packages/web-shell/modified.ts',
+    status: 'modified',
+    additions: 2,
+    deletions: 1,
+    changes: 3,
+    patch: [
+      '@@ -10,4 +10,5 @@ export function demo() {',
+      ' const keep = true;',
+      '-const oldValue = 1;',
+      '+const newValue = 2;',
+      '+export const extra = 3;',
+    ].join('\n'),
+    blobUrl: `https://github.com/org/repo/blob/${SAMPLE_HEAD_SHA}/packages%2Fweb-shell%2Fmodified.ts`,
+    ...fileOverrides,
+  },
+  ...envelopeOverrides,
 });
 
 export function setControlValue(

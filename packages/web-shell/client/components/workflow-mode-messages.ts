@@ -29,6 +29,34 @@ const EN = {
   updateFailed: 'Failed to update Workflow mode',
   clickToTurnOff: 'Click to turn off.',
 };
+const JA = {
+  label: 'ワークフローモード',
+  menuDescription: '新しいタスクでワークフローの使用を許可する',
+  short: {
+    unbound: 'アクティブなセッションが必要',
+    updating: '更新中…',
+    syncing: '同期中…',
+    unknown: '状態は未確認',
+    onUnavailable: 'オン (現在は利用不可)',
+    unavailable: '現在利用できません',
+  },
+  details: 'ワークフローモードの詳細',
+  unbound: 'セッションを作成または再開して、利用可能か確認してください。',
+  updating: 'Workflow モードを更新中…',
+  syncing: 'Workflow モードを同期中…',
+  unknown: 'ワークフローモードを確認できませんでした。',
+  on: 'ワークフローモードはオンです。',
+  off: 'ワークフローモードはオフです。',
+  onUnavailable: 'ワークフローモードはオンですが、現在は利用できません。',
+  unavailable: 'ワークフローモードは現在利用できません。',
+  initializing: 'セッションはまだ初期化中です。',
+  workflowUnavailable: 'このセッションでは Workflow ツールを使用できません。',
+  unsupported: 'このセッションは Workflow モードをサポートしていません。',
+  nextTurn:
+    '変更は次の新しいターンから適用されます。現在のターンは中断されず、エフォートも変更されません。',
+  updateFailed: 'ワークフローモードを更新できませんでした',
+  clickToTurnOff: 'クリックしてオフにします。',
+};
 
 const ZH: typeof EN = {
   label: '工作流模式',
@@ -149,5 +177,6 @@ export function getWorkflowModeMessages(language: WebShellLanguage) {
   if (language === 'zh-CN') return ZH;
   if (language === 'ru') return RU;
   if (language === 'ar') return AR;
+  if (language === 'ja') return JA;
   return EN;
 }

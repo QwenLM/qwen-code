@@ -15,10 +15,12 @@ import {
   writeWorkspaceFilter,
 } from '../sidebar/SessionSortMenu';
 import { ManagedArchivedSessions } from './ManagedArchivedSessions';
+import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import {
   appendManagedArchivedWorkspaceOptions,
   buildManagedWorkspaceLabelMap,
   fetchManagedSessionCatalogOrSearch,
+  filterManagedArchivedSessions,
   filterManagedNavigationSessionsForQuery,
   matchesManagedSearchQuery,
   shouldHideManagedWorkspaces,
@@ -574,5 +576,422 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
       expect.objectContaining({ clientId: 'client-1' }),
     );
     expect(onRenamed).toHaveBeenCalledWith('m-1', 'Renamed From Daemon');
+  });
+
+  it('retains server hits (with or without snippet) in filterManagedArchivedSessions and folds NBSP/ideographic spaces', () => {
+    const sessions = [
+      makeSession('arch-body', 'Weekly Notes', 'ws-alpha', 'archived'),
+      makeSession('arch-nosnip', 'Opaque Title', 'ws-alpha', 'archived'),
+      makeSession('arch-cached', 'Unrelated Cache', 'ws-alpha', 'archived'),
+      makeSession('arch-beta', 'Release Log', 'ws-beta', 'archived'),
+    ];
+    const searchMatches = new Map<string, ManagedSessionSearchMatch>([
+      [
+        'arch-body',
+        { field: 'content', snippet: '…cirrus-veil-7 rollback note…' },
+      ],
+      ['arch-nosnip', { field: 'content' }],
+      ['arch-beta', { field: 'content' }],
+    ]);
+
+    // Without searchMatches, backward-compatible filtering drops content-only hits.
+    expect(
+      filterManagedArchivedSessions(sessions, {
+        searchQuery: 'cirrus-veil-7',
+        workspaceFilter: 'all',
+      }),
+    ).toEqual([]);
+
+    // Server hits (including omitted snippet) survive while cached rows still match locally.
+    expect(
+      filterManagedArchivedSessions(sessions, {
+        searchQuery: 'cirrus-veil-7',
+        workspaceFilter: 'all',
+        searchMatches,
+      }).map((s) => s.sessionId),
+    ).toEqual(['arch-body', 'arch-nosnip', 'arch-beta']);
+    expect(
+      filterManagedArchivedSessions(sessions, {
+        searchQuery: 'cirrus-veil-7',
+        workspaceFilter: 'managed:ws-alpha',
+        searchMatches,
+      }).map((s) => s.sessionId),
+    ).toEqual(['arch-body', 'arch-nosnip']);
+    expect(
+      filterManagedArchivedSessions(sessions, {
+        searchQuery: 'cirrus-veil-7',
+        workspaceFilter: '/tmp/local-daemon',
+        searchMatches,
+      }),
+    ).toEqual([]);
+
+    // Symmetric NBSP and U+3000 whitespace folding on matchesManagedSearchQuery.
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's1', title: 'Ops', snippet: '…deploy\u00A0canary…' },
+        'deploy canary',
+      ),
+    ).toBe(true);
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's1', title: 'Ops', snippet: '…deploy canary…' },
+        'deploy\u00A0canary',
+      ),
+    ).toBe(true);
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's2', title: 'Rel', snippet: '…发布\u3000清单已完成…' },
+        '发布 清单',
+      ),
+    ).toBe(true);
+  });
+
+  it('matches ISTANBUL and dotted İ case-insensitively independent of Turkish locale folding', () => {
+    vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(
+      function (this: string) {
+        return this.replace(/I/g, 'ı')
+          .replace(/\u0130/g, 'i')
+          .toLowerCase();
+      },
+    );
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's', title: 'ISTANBUL plan' },
+        'istanbul',
+      ),
+    ).toBe(true);
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's', title: 'İstanbul plan' },
+        'istanbul',
+      ),
+    ).toBe(true);
+    const cached = makeSession(
+      'arch-tr',
+      'ISTANBUL rollout',
+      'ws-alpha',
+      'archived',
+    );
+    expect(
+      filterManagedArchivedSessions([cached], {
+        searchQuery: 'istanbul',
+        workspaceFilter: 'all',
+      }).map((s) => s.sessionId),
+    ).toEqual(['arch-tr']);
+  });
+
+  it('folds dotted capital I to plain i like the server simple case fold', () => {
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's', title: 'İstanbul plan' },
+        'istanbul',
+      ),
+    ).toBe(true);
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's', title: 'Notes', snippet: 'İstanbul rollout' },
+        'istanbul',
+      ),
+    ).toBe(true);
+  });
+
+  it('falls back seamlessly on HTTP 404 with real createJavaManagedAgentProvider in ManagedArchivedSessions', async () => {
+    vi.useFakeTimers();
+    const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const makeJavaArchived = (
+      sessionId: string,
+      title: string,
+      workspaceId: string,
+    ) => ({
+      sessionId,
+      title,
+      agentId: 'qwen-code',
+      status: 'archived',
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_050_000,
+      lastSequence: 2,
+      workspace: {
+        workspaceId,
+        cwdRelative: '.',
+        contextRevision: 1,
+        state: 'ready',
+      },
+      capabilities: {
+        actions: false,
+        artifacts: false,
+        tasks: false,
+        workspaceTurns: true,
+      },
+    });
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input.toString(),
+        );
+        const body = init?.body
+          ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+          : {};
+        requests.push({ path: url.pathname, body });
+
+        if (url.pathname.endsWith('/sessions/search')) {
+          return json(
+            { error: { code: 'not_found', message: 'Route not found' } },
+            404,
+          );
+        }
+        if (url.pathname.endsWith('/sessions/query')) {
+          if (!body.titleQuery) {
+            return json({
+              data: [makeJavaArchived('u-1', 'Recent Archive', 'ws-alpha')],
+              hasMore: false,
+            });
+          }
+          if (!body.cursor) {
+            return json({
+              data: [makeJavaArchived('a-1', 'Legacy Audit Alpha', 'ws-alpha')],
+              hasMore: true,
+              nextCursor: 'p2',
+            });
+          }
+          return json({
+            data: [makeJavaArchived('b-2', 'Legacy Audit Beta', 'ws-beta')],
+            hasMore: true,
+            nextCursor: 'p3',
+          });
+        }
+        throw new Error(`Unexpected path: ${url.pathname}`);
+      },
+    );
+
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'http://legacy-managed.test',
+      fetch: fetchMock as typeof fetch,
+    });
+    const onStatusChange = vi.fn();
+
+    const renderArchived = async (
+      searchQuery: string,
+      workspaceFilter: string,
+    ) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ManagedArchivedSessions
+              provider={provider}
+              clientId="c1"
+              active={false}
+              searchQuery={searchQuery}
+              workspaceFilter={workspaceFilter}
+              onSelectSession={vi.fn()}
+              renderSessionActions={() => null}
+              onSessionsChange={vi.fn()}
+              onStatusChange={onStatusChange}
+            />
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+      });
+    };
+
+    try {
+      await renderArchived('', 'all');
+      expect(container.textContent).toContain('Recent Archive');
+
+      await renderArchived('Legacy Audit', 'managed:ws-beta');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+
+      expect(container.textContent).toContain('Legacy Audit Beta');
+      expect(container.textContent).not.toContain('Legacy Audit Alpha');
+      expect(
+        container.querySelector('[data-managed-search-snippet]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-managed-search-truncated]'),
+      ).toBeTruthy();
+      expect(
+        container.querySelector('[aria-label="Load more Archived"]'),
+      ).toBeNull();
+      expect(onStatusChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          matchedCount: 1,
+          loading: false,
+          error: false,
+        }),
+      );
+
+      // Verify /sessions/search was attempted once with archived + workspaceId,
+      // then fell back to /sessions/query with archiveState: 'archived'.
+      const searchCalls = requests.filter((r) =>
+        r.path.endsWith('/sessions/search'),
+      );
+      expect(searchCalls).toEqual([
+        {
+          path: '/api/agent/web-shell/v1/sessions/search',
+          body: {
+            query: 'Legacy Audit',
+            archiveState: 'archived',
+            workspaceId: 'ws-beta',
+            limit: 50,
+          },
+        },
+      ]);
+
+      // Subsequent workspace switch skips /sessions/search (cached 404) and hits immediately.
+      await renderArchived('Legacy Audit', 'managed:ws-alpha');
+      expect(
+        requests.filter((r) => r.path.endsWith('/sessions/search')),
+      ).toHaveLength(1);
+      expect(container.textContent).toContain('Legacy Audit Alpha');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('forwards managed workspaceId immediately on workspace switch and suppresses search for local workspaces', async () => {
+    vi.useFakeTimers();
+    const listSessions = vi.fn().mockResolvedValue({
+      sessions: [makeSession('u-1', 'Base', 'ws-alpha', 'archived')],
+      nextCursor: 'u-p2',
+    });
+    const searchSessions =
+      vi.fn<NonNullable<ManagedAgentProvider['searchSessions']>>();
+    let resolveAll!: (value: { hits: []; truncated: boolean }) => void;
+    searchSessions
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveAll = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        hits: [
+          {
+            session: makeSession('b-hit', 'Unrelated', 'ws-beta', 'archived'),
+            match: {
+              field: 'content',
+              snippet: 'scoped needle beta',
+              matchStart: 7,
+              matchEnd: 13,
+            },
+          },
+        ],
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        hits: [
+          {
+            session: makeSession('a-hit', 'Unrelated', 'ws-alpha', 'archived'),
+            match: {
+              field: 'content',
+              snippet: 'scoped needle alpha',
+              matchStart: 7,
+              matchEnd: 13,
+            },
+          },
+        ],
+        truncated: false,
+      });
+    const contentProvider = {
+      listSessions,
+      searchSessions,
+    } as unknown as ManagedAgentProvider;
+    const onStatusChange = vi.fn();
+    const mountArchived = async (
+      prov: ManagedAgentProvider,
+      searchQuery: string,
+      workspaceFilter: string,
+    ) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ManagedArchivedSessions
+              provider={prov}
+              clientId="c1"
+              active={false}
+              searchQuery={searchQuery}
+              workspaceFilter={workspaceFilter}
+              onSelectSession={vi.fn()}
+              renderSessionActions={() => null}
+              onSessionsChange={vi.fn()}
+              onStatusChange={onStatusChange}
+            />
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+      });
+    };
+
+    try {
+      await mountArchived(contentProvider, 'needle', 'all');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(searchSessions).toHaveBeenCalledTimes(1);
+      const allSignal = searchSessions.mock.calls[0]?.[0].signal;
+
+      // Switching to managed:<wsId> without changing query fires immediately & aborts prior call.
+      await mountArchived(contentProvider, 'needle', 'managed:ws-beta');
+      expect(allSignal?.aborted).toBe(true);
+      expect(searchSessions).toHaveBeenCalledTimes(2);
+      expect(searchSessions).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          query: 'needle',
+          archiveState: 'archived',
+          workspaceId: 'ws-beta',
+          limit: 50,
+        }),
+      );
+      await act(async () => resolveAll({ hits: [], truncated: true }));
+      expect(
+        container.querySelector('[data-managed-search-snippet] mark')
+          ?.textContent,
+      ).toBe('needle');
+      expect(
+        container.querySelector('[data-managed-search-truncated]'),
+      ).toBeNull();
+
+      // Local Daemon workspace filter sends 0 Managed search calls and suppresses Load more.
+      await mountArchived(contentProvider, 'needle', '/tmp/local-daemon');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(searchSessions).toHaveBeenCalledTimes(2);
+      expect(
+        container.querySelector('[aria-label="Load more Archived"]'),
+      ).toBeNull();
+      expect(onStatusChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ matchedCount: 0, loading: false }),
+      );
+
+      // Returning to a managed workspace re-queries immediately without 300ms wait.
+      await mountArchived(contentProvider, 'needle', 'managed:ws-alpha');
+      expect(searchSessions).toHaveBeenCalledTimes(3);
+      expect(searchSessions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ workspaceId: 'ws-alpha' }),
+      );
+
+      // Legacy titleSearch-only provider suppresses server titleQuery under local workspaces.
+      listSessions.mockClear();
+      const legacyTitleOnly = {
+        listSessions,
+        titleSearch: true,
+      } as unknown as ManagedAgentProvider;
+      await mountArchived(legacyTitleOnly, 'secret-local', '/tmp/local-daemon');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(listSessions).toHaveBeenCalledTimes(1);
+      expect(listSessions.mock.calls[0]?.[0]).not.toHaveProperty('titleQuery');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

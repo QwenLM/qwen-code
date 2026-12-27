@@ -315,7 +315,9 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
 
     await manager.discoverAllMcpTools(sessionConfig);
 
-    expect([...manager.getEventsClients().keys()]).toEqual(['pooled-events']);
+    expect([...manager.getEventsClients()]).toEqual([
+      ['pooled-events', expect.objectContaining({ connected: true })],
+    ]);
   });
 
   it('isolates pooled instructions per session when Session A enables and Session B disables/excludes', async () => {
@@ -489,6 +491,7 @@ describe('McpClientManager pool mode getServerInstructions()', () => {
       promptsSnapshot: [],
       resourcesSnapshot: [],
       updateConfig: vi.fn(),
+      project: vi.fn(),
       on: vi.fn(),
       off: vi.fn(),
       release: vi.fn(),

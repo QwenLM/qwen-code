@@ -7,6 +7,118 @@
 // Portuguese translations for Qwen Code CLI (pt-BR)
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'Falha no envio da mídia. Nenhuma solicitação de geração de vídeo foi enviada.',
+  'Video submission timed out.':
+    'O tempo limite para o envio do vídeo foi excedido.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Resposta JSON inválida. Verifique a URL base e o protocolo de vídeo.',
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    'Cota ou saldo do serviço de vídeo esgotado. Verifique seus créditos e o faturamento.',
+  'Reopen this session to resume tracking.':
+    'Reabra a sessão para retomar o acompanhamento.',
+  'Reopen this session to resume downloading.':
+    'Reabra a sessão para retomar o download.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    'Resposta de status de vídeo inválida. Verifique a URL base e o protocolo de vídeo e reabra a sessão.',
+  'Video task {{taskId}} completed.': 'Tarefa de vídeo {{taskId}} concluída.',
+  'Video task {{taskId}} partially completed.':
+    'Tarefa de vídeo {{taskId}} parcialmente concluída.',
+  'Video task {{taskId}} failed.': 'Falha na tarefa de vídeo {{taskId}}.',
+  'Browse files with /artifacts.': 'Veja os arquivos com /artifacts.',
+  'Video file': 'Arquivo de vídeo',
+  'Last frame': 'Último quadro',
+  'No failed video download to retry.':
+    'Não há downloads de vídeo com falha para tentar novamente.',
+  'Video download retry started.': 'Download do vídeo reiniciado.',
+  'Could not retry the video download.':
+    'Não foi possível tentar baixar o vídeo novamente.',
+  'No background tasks.': 'Nenhuma tarefa em segundo plano.',
+  'Background tasks ({{count}} total)':
+    'Tarefas em segundo plano ({{count}} no total)',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'Dica: no campo vazio, pressione ↓ para selecionar as tarefas no rodapé e Enter para ver detalhes e o progresso em tempo real.',
+  videos: 'vídeos',
+  'text to video': 'texto para vídeo',
+  'frames to video': 'quadros para vídeo',
+  'reference to video': 'referência para vídeo',
+  'video editing': 'edição de vídeo',
+  'video extension': 'extensão de vídeo',
+  submitting: 'enviando',
+  submission_unknown: 'envio não confirmado',
+  queued: 'na fila',
+  running: 'em execução',
+  downloading: 'baixando',
+  download_failed: 'falha no download',
+  publishing: 'publicando',
+  partial: 'parcialmente concluída',
+  completed: 'concluída',
+  failed: 'falhou',
+  unavailable: 'indisponível',
+  paused: 'em pausa',
+  pending: 'pendente',
+  saved: 'salvo',
+  registered: 'registrado',
+  '1 task done': '1 tarefa concluída',
+  '{{count}} tasks done': '{{count}} tarefas concluídas',
+  'Video generation failed or was canceled.':
+    'A geração do vídeo falhou ou foi cancelada.',
+  'Remote video task is no longer available.':
+    'A tarefa de vídeo remota não está mais disponível.',
+  'Video saved. Last frame unavailable.':
+    'Vídeo salvo. Último quadro indisponível.',
+  'Last frame saved. Video unavailable.':
+    'Último quadro salvo. Vídeo indisponível.',
+  'Some generated files could not be downloaded.':
+    'Não foi possível baixar alguns arquivos gerados.',
+  'Video task tracking paused. Reopen this session to retry.':
+    'Acompanhamento de vídeo pausado. Reabra a sessão para tentar novamente.',
+  'Restore the original video route and credentials to resume.':
+    'Restaure a configuração de vídeo e as credenciais originais para continuar.',
+  'Restore video service authorization to resume.':
+    'Restaure a autorização do serviço de vídeo para continuar.',
+  'Status temporarily unavailable. Retrying.':
+    'Status temporariamente indisponível. Tentando novamente.',
+  'File saved. Reopen this session to retry artifact registration.':
+    'Arquivo salvo. Reabra a sessão para tentar registrar o artefato novamente.',
+  'Saved output is missing or has changed.':
+    'O arquivo salvo está ausente ou foi alterado.',
+  'File saved. Retrying artifact registration.':
+    'Arquivo salvo. Tentando registrar o artefato novamente.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    'Envio não confirmado. O provedor não retornou o ID da tarefa. O acompanhamento em segundo plano está inativo. Consulte o provedor antes de reenviar.',
+  Artifacts: 'Artefatos',
+  'Browse files produced across workspace sessions':
+    'Explorar arquivos gerados nas sessões deste espaço de trabalho',
+  'Current session': 'Sessão atual',
+  'Previous sessions': 'Sessões anteriores',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ Selecionar · Enter Abrir · Espaço Prévia · Esc Fechar',
+  '↑↓ Select · Enter Open · Esc Back':
+    '↑↓ Selecionar · Enter Abrir · Esc Voltar',
+  'Esc Back': 'Esc Voltar',
+  'Loading artifacts…': 'Carregando artefatos…',
+  'No matching artifacts': 'Nenhum artefato correspondente',
+  'No artifacts in this workspace': 'Nenhum artefato neste espaço de trabalho',
+  'Some sessions could not be read.': 'Não foi possível ler algumas sessões.',
+  'Artifacts are unavailable in this workspace.':
+    'Os artefatos não estão disponíveis neste espaço de trabalho.',
+  'File changed or unavailable. Check the original path and file type.':
+    'Arquivo alterado ou indisponível. Verifique o caminho original e o tipo de arquivo.',
+  'Opening files requires a local desktop.':
+    'Para abrir arquivos, é necessário um ambiente gráfico local.',
+  'Could not open this file. Check the path and default application.':
+    'Não foi possível abrir o arquivo. Verifique o caminho e o aplicativo padrão.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'Prévia de PNG indisponível. Pressione Esc e depois Enter para abrir localmente.',
+  'toolDisplayName.VideoGen': 'Geração de vídeo',
+  Usage: 'Uso',
+  Account: 'Conta',
+  'Subscription plan': 'Plano de assinatura',
+  'Remaining credits': 'Créditos restantes',
+  'Credits exhausted': 'Créditos esgotados',
+  'Estimated weekly reset': 'Renovação semanal prevista',
+  'Weekly reset': 'Renovação semanal',
   user: 'usuário',
   assistant: 'assistente',
   thinking: 'raciocínio',
@@ -239,6 +351,8 @@ export default {
     'Não é possível retroceder para um turno que foi compactado. Tente um turno mais recente.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Não é possível retroceder a conversa para este turno: ele não corresponde mais ao histórico do modelo (por exemplo, após uma nova tentativa). Tente um turno mais recente.',
+  '{{count}} file changed': '{{count}} arquivo alterado',
+  '{{count}} files changed': '{{count}} arquivos alterados',
   'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
     'Não é possível restaurar {{files}} com segurança. Os arquivos foram alterados ou o histórico está incompleto.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
@@ -1805,6 +1919,8 @@ export default {
   'Context Usage': 'Uso do Contexto',
   '% used': '% usado',
   '% context used': '% contexto usado',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'O texto da área de transferência excede o limite de {{limit}} MiB. Tente colar menos texto.',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'Contexto excede o limite! Use /compress ou /clear para reduzir.',
   'No API response yet. Send a message to see actual usage.':
@@ -1927,8 +2043,10 @@ export default {
     '(Use ↑ ↓ para navegar, Enter para selecionar, Ctrl+C para sair)\n',
   'Switch to plan mode or exit plan mode':
     'Alternar para o modo de planejamento ou sair do modo de planejamento',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Define a intensidade de raciocínio dos modelos compatíveis ({{tiers}}); mapeada e limitada por provedor.',
+  'Set the reasoning effort for the current model.':
+    'Defina a intensidade do raciocínio do modelo atual.',
+  'The current model does not expose reasoning effort tiers.':
+    'O modelo atual não permite selecionar o nível de raciocínio.',
   'Exited plan mode. Previous approval mode restored.':
     'Modo de planejamento encerrado. Modo de aprovação anterior restaurado.',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':

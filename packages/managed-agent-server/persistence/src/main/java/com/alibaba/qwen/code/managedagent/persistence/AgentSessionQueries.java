@@ -269,6 +269,8 @@ final class AgentSessionQueries {
         arguments.add(tenantId);
         arguments.add(actorId);
         arguments.add(actorId);
+        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
+                jdbc, tenantId, actorId, arguments, "ma_session.workspace_storage_id");
         String archiveClause = switch (archiveState) {
             case "archived" -> " AND ma_session.status = 'ARCHIVED'";
             case "unarchived" -> " AND ma_session.status <> 'ARCHIVED'";
@@ -296,6 +298,7 @@ final class AgentSessionQueries {
                 jdbc.query(
                         AgentStoreRows.SESSION_LIST_SELECT_FROM
                                 + AgentStoreRows.AUTHORIZED_SESSION_WHERE
+                                + privateClause
                                 + archiveClause + titleClause + cursorClause
                                 + " ORDER BY ma_session.gmt_create DESC, ma_session.session_id DESC"
                                 + " LIMIT ?",
@@ -422,22 +425,24 @@ final class AgentSessionQueries {
         args.add(tenantId);
         args.addAll(sessionIds);
         Map<String, WebShellModelSelection> result = new HashMap<>();
-        jdbc.query("SELECT session_id, model_id, model_revision FROM ma_session WHERE tenant_id = ?"
+        jdbc.query("SELECT session_id, model_id, model_revision, reasoning_effort FROM ma_session WHERE tenant_id = ?"
                 + " AND session_id IN (" + AgentStoreRows.placeholders(sessionIds.size())
                 + ") AND session_kind = 'PUBLIC' AND workspace_id IS NOT NULL AND model_id IS NOT NULL",
                 row -> {
                     result.put(row.getString("session_id"), new WebShellModelSelection(
-                            row.getString("model_id"), row.getLong("model_revision")));
+                            row.getString("model_id"), row.getLong("model_revision"),
+                            row.getString("reasoning_effort")));
                 }, args.toArray());
         return result;
     }
 
     WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
             String promptId) {
-        var rows = jdbc.query("SELECT model_id, model_revision FROM ma_turn WHERE tenant_id = ?"
+        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort FROM ma_turn WHERE tenant_id = ?"
                 + " AND session_id = ? AND prompt_id = ?", (row, index) -> row.getString("model_id") == null
                         ? null : new WebShellModelSelection(row.getString("model_id"),
-                                row.getLong("model_revision")), tenantId, sessionId, promptId);
+                                row.getLong("model_revision"), row.getString("reasoning_effort")),
+                tenantId, sessionId, promptId);
         if (rows.size() != 1) {
             throw new ManagedAgentException(409, "turn_not_found", "The model snapshot Turn was not found");
         }
@@ -482,12 +487,12 @@ final class AgentSessionQueries {
                         + " s.workspace_id, s.tool_profile, s.parent_session_id, s.public_child_agents_version FROM ma_turn t JOIN ma_session s"
                         + " ON s.tenant_id=t.tenant_id AND s.session_id=t.session_id"
                         + " WHERE t.tenant_id=? AND t.session_id=? AND t.prompt_id=?", (row, index) -> {
-                    if (("qwen-code".equals(row.getString("agent_id"))
-                            ? row.getString("agent_definition_digest") != null
-                            : row.getString("agent_definition_digest") == null) || row.getString("workspace_id") == null
+                    if (!WorkspaceToolProfiles.hasAgentIdentity(
+                                    row.getString("agent_id"), row.getString("agent_definition_digest"))
+                            || row.getString("workspace_id") == null
                             || !(WorkspaceToolProfiles.isExternal(row.getString("tool_profile"))
-                                    ? "qwen-code".equals(row.getString("agent_id")) && row.getString("agent_definition_digest") == null
-                                            && row.getString("parent_session_id") == null && row.getInt("public_child_agents_version") == 0
+                                    ? row.getString("parent_session_id") == null
+                                            && row.getInt("public_child_agents_version") == 0
                                     : WorkspaceToolProfiles.FILES.equals(row.getString("tool_profile"))
                             || WorkspaceToolProfiles.FILES_V3.equals(row.getString("tool_profile"))
                             || WorkspaceToolProfiles.FILES_V4.equals(row.getString("tool_profile"))

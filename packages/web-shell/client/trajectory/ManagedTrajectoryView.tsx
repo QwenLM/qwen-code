@@ -205,6 +205,7 @@ export function ManagedTrajectoryView({
             toolTiming: toolTimingRef.current,
             modelStats: modelStatsRef.current,
             turnTimings: turnTimingsRef.current,
+            subagents: false,
             onStatsRead: handleStatsRead,
           },
         );

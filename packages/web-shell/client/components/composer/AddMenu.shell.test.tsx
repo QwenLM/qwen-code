@@ -170,6 +170,7 @@ describe('AddMenu shell mode', () => {
     for (const id of [
       'file',
       'reference-file',
+      'sessions',
       'extensions',
       'mcp',
       'skills',

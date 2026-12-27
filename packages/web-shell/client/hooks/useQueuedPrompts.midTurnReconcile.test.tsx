@@ -351,9 +351,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         new Error('network failed'),
       );
       await harness.render({ streamingState: 'idle' });
-      expect(harness.editor.setText).toHaveBeenCalledWith(
-        'retry this\nsummarize the log',
-      );
+      expect(harness.editor.setText).toHaveBeenCalledWith('retry this\n', {
+        prepend: true,
+      });
       expect(harness.editor.restoreImages).toHaveBeenCalledWith([image]);
       expect(harness.reportError).toHaveBeenCalled();
     } finally {
@@ -8545,6 +8545,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     const harness = createHarness();
     try {
       await harness.render({ streamingState: 'responding' });
+      harness.editor.getText.mockReturnValue('keep this');
       await act(async () => {
         harness
           .result()
@@ -8555,7 +8556,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       });
 
       expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
-      expect(harness.editor.setText).toHaveBeenCalledWith('keep this');
+      expect(harness.editor.setText).not.toHaveBeenCalled();
       expect(harness.editor.restoreImages).toHaveBeenCalledWith([
         { data: 'aW1n', media_type: 'image/png' },
       ]);
