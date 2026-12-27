@@ -209,7 +209,7 @@ describe('StatsMessage', () => {
         'en',
       );
       expect(container.textContent).toContain(
-        'Usage is unavailable for this session.',
+        'Stats are unavailable for this session.',
       );
       expect(container.textContent).not.toContain('0.0%');
       expect(container.textContent).not.toContain('No API calls');

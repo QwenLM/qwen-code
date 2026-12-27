@@ -559,7 +559,7 @@ export function StatsMessage({
   if (status.unavailable) {
     return (
       <div className={styles.panel}>
-        <div className={styles.secondary}>{t('tokenUsage.unavailable')}</div>
+        <div className={styles.secondary}>{t('stats.unavailable')}</div>
       </div>
     );
   }

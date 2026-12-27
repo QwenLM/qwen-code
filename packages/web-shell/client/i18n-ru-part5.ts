@@ -471,6 +471,7 @@ export const RU_PART5: Record<
   'stats.toolTime': 'Время инструментов',
   'stats.total': 'Всего',
   'stats.totalReviewed': 'Всего просмотренных предложений:',
+  'stats.unavailable': 'Статистика для этой сессии недоступна.',
   'contextUsage.refresh': 'Обновить',
   'contextUsage.remaining': 'Осталось',
   'contextUsage.advanced': 'Дополнительно · расход по категориям',
