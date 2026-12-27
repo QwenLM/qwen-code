@@ -22,6 +22,7 @@ import {
   isRecord,
   isSensitiveKey,
   redactSensitiveFields,
+  sliceTextPrefix,
   stringifyJson,
   stringifyRedactedJson,
 } from './utils.js';
@@ -140,9 +141,7 @@ export function createDaemonToolResultPreview(
       kind: 'shell_result',
       result: mapShellResultText(output, (value) => {
         if (value.length <= limit) return value;
-        const last = value.charCodeAt(limit - 1);
-        const end = last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit;
-        return detachString(value.slice(0, end));
+        return detachString(sliceTextPrefix(value, limit));
       }),
     };
   }
@@ -243,9 +242,11 @@ function detectTodoList(
       truncated = true;
       return;
     }
-    const content = detachString(rawContent.slice(0, remainingText));
+    const content = detachString(sliceTextPrefix(rawContent, remainingText));
     if (content.length < rawContent.length) truncated = true;
-    remainingText -= content.length;
+    // A cut pair can leave one unit unused. Later items must not fill that gap.
+    remainingText = Math.max(0, remainingText - rawContent.length);
+    if (!content) return;
     const meta = isRecord(entry['_meta']) ? entry['_meta'] : undefined;
     const qwenTodo =
       meta && isRecord(meta['qwenTodo']) ? meta['qwenTodo'] : undefined;
@@ -367,7 +368,7 @@ function allocateUniqueTodoId(
 ): string {
   for (let attempt = 1; ; attempt += 1) {
     const suffix = attempt === 1 ? '-s' : `-s${attempt}`;
-    const candidate = `${base.slice(0, MAX_TODO_ID_LENGTH - suffix.length)}${suffix}`;
+    const candidate = `${sliceTextPrefix(base, MAX_TODO_ID_LENGTH - suffix.length)}${suffix}`;
     if (!authoredIds.has(candidate) && !usedIds.has(candidate)) {
       return candidate;
     }
@@ -567,7 +568,7 @@ function detectMcpInvocation(
             : typeof value === 'string'
               ? value
               : stringifyCompactRedactedJson(value);
-          const trimmed = v.length > 60 ? `${v.slice(0, 60)}…` : v;
+          const trimmed = v.length > 60 ? `${sliceTextPrefix(v, 60)}…` : v;
           return `${key}=${trimmed}`;
         })[0];
       if (firstEntry) argsSummary = firstEntry;
@@ -748,7 +749,7 @@ function detectSearch(
         if (isRecord(item)) {
           return (
             getFirstString(item, ['path', 'file', 'name', 'title', 'text']) ??
-            stringifyJson(item).slice(0, 120)
+            sliceTextPrefix(stringifyJson(item), 120)
           );
         }
         return String(item);
@@ -852,7 +853,7 @@ function detectTabular(input: unknown): DaemonToolPreview | undefined {
           ? row.map((cell) =>
               typeof cell === 'string'
                 ? cell
-                : stringifyJson(cell).slice(0, 80),
+                : sliceTextPrefix(stringifyJson(cell), 80),
             )
           : [],
       );
@@ -878,7 +879,9 @@ function detectTabular(input: unknown): DaemonToolPreview | undefined {
       const r = row as Record<string, unknown>;
       return columns.map((col) => {
         const v = r[col];
-        return typeof v === 'string' ? v : stringifyJson(v).slice(0, 80);
+        return typeof v === 'string'
+          ? v
+          : sliceTextPrefix(stringifyJson(v), 80);
       });
     });
     return {

@@ -1136,9 +1136,14 @@ export interface DaemonTranscriptBlockBase {
   updatedAt: number;
 }
 
-export interface DaemonTextTranscriptBlock extends DaemonTranscriptBlockBase {
-  kind: 'user' | 'assistant' | 'thought';
+interface DaemonBoundedTextBlock extends DaemonTranscriptBlockBase {
   text: string;
+  /** The reducer clipped this text. Persist the flag so restored streams stop at the marker. */
+  textTruncated?: true;
+}
+
+export interface DaemonTextTranscriptBlock extends DaemonBoundedTextBlock {
+  kind: 'user' | 'assistant' | 'thought';
   /** Images attached to this user message (base64 data URIs). */
   images?: Array<{
     data: string;
@@ -1236,9 +1241,8 @@ export interface DaemonToolTranscriptBlock extends DaemonTranscriptBlockBase {
   parentBlockId?: string;
 }
 
-export interface DaemonShellTranscriptBlock extends DaemonTranscriptBlockBase {
+export interface DaemonShellTranscriptBlock extends DaemonBoundedTextBlock {
   kind: 'shell';
-  text: string;
   stream?: 'stdout' | 'stderr';
 }
 
@@ -1249,10 +1253,8 @@ export type DaemonUserShellStatus =
   | 'aborted'
   | 'timed_out';
 
-export interface DaemonUserShellTranscriptBlock
-  extends DaemonTranscriptBlockBase {
+export interface DaemonUserShellTranscriptBlock extends DaemonBoundedTextBlock {
   kind: 'user_shell';
-  text: string;
   command: string;
   cwd?: string;
   stream?: 'stdout' | 'stderr';
@@ -1286,9 +1288,8 @@ export interface DaemonPermissionTranscriptBlock
   resolved?: string;
 }
 
-export interface DaemonStatusTranscriptBlock extends DaemonTranscriptBlockBase {
+export interface DaemonStatusTranscriptBlock extends DaemonBoundedTextBlock {
   kind: 'status' | 'error' | 'debug';
-  text: string;
   code?: string;
   promptId?: string;
   errorKind?: DaemonErrorKind;

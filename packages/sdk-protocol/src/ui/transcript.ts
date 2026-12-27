@@ -83,9 +83,6 @@ export function isTrimmedPermissionBlockId(
 }
 const MAX_TEXT_BLOCK_LENGTH = 100_000;
 const TEXT_TRUNCATED_SUFFIX = '\n[truncated]\n';
-// A surrogate-safe cut can leave one code unit free. Track the cut across
-// copy-on-write clones without interpreting a literal marker as metadata.
-const TEXT_TRUNCATED = Symbol('textTruncated');
 const MAX_PENDING_TOOL_NAMES = 256;
 const MAX_CLONE_DEPTH = 16;
 const truncationCallbacks = new WeakMap<
@@ -1943,16 +1940,15 @@ function appendUserShellText(
   block: DaemonUserShellTranscriptBlock,
   text: string,
 ): void {
-  const bytesBefore = estimateBlockBytes(block);
-  const textBefore = block.text;
-  if (block.text.length + text.length > MAX_TEXT_BLOCK_LENGTH) {
+  if (
+    block.text.length + text.length > MAX_TEXT_BLOCK_LENGTH &&
+    !block.truncated
+  ) {
+    const bytesBefore = estimateBlockBytes(block);
     block.truncated = true;
+    state.retainedBytes += estimateBlockBytes(block) - bytesBefore;
   }
   appendBoundedText(state, block, text);
-  state.retainedBytes +=
-    estimateBlockBytes(block) -
-    bytesBefore -
-    (block.text.length - textBefore.length) * 2;
 }
 
 function appendUserShellBlock(
@@ -3103,20 +3099,23 @@ function appendBoundedText(
     | DaemonUserShellTranscriptBlock,
   text: string,
 ): void {
-  const previousLength = block.text.length;
-  if (previousLength >= MAX_TEXT_BLOCK_LENGTH || TEXT_TRUNCATED in block) {
+  if (block.text.length >= MAX_TEXT_BLOCK_LENGTH || block.textTruncated) {
     if (text) reportTextTruncation(state, block.id, block.sourceRecordIds);
     return;
   }
-  if (previousLength + text.length <= MAX_TEXT_BLOCK_LENGTH) {
+  if (block.text.length + text.length <= MAX_TEXT_BLOCK_LENGTH) {
     block.text += text;
-  } else {
-    Object.assign(
-      block,
-      truncateText(state, block.id, block.sourceRecordIds, block.text + text),
-    );
+    state.retainedBytes += text.length * 2;
+    return;
   }
-  state.retainedBytes += (block.text.length - previousLength) * 2;
+
+  // The cut adds a persisted flag as well as changing the text length.
+  const bytesBefore = estimateBlockBytes(block);
+  Object.assign(
+    block,
+    truncateText(state, block.id, block.sourceRecordIds, block.text + text),
+  );
+  state.retainedBytes += estimateBlockBytes(block) - bytesBefore;
 }
 
 function truncateTextAtLimit(text: string): string {
@@ -3135,10 +3134,10 @@ function truncateText(
   blockId: string,
   sourceRecordIds: readonly string[] | undefined,
   text: string,
-): { text: string; [TEXT_TRUNCATED]?: true } {
+): { text: string; textTruncated?: true } {
   if (text.length <= MAX_TEXT_BLOCK_LENGTH) return { text };
   reportTextTruncation(state, blockId, sourceRecordIds);
-  return { text: truncateTextAtLimit(text), [TEXT_TRUNCATED]: true };
+  return { text: truncateTextAtLimit(text), textTruncated: true };
 }
 
 function reportTextTruncation(
