@@ -5,6 +5,7 @@ import {
   type SidebarSheetAction,
 } from '../../sidebar-core/SidebarActionSheet';
 import { ManagedSheetContext } from './ManagedStandaloneSidebar';
+import { useManagedGitMenu } from './use-managed-git-menu';
 import { useI18n } from '../../i18n';
 import { SessionMenuTrigger } from '../../sidebar-core/SessionActions';
 import { Button } from '../ui/button';
@@ -80,7 +81,7 @@ export function ManagedSessionActions({
   onRefreshPrs?: () => void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const gitMenuHandoff = useRef(false);
+  const gitMenu = useManagedGitMenu();
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
   const canManage = Object.entries(session.capabilities).some(
@@ -211,12 +212,7 @@ export function ManagedSessionActions({
       <DropdownMenuContent
         align="end"
         className={onExport ? 'w-72 max-w-[calc(100vw-1rem)]' : undefined}
-        onCloseAutoFocus={(event) => {
-          if (gitMenuHandoff.current) {
-            event.preventDefault();
-            gitMenuHandoff.current = false;
-          }
-        }}
+        {...(onGit && gitMenu.menuProps)}
       >
         {onRename && (
           <DropdownMenuItem disabled={disabled} onSelect={onRename}>
@@ -231,7 +227,7 @@ export function ManagedSessionActions({
         {onGit && (
           <DropdownMenuItem
             onSelect={() => {
-              gitMenuHandoff.current = true;
+              gitMenu.beginHandoff();
               onGit(triggerRef.current);
             }}
           >

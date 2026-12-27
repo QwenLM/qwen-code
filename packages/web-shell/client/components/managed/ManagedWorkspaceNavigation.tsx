@@ -40,6 +40,7 @@ import {
   DropdownMenuItem,
 } from '../ui/dropdown-menu';
 import type { Locator } from './managed-workspace-git';
+import { useManagedGitMenu } from './use-managed-git-menu';
 
 export type ManagedGitTarget = Locator | { credentialsFor: string };
 
@@ -327,7 +328,7 @@ function ManagedWorkspaceGroup({
 }) {
   const { t } = useI18n();
   const gitTrigger = useRef<HTMLButtonElement>(null);
-  const gitMenuHandoff = useRef(false);
+  const gitMenu = useManagedGitMenu();
   const workerCopy = useWorkerWorkspaceMessages();
   const containsSelection = sessions.some(
     (item) => item.sessionId === sessionId,
@@ -418,17 +419,12 @@ function ManagedWorkspaceGroup({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
                   align="end"
-                  className="w-56 max-w-[calc(100vw-1rem)]"
-                  onCloseAutoFocus={(event) => {
-                    if (gitMenuHandoff.current) {
-                      event.preventDefault();
-                      gitMenuHandoff.current = false;
-                    }
-                  }}
+                  className="w-max max-w-[calc(100vw-1rem)]"
+                  {...gitMenu.menuProps}
                 >
                   <DropdownMenuItem
                     onSelect={() => {
-                      gitMenuHandoff.current = true;
+                      gitMenu.beginHandoff();
                       onOpenGit(
                         {
                           workspaceId,
@@ -442,7 +438,7 @@ function ManagedWorkspaceGroup({
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onSelect={() => {
-                      gitMenuHandoff.current = true;
+                      gitMenu.beginHandoff();
                       onOpenGit(
                         { credentialsFor: workspaceId },
                         gitTrigger.current,

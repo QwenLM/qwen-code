@@ -13,30 +13,6 @@ import { I18nProvider } from '../../i18n';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 
-vi.mock('./ManagedWorkspaceGitDialog', () => ({
-  ManagedWorkspaceGitDialog: ({
-    locator,
-    onClose,
-  }: {
-    locator: unknown;
-    onClose: () => void;
-  }) => (
-    <button
-      type="button"
-      role="dialog"
-      data-locator={JSON.stringify(locator)}
-      onClick={onClose}
-    >
-      close
-    </button>
-  ),
-}));
-vi.mock('./ManagedGitCredentialsDialog', () => ({
-  ManagedGitCredentialsDialog: ({ workspaceId }: { workspaceId: string }) => (
-    <div role="dialog" data-credentials={workspaceId} />
-  ),
-}));
-
 describe('useManagedGitDialog lifecycle', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -44,7 +20,7 @@ describe('useManagedGitDialog lifecycle', () => {
   const makeProvider = () =>
     ({
       workspaceGit: {
-        readWorkspaceGit: vi.fn(),
+        readWorkspaceGit: vi.fn().mockRejectedValue(new Error('Unavailable')),
         getWorkspaceGitHubCredentialStatus: vi.fn(),
         setWorkspaceGitHubCredential: vi.fn(),
       },
@@ -70,12 +46,7 @@ describe('useManagedGitDialog lifecycle', () => {
         <button
           type="button"
           id="menu-trigger"
-          onClick={() =>
-            openGit?.(
-              { sessionId: 's1' },
-              document.getElementById('menu-trigger'),
-            )
-          }
+          onClick={(event) => openGit?.({ sessionId }, event.currentTarget)}
         >
           menu
         </button>
@@ -107,18 +78,21 @@ describe('useManagedGitDialog lifecycle', () => {
     const trigger =
       container.querySelector<HTMLButtonElement>('#menu-trigger')!;
     await act(async () => trigger.click());
-    const dialog = container.querySelector<HTMLElement>('[role=dialog]')!;
-    expect(dialog.getAttribute('data-locator')).toBe('{"sessionId":"s1"}');
-
-    await act(async () => dialog.click());
-    expect(container.querySelector('[role=dialog]')).toBeNull();
+    const dialog = document.querySelector<HTMLElement>('[role=dialog]')!;
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await act(async () =>
+      dialog
+        .querySelector<HTMLButtonElement>('[data-slot=dialog-close]')!
+        .click(),
+    );
+    expect(dialog.isConnected).toBe(false);
     await act(async () => {
-      await new Promise(requestAnimationFrame);
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(document.activeElement).toBe(trigger);
 
     await act(async () => trigger.click());
-    expect(container.querySelector('[role=dialog]')).toBeTruthy();
+    expect(document.querySelector('[role=dialog]')).toBeTruthy();
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -126,6 +100,6 @@ describe('useManagedGitDialog lifecycle', () => {
         </I18nProvider>,
       );
     });
-    expect(container.querySelector('[role=dialog]')).toBeNull();
+    expect(document.querySelector('[role=dialog]')).toBeNull();
   });
 });

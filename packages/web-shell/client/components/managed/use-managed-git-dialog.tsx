@@ -4,8 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
-import { isFocusUnclaimed } from '../../utils/dom';
+import { useEffect, useState, type RefObject } from 'react';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
 import type { ManagedAgentProvider } from './managed-agent-provider';
@@ -25,28 +24,17 @@ export function useManagedGitDialog({
   const [gitDialog, setGitDialog] = useState<{
     provider: ManagedAgentProvider;
     target: ManagedGitTarget;
-    trigger: HTMLButtonElement | null;
+    triggerRef: RefObject<HTMLButtonElement | null>;
   }>();
   const client = provider.workspaceGit;
   const openGit =
     interactive && client
       ? (target: ManagedGitTarget, trigger: HTMLButtonElement | null) =>
-          setGitDialog({ provider, target, trigger })
+          setGitDialog({ provider, target, triggerRef: { current: trigger } })
       : undefined;
 
   function closeGit() {
-    const trigger = gitDialog?.trigger;
     setGitDialog(undefined);
-    if (!trigger) return;
-    requestAnimationFrame(() => {
-      if (
-        trigger.isConnected &&
-        !trigger.matches(':disabled') &&
-        isFocusUnclaimed(trigger.getRootNode())
-      ) {
-        trigger.focus({ preventScroll: true });
-      }
-    });
   }
 
   useEffect(
@@ -60,12 +48,14 @@ export function useManagedGitDialog({
         <ManagedGitCredentialsDialog
           client={client}
           workspaceId={gitDialog.target.credentialsFor}
+          modalRestoreFocusRef={gitDialog.triggerRef}
           onClose={closeGit}
         />
       ) : (
         <ManagedWorkspaceGitDialog
           client={client}
           locator={gitDialog.target}
+          modalRestoreFocusRef={gitDialog.triggerRef}
           onClose={closeGit}
         />
       )

@@ -160,7 +160,7 @@ it.each(['workspace', 'session', 'credentials', 'claimed', 'unsupported'])(
       const other = slot.appendChild(document.createElement('button'));
       if (kind === 'claimed') other.focus();
       await act(async () => {
-        await new Promise(requestAnimationFrame);
+        await new Promise((resolve) => setTimeout(resolve, 0));
       });
       expect(
         document.activeElement === (kind === 'claimed' ? other : trigger),
