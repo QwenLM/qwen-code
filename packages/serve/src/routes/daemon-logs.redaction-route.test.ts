@@ -637,6 +637,7 @@ describe('daemon log route redaction matrix', () => {
       String.raw`headers=\"Cookie: a=1 session=routeEscapedWrapperDenseSecret\" status=200`,
       String.raw`detail="line1\nCookie: a=1 foo=routeEscapedNewlineDenseUnknownSecret"`,
       String.raw`warn: unexpected token \" in json, password=\"routeDelimiterPasswordSecret,tail\" len=3`,
+      String.raw`warn: unexpected token \" in json, password=\"routeEmbeddedKeySecret \"token\":x\"`,
     ];
     await fs.writeFile(
       logPath,
@@ -668,6 +669,7 @@ describe('daemon log route redaction matrix', () => {
       'routeEscapedWrapperDenseSecret',
       'routeEscapedNewlineDenseUnknownSecret',
       'routeDelimiterPasswordSecret',
+      'routeEmbeddedKeySecret',
     ]) {
       expect(combined).not.toContain(secret);
       const probe = await fetch(

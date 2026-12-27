@@ -1444,6 +1444,34 @@ describe('daemon log redaction escape boundaries', () => {
         String.raw`{\"msg\":\"x token:\" more,\"password\":\"fakeOpenerSiblingSecret\"}`,
         'fakeOpenerSiblingSecret',
       ],
+      [
+        String.raw`warn: unexpected token \" in json, password=\"embeddedKeyTokenSecret \"token\":x\"`,
+        'embeddedKeyTokenSecret',
+      ],
+      [
+        String.raw`warn: bad escape \" here; token=\"embeddedKeyFooSecret \"foo\":x\"`,
+        'embeddedKeyFooSecret',
+      ],
+      [
+        String.raw`\"password=\"embeddedKeySpaceSecret \"my key\":x\"`,
+        'embeddedKeySpaceSecret',
+      ],
+      [
+        String.raw`\"password=\"embeddedKeyUnicodeSecret \u0022token\u0022:x\"`,
+        'embeddedKeyUnicodeSecret',
+      ],
+      [
+        String.raw`\"password=\"embeddedKeyTripleSecret \\\"token\\\":x\"`,
+        'embeddedKeyTripleSecret',
+      ],
+      [
+        String.raw`warn: unexpected token \" in json, password=\"embeddedNoColonSecret\"inner\"tail\"`,
+        'embeddedNoColonSecret',
+      ],
+      [
+        String.raw`warn: unexpected token \" in json, password=\"noColonDelimSecret, \"inner\"tail\"`,
+        'noColonDelimSecret',
+      ],
       ['headers="Cookie: sid=abc\trouteTabSecret"', 'routeTabSecret'],
       [
         '{"token":674829135,"api key":spacedJsonKeySecret}',

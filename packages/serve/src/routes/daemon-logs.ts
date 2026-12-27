@@ -609,7 +609,10 @@ function redactEscapedJsonPairs(line: string): string {
       );
       if (
         between.trim().length > 0 &&
-        !isEscapedKeyOpenerAt(line, tokens, nextTokenIndex)
+        !(
+          isEscapedKeyOpenerAt(line, tokens, nextTokenIndex) &&
+          /[,;}\])]\s*$/.test(between)
+        )
       ) {
         bareKeyOpeners.add(opener);
       }
