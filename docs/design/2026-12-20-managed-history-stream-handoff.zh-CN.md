@@ -53,8 +53,8 @@
 
 #### 首页（`cursor == null`）
 
-- 校验 Session 存在性（`requireSession`）与分页大小（`limit` 在 `1..100`）。
-- 在同一 `REPEATABLE_READ` 只读事务内查询 `ma_event_stream`（`covered_sequence`、`projection_version`、`last_sequence`、`replay_floor_sequence`）、当前活跃 `turn_id`（在 Session 最新 20 个 Turn 中取最新一个 `ma_turn.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')`，与 `findActiveTurnId` 的搜索窗口一致；`idx_ma_turn_session_created` 不含 status 列，不设上界会让空闲 Session 扫描全部 Turn 历史）以及面向 H2 一致快照的 `ma_public_event` 零行哨兵子查询。
+- 校验 Session 存在性与分页大小（`limit` 在 `1..100`）。对 H2 历史页，会话查询会在同一 `REPEATABLE_READ` 事务内用条件恒假的左连接打开 `ma_message`、`ma_resource`、`ma_public_event` 和 `ma_turn`（见[快照设计](2026-12-25-managed-message-page-snapshot.zh-CN.md)）。
+- 在同一 `REPEATABLE_READ` 只读事务内查询 `ma_event_stream`（`covered_sequence`、`projection_version`、`last_sequence`、`replay_floor_sequence`）与当前活跃 `turn_id`（在 Session 最新 20 个 Turn 中取最新一个 `ma_turn.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')`，与 `findActiveTurnId` 的搜索窗口一致；`idx_ma_turn_session_created` 不含 status 列，不设上界会让空闲 Session 扫描全部 Turn 历史）。
 - 若 `covered < replay_floor_sequence`，抛出可重试 `503 message_projection_pending`。
 - **不再**因为 `covered < last_sequence` 抛出 `503`。
 - 仅当 `covered < last_sequence` 时，通过唯一索引 `uk_ma_public_event_business_key` 对 `(covered, last]` 执行一次有界轻查询（`SELECT event_type, turn_id ... LIMIT 257`，不读取 `data_json`）构造 `UnprojectedTail`；若 `covered == last` 则跳过查询，直接返回 `UnprojectedTail.EMPTY`。
@@ -100,7 +100,7 @@
 
 ## 约束与风险
 
-- **H2 与 MySQL `REPEATABLE_READ` 快照差异**：MySQL InnoDB 在事务首条 `SELECT` 时为所有表建立一致 MVCC 视图，而 H2 在表首次访问时建立表级快照。交接首页查询将 `ma_turn` 与永假 `ma_public_event` 子查询合并在同一语句中（与 `MessagePageCandidates` 对 `ma_resource` 的做法一致），确保 H2 与 MySQL 行为一致，并通过真实 MySQL 8.4 集成测试验证隔离性与执行计划。
+- **H2 与 MySQL `REPEATABLE_READ` 快照差异**：MySQL InnoDB 在事务首条 `SELECT` 时为所有表建立一致 MVCC 视图，而 H2 在表首次访问时建立表级快照。共享的历史页会话查询在 H2 上以条件恒假的左连接打开 `ma_message`、`ma_resource`、`ma_public_event` 和 `ma_turn`，确保事务内后续读取都落在同一快照切面（见[快照设计](2026-12-25-managed-message-page-snapshot.zh-CN.md)）。真实 MySQL 8.4 集成测试验证 InnoDB 行为与执行计划。
 - **有界回卷上限（`1024` 条事件）**：若相邻两页之间物化推进超过 1024 条事件，后续页将 fail-closed 返回 `409 message_projection_changed`，避免无界扫描。
 - **首页之后的 `409` 不会让加载干净地重来**：ACP `session/load` 一旦已发出帧，任何错误都会结束控制流（既有的加载中途失败路径）。重连后 `session/load` 从新的首页位点重新执行，并跳过已投递的帧偏移，因此这些帧中的条目保持旧状态。任何加载中途中断本就如此；交接只是让自身的 `409` 保持罕见（相邻两页之间出现事件缺口、对账事件或超过 1024 条事件），并未让续传变得精确。
 - **类行数棘轮限制**：`AgentMessageProjection` 通过 `MessagePageCandidates` 与交接读取器共享分页选择与行读取，上限由 819 行下调至 797 行；新增交接逻辑放入独立协作类 `MessageHandoffReader` / `MessageHandoffRewind`。
