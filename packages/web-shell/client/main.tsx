@@ -161,11 +161,12 @@ function readStoredLanguage(): WebShellLanguage | undefined {
   }
 }
 
-function storeLanguage(language: WebShellLanguage): void {
+function storeLanguage(language: WebShellLanguage): boolean {
   try {
     window.localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
+    return true;
   } catch {
-    // Ignore storage failures in private browsing or locked-down browsers.
+    return false;
   }
 }
 
@@ -584,10 +585,13 @@ async function main() {
           onLanguageChange={(next) => {
             explicitLanguage = next;
             void loadLanguage(next);
-            storeLanguage(next);
+            const stored = storeLanguage(next);
             const url = new URL(window.location.href);
             url.searchParams.delete('language');
             url.searchParams.delete('lang');
+            // Only the standalone daemon uses OAuth, which reloads this URL
+            // before StandaloneApp consumes the one-shot language override.
+            if (!stored && !MANAGED_APP) url.searchParams.set('language', next);
             window.history.replaceState(window.history.state, '', url);
             renderGate(next);
           }}
