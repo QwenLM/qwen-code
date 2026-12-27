@@ -68,7 +68,10 @@ import {
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
-import { useSettingsLeaveGuard } from './hooks/use-settings-leave-guard';
+import {
+  useSettingsLeaveGuard,
+  type SettingsLeaveGuard,
+} from './hooks/use-settings-leave-guard';
 import { useAppCommandPalette } from './components/sidebar/command-palette-app-wiring';
 import { useSettingsModelActions } from './hooks/use-settings-model-actions';
 import { buildSettingsModelManagementProps } from './settings/use-settings-model-management';
@@ -4445,7 +4448,8 @@ export function App({
   const daemonTarget = useDaemonTargetOptional();
   // Same-origin links pointing at a connected host become in-app focus
   // switches instead of document reloads (#13727).
-  useInterceptHostLinks();
+  const hostSwitchGuardRef = useRef<SettingsLeaveGuard | null>(null);
+  useInterceptHostLinks(hostSwitchGuardRef);
   const fanoutOrigins = useFanoutOrigins();
   const { workspacesByOrigin, refreshAll: refreshAllHosts } =
     useHostFanout(fanoutOrigins);
@@ -11974,6 +11978,7 @@ export function App({
   const activePanelRef = useRef(activePanel);
   const { registerCloseGuard, guardLeave, runOrBlock, runPanelChange } =
     useSettingsLeaveGuard(activePanel);
+  hostSwitchGuardRef.current = guardLeave;
   const [agentsNav, setAgentsNav] = useState<{
     view: 'agents' | 'squads' | 'runtime' | 'new-agent';
     request: number;
@@ -19569,8 +19574,10 @@ export function App({
           // Multi-daemon (#13727): an already-connected host needs no
           // navigation — focus it in-app and hand the new workspace's
           // preselection to the remounted picker state.
-          daemonTarget.focusHost({ origin: targetOrigin });
-          refreshAllHosts();
+          guardLeave(() => {
+            daemonTarget.focusHost({ origin: targetOrigin });
+            refreshAllHosts();
+          });
           return;
         }
         // Navigate to the target daemon so the user lands on the new
@@ -19592,6 +19599,7 @@ export function App({
       workspace.baseUrl,
       workspaceAddSelectedLocation,
       daemonTarget,
+      guardLeave,
       refreshAllHosts,
     ],
   );
@@ -30153,6 +30161,7 @@ export function App({
                   }
                   onBranchSession={handleSidebarBranchSession}
                   onOpenHostSession={handleOpenHostSession}
+                  guardHostSwitch={guardLeave}
                   onLoadStandaloneSession={(sessionId, displayName) =>
                     runOrBlock<Promise<void>>(async () => {
                       sidebarStandaloneTitleRef.current = {

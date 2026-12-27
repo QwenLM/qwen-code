@@ -540,15 +540,17 @@ describe('WorkspaceHostHeading / OtherHostProjects', () => {
     rememberWorkspaceHost('https://host-h.example', []);
     registerHost('https://host-h.example', { workspaces: [] });
     registerHost(PAGE_ORIGIN, { workspaces: [] });
+    const guardHostSwitch = vi.fn((action: () => void) => action());
     const container = renderWithHosts(
       <DaemonTargetProvider>
-        <OtherHostProjects />
+        <OtherHostProjects guardHostSwitch={guardHostSwitch} />
       </DaemonTargetProvider>,
     );
     await settle();
 
     expect(container.textContent).toContain('Local');
     buttonWithText(container, 'host-h.example')?.click();
+    expect(guardHostSwitch).toHaveBeenCalledOnce();
     expect(state.openHostedWorkspace).not.toHaveBeenCalled();
     expect(new URLSearchParams(window.location.search).get('daemon')).toBe(
       'https://host-h.example',

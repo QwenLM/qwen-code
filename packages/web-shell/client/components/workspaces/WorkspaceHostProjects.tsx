@@ -33,6 +33,7 @@ import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { HostLabel } from './HostLabel';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
+import type { SettingsLeaveGuard } from '../../hooks/use-settings-leave-guard';
 
 const GROUP_LABEL_CLASS =
   'flex w-full min-w-0 items-center gap-1.5 px-2 pb-1 pt-3 text-start text-[11px] font-medium text-muted-foreground';
@@ -114,17 +115,20 @@ export type OpenHostSessionHandler = (
  * change when the document's CSP already covers the origin, otherwise the
  * legacy full navigation that re-serves the shell widened for the host.
  */
-function useOpenHostedWorkspaceFlow(): (
-  origin: string,
-  workspaceId?: string,
-) => void {
+function useOpenHostedWorkspaceFlow(
+  guardLeave?: SettingsLeaveGuard,
+): (origin: string, workspaceId?: string) => void {
   const target = useDaemonTargetOptional();
   return (origin, workspaceId) => {
-    if (target?.coversOrigin(origin)) {
-      target.focusHost(workspaceId ? { origin, workspaceId } : { origin });
-    } else {
-      openHostedWorkspace(origin, workspaceId);
-    }
+    const open = () => {
+      if (target?.coversOrigin(origin)) {
+        target.focusHost(workspaceId ? { origin, workspaceId } : { origin });
+      } else {
+        openHostedWorkspace(origin, workspaceId);
+      }
+    };
+    if (guardLeave) guardLeave(open);
+    else open();
   };
 }
 
@@ -138,10 +142,12 @@ function useOpenHostedWorkspaceFlow(): (
  */
 export function OtherHostProjects({
   onOpenHostSession,
+  guardHostSwitch,
   rankOf,
   foldWorking = false,
 }: {
   onOpenHostSession?: OpenHostSessionHandler;
+  guardHostSwitch?: SettingsLeaveGuard;
   rankOf?: (origin: string) => number;
   foldWorking?: boolean;
 }) {
@@ -149,6 +155,7 @@ export function OtherHostProjects({
   return enabled ? (
     <OtherHosts
       onOpenHostSession={onOpenHostSession}
+      guardHostSwitch={guardHostSwitch}
       rankOf={rankOf}
       foldWorking={foldWorking}
     />
@@ -157,10 +164,12 @@ export function OtherHostProjects({
 
 function OtherHosts({
   onOpenHostSession,
+  guardHostSwitch,
   rankOf,
   foldWorking = false,
 }: {
   onOpenHostSession?: OpenHostSessionHandler;
+  guardHostSwitch?: SettingsLeaveGuard;
   rankOf?: (origin: string) => number;
   foldWorking?: boolean;
 }) {
@@ -182,6 +191,7 @@ function OtherHosts({
             NO_SAVED_WORKSPACES
           }
           onOpenHostSession={onOpenHostSession}
+          guardHostSwitch={guardHostSwitch}
           order={rankOf?.(hostOrigin)}
           foldWorking={foldWorking}
         />
@@ -196,12 +206,14 @@ function FanoutHostGroup({
   origin,
   saved,
   onOpenHostSession,
+  guardHostSwitch,
   order,
   foldWorking = false,
 }: {
   origin: string;
   saved: WorkspaceHost['workspaces'];
   onOpenHostSession?: OpenHostSessionHandler;
+  guardHostSwitch?: SettingsLeaveGuard;
   /** Flex paint order inside the ranked host list (#13727). */
   order?: number;
   foldWorking?: boolean;
@@ -212,7 +224,7 @@ function FanoutHostGroup({
   // The sidebar's preference is per host, so a group must read its own value
   // and only ask for a non-default ordering when that host advertises it.
   const { requestSort: sortBy } = resolveSessionSortState(origin, features);
-  const openHostWorkspace = useOpenHostedWorkspaceFlow();
+  const openHostWorkspace = useOpenHostedWorkspaceFlow(guardHostSwitch);
   // Workspace removal runs over the host's own client: it is catalog
   // management with the user's own per-origin token, distinct from the
   // phase-1 read-only chat/terminal surface the fan-out rows stay under.
@@ -282,6 +294,7 @@ function FanoutHostGroup({
               sortBy={sortBy}
               foldWorking={foldWorking}
               onOpenHostSession={onOpenHostSession}
+              onOpenHostWorkspace={openHostWorkspace}
               onRemoveWorkspace={removal.request}
             />
           ))
@@ -316,6 +329,7 @@ function LiveHostWorkspace({
   sortBy,
   foldWorking = false,
   onOpenHostSession,
+  onOpenHostWorkspace,
   onRemoveWorkspace,
 }: {
   origin: string;
@@ -324,6 +338,7 @@ function LiveHostWorkspace({
   sortBy?: SessionSort;
   foldWorking?: boolean;
   onOpenHostSession?: OpenHostSessionHandler;
+  onOpenHostWorkspace: (origin: string, workspaceId?: string) => void;
   onRemoveWorkspace?: (workspace: DaemonWorkspaceCapability) => void;
 }) {
   const { t } = useI18n();
@@ -334,7 +349,7 @@ function LiveHostWorkspace({
     } else {
       // Without an in-app opener the legacy navigation still lands on the
       // right host and project.
-      openHostedWorkspace(origin, workspace.id);
+      onOpenHostWorkspace(origin, workspace.id);
     }
   };
   return (

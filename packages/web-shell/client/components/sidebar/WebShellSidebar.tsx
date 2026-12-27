@@ -200,6 +200,7 @@ import {
   WorkspaceHostHeading,
 } from '../workspaces/WorkspaceHostProjects';
 import { useFanoutOrigins } from '../../config/host-fanout';
+import type { SettingsLeaveGuard } from '../../hooks/use-settings-leave-guard';
 import { WorkspaceRemovalDialog } from '../workspaces/WorkspaceRemovalDialog';
 import { WorkspaceSection, isAbsolutePath } from './WorkspaceSection';
 import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
@@ -844,6 +845,8 @@ interface WebShellSidebarProps {
     sessionId: string,
     workspaceCwd?: string,
   ) => void;
+  /** Guards a sidebar host switch that remounts the App subtree. */
+  guardHostSwitch?: SettingsLeaveGuard;
   onSelectCurrentSession?: () => void;
   onSessionArchived?: (sessionId: string, workspaceCwd: string) => void;
   onSessionRenameConfirmed?: (
@@ -1106,6 +1109,7 @@ export function WebShellSidebar({
   onLoadSession,
   onBranchSession,
   onOpenHostSession,
+  guardHostSwitch,
   onSelectCurrentSession,
   onSessionArchived,
   onSessionRenameConfirmed,
@@ -11466,6 +11470,7 @@ export function WebShellSidebar({
                 {!hideProjectHeader && workspaceFilter === 'all' && (
                   <OtherHostProjects
                     onOpenHostSession={onOpenHostSession}
+                    guardHostSwitch={guardHostSwitch}
                     rankOf={rankOfHost}
                     foldWorking={workingFold.foldWorking}
                   />
