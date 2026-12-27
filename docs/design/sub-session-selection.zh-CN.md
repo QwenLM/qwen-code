@@ -20,7 +20,7 @@ daemon 派发器使用 ACP 模型标识和选中的推理强度，不传显示�
 
 - 仅用于新建子会话。不能与 `sessionId` 同时出现（与 `model`、`name` 相同）。
 - 该值优先于继承的思考强度和 `serve.subSessionEffort`。不修改工作区默认值。
-- 通过 ACP `startupConfig` 作用在本次启动本会使用的模型上（显式 `model`，否则为继承或策略模型）。`startupConfig` 需要模型 id；若指定了强度但解析不到模型，则拒绝启动。
+- 通过 ACP `startupConfig` 作用在本次启动本会使用的模型上（优先使用显式 `model`，其次是工作区策略选定或继承的模型，最后使用目标工作区默认模型）。`startupConfig` 需要模型 id；若指定了强度但解析不到模型，则拒绝启动。
 - 只指定 `model`、不指定 `reasoningEffort` 时，仍不继承思考强度。
 - 目标模型不支持该强度时拒绝启动（`startup_config_rejected`）并回滚。策略推导的强度仍会按能力收敛；工具显式值不会静默降档。
 - 链路对端 daemon 声明 `supportsRequestedReasoningEffort`。调用方指定了 `reasoningEffort` 而目标没有该能力时直接拒绝，而不是丢掉该字段（启动路由对未知键失败关闭）。

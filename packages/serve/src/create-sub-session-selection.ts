@@ -7,6 +7,7 @@
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   parseSessionStartupConfig,
+  SessionStartupConfigError,
   type SessionStartupConfig,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 
@@ -48,15 +49,15 @@ export function withRequestedSubSessionSelection(
   startupConfig?: SessionStartupConfig;
   modelServiceId?: string;
 } {
-  const requestedModel = model?.trim() || undefined;
   if (reasoningEffort === undefined) {
-    if (requestedModel) return { modelServiceId: requestedModel };
+    if (model?.trim()) return { modelServiceId: model };
     return resolved ? { startupConfig: resolved } : {};
   }
-  const modelServiceId = requestedModel ?? resolved?.modelServiceId;
+  const modelServiceId = model?.trim() || resolved?.modelServiceId;
   if (!modelServiceId) {
-    throw new Error(
-      'reasoningEffort requires a model. Specify model, or launch from a session that has one.',
+    throw new SessionStartupConfigError(
+      'invalid_startup_config',
+      'reasoningEffort requires a model. Specify model explicitly for this launch.',
     );
   }
   return {
@@ -77,7 +78,8 @@ export function confirmRequestedReasoningEffortApplied(
     startupConfig?.reasoningEffort !== undefined &&
     applied !== startupConfig.reasoningEffort
   ) {
-    throw new Error(
+    throw new SessionStartupConfigError(
+      'startup_config_rejected',
       'The sub-session did not confirm the requested reasoning effort.',
     );
   }

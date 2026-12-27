@@ -6,6 +6,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   loadSettings,
   SettingScope,
@@ -425,6 +426,47 @@ describe('sub-session effort policy and cross-model P0 clamping', () => {
       launcher.stop();
     }
   }
+
+  it('uses the target default model for a remote effort-only launch', async () => {
+    const { fake, launcher } = makeSubLauncher({ defaultModel: 'gpt-5.4' });
+    vi.mocked(fake.bridge.getSessionContextStatus).mockResolvedValue({
+      state: { modes: { currentModeId: ApprovalMode.DEFAULT } },
+    } as never);
+    try {
+      await launcher.launchForRemoteCaller(
+        { ...launchInfo, reasoningEffort: 'high' },
+        {
+          approvalMode: ApprovalMode.DEFAULT,
+          assertCurrent: vi.fn(),
+          deliverCompletion: vi.fn(),
+        },
+      );
+      expect(fake.spawns[0]?.startupConfig).toEqual({
+        modelServiceId: 'gpt-5.4(openai)',
+        reasoningEffort: 'high',
+      });
+    } finally {
+      launcher.stop();
+    }
+  });
+
+  it('applies explicit effort to the pinned model without policy clamping', async () => {
+    const { fake, launcher } = makeSubLauncher({
+      workspaceServe: {
+        subSessionModel: gpt54Channel,
+        subSessionEffort: 'lowest',
+      },
+    });
+    try {
+      await launcher.launch({ ...launchInfo, reasoningEffort: 'max' });
+      expect(fake.spawns[0]?.startupConfig).toEqual({
+        modelServiceId: 'gpt-5.4(openai)',
+        reasoningEffort: 'max',
+      });
+    } finally {
+      launcher.stop();
+    }
+  });
 
   it('clamps parent effort to target model capabilities instead of sending unsupported tiers (P0)', async () => {
     expect({

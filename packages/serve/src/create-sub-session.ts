@@ -101,6 +101,7 @@ import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConsta
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   isSessionStartupConfigError,
+  SessionStartupConfigError,
   type SessionStartupConfig,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import {
@@ -2813,11 +2814,9 @@ export function createSubSessionLauncher(
         const resolvedStartupConfig = policyResolution
           ? await policyResolution.finalize({
               callerStartupConfig,
+              modelOnly: info.reasoningEffort !== undefined,
               readCallerEffort:
-                !reusing &&
-                !info.model &&
-                info.reasoningEffort === undefined &&
-                !isScheduledTaskRunSource(info)
+                !reusing && !info.model && !isScheduledTaskRunSource(info)
                   ? remote
                     ? remote.resolveParentReasoningEffort
                     : () =>
@@ -2875,7 +2874,8 @@ export function createSubSessionLauncher(
           sub.startupConfigApplied?.modelServiceId !==
             startupConfig.modelServiceId
         ) {
-          throw new Error(
+          throw new SessionStartupConfigError(
+            'startup_config_rejected',
             info.model
               ? 'The sub-session did not confirm the requested model.'
               : 'The sub-session did not confirm the inherited model.',
@@ -4627,6 +4627,11 @@ export function createSubSessionLauncher(
     ) {
       throw new Error('The workspace target changed. Request approval again.');
     }
+    requireLinkedRequestedReasoningEffort(
+      target.daemon,
+      local.reasoningEffort,
+      remoteCapabilities.requestedReasoningEffort,
+    );
     // Counted as if they ran here, so a link adds no launch capacity.
     const key = callerSessionId;
     if ((inflight.get(key) ?? 0) >= maxConcurrentPerCaller) {
@@ -4670,11 +4675,6 @@ export function createSubSessionLauncher(
     const name = local.name ? subSessionName(local.name) : '';
     const sourceTitle = name || subSessionName(basename(binding.workspaceCwd));
     const label = name || subSessionName(local.prompt);
-    requireLinkedRequestedReasoningEffort(
-      target.daemon,
-      local.reasoningEffort,
-      remoteCapabilities.requestedReasoningEffort,
-    );
     const callerReasoningEffort =
       local.model?.trim() ||
       local.reasoningEffort !== undefined ||

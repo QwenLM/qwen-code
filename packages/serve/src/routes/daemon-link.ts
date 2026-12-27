@@ -16,6 +16,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { CreateSubSessionInfo } from '@qwen-code/acp-bridge/bridgeOptions';
+import { isSessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import { parseCallerSuppliedSessionId } from '../support/config/session-id.js';
 import {
   SubSessionLaunchRefusal,
@@ -639,6 +640,8 @@ export function registerDaemonLinkRoutes(
                 ? 500
                 : LAUNCH_REFUSAL_STATUS[error.code];
             refuse(res, status, error.code, message);
+          } else if (isSessionStartupConfigError(error)) {
+            refuse(res, 400, error.code, error.message);
           } else {
             refuse(res, 500, 'launch_failed', message);
           }

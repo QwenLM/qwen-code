@@ -187,6 +187,7 @@ describe('create_sub_session reasoningEffort', () => {
         }),
       ).rejects.toThrow(/requested reasoning effort/);
       expect(fake.prompts).toEqual([]);
+      expect(fake.closes).toContain('sub-1');
     } finally {
       remove.mockRestore();
       launcher.stop();
@@ -224,6 +225,7 @@ describe('linked create_sub_session reasoningEffort', () => {
       boundWorkspace: WS_A,
       isTrusted: () => true,
       readDaemonLinks: () => [link],
+      maxConcurrentPerCaller: 1,
     });
     return { launcherA };
   }
@@ -241,7 +243,10 @@ describe('linked create_sub_session reasoningEffort', () => {
     const { launcherA } = caller();
     vi.spyOn(linkClient, 'resolveLinkedWorkspace').mockImplementation(
       async (_link, _selector, _signal, _followUp, capabilities) => {
-        if (capabilities) capabilities.requestedReasoningEffort = true;
+        if (capabilities) {
+          capabilities.requestedReasoningEffort = true;
+          capabilities.callerReasoningEffort = true;
+        }
         return BINDING;
       },
     );
@@ -259,6 +264,7 @@ describe('linked create_sub_session reasoningEffort', () => {
         reasoningEffort: 'low',
       });
       expect(forwarded).toMatchObject({ reasoningEffort: 'low' });
+      expect(forwarded).not.toHaveProperty('callerReasoningEffort');
     } finally {
       launcherA.stop();
     }
@@ -274,6 +280,13 @@ describe('linked create_sub_session reasoningEffort', () => {
           reasoningEffort: 'low',
         }),
       ).rejects.toThrow(/does not support per-launch reasoning effort/);
+      await expect(
+        launcherA.launch({
+          callerSessionId: 'caller',
+          completion: 'sent',
+          prompt: 'start a local task',
+        }),
+      ).resolves.toHaveProperty('sessionId');
     } finally {
       launcherA.stop();
     }

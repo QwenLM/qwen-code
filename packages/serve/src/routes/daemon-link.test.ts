@@ -10,6 +10,7 @@ import http from 'node:http';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
+import { SessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import type { DaemonLinkGrant } from '../daemon-link-grants.js';
 import {
   SubSessionLaunchRefusal,
@@ -394,6 +395,12 @@ describe('POST /daemon-link/sub-sessions', () => {
       }),
       expect.anything(),
     );
+    expect((await launch(launchBody({ reasoningEffort: 'high' }))).status).toBe(
+      200,
+    );
+    const effortOnly = launchForRemoteCaller.mock.lastCall?.[0];
+    expect(effortOnly).toHaveProperty('reasoningEffort', 'high');
+    expect(effortOnly).not.toHaveProperty('model');
   });
 
   it('streams a first-turn launch and settles only after its result', async () => {
@@ -492,6 +499,20 @@ describe('POST /daemon-link/sub-sessions', () => {
       const res = await launch(launchBody());
       expect(res.status).toBe(status);
       expect(res.body).toEqual({ code, error: 'refused' });
+    },
+  );
+
+  it.each(['invalid_startup_config', 'startup_config_rejected'] as const)(
+    'returns a definitive refusal for %s before acceptance',
+    async (code) => {
+      const { launch } = setup({
+        launch: async () => {
+          throw new SessionStartupConfigError(code, 'effort unavailable');
+        },
+      });
+      const res = await launch(launchBody({ reasoningEffort: 'high' }));
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ code, error: 'effort unavailable' });
     },
   );
 

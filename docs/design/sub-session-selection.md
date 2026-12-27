@@ -20,7 +20,7 @@ The daemon launcher uses the ACP model identifier, not a display name or credent
 
 - New sub-sessions only. It cannot be combined with `sessionId` (same rule as `model` and `name`).
 - The value wins over inherited effort and `serve.subSessionEffort`. It does not change workspace defaults.
-- Apply it through ACP `startupConfig` on whatever model the launch would otherwise use (explicit `model`, then inherited or policy model). `startupConfig` requires a model id; if effort is set and no model can be resolved, refuse the launch.
+- Apply it through ACP `startupConfig` on whatever model the launch would otherwise use (explicit `model`, then the model selected by workspace policy or inheritance, then the target workspace’s default model). `startupConfig` requires a model id; if effort is set and no model can be resolved, refuse the launch.
 - Specifying `model` without `reasoningEffort` still does not inherit effort.
 - An unsupported effort for the target model is refused (`startup_config_rejected`) and rolled back. Policy-derived effort still clamps; an explicit tool value does not.
 - Linked daemons advertise `supportsRequestedReasoningEffort`. If the caller sets `reasoningEffort` and the target lacks that capability, refuse rather than dropping the field (unknown keys fail closed on the launch route).

@@ -1091,10 +1091,14 @@ describe('CreateSubSessionTool', () => {
     const spawner = vi.fn(async () => ({ sessionId: 'sub-2', taskId: 't2' }));
     const tool = new CreateSubSessionTool(makeConfig(spawner));
     const res = await tool
-      .build({ prompt: 'go', completion: 'sent' })
+      .build({ prompt: 'go', completion: 'sent', reasoningEffort: 'high' })
       .execute(new AbortController().signal);
 
-    expect(spawner).toHaveBeenCalledWith({ prompt: 'go', completion: 'sent' });
+    expect(spawner).toHaveBeenCalledWith({
+      prompt: 'go',
+      completion: 'sent',
+      reasoningEffort: 'high',
+    });
     expect(res.error).toBeUndefined();
     expect(res.llmContent).toContain('sub-2');
     expect(res.llmContent).toMatch(/^taskId: t2$/m);
