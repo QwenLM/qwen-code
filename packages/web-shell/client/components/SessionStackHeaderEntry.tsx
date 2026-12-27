@@ -71,7 +71,18 @@ export function SessionStackHeaderEntry({
   onOpenRef.current = onOpen;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
-  const [menuOpen, setMenuOpen] = useState(false);
+  // The loader restores its own state and rethrows. Surface failed jumps
+  // from both the direct button and menu instead of losing the rejection.
+  const openUpstream = useCallback(
+    (upstream: DaemonSessionSummary, cwd: string) => {
+      void Promise.resolve()
+        .then(() =>
+          onOpenRef.current(upstream.sessionId, cwd, upstream.artifactCount),
+        )
+        .catch((error: unknown) => onErrorRef.current?.(error));
+    },
+    [],
+  );
   const entry = useMemo(() => {
     if (!enabled || !sessionId || !workspaceCwd) return undefined;
     const stack = deriveSessionStacks(sessions).get(sessionId);
@@ -116,38 +127,18 @@ export function SessionStackHeaderEntry({
             : positionLabel,
       upstreams: openableUpstreams,
       onOpen: firstOpenable
-        ? () => {
-            void Promise.resolve()
-              .then(() =>
-                onOpenRef.current(
-                  firstOpenable.upstream.sessionId,
-                  firstOpenable.targetCwd,
-                  firstOpenable.upstream.artifactCount,
-                ),
-              )
-              .catch((error: unknown) => {
-                onErrorRef.current?.(error);
-              });
-          }
+        ? () => openUpstream(firstOpenable.upstream, firstOpenable.targetCwd)
         : undefined,
     };
-  }, [enabled, ordinaryWorkspaces, sessionId, sessions, t, workspaceCwd]);
-  const openUpstream = useCallback(
-    (candidate: { upstream: DaemonSessionSummary; targetCwd: string }) => {
-      void Promise.resolve()
-        .then(() =>
-          onOpenRef.current(
-            candidate.upstream.sessionId,
-            candidate.targetCwd,
-            candidate.upstream.artifactCount,
-          ),
-        )
-        .catch((error: unknown) => {
-          onErrorRef.current?.(error);
-        });
-    },
-    [],
-  );
+  }, [
+    enabled,
+    ordinaryWorkspaces,
+    sessionId,
+    sessions,
+    t,
+    workspaceCwd,
+    openUpstream,
+  ]);
   if (!entry) return null;
   const label = (
     <>
@@ -156,7 +147,7 @@ export function SessionStackHeaderEntry({
     </>
   );
   const upstreamMenu = entry.upstreams.length > 1 && (
-    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+    <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
@@ -164,7 +155,6 @@ export function SessionStackHeaderEntry({
           data-testid="chat-header-session-stack"
           aria-label={entry.title}
           title={entry.title}
-          onClick={() => setMenuOpen(true)}
         >
           {label}
         </button>
@@ -173,10 +163,14 @@ export function SessionStackHeaderEntry({
         {entry.upstreams.map((candidate) => (
           <DropdownMenuItem
             key={candidate.upstream.sessionId}
-            disabled={!candidate.trusted}
-            onSelect={() => openUpstream(candidate)}
+            onSelect={() =>
+              openUpstream(candidate.upstream, candidate.targetCwd)
+            }
           >
             {candidate.name}
+            {entry.upstreams.some(
+              (other) => other !== candidate && other.name === candidate.name,
+            ) && ` (${candidate.upstream.sessionId.slice(0, 8)})`}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

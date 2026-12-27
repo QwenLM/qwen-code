@@ -41,7 +41,7 @@ the branch name.
 2. Derive stacked-session relations in the client from data the daemon already
    publishes, plus an optional explicit dependency field a later slice adds.
 3. Show the relation with the smallest possible information-density cost:
-   one compact position pill on stacked child rows, one pill in the chat
+   one compact position pill on stacked rows, one pill in the chat
    header, and the full chain in the details surfaces.
 
 ## Non-goals
@@ -179,7 +179,7 @@ the same derivation over the page unioned with the pinned rows.
 
 - **Sidebar.** `buildSessionTree` orders each parent's stacked children bottom
   → top and pins every other child to the exact index the page gave it. Depth
-  stays 1. A stacked child row gains one non-interactive pill (`1/3`, `2/3`)
+  stays 1 for children. Roots keep activity order. Both levels show a stack pill
   beside the tree toggle, outside the meta slot the row actions overlay, so it
   neither hides on hover nor widens the sidebar. On touch the pill lives on the
   secondary meta line and is deliberately **not** part of
@@ -189,11 +189,9 @@ the same derivation over the page unioned with the pinned rows.
 - **Chat header.** `SessionStackHeaderEntry` renders a compact `2/3` pill after
   the title (and after the parent breadcrumb when there is one). It owns its
   catalog subscription, so a page refresh re-renders only the pill, not the app
-  shell. Clicking opens the upstream session. The cached page is
-  workspace-scoped, so an upstream is always a sibling in the current
-  workspace; the only navigation gate is the parent breadcrumb's trust rule.
-  An untrusted workspace, and the bottom of a stack (no upstream), render a
-  read-only pill.
+  shell. One accessible upstream opens directly; several open a chooser
+  with short IDs for matching labels. The full chain stays in details.
+  An untrusted workspace or no upstream leaves the pill read-only.
 - **Details card, desktop dialog and mobile sheet.** `SessionDetailsContent`
   renders the whole chain (`#101 ← #102 (current) ← #103`) with a clickable
   member for every session the workspace gate allows, and marks the current
@@ -202,8 +200,8 @@ the same derivation over the page unioned with the pinned rows.
   session; the visible text stays the short label.
 
 New copy: `sidebar.sessionStackPosition`, `sidebar.sessionStackCurrent`,
-`sidebar.sessionStackMember`, `chatHeader.openStackUpstream`, in EN, zh-CN,
-zh-TW, RU and AR.
+`sidebar.sessionStackMember`, `chatHeader.openStackUpstream` and
+`chatHeader.chooseStackUpstream` in EN, zh-CN, zh-TW, JA, RU and AR.
 
 ## Design decisions
 
@@ -264,13 +262,12 @@ measured document-runtime size.
   is a new field and a new call, out of scope here. The check runs on the short
   name, so every remote-qualified trunk spelling (`origin/main`, `origin/HEAD`)
   is excluded too.
-- **The header reads the page its own session is on.** A cache entry is one
-  query, not one workspace: an archived section, a cursored page and the
-  `pageSize: 1` reuse lookup coexist for the same cwd. The peek requires the
-  page to hold the session and prefers the fullest such page, so an unrelated
-  or partial query cannot make the pill vanish or show a wrong position.
-  Sorting and organization variants stay eligible because they hold the same
-  rows.
+- **Cached workspace union.** The header, inbox and PR views read the union
+  of active first pages in the same workspace, including different page sizes,
+  sorts and layouts. Exclude source, parent and live-only filters, stale,
+  invalidated, failed and superseded snapshots. Prefer the fullest page,
+  then the latest commit for duplicates. The header prioritizes pages containing
+  the current session and returns nothing if none qualify. No extra fetches.
 - **A failed jump is reported.** The pill wraps the loader the same way the
   parent breadcrumb does, so a rejected load surfaces an error instead of
   doing nothing visible.
@@ -336,11 +333,11 @@ measured document-runtime size.
 
 1. A bound PR's `headRefName` and `baseRefName` reach the client after a sweep,
    and a sidecar written before this change still reads.
-2. Stacked child rows render bottom → top at depth 1 with a `position/size`
-   pill; unrelated children keep their index; no pill appears without a stack.
+2. Stacked rows show `position/size`. Roots keep activity order, stacked
+   children run bottom → top at depth 1, and unrelated children keep their index.
 3. A phone row with no other secondary meta stays single-line.
-4. The chat header shows the position and opens the upstream; an untrusted
-   workspace or a stack bottom shows a read-only pill.
+4. The header opens one accessible upstream directly, offers a choice for
+   multiple upstreams and stays read-only without accessible upstreams.
 5. The details card, the desktop dialog and the mobile sheet show the whole
    chain and jump to any permitted member.
 6. A cyclic dependency input neither hangs nor drops rows.
@@ -351,5 +348,3 @@ measured document-runtime size.
 - Should the trunk exclusion ask the daemon for the repository's default branch
   instead of naming `main` and `master`? Deferred: it needs a new published
   field.
-- Should the header pill open a stack overview rather than the single upstream
-  once P1 publishes explicit dependencies? Deferred to the P1/P2 slices.

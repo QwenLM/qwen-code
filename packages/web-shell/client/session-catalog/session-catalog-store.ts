@@ -677,18 +677,9 @@ export class SessionCatalogStore {
     };
   }
   /**
-   * Reads the cached page the caller's own session is listed on, scheduling
-   * nothing. The chat header derives stacked-sibling relations from the
-   * combined active, non-cursored pages for this workspace.
-   *
-   * A cache entry is one query, not one workspace: an archived section, a
-   * cursored "load more", a `sourceType`-filtered side-task query and the
-   * `pageSize: 1` reuse lookup all coexist for the same cwd. Ranking by commit
-   * order alone lets any of them drive the derivation. Require the page to hold
-   * `sessionId`, and prefer the fullest such page, so a partial or unrelated
-   * query cannot outvote the listing the session actually belongs to. Sorting
-   * and organization variants of the same listing stay eligible — they hold the
-   * same rows — which a hand-enumerated option filter would wrongly exclude.
+   * Combine fresh, unfiltered active heads across page sizes, sorts and views
+   * without fetching. An optional session anchors the listing; other pages
+   * can supply missing siblings but cannot overwrite the preferred rows.
    */
   peekWorkspaceSessions(
     workspaceCwd: string,
@@ -696,63 +687,57 @@ export class SessionCatalogStore {
   ): readonly DaemonSessionSummary[] {
     interface Ranked {
       sessions: readonly DaemonSessionSummary[];
-      healthy: boolean;
+      anchored: boolean;
       commitSeq: number;
       updatedAt: number;
     }
-    let best: Ranked | undefined;
     const pages: Ranked[] = [];
     for (const entry of this.entries.values()) {
-      if (entry.query.workspaceCwd !== workspaceCwd) continue;
-      if ((entry.query.options?.archiveState ?? 'active') !== 'active')
+      const { options } = entry.query;
+      const { page, stale, error } = entry.snapshot;
+      if (
+        entry.query.workspaceCwd !== workspaceCwd ||
+        (options.archiveState ?? 'active') !== 'active' ||
+        options.cursor !== undefined ||
+        options.sourceType !== undefined ||
+        options.sourceId !== undefined ||
+        options.parentSessionId !== undefined ||
+        options.liveOnly ||
+        !page ||
+        entry.invalidated ||
+        stale ||
+        error !== undefined ||
+        entry.acceptedRevision < entry.desiredRevision
+      )
         continue;
-      const page = entry.snapshot.page;
-      if (!page || entry.query.options?.cursor !== undefined) continue;
       // A page can hold sessions from another workspace (the daemon merges
       // live runtime state), so keep only this workspace's rows.
       const sessions = page.sessions.filter(
         (session) =>
           !session.workspaceCwd || session.workspaceCwd === workspaceCwd,
       );
-      const candidate: Ranked = {
+      pages.push({
         sessions,
-        healthy: entry.snapshot.error === undefined,
+        anchored:
+          sessionId === undefined ||
+          sessions.some((session) => session.sessionId === sessionId),
         commitSeq: entry.lastCommittedSeq ?? 0,
         updatedAt: entry.snapshot.updatedAt ?? 0,
-      };
-      pages.push(candidate);
-      if (
-        sessionId !== undefined &&
-        !sessions.some((session) => session.sessionId === sessionId)
-      ) {
-        continue;
-      }
-      if (!best) {
-        best = candidate;
-        continue;
-      }
-      if (candidate.sessions.length !== best.sessions.length) {
-        if (candidate.sessions.length > best.sessions.length) best = candidate;
-        continue;
-      }
-      if (
-        candidate.commitSeq > best.commitSeq ||
-        (candidate.commitSeq === best.commitSeq &&
-          (candidate.healthy !== best.healthy
-            ? candidate.healthy
-            : candidate.updatedAt >= best.updatedAt))
-      ) {
-        best = candidate;
-      }
+      });
     }
-    if (!best) return [];
+    pages.sort(
+      (a, b) =>
+        Number(b.anchored) - Number(a.anchored) ||
+        b.sessions.length - a.sessions.length ||
+        b.commitSeq - a.commitSeq ||
+        b.updatedAt - a.updatedAt,
+    );
+    if (!pages[0]?.anchored) return [];
     const merged = new Map<string, DaemonSessionSummary>();
-    for (const session of best.sessions) {
-      merged.set(session.sessionId, session);
-    }
     for (const page of pages) {
       for (const session of page.sessions) {
-        merged.set(session.sessionId, session);
+        if (!merged.has(session.sessionId))
+          merged.set(session.sessionId, session);
       }
     }
     const sessions = [...merged.values()];

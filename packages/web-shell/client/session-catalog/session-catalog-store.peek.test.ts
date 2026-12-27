@@ -384,35 +384,81 @@ describe('SessionCatalogStore.peekWorkspaceSessions', () => {
     ).toEqual(['sess-open', 'sess-up']);
   });
 
-  it('combines active head pages so stacked members outside one page stay visible', async () => {
-    const client = {
-      listWorkspaceSessionsPage: vi.fn(
-        async (_cwd: string, options?: { pageSize?: number }) => ({
-          sessions:
-            options?.pageSize === 1
-              ? [row('sess-open')]
-              : [row('sess-open'), row('sess-up')],
-          hasMore: false,
-          total: 2,
-        }),
-      ),
-    } as unknown as DaemonClient;
-    const store = new SessionCatalogStore(client);
-    await store.loadOnce(activePage, { fresh: true });
-    await store.loadOnce(
-      {
-        routeKind: 'legacy',
-        workspaceCwd: '/ws',
-        options: { pageSize: 1, archiveState: 'active' },
-      },
-      { fresh: true },
-    );
+  const lookup = { ...activePage, options: { pageSize: 1 } };
 
-    expect(
-      store
-        .peekWorkspaceSessions('/ws', 'sess-open')
-        .map((session) => session.sessionId),
-    ).toEqual(['sess-open', 'sess-up']);
+  function fixture() {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [row('sess-open')] })
+      .mockResolvedValueOnce({ sessions: [row('sess-up')] });
+    const store = new SessionCatalogStore({
+      listWorkspaceSessionsPage: list,
+    } as unknown as DaemonClient);
+    return { list, store };
+  }
+
+  it('combines disjoint active heads with and without a session anchor', async () => {
+    const { store } = fixture();
+    await store.loadOnce(activePage);
+    await store.loadOnce(lookup);
+    for (const anchor of [undefined, 'sess-open']) {
+      expect(store.peekWorkspaceSessions('/ws', anchor)).toEqual(
+        expect.arrayContaining([row('sess-open'), row('sess-up')]),
+      );
+    }
+  });
+
+  it.each([
+    { sourceType: 'side_task' as const },
+    { sourceId: 'source' },
+    { parentSessionId: 'parent' },
+    { liveOnly: true },
+  ])('excludes scoped heads %o', async (options) => {
+    const { store } = fixture();
+    await store.loadOnce(activePage);
+    await store.loadOnce({ ...activePage, options });
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([row('sess-open')]);
+    expect(store.peekWorkspaceSessions('/ws', 'sess-up')).toEqual([]);
+  });
+
+  it('does not restore an archived session from an invalidated lookup', async () => {
+    const { store, list } = fixture();
+    await store.loadOnce(activePage);
+    await store.loadOnce(lookup);
+    store.invalidateWorkspace('/ws');
+    list.mockResolvedValueOnce({ sessions: [row('sess-open')] });
+    await store.loadOnce(activePage, { fresh: true });
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+    ]);
+  });
+
+  it('drops the retained page after a failed refresh', async () => {
+    const { store, list } = fixture();
+    await store.loadOnce(activePage);
+    await store.loadOnce(lookup);
+    list.mockRejectedValueOnce(new Error('offline'));
+    await expect(store.loadOnce(lookup, { fresh: true })).rejects.toThrow(
+      'offline',
+    );
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([row('sess-open')]);
+  });
+
+  it('prefers refreshed metadata over a later inserted lookup', async () => {
+    const { store, list } = fixture();
+    await store.loadOnce(activePage);
+    await store.loadOnce(lookup);
+    const updated = { ...row('sess-up'), displayName: 'new' };
+    list.mockResolvedValueOnce({ sessions: [row('sess-open'), updated] });
+    await store.loadOnce(activePage, { fresh: true });
+    expect(store.peekWorkspaceSessions('/ws', 'sess-open')).toEqual([
+      row('sess-open'),
+      updated,
+    ]);
+    expect(store.peekWorkspaceSessions('/ws')).toEqual([
+      row('sess-open'),
+      updated,
+    ]);
   });
 
   it('returns nothing when no cached page lists the session', async () => {

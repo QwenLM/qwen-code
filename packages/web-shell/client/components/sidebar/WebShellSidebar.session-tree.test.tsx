@@ -914,15 +914,17 @@ describe('WebShellSidebar stacked sub-sessions', () => {
     expect(pill?.tagName).toBe('SPAN');
   });
 
-  it('shows a stack pill on a top-level stacked session', async () => {
+  it('keeps root activity order while showing each stack position', async () => {
     active.sessions = [
-      makeSession('a', {
-        displayName: 'Top Level A',
-        prs: [stackPr(101, 'feat/a')],
-      }),
       makeSession('b', {
         displayName: 'Top Level B',
+        updatedAt: '2026-01-02T00:00:00.000Z',
         prs: [stackPr(102, 'feat/b', 'feat/a')],
+      }),
+      makeSession('a', {
+        displayName: 'Top Level A',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        prs: [stackPr(101, 'feat/a')],
       }),
     ];
     active.data = active.sessions;
@@ -935,7 +937,8 @@ describe('WebShellSidebar stacked sub-sessions', () => {
         '[data-session-tree-depth="0"]',
       ),
     ];
-    expect(rows.map(rowStack)).toEqual(['1/2', '2/2']);
+    expect(rows.map(rowTitle)).toEqual(['Top Level B', 'Top Level A']);
+    expect(rows.map(rowStack)).toEqual(['2/2', '1/2']);
   });
 
   it('shows no stack pill when no child is stacked', async () => {

@@ -127,11 +127,16 @@ describe('SessionStackHeaderEntry', () => {
       '[data-testid="chat-header-session-stack"]',
     );
     expect(pill?.textContent).toBe('3/3');
+    const label = 'Stack 3/3 · Choose an upstream session';
+    expect(pill?.getAttribute('aria-label')).toBe(label);
+    expect(pill?.title).toBe(label);
     await act(async () => {
-      fireEvent.mouseDown(pill!);
-      fireEvent.click(pill!);
-      await Promise.resolve();
+      fireEvent(
+        pill!,
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
     });
+    expect(onOpen).not.toHaveBeenCalled();
     const items = [...document.querySelectorAll('[role="menuitem"]')];
     expect(items.map((item) => item.textContent)).toEqual(['#101', '#102']);
     act(() => (items[1] as HTMLElement).click());
@@ -141,7 +146,43 @@ describe('SessionStackHeaderEntry', () => {
     expect(onOpen).toHaveBeenCalledWith('b', '/w', undefined);
   });
 
-  it('hides inaccessible upstreams from the multi-upstream menu', async () => {
+  it('distinguishes matching names and reports a failed menu jump', async () => {
+    const client = stackedClient([
+      makeSession('a', { displayName: 'API' }),
+      makeSession('b', { displayName: 'API' }),
+      makeSession('c', { dependsOnSessionIds: ['a', 'b'] }),
+    ]);
+    await seedCatalog(client);
+    const failure = new Error('Session unavailable');
+    const onError = vi.fn();
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="c"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={vi.fn().mockRejectedValue(failure)}
+        onError={onError}
+      />,
+    );
+    await act(async () => {
+      fireEvent.keyDown(view.querySelector('button')!, { key: 'Enter' });
+    });
+    const items = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ];
+    expect(items.map((item) => item.textContent)).toEqual([
+      'API (a)',
+      'API (b)',
+    ]);
+    await act(async () => {
+      items[0]!.click();
+    });
+    expect(onError).toHaveBeenCalledWith(failure);
+  });
+
+  it('keeps multiple upstreams read-only in an untrusted workspace', async () => {
     const client = stackedClient([
       makeSession('a', { prs: [pr(101, 'feat/a')] }),
       makeSession('b', { prs: [pr(102, 'feat/b')] }),
