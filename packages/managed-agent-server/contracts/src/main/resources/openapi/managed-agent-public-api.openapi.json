@@ -5851,6 +5851,74 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/workspaces/github/prs/preview": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceGitHubPrPreview",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Preview the latest open PRs without fetching individual checks",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellPrPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Short-lived read-only preview.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WebShellPrPreview" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/github/prs/preview-checks": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceGitHubPrPreviewChecks",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Read checks for one exact head in an active PR preview",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellPrPreviewChecksRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Bound CI observation or explicit permission to retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellPrPreviewChecks"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/workspaces/github/prs/list": {
       "post": {
         "tags": ["WebShell"],
@@ -16480,6 +16548,11 @@
                 "type": "boolean",
                 "description": "Trusted single-user local deployment can browse and import existing host directories without a pre-registered Workspace. Missing or false means unsupported."
               },
+              "githubPrCiPreview": {
+                "type": "integer",
+                "enum": [1],
+                "description": "Explicit read-only GitHub PR preview. Omitted when unavailable."
+              },
               "workspaceArtifactLibrary": {
                 "type": "boolean",
                 "description": "Supports the workspace-wide artifact query across bound Sessions. Missing or false means unsupported; current actor and Workspace read-grant checks still apply."
@@ -21933,6 +22006,171 @@
             }
           }
         }
+      },
+      "WebShellPrPreviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["version", "workspaceId", "cwdRelative", "clientId"],
+        "properties": {
+          "version": { "type": "integer", "enum": [1] },
+          "workspaceId": { "type": "string" },
+          "cwdRelative": { "type": "string" },
+          "clientId": { "type": "string" }
+        }
+      },
+      "WebShellPrPreviewChecksRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "workspaceId",
+          "cwdRelative",
+          "clientId",
+          "previewId",
+          "number",
+          "headSha"
+        ],
+        "properties": {
+          "version": { "type": "integer", "enum": [1] },
+          "workspaceId": { "type": "string" },
+          "cwdRelative": { "type": "string" },
+          "clientId": { "type": "string" },
+          "previewId": { "type": "string" },
+          "number": { "type": "integer", "minimum": 1 },
+          "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" }
+        }
+      },
+      "WebShellPrPreviewCi": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state", "value"],
+        "properties": {
+          "state": { "type": "string", "enum": ["confirmed"] },
+          "value": {
+            "type": "string",
+            "enum": ["none", "pending", "passing", "failing"]
+          }
+        }
+      },
+      "WebShellPrPreviewRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "number",
+          "headSha",
+          "title",
+          "author",
+          "url",
+          "isDraft",
+          "updatedAt",
+          "ci"
+        ],
+        "properties": {
+          "number": { "type": "integer", "minimum": 1 },
+          "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+          "title": { "type": "string" },
+          "author": { "type": ["string", "null"] },
+          "url": { "type": "string", "format": "uri" },
+          "isDraft": { "type": "boolean" },
+          "updatedAt": { "type": "integer", "format": "int64" },
+          "ci": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["state"],
+                "properties": {
+                  "state": { "type": "string", "enum": ["unconfirmed"] }
+                }
+              },
+              { "$ref": "#/components/schemas/WebShellPrPreviewCi" }
+            ]
+          }
+        }
+      },
+      "WebShellPrPreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "version",
+          "previewId",
+          "remainingMs",
+          "observedAt",
+          "hasMore",
+          "rows"
+        ],
+        "properties": {
+          "kind": { "type": "string", "enum": ["preview"] },
+          "version": { "type": "integer", "enum": [1] },
+          "previewId": { "type": "string" },
+          "remainingMs": { "type": "integer", "minimum": 1, "maximum": 60000 },
+          "observedAt": { "type": "integer", "format": "int64" },
+          "hasMore": { "type": "boolean" },
+          "rows": {
+            "type": "array",
+            "maxItems": 30,
+            "items": { "$ref": "#/components/schemas/WebShellPrPreviewRow" }
+          }
+        }
+      },
+      "WebShellPrPreviewChecks": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "version",
+              "previewId",
+              "remainingMs",
+              "observedAt",
+              "number",
+              "headSha",
+              "ci"
+            ],
+            "properties": {
+              "kind": { "type": "string", "enum": ["previewChecks"] },
+              "version": { "type": "integer", "enum": [1] },
+              "previewId": { "type": "string" },
+              "remainingMs": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 60000
+              },
+              "observedAt": { "type": "integer", "format": "int64" },
+              "number": { "type": "integer", "minimum": 1 },
+              "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+              "ci": { "$ref": "#/components/schemas/WebShellPrPreviewCi" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "reason",
+              "version",
+              "previewId",
+              "remainingMs",
+              "number",
+              "headSha"
+            ],
+            "properties": {
+              "kind": { "type": "string", "enum": ["previewUnavailable"] },
+              "reason": { "type": "string", "enum": ["incomplete"] },
+              "version": { "type": "integer", "enum": [1] },
+              "previewId": { "type": "string" },
+              "remainingMs": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 60000
+              },
+              "number": { "type": "integer", "minimum": 1 },
+              "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" }
+            }
+          }
+        ]
       },
       "WebShellWorkspaceGitHubPrListRequest": {
         "type": "object",

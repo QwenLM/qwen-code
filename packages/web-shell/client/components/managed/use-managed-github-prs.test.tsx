@@ -62,6 +62,133 @@ function makeGitHubPrs(
 }
 
 describe('useManagedGitHubPrs', () => {
+  it.each([true, false])(
+    'restores the preview trigger after closing (switch to full: %s)',
+    (openFull) => {
+      const preview = {
+        list: vi.fn(
+          (_request: unknown, _signal: AbortSignal) =>
+            new Promise<never>(() => {}),
+        ),
+        checks: vi.fn(),
+      };
+      const githubPrs = makeGitHubPrs({
+        preview,
+        listWorkspacePrs: vi.fn(() => new Promise<never>(() => {})),
+        getCredentialStatus: vi.fn(() => new Promise<never>(() => {})),
+      });
+      const provider = makeProvider(githubPrs);
+      function Host() {
+        const controller = useManagedGitHubPrs({
+          provider,
+          interactive: true,
+          clientId: 'client',
+          t: (key) => key,
+          setSessions: vi.fn(),
+          setListRevision: vi.fn(),
+        });
+        return (
+          <>
+            <button
+              onClick={(event) =>
+                controller.openWorkspace?.(
+                  'ws',
+                  'Project',
+                  undefined,
+                  event.currentTarget,
+                )
+              }
+            >
+              Preview
+            </button>
+            <ManagedGitHubPrsDialogs controller={controller} sessions={[]} />
+          </>
+        );
+      }
+      const view = render(
+        <I18nProvider language="en">
+          <Host />
+        </I18nProvider>,
+      );
+      const launcher = screen.getByText('Preview');
+      expect(document.activeElement === launcher).toBe(false);
+      fireEvent.click(launcher);
+      expect(preview.list).toHaveBeenCalledOnce();
+      expect(preview.list).toHaveBeenCalledWith(
+        { clientId: 'client', workspaceId: 'ws', cwdRelative: '.', version: 1 },
+        expect.any(AbortSignal),
+      );
+      expect(preview.checks).not.toHaveBeenCalled();
+      expect(githubPrs.listWorkspacePrs).not.toHaveBeenCalled();
+      expect(githubPrs.getCredentialStatus).not.toHaveBeenCalled();
+      const full = screen.getByRole('button', { name: 'Open full list' });
+      full.focus();
+      if (openFull) {
+        fireEvent.click(full);
+        expect(preview.list.mock.calls[0]![1].aborted).toBe(true);
+        expect(screen.queryByText('Open full list')).toBeNull();
+        expect(githubPrs.listWorkspacePrs).toHaveBeenCalledOnce();
+        expect(preview.list).toHaveBeenCalledOnce();
+      }
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(document.activeElement === launcher).toBe(true);
+      view.unmount();
+    },
+  );
+
+  it('discards preview when the context changes, even if it changes back', () => {
+    const provider = makeProvider(
+      makeGitHubPrs({
+        preview: { list: vi.fn(), checks: vi.fn() },
+      }),
+    );
+    const initialProps = { provider, clientId: 'client', workspaceId: 'ws' };
+    const { result, rerender } = renderHook(
+      (props) =>
+        useManagedGitHubPrs({
+          ...props,
+          interactive: true,
+          t: (key) => key,
+          setSessions: vi.fn(),
+          setListRevision: vi.fn(),
+        }),
+      { initialProps },
+    );
+    for (const change of [
+      { provider: { ...provider } },
+      { clientId: 'other' },
+      { workspaceId: 'other' },
+    ]) {
+      act(() =>
+        result.current.openWorkspace?.(
+          'ws',
+          'Project',
+          '.',
+          document.createElement('button'),
+        ),
+      );
+      expect(result.current.githubPrsWorkspace?.preview).toBe(true);
+      rerender({ ...initialProps, ...change });
+      expect(result.current.githubPrsWorkspace).toBeUndefined();
+      rerender(initialProps);
+      expect(result.current.githubPrsWorkspace).toBeUndefined();
+    }
+    act(() =>
+      result.current.openWorkspace?.(
+        'ws',
+        'Project',
+        '.',
+        document.createElement('button'),
+      ),
+    );
+    act(() => result.current.invalidatePreview());
+    expect(result.current.githubPrsWorkspace).toBeUndefined();
+    act(() => result.current.openWorkspace?.('ws', 'Project'));
+    act(() => result.current.invalidatePreview());
+    expect(result.current.githubPrsWorkspace?.preview).toBe(false);
+  });
+
   it('returns keyboard focus to the menu that opened Bind PR', async () => {
     const provider = makeProvider(makeGitHubPrs());
     const sessions = [session('alpha'), session('beta')];

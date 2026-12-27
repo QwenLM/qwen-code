@@ -69,6 +69,22 @@ class ManagedGitHubPrServiceTest {
     private ManagedAgentProperties properties;
     private ManagedGitHubPrService service;
 
+    @Test
+    void previewCredentialBindsTheEncryptedRevisionWithoutFallback() {
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isNull();
+        credentialStore.setWorkspaceCredential(TENANT, WORKSPACE, "private-key", "example.org", true);
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isNull();
+        credentialStore.setWorkspaceCredential(TENANT, WORKSPACE, "private-key", "github.com", true);
+        var first = credentialStore.workspaceToken(TENANT, WORKSPACE);
+        assertThat(first.token()).isEqualTo("private-key");
+        assertThat(first.toString()).doesNotContain(first.token(), first.generation());
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isEqualTo(first);
+        credentialStore.clearWorkspaceCredential(TENANT, WORKSPACE, true);
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isNull();
+        credentialStore.setWorkspaceCredential(TENANT, WORKSPACE, "private-key", null, true);
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE).generation()).isNotEqualTo(first.generation());
+    }
+
     @BeforeEach
     void setUp() {
         var source = new DriverManagerDataSource(

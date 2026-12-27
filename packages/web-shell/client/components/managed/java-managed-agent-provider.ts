@@ -1354,6 +1354,9 @@ export function createJavaManagedAgentProvider(
                   page.capabilities?.localDirectoryImport === true,
                 supportsApprovalModeSelection:
                   page.capabilities?.approvalModeSelection === true,
+                ...(page.capabilities?.githubPrCiPreview === 1
+                  ? { githubPrCiPreview: true }
+                  : {}),
                 artifactLibrary:
                   page.capabilities?.workspaceArtifactLibrary === true,
               };
@@ -1428,6 +1431,10 @@ export function createJavaManagedAgentProvider(
         }
       : {}),
     githubPrs: {
+      preview: {
+        list: (request, signal) => client.previewPrs(request, signal),
+        checks: (request, signal) => client.previewChecks(request, signal),
+      },
       bindSessionPr: (request, options) =>
         client.bindSessionPr(request, options.signal),
       unbindSessionPr: (request, options) =>

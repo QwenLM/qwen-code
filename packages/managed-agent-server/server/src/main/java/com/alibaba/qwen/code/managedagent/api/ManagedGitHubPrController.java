@@ -1,10 +1,12 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreview;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService.BindSessionPrCommand;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService.CredentialStatusResponse;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService.SessionPrsResponse;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -21,8 +23,37 @@ public class ManagedGitHubPrController {
 
     private final ManagedGitHubPrService service;
 
-    public ManagedGitHubPrController(ManagedGitHubPrService service) {
+    private final ManagedGitHubPrPreview preview;
+
+    public ManagedGitHubPrController(ManagedGitHubPrService service, ManagedGitHubPrPreview preview) {
         this.service = service;
+        this.preview = preview;
+    }
+
+    @PostMapping(WEB_SHELL_BASE + "/workspaces/github/prs/preview")
+    public Map<String, Object> preview(TenantContext tenant, @RequestBody Map<String, Object> request,
+            HttpServletResponse response) {
+        return readPreview(tenant, request, response, false);
+    }
+
+    @PostMapping(WEB_SHELL_BASE + "/workspaces/github/prs/preview-checks")
+    public Map<String, Object> previewChecks(TenantContext tenant, @RequestBody Map<String, Object> request,
+            HttpServletResponse response) {
+        return readPreview(tenant, request, response, true);
+    }
+
+    private Map<String, Object> readPreview(TenantContext tenant, Map<String, Object> request,
+            HttpServletResponse response, boolean detail) {
+        response.setHeader("Cache-Control", "no-store");
+        String actor = tenant.requireActorId();
+        String workspace = request.get("workspaceId") instanceof String id ? id : null;
+        try {
+            service.requireReadableWorkspace(tenant.tenantId(), actor, workspace);
+        } catch (RuntimeException denied) {
+            preview.revoke(tenant.tenantId(), actor, workspace);
+            throw denied;
+        }
+        return preview.read(tenant.tenantId(), actor, request, detail);
     }
 
     public record BindRequest(

@@ -392,6 +392,58 @@ describe('Managed workspace navigation', () => {
     ).toBeNull();
   });
 
+  it('requires both preview capabilities and revokes preview on pagination', async () => {
+    const open = vi.fn();
+    const invalidate = vi.fn();
+    const githubPrs = {
+      ...({} as NonNullable<ManagedAgentProvider['githubPrs']>),
+      preview: { list: vi.fn(), checks: vi.fn() },
+    };
+    const page = {
+      supported: true,
+      data: [{ ...workspace, defaultCwdRelative: 'src' }],
+      nextCursor: 'next',
+    };
+    const preview = () =>
+      group('a').querySelector<HTMLButtonElement>(
+        'button[aria-label="PR quick preview: Project"]',
+      );
+    list.mockResolvedValue({ ...page, githubPrCiPreview: true });
+    await render({
+      provider: {
+        ...provider,
+        githubPrs: { ...githubPrs, preview: undefined },
+      },
+      onOpenGitHubPrs: open,
+      onInvalidatePrPreview: invalidate,
+    });
+    expect(preview()).toBeNull();
+    list.mockResolvedValue({ ...page, githubPrCiPreview: 1 });
+    await render({ provider: { ...provider, githubPrs } });
+    expect(preview()).toBeNull();
+    list.mockResolvedValue({ ...page, githubPrCiPreview: true });
+    await render({
+      revision: 1,
+      sessions: [session('one', 'a'), session('outside', 'unpaged')],
+    });
+    expect(
+      group('unpaged').querySelector('button[aria-label^="PR quick preview:"]'),
+    ).toBeNull();
+    await act(async () => preview()!.click());
+    expect(open).toHaveBeenCalledWith('a', 'Project', 'src', preview());
+    list.mockResolvedValue({ data: [], supported: true });
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Load more Workspace"]')!
+        .click(),
+    );
+    expect(preview()).toBeNull();
+    expect(invalidate).toHaveBeenCalledOnce();
+    expect(
+      group('a').querySelector('button[aria-label="Pull requests: Project"]'),
+    ).not.toBeNull();
+  });
+
   it('passes the workspace defaultCwdRelative to the PR handler', async () => {
     const openGitHubPrs = vi.fn();
     list.mockResolvedValue({

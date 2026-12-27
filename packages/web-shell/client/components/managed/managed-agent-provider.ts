@@ -1000,6 +1000,7 @@ export interface ManagedAgentProvider {
       canSelectDirectory?: boolean;
       canImportLocalDirectory?: boolean;
       supportsApprovalModeSelection?: boolean;
+      githubPrCiPreview?: boolean;
       artifactLibrary?: boolean;
     }>;
     get(
@@ -1081,6 +1082,16 @@ export interface ManagedAgentProvider {
     ): Promise<ManagedSessionWorktree>;
   };
   readonly githubPrs?: {
+    readonly preview?: {
+      list(
+        request: components['schemas']['WebShellPrPreviewRequest'],
+        signal: AbortSignal,
+      ): Promise<components['schemas']['WebShellPrPreview']>;
+      checks(
+        request: components['schemas']['WebShellPrPreviewChecksRequest'],
+        signal: AbortSignal,
+      ): Promise<components['schemas']['WebShellPrPreviewChecks']>;
+    };
     bindSessionPr(
       request: {
         sessionId: string;

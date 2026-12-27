@@ -54,7 +54,9 @@ export function ManagedGitHubPrsDialog({
   sessions,
   onOpenSession,
   onClose,
+  modalRestoreFocusRef,
 }: {
+  modalRestoreFocusRef?: React.RefObject<HTMLElement | null>;
   githubPrs: NonNullable<ManagedAgentProvider['githubPrs']>;
   workspaceId: string;
   workspaceLabel: string;
@@ -226,6 +228,7 @@ export function ManagedGitHubPrsDialog({
       subtitle={subtitle}
       size="xl"
       allowFullscreen
+      modalRestoreFocusRef={modalRestoreFocusRef}
       onClose={onClose}
     >
       <div className="flex flex-col gap-3">

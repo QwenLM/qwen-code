@@ -387,6 +387,20 @@ export class JavaManagedAgentClient {
     return this.post('/sessions/prs/refresh', { sessionId }, signal);
   }
 
+  previewPrs(
+    request: Schemas['WebShellPrPreviewRequest'],
+    signal: AbortSignal,
+  ): Promise<Schemas['WebShellPrPreview']> {
+    return this.post('/workspaces/github/prs/preview', request, signal);
+  }
+
+  previewChecks(
+    request: Schemas['WebShellPrPreviewChecksRequest'],
+    signal: AbortSignal,
+  ): Promise<Schemas['WebShellPrPreviewChecks']> {
+    return this.post('/workspaces/github/prs/preview-checks', request, signal);
+  }
+
   listWorkspaceGitHubPrs(
     request: {
       workspaceId: string;

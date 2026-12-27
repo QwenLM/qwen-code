@@ -56,10 +56,16 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
             requireLocalCapability(node, entry, "workspaceGitHubListIdentity");
             return listIdentity(node, entry, input);
         }
-        requireLocalGitHubCapability(node, entry);
-        var exchange = HostCommandRunner.run(
-                List.of(node, entry, "managed-runtime-bootstrap"),
-                input, Duration.ofSeconds(30), MAX_GITHUB_RESPONSE_BYTES);
+        boolean preview = request.get("github") instanceof Map<?, ?> operation
+                && ("preview".equals(operation.get("operation")) || "previewChecks".equals(operation.get("operation")));
+        if (preview) {
+            requireLocalCapability(node, entry, "workspaceGitHubCiPreview");
+        } else {
+            requireLocalGitHubCapability(node, entry);
+        }
+        var command = List.of(node, entry, "managed-runtime-bootstrap");
+        var exchange = preview ? HostCommandRunner.runGitHubPreview(command, input)
+                : HostCommandRunner.run(command, input, Duration.ofSeconds(30), MAX_GITHUB_RESPONSE_BYTES);
         if (exchange.exitCode() != 0 || exchange.stdout().length > MAX_GITHUB_RESPONSE_BYTES) {
             throw new RuntimeBrokerException(502, "workspace_github_unavailable",
                     "Workspace GitHub operation failed.", true);
@@ -71,13 +77,26 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
             throw new RuntimeBrokerException(502, "workspace_github_unavailable",
                     "Workspace GitHub response could not be parsed.", true);
         }
-        if (Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
+        if ((!preview || envelope.size() == 3)
+                && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
                 && Boolean.TRUE.equals(envelope.get("ok"))
                 && envelope.get("result") instanceof Map<?, ?> result) {
             return JsonCodec.parseObject(JsonCodec.encode(result), "Workspace GitHub result");
         }
         throw new RuntimeBrokerException(409, "workspace_github_unavailable",
                 "Workspace GitHub operation is unavailable.", false);
+    }
+
+    @Override
+    public boolean supportsGitHubPreview(String node, String entry) {
+        try {
+            requireLocalCapability(node, entry, "workspaceGitHubCiPreview");
+            requireLocalCapability(node, entry, "workspaceGitHubListIdentity");
+            return Files.isRegularFile(Path.of(entry).toRealPath().resolveSibling("managed-workspace-github-identity.mjs"),
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
     }
 
     private static Map<String, Object> listIdentity(String node, String entry, byte[] input) {

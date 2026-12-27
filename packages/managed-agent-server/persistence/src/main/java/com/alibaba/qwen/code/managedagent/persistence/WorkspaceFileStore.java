@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExe
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -42,6 +43,7 @@ import java.util.Objects;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 @Component
 public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
@@ -358,7 +360,73 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         return github(tenantId, actorId, new Locator(sessionId, workspaceId, cwdRelative), githubRequest);
     }
 
+    @Override
+    public boolean supportsPreview() {
+        var broker = properties.getRuntimeBroker();
+        return properties.getHarness().isWorkspaceFilesEnabled()
+                && localFiles.supportsGitHubPreview(broker.getNodeExecutable(), broker.getWorkerEntry());
+    }
+
+    @Override
+    public PreviewResult preview(String tenant, String actor, WorkspaceSelection selection, PreviewScope expected,
+            Map<String, Object> request, Supplier<WorkspaceToken> credentials) {
+        Locator locator = new Locator(null, selection.workspaceId(), selection.cwdRelative());
+        Scope before = readScope(tenant, actor, locator, true);
+        if (!"LOCAL".equals(before.kind()) || !githubReads.tryAcquire()) {
+            throw LocalWorkspaceFiles.unsupported();
+        }
+        try {
+            var root = guard.fileRoot(before.binding());
+            String key = previewIdentity(root, before);
+            WorkspaceToken credential = credentials.get();
+            if (credential == null || credential.generation() == null || credential.generation().isBlank()) {
+                throw changed();
+            }
+            var scope = new PreviewScope(before.revision(), key, credential.generation());
+            if (expected != null && !scope.equals(expected)) {
+                throw changed();
+            }
+            requirePreviewScope(tenant, actor, locator, before, root);
+            var github = new LinkedHashMap<>(request);
+            github.put("auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com"));
+            var result = localGitHub(root, before.binding(), null, github);
+            if ((result.size() != 1 && !(result.size() == 2 && result.get("qwenVersion") instanceof String))
+                    || !(result.get("github") instanceof Map<?, ?> contents)
+                    || !key.equals(contents.get("gitIdentity")) || !key.equals(previewIdentity(root, before))
+                    || !credential.equals(credentials.get())) {
+                throw changed();
+            }
+            requirePreviewScope(tenant, actor, locator, before, root);
+            Map<String, Object> payload = mapper.convertValue(contents,
+                    mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
+            payload.remove("gitIdentity");
+            return new PreviewResult(scope, payload);
+        } finally {
+            githubReads.release();
+        }
+    }
+
+    private void requirePreviewScope(String tenant, String actor, Locator locator, Scope before, Map<String, String> root) {
+        Scope current = readScope(tenant, actor, locator, true);
+        if (!before.revision().equals(current.revision()) || !root.equals(guard.fileRoot(current.binding()))
+                || Thread.currentThread().isInterrupted()) {
+            throw changed();
+        }
+    }
+
+    private String previewIdentity(Map<String, String> root, Scope scope) {
+        var result = localGitHub(root, scope.binding(), null, Map.of("protocolVersion", 1, "operation", "listIdentity"));
+        if (result.get("github") instanceof Map<?, ?> identity && "ok".equals(identity.get("kind"))
+                && identity.get("key") instanceof String key && key.matches("[0-9a-f]{64}")) {
+            return key;
+        }
+        throw changed();
+    }
+
     public Map<String, Object> github(String tenant, String actor, Locator locator, Map<String, Object> github) {
+        if ("preview".equals(github.get("operation")) || "previewChecks".equals(github.get("operation"))) {
+            throw LocalWorkspaceFiles.unsupported();
+        }
         boolean allowWorkspaceReader = locator.sessionId() == null;
         Scope before = readScope(tenant, actor, locator, allowWorkspaceReader);
         if ("listIdentity".equals(github.get("operation")) && (!allowWorkspaceReader || !"LOCAL".equals(before.kind()))) {

@@ -6,6 +6,7 @@
 
 import { BindSessionPrDialog } from '../dialogs/BindSessionPrDialogContent';
 import { ManagedGitHubPrsDialog } from './ManagedGitHubPrsDialog';
+import { ManagedPrPreview } from './ManagedPrPreview';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import type { ManagedGitHubPrsController } from './use-managed-github-prs';
 
@@ -34,6 +35,24 @@ export function ManagedGitHubPrsDialogs({
     closeBind,
   } = controller;
   if (!interactive || !githubPrs) return null;
+  if (githubPrsWorkspace?.preview) {
+    if (!githubPrs.preview) return null;
+    const { workspaceId, label, cwdRelative = '.' } = githubPrsWorkspace;
+    return (
+      <ManagedPrPreview
+        key={JSON.stringify([workspaceId, cwdRelative])}
+        api={githubPrs.preview}
+        modalRestoreFocusRef={githubPrsWorkspace.previewTrigger}
+        workspaceId={workspaceId}
+        cwdRelative={cwdRelative}
+        clientId={clientId}
+        onClose={closeWorkspace}
+        onOpenFull={() =>
+          controller.openWorkspace?.(workspaceId, label, cwdRelative)
+        }
+      />
+    );
+  }
   return (
     <>
       {githubPrsWorkspace && (
@@ -46,6 +65,7 @@ export function ManagedGitHubPrsDialogs({
           clientId={clientId}
           sessions={sessions}
           onOpenSession={onOpenSession}
+          modalRestoreFocusRef={githubPrsWorkspace.previewTrigger}
           onClose={closeWorkspace}
         />
       )}

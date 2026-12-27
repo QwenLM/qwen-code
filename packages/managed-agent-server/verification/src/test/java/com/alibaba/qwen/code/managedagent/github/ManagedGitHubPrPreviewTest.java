@@ -1,0 +1,233 @@
+package com.alibaba.qwen.code.managedagent.github;
+
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewResult;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewScope;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class ManagedGitHubPrPreviewTest {
+    private static final String SHA = "a".repeat(40);
+    private final WorkspaceGitHubExecutor executor = mock(WorkspaceGitHubExecutor.class);
+    private final AtomicLong clock = new AtomicLong();
+    private final ManagedGitHubPrPreview service = new ManagedGitHubPrPreview(true, executor,
+            mock(WorkspaceGitHubCredentialStore.class), clock::get);
+    private final Map<String, Object> request = new HashMap<>(Map.of("clientId", "tab", "workspaceId", "ws",
+            "version", 1, "cwdRelative", "."));
+    private final Map<String, Object> row = new HashMap<>(Map.of("number", 3, "headSha", SHA, "title", "title",
+            "url", "https://github.com/owner/repo/pull/3", "isDraft", false, "updatedAt", 1710000000000L,
+            "ci", Map.of("state", "unconfirmed")));
+    private final Map<String, Object> proof = Map.of("protocolVersion", 1, "repositoryId", "internal",
+            "repositoryName", "owner/repo", "visibility", "PUBLIC");
+    private final Map<String, Object> reply = new HashMap<>(proof);
+    private Map<String, Object> sent;
+    private int calls;
+
+    @BeforeEach
+    void setup() {
+        row.put("author", null);
+        reply.putAll(Map.of("kind", "preview", "rows", List.of(row), "hasMore", false));
+        when(executor.supportsPreview()).thenReturn(true);
+        when(executor.preview(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            calls++;
+            sent = call.getArgument(4);
+            return new PreviewResult(new PreviewScope("revision", "git", "generation"), reply);
+        });
+    }
+
+    private Map<String, Object> read(boolean detail) {
+        return service.read("tenant", "actor", request, detail);
+    }
+
+    private void open() {
+        var summary = read(false);
+        assertThat(summary).containsOnlyKeys("version", "previewId", "kind", "observedAt", "remainingMs", "rows", "hasMore")
+                .containsEntry("rows", List.of(row)).containsEntry("remainingMs", 60000L);
+        assertThat(sent).isEqualTo(Map.of("operation", "preview", "protocolVersion", 1));
+        request.putAll(Map.of("previewId", summary.get("previewId"), "headSha", SHA, "number", 3));
+        reply.clear();
+        reply.putAll(proof);
+        reply.putAll(Map.of("kind", "previewChecks", "headSha", SHA, "number", 3,
+                "ci", Map.of("state", "confirmed", "value", "pending")));
+    }
+
+    @Test
+    void disabledAndUnsupportedWorkersNeverDispatch() {
+        var disabled = new ManagedGitHubPrPreview(false, executor, null, clock::get);
+        assertThat(disabled.available()).isFalse();
+        assertThatThrownBy(() -> disabled.read("tenant", "actor", request, false)).isInstanceOf(ManagedAgentException.class);
+        verifyNoInteractions(executor);
+        when(executor.supportsPreview()).thenReturn(false);
+        assertThat(service.available()).isFalse();
+        assertThatThrownBy(() -> read(false)).isInstanceOf(ManagedAgentException.class);
+        assertThat(calls).isZero();
+    }
+
+    @Test
+    void bindsDetailWithoutExtendingLifetimeOrExposingProof() {
+        open();
+        clock.set(TimeUnit.SECONDS.toNanos(42));
+        assertThat(read(true)).containsOnlyKeys("version", "previewId", "kind", "observedAt", "remainingMs", "number", "headSha", "ci")
+                .containsEntry("ci", reply.get("ci")).containsEntry("remainingMs", 18000L);
+        assertThat(sent).isEqualTo(Map.of("operation", "previewChecks", "protocolVersion", 1,
+                "repositoryId", "internal", "repositoryName", "owner/repo", "number", 3, "headSha", SHA));
+        reply.clear();
+        reply.putAll(Map.of("kind", "previewIncomplete", "protocolVersion", 1));
+        assertThat(read(true)).containsExactlyInAnyOrderEntriesOf(Map.of("kind", "previewUnavailable", "reason", "incomplete",
+                "version", 1, "previewId", request.get("previewId"), "number", 3, "headSha", SHA, "remainingMs", 18000L));
+        clock.set(TimeUnit.SECONDS.toNanos(60));
+        assertThatThrownBy(() -> read(true)).isInstanceOf(ManagedAgentException.class);
+        assertThat(calls).isEqualTo(3);
+    }
+
+    @Test
+    void rejectsForeignOrMismatchedRequestsAndRevokesOnIdentityLoss() {
+        open();
+        assertThatThrownBy(() -> service.read("other", "actor", request, true)).isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> service.read("tenant", "other", request, true)).isInstanceOf(ManagedAgentException.class);
+        Map.of("clientId", "new", "workspaceId", "new", "cwdRelative", "new", "headSha", "b".repeat(40), "number", 4)
+                .forEach((key, value) -> {
+                    Object previous = request.put(key, value);
+                    assertThatThrownBy(() -> read(true)).isInstanceOf(ManagedAgentException.class);
+                    request.put(key, previous);
+                });
+        assertThat(calls).isOne();
+        reply.put("repositoryId", "replacement");
+        assertThatThrownBy(() -> read(true)).isInstanceOf(ManagedAgentException.class).hasMessageNotContaining("replacement");
+        reply.putAll(proof);
+        assertThatThrownBy(() -> read(true)).isInstanceOf(ManagedAgentException.class);
+        assertThat(calls).isEqualTo(2);
+    }
+
+    @Test
+    void rejectsUntrustedSelectionsAndInvalidSummaryProofs() {
+        request.put("search", "extra");
+        assertThatThrownBy(() -> read(false)).isInstanceOf(ManagedAgentException.class);
+        request.remove("search");
+        assertThat(calls).isZero();
+        for (var mutation : List.of(Map.of("visibility", "PRIVATE"), Map.of("hasMore", true),
+                Map.of("rows", List.of(row, row)), Map.of("protocolVersion", "1"), Map.of("kind", "previewIncomplete"))) {
+            var original = new HashMap<>(reply);
+            reply.putAll(mutation);
+            assertThatThrownBy(() -> read(false)).isInstanceOf(ManagedAgentException.class);
+            reply.putAll(original);
+        }
+        row.put("url", "https://example.org/owner/repo/pull/3");
+        assertThatThrownBy(() -> read(false)).isInstanceOf(ManagedAgentException.class);
+        reply.put("rows", List.of());
+        assertThat(read(false)).containsEntry("rows", List.of());
+    }
+
+    @Test
+    void observedRevocationDiscardsTheHandleEvenAfterAccessReturns() {
+        open();
+        service.revoke("tenant", "actor", "ws");
+        assertThatThrownBy(() -> read(true)).isInstanceOf(ManagedAgentException.class);
+        assertThat(calls).isOne();
+    }
+
+    private Map<String, Object> overlap(boolean detail, boolean fail, Runnable concurrent) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var first = new AtomicBoolean(true);
+        var original = Map.copyOf(request);
+        var scope = new PreviewScope("revision", "git", "generation");
+        doAnswer(call -> {
+            sent = call.getArgument(4);
+            var result = new PreviewResult(scope, Map.copyOf(reply));
+            if (first.getAndSet(false)) {
+                entered.countDown();
+                if (!release.await(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("Worker was not released");
+                }
+                if (fail) {
+                    throw new IllegalStateException("Late worker failure");
+                }
+            }
+            return result;
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var pending = pool.submit(() -> service.read("tenant", "actor", original, detail));
+            try {
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                concurrent.run();
+            } finally {
+                release.countDown();
+            }
+            return pending.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void revocationFencesInFlightSummaryButAllowsNewReads() {
+        assertThatThrownBy(() -> overlap(false, false, () -> service.revoke("tenant", "actor", "ws")))
+                .hasCauseInstanceOf(ManagedAgentException.class);
+        open();
+        assertThat(read(true)).containsEntry("kind", "previewChecks");
+    }
+
+    @Test
+    void lateSummaryFailureDoesNotRevokeNewHandle() {
+        assertThatThrownBy(() -> overlap(false, true, this::open)).hasCauseInstanceOf(ManagedAgentException.class);
+        assertThat(read(true)).containsEntry("kind", "previewChecks");
+    }
+
+    @Test
+    void lateDetailFailureDoesNotRevokeNewHandle() {
+        var summary = Map.copyOf(request);
+        var response = Map.copyOf(reply);
+        open();
+        assertThatThrownBy(() -> overlap(true, false, () -> {
+            service.revoke("tenant", "actor", "ws");
+            request.clear();
+            request.putAll(summary);
+            reply.clear();
+            reply.putAll(response);
+            open();
+        })).hasCauseInstanceOf(ManagedAgentException.class);
+        assertThat(read(true)).containsEntry("kind", "previewChecks");
+    }
+
+    @Test
+    void reclaimsHandlesThatExpireWhileSummaryIsInFlight() throws Exception {
+        for (int i = 0; i < 127; i++) {
+            read(false);
+        }
+        clock.set(TimeUnit.SECONDS.toNanos(59));
+        var result = overlap(false, false, () -> {
+            read(false);
+            clock.set(TimeUnit.SECONDS.toNanos(60));
+        });
+        assertThat(result).containsEntry("remainingMs", 59000L);
+    }
+
+    @Test
+    void fullTableDoesNotEvictActiveHandles() {
+        for (int i = 0; i < 128; i++) {
+            read(false);
+        }
+        assertThatThrownBy(() -> read(false)).isInstanceOf(ManagedAgentException.class);
+        assertThat(calls).isEqualTo(128);
+        clock.set(TimeUnit.SECONDS.toNanos(60));
+        open();
+    }
+}

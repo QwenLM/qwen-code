@@ -847,6 +847,81 @@ class WorkspaceFileUploadStoreTest {
     }
 
     @Test
+    void previewRequiresMatchingWorkerIdentityBetweenStableProbesAndStripsIt() {
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES ('tenant', ?, 'reader', 'READER')", workspace);
+        var selection = new com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection(workspace, ".");
+        var token = new com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken("test", "1");
+        var local = mock(com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        var reply = new LinkedHashMap<String, Object>();
+        String key = "a".repeat(64);
+        org.mockito.Mockito.when(local.readGitHub(anyString(), anyString(), any())).thenAnswer(call -> {
+            Map<String, Object> envelope = call.getArgument(2);
+            Map<?, ?> github = (Map<?, ?>) envelope.get("github");
+            return Map.of("github", "listIdentity".equals(github.get("operation"))
+                    ? Map.of("protocolVersion", 1, "kind", "ok", "key", key) : Map.copyOf(reply));
+        });
+        for (String kind : List.of("preview", "previewChecks", "previewIncomplete")) {
+            var request = Map.<String, Object>of("protocolVersion", 1, "operation",
+                    "preview".equals(kind) ? "preview" : "previewChecks");
+            var expected = Map.<String, Object>of("protocolVersion", 1, "kind", kind);
+            reply.clear();
+            reply.putAll(expected);
+            assertThatThrownBy(() -> files.preview("tenant", "reader", selection, null, request, () -> token))
+                    .isInstanceOf(ManagedAgentException.class);
+            reply.put("gitIdentity", "b".repeat(64));
+            assertThatThrownBy(() -> files.preview("tenant", "reader", selection, null, request, () -> token))
+                    .isInstanceOf(ManagedAgentException.class);
+            reply.put("gitIdentity", key);
+            var result = files.preview("tenant", "reader", selection, null, request, () -> token);
+            assertThat(result.github()).isEqualTo(expected);
+            assertThat(result.scope().gitIdentity()).isEqualTo(key);
+        }
+    }
+
+    @Test
+    void previewRevalidatesReaderGitIdentityAndCredentialAfterDispatch() {
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES ('tenant', ?, 'reader', 'READER')", workspace);
+        var selection = new com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection(workspace, ".");
+        var token = new com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken("test", "1");
+        var request = Map.<String, Object>of("protocolVersion", 1, "operation", "preview");
+        var local = mock(com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        var calls = new AtomicInteger();
+        var change = new AtomicInteger();
+        org.mockito.Mockito.when(local.readGitHub(anyString(), anyString(), any())).thenAnswer(call -> {
+            Map<String, Object> envelope = call.getArgument(2);
+            Map<?, ?> github = (Map<?, ?>) envelope.get("github");
+            if (calls.incrementAndGet() % 3 != 2) {
+                assertThat((Object) github).isEqualTo(Map.of("protocolVersion", 1, "operation", "listIdentity"));
+                return Map.of("github", Map.of("kind", "ok", "protocolVersion", 1,
+                        "key", (change.get() == 1 && calls.get() % 3 == 0 ? "b" : "a").repeat(64)));
+            }
+            assertThat(github.get("auth")).isEqualTo(Map.of("mode", "token", "token", "test", "host", "github.com"));
+            if (change.get() == 2) {
+                jdbc.update("DELETE FROM ma_workspace_access WHERE actor_id = 'reader'");
+            }
+            return Map.of("qwenVersion", "test", "github", Map.of("protocolVersion", 1, "kind", "preview",
+                    "gitIdentity", "a".repeat(64)));
+        });
+        var result = files.preview("tenant", "reader", selection, null, request, () -> token);
+        assertThat(calls.get()).isEqualTo(3);
+        assertThatThrownBy(() -> files.preview("tenant", "reader", selection, result.scope(), request,
+                () -> calls.get() % 3 == 1 ? token : null)).isInstanceOf(ManagedAgentException.class);
+        for (int mode : List.of(1, 2)) {
+            change.set(mode);
+            assertThatThrownBy(() -> files.preview("tenant", "reader", selection, result.scope(), request, () -> token))
+                    .isInstanceOf(ManagedAgentException.class);
+        }
+        assertThat(calls.get()).isEqualTo(12);
+        assertThatThrownBy(() -> files.preview("tenant", "reader", selection, null, request, () -> token))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThat(calls.get()).isEqualTo(12);
+    }
+
+    @Test
     void readerCanBrowseWorkspaceGitHubPrsWhileWorkspaceFileReadsRemainForbidden() {
         jdbc.update(
                 "INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"

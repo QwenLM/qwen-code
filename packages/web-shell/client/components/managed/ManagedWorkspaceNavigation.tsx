@@ -1,5 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
+  EyeIcon,
   GitPullRequestIcon,
   LibraryBigIcon,
   SquarePenIcon,
@@ -37,9 +44,11 @@ export function ManagedWorkspaceNavigation({
   onWorkspacesChange,
   onOpenArtifactLibrary,
   onOpenGitHubPrs,
+  onInvalidatePrPreview,
   renderSessionActions,
 }: {
   provider: ManagedAgentProvider;
+  onInvalidatePrPreview?: () => void;
   clientId: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
@@ -57,6 +66,7 @@ export function ManagedWorkspaceNavigation({
     workspaceId: string,
     workspaceLabel: string,
     cwdRelative?: string,
+    previewTrigger?: HTMLButtonElement,
   ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
@@ -67,6 +77,18 @@ export function ManagedWorkspaceNavigation({
   const [loading, setLoading] = useState(true);
   const [supported, setSupported] = useState(false);
   const [artifactLibrary, setArtifactLibrary] = useState(false);
+  const [previewScope, setPreviewScope] = useState<{
+    provider: ManagedAgentProvider;
+    clientId: string;
+  }>();
+  const canPreview =
+    previewScope?.provider === provider &&
+    previewScope.clientId === clientId &&
+    Boolean(provider.githubPrs?.preview);
+  useLayoutEffect(
+    () => (canPreview ? onInvalidatePrPreview : undefined),
+    [canPreview, onInvalidatePrPreview, workspaceFilterId, workspaces],
+  );
   const [error, setError] = useState<string>();
   const [externalRevision, setExternalRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
@@ -87,6 +109,7 @@ export function ManagedWorkspaceNavigation({
     setLoading(true);
     setError(undefined);
     setNextCursor(undefined);
+    setPreviewScope(undefined);
     void binding.list({ clientId, limit: 50, signal: abort.signal }).then(
       (page) => {
         if (abort.signal.aborted) return;
@@ -101,6 +124,11 @@ export function ManagedWorkspaceNavigation({
         setNextCursor(page.nextCursor);
         setSupported(page.supported);
         setArtifactLibrary(page.artifactLibrary === true);
+        setPreviewScope(
+          page.supported && page.githubPrCiPreview === true
+            ? { provider, clientId }
+            : undefined,
+        );
         setLoading(false);
       },
       (failure: unknown) => {
@@ -112,7 +140,7 @@ export function ManagedWorkspaceNavigation({
       },
     );
     return () => abort.abort();
-  }, [binding, clientId, revision, externalRevision]);
+  }, [binding, provider, clientId, revision, externalRevision]);
 
   useEffect(() => {
     onWorkspacesChange?.(supported ? workspaces : []);
@@ -140,9 +168,16 @@ export function ManagedWorkspaceNavigation({
       setNextCursor(page.nextCursor);
       setSupported(page.supported);
       setArtifactLibrary(page.artifactLibrary === true);
+      setPreviewScope(
+        page.supported && page.githubPrCiPreview === true
+          ? { provider, clientId }
+          : undefined,
+      );
     } catch (failure) {
-      if (!abort.signal.aborted)
+      if (!abort.signal.aborted) {
+        setPreviewScope(undefined);
         setError(failure instanceof Error ? failure.message : String(failure));
+      }
     } finally {
       if (!abort.signal.aborted) {
         busy.current = false;
@@ -208,6 +243,7 @@ export function ManagedWorkspaceNavigation({
             sessionId={sessionId}
             active={active}
             searchActive={Boolean(query)}
+            canPreview={canPreview && Boolean(group.workspace)}
             canCreate={supported && group.workspace?.canCreateSession === true}
             canOpenLibrary={
               artifactLibrary &&
@@ -248,6 +284,7 @@ function ManagedWorkspaceGroup({
   active,
   searchActive,
   canCreate,
+  canPreview,
   canOpenLibrary,
   onSelectWorkspace,
   onSelectSession,
@@ -264,6 +301,7 @@ function ManagedWorkspaceGroup({
   active: boolean;
   searchActive: boolean;
   canCreate: boolean;
+  canPreview: boolean;
   canOpenLibrary: boolean;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
@@ -272,6 +310,7 @@ function ManagedWorkspaceGroup({
     workspaceId: string,
     workspaceLabel: string,
     cwdRelative?: string,
+    previewTrigger?: HTMLButtonElement,
   ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
@@ -295,7 +334,7 @@ function ManagedWorkspaceGroup({
           onOpenGitHubPrs ||
           (onOpenArtifactLibrary && canOpenLibrary)) ? (
           <div
-            className={`${sidebarStyles.workspaceHeaderActions} invisible group-hover/managed-workspace:visible group-focus-within/managed-workspace:visible [@media(pointer:coarse)]:visible`}
+            className={`${sidebarStyles.workspaceHeaderActions} pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100`}
             data-workspace-actions=""
           >
             {onOpenGitHubPrs && (
@@ -311,6 +350,24 @@ function ManagedWorkspaceGroup({
                   strokeWidth={1.2}
                   aria-hidden="true"
                 />
+              </button>
+            )}
+            {onOpenGitHubPrs && canPreview && (
+              <button
+                type="button"
+                className={sidebarStyles.workspaceHeaderAction}
+                aria-label={`${t('managed.prPreview')}: ${label}`}
+                title={t('managed.prPreview')}
+                onClick={(event) =>
+                  onOpenGitHubPrs(
+                    workspaceId,
+                    label,
+                    cwdRelative,
+                    event.currentTarget,
+                  )
+                }
+              >
+                <EyeIcon size={16} strokeWidth={1.2} aria-hidden="true" />
               </button>
             )}
             {onOpenArtifactLibrary && canOpenLibrary && (

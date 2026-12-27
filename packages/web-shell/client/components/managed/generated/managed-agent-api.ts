@@ -887,6 +887,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/workspaces/github/prs/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview the latest open PRs without fetching individual checks */
+        post: operations["webShellWorkspaceGitHubPrPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/github/prs/preview-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read checks for one exact head in an active PR preview */
+        post: operations["webShellWorkspaceGitHubPrPreviewChecks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/github/prs/list": {
         parameters: {
             query?: never;
@@ -2860,6 +2894,11 @@ export interface components {
                 workspaceDirectorySelection?: boolean;
                 /** @description Trusted single-user local deployment can browse and import existing host directories without a pre-registered Workspace. Missing or false means unsupported. */
                 localDirectoryImport?: boolean;
+                /**
+                 * @description Explicit read-only GitHub PR preview. Omitted when unavailable.
+                 * @enum {integer}
+                 */
+                githubPrCiPreview?: 1;
                 /** @description Supports the workspace-wide artifact query across bound Sessions. Missing or false means unsupported; current actor and Workspace read-grant checks still apply. */
                 workspaceArtifactLibrary?: boolean;
             };
@@ -3651,6 +3690,80 @@ export interface components {
         WebShellSessionPrsResponse: {
             sessionId: string;
             prs: components["schemas"]["WebShellSessionPr"][];
+        };
+        WebShellPrPreviewRequest: {
+            /** @enum {integer} */
+            version: 1;
+            workspaceId: string;
+            cwdRelative: string;
+            clientId: string;
+        };
+        WebShellPrPreviewChecksRequest: {
+            /** @enum {integer} */
+            version: 1;
+            workspaceId: string;
+            cwdRelative: string;
+            clientId: string;
+            previewId: string;
+            number: number;
+            headSha: string;
+        };
+        WebShellPrPreviewCi: {
+            /** @enum {string} */
+            state: "confirmed";
+            /** @enum {string} */
+            value: "none" | "pending" | "passing" | "failing";
+        };
+        WebShellPrPreviewRow: {
+            number: number;
+            headSha: string;
+            title: string;
+            author: string | null;
+            /** Format: uri */
+            url: string;
+            isDraft: boolean;
+            /** Format: int64 */
+            updatedAt: number;
+            ci: {
+                /** @enum {string} */
+                state: "unconfirmed";
+            } | components["schemas"]["WebShellPrPreviewCi"];
+        };
+        WebShellPrPreview: {
+            /** @enum {string} */
+            kind: "preview";
+            /** @enum {integer} */
+            version: 1;
+            previewId: string;
+            remainingMs: number;
+            /** Format: int64 */
+            observedAt: number;
+            hasMore: boolean;
+            rows: components["schemas"]["WebShellPrPreviewRow"][];
+        };
+        WebShellPrPreviewChecks: {
+            /** @enum {string} */
+            kind: "previewChecks";
+            /** @enum {integer} */
+            version: 1;
+            previewId: string;
+            remainingMs: number;
+            /** Format: int64 */
+            observedAt: number;
+            number: number;
+            headSha: string;
+            ci: components["schemas"]["WebShellPrPreviewCi"];
+        } | {
+            /** @enum {string} */
+            kind: "previewUnavailable";
+            /** @enum {string} */
+            reason: "incomplete";
+            /** @enum {integer} */
+            version: 1;
+            previewId: string;
+            remainingMs: number;
+            number: number;
+            headSha: string;
         };
         WebShellWorkspaceGitHubPrListRequest: {
             workspaceId: string;
@@ -7583,6 +7696,64 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellWorkspaceGitHubPrPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellPrPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Short-lived read-only preview. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellPrPreview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    webShellWorkspaceGitHubPrPreviewChecks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellPrPreviewChecksRequest"];
+            };
+        };
+        responses: {
+            /** @description Bound CI observation or explicit permission to retry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellPrPreviewChecks"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     webShellWorkspaceGitHubPrsList: {

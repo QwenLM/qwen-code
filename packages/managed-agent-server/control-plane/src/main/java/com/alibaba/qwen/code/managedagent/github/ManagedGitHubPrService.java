@@ -466,7 +466,7 @@ public class ManagedGitHubPrService {
         return session;
     }
 
-    private void requireReadableWorkspace(String tenantId, String actorId, String workspaceId) {
+    public void requireReadableWorkspace(String tenantId, String actorId, String workspaceId) {
         if (isBlank(workspaceId) || !workspaces.canRead(tenantId, actorId, workspaceId)) {
             throw new ManagedAgentException(404, "workspace_not_found", "The Workspace was not found.");
         }

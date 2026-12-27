@@ -9,12 +9,29 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 /**
- * Interactive-only strings for `ManagedLocalOpsCard` inside the fused
- * `qwen serve --managed` Daemon Status dialog. Replaced with
+ * Interactive-only strings for `ManagedLocalOpsCard` and the local Managed
+ * workspace PR preview. Replaced with
  * `managed-local-ops-messages.transcript-stub.ts` during `--mode transcript`
  * builds so exported HTML transcripts stay lean.
  */
 export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
+  'managed.prPreview': 'PR quick preview',
+  'managed.prPreviewFull': 'Open full list',
+  'managed.prPreviewLoad': 'Load CI',
+  'managed.prPreviewRetry': 'Retry CI',
+  'managed.prPreviewCoverage': 'Confirmed CI',
+  'managed.prPreviewLimit':
+    'Only the latest 30 PRs are shown. Open the full list for all filters and actions.',
+  'managed.prPreviewNotice':
+    'Read-only preview. Open the full list for all filters and actions.',
+  'managed.prPreviewExpired': 'Preview expired. Refresh to try again.',
+  'managed.prPreviewError':
+    'Unable to load the preview right now. Refresh and try again.',
+  'managed.prPreviewAll': 'All',
+  'managed.prPreviewDraft': 'Draft',
+  'managed.prPreviewNone': 'No checks',
+  'managed.prPreviewUnavailable': 'CI temporarily unavailable',
+  'managed.prPreviewEmpty': 'No matching PRs',
   'managedLocalOps.title': 'Local Managed runtime',
   'managedLocalOps.subtitle':
     'Java control plane, Hosted Harness, H2 storage, and restart lease takeover',
@@ -210,6 +227,24 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.worker.pair': 'Pair',
 };
 export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'managed.prPreview': 'PR クイックプレビュー',
+  'managed.prPreviewFull': '全件表示',
+  'managed.prPreviewLoad': 'CI を読み込む',
+  'managed.prPreviewRetry': 'CI を再試行',
+  'managed.prPreviewCoverage': '確認済みの CI',
+  'managed.prPreviewLimit':
+    '最新の 30 件のみ表示しています。すべてのフィルターと操作を使うには全件表示に切り替えてください。',
+  'managed.prPreviewNotice':
+    '読み取り専用のプレビューです。すべてのフィルターと操作を使うには全件表示に切り替えてください。',
+  'managed.prPreviewExpired':
+    'プレビューの有効期限が切れました。更新してください。',
+  'managed.prPreviewError':
+    '現在プレビューを読み込めません。更新してからもう一度お試しください。',
+  'managed.prPreviewAll': 'すべて',
+  'managed.prPreviewDraft': '下書き',
+  'managed.prPreviewNone': 'チェックなし',
+  'managed.prPreviewUnavailable': 'CI は一時的に利用できません',
+  'managed.prPreviewEmpty': '一致する PR はありません',
   'managedLocalOps.title': 'ローカル Managed ランタイム',
   'managedLocalOps.subtitle':
     'Java コントロールプレーン、Hosted Harness、H2 ストレージ、再起動時のリース引き継ぎ',
@@ -410,6 +445,20 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'managed.prPreview': 'PR 快速预览',
+  'managed.prPreviewFull': '打开完整列表',
+  'managed.prPreviewLoad': '加载 CI',
+  'managed.prPreviewRetry': '重试 CI',
+  'managed.prPreviewCoverage': '已确认 CI',
+  'managed.prPreviewLimit': '仅显示最近 30 条，完整筛选和操作请打开完整列表',
+  'managed.prPreviewNotice': '只读预览，完整筛选和操作请打开完整列表',
+  'managed.prPreviewExpired': '预览已过期，请刷新',
+  'managed.prPreviewError': '暂时无法加载预览，请刷新后重试',
+  'managed.prPreviewAll': '全部',
+  'managed.prPreviewDraft': '草稿',
+  'managed.prPreviewNone': '无检查',
+  'managed.prPreviewUnavailable': 'CI 暂不可用',
+  'managed.prPreviewEmpty': '无匹配的 PR',
   'managedLocalOps.title': '本地 Managed 运行态运维',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 存储与重启租约接管状态',
@@ -601,6 +650,20 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'managed.prPreview': 'PR 快速預覽',
+  'managed.prPreviewFull': '開啟完整清單',
+  'managed.prPreviewLoad': '載入 CI',
+  'managed.prPreviewRetry': '重試 CI',
+  'managed.prPreviewCoverage': '已確認 CI',
+  'managed.prPreviewLimit': '僅顯示最近 30 筆，完整篩選和操作請開啟完整清單',
+  'managed.prPreviewNotice': '唯讀預覽，完整篩選和操作請開啟完整清單',
+  'managed.prPreviewExpired': '預覽已過期，請重新整理',
+  'managed.prPreviewError': '暫時無法載入預覽，請重新整理後再試',
+  'managed.prPreviewAll': '全部',
+  'managed.prPreviewDraft': '草稿',
+  'managed.prPreviewNone': '無檢查',
+  'managed.prPreviewUnavailable': 'CI 暫時無法使用',
+  'managed.prPreviewEmpty': '沒有符合條件的 PR',
   'managedLocalOps.title': '本機 Managed 執行態維運',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 儲存與重啟租約接管狀態',
@@ -793,6 +856,23 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
+  'managed.prPreview': 'Быстрый просмотр PR',
+  'managed.prPreviewFull': 'Открыть полный список',
+  'managed.prPreviewLoad': 'Загрузить CI',
+  'managed.prPreviewRetry': 'Повторить загрузку CI',
+  'managed.prPreviewCoverage': 'Подтверждённые результаты CI',
+  'managed.prPreviewLimit':
+    'Показаны только последние 30 PR. Откройте полный список для доступа ко всем фильтрам и действиям.',
+  'managed.prPreviewNotice':
+    'Только просмотр. Откройте полный список для доступа ко всем фильтрам и действиям.',
+  'managed.prPreviewExpired': 'Срок просмотра истёк. Обновите данные.',
+  'managed.prPreviewError':
+    'Сейчас не удаётся загрузить предпросмотр. Обновите данные и повторите попытку.',
+  'managed.prPreviewAll': 'Все',
+  'managed.prPreviewDraft': 'Черновики',
+  'managed.prPreviewNone': 'Нет проверок',
+  'managed.prPreviewUnavailable': 'CI временно недоступен',
+  'managed.prPreviewEmpty': 'Нет подходящих PR',
   'managedLocalOps.title': 'Локальная среда Managed',
   'managedLocalOps.subtitle':
     'Контрольная плоскость Java, Hosted Harness, хранилище H2 и перехват аренды при перезапуске',
@@ -994,6 +1074,23 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
+  'managed.prPreview': 'معاينة سريعة لطلبات السحب',
+  'managed.prPreviewFull': 'فتح القائمة الكاملة',
+  'managed.prPreviewLoad': 'تحميل نتائج CI',
+  'managed.prPreviewRetry': 'إعادة محاولة تحميل نتائج CI',
+  'managed.prPreviewCoverage': 'نتائج CI المؤكدة',
+  'managed.prPreviewLimit':
+    'تظهر أحدث 30 طلب سحب فقط. افتح القائمة الكاملة لاستخدام جميع عوامل التصفية والإجراءات.',
+  'managed.prPreviewNotice':
+    'معاينة للقراءة فقط. افتح القائمة الكاملة لاستخدام جميع عوامل التصفية والإجراءات.',
+  'managed.prPreviewExpired': 'انتهت صلاحية المعاينة. يرجى التحديث.',
+  'managed.prPreviewError':
+    'يتعذّر تحميل المعاينة حاليًا. حدّث الصفحة ثم أعد المحاولة.',
+  'managed.prPreviewAll': 'الكل',
+  'managed.prPreviewDraft': 'مسودات',
+  'managed.prPreviewNone': 'لا توجد فحوصات',
+  'managed.prPreviewUnavailable': 'نتائج CI غير متاحة مؤقتًا',
+  'managed.prPreviewEmpty': 'لا توجد طلبات سحب مطابقة',
   'managedLocalOps.title': 'تشغيل Managed المحلي',
   'managedLocalOps.subtitle':
     'مستوى تحكم Java وHosted Harness وتخزين H2 وتولي عقد الإيجار بعد إعادة التشغيل',

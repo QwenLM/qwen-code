@@ -25,10 +25,12 @@ import {
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import {
   findGitRootWithin,
+  readGitHubRepoIdentity,
   resolveVerifiedWorkspaceRepo,
   stripTrailingDotHost,
   urlEndpointHost,
 } from './managed-workspace-github-repo.js';
+import { fetchManagedGitHubPreview } from './managed-workspace-github-preview.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import {
   isValidSessionPrUrl,
@@ -269,6 +271,39 @@ export async function runManagedWorkspaceGitHub(
   sessionScope?: SessionWorkspaceFileScope,
 ): Promise<Record<string, unknown>> {
   const request = asObject(rawRequest);
+  if (
+    request['operation'] === 'preview' ||
+    request['operation'] === 'previewChecks'
+  ) {
+    const unavailable = { protocolVersion: 1, kind: 'previewUnavailable' };
+    try {
+      if (sessionScope || request['protocolVersion'] !== 1) return unavailable;
+      const auth = parseAuth(request['auth']);
+      if (auth.mode !== 'token' || (auth.host && auth.host !== 'github.com'))
+        return unavailable;
+      const dirs = await workspaceFileDirectories(
+        root,
+        cwdRelative,
+        expected,
+        undefined,
+        true,
+      );
+      const env = buildManagedGitHubEnv(auth, undefined, root)!;
+      const before = await readGitHubRepoIdentity(root, dirs, env);
+      const result = await fetchManagedGitHubPreview(
+        request,
+        before.repo,
+        dirs.base,
+        env,
+      );
+      const after = await readGitHubRepoIdentity(root, dirs, env);
+      return before.key === after.key
+        ? { ...result, gitIdentity: before.key }
+        : unavailable;
+    } catch {
+      return unavailable;
+    }
+  }
   if (request['protocolVersion'] !== 1) {
     refuse('invalid_request');
   }

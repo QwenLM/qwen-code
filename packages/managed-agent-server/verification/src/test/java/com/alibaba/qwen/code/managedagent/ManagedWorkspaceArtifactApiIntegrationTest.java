@@ -574,7 +574,15 @@ class ManagedWorkspaceArtifactApiIntegrationTest {
                     public String actorId() { return "reader"; }
                 });
         discoveryMvc.perform(request).andExpect(status().isOk())
+                .andExpect(jsonPath("$.capabilities.githubPrCiPreview").doesNotHaveJsonPath())
                 .andExpect(jsonPath("$.capabilities.workspaceArtifactLibrary").value(true));
+        var preview = mock(com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreview.class);
+        discovery.configurePreview(preview);
+        when(preview.available()).thenReturn(true, false);
+        discoveryMvc.perform(request).andExpect(status().isOk())
+                .andExpect(jsonPath("$.capabilities.githubPrCiPreview").value(1));
+        discoveryMvc.perform(request).andExpect(status().isOk())
+                .andExpect(jsonPath("$.capabilities.githubPrCiPreview").doesNotHaveJsonPath());
         fixture.properties().getArtifacts().setEnabled(false);
         try {
             discoveryMvc.perform(request).andExpect(status().isOk())
