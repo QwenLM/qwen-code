@@ -410,11 +410,20 @@ describe('HTTP Managed Session store settlement recovery regressions (#14674)', 
             };
             lines[1] = JSON.stringify(header);
             const bytes = Buffer.from(lines.join('\n'));
+            const digest = createHash('sha256').update(bytes).digest('hex');
+            const sessionId = header.managedSession.sessionKey.sessionId;
             server.genesisResponse = {
               ...genesis,
+              contentDigest: digest,
+              ...(field === 'sessionId'
+                ? {
+                    transactionId: `session.create:${sessionId}`,
+                    commandId: `session.create:${sessionId}`,
+                  }
+                : {}),
               recordBytesBase64: bytes.toString('base64'),
               byteLength: bytes.length,
-              recordDigest: createHash('sha256').update(bytes).digest('hex'),
+              recordDigest: digest,
             };
 
             await expect(journal.read()).rejects.toThrow(
