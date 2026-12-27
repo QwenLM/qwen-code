@@ -137,6 +137,19 @@ jobs:
           - {os: macos-latest, label: it's fine}
 `;
   assert.deepEqual(measureWorkflow(apostrophes), [1, 10, 0, 2, 0]);
+
+  // A `-` is an ordinary character inside a flow item, so neither apostrophe
+  // quotes anything and the sequence still has two items.
+  const plainScalarDash = `on:
+  pull_request:
+jobs:
+  test:
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        os: [foo-'bar, baz']
+`;
+  assert.deepEqual(measureWorkflow(plainScalarDash), [1, 10, 0, 2, 0]);
 });
 
 test('tracks dynamic expression matrices separately and rejects unsupported matrix syntax', () => {
@@ -332,15 +345,36 @@ jobs:
       'include:\n          - ubuntu-latest',
       /Expected mapping in matrix include/,
     ],
+    [
+      'exclude:\n          - ubuntu-latest',
+      /Expected mapping in matrix exclude/,
+    ],
     ['exclude:\n          - {}', /Empty mapping in matrix exclude/],
+    ['include:\n          - {}', /Empty mapping in matrix include/],
     ['include:\n          - os: *shared', /node property/],
     ['include:\n          - &leg {os: ubuntu-latest}', /node property/],
     ['os: [ubuntu-latest, *shared]', /node property/],
+    ['os: [!!str ubuntu-latest]', /node property/],
+    [
+      'os: [ubuntu-latest]\n        exclude:\n          - os: !!str ubuntu-latest',
+      /node property/,
+    ],
     ['os: ["a\\qb"]', /Unsupported YAML escape/],
     ['os:\n\t- ubuntu-latest', /Tabs are not supported/],
   ]) {
     assert.throws(() => measureWorkflow(matrixWorkflow(body)), message);
   }
+
+  // A matrix whose only entry is a comment has no dimension to count, while a
+  // `strategy:` with no children leaves the job its single leg.
+  assert.throws(
+    () => measureWorkflow(matrixWorkflow('# only a comment')),
+    /Empty matrix/,
+  );
+  assert.deepEqual(
+    measureWorkflow('on:\n  pull_request:\njobs:\n  a:\n    strategy:\n'),
+    [1, 0, 1, 1, 0],
+  );
 
   // Shapes rejected before a matrix is reached.
   assert.throws(
@@ -352,6 +386,13 @@ jobs:
     () =>
       measureWorkflow(
         'on:\n  pull_request:\njobs:\n  a:\n    strategy: null\n',
+      ),
+    /block-style strategy/,
+  );
+  assert.throws(
+    () =>
+      measureWorkflow(
+        'on:\n  pull_request:\njobs:\n  a:\n    strategy:\n      {matrix: {os: [a, b]}}\n',
       ),
     /block-style strategy/,
   );
@@ -367,6 +408,14 @@ jobs:
   assert.throws(
     () =>
       measureWorkflow(oversized('\n        exclude:\n          - os: nope')),
+    /static expansion limit/,
+  );
+  // An exclude that trims the product back under the cap still throws: the
+  // in-loop guard fires before the combinations are materialised, so the final
+  // guard on the trimmed count cannot stand in for it.
+  assert.throws(
+    () =>
+      measureWorkflow(oversized("\n        exclude:\n          - os: 'o0'")),
     /static expansion limit/,
   );
 
@@ -396,6 +445,65 @@ jobs:
     ),
     [1, 0, 1, 1, 0],
   );
+  // A codepoint escape decodes to the character it names, so each form matches
+  // the plain `a` leg and both legs go; the single-quoted form stays literal,
+  // so only the plain leg goes.
+  for (const escape of ['\\u0061', '\\x61', '\\U00000061']) {
+    assert.deepEqual(
+      measureWorkflow(
+        matrixWorkflow(
+          `os: ["a", "${escape}"]\n        exclude:\n          - os: a`,
+        ),
+      ),
+      [1, 0, 1, 0, 0],
+    );
+  }
+  assert.deepEqual(
+    measureWorkflow(
+      matrixWorkflow(
+        `os: ["a", '\\u0061']\n        exclude:\n          - os: a`,
+      ),
+    ),
+    [1, 0, 1, 1, 0],
+  );
+  // A doubled single quote folds to one apostrophe, so `'a''b'` excludes the
+  // `"a'b"` leg.
+  assert.deepEqual(
+    measureWorkflow(
+      matrixWorkflow(`os: ["a'b"]\n        exclude:\n          - os: 'a''b'`),
+    ),
+    [1, 0, 1, 0, 0],
+  );
+  // A quoted scalar is a string in YAML, so `"1"` and `"true"` never match the
+  // unquoted dimension items `1` and `true`, while quoting both sides does.
+  assert.deepEqual(
+    measureWorkflow(
+      matrixWorkflow('shard: [1, 2]\n        exclude:\n          - shard: "1"'),
+    ),
+    [1, 0, 1, 2, 0],
+  );
+  assert.deepEqual(
+    measureWorkflow(
+      matrixWorkflow('shard: [1, 2]\n        exclude:\n          - shard: 1'),
+    ),
+    [1, 0, 1, 1, 0],
+  );
+  assert.deepEqual(
+    measureWorkflow(
+      matrixWorkflow(
+        'flag: [true]\n        exclude:\n          - flag: "true"',
+      ),
+    ),
+    [1, 0, 1, 1, 0],
+  );
+  assert.deepEqual(
+    measureWorkflow(
+      matrixWorkflow(
+        'flag: ["true"]\n        exclude:\n          - flag: "true"',
+      ),
+    ),
+    [1, 0, 1, 0, 0],
+  );
 
   // An expression in an exclude entry leaves the matching to the runner.
   assert.deepEqual(
@@ -405,6 +513,37 @@ jobs:
       ),
     ),
     [1, 0, 1, 0, 1],
+  );
+  // An expression in an entry's key can resolve to a dimension name, so the
+  // entry is dynamic instead of being read as a key no dimension has.
+  for (const list of ['include', 'exclude']) {
+    assert.deepEqual(
+      measureWorkflow(
+        matrixWorkflow(
+          `os: [ubuntu-latest]\n        ${list}:\n          - "\${{ 'os' }}": windows-latest`,
+        ),
+      ),
+      [1, 0, 1, 0, 1],
+    );
+  }
+  // A non-dimension attribute never takes part in matching, so an expression in
+  // one leaves the leg count decidable.
+  assert.deepEqual(
+    measureWorkflow(
+      matrixWorkflow(
+        `os: [ubuntu-latest]\n        include:\n          - os: ubuntu-latest\n            label: '\${{ inputs.label }}'`,
+      ),
+    ),
+    [1, 0, 1, 1, 0],
+  );
+
+  // A quoted or escaped job-level key names the same key, so the matrix behind
+  // `"\u0073trategy"` is counted instead of certified as one leg.
+  assert.deepEqual(
+    measureWorkflow(
+      'on:\n  pull_request:\njobs:\n  a:\n    timeout-minutes: 10\n    "\\u0073trategy":\n      matrix:\n        os: [a, b, c, d]\n',
+    ),
+    [1, 10, 0, 4, 0],
   );
 
   // Every key of a job's mapping shares one indent, so a body indented away

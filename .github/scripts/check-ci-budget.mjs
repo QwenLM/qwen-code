@@ -34,8 +34,10 @@ function isIgnorable(line) {
 }
 
 // A quote only opens a quoted scalar at a scalar boundary; an apostrophe inside
-// a plain scalar (`label: don't`) is a literal character.
-const SCALAR_BOUNDARY = new Set([',', '[', ']', '{', '}', ':', '-']);
+// a plain scalar (`label: don't`, `[foo-'bar, baz']`) is a literal character. A
+// `-` is an ordinary character of a flow item, not a boundary: reading it as one
+// quoted the rest of that item and counted two legs as one.
+const SCALAR_BOUNDARY = new Set([',', '[', ']', '{', '}', ':']);
 
 // Walks characters outside YAML single/double quotes. Returns false if a quote
 // was left open, or the non-undefined return value of `visit(ch, i)`.
@@ -111,6 +113,17 @@ function unescapeDoubleQuoted(body) {
   );
 }
 
+// A quoted scalar is always a string, while an unquoted one carries the type
+// YAML resolves it to, so `"1"` never matches the dimension item `1`. Keep the
+// quoted form apart for every text that is not a plain word — numbers, `~`, the
+// boolean and null spellings — rather than comparing the two as equal text.
+// Over-tagging only leaves a leg counted; under-tagging would drop one.
+function quotedScalar(text) {
+  return /^(?:true|false|null|~)$/i.test(text) || !/^[A-Za-z]/.test(text)
+    ? JSON.stringify(text)
+    : text;
+}
+
 function unquote(value) {
   const trimmed = value.trim();
   // An anchor, alias or tag takes its value from elsewhere in the document, so
@@ -119,10 +132,10 @@ function unquote(value) {
     throw new Error(`Unsupported YAML node property in matrix: ${trimmed}`);
   }
   if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
-    return trimmed.slice(1, -1).replace(/''/g, "'");
+    return quotedScalar(trimmed.slice(1, -1).replace(/''/g, "'"));
   }
   if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    return unescapeDoubleQuoted(trimmed.slice(1, -1));
+    return quotedScalar(unescapeDoubleQuoted(trimmed.slice(1, -1)));
   }
   return trimmed;
 }
@@ -416,7 +429,12 @@ function countMatrixLegs(inlineRaw, bodyLines) {
       }
       const pairs = Object.entries(ex);
       if (!pairs.length) throw new Error('Empty mapping in matrix exclude');
-      if (dimKeys.length && pairs.some(([, v]) => hasExpression(v))) {
+      // An expression in a key can resolve to a dimension name, so the match is
+      // as undecidable here as an expression in a value.
+      if (
+        dimKeys.length &&
+        pairs.some(([k, v]) => hasExpression(k) || hasExpression(v))
+      ) {
         return null;
       }
       combos = combos.filter(
@@ -434,12 +452,19 @@ function countMatrixLegs(inlineRaw, bodyLines) {
       }
       const pairs = Object.entries(inc);
       if (!pairs.length) throw new Error('Empty mapping in matrix include');
-      // Without dimension keys every include entry adds a leg, so an
-      // expression anywhere in it decides the expanded count.
       const matchPairs = dimKeySet.size
         ? pairs.filter(([k]) => dimKeySet.has(k))
         : pairs;
-      if (matchPairs.some(([, v]) => hasExpression(v))) return null;
+      // Without dimension keys every include entry adds a leg, so an expression
+      // in any of its values decides the expanded count. An expression in a key
+      // decides it either way, because the runner can resolve it to a dimension
+      // name; a non-dimension value never takes part in matching.
+      if (
+        pairs.some(([k]) => hasExpression(k)) ||
+        matchPairs.some(([, v]) => hasExpression(v))
+      ) {
+        return null;
+      }
       const matched = combos.some((combo) =>
         matchPairs.every(([k, v]) => combo[k] === v),
       );
@@ -467,10 +492,19 @@ function measureJobMatrix(jobLines) {
   if (firstBody >= 0 && indentOf(jobLines[firstBody]) !== 4) {
     throw new Error('Expected four-space indentation for job-level keys');
   }
-  const strategyKey = /^ {4}(['"]?)strategy\1\s*:\s*(.*)$/;
-  const start = jobLines.findIndex((line) => strategyKey.test(line));
+  // Read job-level keys through the mapping parser: a quoted or escaped
+  // `"\u0073trategy"` names the same key, and matching raw text skips it and
+  // certifies one leg for the matrix behind it.
+  const jobKey = (line) => {
+    if (isIgnorable(line) || indentOf(line) !== 4) return null;
+    return splitKeyValue(stripComment(line.slice(4)));
+  };
+  const start = jobLines.findIndex((line) => {
+    const kv = jobKey(line);
+    return kv !== null && kv[0] === 'strategy';
+  });
   if (start < 0) return 1;
-  const inlineStrategy = stripComment(strategyKey.exec(jobLines[start])[2]);
+  const inlineStrategy = jobKey(jobLines[start])[1];
   if (inlineStrategy) {
     if (inlineStrategy.includes('${{')) return null;
     if (inlineStrategy === '{}') return 1;
@@ -480,6 +514,13 @@ function measureJobMatrix(jobLines) {
   const firstStrat = strategyLines.findIndex((line) => !isIgnorable(line));
   if (firstStrat < 0) return 1;
   const stratIndent = indentOf(strategyLines[firstStrat]);
+  // A flow mapping on the line below `strategy:` is the inline shape one
+  // indent deeper; read as a block body it has no `matrix:` key at all.
+  const firstEntry = stripComment(strategyLines[firstStrat].slice(stratIndent));
+  if (firstEntry.startsWith('{')) {
+    if (firstEntry === '{}') return 1;
+    throw new Error('Expected block-style strategy');
+  }
   const matrixStart = strategyLines.findIndex((line) => {
     if (isIgnorable(line) || indentOf(line) !== stratIndent) return false;
     const kv = splitKeyValue(line.slice(stratIndent));
