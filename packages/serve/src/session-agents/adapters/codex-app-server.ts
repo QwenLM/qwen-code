@@ -557,11 +557,7 @@ export function createCodexAppServerAdapter(
         return;
       }
       if (!gate.accept(method, params)) return;
-      if (
-        (cancelled || turnError) &&
-        method !== 'turn/completed' &&
-        method !== 'turn/started'
-      )
+      if (cancelled && method !== 'turn/completed' && method !== 'turn/started')
         return;
       if (method.startsWith('item/')) {
         sawProgress = true;

@@ -614,6 +614,7 @@ describe('codex-app-server adapter', () => {
 
   it('answers an unknown server request with -32601', async () => {
     let fakeRef!: FakeCodex;
+    const { input, events } = turnInput();
     const { spawn } = harness([
       codexScript({
         onTurn: (request, fake) => {
@@ -622,21 +623,26 @@ describe('codex-app-server adapter', () => {
           fake.send({ id: 7, method: 'something/new', params: {} });
         },
         onOther: (message, fake) => {
-          if (message['id'] === 7) finishTurn(fake, 'th_new');
+          if (message['id'] === 7) finishTurn(fake, 'th_new', 'final');
         },
       }),
     ]);
     const result = await createCodexAppServerAdapter({
       spawn,
       env: {},
-    }).runTurn(turnInput().input);
+    }).runTurn(input);
     expect(
       fakeRef.received.find((message) => message['id'] === 7),
     ).toMatchObject({
       error: { code: -32601 },
     });
     expect(result.status).toBe('failed');
+    expect(result.outputText).toBe('final');
     expect(result.error).toContain('something/new');
+    expect(events.filter((event) => event.type === 'text_delta')).toEqual([
+      { type: 'text_delta', text: 'narration' },
+      { type: 'text_delta', text: 'final' },
+    ]);
   });
 
   it('retires a thread whose resume response overflows the line cap', async () => {

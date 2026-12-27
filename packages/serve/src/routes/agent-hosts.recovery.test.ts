@@ -63,7 +63,10 @@ vi.mock(
     enrollAgentHost: enroll,
   }),
 );
-vi.mock('../session-agents/orchestrator.js', () => ({
+vi.mock('../session-agents/orchestrator.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../session-agents/orchestrator.js')
+  >()),
   getSessionAgentOrchestrator: getOrchestrator,
 }));
 vi.mock('./session-agents.js', () => ({
@@ -235,9 +238,48 @@ it('suppresses unresolved leases only for their unrecovered session', async () =
   expect(response.body.leases).toEqual([{ runId: 'run-2', ok: false }]);
 });
 
-it('keeps unknown results and events retryable only for unrecovered sessions', async () => {
+it('bounds omitted recovering leases to one Host lease term', async () => {
+  let now = 1_000_000;
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    orchestrator.hasPendingCollaborationRecoveryForSession.mockReturnValue(
+      true,
+    );
+    orchestrator.renewLease.mockReturnValue({
+      ok: false,
+      reason: 'unknown_run',
+    });
+    const { beat } = await setup();
+    const input = {
+      workspaceCwd: '/remote',
+      protocol: 2,
+      providers: ['qwen'],
+      runs: [
+        {
+          runId: 'run-1',
+          attempt: 1,
+          leaseId: 'lease-1',
+          sessionId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+        },
+      ],
+    };
+    const first = await beat(input);
+    expect(first.status).toBe(200);
+    expect(first.body.leases).toEqual([]);
+    now += 59_999;
+    const during = await beat(input);
+    expect(during.body.leases).toEqual([]);
+    now += 1;
+    const expired = await beat(input);
+    expect(expired.body.leases).toEqual([{ runId: 'run-1', ok: false }]);
+  } finally {
+    nowSpy.mockRestore();
+  }
+});
+
+it('keeps unknown results and events retryable for sessions pending recovery', async () => {
   const { result, events } = await setup();
-  orchestrator.hasUnrecoveredSession.mockImplementation(
+  orchestrator.hasPendingCollaborationRecoveryForSession.mockImplementation(
     (sessionId) => sessionId === LEASE.sessionId,
   );
   orchestrator.completeHostTurn.mockResolvedValueOnce({
@@ -264,10 +306,38 @@ it('keeps unknown results and events retryable only for unrecovered sessions', a
     ).status,
   ).toBe(503);
 
-  orchestrator.hasUnrecoveredSession.mockReturnValue(false);
+  orchestrator.hasPendingCollaborationRecoveryForSession.mockReturnValue(false);
   orchestrator.completeHostTurn.mockResolvedValueOnce({
     ok: false,
     reason: 'unknown_run',
   });
   expect((await result(input)).status).toBe(409);
+});
+
+it('treats workspace-global recovery as retryable for unknown events and results', async () => {
+  const { result, events } = await setup();
+  orchestrator.hasPendingCollaborationRecoveryForSession.mockReturnValue(true);
+  orchestrator.hasUnrecoveredSession.mockReturnValue(false);
+  orchestrator.completeHostTurn.mockResolvedValueOnce({
+    ok: false,
+    reason: 'unknown_run',
+  });
+  const input = {
+    ...LEASE,
+    result: { status: 'completed', outputText: 'answer' },
+  };
+  expect((await result(input)).status).toBe(503);
+  orchestrator.acceptHostEvents.mockReturnValueOnce({
+    ok: false,
+    reason: 'unknown_run',
+  });
+  expect(
+    (
+      await events({
+        ...LEASE,
+        sequence: 1,
+        events: [{ type: 'text_delta', text: 'hello' }],
+      })
+    ).status,
+  ).toBe(503);
 });

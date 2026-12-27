@@ -202,6 +202,8 @@ const CLIENT_MESSAGE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 // The ACP child's limit on a mention's display text, so an accepted mention
 // can be recorded.
 const MAX_MENTION_TEXT_CHARS = MAX_EXTERNAL_RECORD_TEXT_LENGTH;
+/** Bounded replay markers retained after terminal runs are trimmed. */
+const MAX_ADMITTED_MENTION_KEYS = 200;
 /** Appended to a reply clipped to the record's display text limit. */
 const CLIPPED_REPLY_NOTE = '\n\n[Reply truncated.]';
 /**
@@ -1109,6 +1111,15 @@ export class SessionAgentOrchestrator {
         })),
       };
     }
+    if ((state.file.admittedMentionKeys ?? []).includes(recordKey)) {
+      // Its runs were dispatched earlier and later trimmed away; replaying
+      // the request must not answer it a second time.
+      return {
+        recordId: record.recordId,
+        ...(record.deferred ? { deferred: true } : {}),
+        runs: [],
+      };
+    }
     this.assertRunning();
     const currentStopEpoch = this.stopEpochs.get(sessionId) ?? {
       named: 0,
@@ -1164,6 +1175,12 @@ export class SessionAgentOrchestrator {
       const summary = this.enqueue(state, agent, triggerId, depth);
       if (prompt) this.live.get(summary.runId)!.codexPrompt = prompt;
       addRun(summary);
+    }
+    const admittedKeys = state.file.admittedMentionKeys ?? [];
+    if (!admittedKeys.includes(recordKey)) {
+      state.file.admittedMentionKeys = [...admittedKeys, recordKey].slice(
+        -MAX_ADMITTED_MENTION_KEYS,
+      );
     }
     // The runs are already queued in memory and the record is written, so a
     // failed save is logged (by persist) rather than reported as a refusal;

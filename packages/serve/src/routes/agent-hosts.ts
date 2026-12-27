@@ -65,7 +65,10 @@ import type {
   RateLimiterInstance,
   RateLimitTierConfig,
 } from '../rate-limit.js';
-import { getSessionAgentOrchestrator } from '../session-agents/orchestrator.js';
+import {
+  HOST_TURN_LEASE_MS,
+  getSessionAgentOrchestrator,
+} from '../session-agents/orchestrator.js';
 import { ensureSessionAgentOrchestratorForRuntime } from './session-agents.js';
 import { getSessionAgentEventHub } from '../session-agents/events.js';
 import { createHostProgramAgentEnsurer } from '../agent-host-program-agents.js';
@@ -522,6 +525,16 @@ function readLeaseRefs(value: unknown):
   return refs;
 }
 
+function hasPendingSessionRecovery(
+  orchestrator: NonNullable<ReturnType<typeof getSessionAgentOrchestrator>>,
+  sessionId: string,
+): boolean {
+  return typeof orchestrator.hasPendingCollaborationRecoveryForSession ===
+    'function'
+    ? orchestrator.hasPendingCollaborationRecoveryForSession(sessionId)
+    : orchestrator.hasPendingCollaborationRecovery?.() === true;
+}
+
 /** `awaiting` of a decisions poll: the requests a Host waits on. */
 export function readAwaitedPermissions(
   value: unknown,
@@ -573,6 +586,10 @@ export function registerAgentHostTransportRoutes(
 ): void {
   const json = express.json({ limit: '16kb' });
   const ensureProgramAgents = createHostProgramAgentEnsurer();
+  // When recovery makes a lease's state unknown, heartbeats omit it so a
+  // current Host keeps the turn while retrying. Remember when suppression
+  // began so even a pre-deadline Host is released after one lease term.
+  const suppressedLeases = new Map<string, number>();
   const requireEnabled = (workspaceCwd: string, res: Response): boolean => {
     if (isEnabledFor(workspaceCwd)) return true;
     res.status(404).json({ error: 'Workspace not found.' });
@@ -864,10 +881,8 @@ export function registerAgentHostTransportRoutes(
         }
         const pendingRecovery = (sessionId: string | undefined): boolean =>
           readyFailed ||
-          (sessionId !== undefined &&
-          typeof orchestrator?.hasPendingCollaborationRecoveryForSession ===
-            'function'
-            ? orchestrator.hasPendingCollaborationRecoveryForSession(sessionId)
+          (sessionId !== undefined && orchestrator !== undefined
+            ? hasPendingSessionRecovery(orchestrator, sessionId)
             : orchestrator?.hasPendingCollaborationRecovery?.() === true);
         const leases = runs.flatMap((run): HostLeaseStatus[] => {
           const ack = readHostAck(
@@ -878,22 +893,26 @@ export function registerAgentHostTransportRoutes(
               run.leaseId,
             ),
           );
-          if (ack.ok && readyFailed) {
-            // The write path answers 503 until recovery completes; do not
-            // confirm the renewal, so the Host keeps retrying only for one
-            // lease term instead of forever.
-            return [];
+          const suppressionKey = `${hostId}\0${run.runId}\0${run.leaseId}`;
+          const suppress =
+            (ack.ok && readyFailed) ||
+            (!ack.ok &&
+              ack.reason === 'unknown_run' &&
+              pendingRecovery(run.sessionId));
+          if (suppress) {
+            // Recovery cannot confirm this lease yet: leave it out so a
+            // current Host keeps the turn while results retry, but bounded to
+            // one lease term so an older Host still releases the slot.
+            const startedAt = suppressedLeases.get(suppressionKey);
+            if (startedAt === undefined) {
+              suppressedLeases.set(suppressionKey, Date.now());
+              return [];
+            }
+            if (Date.now() - startedAt < HOST_TURN_LEASE_MS) return [];
+            suppressedLeases.delete(suppressionKey);
+            return [{ runId: run.runId, ok: false }];
           }
-          if (
-            !ack.ok &&
-            ack.reason === 'unknown_run' &&
-            pendingRecovery(run.sessionId)
-          ) {
-            // Recovery cannot tell yet whether this run still exists: leave
-            // the lease out of this heartbeat so the Host keeps the turn and
-            // its original lease window while results retry.
-            return [];
-          }
+          suppressedLeases.delete(suppressionKey);
           return [
             {
               runId: run.runId,
@@ -903,6 +922,12 @@ export function registerAgentHostTransportRoutes(
             },
           ];
         });
+        if (suppressedLeases.size > 0) {
+          const staleBefore = Date.now() - HOST_TURN_LEASE_MS;
+          for (const [key, startedAt] of suppressedLeases) {
+            if (startedAt <= staleBefore) suppressedLeases.delete(key);
+          }
+        }
         if (host.protocol === HOST_PROTOCOL_VERSION) {
           try {
             const added = await ensureProgramAgents(runtime.workspaceCwd, host);
@@ -1189,7 +1214,7 @@ export function registerAgentHostTransportRoutes(
       if (!ack.ok) {
         if (
           ack.reason === 'unknown_run' &&
-          orchestrator.hasUnrecoveredSession?.(batch.sessionId)
+          hasPendingSessionRecovery(orchestrator, batch.sessionId)
         ) {
           res.status(503).json({ error: 'Agent Host events not applied.' });
           return;
@@ -1239,7 +1264,7 @@ export function registerAgentHostTransportRoutes(
         if (!ack.ok) {
           if (
             ack.reason === 'unknown_run' &&
-            orchestrator.hasUnrecoveredSession?.(input.sessionId)
+            hasPendingSessionRecovery(orchestrator, input.sessionId)
           ) {
             res.status(503).json({ error: 'Agent Host result not applied.' });
             return;

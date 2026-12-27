@@ -488,6 +488,11 @@ export interface SessionAgentsFile {
   chainTokens?: number;
   /** Squad engagements in this session, by squad id. */
   squads?: Record<string, SessionSquadEngagement>;
+  /**
+   * Mention record keys already dispatched in this session. Kept across the
+   * terminal-run trim so replaying a request cannot answer it twice.
+   */
+  admittedMentionKeys?: string[];
 }
 
 /* ------------------------------------------------------------------------ */

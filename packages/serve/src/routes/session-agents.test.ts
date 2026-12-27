@@ -168,6 +168,16 @@ function setup(options?: Parameters<typeof createApp>[0]) {
 }
 
 describe('session agent routes', () => {
+  it('returns the disposal promise from app teardown', async () => {
+    const app = createApp();
+    const stop = app.locals['stopSessionAgentOrchestrators'] as
+      | (() => Promise<void>)
+      | undefined;
+    const pending = stop?.();
+    expect(pending).toBeInstanceOf(Promise);
+    await pending;
+  });
+
   it('brings up recovery for the local-only surface before any request', () => {
     createApp({ enabled: false, local: true });
     expect(ensureOrchestrator).toHaveBeenCalledTimes(1);

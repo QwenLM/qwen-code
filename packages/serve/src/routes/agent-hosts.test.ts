@@ -61,7 +61,10 @@ vi.mock(
     enrollAgentHost: enroll,
   }),
 );
-vi.mock('../session-agents/orchestrator.js', () => ({
+vi.mock('../session-agents/orchestrator.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../session-agents/orchestrator.js')
+  >()),
   getSessionAgentOrchestrator: getOrchestrator,
 }));
 // The session-agent routes are not registered here, so there is no factory

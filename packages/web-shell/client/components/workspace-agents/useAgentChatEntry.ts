@@ -79,6 +79,12 @@ export function resolveMentionedAgents(
 }
 
 const CODEX_NAME_LENGTH = 'codex'.length;
+const RECIPIENT_SEPARATOR_ONLY = /^[\s\p{P}\p{S}]*$/u;
+const QUOTED_OR_GROUPED = /["'`\p{Ps}\p{Pe}\p{Pi}\p{Pf}]/u;
+
+function isLeadingRecipientSeparator(text: string): boolean {
+  return RECIPIENT_SEPARATOR_ONLY.test(text) && !QUOTED_OR_GROUPED.test(text);
+}
 
 function codexRequestParts(text: string, codexOffset?: number) {
   let selected: number | undefined;
@@ -103,7 +109,7 @@ function codexRequestParts(text: string, codexOffset?: number) {
     // such as "@codex review @bob", quoted examples and package paths.
     if (
       recipientEnd >= 0 &&
-      /^[\s,，、]*$/u.test(text.slice(recipientEnd, start))
+      isLeadingRecipientSeparator(text.slice(recipientEnd, start))
     ) {
       recipientEnd = codex ? start + 1 + CODEX_NAME_LENGTH : end;
       if (!codex) otherRecipients.push(name.toLowerCase());
