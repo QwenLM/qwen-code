@@ -412,6 +412,44 @@ describe('sub-session completion notification titles', () => {
     launcher.stop();
   });
 
+  it('does not echo a mid-turn prompt-derived auto title minted on an untitled reused target', async () => {
+    const childId = 'kid-0000-1111';
+    const promptText = 'SECRET_UNTITLED_REUSE_PROMPT_ABC123 echoed as title';
+    let releaseTurn!: () => void;
+    const waitTurn = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
+    const fake = makeFakeBridge({
+      resumable: [childId],
+      restoredCallerParents: { [childId]: 'parent-1' },
+      events: (pid) => [chunk('reply'), turnComplete(pid)],
+      beforeQueuedDispatch: () => waitTurn,
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+    });
+    await launcher.launchForPerson({
+      callerSessionId: 'parent-1',
+      sessionId: childId,
+      prompt: promptText,
+    });
+    // Auto title derived from this turn's /send prompt lands before completion.
+    fake.bridge.updateSessionMetadata(childId, {
+      displayName: promptText.slice(0, 59),
+      titleSource: 'auto',
+    });
+    releaseTurn();
+    await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
+    expect(fake.notifications[0]!.notification).toMatchObject({
+      label: `ws · ${childId.slice(0, 8)}`,
+      displayText: `Session [${childId.slice(0, 8)}](qwen-session://${childId}?workspace=%2Ftmp%2Fws) replied (completed).`,
+    });
+    expect(fake.notifications[0]!.notification.label).not.toContain('SECRET_');
+    launcher.stop();
+  });
+
   it('includes escaped titles on linked-daemon completions and falls back when the title is blank', async () => {
     const binding = {
       workspaceId: 'ws-b',

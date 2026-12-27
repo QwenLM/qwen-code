@@ -3026,12 +3026,14 @@ export function createSubSessionLauncher(
         const resolveCompletionTitles = () => {
           const live = cleanedSessionTitleInfo(bridge, sessionId);
           const liveTitle = live?.title;
-          // A fresh /send spawn gets a prompt-derived auto title from the
-          // launcher; showing it as the target's name echoes the sender's text.
-          // On an existing session the pre-existing title (or a manual rename)
-          // belongs to the target, so show it when present.
+          // Only admit a person /send title when it is manual (including a
+          // rename during the turn) or a pre-existing auto title that was
+          // already on the session at launch — never an auto title minted
+          // from this /send message's prompt mid-turn.
           const displayTitle = byPerson
-            ? liveTitle && (reusing || live?.titleSource !== 'auto')
+            ? liveTitle &&
+              (live?.titleSource !== 'auto' ||
+                (reusing && liveTitle === existingTitle))
               ? liveTitle
               : undefined
             : (liveTitle ?? label);

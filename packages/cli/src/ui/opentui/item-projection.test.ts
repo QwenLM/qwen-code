@@ -1200,6 +1200,14 @@ describe('projectItemToStreamEvent (U-28 project-on-write)', () => {
     });
   });
 
+  it('leaves non-session Markdown links inside notice text untouched', () => {
+    const BT = '\u0060';
+    const notice = `Mod cron: Run ${BT}[a](https://x.com)${BT} now`;
+    expect(
+      projectItemToStreamEvent({ type: 'notification', text: notice }, ctx),
+    ).toEqual({ type: 'info', text: notice });
+  });
+
   it('carries the user_shell command row structurally (U-33)', () => {
     expect(
       projectItemToStreamEvent({ type: 'user_shell', text: 'ls -la' }, ctx),

@@ -135,12 +135,24 @@ describe('inline markdown link label escape handling', () => {
     }
   });
 
-  it('parses balanced nested brackets inside markdown link labels (CommonMark parity)', () => {
-    const { lastFrame } = renderWithProviders(
-      <RenderInline text="see [see [1]](https://example.com) end" />,
-    );
-    const frame = stripAnsi(lastFrame() ?? '').replace(/\s+/g, ' ');
-    expect(frame).toContain('see see [1] (https://example.com) end');
+  it('prefers inner links without swallowing them and scans unlinked bracket prose linearly', () => {
+    const tokens = [
+      ...'[outer [victim](https://bank.com) and tail](https://evil.com)'.matchAll(
+        new RegExp(MD_LINK_PATTERN, 'g'),
+      ),
+    ];
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0]?.[0].match(MD_LINK_CAPTURE)?.slice(1)).toEqual([
+      'victim',
+      'https://bank.com',
+    ]);
+
+    const start = performance.now();
+    const unlinked = [
+      ...'[a] '.repeat(32_000).matchAll(new RegExp(MD_LINK_PATTERN, 'g')),
+    ];
+    expect(unlinked).toHaveLength(0);
+    expect(performance.now() - start).toBeLessThan(50);
   });
 
   it('respects odd/even backslash parity before link brackets and avoids quadratic rescans', () => {

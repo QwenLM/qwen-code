@@ -1205,13 +1205,19 @@ export function projectItemToStreamEvent(
     case 'notification':
       // OpenTUI renders info rows as plain text, so fold Markdown session
       // links into the same `label (url)` text Ink prints on non-OSC 8 terminals.
+      // Non-session links (e.g. URLs inside inline code in notices) are left as-is.
       return {
         type: 'info',
         text: item.text.replace(new RegExp(MD_LINK_PATTERN, 'g'), (token) => {
           const captured = token.match(MD_LINK_CAPTURE);
-          return captured
-            ? `${unescapeMarkdownLinkLabel(captured[1])} (${captured[2]})`
-            : token;
+          if (
+            !captured ||
+            (!captured[2].startsWith('qwen-session:') &&
+              !captured[2].startsWith('qwen-remote-session:'))
+          ) {
+            return token;
+          }
+          return `${unescapeMarkdownLinkLabel(captured[1])} (${captured[2]})`;
         }),
       };
     case 'warning':
