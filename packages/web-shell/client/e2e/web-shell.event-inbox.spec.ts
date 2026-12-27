@@ -381,7 +381,7 @@ for (const width of [390, 1360]) {
       };
       const reply = (json: unknown) => route.fulfill({ json });
       switch (url.pathname.split('/').pop()) {
-        case 'settings':
+        case 'settings': {
           if (req.method() === 'PATCH') {
             const payload = req.postDataJSON();
             patches.push(payload);
@@ -392,19 +392,27 @@ for (const width of [390, 1360]) {
             savedSettings = structuredClone(payload.settings);
             savedWorkspaces = [...payload.settings.workspaceIds];
           }
+          const responseSettings = patches.length
+            ? {
+                ...savedSettings,
+                mode: 'off' as const,
+                workspaceIds: savedWorkspaces,
+                instructions:
+                  patches.length === 2
+                    ? 'Other tab'
+                    : savedSettings.instructions,
+              }
+            : settings;
+          if (modelRemoved) {
+            delete (
+              responseSettings as typeof responseSettings & {
+                executionModelServiceId?: string;
+              }
+            ).executionModelServiceId;
+          }
           return reply({
             revision: 1 + patches.length,
-            settings: patches.length
-              ? {
-                  ...savedSettings,
-                  mode: 'off',
-                  workspaceIds: savedWorkspaces,
-                  instructions:
-                    patches.length === 2
-                      ? 'Other tab'
-                      : savedSettings.instructions,
-                }
-              : settings,
+            settings: responseSettings,
             workspaceIds: ['project', 'extra'],
             modelServiceIds: [south.id, 'model', north.id],
             unavailableModels: modelRemoved
@@ -414,6 +422,7 @@ for (const width of [390, 1360]) {
                 }
               : undefined,
           });
+        }
         case 'status':
           return reply({
             mode: patches.length ? 'off' : 'assist',
@@ -638,6 +647,20 @@ for (const width of [390, 1360]) {
     await second.getByLabel('Requested effort').selectOption('low');
     await second.getByText('Move up').click();
     await expect(second.getByLabel('Requested effort')).toHaveValue('');
+    await button('Add member').click();
+    const third = agent.getByRole('group', { name: 'Member 3' });
+    await third.getByLabel('Member model').selectOption('model');
+    await third.getByLabel('Requested effort').selectOption('medium');
+    const moved = agent
+      .getByRole('group', { name: 'Member 1' })
+      .getByRole('button', { name: 'Move down' });
+    await moved.focus();
+    await page.keyboard.press('Enter');
+    await expect(
+      agent
+        .getByRole('group', { name: 'Member 2' })
+        .getByRole('button', { name: 'Move down' }),
+    ).toBeFocused();
     expect(
       await agent.evaluate((el) => el.scrollWidth - el.clientWidth),
     ).toBeLessThanOrEqual(1);
@@ -666,12 +689,17 @@ for (const width of [390, 1360]) {
             purpose: 'maintenance',
             costTier: 'flash',
             members: [
+              { modelServiceId: 'model', enabled: true },
               {
                 modelServiceId: 'model',
                 reasoningEffort: 'low',
                 enabled: true,
               },
-              { modelServiceId: 'model', enabled: true },
+              {
+                modelServiceId: 'model',
+                reasoningEffort: 'medium',
+                enabled: true,
+              },
             ],
           },
         ],
@@ -708,12 +736,17 @@ for (const width of [390, 1360]) {
             purpose: 'maintenance',
             costTier: 'flash',
             members: [
+              { modelServiceId: 'model', enabled: true },
               {
                 modelServiceId: 'model',
                 reasoningEffort: 'low',
                 enabled: true,
               },
-              { modelServiceId: 'model', enabled: true },
+              {
+                modelServiceId: 'model',
+                reasoningEffort: 'medium',
+                enabled: true,
+              },
             ],
           },
         ],

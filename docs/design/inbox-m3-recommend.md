@@ -8,7 +8,7 @@
 
 ## Decision
 
-Reuse signal-specific precedence over workspace defaults. Conflicting matches give no advice. Map `flash` and `low_cost` to declared `flash`, and `high_capability` to `high`; never price names. Require one authorized pool with purpose `maintenance`, currently authorized service IDs, and explicit compatible available IDs and efforts (common to those IDs). The existing resolver handles health and explicitly allowed fallback within that pool only. Return only pool ID, service ID and effort, or no advice. No channel details enter prompts; actions, routing and budgets stay unchanged.
+Reuse signal-specific precedence over workspace defaults. Conflicting matches give no advice. Map `flash` and `low_cost` to declared `flash`, and `high_capability` to `high`; never price names. Require one authorized pool with purpose `maintenance`, currently authorized service IDs, and explicit compatible available IDs and efforts (common to those IDs); members with omitted effort are skipped because advice requires an explicit compatible effort. The existing resolver handles health and explicitly allowed fallback within that pool only. Return only pool ID, service ID and effort, or no advice. No channel details enter prompts; actions, routing and budgets stay unchanged.
 
 ## Acceptance
 

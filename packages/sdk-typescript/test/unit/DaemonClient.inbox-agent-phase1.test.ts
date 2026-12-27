@@ -613,6 +613,12 @@ it('keeps unavailable models separate from effective settings on read and pause'
   });
   try {
     await expect(client.getInboxAgentSettings()).resolves.toEqual(suspended);
+    await expect(
+      client.updateInboxAgentSettings({
+        revision: 1,
+        settings: { ...suspended.settings, executionModelServiceId: 'removed' },
+      }),
+    ).rejects.toThrow('Invalid Inbox Agent response');
     response = paused;
     await expect(
       client.updateInboxAgentSettings({
@@ -630,6 +636,13 @@ it('keeps unavailable models separate from effective settings on read and pause'
         unavailableModels: {
           mode: 'off',
           executionModelServiceId: 'inbox-http:a',
+        },
+      },
+      {
+        settings: { ...suspended.settings, modelServiceId: undefined },
+        unavailableModels: {
+          mode: 'assist',
+          executionModelServiceId: 'removed',
         },
       },
     ]) {

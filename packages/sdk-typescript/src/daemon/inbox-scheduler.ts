@@ -179,7 +179,8 @@ function createValidators() {
   };
   const strictViewCheck = (v: unknown): v is Value<typeof viewCheck> => {
     if (!isView(v)) return false;
-    if (v.settings.mode === 'off') return true;
+    if (v.settings.mode === 'off')
+      return !v.unavailableModels || v.unavailableModels.mode === 'off';
     const allowed = new Set(v.modelServiceIds);
     return (
       !v.settings.modelPools ||

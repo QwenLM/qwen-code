@@ -1071,7 +1071,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     signal: AbortSignal,
   ): Promise<string> {
     const modelId =
-      view.settings.modelServiceId ?? deps.resolveDefaultModelId?.();
+      configuredInboxAgentSettings(view).modelServiceId ??
+      deps.resolveDefaultModelId?.();
     unavail(
       modelId && view.modelServiceIds.includes(modelId),
       'Inbox management model unavailable',
@@ -1362,7 +1363,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     const authWs = authorizedWorkspacesFor(commitView);
     const authSet = new Set(authWs);
     deny(reqWs === undefined || authSet.has(reqWs), 'Workspace not authorized');
-    const cur = commitView.settings;
+    const cur = configuredInboxAgentSettings(commitView);
     const episodeCache = new Map<string, InboxEpisode[]>();
     let plan: StoredPlan;
     let diffPreview: string;
@@ -2107,7 +2108,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
       const liveView = readLiveView();
       const authWs = authorizedWorkspacesFor(liveView);
       const authSet = new Set(authWs);
-      const cur = liveView.settings;
+      const cur = configuredInboxAgentSettings(liveView);
       const { plan } = record;
       const episodeCache = new Map<string, InboxEpisode[]>();
 

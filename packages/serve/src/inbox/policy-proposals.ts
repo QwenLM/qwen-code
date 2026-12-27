@@ -662,7 +662,8 @@ export function createInboxPolicyProposalService(
   }
   function readSettings(tolerateAuth: boolean): SettingsView | undefined {
     try {
-      return deps.settingsService.current();
+      const view = deps.settingsService.current();
+      return { ...view, settings: configuredInboxAgentSettings(view) };
     } catch (error) {
       if (
         tolerateAuth &&

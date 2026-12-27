@@ -386,6 +386,17 @@ describe('daemon-agent-learning wiring', () => {
     expect(denied.text).toContain('Model service unavailable');
     expect(read()).toEqual(saved);
 
+    const edit = await propose('upsert_policy', {
+      policy: makePolicy({
+        allowedActions: ['defer'],
+        instructions: 'Updated',
+      }),
+    }).expect(200);
+    expect(edit.body.proposal.operation).toBe('upsert_policy');
+    const editDenied = await apply(edit.body.proposal).expect(400);
+    expect(editDenied.text).toContain('Model service unavailable');
+    expect(read()).toEqual(saved);
+
     const pause = await propose('patch_mode', { mode: 'off' }).expect(200);
     expect(pause.body.proposal.diffPreview).toContain('automatic -> off');
     const result = await apply(pause.body.proposal).expect(200);
@@ -426,6 +437,39 @@ describe('daemon-agent-learning wiring', () => {
     await h.patchSettings({ workspaceIds: ['ws-a'] });
     await ask().expect(200);
     expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it('does not fall back to another provider when the saved decision model is revoked', async () => {
+    const file = join(home, 'settings.json');
+    const saved = {
+      ...DEFAULT_INBOX_AGENT_SETTINGS,
+      mode: 'assist',
+      modelServiceId: 'removed-model',
+      workspaceIds: ['ws-a'],
+      policies: [makePolicy()],
+    };
+    const { http } = await makeHarness(() =>
+      writeFileSync(file, JSON.stringify({ serve: { inboxAgent: saved } })),
+    );
+    const model = await import('./conversation-model.js');
+    const complete = vi.spyOn(model, 'completeInboxDecision').mockResolvedValue(
+      JSON.stringify({
+        kind: 'answer',
+        answer: 'ok',
+        citations: { caseIds: [], episodeIds: [], policyIds: [] },
+      }),
+    );
+    const view = await http.get(`${BASE}/settings`).set(AUTH).expect(200);
+    expect(view.body.unavailableModels).toEqual({
+      mode: 'assist',
+      modelServiceId: 'removed-model',
+    });
+    await http
+      .post(`${BASE}/manage`)
+      .set(AUTH)
+      .send({ message: 'Status' })
+      .expect(503);
+    expect(complete).not.toHaveBeenCalled();
   });
 
   it('ignores retry, keeps a cancelled decision ID and never borrows a different event version or workspace', async () => {

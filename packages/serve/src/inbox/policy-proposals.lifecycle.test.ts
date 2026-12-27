@@ -273,6 +273,41 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       }),
     );
   });
+  it('keeps pending proposals across a temporary model stop and restores decisions when routes return', async () => {
+    const h = createHarness();
+    h.addEpisodes(3, dismissTurn);
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal).toBeDefined();
+    const before = readFileSync(h.file, 'utf8');
+    const saved = h.settingsService.current();
+    const stop = vi.spyOn(h.settingsService, 'current').mockReturnValue({
+      ...saved,
+      settings: {
+        ...saved.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+      unavailableModels: {
+        mode: saved.settings.mode,
+        modelServiceId: 'model-1',
+      },
+    });
+    expect(
+      h.service.list().items.find((p) => p.id === proposal!.id)?.status,
+    ).toBe('pending');
+    expect(readFileSync(h.file, 'utf8')).toBe(before);
+    await expect(h.service.mine()).resolves.toMatchObject({
+      skippedExisting: 1,
+    });
+    expect(h.service.get(proposal!.id).status).toBe('pending');
+    expect(readFileSync(h.file, 'utf8')).toBe(before);
+    stop.mockRestore();
+    const decided = h.service.decide(proposal!.id, {
+      settingsRevision: saved.revision,
+      choice: 'accept',
+    });
+    expect(decided.proposal.status).toBe('accepted');
+  });
   it('supports snooze -> expiry auto-wake -> CAS accept (editedPolicy) -> rollback preserving concurrent edits', async () => {
     const h = createHarness();
     h.addEpisodes(3, dismissTurn);

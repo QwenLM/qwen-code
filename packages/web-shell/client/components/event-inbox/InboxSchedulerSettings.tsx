@@ -430,11 +430,17 @@ function Editor({
                     const [movedKey] = nextKeys.splice(j, 1);
                     if (movedKey) nextKeys.splice(to, 0, movedKey);
                     keys.members[i] = nextKeys;
-                    if (to === 0) {
-                      moveFocus.current = { memberKey, direction: 'down' };
-                    } else if (to === members.length - 1) {
-                      moveFocus.current = { memberKey, direction: 'up' };
-                    }
+                    moveFocus.current = {
+                      memberKey,
+                      direction:
+                        to === 0
+                          ? 'down'
+                          : to === members.length - 1
+                            ? 'up'
+                            : j < to
+                              ? 'down'
+                              : 'up',
+                    };
                     change({ members: next });
                   }
                   return (

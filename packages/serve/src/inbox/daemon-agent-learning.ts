@@ -169,6 +169,16 @@ function effectiveMode(
   return INBOX_AGENT_MODES[level];
 }
 
+function capturedProposedMode(
+  cfg: InboxAgentSettings,
+  workspaceId: string,
+  policyIds: readonly string[],
+  proposedMode?: InboxAgentMode,
+): InboxAgentMode {
+  const effective = effectiveMode(cfg, workspaceId, policyIds);
+  return effective === 'off' ? 'off' : (proposedMode ?? effective);
+}
+
 const isAgentPrivate = (
   journal: ReturnType<InboxCaseStore['journal']> | undefined,
   sessionId?: string,
@@ -519,13 +529,12 @@ export function createDaemonInboxLearning(
           proposedPlaybook: inboxAgentPlaybookSchema.safeParse(
             beforeCase.decision?.playbookId,
           ).data,
-          proposedMode:
-            journal?.proposedMode ??
-            effectiveMode(
-              deps.readEffectiveSettings?.() ?? readUserInboxAgentSettings(),
-              beforeCase.workspaceId,
-              beforeCase.policyIds,
-            ),
+          proposedMode: capturedProposedMode(
+            deps.readEffectiveSettings?.() ?? readUserInboxAgentSettings(),
+            beforeCase.workspaceId,
+            beforeCase.policyIds,
+            journal?.proposedMode,
+          ),
           policyIds: beforeCase.policyIds,
           choice: choiceBody.choice,
           selectedTargetKind: resolveTargetKind(
@@ -603,13 +612,12 @@ export function createDaemonInboxLearning(
           proposedPlaybook: inboxAgentPlaybookSchema.safeParse(
             event.proposedPlaybook,
           ).data,
-          proposedMode:
-            event.proposedMode ??
-            effectiveMode(
-              deps.readEffectiveSettings?.() ?? readUserInboxAgentSettings(),
-              c.workspaceId,
-              policyIds,
-            ),
+          proposedMode: capturedProposedMode(
+            deps.readEffectiveSettings?.() ?? readUserInboxAgentSettings(),
+            c.workspaceId,
+            policyIds,
+            event.proposedMode,
+          ),
           policyIds,
           outcome: event.outcome,
           hasHumanDecision: journal?.feedback.some(
