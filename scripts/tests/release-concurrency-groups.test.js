@@ -376,8 +376,19 @@ describe('release-listening workflow concurrency groups', () => {
           for (const tag of ['v0.32.0', 'stable', 'dispatch']) {
             const ctx = releaseContext(doc.name, {
               tagName: tag,
+              vars: { RELEASE_DESKTOP_SYNC_PUBLISH: 'true' },
               needs: {
-                prepare: { result: 'success', outputs: { is_stable: 'true' } },
+                prepare: {
+                  result: 'success',
+                  outputs: {
+                    is_stable: 'true',
+                    is_dry_run: 'false',
+                    already_published: 'false',
+                  },
+                },
+                desktop_shell: { result: 'success', outputs: {} },
+                build: { result: 'success', outputs: {} },
+                verify_rpm_install: { result: 'success', outputs: {} },
                 release_gate: {
                   result: 'success',
                   outputs: { should_run: 'true' },
@@ -490,6 +501,72 @@ describe('release-listening workflow concurrency groups', () => {
       expect(other).not.toBe(rel);
       expect(verify).not.toBe(rel);
       expect(dry).not.toBe(rel);
+
+      const publishGroup = doc.jobs.publish.concurrency?.group;
+      expect(publishGroup).toBeDefined();
+      const succeededNeeds = {
+        prepare: {
+          result: 'success',
+          outputs: { already_published: 'false' },
+        },
+        desktop_shell: { result: 'success', outputs: {} },
+        build: { result: 'success', outputs: {} },
+        verify_rpm_install: { result: 'success', outputs: {} },
+      };
+      const stableFeedA = evalTemplate(
+        publishGroup,
+        releaseContext(doc.name, {
+          tagName: 'v0.32.0',
+          runId: '3001',
+          needs: succeededNeeds,
+        }),
+      );
+      const stableFeedB = evalTemplate(
+        publishGroup,
+        dispatchContext(doc.name, {
+          runId: '3002',
+          inputs: {
+            version: '0.32.1',
+            dry_run: false,
+            draft: false,
+            prerelease: false,
+            verify_only: false,
+          },
+          needs: succeededNeeds,
+        }),
+      );
+      const draftPublish = evalTemplate(
+        publishGroup,
+        dispatchContext(doc.name, {
+          runId: '3003',
+          inputs: {
+            version: '0.32.1',
+            dry_run: false,
+            draft: true,
+            prerelease: false,
+            verify_only: false,
+          },
+          needs: succeededNeeds,
+        }),
+      );
+      const skippedPublish = evalTemplate(
+        publishGroup,
+        releaseContext(doc.name, {
+          tagName: 'qwen-next-v1.0.0-beta.1',
+          prerelease: true,
+          runId: '3004',
+          needs: {
+            prepare: { result: 'skipped', outputs: {} },
+            desktop_shell: { result: 'skipped', outputs: {} },
+            build: { result: 'skipped', outputs: {} },
+            verify_rpm_install: { result: 'skipped', outputs: {} },
+          },
+        }),
+      );
+      expect(stableFeedA).toBe(stableFeedB);
+      expect(draftPublish).not.toBe(stableFeedA);
+      expect(skippedPublish).not.toBe(stableFeedA);
+      expect(skippedPublish).not.toBe(draftPublish);
     }
 
     // release-vscode-companion.yml: release and manual dispatch (with or without leading v, or via ref) serialize; paused releases stay isolated
@@ -541,6 +618,58 @@ describe('release-listening workflow concurrency groups', () => {
       expect(pausedRel).not.toBe(rel);
       expect(other).not.toBe(rel);
       expect(dry).not.toBe(rel);
+
+      const publishGroup = doc.jobs.publish.concurrency?.group;
+      expect(publishGroup).toBeDefined();
+      const pubA = evalTemplate(
+        publishGroup,
+        releaseContext(doc.name, {
+          tagName: 'v0.32.0',
+          runId: '4001',
+          needs: {
+            prepare: { result: 'success', outputs: { is_dry_run: 'false' } },
+            build: { result: 'success', outputs: {} },
+          },
+        }),
+      );
+      const pubB = evalTemplate(
+        publishGroup,
+        dispatchContext(doc.name, {
+          runId: '4002',
+          inputs: { version: '0.32.1', ref: 'main', dry_run: false },
+          needs: {
+            prepare: { result: 'success', outputs: { is_dry_run: 'false' } },
+            build: { result: 'success', outputs: {} },
+          },
+        }),
+      );
+      const dryPub = evalTemplate(
+        publishGroup,
+        dispatchContext(doc.name, {
+          runId: '4003',
+          inputs: { version: '0.32.1', ref: 'main', dry_run: true },
+          needs: {
+            prepare: { result: 'success', outputs: { is_dry_run: 'true' } },
+            build: { result: 'success', outputs: {} },
+          },
+        }),
+      );
+      const skippedPub = evalTemplate(
+        publishGroup,
+        releaseContext(doc.name, {
+          tagName: 'qwen-next-v1.0.0-beta.1',
+          prerelease: true,
+          runId: '4004',
+          needs: {
+            prepare: { result: 'skipped', outputs: {} },
+            build: { result: 'skipped', outputs: {} },
+          },
+        }),
+      );
+      expect(pubA).toBe(pubB);
+      expect(dryPub).not.toBe(pubA);
+      expect(skippedPub).not.toBe(pubA);
+      expect(skippedPub).not.toBe(dryPub);
     }
 
     // sync-release-to-oss.yml: tag-scoped at workflow level; only stable sync jobs serialize on shared OSS latest/installation paths

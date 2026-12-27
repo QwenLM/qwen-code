@@ -29,7 +29,7 @@
 8025 codeql.yml
 9389 comment-attachment-guard.yml
 2090 desktop-packaging-check.yml
-69678 desktop-release.yml
+70523 desktop-release.yml
 2038 docs-page-action.yml
 10005 dsw-swe-verified-release.yml
 49617 e2e.yml

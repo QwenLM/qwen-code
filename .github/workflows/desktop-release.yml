@@ -1172,6 +1172,23 @@ jobs:
       - 'desktop_shell'
       - 'build'
       - 'verify_rpm_install'
+    # Serialize stable feed updates so the check-then-upload monotonic guard on
+    # `desktop-latest.json` cannot race across concurrent stable desktop builds.
+    concurrency:
+      group: >-
+        ${{
+          !inputs.verify_only &&
+          github.repository == 'QwenLM/qwen-code' &&
+          needs.prepare.result == 'success' &&
+          needs.desktop_shell.result == 'success' &&
+          needs.build.result == 'success' &&
+          needs.verify_rpm_install.result == 'success' &&
+          needs.prepare.outputs.already_published != 'true' &&
+          (github.event_name == 'release' || (inputs.dry_run == false && inputs.draft == false && inputs.prerelease == false)) &&
+          'desktop-release-job:stable-feed' ||
+          format('desktop-release-job:publish-{0}', github.run_id)
+        }}
+      cancel-in-progress: false
     runs-on: 'ubuntu-latest'
     timeout-minutes: 20
     # The feed move below overwrites desktop-latest.json with --clobber, so it
