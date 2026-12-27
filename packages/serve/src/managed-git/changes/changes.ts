@@ -146,7 +146,8 @@ async function inspect(
           else resolve(stdout);
         },
       );
-      child.stdin?.on('error', reject).end(stdin);
+      // The child can close stdin before exiting; execFile's result is authoritative.
+      child.stdin?.on('error', () => undefined).end(stdin);
     });
   }
 

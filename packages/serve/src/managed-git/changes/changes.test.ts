@@ -204,6 +204,51 @@ it('accepts exactly 2 MiB of serialized UTF-8 and rejects one more byte without 
   });
 });
 
+it.skipIf(process.platform === 'win32')(
+  'ignores early stdin closure without masking a failed git exit',
+  async () => {
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], {
+      encoding: 'utf8',
+    }).trim();
+    const bin = mkdtempSync(join(tmpdir(), 'g6-git-bin-'));
+    const writeShim = (body: string[]) =>
+      writeFileSync(
+        join(bin, 'git'),
+        ['#!/bin/sh', ...body, `exec "${realGit}" "$@"`].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${bin}:${originalPath}`;
+    try {
+      write('normal', 'public\n');
+      writeShim([
+        'for arg do',
+        '  if [ "$arg" = rev-parse ]; then',
+        '    exec 0<&-',
+        `    exec "${realGit}" "$@" </dev/null`,
+        '  fi',
+        'done',
+      ]);
+      expect((await changes()).files).toEqual([
+        { path: 'normal', status: 'A' },
+      ]);
+
+      writeShim([
+        'for arg do',
+        '  if [ "$arg" = cat-file ]; then',
+        '    exec 0<&-',
+        '    exit 42',
+        '  fi',
+        'done',
+      ]);
+      await expect(changes()).rejects.toMatchObject({ status: 409 });
+    } finally {
+      process.env.PATH = originalPath;
+      rmSync(bin, { recursive: true, force: true });
+    }
+  },
+);
+
 it('lists binary edits but refuses the whole patch', async () => {
   write('new', 'ok');
   write('edited', 'a\0b');
