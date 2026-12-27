@@ -152,7 +152,7 @@ export function normalizeDaemonEvent(
       const modelId = getString(data, 'modelId');
       const sessionId = getString(data, 'sessionId');
       if (
-        (data['sessionId'] !== undefined && !sessionId) ||
+        !sessionId ||
         (data['epoch'] !== undefined && !epoch) ||
         (data['id'] !== undefined && !id) ||
         (data['modelId'] !== undefined && !modelId)
@@ -163,7 +163,7 @@ export function normalizeDaemonEvent(
           ...base,
           type: 'model.pending',
           revision,
-          ...(sessionId !== undefined ? { sessionId } : {}),
+          sessionId,
           ...(epoch !== undefined ? { epoch } : {}),
           ...(id !== undefined ? { id } : {}),
           ...(modelId !== undefined ? { modelId } : {}),

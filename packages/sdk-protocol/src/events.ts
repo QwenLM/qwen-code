@@ -2898,7 +2898,7 @@ function isModelPendingChangedData(
   return (
     isRecord(value) &&
     isNonEmptyString(value['sessionId']) &&
-    isNonNegativeInteger(value['revision']) &&
+    isSafeNonNegativeInteger(value['revision']) &&
     (value['epoch'] === undefined || isNonEmptyString(value['epoch'])) &&
     (value['id'] === undefined || isNonEmptyString(value['id'])) &&
     (value['modelId'] === undefined || isNonEmptyString(value['modelId']))
@@ -3705,6 +3705,10 @@ function isOptionalNumberOrNull(value: unknown): boolean {
 
 function isNonNegativeInteger(value: unknown): boolean {
   return isFiniteNumber(value) && Number.isInteger(value) && value >= 0;
+}
+
+function isSafeNonNegativeInteger(value: unknown): boolean {
+  return isNonNegativeInteger(value) && Number.isSafeInteger(value);
 }
 
 function isOptionalStringOrNull(value: unknown): boolean {

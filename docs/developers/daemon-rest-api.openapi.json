@@ -4786,6 +4786,12 @@
           "_meta": {
             "type": ["object", "null"],
             "additionalProperties": true,
+            "properties": {
+              "modelAtTurnBoundary": {
+                "type": "boolean",
+                "description": "Queue the switch for the next turn boundary while a prompt, Goal turn, or background turn is active. Non-boolean values return 400."
+              }
+            },
             "description": "Optional request metadata: `qwen.session.modelPersistDefault`, `modelAtTurnBoundary`, `cancelPendingModel`, and the model switch guard."
           }
         },

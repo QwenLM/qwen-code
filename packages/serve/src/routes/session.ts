@@ -10078,6 +10078,16 @@ export function registerSessionRoutes(
           meta && typeof meta === 'object' && !Array.isArray(meta)
             ? (meta as Record<string, unknown>)
             : undefined;
+        if (
+          metaRecord !== undefined &&
+          'modelAtTurnBoundary' in metaRecord &&
+          typeof metaRecord['modelAtTurnBoundary'] !== 'boolean'
+        ) {
+          res.status(400).json({
+            error: '`_meta.modelAtTurnBoundary` must be a boolean',
+          });
+          return;
+        }
         const hasCancelPendingModel =
           metaRecord !== undefined && 'cancelPendingModel' in metaRecord;
         const cancelPendingModel = metaRecord?.['cancelPendingModel'];

@@ -41,18 +41,14 @@ it('recognizes model pending snapshots without counting them as unrecognized', (
       modelId: 'next-model',
     },
   ]);
-  expect(
-    asKnownDaemonEvent({ ...event, data: { ...event.data, id: '' } }),
-  ).toBeUndefined();
-  expect(
-    asKnownDaemonEvent({ ...event, data: { ...event.data, revision: -1 } }),
-  ).toBeUndefined();
   for (const data of [
+    { ...event.data, sessionId: undefined },
     { ...event.data, revision: -1 },
     { ...event.data, revision: 1.5 },
     { ...event.data, revision: Number.MAX_SAFE_INTEGER + 1 },
     { ...event.data, id: '' },
   ]) {
+    expect(asKnownDaemonEvent({ ...event, data })).toBeUndefined();
     expect(normalizeDaemonEvent({ ...event, data })).toEqual([]);
   }
 });
