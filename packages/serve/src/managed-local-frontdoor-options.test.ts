@@ -682,6 +682,16 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
     }
   });
 
+  it('rejects a programmatic scratch root in managed-only mode', () => {
+    expect(() =>
+      validateManagedLocalFrontDoorConfig({
+        port: 4170,
+        managedOnly: true,
+        scratchRoot: '/tmp/scratch',
+      }),
+    ).toThrow(/--scratch-root is not supported with --managed-only/u);
+  });
+
   it('accepts --channel in both --managed and --managed --managed-only without forwarding it to the legacy daemon', () => {
     expect(() =>
       validateManagedLocalFlags(['--managed', '--channel=feishu']),
