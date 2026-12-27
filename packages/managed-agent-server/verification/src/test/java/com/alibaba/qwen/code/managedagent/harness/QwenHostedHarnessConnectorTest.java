@@ -2107,6 +2107,36 @@ class QwenHostedHarnessConnectorTest {
         verify(client, never()).createSession(any());
     }
 
+    @ParameterizedTest
+    @CsvSource(nullValues = "null", value = {
+            "workspace-a, null, tenant-a",
+            "null, workspace-a, tenant-a",
+            "workspace-a, workspace-b, tenant-a",
+            "workspace-a, workspace-a, tenant-b"
+    })
+    void pooledSessionRejectsMismatchedRegistration(String registered, String bound, String bindingTenant) {
+        var client = harnessClient();
+        var properties = properties();
+        properties.getSessionStore().setWorkspaceId("workspace-a");
+        var sessions = sessions();
+        var session = mock(SessionRecord.class);
+        when(session.tenantId()).thenReturn("tenant-a");
+        when(session.sessionId()).thenReturn(SESSION_ID);
+        when(session.workspace()).thenReturn(bound == null ? null : new ContextBinding(bindingTenant, bound, 1,
+                "storage", ".", "config", 1));
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(session);
+        var connector = new QwenHostedHarnessConnector(properties, sessions,
+                mock(JdbcWorkspaceExecutionStore.class), mock(JdbcManagedActionStore.class));
+        connector.configureHolder("instance-a", client, null);
+        var call = new QwenHostedHarnessConnector.PoolCall("tenant-a", SESSION_ID,
+                new HostedHarnessPlacement("instance-a", BOOT_ID, 3), "w".repeat(32), registered, false);
+        assertThatThrownBy(() -> connector.withPlacement(call,
+                () -> connector.createOrLoad("tenant-a", SESSION_ID, true)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Harness operation has no matching placement");
+        verify(client, never()).loadSession(any());
+    }
+
     @Test
     void automationOperationsRecheckWorkspaceAuthorityOnCachedAttachment() {
         HostedHarnessClient client = mock(HostedHarnessClient.class);

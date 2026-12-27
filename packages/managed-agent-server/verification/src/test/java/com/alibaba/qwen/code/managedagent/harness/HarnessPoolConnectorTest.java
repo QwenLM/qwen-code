@@ -31,6 +31,7 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -131,6 +132,26 @@ class HarnessPoolConnectorTest {
             assertThat(routed.getValue().registeredWorkspaceId()).isEqualTo(registration);
             verify(leafA).runChannelOperation("tenant", "session", body);
             verify(leafB).runChannelOperation("tenant", "session", body);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"other, session", "tenant, other"})
+    void placementScopeMismatchIsRejectedBeforeOpeningAChannel(String placedTenant, String placedSession) {
+        var placements = placementStore();
+        var client = client("a");
+        var placement = new Placement(placedTenant, placedSession, "workspace", "a",
+                client.capabilities().getBootId(), 1, "ACTIVE");
+        when(placements.holder("tenant", "session")).thenReturn(new Holder(placement, true, true));
+        var leaf = leaf();
+        try (var pool = pool(placements, mock(HarnessRequestStore.class), () -> leaf)) {
+            assertThatThrownBy(() -> pool.runChannelOperation("tenant", "session",
+                    Map.of("kind", "submit_input")))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                        assertThat(failure.getStatus()).isEqualTo(503);
+                        assertThat(failure.getCode()).isEqualTo("harness_pool_unavailable");
+                    });
+            verify(leaf, never()).withPlacement(any(), any());
         }
     }
 
