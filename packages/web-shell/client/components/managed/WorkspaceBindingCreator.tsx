@@ -80,6 +80,7 @@ import type {
   ManagedAgentProvider,
   ManagedAgentWorkspace,
   ManagedApprovalMode,
+  ManagedModelOption,
   ManagedSessionOptions,
   ManagedModelPreset,
   ManagedInputBlock,
@@ -453,6 +454,9 @@ export function WorkspaceBindingCreator({
   const [sessionOptions, setSessionOptions] = useState<
     ManagedSessionOptions & { agentId: string }
   >();
+  const [catalogModels, setCatalogModels] = useState<
+    readonly ManagedModelOption[]
+  >([]);
   const [optionsLoading, setOptionsLoading] = useState(false);
   const [optionsError, setOptionsError] = useState<string>();
   const [optionsRevision, setOptionsRevision] = useState(0);
@@ -533,9 +537,35 @@ export function WorkspaceBindingCreator({
   const [cwdDraft, setCwdDraft] = useState<string>();
   const cwdEdited = useRef(Boolean(handoff?.cwdRelative));
   const modelPresets = binding.modelPresets ?? [];
+  const effectivePresets: readonly ManagedModelPreset[] =
+    catalogModels.length > 0
+      ? [
+          ...(modelPresets.length === 0 ||
+          modelPresets.some(
+            (item) => item.agentId === binding.agentId && !item.modelId,
+          )
+            ? [
+                {
+                  agentId: binding.agentId,
+                  label:
+                    modelPresets.find(
+                      (item) =>
+                        item.agentId === binding.agentId && !item.modelId,
+                    )?.label ?? t('managed.modelDefault'),
+                },
+              ]
+            : []),
+          ...catalogModels.map((item) => ({
+            agentId: binding.agentId,
+            modelId: item.modelId,
+            label: item.label,
+          })),
+          ...modelPresets.filter((item) => item.agentId !== binding.agentId),
+        ]
+      : modelPresets;
   const availableModels: readonly ManagedModelPreset[] =
-    modelPresets.length > 0
-      ? modelPresets
+    effectivePresets.length > 0
+      ? effectivePresets
       : [{ agentId: binding.agentId, label: t('managed.modelDefault') }];
   const [selectedModel, setSelectedModel] = useState(() => {
     const preferred: ManagedModelPreset =
@@ -1103,9 +1133,27 @@ export function WorkspaceBindingCreator({
           !isManagedInitialApprovalMode(options.approvalMode) ||
           !Array.isArray(options.availableApprovalModes) ||
           !options.availableApprovalModes.every(isManagedInitialApprovalMode) ||
-          !options.availableApprovalModes.includes(options.approvalMode)
+          !options.availableApprovalModes.includes(options.approvalMode) ||
+          (options.models !== undefined &&
+            (!Array.isArray(options.models) ||
+              options.models.some(
+                (item) =>
+                  typeof item?.modelId !== 'string' ||
+                  !item.modelId.trim() ||
+                  typeof item.label !== 'string' ||
+                  !item.label.trim(),
+              ) ||
+              new Set(options.models.map((item) => item.modelId)).size !==
+                options.models.length))
         ) {
           throw new Error(t('managed.approvalOptionsInvalid'));
+        }
+        if (agentId === binding.agentId) {
+          setCatalogModels(
+            options.modelSelectionSupported && options.models?.length
+              ? options.models
+              : [],
+          );
         }
         setSessionOptions((current) => ({
           ...options,
@@ -1421,7 +1469,7 @@ export function WorkspaceBindingCreator({
           session.modelSelection?.modelId !== attempt.modelId) ||
         (attempt.approvalMode !== undefined &&
           session.initialApprovalMode !== attempt.approvalMode) ||
-        ((modelPresets.length > 0 || session.agentId !== undefined) &&
+        ((effectivePresets.length > 0 || session.agentId !== undefined) &&
           session.agentId !== attempt.agentId) ||
         !session.workspace ||
         session.workspace.workspaceId !== attempt.workspaceId ||
@@ -2300,7 +2348,7 @@ export function WorkspaceBindingCreator({
               </Select>
             </>
           )}
-          {modelPresets.length > 0 && (
+          {effectivePresets.length > 0 && (
             <>
               <label className="block text-sm" htmlFor="managed-model-select">
                 {t('managed.modelPreset')}

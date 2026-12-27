@@ -1956,7 +1956,15 @@ export async function loadCliConfig(
             }).generationConfig,
             ...modelConfiguration,
           },
-          sources: {},
+          sources:
+            modelConfiguration.contextWindowSize !== undefined
+              ? {
+                  contextWindowSize: {
+                    kind: 'programmatic',
+                    detail: 'modelConfiguration',
+                  },
+                }
+              : {},
           warnings: [],
         }
       : resolveCliGenerationConfig({

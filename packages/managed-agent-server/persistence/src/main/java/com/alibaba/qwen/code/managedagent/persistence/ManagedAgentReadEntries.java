@@ -27,6 +27,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
@@ -194,6 +195,10 @@ class ManagedAgentReadEntries {
         return sessionQueries.modelOptions();
     }
 
+    public List<WebShellModelOption> modelOptions(String tenantId, String actorId) {
+        return sessionQueries.modelOptions(tenantId, actorId);
+    }
+
     public Map<String, WebShellModelSelection> findModelSelections(String tenantId,
             List<String> sessionIds) {
         return sessionQueries.findModelSelections(tenantId, sessionIds);
@@ -202,6 +207,15 @@ class ManagedAgentReadEntries {
     public WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
             String promptId) {
         return sessionQueries.findTurnModelSelection(tenantId, sessionId, promptId);
+    }
+
+    public TurnModelSelection findTurnModelSnapshot(String tenantId, String sessionId,
+            String promptId) {
+        return sessionQueries.findTurnModelSnapshot(tenantId, sessionId, promptId);
+    }
+
+    public TurnModelSelection findSessionModelSnapshot(String tenantId, String sessionId) {
+        return sessionQueries.findSessionModelSnapshot(tenantId, sessionId);
     }
 
     public Map<String, WebShellApprovalSelection> findApprovalSelections(String tenantId,

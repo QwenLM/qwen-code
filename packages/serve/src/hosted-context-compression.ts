@@ -45,7 +45,12 @@ import { loadCliConfig, type CliArgs } from './support/config/config.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { getSeparatedHookSettings } from './support/config/hook-approvals.js';
-import { applyHostedModelPin } from './hosted-harness-model.js';
+import {
+  applyHostedCatalogContextWindow,
+  applyHostedModelPin,
+  prepareHostedCatalogContextWindow,
+  resolveHostedCatalogModelConfiguration,
+} from './hosted-harness-model.js';
 import type { HostedAgentDefinition } from './hosted-agent-definition.js';
 import {
   canProjectHostedHistoryFromCompaction,
@@ -355,6 +360,7 @@ export class HostedContextCompression {
       compression: config.getChatCompression(),
       compactionModel: config.getCompactionModel(),
       fastModel: config.getFastModel(),
+      contextWindowSize: config.getContentGeneratorConfig()?.contextWindowSize,
       models: config
         .getAllConfiguredModels()
         .map(({ id, authType, registryBaseUrl }) => ({
@@ -390,6 +396,13 @@ export class HostedContextCompression {
     ) {
       throw new Error('Session model configuration conflicts.');
     }
+    const catalogModelConfig = !sessionModelConfig
+      ? resolveHostedCatalogModelConfiguration(
+          settings.merged,
+          intent.modelSelection,
+        )
+      : undefined;
+    const effectiveModelConfig = sessionModelConfig ?? catalogModelConfig;
     const config = await loadCliConfig(
       settings.merged,
       argv,
@@ -403,19 +416,25 @@ export class HostedContextCompression {
       {
         toolInvocationGuard: () => ({ allowed: false }),
         lspDisabled: true,
-        ...(sessionModelConfig
-          ? { modelConfiguration: sessionModelConfig }
+        ...(effectiveModelConfig
+          ? { modelConfiguration: effectiveModelConfig }
           : {}),
       },
     );
     try {
-      if (!sessionModelConfig)
+      if (!effectiveModelConfig)
         await applyHostedModelPin(
           config,
           intent.modelSelection
             ? { id: intent.modelSelection.modelId }
             : this.options.agentDefinition?.model,
         );
+      const effectiveCatalogWindow = !effectiveModelConfig
+        ? prepareHostedCatalogContextWindow(
+            config,
+            intent.modelSelection?.contextWindowSize,
+          )
+        : undefined;
       config.setUserMemory(instructions);
       await config.initialize({
         skipHooks: true,
@@ -455,12 +474,17 @@ export class HostedContextCompression {
       if (!authType)
         throw new Error('Hosted compression authentication is unavailable.');
       await config.refreshAuth(authType, true);
+      applyHostedCatalogContextWindow(config, effectiveCatalogWindow);
       const requestedReasoningEffort = sessionModelConfig
         ? sessionModelConfig.reasoning
           ? sessionModelConfig.reasoning.effort
           : undefined
         : intent.modelSelection?.reasoningEffort;
-      applyHostedReasoningEffort(config, requestedReasoningEffort);
+      applyHostedReasoningEffort(
+        config,
+        requestedReasoningEffort,
+        sessionModelConfig ? undefined : intent.modelSelection,
+      );
       return config;
     } catch (cause) {
       await config.shutdown({

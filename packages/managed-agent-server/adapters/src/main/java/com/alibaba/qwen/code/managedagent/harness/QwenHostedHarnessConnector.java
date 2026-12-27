@@ -1223,12 +1223,21 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     409, "unsupported_feature",
                     "Hosted context compression is unavailable.");
         }
-        if (body != null && body.get("modelSelection") instanceof Map<?, ?> selection
-                && selection.get("reasoningEffort") != null
-                && !HarnessFeature.REASONING_EFFORT.in(features)) {
-            throw new ManagedAgentException(
-                    409, "unsupported_feature",
-                    "Hosted reasoning effort is unavailable.");
+        if (body != null && body.get("modelSelection") instanceof Map<?, ?> selection) {
+            if (selection.get("reasoningEffort") != null
+                    && !HarnessFeature.REASONING_EFFORT.in(features)) {
+                throw new ManagedAgentException(
+                        409, "unsupported_feature",
+                        "Hosted reasoning effort is unavailable.");
+            }
+            if ((Boolean.TRUE.equals(selection.get("hostCatalog"))
+                    || selection.get("contextWindowSize") != null
+                    || selection.get("reasoningEfforts") != null)
+                    && !HarnessFeature.HOST_MODEL_CATALOG.in(features)) {
+                throw new ManagedAgentException(
+                        409, "unsupported_feature",
+                        "Hosted host model catalog is unavailable.");
+            }
         }
         HarnessSessionRef ref = passiveAdmissionAttachment(tenantId, sessionId, false);
         var preparedClient = client();
@@ -1270,6 +1279,31 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsHostModelCatalog() {
+        return feature(HarnessFeature.HOST_MODEL_CATALOG);
+    }
+
+    private StoreModels.TurnModelSelection turnModelSnapshot(String tenantId, String sessionId, String promptId) {
+        var snapshot = sessions.findTurnModelSnapshot(tenantId, sessionId, promptId);
+        if (snapshot != null) {
+            return snapshot;
+        }
+        var legacy = sessions.findTurnModelSelection(tenantId, sessionId, promptId);
+        return legacy == null ? null : new StoreModels.TurnModelSelection(
+                legacy.modelId(), legacy.revision(), legacy.reasoningEffort(), null, null, false);
+    }
+
+    private StoreModels.TurnModelSelection sessionModelSnapshot(String tenantId, String sessionId) {
+        var snapshot = sessions.findSessionModelSnapshot(tenantId, sessionId);
+        if (snapshot != null) {
+            return snapshot;
+        }
+        var legacy = sessions.findModelSelections(tenantId, List.of(sessionId)).get(sessionId);
+        return legacy == null || legacy.modelId() == null ? null : new StoreModels.TurnModelSelection(
+                legacy.modelId(), legacy.revision(), legacy.reasoningEffort(), null, null, false);
+    }
+
+    @Override
     public boolean supportsPersonalMemory() {
         return sessionStore.isEnabled() && feature(HarnessFeature.PERSONAL_MEMORY);
     }
@@ -1293,13 +1327,16 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             String promptId,
             List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
         SessionRecord session = requireReadyForNewWork(tenantId, sessionId, false);
-        var selection = sessions.findTurnModelSelection(tenantId, sessionId, promptId);
+        var selection = turnModelSnapshot(tenantId, sessionId, promptId);
         if (selection != null) {
             if (!supportsModelSelection()) {
                 throw new IllegalStateException("Hosted model selection is unavailable");
             }
             if (selection.reasoningEffort() != null && !supportsReasoningEffort()) {
                 throw new IllegalStateException("Hosted reasoning effort is unavailable");
+            }
+            if (selection.requiresHostModelCatalog() && !supportsHostModelCatalog()) {
+                throw new IllegalStateException("Hosted host model catalog is unavailable");
             }
         }
         HarnessSessionRef ref = checkedAttachment(tenantId, sessionId, true);
@@ -1309,7 +1346,10 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 .payloadDigest(payloadDigest)
                 .deadline(properties.getTurnDeadline());
         if (selection != null) {
-            builder.modelSelection(selection.modelId(), selection.revision(), selection.reasoningEffort());
+            builder.modelSelection(selection.modelId(), selection.revision(), selection.reasoningEffort(),
+                    selection.contextWindowSize(),
+                    selection.requiresHostModelCatalog() ? selection.reasoningEfforts() : null,
+                    selection.hostCatalog());
         }
         var policy = sessions.findTurnApprovalSelection(tenantId, sessionId, promptId);
         // Revision zero uses the immutable definition on every Harness generation.
@@ -2444,8 +2484,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 throw new IllegalStateException("Hosted Session reasoning effort is unavailable");
             }
             if (session.workspace() != null && session.modelConfigDigest() == null) {
-                var selectedModel = sessions.findModelSelections(session.tenantId(), List.of(session.sessionId()))
-                        .get(session.sessionId());
+                var selectedModel = sessionModelSnapshot(session.tenantId(), session.sessionId());
                 if (selectedModel != null && selectedModel.reasoningEffort() != null) {
                     throw new IllegalStateException("Hosted reasoning effort is unavailable");
                 }
@@ -2453,11 +2492,26 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     activeTurn = activeTurn(session);
                 }
                 if (activeTurn != null) {
-                    var turnModel = sessions.findTurnModelSelection(session.tenantId(), session.sessionId(),
+                    var turnModel = turnModelSnapshot(session.tenantId(), session.sessionId(),
                             activeTurn.promptId());
                     if (turnModel != null && turnModel.reasoningEffort() != null) {
                         throw new IllegalStateException("Hosted reasoning effort is unavailable");
                     }
+                }
+            }
+        }
+        if (!supportsHostModelCatalog() && session.workspace() != null && session.modelConfigDigest() == null) {
+            var selectedModel = sessionModelSnapshot(session.tenantId(), session.sessionId());
+            if (selectedModel != null && selectedModel.requiresHostModelCatalog()) {
+                throw new IllegalStateException("Hosted host model catalog is unavailable");
+            }
+            if (activeTurn == null && !attachmentsRefusable) {
+                activeTurn = activeTurn(session);
+            }
+            if (activeTurn != null) {
+                var turnModel = turnModelSnapshot(session.tenantId(), session.sessionId(), activeTurn.promptId());
+                if (turnModel != null && turnModel.requiresHostModelCatalog()) {
+                    throw new IllegalStateException("Hosted host model catalog is unavailable");
                 }
             }
         }

@@ -95,9 +95,84 @@ describe('Hosted Turn model selection', () => {
     { modelId: 'model', revision: 1, reasoningEffort: 'HIGH' },
     { modelId: 'model', revision: 1, reasoningEffort: 'med' },
     { modelId: 'model', revision: 1, reasoningEffort: 1 },
+    { modelId: 'model', revision: 1, contextWindowSize: 0 },
+    { modelId: 'model', revision: 1, contextWindowSize: -1 },
+    { modelId: 'model', revision: 1, contextWindowSize: 1.5 },
+    { modelId: 'model', revision: 1, contextWindowSize: '32768' },
+    { modelId: 'model', revision: 1, reasoningEfforts: [] },
+    { modelId: 'model', revision: 1, reasoningEfforts: ['low', 'low'] },
+    { modelId: 'model', revision: 1, reasoningEfforts: ['none'] },
+    {
+      modelId: 'model',
+      revision: 1,
+      reasoningEffort: 'xhigh',
+      reasoningEfforts: ['low', 'high'],
+    },
+    {
+      modelId: 'model',
+      revision: 1,
+      reasoningEffort: 'high',
+      hostCatalog: true,
+    },
+    { modelId: 'model', revision: 1, hostCatalog: 'true' },
   ])('rejects malformed selections (%j)', (value) => {
     expect(() => parseHostedModelSelection(value)).toThrow(
       'Invalid Hosted model selection',
     );
+  });
+
+  it('parses host catalog metadata and validates declared reasoningEfforts for unlisted models', () => {
+    const parsed = parseHostedModelSelection({
+      modelId: 'qwen3-unlisted-dynamic',
+      revision: 3,
+      reasoningEffort: 'high',
+      contextWindowSize: 32_768,
+      reasoningEfforts: ['low', 'high'],
+      hostCatalog: true,
+    });
+    expect(parsed).toEqual({
+      modelId: 'qwen3-unlisted-dynamic',
+      revision: 3,
+      reasoningEffort: 'high',
+      contextWindowSize: 32_768,
+      reasoningEfforts: ['low', 'high'],
+      hostCatalog: true,
+    });
+    expect(
+      parseHostedModelSelection({
+        modelId: 'static-with-window',
+        revision: 1,
+        contextWindowSize: 128_000,
+        hostCatalog: false,
+      }),
+    ).toEqual({
+      modelId: 'static-with-window',
+      revision: 1,
+      contextWindowSize: 128_000,
+    });
+
+    const generation: ContentGeneratorConfig = {
+      model: 'qwen3-unlisted-dynamic',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://proxy.example/v1',
+    };
+    const config = {
+      getContentGeneratorConfig: () => generation,
+      getResolvedModelConfig: () => undefined,
+      setReasoningEffort: (tier: 'high') =>
+        setGeneratorReasoningEffort(generation, tier),
+      getReasoningEffort: () =>
+        generation.reasoning && generation.reasoning.effort,
+    } as unknown as Config;
+
+    applyHostedReasoningEffort(config, 'high', parsed);
+    expect(generation.reasoning).toEqual({ effort: 'high' });
+
+    expect(() => applyHostedReasoningEffort(config, 'xhigh', parsed)).toThrow(
+      HostedReasoningEffortUnsupportedError,
+    );
+    expect(() =>
+      applyHostedReasoningEffort(config, 'low', { hostCatalog: true }),
+    ).toThrow(HostedReasoningEffortUnsupportedError);
   });
 });

@@ -106,7 +106,8 @@ class ManagedSchemaTest {
             Map.entry("ma_ops_audit_log", List.of("audit_id")),
             Map.entry("ma_ops_harness_drain", List.of("instance_id")),
             Map.entry("ma_ops_tenant_throttle", List.of("tenant_id")),
-            Map.entry("ma_workspace_git_journal", List.of("operation_id")));
+            Map.entry("ma_workspace_git_journal", List.of("operation_id")),
+            Map.entry("ma_model_catalog", List.of("tenant_id")));
 
     @Test
     void journalPackRangesRemainUniqueUntilRetired() throws Exception {
