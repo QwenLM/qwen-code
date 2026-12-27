@@ -120,7 +120,45 @@ describe('R2 review regressions', () => {
       6_300,
     );
     expect(tracker.snapshot(SESSION_A).apiLatencyMsByModel.get('m1')).toBe(
-      5_200,
+      1_200,
+    );
+
+    // Ordinary single-round turn (message_stop followed by result) also reconciles duration_api_ms (R4-1).
+    tracker.markOpened(SESSION_A, 10_000);
+    tracker.onThreadEvent(
+      SESSION_A,
+      { kind: 'commandLifecycle', state: 'started', commandUuid: 'c2' },
+      10_000,
+    );
+    tracker.onThreadEvent(
+      SESSION_A,
+      {
+        kind: 'threadMessage',
+        message: {
+          type: 'stream_event',
+          event: { type: 'message_start', message: { model: 'm1' } },
+        },
+      },
+      14_000,
+    );
+    tracker.onThreadEvent(
+      SESSION_A,
+      {
+        kind: 'threadMessage',
+        message: { type: 'stream_event', event: { type: 'message_stop' } },
+      },
+      14_500,
+    );
+    tracker.onThreadEvent(
+      SESSION_A,
+      {
+        kind: 'threadMessage',
+        message: { type: 'result', duration_api_ms: 1_200 },
+      },
+      14_600,
+    );
+    expect(tracker.snapshot(SESSION_A).apiLatencyMsByModel.get('m1')).toBe(
+      1_200,
     );
   });
 

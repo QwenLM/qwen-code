@@ -533,6 +533,11 @@ export class QwenAcpServer extends AcpServer {
         },
         getSessionTranscriptPath: (projectRoot, sessionId) =>
           getSessionTranscriptPath(projectRoot, sessionId),
+        getLiveTranscriptPath: (sessionId) =>
+          this.manager
+            .get?.(sessionId)
+            ?.requireConfig?.()
+            ?.getActiveSessionTranscriptPath?.(),
         getFileHistoryManager: (sessionId) =>
           this.manager
             .get?.(sessionId)

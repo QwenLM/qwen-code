@@ -89,7 +89,7 @@ describe('SessionRuntimeStatsTracker regressions (R1-1, R1-2, R1-17, R1-41, R1-4
   it('preserves unrelated/subagent streams & tools on terminal commandLifecycle and anchors pre-stream wait', () => {
     const tracker = new SessionRuntimeStatsTracker();
     tracker.markOpened(SESSION_A, 1_000);
-    // Start main command cmd-1 at 1000, message_start at 5000, stop at 5500 -> 4500ms (R1-42)
+    // Start main command cmd-1 at 1000, message_start at 5000, stop at 5500 -> 500ms stream window (R4-1)
     tracker.onThreadEvent(
       SESSION_A,
       { kind: 'commandLifecycle', state: 'started', commandUuid: 'cmd-1' },
@@ -186,7 +186,7 @@ describe('SessionRuntimeStatsTracker regressions (R1-1, R1-2, R1-17, R1-41, R1-4
     );
 
     const snap = tracker.snapshot(SESSION_A);
-    expect(snap.apiLatencyMsByModel.get('main-m')).toBe(4_500);
+    expect(snap.apiLatencyMsByModel.get('main-m')).toBe(500);
     expect(snap.apiLatencyMsByModel.get('sub-m')).toBe(800);
     expect(snap.toolDurationMsByName.get('Read')).toBe(1_000);
 

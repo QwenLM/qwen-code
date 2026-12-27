@@ -28,6 +28,7 @@ import {
 import {
   parseHarnessTranscriptJsonl,
   projectHarnessTranscript,
+  resolveActiveHarnessChain,
   type ProjectedChatRecord,
   type ProjectedHarnessTranscript,
   type ProjectedPart,
@@ -49,7 +50,11 @@ export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
 export const SESSION_TRANSCRIPT_MAX_FILE_BYTES = 256 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_PAGE_BYTES = 4 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES = 16 * 1024 * 1024;
+export const UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES = 64 * 1024 * 1024 - 4 * 1024;
 export const ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET = 65_536;
+
+const USER_PROMPT_SUBMIT_CONTEXT_OPEN = '<qwen:user-prompt-submit-context>';
+const USER_PROMPT_SUBMIT_CONTEXT_CLOSE = '</qwen:user-prompt-submit-context>';
 
 const ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER =
   '\n[... truncated for ACP transport ...]\n';
@@ -109,12 +114,15 @@ export interface SessionDataHost {
   getSessionProjectRoot(sessionId: string): string | undefined;
   getDefaultWorkspaceCwd(): string;
   getSessionTranscriptPath(projectRoot: string, sessionId: string): string;
+  getLiveTranscriptPath?(sessionId: string): string | undefined;
   getFileHistoryManager(
     sessionId: string,
   ): SessionDataFileHistoryManager | undefined;
   getSessionRuntimeStats(sessionId: string): SessionRuntimeStatsSnapshot;
   /** Optional HMAC key for deterministic token tests. */
   tokenSecret?: Buffer;
+  /** Optional override for bulk loadUpdates byte ceiling in tests. */
+  maxLoadUpdatesBytes?: number;
 }
 
 interface ActiveStreamTiming {
@@ -219,17 +227,23 @@ export class SessionRuntimeStatsTracker {
       } else if (inner?.['type'] === 'message_stop') {
         const active = state.activeStreams.get(streamKey);
         if (active) {
-          state.activeStreams.delete(streamKey);
           const model =
             active.model ??
             (streamKey === '' ? state.lastMainModel : undefined);
+          // Keep the stream entry (releasing its streaming start anchor) so a
+          // subsequent `result` event can reconcile `duration_api_ms` against
+          // the stream window already booked here.
+          state.activeStreams.set(streamKey, {
+            startedAt: active.startedAt,
+            streamStartedAt: undefined,
+            model,
+          });
           if (model && model !== SYNTHETIC_MODEL) {
-            const totalDelta = Math.max(0, now - active.startedAt);
             const apiWindowDelta = Math.max(
               0,
               now - (active.streamStartedAt ?? active.startedAt),
             );
-            addMapCount(state.apiLatencyMsByModel, model, totalDelta);
+            addMapCount(state.apiLatencyMsByModel, model, apiWindowDelta);
             addMapCount(
               state.recordedApiWindowByStream,
               streamKey,
@@ -461,6 +475,7 @@ function decodeSignedToken(
 interface LoadedProjectedTranscript {
   readonly projected: ProjectedHarnessTranscript;
   readonly rawEntries?: readonly unknown[];
+  readonly activeRawEntries?: readonly unknown[];
   readonly snapshotSignature: string;
   readonly startTime: string;
   readonly lastUpdated: string;
@@ -635,6 +650,19 @@ function resolveProjectRoot(
   );
 }
 
+function resolveTranscriptFilePath(
+  sessionId: string,
+  requestedCwd: string | undefined,
+  host: SessionDataHost,
+): string {
+  if (host.isLive(sessionId)) {
+    const livePath = nonEmptyString(host.getLiveTranscriptPath?.(sessionId));
+    if (livePath) return livePath;
+  }
+  const projectRoot = resolveProjectRoot(sessionId, requestedCwd, host);
+  return host.getSessionTranscriptPath(projectRoot, sessionId);
+}
+
 function resolveSigningSecret(
   sessionId: string,
   requestedCwd: string | undefined,
@@ -643,8 +671,11 @@ function resolveSigningSecret(
   options: { readonly createIfMissing: boolean },
 ): Buffer {
   if (host.tokenSecret) return host.tokenSecret;
-  const projectRoot = resolveProjectRoot(sessionId, requestedCwd, host);
-  const transcriptPath = host.getSessionTranscriptPath(projectRoot, sessionId);
+  const transcriptPath = resolveTranscriptFilePath(
+    sessionId,
+    requestedCwd,
+    host,
+  );
   const dirPath = path.dirname(transcriptPath);
   if (!options.createIfMissing) {
     return getExistingWorkspaceHmacKey(dirPath) ?? fallbackSecret;
@@ -808,13 +839,16 @@ async function readDiskTranscript(
       }
     }
     const rawEntries = parseRawJsonlEntries(text);
+    const rawObjects: Array<Record<string, unknown>> = [];
     for (const entry of rawEntries) {
       if (!isPlainObject(entry)) continue;
+      rawObjects.push(entry);
       const entrySessionId = nonEmptyString(entry['sessionId']);
       if (entrySessionId && normalizeSessionId(entrySessionId) !== sessionId) {
         throw snapshotUnavailableError(sessionId);
       }
     }
+    const activeRawEntries = resolveActiveHarnessChain(rawObjects);
 
     const startTime =
       projected.metadata.startTime ??
@@ -824,6 +858,7 @@ async function readDiskTranscript(
     const loaded: LoadedProjectedTranscript = {
       projected,
       rawEntries,
+      activeRawEntries,
       snapshotSignature,
       startTime,
       lastUpdated,
@@ -865,7 +900,7 @@ async function loadProjectedTranscript(
     (isLive ? host.getSessionWorkspaceCwd(sessionId) : undefined) ??
     requestedCwd ??
     projectRoot;
-  const filePath = host.getSessionTranscriptPath(projectRoot, sessionId);
+  const filePath = resolveTranscriptFilePath(sessionId, requestedCwd, host);
 
   const diskLoaded = await readDiskTranscript(sessionId, filePath, fallbackCwd);
   if (diskLoaded) {
@@ -1199,6 +1234,50 @@ function buildUpdateEnvelope(
   } as unknown as SessionUpdate;
 }
 
+function isUserPromptSubmitContextPartText(text: string): boolean {
+  const trimmed = text.trim();
+  const prefix = `${USER_PROMPT_SUBMIT_CONTEXT_OPEN}\n`;
+  const suffix = `\n${USER_PROMPT_SUBMIT_CONTEXT_CLOSE}`;
+  if (!trimmed.startsWith(prefix) || !trimmed.endsWith(suffix)) {
+    return false;
+  }
+  const body = trimmed.slice(prefix.length, -suffix.length);
+  return (
+    !body.includes(USER_PROMPT_SUBMIT_CONTEXT_OPEN) &&
+    !body.includes(USER_PROMPT_SUBMIT_CONTEXT_CLOSE)
+  );
+}
+
+function projectUserPartsForDisplay(
+  record: ProjectedChatRecord,
+): readonly ProjectedPart[] {
+  const parts = record.message?.parts ?? [];
+  const hasFinalHookContextPart =
+    parts.length > 1 &&
+    typeof parts[parts.length - 1]?.text === 'string' &&
+    isUserPromptSubmitContextPartText(parts[parts.length - 1]!.text!);
+  const payload = isPlainObject(record.systemPayload)
+    ? record.systemPayload
+    : undefined;
+  const isUserPromptPayload =
+    payload !== undefined &&
+    (typeof payload['hookContext'] === 'string' || hasFinalHookContextPart);
+  const displayText =
+    isUserPromptPayload && typeof payload['displayText'] === 'string'
+      ? payload['displayText']
+      : undefined;
+  if (displayText !== undefined) {
+    const nonTextParts = parts.filter((part) => typeof part.text !== 'string');
+    return displayText.length > 0
+      ? [{ text: displayText }, ...nonTextParts]
+      : nonTextParts;
+  }
+  if (payload === undefined && hasFinalHookContextPart) {
+    return parts.slice(0, -1);
+  }
+  return parts;
+}
+
 /**
  * Pure projection from shared `@qwen-code/acp-protocol` `ProjectedChatRecord[]`
  * into wire-compatible ACP `SessionUpdate[]` for `qwen/status/session/transcript`
@@ -1225,7 +1304,7 @@ export function projectRecordsToSessionUpdates(
 
   for (const record of records) {
     if (record.type === 'user') {
-      const parts = record.message?.parts ?? [];
+      const parts = projectUserPartsForDisplay(record);
       const promptId = record.daemonPromptId ?? record.uuid;
       const userExtra: Record<string, unknown> = { promptId };
 
@@ -1843,7 +1922,10 @@ export async function handleSessionTranscript(
   const rawHasMore =
     nextDirection === 'backward' ? slice.start > 0 : slice.end < records.length;
   const hasMore = loaded.projected.complete ? rawHasMore : false;
-  const finalizeDangling = !busyBeforeRead && !isSessionBusy(host, sessionId);
+  const finalizeDangling =
+    loaded.projected.complete &&
+    !busyBeforeRead &&
+    !isSessionBusy(host, sessionId);
 
   const resolvedCallIds =
     finalizeDangling && slice.end < records.length
@@ -1967,7 +2049,7 @@ export function extractTurnIndexEntries(
 
   for (const record of records) {
     if (record.type === 'user') {
-      const parts = record.message?.parts ?? [];
+      const parts = projectUserPartsForDisplay(record);
       const hasImage = parts.some(
         (part) =>
           part.inlineData !== undefined &&
@@ -2377,12 +2459,7 @@ export function buildSessionStatsFromMessages(params: {
   readonly now?: number;
 }): Record<string, unknown> {
   const now = params.now ?? Date.now();
-  const hasActiveLeaf = params.messages.some(
-    (entry) => isPlainObject(entry) && entry['type'] === 'active-leaf',
-  );
-  const messages = hasActiveLeaf
-    ? resolveActiveDiskEntries(params.messages)
-    : params.messages;
+  const messages = params.messages;
   const models: Record<string, MutableModelStats> = {};
   const toolsByName: Record<string, MutableToolStats> = {};
   const skillsByName: Record<string, MutableSkillStats> = {};
@@ -2762,106 +2839,6 @@ export function buildSessionStatsFromMessages(params: {
   };
 }
 
-function resolveActiveDiskEntries(rawEntries: readonly unknown[]): unknown[] {
-  const messageByUuid = new Map<string, Record<string, unknown>>();
-  let lastMainMessage: { uuid: string; index: number } | undefined;
-  let lastAnyMessage: { uuid: string; index: number } | undefined;
-  let lastActiveLeaf: { leafUuid: string | null; index: number } | undefined;
-  let hasChainStructure = false;
-
-  for (let i = 0; i < rawEntries.length; i++) {
-    const entry = rawEntries[i];
-    if (!isPlainObject(entry)) continue;
-    const type = entry['type'];
-    if (type === 'active-leaf') {
-      hasChainStructure = true;
-      const rawLeaf = entry['leafUuid'];
-      if (rawLeaf === null || typeof rawLeaf === 'string') {
-        lastActiveLeaf = { leafUuid: rawLeaf, index: i };
-      }
-      continue;
-    }
-    if (
-      type !== 'user' &&
-      type !== 'assistant' &&
-      type !== 'system' &&
-      type !== 'attachment'
-    ) {
-      continue;
-    }
-    const uuid = nonEmptyString(entry['uuid']);
-    if (!uuid) continue;
-    if (
-      typeof entry['parentUuid'] === 'string' ||
-      typeof entry['logicalParentUuid'] === 'string' ||
-      entry['isSidechain'] === true
-    ) {
-      hasChainStructure = true;
-    }
-    messageByUuid.set(uuid, entry);
-    const isConversationLeafCandidate =
-      type === 'user' ||
-      type === 'assistant' ||
-      (type === 'system' && entry['subtype'] === 'compact_boundary');
-    if (isConversationLeafCandidate) {
-      lastAnyMessage = { uuid, index: i };
-      if (entry['isSidechain'] !== true) {
-        lastMainMessage = { uuid, index: i };
-      }
-    }
-  }
-
-  if (messageByUuid.size === 0 || !hasChainStructure) {
-    return [...rawEntries];
-  }
-
-  const defaultLeaf = lastMainMessage ?? lastAnyMessage;
-  let resolvedLeafUuid: string | null | undefined;
-  if (lastActiveLeaf !== undefined) {
-    if (defaultLeaf && defaultLeaf.index > lastActiveLeaf.index) {
-      resolvedLeafUuid = defaultLeaf.uuid;
-    } else if (lastActiveLeaf.leafUuid === null) {
-      resolvedLeafUuid = null;
-    } else if (messageByUuid.has(lastActiveLeaf.leafUuid)) {
-      resolvedLeafUuid = lastActiveLeaf.leafUuid;
-    } else {
-      resolvedLeafUuid = defaultLeaf?.uuid;
-    }
-  } else {
-    resolvedLeafUuid = defaultLeaf?.uuid;
-  }
-
-  const reversedChain: Array<Record<string, unknown>> = [];
-  if (typeof resolvedLeafUuid === 'string') {
-    const visited = new Set<string>();
-    let currentUuid: string | null | undefined = resolvedLeafUuid;
-    while (typeof currentUuid === 'string' && !visited.has(currentUuid)) {
-      visited.add(currentUuid);
-      const entry = messageByUuid.get(currentUuid);
-      if (!entry) break;
-      reversedChain.push(entry);
-
-      const parentUuid = entry['parentUuid'];
-      if (typeof parentUuid === 'string' && messageByUuid.has(parentUuid)) {
-        currentUuid = parentUuid;
-        continue;
-      }
-      const logicalParentUuid = entry['logicalParentUuid'];
-      if (
-        entry['type'] === 'system' &&
-        entry['subtype'] === 'compact_boundary' &&
-        typeof logicalParentUuid === 'string' &&
-        messageByUuid.has(logicalParentUuid)
-      ) {
-        currentUuid = logicalParentUuid;
-        continue;
-      }
-      break;
-    }
-  }
-  return reversedChain.reverse();
-}
-
 function mergeDiskAndLiveEntry(
   disk: Record<string, unknown>,
   live: Record<string, unknown>,
@@ -2952,18 +2929,14 @@ export async function handleSessionStats(
 
   const workspaceCwd =
     host.getSessionWorkspaceCwd(sessionId) ?? host.getDefaultWorkspaceCwd();
-  const projectRoot = resolveProjectRoot(sessionId, undefined, host);
-  const filePath = host.getSessionTranscriptPath(projectRoot, sessionId);
+  const filePath = resolveTranscriptFilePath(sessionId, undefined, host);
   const diskLoaded = await readDiskTranscript(
     sessionId,
     filePath,
     workspaceCwd,
   );
-  const activeDiskEntries = diskLoaded?.rawEntries
-    ? resolveActiveDiskEntries(diskLoaded.rawEntries)
-    : undefined;
   const messages = mergeDiskAndLiveMessages(
-    activeDiskEntries,
+    diskLoaded?.activeRawEntries,
     host.getLiveMessages(sessionId),
   );
   return buildSessionStatsFromMessages({
@@ -3000,7 +2973,10 @@ export async function handleSessionLoadUpdates(
     return { updates: [] };
   }
 
-  const finalizeDangling = !busyBeforeRead && !isSessionBusy(host, sessionId);
+  const finalizeDangling =
+    loaded.projected.complete &&
+    !busyBeforeRead &&
+    !isSessionBusy(host, sessionId);
   const updates =
     loaded.projected.records.length > 0
       ? projectRecordsToSessionUpdates(loaded.projected.records, {
@@ -3008,7 +2984,7 @@ export async function handleSessionLoadUpdates(
         })
       : [];
 
-  return {
+  const response: Record<string, unknown> = {
     updates,
     startTime: loaded.startTime,
     lastUpdated: loaded.lastUpdated,
@@ -3016,6 +2992,23 @@ export async function handleSessionLoadUpdates(
       ? {}
       : { partial: true, replayError: 'Transcript file ended unexpectedly' }),
   };
+  const maxBytes =
+    host.maxLoadUpdatesBytes ?? UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES;
+  const responseBytes = Buffer.byteLength(JSON.stringify(response), 'utf8');
+  if (responseBytes > maxBytes) {
+    throw new RequestError(
+      -32012,
+      `Load replay for session ${sessionId} exceeds maximum size`,
+      {
+        errorKind: 'transcript_page_too_large',
+        sessionId,
+        observed: responseBytes,
+        limit: maxBytes,
+      },
+    );
+  }
+
+  return response;
 }
 
 // ---------------------------------------------------------------------------

@@ -493,4 +493,160 @@ describe('R3 review regressions', () => {
     expect(memFlush).not.toHaveBeenCalled();
     expect(memRes.events[0]?.data.content?.text).toBe('mem 1');
   });
+
+  it('covers R4 regressions: hook context hiding (R4-2), incomplete finalize guard (R4-3), loadUpdates byte cap (R4-4), live writer path (R4-5), and marker-only stats (R4-7)', async () => {
+    // R4-2: hide trailing <qwen:user-prompt-submit-context> block on replay, keep partial tags
+    const hookUpdates = projectRecordsToSessionUpdates(
+      [
+        proj('u-hook', null, 'user', {
+          daemonPromptId: 'u-hook',
+          message: {
+            role: 'user',
+            parts: [
+              { text: 'real prompt' },
+              {
+                text: '<qwen:user-prompt-submit-context>\nctx from hook\n</qwen:user-prompt-submit-context>',
+              },
+            ],
+          },
+        }),
+        proj('u-partial', 'u-hook', 'user', {
+          daemonPromptId: 'u-partial',
+          message: {
+            role: 'user',
+            parts: [
+              { text: 'pasted' },
+              { text: '<qwen:user-prompt-submit-context>\nunclosed' },
+            ],
+          },
+        }),
+      ],
+      { finalizeDangling: false },
+    ) as Array<{ content?: { text?: string } }>;
+    expect(hookUpdates.map((u) => u.content?.text)).toEqual([
+      'real prompt',
+      'pasted',
+      '<qwen:user-prompt-submit-context>\nunclosed',
+    ]);
+
+    // R4-3: torn trailing tool_result suppresses finalizeDangling on both transcript & loadUpdates
+    const tornDir = await makeDir('torn-');
+    await writeFile(
+      path.join(tornDir, `${SID}.jsonl`),
+      JSON.stringify(
+        aRec('a-torn', null, tornDir, [
+          { type: 'tool_use', id: 'c-torn', name: 'Read', input: {} },
+        ]),
+      ) + '\n{"type":"user","uuid":"tr-torn","message":{"role":"user"',
+    );
+    const tornHost = makeHost(tornDir);
+    const tornTx = (await tornHost.get(
+      SERVE_STATUS_EXT_METHODS.sessionTranscript,
+    )!({ sessionId: SID })) as {
+      partial?: boolean;
+      events: Array<{ data: { sessionUpdate?: string; status?: string } }>;
+    };
+    expect(tornTx.partial).toBe(true);
+    expect(
+      tornTx.events.filter(
+        (e) =>
+          e.data.sessionUpdate === 'tool_call_update' &&
+          e.data.status === 'failed',
+      ),
+    ).toHaveLength(0);
+    const tornLoad = (await tornHost.get(SESSION_LOAD_UPDATES_METHOD)!({
+      sessionId: SID,
+    })) as {
+      partial?: boolean;
+      updates: Array<{ sessionUpdate?: string; status?: string }>;
+    };
+    expect(tornLoad.partial).toBe(true);
+    expect(
+      tornLoad.updates.filter(
+        (u) => u.sessionUpdate === 'tool_call_update' && u.status === 'failed',
+      ),
+    ).toHaveLength(0);
+
+    // R4-4: loadUpdates enforces byte ceiling and throws -32012 transcript_page_too_large
+    const capDir = await makeDir('load-cap-');
+    await writeFile(
+      path.join(capDir, `${SID}.jsonl`),
+      JSON.stringify(uRec('u-cap', null, capDir, 'x'.repeat(2_000))) + '\n',
+    );
+    await expect(
+      makeHost(capDir, { maxLoadUpdatesBytes: 512 }).get(
+        SESSION_LOAD_UPDATES_METHOD,
+      )!({ sessionId: SID }),
+    ).rejects.toMatchObject({
+      code: -32012,
+      data: { errorKind: 'transcript_page_too_large' },
+    });
+
+    // R4-5: live session prefers getLiveTranscriptPath over derived path
+    const [writerDir, derivedDir] = await Promise.all([
+      makeDir('writer-'),
+      makeDir('derived-'),
+    ]);
+    const writerPath = path.join(writerDir, `${SID}.jsonl`);
+    await writeFile(
+      writerPath,
+      JSON.stringify(uRec('u-w', null, writerDir, 'from-writer-path')) + '\n',
+    );
+    const writerLoad = (await makeHost(derivedDir, {
+      isLive: () => true,
+      getLiveTranscriptPath: () => writerPath,
+    }).get(SESSION_LOAD_UPDATES_METHOD)!({ sessionId: SID })) as {
+      updates: Array<{ content?: { text?: string } }>;
+    };
+    expect(writerLoad.updates[0]?.content?.text).toBe('from-writer-path');
+
+    // R4-7: marker-only disk transcript + live messages without parentUuid counts all live turns
+    const markerDir = await makeDir('marker-');
+    await writeFile(
+      path.join(markerDir, `${SID}.jsonl`),
+      JSON.stringify({ type: 'active-leaf', leafUuid: null }) + '\n',
+    );
+    const markerStats = (await makeHost(markerDir, {
+      isLive: () => true,
+      getLiveMessages: () => [
+        {
+          type: 'user',
+          uuid: 'lm-1',
+          message: { role: 'user', content: 'live 1' },
+        },
+        {
+          type: 'assistant',
+          uuid: 'la-1',
+          message: {
+            id: 'r1',
+            role: 'assistant',
+            model: 'qwen-3.5',
+            usage: { input_tokens: 100, output_tokens: 40 },
+            content: [{ type: 'text', text: 'ans 1' }],
+          },
+        },
+        {
+          type: 'user',
+          uuid: 'lm-2',
+          message: { role: 'user', content: 'live 2' },
+        },
+        {
+          type: 'assistant',
+          uuid: 'la-2',
+          message: {
+            id: 'r2',
+            role: 'assistant',
+            model: 'qwen-3.5',
+            usage: { input_tokens: 200, output_tokens: 60 },
+            content: [{ type: 'text', text: 'ans 2' }],
+          },
+        },
+      ],
+    }).get(SERVE_STATUS_EXT_METHODS.sessionStats)!({ sessionId: SID })) as {
+      promptCount: number;
+      models: Record<string, { tokens: { total: number } }>;
+    };
+    expect(markerStats.promptCount).toBe(2);
+    expect(markerStats.models['qwen-3.5']?.tokens.total).toBe(400);
+  });
 });

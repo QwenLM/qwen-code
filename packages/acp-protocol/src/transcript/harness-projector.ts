@@ -327,6 +327,113 @@ function convertAssistantContent(
   return parts;
 }
 
+function resolveActiveHarnessChainWithLeaf(
+  entries: ReadonlyArray<Record<string, unknown>>,
+): {
+  readonly activeChain: Array<Record<string, unknown>>;
+  readonly resolvedLeafUuid: string | null | undefined;
+} {
+  const messageByUuid = new Map<string, Record<string, unknown>>();
+  let lastMainMessage: { uuid: string; index: number } | undefined;
+  let lastAnyMessage: { uuid: string; index: number } | undefined;
+  let lastActiveLeaf: { leafUuid: string | null; index: number } | undefined;
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (!entry) continue;
+    const type = entry['type'];
+
+    if (type === 'active-leaf') {
+      const rawLeaf = entry['leafUuid'];
+      if (rawLeaf === null || typeof rawLeaf === 'string') {
+        lastActiveLeaf = { leafUuid: rawLeaf, index: i };
+      }
+      continue;
+    }
+
+    if (
+      type !== 'user' &&
+      type !== 'assistant' &&
+      type !== 'system' &&
+      type !== 'attachment'
+    ) {
+      continue;
+    }
+
+    const uuid = nonEmptyString(entry['uuid']);
+    if (!uuid) continue;
+
+    messageByUuid.set(uuid, entry);
+    const isConversationLeafCandidate =
+      type === 'user' ||
+      type === 'assistant' ||
+      (type === 'system' && entry['subtype'] === 'compact_boundary');
+    if (isConversationLeafCandidate) {
+      lastAnyMessage = { uuid, index: i };
+      if (entry['isSidechain'] !== true) {
+        lastMainMessage = { uuid, index: i };
+      }
+    }
+  }
+
+  const defaultLeaf = lastMainMessage ?? lastAnyMessage;
+  let resolvedLeafUuid: string | null | undefined;
+  if (lastActiveLeaf !== undefined) {
+    if (defaultLeaf && defaultLeaf.index > lastActiveLeaf.index) {
+      resolvedLeafUuid = defaultLeaf.uuid;
+    } else if (lastActiveLeaf.leafUuid === null) {
+      resolvedLeafUuid = null;
+    } else if (messageByUuid.has(lastActiveLeaf.leafUuid)) {
+      resolvedLeafUuid = lastActiveLeaf.leafUuid;
+    } else {
+      resolvedLeafUuid = defaultLeaf?.uuid;
+    }
+  } else {
+    resolvedLeafUuid = defaultLeaf?.uuid;
+  }
+
+  const reversedChain: Array<Record<string, unknown>> = [];
+  if (typeof resolvedLeafUuid === 'string') {
+    const visited = new Set<string>();
+    let currentUuid: string | null | undefined = resolvedLeafUuid;
+    while (typeof currentUuid === 'string' && !visited.has(currentUuid)) {
+      visited.add(currentUuid);
+      const entry = messageByUuid.get(currentUuid);
+      if (!entry) break;
+      reversedChain.push(entry);
+
+      const parentUuid = entry['parentUuid'];
+      if (typeof parentUuid === 'string' && messageByUuid.has(parentUuid)) {
+        currentUuid = parentUuid;
+        continue;
+      }
+      const logicalParentUuid = entry['logicalParentUuid'];
+      if (
+        entry['type'] === 'system' &&
+        entry['subtype'] === 'compact_boundary' &&
+        typeof logicalParentUuid === 'string' &&
+        messageByUuid.has(logicalParentUuid)
+      ) {
+        currentUuid = logicalParentUuid;
+        continue;
+      }
+      break;
+    }
+  }
+  return { activeChain: reversedChain.reverse(), resolvedLeafUuid };
+}
+
+/**
+ * Resolves the active conversation chain from raw Harness JSONL entry objects,
+ * applying `active-leaf` rewinds, `parentUuid` links, and `compact_boundary`
+ * `logicalParentUuid` links while keeping sidechain entries off the main leaf.
+ */
+export function resolveActiveHarnessChain(
+  entries: ReadonlyArray<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  return resolveActiveHarnessChainWithLeaf(entries).activeChain;
+}
+
 /**
  * Pure projector: transforms Harness `TranscriptEntry[]` into legacy
  * `ChatRecord[]` along the active chain plus extracted session metadata.
@@ -345,11 +452,6 @@ export function projectHarnessTranscript(
   let titleSource: ProjectedTitleSource | undefined;
   let lastPromptMeta: string | undefined;
   let runtimeModel: string | undefined;
-
-  const messageByUuid = new Map<string, Record<string, unknown>>();
-  let lastMainMessage: { uuid: string; index: number } | undefined;
-  let lastAnyMessage: { uuid: string; index: number } | undefined;
-  let lastActiveLeaf: { leafUuid: string | null; index: number } | undefined;
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
@@ -395,14 +497,6 @@ export function projectHarnessTranscript(
       continue;
     }
 
-    if (type === 'active-leaf') {
-      const rawLeaf = entry['leafUuid'];
-      if (rawLeaf === null || typeof rawLeaf === 'string') {
-        lastActiveLeaf = { leafUuid: rawLeaf, index: i };
-      }
-      continue;
-    }
-
     if (
       type !== 'user' &&
       type !== 'assistant' &&
@@ -429,66 +523,10 @@ export function projectHarnessTranscript(
         startTime = entryTs;
       }
     }
-
-    messageByUuid.set(uuid, entry);
-    const isConversationLeafCandidate =
-      type === 'user' ||
-      type === 'assistant' ||
-      (type === 'system' && entry['subtype'] === 'compact_boundary');
-    if (isConversationLeafCandidate) {
-      lastAnyMessage = { uuid, index: i };
-      if (entry['isSidechain'] !== true) {
-        lastMainMessage = { uuid, index: i };
-      }
-    }
   }
 
-  const defaultLeaf = lastMainMessage ?? lastAnyMessage;
-  let resolvedLeafUuid: string | null | undefined;
-  if (lastActiveLeaf !== undefined) {
-    if (defaultLeaf && defaultLeaf.index > lastActiveLeaf.index) {
-      resolvedLeafUuid = defaultLeaf.uuid;
-    } else if (lastActiveLeaf.leafUuid === null) {
-      resolvedLeafUuid = null;
-    } else if (messageByUuid.has(lastActiveLeaf.leafUuid)) {
-      resolvedLeafUuid = lastActiveLeaf.leafUuid;
-    } else {
-      resolvedLeafUuid = defaultLeaf?.uuid;
-    }
-  } else {
-    resolvedLeafUuid = defaultLeaf?.uuid;
-  }
-
-  // Walk active chain backwards from resolved leaf to root.
-  const reversedChain: Array<Record<string, unknown>> = [];
-  if (typeof resolvedLeafUuid === 'string') {
-    const visited = new Set<string>();
-    let currentUuid: string | null | undefined = resolvedLeafUuid;
-    while (typeof currentUuid === 'string' && !visited.has(currentUuid)) {
-      visited.add(currentUuid);
-      const entry = messageByUuid.get(currentUuid);
-      if (!entry) break;
-      reversedChain.push(entry);
-
-      const parentUuid = entry['parentUuid'];
-      if (typeof parentUuid === 'string' && messageByUuid.has(parentUuid)) {
-        currentUuid = parentUuid;
-        continue;
-      }
-      const logicalParentUuid = entry['logicalParentUuid'];
-      if (
-        entry['type'] === 'system' &&
-        entry['subtype'] === 'compact_boundary' &&
-        typeof logicalParentUuid === 'string' &&
-        messageByUuid.has(logicalParentUuid)
-      ) {
-        currentUuid = logicalParentUuid;
-        continue;
-      }
-      break;
-    }
-  }
-  const activeChain = reversedChain.reverse();
+  const { activeChain, resolvedLeafUuid } =
+    resolveActiveHarnessChainWithLeaf(entries);
 
   const effectiveSessionId = fileSessionId ?? options.fallbackSessionId ?? '';
   const effectiveCwd = fileCwd ?? options.fallbackCwd ?? '';
