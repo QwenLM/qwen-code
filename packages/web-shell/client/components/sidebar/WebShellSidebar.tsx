@@ -118,6 +118,7 @@ import { SidebarSessionSurface } from './SidebarSessionSurface';
 import { useSidebarActionQueue } from './use-sidebar-action-queue';
 import { type WebShellTheme } from '../../themeContext';
 import { useI18n } from '../../i18n';
+import { LanguageSwitcher } from '../LanguageSwitcher';
 import { useWebShellNavigation } from '../../navigation';
 import { resolveLiveSessionWorkspaceCwd } from '../../daemon/session/session-context';
 import {
@@ -1257,12 +1258,20 @@ export function WebShellSidebar({
           ),
     [footer, primaryNavCustomItems],
   );
+  const hasFooterRender = Boolean(
+    footer && typeof footer === 'object' && footer.render,
+  );
+  const showsLanguageControl =
+    footer !== false &&
+    (footerItems.size > 0 || footerCustomItems.length > 0 || hasFooterRender) &&
+    Boolean(commandPalette?.languageAction);
   const hasBaseMoreContent =
     footer !== false &&
     ([...footerItems].some(
       (item) => item !== 'collapse' && item !== 'settings',
     ) ||
-      footerCustomItems.length > 0);
+      footerCustomItems.length > 0 ||
+      showsLanguageControl);
   const showUpdate =
     footerItems.has('update') &&
     !isDesktopShell() &&
@@ -9020,6 +9029,19 @@ export function WebShellSidebar({
         },
       }
     : null;
+  const languageControl = showsLanguageControl &&
+    commandPalette?.languageAction && (
+      <LanguageSwitcher
+        language={language}
+        onChange={commandPalette.languageAction.change}
+        showLabel={railLayout && !phoneNav}
+        className={
+          phoneNav
+            ? 'grid size-11 shrink-0 place-items-center'
+            : styles.collapseButton
+        }
+      />
+    );
   const settingsVersion =
     phoneNav && railSettingsVisible && footerItems.has('version')
       ? versionLabel
@@ -9094,14 +9116,19 @@ export function WebShellSidebar({
       onSettingsClick={handleSettingsClick}
       themeControl={phoneNav ? null : themeControl}
       appearanceActions={
-        footerItems.has('fontScale') && (
-          <FontSizeQuickSwitcher
-            compact={!railLayout && !mobileOpen && (collapsed || footerCompact)}
-            showLabel={railLayout}
-            menuRow={railLayout && !phoneNav}
-            buttonClassName={styles.collapseButton}
-          />
-        )
+        <>
+          {!phoneNav && languageControl}
+          {footerItems.has('fontScale') && (
+            <FontSizeQuickSwitcher
+              compact={
+                !railLayout && !mobileOpen && (collapsed || footerCompact)
+              }
+              showLabel={railLayout}
+              menuRow={railLayout && !phoneNav}
+              buttonClassName={styles.collapseButton}
+            />
+          )}
+        </>
       }
       actions={
         <>
@@ -10014,6 +10041,7 @@ export function WebShellSidebar({
         )}
         {railLayout && (
           <Navigation
+            languageControl={phoneNav ? languageControl : undefined}
             themeControl={themeControl}
             versionLabel={settingsVersion}
             daemonStatus={daemonStatus}
