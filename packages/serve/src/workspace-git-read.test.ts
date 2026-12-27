@@ -12,7 +12,9 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
@@ -550,6 +552,106 @@ it('never executes a submodule core.fsmonitor helper', async () => {
   } finally {
     rmSync(sub, { recursive: true, force: true });
   }
+});
+
+it('orders merge history by --date-order matching daemon so parents never precede children', async () => {
+  const dates = [
+    '2020-01-01T00:10:00Z',
+    '2020-01-01T00:05:00Z',
+    '2020-01-01T00:06:00Z',
+    '2020-01-01T00:07:00Z',
+    '2020-01-01T00:20:00Z',
+  ];
+  const at = (i: number) => ({
+    PATH: process.env['PATH'],
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_AUTHOR_DATE: dates[i],
+    GIT_COMMITTER_DATE: dates[i],
+  });
+  const commitAt = (i: number, msg: string) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=T',
+        '-c',
+        'user.email=t@e',
+        'commit',
+        '--allow-empty',
+        '-qm',
+        msg,
+      ],
+      { cwd: root, env: at(i) },
+    );
+  commitAt(0, 'base');
+  git('checkout', '-qb', 'side');
+  commitAt(1, 'side-1');
+  commitAt(2, 'side-2');
+  git('checkout', '-q', 'main');
+  commitAt(3, 'main-1');
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'user.name=T',
+      '-c',
+      'user.email=t@e',
+      'merge',
+      '--no-ff',
+      'side',
+      '-qm',
+      'merge-side',
+    ],
+    { cwd: root, env: at(4) },
+  );
+  const result = await readWorkspaceGit(root, { operation: 'log', limit: 50 });
+  if (result.operation !== 'log') throw new Error('unexpected operation');
+  const data = result.data;
+  const daemonLog = await fetchGitLog(root);
+  expect(data.available).toBe(true);
+  expect(data.entries.map((e) => e.sha)).toEqual(
+    daemonLog?.entries.map((e) => e.sha),
+  );
+  const pos = new Map(data.entries.map((e, i) => [e.sha, i]));
+  for (const entry of data.entries) {
+    for (const parent of entry.parents) {
+      if (pos.has(parent))
+        expect(pos.get(parent)!).toBeGreaterThan(pos.get(entry.sha)!);
+    }
+  }
+});
+
+it('keeps index bytes and mtime unchanged on stat-dirty tracked files', async () => {
+  write('a', 'same\n');
+  commit();
+  const indexPath = join(root, '.git/index');
+  const beforeBytes = readFileSync(indexPath);
+  const beforeMtime = statSync(indexPath).mtimeMs;
+  const later = new Date(Date.now() + 120000);
+  utimesSync(join(root, 'a'), later, later);
+  await read({ operation: 'status' });
+  await read({ operation: 'diff' });
+  expect(statSync(indexPath).mtimeMs).toBe(beforeMtime);
+  expect(readFileSync(indexPath)).toEqual(beforeBytes);
+});
+
+it('hides nested managed-prefixed directories from diff rows consistently with diffFile rejection', async () => {
+  mkdirSync(join(root, 'sub/.qwen-managed-worktrees'), { recursive: true });
+  write('sub/.qwen-managed-worktrees/nested', 'before');
+  write('sub/ok', 'before');
+  commit();
+  write('sub/.qwen-managed-worktrees/nested', 'after');
+  write('sub/ok', 'after');
+  const diff = await read({ operation: 'diff' });
+  expect(diff).toMatchObject({
+    filesCount: 2,
+    hiddenCount: 1,
+    files: [expect.objectContaining({ path: 'sub/ok' })],
+  });
+  await expect(
+    read({ operation: 'diffFile', path: 'sub/.qwen-managed-worktrees/nested' }),
+  ).rejects.toMatchObject({ code: 'invalid_request' });
 });
 
 it('never converts a broken index into clean status or echoes diagnostics', async () => {

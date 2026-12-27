@@ -6,8 +6,8 @@
 
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { lstat, open } from 'node:fs/promises';
-import { devNull } from 'node:os';
+import { copyFile, lstat, mkdtemp, open, rm } from 'node:fs/promises';
+import { devNull, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
@@ -90,7 +90,7 @@ const diff = [
 const others = ['ls-files', '-z', '--others', '--exclude-standard'];
 type Git = (...args: string[]) => Promise<string>;
 
-function reader(root: string, deadline: number): Git {
+function reader(root: string, deadline: number, indexFile?: string): Git {
   return async (...args) => {
     const timeout = Math.min(5000, deadline - Date.now());
     if (timeout <= 0) throw new ReadError();
@@ -100,6 +100,7 @@ function reader(root: string, deadline: number): Git {
         '--git-dir=.git',
         '--work-tree=.',
         '--no-pager',
+        '--no-optional-locks',
         ...(args[0] === 'config'
           ? // Injecting core.fsmonitor= here would trip our own config scan.
             []
@@ -133,6 +134,7 @@ function reader(root: string, deadline: number): Git {
           GIT_NO_LAZY_FETCH: '1',
           GIT_TERMINAL_PROMPT: '0',
           GIT_ALLOW_PROTOCOL: '',
+          ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}),
         },
       },
     );
@@ -372,6 +374,7 @@ async function history(
       'log',
       '--no-show-signature',
       '--no-color',
+      '--date-order',
       '-z',
       '--format=%H%x00%h%x00%an%x00%ae%x00%at%x00%s%x00%D%x00%P',
       `--skip=${skip}`,
@@ -413,6 +416,7 @@ async function history(
 }
 
 export const readWorkspaceGit: GitReader = async (root, raw) => {
+  let indexTemp: string | undefined;
   try {
     const query = querySchema.parse(raw);
     const { operation } = query;
@@ -422,9 +426,9 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
     if (!marker) throw new ReadError('workspace_git_not_repository');
     if (!marker.isFile() && !marker.isDirectory()) throw new ReadError();
     const deadline = Date.now() + 25000;
-    const git = reader(root, deadline);
+    const scanGit = reader(root, deadline);
     const keys = records(
-      await git('config', '--no-includes', '--name-only', '--list', '-z'),
+      await scanGit('config', '--no-includes', '--name-only', '--list', '-z'),
     );
     for (const key of keys) {
       if (
@@ -438,6 +442,16 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
       )
         throw new ReadError();
     }
+    const dir = (await scanGit('rev-parse', '--absolute-git-dir')).trimEnd();
+    // git diff can rewrite stat-dirty index entries even with optional locks off.
+    indexTemp = await mkdtemp(join(tmpdir(), 'qwen-git-read-'));
+    const indexFile = join(indexTemp, 'index');
+    await copyFile(join(dir, 'index'), indexFile).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+      },
+    );
+    const git = reader(root, deadline, indexFile);
     const [header, ...tokens] = records(
       await git(
         'status',
@@ -466,7 +480,6 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
         operation,
         data: await history(git, branch.hasHead, query.skip, query.limit),
       };
-    const dir = (await git('rev-parse', '--absolute-git-dir')).trimEnd();
     const transient = await Promise.all(
       [
         'MERGE_HEAD',
@@ -493,5 +506,8 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
         ? 'invalid_request'
         : 'workspace_git_unavailable',
     );
+  } finally {
+    if (indexTemp)
+      await rm(indexTemp, { recursive: true, force: true }).catch(() => {});
   }
 };
