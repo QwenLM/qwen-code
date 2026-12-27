@@ -150,7 +150,7 @@ export async function runScheduledTaskManually(
       return;
     if (!fresh || !fresh.enabled) {
       await Promise.resolve(reload()).catch(() => {});
-      if (!current()) return;
+      if (!current() || isDirectDispatchCurrent?.() === false) return;
       onError(
         new Error(t('scheduledTasks.error.runFailed')),
         t('scheduledTasks.error.runFailed'),

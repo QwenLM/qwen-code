@@ -320,7 +320,7 @@ describe('describeLastRun', () => {
     );
     expect(label).toBe(`scheduledTasks.lastFired(when=${newest})`);
   });
-  it('selects the later of a recorded run and a gate check', () => {
+  it('labels a newer recorded run as a run and a newer gate check as checked', () => {
     const runNewest = new Date(createdMinute + 240_000).toLocaleString();
     expect(
       describeLastRun(
@@ -334,10 +334,28 @@ describe('describeLastRun', () => {
             quietSinceDelivery: 1,
             consecutiveFailures: 0,
           },
-          runs: [{ at: createdMinute + 240_000 }],
+          runs: [{ at: createdMinute + 240_000, kind: 'manual' }],
         },
         t,
       ),
-    ).toBe(`scheduledTasks.lastChecked(when=${runNewest})`);
+    ).toBe(`scheduledTasks.lastFired(when=${runNewest})`);
+    const checkNewest = new Date(createdMinute + 300_000).toLocaleString();
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: createdMinute + 60_000,
+          gate: './probe.sh',
+          gateStatus: {
+            lastAt: createdMinute + 300_000,
+            lastOutcome: 'quiet',
+            quietSinceDelivery: 2,
+            consecutiveFailures: 0,
+          },
+          runs: [{ at: createdMinute + 240_000, gate: 'delivered' }],
+        },
+        t,
+      ),
+    ).toBe(`scheduledTasks.lastChecked(when=${checkNewest})`);
   });
 });

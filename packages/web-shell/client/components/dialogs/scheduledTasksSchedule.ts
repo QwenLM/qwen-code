@@ -11,7 +11,7 @@
  * SDK task type so they can be unit-tested in isolation.
  */
 
-import { latestActivityAt } from './scheduled-task-activity.js';
+import { latestActivity } from './scheduled-task-activity.js';
 
 export type Frequency =
   | 'daily'
@@ -276,25 +276,26 @@ export function describeLastRun(
     createdAt: number;
     lastFiredAt: number | null;
     gate?: string | null;
-    runs?: readonly { at: number }[];
+    runs?: readonly { at: number; gate?: string; withheld?: boolean }[] | null;
     gateStatus?: { lastAt: number } | null;
   },
   t: TranslateFn,
 ): string {
-  const lastAt = latestActivityAt(task);
-  if (lastAt === null) {
+  const activity = latestActivity(task);
+  if (activity === null) {
     return t('scheduledTasks.never');
   }
   let when: string;
   try {
-    when = new Date(lastAt).toLocaleString();
+    when = new Date(activity.at).toLocaleString();
   } catch {
     return t('scheduledTasks.never');
   }
-  // A gated task's slot ran its gate, not necessarily its prompt: a quiet
-  // gate skips the fire, which the gate line beside this one counts.
+  // Label a gate check separately from a run that reached a prompt.
   return t(
-    task.gate ? 'scheduledTasks.lastChecked' : 'scheduledTasks.lastFired',
+    activity.label === 'check'
+      ? 'scheduledTasks.lastChecked'
+      : 'scheduledTasks.lastFired',
     {
       when,
     },

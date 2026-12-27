@@ -1791,6 +1791,9 @@ describe('useSessionScheduledTasks', () => {
       await run;
     });
     expect(onRunPrompt).not.toHaveBeenCalled();
-    expect(onError).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.stringContaining('could not be delivered'),
+    );
   });
 });

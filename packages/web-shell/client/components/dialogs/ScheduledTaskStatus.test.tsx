@@ -89,6 +89,13 @@ it('reports only the latest trigger, not completion or a stale failure', () => {
   expect(status([], 'delivered').textContent).toBe('Gate delivered');
 });
 
+it('shows a newer run independently of an older gate status', () => {
+  const card = status([{ at: 5 }], 'quiet');
+  expect(card.textContent).toContain('Gate quiet');
+  expect(card.textContent).toContain('Triggered');
+  expect(card.querySelector(`.${styles.warning}`)).toBeNull();
+});
+
 it('ignores leftover gateStatus when no gate is configured', () => {
   const card = status([], 'failed', null);
   expect(card.textContent).toBe('No trigger recorded');

@@ -33,24 +33,33 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
           {t(outcomes[gate])}
         </span>
       )}
-      {run?.sessionDispatchFailed ? (
-        <span className={!run.sessionId ? styles.warning : undefined}>
-          {t(
-            run.sessionId
-              ? 'scheduledTasks.fallback'
-              : 'scheduledTasks.dispatchFailed',
-          )}
-        </span>
+      {run ? (
+        run.sessionDispatchFailed ? (
+          <span className={!run.sessionId ? styles.warning : undefined}>
+            {t(
+              run.sessionId
+                ? 'scheduledTasks.fallback'
+                : 'scheduledTasks.dispatchFailed',
+            )}
+          </span>
+        ) : (
+          <span>
+            {t(
+              run.withheld
+                ? 'scheduledTasks.runKind.withheld'
+                : 'scheduledTasks.triggered',
+            )}
+          </span>
+        )
       ) : (
-        !gate &&
-        t(
-          !run
-            ? hasActivity
-              ? 'scheduledTasks.triggered'
-              : 'scheduledTasks.noTrigger'
-            : run.withheld
-              ? 'scheduledTasks.runKind.withheld'
-              : 'scheduledTasks.triggered',
+        !gate && (
+          <span>
+            {t(
+              hasActivity
+                ? 'scheduledTasks.triggered'
+                : 'scheduledTasks.noTrigger',
+            )}
+          </span>
         )
       )}
     </div>

@@ -756,8 +756,65 @@ describe('runScheduledTaskManually owner matching', () => {
     });
 
     expect(reload).toHaveBeenCalledOnce();
-    expect(onOneShotError).toHaveBeenCalledOnce();
+    expect(onOneShotError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'scheduledTasks.error.oneShotConsumedButFailed',
+    );
     expect(onRunPrompt).not.toHaveBeenCalled();
+  });
+
+  it('does not reload or report when the caller unmounts while refreshing a disabled task', async () => {
+    const task = makeTask({ enabled: false });
+    let directCurrent = true;
+    const reload = vi.fn();
+    const onError = vi.fn();
+    const actions = {
+      listScheduledTasks: vi.fn().mockImplementation(async () => {
+        directCurrent = false;
+        return [task];
+      }),
+      runScheduledTask: vi.fn(),
+      assertScheduledTaskOwnerSelection: vi.fn(),
+    };
+
+    await runScheduledTaskManually(task, actions, vi.fn(), (key) => key, {
+      reload,
+      onError,
+      isCurrent: () => true,
+      isDirectDispatchCurrent: () => directCurrent,
+      isStale: () => false,
+    });
+
+    expect(reload).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(actions.runScheduledTask).not.toHaveBeenCalled();
+  });
+
+  it('returns without recording or prompting when a one-shot confirmation is cancelled', async () => {
+    const task = makeTask({ recurring: false });
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    const reload = vi.fn();
+    const actions = {
+      listScheduledTasks: vi.fn().mockResolvedValue([task]),
+      runScheduledTask: vi.fn(),
+      assertScheduledTaskOwnerSelection: vi.fn().mockResolvedValue(undefined),
+    };
+    const onRunPrompt = vi.fn();
+    const onError = vi.fn();
+
+    await runScheduledTaskManually(task, actions, onRunPrompt, (key) => key, {
+      reload,
+      onError,
+      isCurrent: () => true,
+      isStale: () => false,
+    });
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(actions.runScheduledTask).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    expect(onRunPrompt).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it.each([

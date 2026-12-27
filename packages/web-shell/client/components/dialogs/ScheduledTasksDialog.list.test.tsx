@@ -283,7 +283,10 @@ it('does not resume a persistent one-shot prompt after unmounting during dispatc
   await act(async () => dispatch.resolve(oneShot));
 
   expect(onRunPrompt).not.toHaveBeenCalled();
-  expect(onError).toHaveBeenCalledOnce();
+  expect(onError).toHaveBeenCalledWith(
+    expect.any(Error),
+    expect.stringContaining('could not be delivered'),
+  );
 });
 
 it('aligns attention filtering, card status, and sorted run diagnostics for out-of-order runs', async () => {
