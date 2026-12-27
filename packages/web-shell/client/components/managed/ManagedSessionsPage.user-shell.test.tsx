@@ -606,6 +606,61 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
   });
 
+  it('replays snapshot chips for a queued pending while canSend is false', async () => {
+    const tag = selectionTag(
+      {
+        source: 'data-result/v1',
+        result: { resultId: 'report', revision: 'v1', returnedRows: 2 },
+        rowCount: 2,
+        columns: [0],
+        heading: () => 'sales',
+        sourceRow: (i) => i + 1,
+        value: (i) => i,
+      },
+      'en',
+    );
+    const body = 'queued compare';
+    const text = buildComposerPrompt(body, [tag]);
+    const { getManagedClientId } = await import('./managed-session-storage');
+    const storage = await import('./managed-pending-storage');
+    const clientId = getManagedClientId(provider.storageKey);
+    await storage.saveManagedPending(
+      `qwen-managed-pending:${provider.storageKey}:${clientId}`,
+      {
+        idempotencyKey: 'queued-1',
+        sessionId: 's1',
+        queued: true,
+        text,
+        draftText: body,
+        snapshots: [
+          {
+            start: 0,
+            end: tag.serialized.length,
+            id: tag.id,
+            value: tag.value,
+          },
+        ],
+      },
+    );
+    const userMessages = {
+      query: vi.fn().mockResolvedValue({ messages: [], paused: false }),
+      command: vi.fn(),
+    };
+    provider = { ...provider, userMessages: userMessages as never };
+    mocks.restoreEditorDraft.mockReturnValue(body);
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        capabilities: { canSend: false, canCancel: false },
+      }),
+    );
+    await render('s1');
+    await act(async () => {
+      await flush();
+    });
+    expect(container.querySelector('textarea')?.value).toBe(body);
+    expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
+  });
+
   it('refuses a table reference carried into shell mode without committing the draft', async () => {
     const runUserShell = vi.fn();
     provider = { ...provider, runUserShell };

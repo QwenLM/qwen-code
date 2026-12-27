@@ -3192,17 +3192,24 @@ export function EnhancedTable({
   };
 
   useLayoutEffect(() => {
+    const scroller = containerRef.current;
     if (!freezeFirstColumn || frozenColumnIndex === undefined) {
+      scroller?.style.removeProperty('--frozen-column-width');
       setFrozenColumnShadowLeft(null);
       return;
     }
     const frozenHeader = frozenHeaderCellRef.current;
     if (!shell || !frozenHeader) return;
     const updateShadowPosition = () => {
+      const frozenRect = frozenHeader.getBoundingClientRect();
+      scroller?.style.setProperty(
+        '--frozen-column-width',
+        `${frozenRect.width}px`,
+      );
       setFrozenColumnShadowLeft(
         getFrozenShadowInlineOffset(
           shell.getBoundingClientRect(),
-          frozenHeader.getBoundingClientRect(),
+          frozenRect,
           shell.clientLeft,
           isRtl,
           isLandscapeRotated,
@@ -3212,12 +3219,18 @@ export function EnhancedTable({
     updateShadowPosition();
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', updateShadowPosition);
-      return () => window.removeEventListener('resize', updateShadowPosition);
+      return () => {
+        window.removeEventListener('resize', updateShadowPosition);
+        scroller?.style.removeProperty('--frozen-column-width');
+      };
     }
     const resizeObserver = new ResizeObserver(updateShadowPosition);
     resizeObserver.observe(shell);
     resizeObserver.observe(frozenHeader);
-    return () => resizeObserver.disconnect();
+    return () => {
+      resizeObserver.disconnect();
+      scroller?.style.removeProperty('--frozen-column-width');
+    };
   }, [
     columnWidths,
     density,

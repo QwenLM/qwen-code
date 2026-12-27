@@ -605,7 +605,9 @@
   max-height: min(75vh, 720px);
   overflow: auto;
   scroll-padding-block-start: calc(40px * var(--web-shell-font-scale, 1));
-  scroll-padding-inline-start: var(--action-column-width);
+  scroll-padding-inline-start: calc(
+    var(--action-column-width) + var(--frozen-column-width, 0px)
+  );
   border-radius: 0 0 11px 11px;
   outline: none;
 }

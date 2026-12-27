@@ -73,8 +73,12 @@ describe('keyboard scroll padding', () => {
       '--action-column-width': '40px',
       'scroll-padding-block-start':
         'calc(40px * var(--web-shell-font-scale, 1))',
-      'scroll-padding-inline-start': 'var(--action-column-width)',
     });
+    expect(
+      tidy(declarations('.scroller')['scroll-padding-inline-start']!),
+    ).toBe(
+      'calc( var(--action-column-width) + var(--frozen-column-width, 0px) )',
+    );
     expect(declarations('.headerCell').height).toBe(
       'calc(40px * var(--web-shell-font-scale, 1))',
     );

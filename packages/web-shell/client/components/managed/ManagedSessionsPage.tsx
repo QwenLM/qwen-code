@@ -1190,7 +1190,6 @@ function ManagedSessionsContent({
   const restoreSnapshotsFor = (prompt: PendingPrompt | undefined) =>
     ownerWritableFor(prompt) &&
     !composerShellMode &&
-    currentSummary?.capabilities.canSend === true &&
     prompt?.workspaceId === currentSummary.workspace?.workspaceId;
   const restoreSnapshotsRef = useRef(false);
   restoreSnapshotsRef.current = restoreSnapshotsFor(pendingHere);
