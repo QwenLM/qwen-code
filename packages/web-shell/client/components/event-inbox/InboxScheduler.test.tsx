@@ -587,6 +587,62 @@ describe('InboxScheduler', () => {
     expect(button('Pause').disabled).toBe(false);
   });
 
+  it('pauses with unavailable models and saved pools intact', async () => {
+    const unavailableModels = {
+      mode: 'automatic' as const,
+      executionModelServiceId: 'removed-session',
+    };
+    const pools = [
+      {
+        id: 'pool',
+        name: 'Pool',
+        purpose: 'maintenance',
+        costTier: 'flash' as const,
+        members: [
+          {
+            modelServiceId: 'model1',
+            reasoningEffort: 'high' as const,
+            enabled: true,
+          },
+        ],
+      },
+    ];
+    const assist = {
+      ...view,
+      settings: {
+        ...settings,
+        mode: 'assist' as const,
+        modelServiceId: 'model1',
+        modelPools: pools,
+      },
+      unavailableModels,
+    };
+    const { client, getInboxAgentSettings, updateInboxAgentSettings } =
+      makeClient([], {});
+    getInboxAgentSettings.mockResolvedValue(assist);
+    updateInboxAgentSettings.mockResolvedValue({ ...assist, revision: 2 });
+    renderScheduler(client);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(button('Pause').disabled).toBe(false);
+    fireEvent.click(button('Pause'));
+    await waitFor(() =>
+      expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
+    );
+    expect(updateInboxAgentSettings).toHaveBeenCalledWith(
+      {
+        revision: 1,
+        settings: {
+          ...settings,
+          mode: 'off',
+          modelServiceId: 'model1',
+          modelPools: pools,
+          executionModelServiceId: 'removed-session',
+        },
+      },
+      expect.any(AbortSignal),
+    );
+  });
+
   it('keeps the open case detail after saving settings', async () => {
     const item = makeCase();
     const { client, getInboxCase, updateInboxAgentSettings } = makeClient(
