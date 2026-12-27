@@ -1460,7 +1460,7 @@ function hasUnresolvedPathExpansion(
   );
 }
 
-const QWEN_CREDENTIAL_FILES: ReadonlySet<string> = new Set([
+export const QWEN_CREDENTIAL_FILES: ReadonlySet<string> = new Set([
   OAUTH_FILE,
   GOOGLE_ACCOUNTS_FILENAME,
   'mcp-oauth-tokens.json',

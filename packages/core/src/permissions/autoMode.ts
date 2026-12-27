@@ -64,6 +64,7 @@ import {
   evaluateShellAutoReview,
   hasExecutableGitAmend,
   hasProtectedShellWrite,
+  QWEN_CREDENTIAL_FILES,
 } from './auto-shell-review.js';
 import type { PermissionCheckContext } from './types.js';
 
@@ -263,6 +264,12 @@ function getNormalizedGlobalQwenPrefixes(): string[] {
   return prefixes;
 }
 
+const QWEN_CREDENTIAL_FILE_PATTERN = new RegExp(
+  `^(?:${[...QWEN_CREDENTIAL_FILES]
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|')})(?:\\.[^/]*)?$`,
+);
+
 /**
  * Protected surfaces relative to a `.qwen` directory: configuration,
  * extensibility, credential, and team-memory paths that must never be
@@ -273,11 +280,9 @@ function isProtectedQwenSurface(relativePath: string): boolean {
     /^settings(?:\.[^/]*)?\.json(?:\.[^/]*)?$/.test(relativePath) ||
     /^qwen\.local\.md(?:\.[^/]*)?$/.test(relativePath) ||
     /^\.mcp\.json(?:\.[^/]*)?$/.test(relativePath) ||
-    /^(?:oauth_creds|google_accounts|subscription_credentials)\.json(?:\.[^/]*)?$/.test(
-      relativePath,
-    ) ||
+    QWEN_CREDENTIAL_FILE_PATTERN.test(relativePath) ||
     /^mcp-oauth-tokens[^/]*\.json(?:\.[^/]*)?$/.test(relativePath) ||
-    /^(rules|commands|agents|skills|hooks|fork-profiles|extensions|workflows|team-memory|output-styles)(?:\/|$)/.test(
+    /^(rules|commands|agents|skills|hooks|fork-profiles|extensions|extension-versions|extension-store|workflows|team-memory|output-styles)(?:\/|$)/.test(
       relativePath,
     )
   );
@@ -355,6 +360,28 @@ function getNormalizedUserAutoMemoryRoots(): string[] {
 }
 
 /**
+ * A symlink-resolved store root is exempt only while it still looks like
+ * the store: named `memories` and not nested inside a protected `.qwen`
+ * surface. `memories -> .qwen` resolves to the config directory itself,
+ * and `memories -> .qwen/skills/memories` would exempt that protected
+ * subtree; `other/.qwen/memories` and `.qwen/runtime/memories` stay
+ * exempt.
+ */
+function isExemptResolvedStoreRoot(resolvedRoot: string): boolean {
+  if (path.basename(resolvedRoot).toLowerCase() !== USER_AUTO_MEMORY_DIRNAME) {
+    return false;
+  }
+  const segments = normalizePathForAutoModePattern(resolvedRoot).split('/');
+  for (let i = 0; i < segments.length - 1; i++) {
+    if (segments[i] !== '.qwen') continue;
+    if (isProtectedQwenSurface(`${segments.slice(i + 1).join('/')}/`)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * The user-level auto-memory store is an agent-writable runtime store, like
  * the project memory paths. Only the canonical runtime store is exempt: a
  * `.qwen/memories/` directory that is not the runtime store stays
@@ -381,9 +408,7 @@ function matchesUserAutoMemoryRoot(normalizedPath: string): boolean {
   // `.qwen` segment can need this, so ordinary writes skip the fs call.
   if (!normalizedPath.split('/').includes('.qwen')) return false;
   const resolvedRoot = realpathNearestExisting(getUserAutoMemoryRoot());
-  if (path.basename(resolvedRoot).toLowerCase() !== USER_AUTO_MEMORY_DIRNAME) {
-    return false;
-  }
+  if (!isExemptResolvedStoreRoot(resolvedRoot)) return false;
   for (const root of normalizeRootVariants([resolvedRoot])) {
     const matched = underRoot(root);
     if (matched !== undefined) return matched;
@@ -398,13 +423,16 @@ function isUserAutoMemorySubpath(
   if (matchesUserAutoMemoryRoot(normalizedPath)) return true;
   if (!spelledThroughStore) return false;
   // The write was spelled through the store, but resolving it landed
-  // outside the spelled root: the store root is a symlink (e.g.
-  // `memories -> .qwen`), or a link inside the store escapes it. Exempt
-  // only targets still inside the resolved store that avoid every
-  // protected config surface. Direct sibling writes never reach this
-  // branch, so a symlinked store cannot exempt paths beside it, and an
-  // escaping inner link is classified by its target.
+  // outside the spelled root: the store root is a symlink, or a link
+  // inside the store escapes it. Exempt only targets still inside a
+  // resolved root that still looks like the store (see
+  // isExemptResolvedStoreRoot: `memories -> .qwen` resolves to the
+  // config directory, so nothing through it is exempt) and that avoid
+  // every protected config surface. Direct sibling writes never reach
+  // this branch, so a symlinked store cannot exempt paths beside it,
+  // and an escaping inner link is classified by its target.
   const resolvedRoot = realpathNearestExisting(getUserAutoMemoryRoot());
+  if (!isExemptResolvedStoreRoot(resolvedRoot)) return false;
   for (const root of normalizeRootVariants([resolvedRoot])) {
     if (normalizedPath === root) return true;
     if (!normalizedPath.startsWith(`${root}/`)) continue;
@@ -452,10 +480,35 @@ function getAutoModeWritePathCandidates(filePath: string): string[] {
   // a broken link inside an exempt store pointing at a protected target
   // must be classified by its target, since the atomic writer follows
   // broken links. The raw candidates above stay, so `..` traversal in
-  // the spelled path is still caught. `realpathNearestExisting` covers
-  // the existing-file, dangling-leaf, and new-file-under-existing-parent
-  // spellings, so no second resolution pass is needed.
+  // the spelled path is still caught.
   candidates.add(realpathNearestExisting(filePath));
+
+  // `realpathNearestExisting` collapses `..` lexically before following
+  // symlinks, so `alias/../settings.json` (alias -> .qwen/sub) would
+  // miss the `.qwen` directory the kernel lands in. Keep an
+  // OS-semantics candidate: realpath the file, or its parent for a
+  // not-yet-created leaf, letting the kernel resolve `..` after each
+  // symlink component.
+  try {
+    candidates.add(fs.realpathSync.native(filePath));
+  } catch {
+    // Walk up to the nearest ancestor the kernel can resolve (keeping
+    // any `..` in the spelled ancestor for it to resolve), then append
+    // the not-yet-created remainder literally.
+    let dir = path.dirname(filePath);
+    const remainder = [path.basename(filePath)];
+    for (;;) {
+      try {
+        candidates.add(path.join(fs.realpathSync.native(dir), ...remainder));
+        break;
+      } catch {
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        remainder.unshift(path.basename(dir));
+        dir = parent;
+      }
+    }
+  }
 
   return [...candidates];
 }
