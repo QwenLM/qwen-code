@@ -44,6 +44,29 @@ export function escapeXmlWithinBudget(
   return { text, truncated: false };
 }
 
+/**
+ * Keep the end of the text within an escaped UTF-16 budget, without
+ * splitting a code point: the counterpart of keeping the start.
+ */
+export function escapeXmlTailWithinBudget(
+  value: string,
+  budget: number,
+): { text: string; truncated: boolean } {
+  let text = '';
+  let start = value.length;
+  while (start > 0) {
+    // The last point is two units long when the unit before it is a high
+    // surrogate.
+    const before = value.charCodeAt(start - 2);
+    const point = start - (before >= 0xd800 && before <= 0xdbff ? 2 : 1);
+    const escaped = escapeXml(value.slice(point, start));
+    if (text.length + escaped.length > budget) break;
+    text = escaped + text;
+    start = point;
+  }
+  return { text, truncated: start > 0 };
+}
+
 /** Escape text for an XML element body while preserving copyable quotes. */
 export function escapeXmlElementText(text: string): string {
   return text

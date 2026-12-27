@@ -21,6 +21,7 @@
  *   and don't participate in the headless holdback.
  */
 
+import { buildTranscriptMarker } from '../tools/agent/transcript-marker.js';
 import { ToolConfirmationOutcome } from '../tools/tools.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { parsePositiveIntegerEnv } from '../utils/env.js';
@@ -29,7 +30,11 @@ import {
   todoWorkChainContext,
 } from '../utils/promptIdContext.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
-import { escapeXml } from '../utils/xml.js';
+import {
+  escapeXml,
+  escapeXmlTailWithinBudget,
+  escapeXmlWithinBudget,
+} from '../utils/xml.js';
 import { patchAgentMeta } from './agent-transcript.js';
 import { runOutsideAgentContext } from './runtime/agent-context.js';
 import {
@@ -44,6 +49,12 @@ import type { TaskBase, TaskRegistration, TaskStatus } from './tasks/types.js';
 const debugLogger = createDebugLogger('BACKGROUND_TASKS');
 
 const MAX_DESCRIPTION_LENGTH = 40;
+/**
+ * What a background agent's result may take up in its task notification,
+ * counted after XML escaping the way a workflow run's result is: the agent
+ * tool's own budget, which a foreground result is fitted into.
+ */
+const MAX_NOTIFICATION_RESULT_CHARS = 32_000;
 /**
  * Cap on each agent's rolling `recentActivities` buffer. Exported so UI
  * consumers that render the buffer (e.g. the detail dialog's Progress
@@ -196,6 +207,25 @@ export function buildBackgroundEntryLabel(
   return includePrefix && entry.subagentType
     ? `${entry.subagentType}: ${truncated}`
     : truncated;
+}
+
+/**
+ * A result as its `<result>` element carries it: whole when it fits the
+ * budget, otherwise its end after a line naming the transcript that holds
+ * the whole text — the shape the foreground path gives an oversized result.
+ * Without a transcript path nothing is cut, since nothing else would hold
+ * the dropped start.
+ */
+function notificationResultXml(text: string, outputFile: string): string {
+  const whole = escapeXmlWithinBudget(text, MAX_NOTIFICATION_RESULT_CHARS);
+  if (!whole.truncated) return whole.text;
+  if (!outputFile) return escapeXml(text);
+  const marker = escapeXml(buildTranscriptMarker(outputFile));
+  const tail = escapeXmlTailWithinBudget(
+    text,
+    MAX_NOTIFICATION_RESULT_CHARS - marker.length,
+  ).text;
+  return marker + tail;
 }
 
 // Subagent-produced strings (description, result, error) can contain `<`,
@@ -2114,10 +2144,14 @@ export class BackgroundTaskRegistry {
       `<all-terminal>${remaining === 0}</all-terminal>`,
     );
     if (entry.result) {
-      xmlParts.push(`<result>${escapeXml(entry.result)}</result>`);
+      xmlParts.push(
+        `<result>${notificationResultXml(entry.result, entry.outputFile)}</result>`,
+      );
     }
     if (entry.error) {
-      xmlParts.push(`<result>Error: ${escapeXml(entry.error)}</result>`);
+      xmlParts.push(
+        `<result>Error: ${notificationResultXml(entry.error, entry.outputFile)}</result>`,
+      );
     }
     if (entry.outputFile) {
       xmlParts.push(

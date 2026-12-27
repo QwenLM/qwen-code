@@ -1,0 +1,157 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import {
+  BackgroundTaskRegistry,
+  type AgentTaskRegistration,
+} from './background-tasks.js';
+
+vi.mock('../utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  }),
+}));
+
+const OUTPUT_FILE = '/tmp/notification-result.jsonl';
+const BUDGET = 32_000;
+const MARKER =
+  '[earlier output omitted]\n' +
+  `The full output is in ${OUTPUT_FILE}. Read it with the read_file tool.\n`;
+
+let registry: BackgroundTaskRegistry;
+
+beforeEach(() => {
+  registry = new BackgroundTaskRegistry();
+});
+
+/** Registers a running background agent and returns the notification spy. */
+function notify(outputFile = OUTPUT_FILE): Mock {
+  const callback = vi.fn();
+  registry.setNotificationCallback(callback);
+  registry.register({
+    agentId: 'bg-1',
+    description: 'bg agent',
+    status: 'running',
+    startTime: Date.now(),
+    abortController: new AbortController(),
+    isBackgrounded: true,
+    outputFile,
+  } satisfies AgentTaskRegistration);
+  return callback;
+}
+
+/** The text inside the `<result>` element of the i-th notification. */
+function resultText(callback: Mock, i = 0): string {
+  const modelText: string = callback.mock.calls[i]![1];
+  const match = /<result>([\s\S]*)<\/result>/.exec(modelText);
+  if (!match) throw new Error(`no <result> element in: ${modelText}`);
+  return match[1];
+}
+
+describe('the result a task notification carries', () => {
+  it('carries a result within the budget whole', () => {
+    const callback = notify();
+    const result = 'x'.repeat(BUDGET);
+
+    registry.complete('bg-1', result);
+
+    expect(resultText(callback)).toBe(result);
+  });
+
+  it('keeps the tail of a longer result after a line naming the transcript', () => {
+    const callback = notify();
+    const result = `${'a'.repeat(10_000)}${'b'.repeat(30_000)}`;
+
+    registry.complete('bg-1', result);
+
+    const carried = resultText(callback);
+    expect(carried.startsWith(MARKER)).toBe(true);
+    expect(carried.length).toBe(BUDGET);
+    expect(carried.endsWith('b'.repeat(30_000))).toBe(true);
+    // What follows the line is the end of the agent's answer, not a summary.
+    expect(result.endsWith(carried.slice(MARKER.length))).toBe(true);
+    // The envelope around the result stays small.
+    const modelText: string = callback.mock.calls[0]![1];
+    expect(modelText.length).toBeLessThan(BUDGET + 1_000);
+    expect(modelText).toContain(`<output-file>${OUTPUT_FILE}</output-file>`);
+  });
+
+  it('counts the escaped characters, so a result of markup fits the budget', () => {
+    const callback = notify();
+    const result = '<'.repeat(40_000);
+
+    registry.complete('bg-1', result);
+
+    const carried = resultText(callback);
+    expect(carried.startsWith(MARKER)).toBe(true);
+    expect(carried.length).toBeLessThanOrEqual(BUDGET);
+    expect(carried.endsWith('&lt;&lt;&lt;&lt;')).toBe(true);
+  });
+
+  it('keeps the whole result in the registry', () => {
+    const callback = notify();
+    const result = 'a'.repeat(40_000);
+
+    registry.complete('bg-1', result);
+
+    expect(resultText(callback).startsWith(MARKER)).toBe(true);
+    expect(registry.get('bg-1')!.result).toBe(result);
+  });
+
+  it('bounds an error the same way, after the Error line', () => {
+    const callback = notify();
+    const error = 'e'.repeat(40_000);
+
+    registry.fail('bg-1', error);
+
+    const carried = resultText(callback);
+    expect(carried.startsWith(`Error: ${MARKER}`)).toBe(true);
+    expect(carried.endsWith('e'.repeat(31_000))).toBe(true);
+    expect(registry.get('bg-1')!.error).toBe(error);
+  });
+
+  it('carries a longer result whole when the agent has no output file', () => {
+    const callback = notify('');
+    const result = 'x'.repeat(40_000);
+
+    registry.complete('bg-1', result);
+
+    expect(resultText(callback)).toBe(result);
+  });
+
+  // Two lengths, so that one of the cuts lands inside a surrogate pair.
+  it.each([0, 1])(
+    'does not start the kept tail inside a surrogate pair (pad %j)',
+    (pad) => {
+      const callback = notify();
+      const result = `${'😀'.repeat(20_000)}${'x'.repeat(pad)}`;
+
+      registry.complete('bg-1', result);
+
+      const kept = resultText(callback).slice(MARKER.length);
+      // Well-formed UTF-16: no surrogate without its pair.
+      expect(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
+          kept,
+        ),
+      ).toBe(false);
+      expect(kept.endsWith('x'.repeat(pad))).toBe(true);
+    },
+  );
+
+  it('still escapes what it carries', () => {
+    const callback = notify();
+    const result = `${'a'.repeat(40_000)}<tag>&`;
+
+    registry.complete('bg-1', result);
+
+    expect(resultText(callback).endsWith('&lt;tag&gt;&amp;')).toBe(true);
+  });
+});

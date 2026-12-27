@@ -9,6 +9,7 @@ import {
   escapeSystemReminderTags,
   escapeXml,
   escapeXmlElementText,
+  escapeXmlTailWithinBudget,
   escapeXmlWithinBudget,
 } from './xml.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
@@ -26,6 +27,25 @@ describe('xml utils', () => {
   ] as const)('bounds XML text %j at %i', (value, budget, text, truncated) => {
     expect(escapeXmlWithinBudget(value, budget)).toEqual({ text, truncated });
   });
+
+  it.each([
+    ['&', 5, '&amp;', false],
+    ['&', 4, '', true],
+    ['a&b', 6, '&amp;b', true],
+    ['x🙂', 2, '🙂', true],
+    ['x🙂', 3, 'x🙂', false],
+    ['ok', 0, '', true],
+    ['ok', -1, '', true],
+    ['', 0, '', false],
+  ] as const)(
+    'keeps the end of XML text %j within %i',
+    (value, budget, text, truncated) => {
+      expect(escapeXmlTailWithinBudget(value, budget)).toEqual({
+        text,
+        truncated,
+      });
+    },
+  );
 
   describe('escapeXml', () => {
     it('escapes XML metacharacters for element and attribute contexts', () => {
