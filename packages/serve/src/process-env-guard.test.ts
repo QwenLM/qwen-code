@@ -537,6 +537,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/__tests__/create-parent-worktree-fixture.ts',
+    {
+      reason:
+        "The fixture builds a fake WorkspaceRuntime's effectiveEnv from the test process environment with QWEN_HOME overridden to a temp directory so settings lookups during session restore stay isolated; unlike the *.test.ts files that import it, this helper is inside the scanned roots.",
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/serve/src/__tests__/hosted-workspace-tool-turn-fixture.ts',
     {
       reason:

@@ -387,6 +387,14 @@ Managed 专用数据库 catalog 的准入，包括嵌入场景是否允许初始
 | --- | --- | --- | --- | --- |
 | `initialize-enabled` | `QWEN_MANAGED_AGENT_SCHEMA_INITIALIZE_ENABLED` | 布尔 | `true` | 嵌入式持久层是否初始化新的 Managed catalog。默认 true，保持显式导入和独立服务原行为。部署托管 schema 时应设置 false，只校验既有基线而不执行 DDL。缺失、部分结构或外部 catalog 都会被拒绝。 |
 
+## `qwen.managed-agent.security`
+
+可选的启动准入检查，不是隔离认证。
+
+| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `profile` | — | 字符串 | — | 未设时保留原检查。仅在无外部转发的单一可信主机和信任域上为 `qwen serve --managed` 设置 `QWEN_MANAGED_AGENT_SECURITY_PROFILE=trusted-local`。要求兼容的启动器和服务端、`127.0.0.1` 或 `::1`、签名认证且无额外监听、Channels 或 Worker Gateway。空值、未知值、`enterprise` 和 `untrusted-saas` 均拒启。 |
+
 ## `qwen.managed-agent.session-resource-gc`
 
 可选的纯 MySQL 已退役 Session 资源回收，支持 SQL 轮询和 RocketMQ 唤醒。

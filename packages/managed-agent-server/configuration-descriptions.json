@@ -92,6 +92,10 @@
       "en": "SSH Runtime nodes: hosts the server reaches over SSH, on which users may register Workspaces whose Runtime workers then run there.",
       "zh": "SSH Runtime 节点：服务端通过 SSH 访问的主机，用户可以在这些主机上登记 Workspace，其 Runtime worker 随后在该主机上运行。"
     },
+    "qwen.managed-agent.security": {
+      "en": "Optional startup admission, not isolation certification.",
+      "zh": "可选的启动准入检查，不是隔离认证。"
+    },
     "qwen.managed-agent.session-resource-gc": {
       "en": "Optional collection of retired MySQL-only Session resources with SQL polling and RocketMQ wakeups.",
       "zh": "可选的纯 MySQL 已退役 Session 资源回收，支持 SQL 轮询和 RocketMQ 唤醒。"
@@ -130,6 +134,10 @@
       "en": "The Managed Agent ID selected when an ACP client creates a Session with `session/new`.",
       "zh": "ACP 客户端通过 `session/new` 创建 Session 时选用的 Managed Agent ID。",
       "type": "string"
+    },
+    "qwen.managed-agent.security.profile": {
+      "en": "Unset preserves existing checks. Set `QWEN_MANAGED_AGENT_SECURITY_PROFILE=trusted-local` on `qwen serve --managed` only for one trusted host and domain without external forwarding. Requires a compatible launcher and server, `127.0.0.1` or `::1`, signed authentication and no extra listeners, Channels or Worker Gateway. Empty, unknown, `enterprise` and `untrusted-saas` values refuse startup.",
+      "zh": "未设时保留原检查。仅在无外部转发的单一可信主机和信任域上为 `qwen serve --managed` 设置 `QWEN_MANAGED_AGENT_SECURITY_PROFILE=trusted-local`。要求兼容的启动器和服务端、`127.0.0.1` 或 `::1`、签名认证且无额外监听、Channels 或 Worker Gateway。空值、未知值、`enterprise` 和 `untrusted-saas` 均拒启。"
     },
     "qwen.managed-agent.session-resource-gc.enabled": {
       "en": "Enable GC for retired MySQL-only Sessions. Requires tool publication and Session resource externalization, packing, and eviction to be disabled. Sessions with historical external resources, captures, or packs are held. Uses the existing tool-publication deletion grace.",

@@ -197,7 +197,8 @@ test('hides the empty no-workspace group while keeping New session available', a
 
   await expect(page.getByTestId('standalone-active-group')).toHaveCount(0);
   await clickNewTask(page);
-  await expect(page.locator('[data-web-shell-composer-submit]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer-editor]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer-submit]')).toBeHidden();
   await selectNoWorkspaceTarget(page);
   await fillComposer(page, 'Start the first standalone conversation');
   await page.locator('[data-web-shell-composer-submit]').click();

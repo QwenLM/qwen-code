@@ -908,6 +908,17 @@ export function registerHostedSessionOpenRoutes({
     ) {
       return error(res, 409, 'hosted_lifecycle_profile_unavailable');
     }
+    const matchesResidentScope = (session: HostedSession) => {
+      const key = session.managed.authority.sessionHeader.sessionKey;
+      const initial = session.storeDescriptor;
+      return (
+        key.sessionId === sessionId &&
+        key.tenantId === store.tenantId &&
+        key.workspaceId === store.workspaceId &&
+        key.tenantId === initial.tenantId &&
+        key.workspaceId === initial.workspaceId
+      );
+    };
     let resident = sessions.get(sessionId);
     let cancelledIngest: HostedEventIngest | undefined;
     if (
@@ -939,11 +950,7 @@ export function registerHostedSessionOpenRoutes({
         return error(res, 409, 'hosted_harness_placement_mismatch');
       if (body?.['lineage'] !== undefined && body['lineage'] !== null)
         return error(res, 400, 'invalid_hosted_lineage');
-      const key = resident.managed.authority.sessionHeader.sessionKey;
-      if (
-        key.tenantId !== store.tenantId ||
-        key.workspaceId !== store.workspaceId
-      )
+      if (!matchesResidentScope(resident))
         return error(res, 409, 'hosted_session_already_attached');
       if (resident.storeBaseUrl !== store.baseUrl)
         return error(res, 409, 'hosted_session_store_mismatch');
@@ -1036,11 +1043,7 @@ export function registerHostedSessionOpenRoutes({
         return error(res, 400, 'invalid_mcp_management_attachment');
       if (!resident || resident.recoveryCleanupOnly)
         return error(res, 409, 'hosted_mcp_session_load_required');
-      const key = resident.managed.authority.sessionHeader.sessionKey;
-      if (
-        key.tenantId !== store.tenantId ||
-        key.workspaceId !== store.workspaceId
-      )
+      if (!matchesResidentScope(resident))
         return error(res, 409, 'hosted_session_already_attached');
       if (resident.storeBaseUrl !== store.baseUrl)
         return error(res, 409, 'hosted_session_store_mismatch');
@@ -1078,11 +1081,9 @@ export function registerHostedSessionOpenRoutes({
     }
     const takeoverFlags = passiveRecovery || driveRecovery;
     if (resident && typeof cancellationPromptId === 'string') {
-      const key = resident.managed.authority.sessionHeader.sessionKey;
       const definition = resident.definition;
       if (
-        key.tenantId !== store.tenantId ||
-        key.workspaceId !== store.workspaceId ||
+        !matchesResidentScope(resident) ||
         resident.storeBaseUrl !== store.baseUrl ||
         (toolProfile !== undefined && toolProfile !== resident.toolProfile) ||
         JSON.stringify(definition?.['mcpServers']) !==
@@ -1138,10 +1139,8 @@ export function registerHostedSessionOpenRoutes({
       resident &&
       (cleanupPromptId !== undefined || resident.recoveryCleanupOnly)
     ) {
-      const key = resident.managed.authority.sessionHeader.sessionKey;
       if (
-        key.tenantId !== store.tenantId ||
-        key.workspaceId !== store.workspaceId ||
+        !matchesResidentScope(resident) ||
         resident.storeBaseUrl !== store.baseUrl ||
         resident.active ||
         resident.hooksBusy ||
@@ -1277,6 +1276,7 @@ export function registerHostedSessionOpenRoutes({
     }
     if (resident !== undefined && lifecycle) {
       if (
+        !matchesResidentScope(resident) ||
         !isDeepStrictEqual(store, resident.storeDescriptor) ||
         toolProfile !== resident.toolProfile ||
         (mcpServers !== undefined &&
@@ -1330,11 +1330,7 @@ export function registerHostedSessionOpenRoutes({
     // continue for. A drifted Session Store address is the caller's own
     // lookup failing, so it answers a retryable conflict with its own code.
     if (resident !== undefined && !create) {
-      const key = resident.managed.authority.sessionHeader.sessionKey;
-      if (
-        key.tenantId !== store.tenantId ||
-        key.workspaceId !== store.workspaceId
-      ) {
+      if (!matchesResidentScope(resident)) {
         error(res, 409, 'hosted_session_already_attached');
         return;
       }
@@ -3900,7 +3896,7 @@ export function registerHostedSessionOpenRoutes({
       // The registered Session now carries the owed lease itself; the
       // refusal-time record is discharged.
       refusedAdoptions.delete(sessionId);
-      if (session.takenUp) replacedWriters.delete(sessionId);
+      if (session.takenUp || !unsettled) replacedWriters.delete(sessionId);
       // The control plane waits for this push to bring the cancelled result.
       cancelledIngest?.continueIn(session);
       sendAttachment(res, sessionId, session, recovery);
