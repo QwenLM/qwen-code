@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   utimesSync,
@@ -144,7 +145,7 @@ describe('autofix-pr watches validation optimizations', () => {
     fsProbe.statGate = null;
     fsProbe.fakeStatFor = null;
     extraDirs = [];
-    root = mkdtempSync(join(tmpdir(), 'autofix-watches-perf-'));
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'autofix-watches-perf-')));
     testHome = mkdtempSync(join(tmpdir(), 'autofix-watches-perf-home-'));
     git(root, 'init', '-q', '-b', 'main');
     git(root, 'config', 'user.email', 't@example.com');

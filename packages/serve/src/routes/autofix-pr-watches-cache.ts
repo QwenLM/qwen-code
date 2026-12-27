@@ -13,6 +13,7 @@ import {
 } from '../support/commands/autofix-pr/status.js';
 import { runWithConcurrency } from '../concurrency.js';
 import { statSigAsync } from '../support/serve/stat-cache-utils.js';
+import type { ColdWorktreeWatch } from './autofix-pr-watches-observer.js';
 
 /**
  * Minimum age of a `.qwen/tmp` directory's mtime before a matching `stat`
@@ -285,7 +286,7 @@ export function cloneWorktreeRecord(
   };
 }
 
-function isColdWorktreeRecord(
+export function isColdWorktreeRecord(
   record: CachedWorktreeRecord,
   isPrimary: boolean,
   nowMs: number,
@@ -305,14 +306,57 @@ export function canSkipColdValidation(
   record: CachedWorktreeRecord,
   isPrimary: boolean,
   nowMs: number,
+  watch?: ColdWorktreeWatch | null,
 ): boolean {
   if (!isColdWorktreeRecord(record, isPrimary, nowMs)) return false;
   const elapsed = nowMs - record.lastValidatedAtMs;
-  return elapsed >= 0 && elapsed < COLD_WORKTREE_REVALIDATE_INTERVAL_MS;
+  return (
+    elapsed >= 0 &&
+    (watch
+      ? watch.revision === watch.verifiedRevision
+      : elapsed < COLD_WORKTREE_REVALIDATE_INTERVAL_MS)
+  );
+}
+
+export function pathsWithoutMembershipChanges(
+  records: Map<string, CachedWorktreeRecord> | undefined,
+  watches: ReadonlyMap<string, ColdWorktreeWatch | null> | undefined,
+): Map<string, CachedWorktreeRecord> | undefined {
+  if (!records || !watches) return records;
+  let paths = records;
+  for (const [path, watch] of watches) {
+    if (!watch?.membershipChanged) continue;
+    if (paths === records) paths = new Map(records);
+    paths.delete(path);
+  }
+  return paths;
+}
+
+export async function retainVerifiedColdWatches(
+  records: readonly CachedWorktreeRecord[],
+  watches: ReadonlyMap<string, ColdWorktreeWatch | null>,
+  concurrency: number,
+): Promise<Set<string>> {
+  const retained = new Set<string>();
+  if (watches.size === 0) return retained;
+  await runWithConcurrency(records, concurrency, async (record) => {
+    const watch = watches.get(record.worktree);
+    if (
+      watch &&
+      record.realPath === record.worktree &&
+      !hasObservedWatchNames(record.tmp) &&
+      watch.revision === watch.verifiedRevision &&
+      (await watch.coversCurrentDirectories())
+    ) {
+      retained.add(record.worktree);
+    }
+  });
+  return retained;
 }
 
 export async function validateWorktreeRecord(
   record: CachedWorktreeRecord,
+  forceRead = false,
 ): Promise<boolean> {
   const target = record.tmp;
   const probeStartedAtMs = Date.now();
@@ -324,6 +368,7 @@ export async function validateWorktreeRecord(
     return true;
   }
   if (
+    !forceRead &&
     probe.kind === 'dir' &&
     target.names !== TMP_DIR_ABSENT &&
     probe.dirSig === target.dirSig &&
