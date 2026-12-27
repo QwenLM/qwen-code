@@ -165,15 +165,19 @@ describe('buildSessionModelsData', () => {
     ]);
   });
 
-  it('synthesizes currentModelId with effective context window when unlisted or catalog fails', async () => {
+  it('omits contextLimit when unlisted model cannot be resolved instead of falling back to DEFAULT_TOKEN_LIMIT', async () => {
+    const getEffectiveContextWindow = vi.fn(
+      (m?: Model) => m?.limits?.maxContextTokens ?? 1_048_576,
+    );
     const config = makeConfig({
       getModel: () => 'custom/unlisted-model',
-      getEffectiveContextWindow: () => 128_000,
+      getEffectiveContextWindow,
       getModelProviderManager: () =>
         ({
           listModels: async () => {
             throw new Error('catalog unavailable');
           },
+          getModel: async () => undefined,
         }) as unknown as ReturnType<
           NonNullable<SessionContextConfig['getModelProviderManager']>
         >,
@@ -187,21 +191,212 @@ describe('buildSessionModelsData', () => {
           modelId: 'custom/unlisted-model',
           name: 'custom/unlisted-model',
           _meta: {
-            contextLimit: 128_000,
             baseModelId: 'custom/unlisted-model',
             isRuntime: true,
           },
         },
       ],
     });
+    expect(getEffectiveContextWindow).not.toHaveBeenCalled();
   });
 
-  it('builds reasoning effort option only when active model supports reasoning', async () => {
+  it('resolves unlisted model via getModel when excluded from a non-empty catalog', async () => {
+    const listed = makeModel({
+      key: 'qwencloud-token-plan/listed-model',
+      displayName: 'Listed Model',
+      limits: { maxContextTokens: 64_000 },
+    });
+    const unlisted = makeModel({
+      source: 'qwencloud-token-plan',
+      key: 'qwencloud-token-plan/runtime-only',
+      displayName: 'Runtime Only',
+      limits: { maxContextTokens: 200_000 },
+      defaultModelConfig: undefined,
+      capabilities: {
+        vision: false,
+        reasoning: {
+          supported: true,
+          supportedEfforts: ['low', 'medium', 'high'],
+        },
+        contextWindows: [],
+      } as Model['capabilities'],
+    });
+    const getModelConfig = vi.fn((m: Model) =>
+      m.key === listed.key
+        ? { reasoning: { effort: 'low' as const } }
+        : { reasoning: { effort: 'high' as const } },
+    );
+    const config = makeConfig({
+      getModel: () => unlisted.key,
+      getEffectiveContextWindow: (m) =>
+        m?.limits?.maxContextTokens ?? 1_048_576,
+      getModelProviderManager: () =>
+        ({
+          listModels: async () => [listed],
+          getModel: async (key: string) =>
+            key === unlisted.key ? unlisted : undefined,
+          getModelConfig,
+        }) as unknown as ReturnType<
+          NonNullable<SessionContextConfig['getModelProviderManager']>
+        >,
+    });
+
+    const result = await buildSessionModelsData(config);
+    expect(result.currentModelId).toBe(unlisted.key);
+    expect(result.availableModels).toHaveLength(2);
+    expect(result.availableModels[0]).toMatchObject({
+      modelId: unlisted.key,
+      name: 'Runtime Only',
+      _meta: {
+        contextLimit: 200_000,
+        authType: 'openai',
+        isRuntime: true,
+        configOptions: [
+          expect.objectContaining({
+            id: 'reasoning_effort',
+            currentValue: 'high',
+            _meta: { 'qwenCode/reasoning': { thinkingMandatory: true } },
+          }),
+        ],
+      },
+    });
+    expect(result.availableModels[1]).toMatchObject({
+      modelId: listed.key,
+      _meta: {
+        contextLimit: 64_000,
+        configOptions: [
+          expect.objectContaining({
+            id: 'reasoning_effort',
+            currentValue: 'low',
+          }),
+        ],
+      },
+    });
+    expect(getModelConfig).toHaveBeenCalledWith(listed);
+    expect(getModelConfig).toHaveBeenCalledWith(unlisted);
+  });
+
+  it('builds reasoning effort option matching kernel medium fallback, mandatory thinking, and out-of-range effort handling', async () => {
     const config = makeConfig();
     expect(await buildSessionReasoningEffortOption(config)).toMatchObject({
       id: 'reasoning_effort',
       currentValue: 'high',
     });
+
+    // No stored or default effort: prefers 'medium' when supported (matching resolveSelectedModelConfig).
+    const noDefaultWithMedium = makeModel({
+      defaultModelConfig: undefined,
+      capabilities: {
+        vision: false,
+        reasoning: {
+          supported: true,
+          supportedEfforts: ['none', 'low', 'medium', 'high'],
+        },
+        contextWindows: [],
+      } as Model['capabilities'],
+    });
+    expect(
+      await buildSessionReasoningEffortOption(
+        makeConfig({
+          getModelProviderManager: () =>
+            ({
+              getModel: async () => noDefaultWithMedium,
+              getModelConfig: () => undefined,
+            }) as unknown as ReturnType<
+              NonNullable<SessionContextConfig['getModelProviderManager']>
+            >,
+        }),
+      ),
+    ).toMatchObject({
+      id: 'reasoning_effort',
+      currentValue: 'medium',
+      _meta: { 'qwenCode/reasoning': {} },
+    });
+
+    // When 'medium' is not in supportedEfforts, falls back to efforts[0] without inventing 'medium'.
+    const noMedium = makeModel({
+      defaultModelConfig: undefined,
+      capabilities: {
+        vision: false,
+        reasoning: {
+          supported: true,
+          supportedEfforts: ['none', 'low', 'high'],
+        },
+        contextWindows: [],
+      } as Model['capabilities'],
+    });
+    expect(
+      await buildSessionReasoningEffortOption(
+        makeConfig({
+          getModelProviderManager: () =>
+            ({
+              getModel: async () => noMedium,
+              getModelConfig: () => ({ reasoning: { effort: 'max' as never } }),
+            }) as unknown as ReturnType<
+              NonNullable<SessionContextConfig['getModelProviderManager']>
+            >,
+        }),
+      ),
+    ).toMatchObject({
+      id: 'reasoning_effort',
+      currentValue: 'none',
+    });
+
+    // Out-of-range configured effort falls back to defaultEffort, and omitting 'none' sets thinkingMandatory.
+    const mandatoryThinking = makeModel({
+      defaultModelConfig: { reasoning: { effort: 'low' } },
+      capabilities: {
+        vision: false,
+        reasoning: {
+          supported: true,
+          supportedEfforts: ['low', 'medium', 'high'],
+        },
+        contextWindows: [],
+      } as Model['capabilities'],
+    });
+    expect(
+      await buildSessionReasoningEffortOption(
+        makeConfig({
+          getModelProviderManager: () =>
+            ({
+              getModel: async () => mandatoryThinking,
+              getModelConfig: () => ({ reasoning: { effort: 'max' as never } }),
+            }) as unknown as ReturnType<
+              NonNullable<SessionContextConfig['getModelProviderManager']>
+            >,
+        }),
+      ),
+    ).toMatchObject({
+      id: 'reasoning_effort',
+      currentValue: 'low',
+      _meta: {
+        'qwenCode/reasoning': {
+          defaultEffort: 'low',
+          thinkingMandatory: true,
+        },
+      },
+    });
+
+    // Empty supportedEfforts returns null even if supported is true.
+    const emptyEfforts = makeModel({
+      capabilities: {
+        vision: false,
+        reasoning: { supported: true, supportedEfforts: [] },
+        contextWindows: [],
+      } as Model['capabilities'],
+    });
+    expect(
+      await buildSessionReasoningEffortOption(
+        makeConfig({
+          getModelProviderManager: () =>
+            ({
+              getModel: async () => emptyEfforts,
+            }) as unknown as ReturnType<
+              NonNullable<SessionContextConfig['getModelProviderManager']>
+            >,
+        }),
+      ),
+    ).toBeNull();
 
     const nonReasoning = makeModel({
       capabilities: {
@@ -258,13 +453,14 @@ describe('buildSessionModelsData', () => {
     );
   });
 
-  it('derives canAcceptBackgroundNotifications from getSessionPersistence and avoids re-fetching model catalog for reasoning option', async () => {
-    const getModel = vi.fn(async () => makeModel());
+  it('avoids re-fetching model catalog when building configOptions for listed or unlisted models', async () => {
+    const listModels = vi.fn(async () => [makeModel()]);
+    const getModel = vi.fn(async () => undefined);
     const config = makeConfig({
-      getSessionPersistence: () => false,
+      getModel: () => 'custom/unlisted-model',
       getModelProviderManager: () =>
         ({
-          listModels: async () => [makeModel()],
+          listModels,
           getModel,
           getModelConfig: () => ({ reasoning: { effort: 'high' } }),
         }) as unknown as ReturnType<
@@ -281,7 +477,8 @@ describe('buildSessionModelsData', () => {
       },
     );
     expect(result['canAcceptBackgroundNotifications']).toBe(false);
-    expect(getModel).not.toHaveBeenCalled();
+    expect(listModels).toHaveBeenCalledTimes(1);
+    expect(getModel).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -304,7 +501,7 @@ describe('handleSessionContext', () => {
       v: 1,
       sessionId: ID,
       workspaceCwd: '/work/repo',
-      canAcceptBackgroundNotifications: true,
+      canAcceptBackgroundNotifications: false,
       state: {
         _meta: { authType: 'openai' },
         modes: {
@@ -320,10 +517,30 @@ describe('handleSessionContext', () => {
           ],
         },
         configOptions: [
-          expect.objectContaining({ id: 'mode', currentValue: 'default' }),
+          expect.objectContaining({
+            id: 'mode',
+            currentValue: 'default',
+            options: [
+              expect.objectContaining({ value: 'plan', name: 'Plan' }),
+              expect.objectContaining({ value: 'default', name: 'Default' }),
+              expect.objectContaining({
+                value: 'auto-edit',
+                name: 'Auto Edit',
+              }),
+              expect.objectContaining({ value: 'auto', name: 'Auto' }),
+              expect.objectContaining({ value: 'yolo', name: 'YOLO' }),
+            ],
+          }),
           expect.objectContaining({
             id: 'model',
             currentValue: 'qwencloud-token-plan/deepseek-v4.1-flash-1017',
+            options: [
+              {
+                value: 'qwencloud-token-plan/deepseek-v4.1-flash-1017',
+                name: 'DeepSeek V4.1 Flash',
+                description: 'Fast coding model',
+              },
+            ],
           }),
           expect.objectContaining({
             id: 'reasoning_effort',

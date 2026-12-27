@@ -69,13 +69,15 @@ import { handleChannelPing } from './ext/channel-ping.js';
 import { createLanguageHandlers } from './ext/language.js';
 import {
   buildSessionModesData,
+  buildSessionModesDataFromId,
   describeApprovalMode,
   handleSessionApprovalMode,
+  isDaemonApprovalMode,
 } from './ext/session-approval-mode.js';
 import { handleSessionClose } from './ext/session-close.js';
 import {
   buildSessionConfigOptions,
-  buildSessionModelsData,
+  buildSessionModelsWithActive,
   createQwenAcpModelAdapter,
   handleSessionContext,
   normalizeModeConfigOptions,
@@ -853,13 +855,7 @@ export class QwenAcpServer extends AcpServer {
         params.modeId === 'auto-edit' ? 'acceptEdits' : params.modeId;
       return super.setSessionMode({ ...params, modeId });
     }
-    const isDaemonMode =
-      params.modeId === 'plan' ||
-      params.modeId === 'default' ||
-      params.modeId === 'auto-edit' ||
-      params.modeId === 'auto' ||
-      params.modeId === 'yolo';
-    if (!isDaemonMode) {
+    if (!isDaemonApprovalMode(params.modeId)) {
       return super.setSessionMode(params);
     }
     await this.ensureAuthenticated();
@@ -881,11 +877,12 @@ export class QwenAcpServer extends AcpServer {
       },
     );
     const modes = buildSessionModesData(config);
-    const models = await buildSessionModelsData(config);
+    const { models, activeModel } = await buildSessionModelsWithActive(config);
     const configOptions = await buildSessionConfigOptions(
       config,
       models,
       modes,
+      activeModel,
     );
     await this.connection.sessionUpdate({
       sessionId: params.sessionId,
@@ -915,9 +912,15 @@ export class QwenAcpServer extends AcpServer {
           modeId: params.value,
         });
         const modes = buildSessionModesData(config);
-        const models = await buildSessionModelsData(config);
+        const { models, activeModel } =
+          await buildSessionModelsWithActive(config);
         return {
-          configOptions: await buildSessionConfigOptions(config, models, modes),
+          configOptions: await buildSessionConfigOptions(
+            config,
+            models,
+            modes,
+            activeModel,
+          ),
         };
       }
     }
@@ -1098,14 +1101,31 @@ export class QwenAcpServer extends AcpServer {
     },
   >(sessionId: string, response: T): T {
     const config = this.getLiveSessionConfig(sessionId);
-    if (!config) return response;
+    if (!config) {
+      const rawModeId =
+        response.modes?.currentModeId ??
+        response.configOptions?.find(
+          (option) => option.type === 'select' && option.id === 'mode',
+        )?.currentValue;
+      if (typeof rawModeId !== 'string') return response;
+      const modes = buildSessionModesDataFromId(rawModeId);
+      const configOptions = normalizeModeConfigOptions(
+        response.configOptions,
+        modes,
+      );
+      return {
+        ...response,
+        ...(response.modes ? { modes } : {}),
+        ...(configOptions !== undefined ? { configOptions } : {}),
+      };
+    }
 
     const modes = buildSessionModesData(config);
     const { mode, planExecutionMode } = describeApprovalMode(config);
     this.reportedModes.set(config, `${mode}:${planExecutionMode}`);
 
     const currentModel =
-      response.models?.currentModelId || config.getModel?.() || '';
+      config.getModel?.() || response.models?.currentModelId || '';
     if (currentModel) {
       this.reportedModels.set(normalizeSessionId(sessionId), currentModel);
     }

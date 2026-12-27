@@ -5,22 +5,31 @@
  */
 
 import type {
+  AgentSideConnection,
   ForkSessionRequest,
   LoadSessionRequest,
   NewSessionRequest,
   ResumeSessionRequest,
+  SessionNotification,
 } from '@agentclientprotocol/sdk';
 import {
   CHILD_NOTIFICATIONS,
   SERVE_STATUS_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
-import { AcpServer, type AcpModelAdapter } from '@qwen-code/cli/acp';
+import {
+  AcpServer,
+  type AcpModelAdapter,
+  type AcpServerParams,
+} from '@qwen-code/cli/acp';
 import type { Config, Model } from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { QwenAcpServer } from './qwen-acp-server.js';
 import {
+  createdQwenAcpServers,
   disposeCreatedQwenAcpServers,
   setupQwenAcpServer,
 } from './qwen-acp-server.test-helpers.js';
+import { wrapConnectionWithUpdateMeta } from './update-meta.js';
 
 const ID = '11111111-1111-4111-8111-11111111111a';
 const MODEL_KEY = 'qwencloud-token-plan/deepseek-v4.1-flash-1017';
@@ -331,7 +340,7 @@ describe('QwenAcpServer session context, modes, and model adapter', () => {
     });
   });
 
-  it('normalizes uppercase sessionId on loadSession and tolerates requireConfig failure', async () => {
+  it('normalizes uppercase sessionId on loadSession and still translates modes when requireConfig fails', async () => {
     const { server, live, manager } = setupQwenAcpServer();
     const config = createFakeConfig({ permissionMode: 'acceptEdits' });
     live.add(ID);
@@ -340,8 +349,21 @@ describe('QwenAcpServer session context, modes, and model adapter', () => {
     vi.spyOn(AcpServer.prototype, 'loadSession').mockResolvedValue({
       modes: {
         currentModeId: 'acceptEdits',
-        availableModes: [{ id: 'acceptEdits', name: 'Accept Edits' }],
+        availableModes: [
+          { id: 'acceptEdits', name: 'Accept Edits' },
+          { id: 'dontAsk', name: "Don't Ask" },
+        ],
       },
+      configOptions: [
+        {
+          type: 'select',
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          currentValue: 'acceptEdits',
+          options: [{ value: 'acceptEdits', name: 'Accept Edits' }],
+        },
+      ],
     });
 
     const loaded = await server.loadSession({
@@ -361,6 +383,174 @@ describe('QwenAcpServer session context, modes, and model adapter', () => {
       cwd: '/work/repo',
       mcpServers: [],
     } as LoadSessionRequest);
-    expect(fallback.modes).toMatchObject({ currentModeId: 'acceptEdits' });
+    expect(fallback.modes).toMatchObject({ currentModeId: 'auto-edit' });
+    expect(fallback.modes?.availableModes.map((m) => m.id)).not.toContain(
+      'dontAsk',
+    );
+    expect(fallback.configOptions?.[0]).toMatchObject({
+      id: 'mode',
+      currentValue: 'auto-edit',
+    });
+
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockResolvedValue({
+      modes: {
+        currentModeId: 'dontAsk',
+        availableModes: [{ id: 'dontAsk', name: "Don't Ask" }],
+      },
+    });
+    const dontAskFallback = await server.loadSession({
+      sessionId: ID,
+      cwd: '/work/repo',
+      mcpServers: [],
+    } as LoadSessionRequest);
+    expect(dontAskFallback.modes).toMatchObject({ currentModeId: 'default' });
+    expect(
+      dontAskFallback.modes?.availableModes.map((m) => m.id),
+    ).not.toContain('dontAsk');
+  });
+
+  it('seeds reportedModels from config.getModel() verbatim so bare vs prefixed IDs do not emit a spurious modelUpdate', async () => {
+    const { server, live, manager, extNotification } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
+    const bareModelId = 'deepseek-v4.1-flash-1017';
+    const config = createFakeConfig({ model: bareModelId });
+    live.add(ID);
+    manager['get'] = (id: string) =>
+      id === ID ? { requireConfig: () => config } : undefined;
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockResolvedValue({
+      models: {
+        currentModelId: MODEL_KEY,
+        availableModels: [{ modelId: MODEL_KEY, name: 'DeepSeek V4.1 Flash' }],
+      },
+    });
+
+    await server.loadSession({
+      sessionId: ID,
+      cwd: '/work/repo',
+      mcpServers: [],
+    } as LoadSessionRequest);
+
+    const onThreadEvent = (
+      server as unknown as {
+        onThreadEvent(id: string, event: Record<string, unknown>): void;
+      }
+    ).onThreadEvent.bind(server);
+
+    // Same bare model reported by availableModelsChanged does not trigger a spurious update.
+    onThreadEvent(ID, {
+      kind: 'notice',
+      notice: { kind: 'availableModelsChanged', currentModel: bareModelId },
+    });
+    expect(extNotification).not.toHaveBeenCalledWith(
+      CHILD_NOTIFICATIONS.modelUpdate,
+      expect.anything(),
+    );
+
+    // An actual change still emits modelUpdate.
+    onThreadEvent(ID, {
+      kind: 'notice',
+      notice: { kind: 'availableModelsChanged', currentModel: 'qwen3.6-plus' },
+    });
+    expect(extNotification).toHaveBeenCalledWith(
+      CHILD_NOTIFICATIONS.modelUpdate,
+      {
+        v: 1,
+        sessionId: ID,
+        currentModelId: 'qwen3.6-plus',
+      },
+    );
+  });
+
+  it('wires updateMeta.setConfigReader so proxied connection normalizes super.setSessionMode updates to plan mode', async () => {
+    const rawUpdates: SessionNotification[] = [];
+    const rawConnection = {
+      async sessionUpdate(notification: SessionNotification) {
+        rawUpdates.push(notification);
+      },
+      async extNotification() {},
+    };
+    const { connection, tracker } = wrapConnectionWithUpdateMeta(
+      rawConnection as unknown as AgentSideConnection,
+    );
+    const config = createFakeConfig({
+      permissionMode: 'acceptEdits',
+      planMode: true,
+    });
+    const manager = {
+      provideHost: vi.fn(),
+      subscribe: vi.fn(() => () => {}),
+      isLive: (id: string) => id === ID,
+      get: (id: string) =>
+        id === ID ? { requireConfig: () => config } : undefined,
+      requireSession: () => ({ requireConfig: () => config }),
+      close: vi.fn(async () => {}),
+      shutdown: vi.fn(async () => {}),
+    };
+    const server = new QwenAcpServer(
+      {
+        argv: {},
+        connection,
+        manager,
+        managerReady: Promise.resolve(),
+      } as unknown as AcpServerParams,
+      {
+        parentCapability: undefined,
+        toolGuardInstalled: false,
+        updateMeta: tracker,
+      },
+    );
+    createdQwenAcpServers.push(server);
+
+    try {
+      // Simulate AcpServer emitting raw kernel-vocabulary mode updates over the
+      // proxied connection while the session's Config is in plan mode.
+      await connection.sessionUpdate({
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'current_mode_update',
+          currentModeId: 'acceptEdits',
+        },
+      });
+      await connection.sessionUpdate({
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [
+            {
+              type: 'select',
+              id: 'mode',
+              name: 'Mode',
+              category: 'mode',
+              currentValue: 'acceptEdits',
+              options: [{ value: 'acceptEdits', name: 'Accept Edits' }],
+            },
+          ],
+        },
+      });
+
+      expect(rawUpdates[0]).toEqual({
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'current_mode_update',
+          currentModeId: 'plan',
+        },
+      });
+      expect(rawUpdates[1].update).toMatchObject({
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          expect.objectContaining({
+            id: 'mode',
+            currentValue: 'plan',
+            options: expect.arrayContaining([
+              expect.objectContaining({ value: 'plan' }),
+              expect.objectContaining({ value: 'auto-edit' }),
+            ]),
+          }),
+        ],
+      });
+    } finally {
+      tracker.dispose();
+    }
   });
 });

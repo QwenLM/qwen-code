@@ -36,14 +36,18 @@ const DAEMON_AVAILABLE_MODES = [
   {
     id: 'auto',
     name: 'Auto',
-    description: 'Auto-approve safe tool calls via classifier',
+    description: 'LLM classifier auto-approves safe actions, blocks risky ones',
   },
   {
     id: 'yolo',
     name: 'YOLO',
-    description: 'Automatically approve all tools without confirmation',
+    description: 'Automatically approve all tools',
   },
 ] as const;
+
+export function isDaemonApprovalMode(modeId: string): boolean {
+  return DAEMON_AVAILABLE_MODES.some((entry) => entry.id === modeId);
+}
 
 type ModeConfig = Pick<Config, 'getPermissionMode' | 'isPlanMode'>;
 

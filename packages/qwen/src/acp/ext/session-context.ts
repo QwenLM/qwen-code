@@ -48,7 +48,6 @@ export type SessionContextConfig = Pick<
       | 'getEffectiveContextWindow'
       | 'getModelProviderManager'
       | 'getCustomProviderManager'
-      | 'getSessionPersistence'
       | 'getWorkingDir'
       | 'getTargetDir'
     >
@@ -97,6 +96,7 @@ function buildReasoningOptionForModel(
     (defaultEffort && efforts.includes(defaultEffort as never)
       ? defaultEffort
       : undefined) ??
+    (efforts.includes('medium') ? 'medium' : undefined) ??
     efforts[0];
   return {
     type: 'select',
@@ -117,9 +117,26 @@ function buildReasoningOptionForModel(
   };
 }
 
-export async function buildSessionModelsData(
+function findMatchingModel(
+  models: readonly Model[],
+  targetModelId: string,
+): Model | undefined {
+  if (!targetModelId) return undefined;
+  return (
+    models.find(
+      (entry) => entry.enabled !== false && entry.key === targetModelId,
+    ) ??
+    models.find(
+      (entry) =>
+        entry.enabled !== false &&
+        stripProviderPrefix(entry.key, entry.source) === targetModelId,
+    )
+  );
+}
+
+export async function buildSessionModelsWithActive(
   config: SessionContextConfig,
-): Promise<SessionModelsData> {
+): Promise<{ models: SessionModelsData; activeModel: Model | null }> {
   const rawCurrentModelId = (config.getModel?.() ?? '').trim();
   const providerManager = config.getModelProviderManager?.();
   const customProviderManager = config.getCustomProviderManager?.();
@@ -137,33 +154,22 @@ export async function buildSessionModelsData(
     customProviders.map((provider) => [provider.providerId, provider]),
   );
   const enabledModels = models.filter((model) => model.enabled !== false);
-
-  const exactMatch =
-    rawCurrentModelId.length > 0
-      ? enabledModels.find((model) => model.key === rawCurrentModelId)
-      : undefined;
-  const suffixMatch =
-    !exactMatch && rawCurrentModelId.length > 0
-      ? enabledModels.find(
-          (model) =>
-            stripProviderPrefix(model.key, model.source) === rawCurrentModelId,
-        )
-      : undefined;
+  const matched = findMatchingModel(enabledModels, rawCurrentModelId);
   const currentModelId =
-    exactMatch?.key ??
-    suffixMatch?.key ??
-    (rawCurrentModelId || enabledModels[0]?.key || 'auto');
+    matched?.key ?? (rawCurrentModelId || enabledModels[0]?.key || 'auto');
 
-  const availableModels: SessionModelEntry[] = [];
-  const seenKeys = new Set<string>();
-  let hasCurrent = false;
-
-  for (const model of enabledModels) {
-    if (seenKeys.has(model.key)) continue;
-    seenKeys.add(model.key);
-    const custom = customById.get(model.source);
-    const authType = mapProviderAuthType(model.source, custom);
-    const baseModelId = stripProviderPrefix(model.key, model.source);
+  const toSessionModelEntry = (
+    model: Model,
+    options: { modelId: string; isRuntime: boolean },
+  ): SessionModelEntry => {
+    const custom = model.source ? customById.get(model.source) : undefined;
+    const authType = model.source
+      ? mapProviderAuthType(model.source, custom)
+      : undefined;
+    const baseModelId = stripProviderPrefix(
+      model.key || options.modelId,
+      model.source,
+    );
     const baseUrl = custom?.baseUrl
       ? sanitizeUrlCredentials(custom.baseUrl)
       : undefined;
@@ -174,52 +180,82 @@ export async function buildSessionModelsData(
       model,
       configuredEffort,
     );
-
-    if (model.key === currentModelId) {
-      hasCurrent = true;
-    }
-
     const rawDescription = (model as { description?: unknown }).description;
     const description =
       typeof rawDescription === 'string' && rawDescription.length > 0
         ? rawDescription
         : undefined;
 
-    availableModels.push({
-      modelId: model.key,
+    return {
+      modelId: options.modelId,
       name: model.displayName || baseModelId,
       ...(description ? { description } : {}),
       _meta: {
         ...(contextLimit !== undefined ? { contextLimit } : {}),
-        authType,
+        ...(authType ? { authType } : {}),
         baseModelId,
         ...(model.capabilities?.vision ? { modalities: { image: true } } : {}),
         ...(baseUrl ? { baseUrl } : {}),
-        isRuntime: false,
+        isRuntime: options.isRuntime,
         ...(reasoningOption ? { configOptions: [reasoningOption] } : {}),
       },
-    });
+    };
+  };
+
+  const availableModels: SessionModelEntry[] = [];
+  const seenKeys = new Set<string>();
+  let activeModel: Model | null = null;
+
+  for (const model of enabledModels) {
+    if (seenKeys.has(model.key)) continue;
+    seenKeys.add(model.key);
+    if (model.key === currentModelId) {
+      activeModel = model;
+    }
+    availableModels.push(
+      toSessionModelEntry(model, { modelId: model.key, isRuntime: false }),
+    );
   }
 
-  if (!hasCurrent && currentModelId) {
-    const fallbackWindow = resolveModelContextLimit(config, undefined);
-    availableModels.unshift({
-      modelId: currentModelId,
-      name: currentModelId,
-      _meta: {
-        ...(fallbackWindow !== undefined
-          ? { contextLimit: fallbackWindow }
-          : {}),
-        baseModelId: currentModelId,
-        isRuntime: true,
-      },
-    });
+  if (!activeModel && currentModelId) {
+    const resolvedModel = providerManager?.getModel
+      ? await providerManager.getModel(currentModelId).catch(() => undefined)
+      : undefined;
+    if (resolvedModel) {
+      activeModel = resolvedModel;
+      availableModels.unshift(
+        toSessionModelEntry(resolvedModel, {
+          modelId: currentModelId,
+          isRuntime: true,
+        }),
+      );
+    } else {
+      // Omit contextLimit when no Model resolves: calling
+      // getEffectiveContextWindow(undefined) falls back to DEFAULT_TOKEN_LIMIT.
+      availableModels.unshift({
+        modelId: currentModelId,
+        name: currentModelId,
+        _meta: {
+          baseModelId: currentModelId,
+          isRuntime: true,
+        },
+      });
+    }
   }
 
   return {
-    currentModelId,
-    availableModels,
+    models: {
+      currentModelId,
+      availableModels,
+    },
+    activeModel,
   };
+}
+
+export async function buildSessionModelsData(
+  config: SessionContextConfig,
+): Promise<SessionModelsData> {
+  return (await buildSessionModelsWithActive(config)).models;
 }
 
 export async function buildSessionReasoningEffortOption(
@@ -237,15 +273,7 @@ export async function buildSessionReasoningEffortOption(
     const listed = await providerManager
       .listModels()
       .catch(() => [] as Model[]);
-    model =
-      listed.find(
-        (entry) => entry.enabled !== false && entry.key === targetModelId,
-      ) ??
-      listed.find(
-        (entry) =>
-          entry.enabled !== false &&
-          stripProviderPrefix(entry.key, entry.source) === targetModelId,
-      );
+    model = findMatchingModel(listed, targetModelId);
   }
   if (!model) return null;
   const configuredEffort =
@@ -265,6 +293,7 @@ export async function buildSessionConfigOptions(
   config: SessionContextConfig,
   models: SessionModelsData,
   modes: SessionModeState,
+  activeModel?: Model | null,
 ): Promise<SessionConfigOption[]> {
   const options: SessionConfigOption[] = [
     {
@@ -304,11 +333,25 @@ export async function buildSessionConfigOptions(
           (entry as { id?: unknown }).id === 'reasoning_effort',
       ) ?? null)
     : null;
-  const reasoningOption =
-    embeddedReasoning ??
-    (activeEntry && activeEntry._meta?.['isRuntime'] !== true
-      ? null
-      : await buildSessionReasoningEffortOption(config, models.currentModelId));
+  let reasoningOption = embeddedReasoning;
+  if (!reasoningOption) {
+    if (activeModel !== undefined) {
+      if (activeModel) {
+        const configuredEffort = config
+          .getModelProviderManager?.()
+          ?.getModelConfig?.(activeModel)?.reasoning?.effort;
+        reasoningOption = buildReasoningOptionForModel(
+          activeModel,
+          configuredEffort,
+        );
+      }
+    } else if (!activeEntry || activeEntry._meta?.['isRuntime'] === true) {
+      reasoningOption = await buildSessionReasoningEffortOption(
+        config,
+        models.currentModelId,
+      );
+    }
+  }
   if (reasoningOption) {
     options.push(reasoningOption);
   }
@@ -353,8 +396,13 @@ export async function handleSessionContext(
 
   const config = host.getConfig(sessionId);
   const modes = buildSessionModesData(config);
-  const models = await buildSessionModelsData(config);
-  const configOptions = await buildSessionConfigOptions(config, models, modes);
+  const { models, activeModel } = await buildSessionModelsWithActive(config);
+  const configOptions = await buildSessionConfigOptions(
+    config,
+    models,
+    modes,
+    activeModel,
+  );
   const activeEntry = models.availableModels.find(
     (model) => model.modelId === models.currentModelId,
   );
@@ -364,7 +412,9 @@ export async function handleSessionContext(
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     workspaceCwd: host.getWorkspaceCwd(sessionId),
-    canAcceptBackgroundNotifications: config.getSessionPersistence?.() ?? true,
+    // QwenAcpServer does not yet implement qwen/control/session/background_notification;
+    // fail closed so cross-workspace launches do not target an unregistered RPC.
+    canAcceptBackgroundNotifications: false,
     state: {
       _meta: {
         ...(typeof authType === 'string' && authType ? { authType } : {}),

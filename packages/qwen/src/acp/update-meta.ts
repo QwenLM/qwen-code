@@ -111,7 +111,9 @@ export const BUILTIN_TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
   EnterWorktree: 'switch_mode',
   ExitWorktree: 'switch_mode',
   ExitPlanMode: 'switch_mode',
-  EnterPlanMode: 'think',
+  EnterPlanMode: 'switch_mode',
+  enter_plan_mode: 'switch_mode',
+  exit_plan_mode: 'switch_mode',
 };
 
 export function inferToolKind(toolName: string): ToolKind {

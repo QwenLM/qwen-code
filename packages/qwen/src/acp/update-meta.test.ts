@@ -684,6 +684,29 @@ describe('wrapConnectionWithUpdateMeta', () => {
       kind: 'execute',
       _meta: { toolName: 'shell' },
     });
+
+    for (const [idx, toolName] of [
+      'EnterPlanMode',
+      'ExitPlanMode',
+      'enter_plan_mode',
+      'exit_plan_mode',
+    ].entries()) {
+      await connection.sessionUpdate({
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: `plan-${idx}`,
+          status: 'pending',
+          title: toolName,
+          kind: 'other',
+          _meta: { [BRAND_PROTOCOL_NAMESPACE]: { toolName } },
+        },
+      });
+      expect(minimal.updates[2 + idx].update).toMatchObject({
+        kind: 'switch_mode',
+        _meta: { toolName },
+      });
+    }
   });
 
   it('normalizes outbound current_mode_update and config_option_update to daemon mode vocabulary', async () => {
@@ -747,12 +770,41 @@ describe('wrapConnectionWithUpdateMeta', () => {
         currentModeId: 'acceptEdits',
       },
     });
+    await connection.sessionUpdate({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          {
+            type: 'select',
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            currentValue: 'acceptEdits',
+            options: [{ value: 'acceptEdits', name: 'Accept Edits' }],
+          },
+        ],
+      },
+    });
     expect(raw.updates[2]).toEqual({
       sessionId: ID,
       update: {
         sessionUpdate: 'current_mode_update',
         currentModeId: 'plan',
       },
+    });
+    expect(raw.updates[3].update).toMatchObject({
+      sessionUpdate: 'config_option_update',
+      configOptions: [
+        expect.objectContaining({
+          id: 'mode',
+          currentValue: 'plan',
+          options: expect.arrayContaining([
+            expect.objectContaining({ value: 'plan' }),
+            expect.objectContaining({ value: 'auto-edit' }),
+          ]),
+        }),
+      ],
     });
   });
 });
