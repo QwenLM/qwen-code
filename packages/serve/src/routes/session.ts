@@ -105,8 +105,8 @@ import { registerSessionExternalRecordsRoute } from './session-external-records.
 import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
-  MODEL_SWITCH_GUARD_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { parseModelSwitchRequest } from './session-model-request.js';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
 import {
@@ -10072,57 +10072,21 @@ export function registerSessionRoutes(
       'POST /session/:id/model',
       async (req, res, sessionId, runtime) => {
         const body = safeBody(req);
-        const modelId = body['modelId'];
-        const meta = body['_meta'];
-        const metaRecord =
-          meta && typeof meta === 'object' && !Array.isArray(meta)
-            ? (meta as Record<string, unknown>)
-            : undefined;
-        if (
-          metaRecord !== undefined &&
-          'modelAtTurnBoundary' in metaRecord &&
-          typeof metaRecord['modelAtTurnBoundary'] !== 'boolean'
-        ) {
-          res.status(400).json({
-            error: '`_meta.modelAtTurnBoundary` must be a boolean',
-          });
-          return;
-        }
-        const hasCancelPendingModel =
-          metaRecord !== undefined && 'cancelPendingModel' in metaRecord;
-        const cancelPendingModel = metaRecord?.['cancelPendingModel'];
-        const cancelValid =
-          typeof cancelPendingModel === 'string' &&
-          cancelPendingModel.length > 0;
-        if (
-          metaRecord !== undefined &&
-          MODEL_SWITCH_GUARD_META_KEY in metaRecord &&
-          (metaRecord['modelAtTurnBoundary'] === true || hasCancelPendingModel)
-        ) {
-          res.status(400).json({
-            error:
-              '`qwenModelSwitchGuard` cannot be combined with a turn-boundary switch or pending cancellation',
-          });
-          return;
-        }
-        const valid =
-          typeof modelId === 'string' &&
-          (hasCancelPendingModel
-            ? cancelValid && modelId.length === 0
-            : modelId.length > 0);
-        if (!valid) {
-          res.status(400).json({
-            error: hasCancelPendingModel
-              ? '`_meta.cancelPendingModel` must be a non-empty string and requires an empty `modelId`'
-              : '`modelId` is required and must be a non-empty string',
-          });
+        const parsed = parseModelSwitchRequest(body);
+        if (!parsed.ok) {
+          res.status(400).json({ error: parsed.error });
           return;
         }
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
         const response = await runtime.bridge.setSessionModel(
           sessionId,
-          sessionModelRequest(deps.executionSandbox, sessionId, modelId, body),
+          sessionModelRequest(
+            deps.executionSandbox,
+            sessionId,
+            parsed.modelId,
+            body,
+          ),
           clientId !== undefined ? { clientId } : undefined,
         );
         res.status(200).json(response);

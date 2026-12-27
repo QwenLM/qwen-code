@@ -2850,7 +2850,6 @@ export function createDaemonSessionActions({
         });
       }
     },
-
     async setModel(modelId, selection) {
       const session = requireSessionForAction(
         addNotice,
@@ -2926,17 +2925,18 @@ export function createDaemonSessionActions({
             return {
               ...current,
               ...(context
-                ? applyConfigOptions(current, context.state.configOptions ?? [])
-                : { workflowModeStatus: 'unknown' as const }),
-              ...(context
                 ? {
+                    ...applyConfigOptions(
+                      current,
+                      context.state.configOptions ?? [],
+                    ),
                     modelBoundary: readModelBoundary(
                       session.sessionId,
                       context.state['modelBoundary'],
                       current.modelBoundary,
                     ),
                   }
-                : {}),
+                : { workflowModeStatus: 'unknown' as const }),
               currentModel: modelId,
               context: context
                 ? {
@@ -2967,7 +2967,6 @@ export function createDaemonSessionActions({
         );
       }
     },
-
     async setWorkflowMode(requested) {
       const session = requireSessionForAction(
         addNotice,
