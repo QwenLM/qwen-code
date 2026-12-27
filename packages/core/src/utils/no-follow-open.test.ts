@@ -783,7 +783,11 @@ describe('openSyncNoFollowWrite', () => {
     }
   });
 
-  it('leaves a refused exclusive create alone when cleanup lstat reports a conflicting device', async () => {
+  it('handles a refused exclusive create when cleanup lstat reports a conflicting device', async () => {
+    // POSIX: the conflicting device breaks the identity proof, so cleanup
+    // leaves the entry alone. Windows: path/handle device values are
+    // incomparable, the exact inode still proves identity, and cleanup
+    // removes the entry this call created.
     const filePath = join(makeTempDir(), 'created.jsonl');
     mockNoFollowFs((actual) => {
       let lstatCalls = 0;
@@ -817,7 +821,7 @@ describe('openSyncNoFollowWrite', () => {
           writeFallback(filePath, { access: 'write', createExclusive: true }),
         'EIO',
       );
-      expect(existsSync(filePath)).toBe(true);
+      expect(existsSync(filePath)).toBe(process.platform !== 'win32');
     } finally {
       vi.doUnmock('node:fs');
       vi.resetModules();
@@ -1113,7 +1117,11 @@ describe('openNoFollowWrite', () => {
     }
   });
 
-  it('leaves a refused exclusive create alone when cleanup lstat reports a conflicting device', async () => {
+  it('handles a refused exclusive create when cleanup lstat reports a conflicting device', async () => {
+    // POSIX: the conflicting device breaks the identity proof, so cleanup
+    // leaves the entry alone. Windows: path/handle device values are
+    // incomparable, the exact inode still proves identity, and cleanup
+    // removes the entry this call created.
     const filePath = join(makeTempDir(), 'created.jsonl');
     mockNoFollowFs((actual) => {
       let lstatCalls = 0;
@@ -1155,7 +1163,7 @@ describe('openNoFollowWrite', () => {
       await expect(
         writeFallback(filePath, { access: 'write', createExclusive: true }),
       ).rejects.toMatchObject({ code: 'EIO' });
-      expect(existsSync(filePath)).toBe(true);
+      expect(existsSync(filePath)).toBe(process.platform !== 'win32');
     } finally {
       vi.doUnmock('node:fs');
       vi.resetModules();

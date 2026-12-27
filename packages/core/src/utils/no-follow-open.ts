@@ -33,8 +33,11 @@
  * `lstat` while `fstat` on the opened handle reports the volume serial
  * number. Zero therefore means the device half is unavailable on that side,
  * not that the file moved to another device. When both inode numbers are
- * verifiable and equal, that missing device value does not veto the proof;
- * two different non-zero device values still do (#21828).
+ * verifiable and equal, that missing device value does not veto the proof.
+ * On POSIX two different non-zero device values still do (#21828); on
+ * Windows path and handle device values are incomparable altogether (0 on
+ * NTFS, a small non-zero value on ReFS, the volume serial from the handle),
+ * so the exact verifiable inode is the identity proof there.
  *
  * Symlink refusals and identity races are reported as errors with
  * `code: 'ELOOP'` — the same code POSIX `O_NOFOLLOW` produces — so
@@ -135,7 +138,9 @@ function assertSameIdentity(
  *
  * The unlink proceeds only while the path still PROVABLY names the created
  * handle: a regular, single-link entry whose verifiable inode matches
- * `created`, with no conflicting non-zero device value. A path swapped in
+ * `created`, with no conflicting non-zero device value on POSIX (Windows
+ * path/handle device values are incomparable, so the exact inode decides
+ * there). A path swapped in
  * the create→verify window, a symlink, or an entry on an inode-0 volume
  * fails that proof and is left alone — a zero-byte leftover is recoverable,
  * deleting an entry whose identity could not be verified is not.

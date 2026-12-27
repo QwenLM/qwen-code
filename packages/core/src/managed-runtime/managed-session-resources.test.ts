@@ -41,6 +41,32 @@ const lstatDev = vi.hoisted<{ value: number | null }>(() => ({
   value: null,
 }));
 
+// Inode-0 filesystem shape: every path lstat reports ino 0.
+const lstatIno = vi.hoisted<{ value: number | null }>(() => ({
+  value: null,
+}));
+
+// Identity reported by the written pending file's handle stat.
+const handleIdentity = vi.hoisted<{
+  dev: number | null;
+  ino: number | null;
+}>(() => ({ dev: null, ino: null }));
+
+// Identity perturbation applied only to the post-publish lstats (armed by
+// the rename mock), simulating a swap after the checked stats were taken.
+type IdentityPerturbation = { dev?: number; ino?: number };
+const postPublishIdentity = vi.hoisted<{
+  directory: IdentityPerturbation | null;
+  target: IdentityPerturbation | null;
+  armedDirectory: string | null;
+  armedTarget: string | null;
+}>(() => ({
+  directory: null,
+  target: null,
+  armedDirectory: null,
+  armedTarget: null,
+}));
+
 // Simulates a path-based rename resolving inside a swapped directory: the
 // bytes land outside the session tree and no entry appears at `target`.
 const renameRedirect = vi.hoisted<{ directory: string | null }>(() => ({
@@ -82,6 +108,27 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       if (chmodFault.error !== null) {
         handle.chmod = () => Promise.reject(chmodFault.error!);
       }
+      if (
+        args[1] === 'wx' &&
+        (handleIdentity.dev !== null || handleIdentity.ino !== null)
+      ) {
+        const originalStat = handle.stat.bind(handle);
+        handle.stat = (async (...statArgs: Parameters<typeof originalStat>) => {
+          const stats = await originalStat(...statArgs);
+          return Object.assign(
+            Object.create(Object.getPrototypeOf(stats)),
+            stats,
+            {
+              ...(handleIdentity.dev !== null
+                ? { dev: handleIdentity.dev }
+                : {}),
+              ...(handleIdentity.ino !== null
+                ? { ino: handleIdentity.ino }
+                : {}),
+            },
+          );
+        }) as typeof handle.stat;
+      }
       const failure = directorySyncFault.error;
       if (
         failure !== null &&
@@ -112,7 +159,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         await actual.symlink(outside, directory);
         return;
       }
-      return actual.rename(from, to);
+      const result = await actual.rename(from, to);
+      postPublishIdentity.armedTarget = to as string;
+      postPublishIdentity.armedDirectory = path.dirname(to as string);
+      return result;
     },
     chmod: async (...args: Parameters<typeof actual.chmod>) => {
       if (chmodFault.error !== null) throw chmodFault.error;
@@ -127,11 +177,25 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         } as Awaited<ReturnType<typeof actual.lstat>>;
       }
       const stats = await actual.lstat(...args);
-      if (lstatDev.value !== null) {
+      const perturbation =
+        args[0] === postPublishIdentity.armedDirectory
+          ? postPublishIdentity.directory
+          : args[0] === postPublishIdentity.armedTarget
+            ? postPublishIdentity.target
+            : null;
+      if (
+        lstatDev.value !== null ||
+        lstatIno.value !== null ||
+        perturbation !== null
+      ) {
         return Object.assign(
           Object.create(Object.getPrototypeOf(stats)),
           stats,
-          { dev: lstatDev.value },
+          {
+            ...(lstatDev.value !== null ? { dev: lstatDev.value } : {}),
+            ...(lstatIno.value !== null ? { ino: lstatIno.value } : {}),
+            ...perturbation,
+          },
         );
       }
       return stats;
@@ -167,6 +231,13 @@ afterEach(async () => {
   }
   temporaryDirectories.clear();
   lstatDev.value = null;
+  lstatIno.value = null;
+  handleIdentity.dev = null;
+  handleIdentity.ino = null;
+  postPublishIdentity.directory = null;
+  postPublishIdentity.target = null;
+  postPublishIdentity.armedDirectory = null;
+  postPublishIdentity.armedTarget = null;
   renameRedirect.directory = null;
   renameSwap.outside = null;
   directoryOpens.length = 0;
@@ -221,6 +292,70 @@ describe('managed session resource store', () => {
     const content = Buffer.from('windows dev zero publish', 'utf8');
     const ref = await store.publish('managed-input', content);
     lstatDev.value = null;
+    expect(await store.read(ref)).toEqual(content);
+  });
+
+  it('refuses a publish whose kind directory becomes inode-0 after the check', async () => {
+    const { store } = await createStore();
+    // Checked directory has a verifiable inode; the post-publish lstat
+    // reports inode 0, as if swapped onto a FAT/exFAT/SMB volume.
+    postPublishIdentity.directory = { ino: 0 };
+    await expect(
+      store.publish('managed-input', Buffer.from('swapped dir', 'utf8')),
+    ).rejects.toThrow(/was not published inside its session directory/);
+  });
+
+  it('refuses a publish whose entry becomes inode-0 after the write', async () => {
+    const { store } = await createStore();
+    postPublishIdentity.target = { ino: 0 };
+    await expect(
+      store.publish('managed-input', Buffer.from('swapped entry', 'utf8')),
+    ).rejects.toThrow(/was not published inside its session directory/);
+  });
+
+  it('refuses a both-inode-0 publish when the kind directory device conflicts', async () => {
+    const { store } = await createStore();
+    lstatIno.value = 0;
+    lstatDev.value = 111;
+    handleIdentity.ino = 0;
+    handleIdentity.dev = 111;
+    // Path-vs-path: device values are comparable on every platform, so a
+    // different non-zero device refuses even with both inodes unverifiable.
+    postPublishIdentity.directory = { dev: 222 };
+    await expect(
+      store.publish('managed-input', Buffer.from('moved dir', 'utf8')),
+    ).rejects.toThrow(/was not published inside its session directory/);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a both-inode-0 publish when the entry device conflicts on POSIX',
+    async () => {
+      const { store } = await createStore();
+      lstatIno.value = 0;
+      lstatDev.value = 111;
+      handleIdentity.ino = 0;
+      handleIdentity.dev = 111;
+      // Path-vs-handle device values are comparable on POSIX (incomparable
+      // on Windows, where this shape must keep publishing).
+      postPublishIdentity.target = { dev: 222 };
+      await expect(
+        store.publish('managed-input', Buffer.from('moved entry', 'utf8')),
+      ).rejects.toThrow(/was not published inside its session directory/);
+    },
+  );
+
+  it('publishes when both sides report inode 0 on the same device', async () => {
+    const { store } = await createStore();
+    lstatIno.value = 0;
+    lstatDev.value = 111;
+    handleIdentity.ino = 0;
+    handleIdentity.dev = 111;
+    const content = Buffer.from('inode zero publish', 'utf8');
+    const ref = await store.publish('managed-input', content);
+    lstatIno.value = null;
+    lstatDev.value = null;
+    handleIdentity.ino = null;
+    handleIdentity.dev = null;
     expect(await store.read(ref)).toEqual(content);
   });
 
