@@ -1695,7 +1695,7 @@ mod tests {
             r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
         let (url, server) = spawn_mock_daemon_with(
             MockReply::ok(health),
-            MockReply::ok(r#"{"error":"catalog unavailable"}"#),
+            MockReply::ok(r#"{"workspaces":[],"error":"catalog unavailable"}"#),
             "tok",
             2,
         );

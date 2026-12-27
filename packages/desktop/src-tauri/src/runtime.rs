@@ -685,6 +685,14 @@ fn wait_for_listening(
     }
 }
 
+fn build_health_wait_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(HEALTH_REQUEST_TIMEOUT))
+        .max_redirects(0)
+        .build()
+        .into()
+}
+
 fn wait_for_health(
     child: &SharedChild,
     base_url: Url,
@@ -700,10 +708,7 @@ fn wait_for_health(
     let health_url = base_url
         .join("health?deep=true")
         .map_err(|error| format!("Failed to construct runtime health URL: {error}"))?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(HEALTH_REQUEST_TIMEOUT))
-        .build()
-        .into();
+    let agent = build_health_wait_agent();
     while Instant::now() < deadline {
         match startup_child_state(child)? {
             StartupChildState::Running => {}
@@ -834,9 +839,10 @@ fn apply_daemon_env(command: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_failure_output, apply_daemon_env, daemon_path_prepend_entries, merged_daemon_path,
-        parse_listening_url, resolve_workspace, runtime_arguments, stop_runtime_handle,
-        DesktopRuntime, GracefulStopOutcome, RuntimeStopped, SharedChild, FAILURE_OUTPUT_LIMIT,
+        append_failure_output, apply_daemon_env, build_health_wait_agent,
+        daemon_path_prepend_entries, merged_daemon_path, parse_listening_url, resolve_workspace,
+        runtime_arguments, stop_runtime_handle, DesktopRuntime, GracefulStopOutcome,
+        RuntimeStopped, SharedChild, FAILURE_OUTPUT_LIMIT,
     };
     #[cfg(unix)]
     use super::{
@@ -1530,6 +1536,77 @@ mod tests {
         assert_eq!(stop_outcome(false, true), GracefulStopOutcome::NoChild);
         assert_eq!(stop_outcome(true, true), GracefulStopOutcome::Exited);
         assert_eq!(stop_outcome(true, false), GracefulStopOutcome::Unverified);
+    }
+
+    #[test]
+    fn health_wait_agent_does_not_follow_redirects() {
+        use std::io::{ErrorKind, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let steal_listener = TcpListener::bind("127.0.0.1:0").expect("bind steal listener");
+        steal_listener
+            .set_nonblocking(true)
+            .expect("nonblocking steal listener");
+        let steal_url = format!(
+            "http://127.0.0.1:{}/health",
+            steal_listener.local_addr().expect("steal addr").port()
+        );
+        let steal_hits = Arc::new(AtomicUsize::new(0));
+        let steal_stop = Arc::new(AtomicBool::new(false));
+        let steal_hits_thread = Arc::clone(&steal_hits);
+        let steal_stop_thread = Arc::clone(&steal_stop);
+        let steal_handle = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(6);
+            while !steal_stop_thread.load(Ordering::SeqCst) && std::time::Instant::now() < deadline
+            {
+                match steal_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        steal_hits_thread.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}",
+                        );
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect listener");
+        let redirect_port = redirect_listener
+            .local_addr()
+            .expect("redirect addr")
+            .port();
+        let redirect_handle = std::thread::spawn(move || {
+            let (mut stream, _) = redirect_listener.accept().expect("accept health request");
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {steal_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let health_url = format!("http://127.0.0.1:{redirect_port}/health?deep=true");
+        let response = build_health_wait_agent()
+            .get(&health_url)
+            .header("Authorization", "Bearer secret-token")
+            .call()
+            .expect("redirect response is returned without following it");
+        assert_eq!(response.status().as_u16(), 302);
+        redirect_handle.join().expect("redirect server finishes");
+        steal_stop.store(true, Ordering::SeqCst);
+        steal_handle.join().expect("steal server finishes");
+        assert_eq!(
+            steal_hits.load(Ordering::SeqCst),
+            0,
+            "health polling must not contact redirect targets"
+        );
     }
 
     #[cfg(windows)]
