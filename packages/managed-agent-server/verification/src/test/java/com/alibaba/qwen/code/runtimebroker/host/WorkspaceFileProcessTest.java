@@ -265,6 +265,31 @@ class WorkspaceFileProcessTest {
                         assertThat(error.getStatusCode()).isEqualTo(409);
                     });
         }
+        assertThat(WorkspaceFileProcess.gitResult(new HostCommandRunner.Result(0,
+                "{\"protocolVersion\":1,\"ok\":true,\"result\":{\"a\":\"ok\"}}"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8))))
+                .containsEntry("a", "ok");
+        assertThatThrownBy(() -> WorkspaceFileProcess.gitResult(new HostCommandRunner.Result(0,
+                "{\"protocolVersion\":1,\"ok\":true,\"result\":{\"n\":Infinity}}"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8))))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(502);
+                    assertThat(error.getCode()).isEqualTo("workspace_git_unavailable");
+                    assertThat(error.isRetryable()).isTrue();
+                });
+        byte[] prefix = "{\"protocolVersion\":1,\"ok\":true,\"result\":{\"a\":\""
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] suffix = "\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] badUtf8 = new byte[prefix.length + 1 + suffix.length];
+        System.arraycopy(prefix, 0, badUtf8, 0, prefix.length);
+        badUtf8[prefix.length] = (byte) 0xFF;
+        System.arraycopy(suffix, 0, badUtf8, prefix.length + 1, suffix.length);
+        assertThatThrownBy(() -> WorkspaceFileProcess.gitResult(new HostCommandRunner.Result(0, badUtf8)))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(502);
+                    assertThat(error.getCode()).isEqualTo("workspace_git_unavailable");
+                    assertThat(error.isRetryable()).isTrue();
+                });
     }
 
     private static String nodePath() {

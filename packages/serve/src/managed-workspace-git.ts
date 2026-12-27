@@ -99,7 +99,7 @@ async function validDiffPath(
     file = path.join(file, segment);
     const info = await stat(file);
     if (!info || info.isFile()) return true;
-    if (info.isSymbolicLink()) return false;
+    if (!info.isDirectory()) return false;
   }
   return true;
 }
@@ -124,21 +124,72 @@ async function pointer(file: string) {
   }
 }
 
+async function resolvePointer(baseDir: string, rawTarget: string) {
+  requireScope(
+    rawTarget && !rawTarget.includes('\0') && !rawTarget.includes('\\'),
+  );
+  const absolute = rawTarget.startsWith('/');
+  const parts = (absolute ? rawTarget.slice(1) : rawTarget).split('/');
+  let seenNormal = false;
+  for (const part of parts) {
+    requireScope(part && part !== '.');
+    if (part === '..') {
+      requireScope(!absolute && !seenNormal);
+    } else {
+      seenNormal = true;
+    }
+  }
+  const rawPath = absolute ? rawTarget : `${baseDir}/${rawTarget}`;
+  const resolved = path.resolve(baseDir, rawTarget);
+  requireScope((await fs.realpath(rawPath)) === resolved);
+  return resolved;
+}
+
 async function metadataIdentity(common: string, git: string) {
   const hash = createHash('sha256');
+  const hasReftable = Boolean(
+    (await stat(path.join(common, 'reftable')))?.isDirectory(),
+  );
   const directories = new Set([
+    path.join(common, 'objects'),
     path.join(common, 'objects', 'info'),
     path.join(common, 'objects', 'pack'),
-    path.join(common, 'refs', 'heads'),
+    path.join(common, 'refs'),
+    ...(hasReftable ? [] : [path.join(common, 'refs', 'heads')]),
     path.join(common, 'refs', 'tags'),
+    ...(git !== common ? [git] : []),
   ]);
-  const privateRefs = path.join(git, 'refs');
+  const worktreesDir = path.join(common, 'worktrees');
+  const commonIndex = path.join(common, 'index');
+  const commonLogsHead = path.join(common, 'logs', 'HEAD');
   let count = 0;
-  async function visit(file: string, depth: number): Promise<void> {
+
+  function skipSignature(file: string): boolean {
+    if (file === worktreesDir) return true;
+    if (
+      file.startsWith(worktreesDir + path.sep) &&
+      (git === common || (file !== git && !file.startsWith(git + path.sep)))
+    ) {
+      return true;
+    }
+    return git !== common && (file === commonIndex || file === commonLogsHead);
+  }
+
+  async function visit(
+    file: string,
+    depth: number,
+    parent: string,
+    name: string,
+  ): Promise<void> {
     const info = await stat(file);
-    if (!info && git !== common && file === privateRefs) return;
     requireScope(info);
-    hash.update(JSON.stringify([file, signature(info)]));
+    if ((parent === common || parent === git) && /^sharedindex\./i.test(name)) {
+      requireScope(info.isFile());
+      return;
+    }
+    if (!skipSignature(file)) {
+      hash.update(JSON.stringify([file, signature(info)]));
+    }
     if (info.isFile() && depth > 0 && !directories.has(file)) return;
     requireScope(info.isDirectory() && (await fs.realpath(file)) === file);
     if (depth > MAX_METADATA_DEPTH) throw new MetadataLimitError();
@@ -149,13 +200,11 @@ async function metadataIdentity(common: string, git: string) {
       requireScope(!entry.name.includes('\uFFFD'));
       names.push(entry.name);
     }
-    for (const name of names.sort()) {
-      await visit(path.join(file, name), depth + 1);
+    for (const child of names.sort()) {
+      await visit(path.join(file, child), depth + 1, file, child);
     }
   }
-  await visit(path.join(common, 'objects'), 0);
-  await visit(path.join(common, 'refs'), 0);
-  if (git !== common) await visit(privateRefs, 0);
+  await visit(common, 0, '', '');
   return hash.digest('hex');
 }
 
@@ -179,10 +228,10 @@ async function checkout(
   let git = marker;
   let common = marker;
   if (scope) {
-    requireScope(repo === boundary);
+    requireScope(repo === boundary && (await fs.realpath(repo)) === repo);
     const link = await pointer(marker);
     requireScope(link.startsWith('gitdir: '));
-    git = path.resolve(repo, link.slice(8));
+    git = await resolvePointer(repo, link.slice(8));
     common = path.dirname(path.dirname(git));
     const relative = path.relative(root, common).split(path.sep);
     requireScope(
@@ -194,73 +243,36 @@ async function checkout(
         (await fs.realpath(git)) === git,
     );
     requireScope(
-      path.resolve(git, await pointer(path.join(git, 'commondir'))) ===
-        common &&
-        path.resolve(git, await pointer(path.join(git, 'gitdir'))) === marker,
+      (await resolvePointer(
+        git,
+        await pointer(path.join(git, 'commondir')),
+      )) === common &&
+        (await resolvePointer(git, await pointer(path.join(git, 'gitdir')))) ===
+          marker,
     );
   }
   const identity = [repo, git];
   const markerStat = await stat(marker);
   if (scope) {
     if (!markerStat?.isFile()) throw new Error('Invalid checkout');
-    identity.push(signature(markerStat));
+    identity.push(`marker:${signature(markerStat)}`);
   }
-  for (const dir of new Set([git, common])) {
-    const info = await stat(dir);
-    requireScope(
-      info && info.isDirectory() && (await fs.realpath(dir)) === dir,
-    );
-    identity.push(signature(info));
-  }
-  identity.push(await metadataIdentity(common, git));
-  const indexInfo = await stat(path.join(git, 'index'));
-  if (indexInfo) {
-    requireScope(indexInfo.isFile());
-    identity.push(signature(indexInfo));
-  }
-  let topEntries = 0;
-  for (const dir of new Set([git, common])) {
-    for await (const entry of await fs.opendir(dir)) {
-      if (++topEntries > MAX_METADATA_ENTRIES) throw new MetadataLimitError();
-      if (!/^sharedindex\./i.test(entry.name)) continue;
-      requireScope(!entry.name.includes('\uFFFD'));
-      requireScope((await stat(path.join(dir, entry.name)))?.isFile());
-    }
-  }
-  const head = await stat(path.join(git, 'HEAD'));
-  if (!head?.isFile()) throw new Error('Invalid checkout');
-  identity.push(signature(head));
-  requireScope(!(await stat(path.join(common, 'commondir'))));
+  requireScope((await stat(path.join(common, 'objects')))?.isDirectory());
+  requireScope((await stat(path.join(common, 'refs')))?.isDirectory());
+  requireScope((await stat(path.join(git, 'HEAD')))?.isFile());
   for (const name of [
-    'config',
-    'config.worktree',
+    'commondir',
     'objects/info/alternates',
     'objects/info/http-alternates',
   ]) {
-    const info = await stat(path.join(common, name));
-    if (info) {
-      requireScope(name.startsWith('config') && info.isFile());
-      if (name.startsWith('config')) identity.push(signature(info));
-    }
-  }
-  const wtConfig =
-    git !== common ? await stat(path.join(git, 'config.worktree')) : undefined;
-  if (wtConfig) {
-    if (!wtConfig.isFile()) throw new Error('Invalid checkout');
-    identity.push(signature(wtConfig));
+    requireScope(!(await stat(path.join(common, name))));
   }
   if (scope) {
     for (const name of ['commondir', 'gitdir']) {
-      const info = await stat(path.join(git, name));
-      if (!info?.isFile()) throw new Error('Invalid checkout');
-      identity.push(signature(info));
+      requireScope((await stat(path.join(git, name)))?.isFile());
     }
   }
-  const packedRefs = await stat(path.join(common, 'packed-refs'));
-  if (packedRefs) {
-    if (!packedRefs.isFile()) throw new Error('Invalid checkout');
-    identity.push(signature(packedRefs));
-  }
+  identity.push(await metadataIdentity(common, git));
   return { repo, identity: JSON.stringify(identity) };
 }
 
