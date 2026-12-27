@@ -11,7 +11,8 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-const sql = "-- masked ***\nSELECT '***'";
+const sql =
+  "-- masked ***\nSELECT '***', $1 FROM `sales` WHERE qty >= 10 AND qty <> 11";
 function query(id: number, eventId = id) {
   const text =
     'data-result/v1 ' +
@@ -112,7 +113,71 @@ for (const mobile of [false, true]) {
       });
     }
 
+    test('restores the open comparison after a same-session reconnect', async ({
+      page,
+      baseURL,
+    }) => {
+      const daemon = await openSession(page, baseURL!, [query(1), query(2)]);
+      const summary = page.locator('[data-web-shell-result-shelf] summary');
+      await summary.click();
+      await page.getByRole('button', { name: 'Session results' }).click();
+      const shelf = page.getByRole('region', { name: 'Session results' });
+      await shelf
+        .getByRole('button', { name: 'Pin #2 sales', exact: true })
+        .click();
+      await shelf.getByRole('textbox').first().fill('latest');
+      await shelf.getByRole('checkbox').first().check();
+      await shelf.getByRole('checkbox').last().check();
+      const choices = shelf.getByRole('combobox');
+      await choices.nth(0).selectOption('0');
+      await choices.nth(1).selectOption('0');
+      await choices.nth(2).selectOption('1');
+      await expect(shelf.getByRole('status')).toContainText('Changed: 1');
+
+      const { sessionId } = await daemon.sse.waitForConnection();
+      await daemon.sse.error('lost connection');
+      await daemon.sse.waitForConnection(sessionId);
+      await expect(summary).toHaveCount(0);
+      await expect(shelf).toHaveCount(0);
+      await daemon.sendEvent(
+        replayCompleteEvent({ sessionId, replayedCount: 0 }),
+      );
+
+      await expect(summary).toHaveText('Session results · 2');
+      await expect(
+        shelf.getByRole('button', { name: 'Unpin #2 latest', exact: true }),
+      ).toBeVisible();
+      await expect(choices.nth(2)).toHaveValue('1');
+      await expect(shelf.getByRole('status')).toContainText('Changed: 1');
+    });
+
     if (mobile) {
+      test('clears the blocked SQL message when focus returns to the editor', async ({
+        page,
+        baseURL,
+      }) => {
+        await openSession(page, baseURL!, [query(1), query(2)]);
+        const editor = page.locator('textarea[data-web-shell-composer-editor]');
+        await editor.tap();
+        await page.keyboard.insertText('/help');
+        await page.keyboard.press('Escape');
+        await page.locator('[data-web-shell-result-shelf] summary').tap();
+        await page.getByRole('button', { name: /Jump to result #1/ }).tap();
+        await page.getByRole('button', { name: 'SQL', exact: true }).tap();
+        const draft = page.getByRole('button', {
+          name: 'Draft explanation request',
+        });
+        await draft.tap();
+        const warning = page.getByText(
+          'Switch to a message draft to draft a SQL request.',
+        );
+        await expect(warning).toBeVisible();
+        await expect(draft).toBeFocused();
+        await expect(editor).toHaveValue('/help');
+        await editor.tap();
+        await expect(warning).toBeHidden();
+      });
+
       test('keeps history and pin controls clear of active tasks', async ({
         page,
         baseURL,
@@ -138,14 +203,19 @@ for (const mobile of [false, true]) {
         await page.setViewportSize({ width: 360, height: 844 });
         await page.getByRole('button', { name: 'Session results' }).tap();
         await page.screenshot({ path: info.outputPath('tasks.png') });
-        await page.getByRole('button', { name: 'Pin #2 sales' }).tap();
-        const unpin = page.getByRole('button', { name: 'Unpin #2 sales' });
+        const pin = page.getByRole('button', {
+          name: 'Pin #2 sales',
+          exact: true,
+        });
+        await pin.tap();
+        const unpin = page.getByRole('button', {
+          name: 'Unpin #2 sales',
+          exact: true,
+        });
         await expect(unpin).toBeVisible();
         await page.setViewportSize({ width: 640, height: 360 });
         await unpin.tap();
-        await expect(
-          page.getByRole('button', { name: 'Pin #2 sales' }),
-        ).toBeVisible();
+        await expect(pin).toBeVisible();
       });
     }
 

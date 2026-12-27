@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { type Ref, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -22,7 +22,8 @@ interface Props {
     toolName?: string;
   }[];
   onJump: (id: string) => void;
-  onHistoryChange?: (history: boolean) => void;
+  disclosureRef?: Ref<HTMLDetailsElement>;
+  syncing?: boolean;
 }
 
 export function ResultShelf(props: Props) {
@@ -34,8 +35,10 @@ function SessionResults({
   entries,
   onJump,
   initialHistory = false,
-  onHistoryChange,
+  disclosureRef,
+  syncing,
 }: Props) {
+  const [open, setOpen] = useState(false);
   const [history, setHistory] = useState(initialHistory);
   const { language, t } = useI18n();
   const m = shelfMessages[language];
@@ -84,6 +87,8 @@ function SessionResults({
       }),
     [history, items, names, t],
   );
+  // Wait for the complete replay before pruning preferences against live data.
+  if (syncing) return null;
   const keys = new Set(items.map((item) => item.stateKey));
   if (selected.some((key) => !keys.has(key)))
     setSelected(selected.filter((key) => keys.has(key)));
@@ -112,25 +117,20 @@ function SessionResults({
           keys: ['', ''] as [string, string],
           fields: new Map<number, number>(),
         };
-  return (
+  const title = `${history ? m.history : m.title} · ${items.length}`;
+  const content = (
     <section
       aria-label={history ? m.history : m.title}
       className="min-w-0 space-y-3 text-sm tabular-nums [overflow-wrap:anywhere]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold">
-          {history ? m.history : m.title} · {items.length}
-        </h3>
+        <h3 className="font-semibold">{title}</h3>
         {!!items.length && (
           <Button
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => {
-              const next = !history;
-              setHistory(next);
-              onHistoryChange?.(next);
-            }}
+            onClick={() => setHistory(!history)}
           >
             {history ? m.title : m.history}
           </Button>
@@ -252,5 +252,20 @@ function SessionResults({
         />
       )}
     </section>
+  );
+  if (!disclosureRef) return content;
+  return (
+    <details
+      ref={disclosureRef}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      data-web-shell-result-shelf=""
+      className="max-h-[40dvh] min-h-0 scroll-pt-9 overflow-auto border-t border-border bg-background text-foreground"
+    >
+      <summary className="sticky top-0 z-10 cursor-pointer bg-background px-4 py-2 text-sm font-medium">
+        {title}
+      </summary>
+      <div className="px-4 pb-2">{content}</div>
+    </details>
   );
 }

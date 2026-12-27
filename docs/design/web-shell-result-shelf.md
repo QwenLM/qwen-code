@@ -6,7 +6,9 @@
 
 A message and call ID locate an occurrence, not a version of its data. Keep those IDs for navigation and duplicate detection. Scope local preferences and pending jumps to the validated `data-result/v1` value as well. Compare bounded data in a fixed field order so replay and object key order do not reset state. Never put the payload in DOM attributes or persistent storage.
 
-Replacing a selected result removes it from the pair, unmounting the comparison and its field mappings. Do not remount the entire shelf: other selections, names and pins must survive.
+Replacing a selected result removes it from the pair and clears the field mappings. Other selections, names and pins survive.
+
+During same-session replay, hide the shelf, cancel pending jumps and disable SQL draft actions. Once replay completes, restore the open view and keep preferences only for unchanged results in the same workspace and session. Toggling analysis history also preserves the comparison.
 
 ## Reveal boundary
 

@@ -14,10 +14,12 @@ export function AcpResultShelf({
   sessionId,
   messages,
   list,
+  syncing,
 }: {
   sessionId: string;
   messages: readonly Message[];
   list: { readonly current: MessageListHandle | null };
+  syncing?: boolean;
 }) {
   const { language } = useI18n();
   const mode = useTranscriptRenderMode();
@@ -29,17 +31,16 @@ export function AcpResultShelf({
     id: string;
     value: string;
   }>();
-  const [view, setView] = useState({ sessionId, history: true });
-  const history = view.sessionId === sessionId ? view.history : true;
   const loaded = useMemo(
     () =>
+      !syncing &&
       import.meta.env.MODE !== 'transcript' &&
       mode === 'interactive' &&
       !loader &&
       sessionId.trim()
         ? messages
         : [],
-    [loader, messages, mode, sessionId],
+    [loader, messages, mode, sessionId, syncing],
   );
 
   // MessageList searches by call ID first, including nested tools.
@@ -116,48 +117,32 @@ export function AcpResultShelf({
       if (reveal.getVersion() === version) reveal.cancel(callId);
     };
   }, [callId, reveal, jump]);
-  if (!entries.length) {
-    if (view.sessionId !== sessionId || !view.history) {
-      setView({ sessionId, history: true });
-    }
-    return null;
-  }
+  if (!syncing && !entries.length) return null;
   const m = shelfMessages[language];
   return (
-    <details
-      ref={disclosure}
-      key={sessionId}
-      data-web-shell-result-shelf=""
-      className="max-h-[40dvh] min-h-0 scroll-pt-9 overflow-auto border-t border-border bg-background text-foreground"
-    >
-      <summary className="sticky top-0 z-10 cursor-pointer bg-background px-4 py-2 text-sm font-medium">
-        {history ? m.history : m.title} · {entries.length}
-      </summary>
-      <div className="px-4 pb-2">
-        <ResultShelf
-          initialHistory
-          sessionId={sessionId}
-          entries={entries}
-          onHistoryChange={(next) => setView({ sessionId, history: next })}
-          onJump={(id) => {
-            const target = entries.find((entry) => entry.id === id);
-            if (
-              !target ||
-              !list.current?.scrollToMessage(target.messageId, target.callId)
-            ) {
-              requestToast('error', m.unavailable, disclosure.current);
-              return;
-            }
-            setJump({ sessionId, id, value: resultValue(target.result) });
-            if (disclosure.current) {
-              disclosure.current.open = false;
-              disclosure.current
-                .querySelector('summary')
-                ?.focus({ preventScroll: true });
-            }
-          }}
-        />
-      </div>
-    </details>
+    <ResultShelf
+      initialHistory
+      syncing={syncing}
+      disclosureRef={disclosure}
+      sessionId={sessionId}
+      entries={entries}
+      onJump={(id) => {
+        const target = entries.find((entry) => entry.id === id);
+        if (
+          !target ||
+          !list.current?.scrollToMessage(target.messageId, target.callId)
+        ) {
+          requestToast('error', m.unavailable, disclosure.current);
+          return;
+        }
+        setJump({ sessionId, id, value: resultValue(target.result) });
+        if (disclosure.current) {
+          disclosure.current.open = false;
+          disclosure.current
+            .querySelector('summary')
+            ?.focus({ preventScroll: true });
+        }
+      }}
+    />
   );
 }

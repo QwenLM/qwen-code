@@ -118,7 +118,12 @@ export function SqlResultPreview({
               variant="outline"
               size="sm"
               className="h-auto max-w-full py-1 whitespace-normal"
-              onClick={() => onDraft(`${labels[`${action}Prompt`]}\n\n${sql}`)}
+              onClick={(event) => {
+                // WebKit doesn't focus tapped buttons. A blocked draft needs
+                // focus here so leaving the preview clears its status.
+                event.currentTarget.focus({ preventScroll: true });
+                onDraft(`${labels[`${action}Prompt`]}\n\n${sql}`);
+              }}
             >
               {labels[action]}
             </Button>

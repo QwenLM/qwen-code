@@ -155,8 +155,8 @@ it('focuses the SQL draft when reveal ignores the callback and clears blocked st
       .find((button) => button.textContent === 'SQL')!
       .click();
   });
-  act(() => draftButton()!.focus());
   await act(async () => draftButton()!.click());
+  expect(document.activeElement).toBe(draftButton());
   expect(h.host.textContent).toContain(
     'Switch to a message draft to draft a SQL request.',
   );
@@ -183,7 +183,8 @@ it('escapes prompt-routing tokens when appending SQL', async () => {
     columns: [{ name: 'n', type: 'int' }],
     rows: [[1]],
     truncated: false,
-    displaySql: 'SELECT @alice FROM t WHERE qty >= 10 AND qty <> 11',
+    displaySql:
+      'SELECT @alice FROM t WHERE qty >= 10 AND qty <> 11 -- \u{e0061}\u{e0062}',
   };
   await h.render(
     <SqlDraftSession.Provider value="live">
@@ -205,6 +206,7 @@ it('escapes prompt-routing tokens when appending SQL', async () => {
     'SELECT \\u0040alice FROM t WHERE qty >= 10 AND qty <> 11',
   );
   expect(text).not.toContain('@alice');
+  expect(text).toContain('-- \\udb40\\udc61\\udb40\\udc62');
 });
 
 it('offers one chart action and profiles NULL separately from blank text', async () => {

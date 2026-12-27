@@ -8,7 +8,7 @@
 
 ## 输入与决策
 
-仅接收通过现有 ACP 或托管访问及完整性检查并校验过的 `DataResult`。生产者必须在发布前对所有读者做好脱敏。绝不从参数、行或原文推导 SQL。无 `displaySql` 不渲染。展示、复制、草稿统一使用 `sanitizeControlChars` 后的文本，保留制表、换行、注释及掩码，不还原隐藏控制符。软换行开关不改写 SQL。展示 `rows.length`、`truncated`、可选 `totalRows` 和已有的 `source`、`resultId`、`revision` 标签。总数未知就保留未知；v1 不提供耗时、时间戳、引擎和执行结论。
+仅接收通过现有 ACP 或托管访问及完整性检查并校验过的 `DataResult`。生产者必须在发布前对所有读者做好脱敏。绝不从参数、行或原文推导 SQL。无 `displaySql` 不渲染。展示、复制和草稿均使用 `sanitizeControlChars` 处理后的文本。草稿额外转义 `@` 以避免触发提及路由，同时转义剩余的格式字符和 Unicode 行、段分隔符。保留制表符、换行、注释、掩码、SQL 运算符和 `$1` 等参数。软换行开关不改写 SQL。展示 `rows.length`、`truncated`、可选 `totalRows` 和已有的 `source`、`resultId`、`revision` 标签。总数未知就保留未知。v1 不提供耗时、时间戳、引擎和执行结论。
 
 ## 接线
 

@@ -666,15 +666,14 @@ const DaemonSessionTranscriptViewport = forwardRef<
 
   const liveSession =
     !historical &&
-    !loading &&
     !props.loadingTranscript &&
-    !props.catchingUp &&
     sessionId &&
     (!props.mcpAppSessionId || props.mcpAppSessionId === sessionId) &&
     sessionId === props.sourceSessionId &&
     sessionId === viewport.navigation.sessionId
       ? sessionId
       : undefined;
+  const syncing = loading || props.catchingUp;
 
   // Approval centers global navigation against the outer chat wrap instead.
   return (
@@ -769,7 +768,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
               )}
             </div>
           )}
-          <SqlDraftSession.Provider value={liveSession}>
+          <SqlDraftSession.Provider value={syncing ? undefined : liveSession}>
             <TurnCallsProvider
               onOpen={openTurnCalls ? openViewportTurnCalls : undefined}
             >
@@ -847,6 +846,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
             <AcpResultShelf
               key={JSON.stringify([props.workspaceCwd, liveSession])}
               sessionId={liveSession}
+              syncing={syncing}
               messages={messages}
               list={list}
             />

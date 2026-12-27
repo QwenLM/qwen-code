@@ -182,11 +182,16 @@ beforeEach(() => {
   jump.mockClear();
 });
 afterEach(() => act(() => root.unmount()));
-function render(entries = [a, b, c], sessionId = 's') {
+function render(entries = [a, b, c], sessionId = 's', syncing = false) {
   act(() =>
     root.render(
       <I18nProvider language="en">
-        <ResultShelf sessionId={sessionId} entries={entries} onJump={jump} />
+        <ResultShelf
+          sessionId={sessionId}
+          entries={entries}
+          onJump={jump}
+          syncing={syncing}
+        />
       </I18nProvider>,
     ),
   );
@@ -322,6 +327,26 @@ it('keeps equal replays but forgets only the replaced result and its mappings', 
   expect(host.querySelector('select')).toBeNull();
   click(checks()[1]);
   expect(host.querySelector('select')?.value).toBe('');
+});
+
+it('revalidates an open comparison when replay replaces only one result', () => {
+  render([a, b]);
+  rename('keep');
+  click(checks()[0]);
+  click(checks()[1]);
+  select(0, '0');
+  select(1, '1');
+  select(2, '0');
+  render([], 's', true);
+  expect(host.childNodes).toHaveLength(0);
+  render([a, { ...b, result: { ...b.result, rows: [[1, 2, 3]] } }]);
+  expect(host.textContent).toContain('keep');
+  expect([...checks()].map((box) => box.checked)).toEqual([true, false]);
+  click(checks()[1]);
+  expect([...host.querySelectorAll('select')].map((el) => el.value)).toEqual([
+    '',
+    '',
+  ]);
 });
 
 it('drops withdrawn state, switches sessions even with reused IDs and renders an empty state', () => {

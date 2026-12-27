@@ -8,7 +8,7 @@ The [result card](web-shell-analysis-results.md) already wraps and copies SQL bu
 
 ## Input and decisions
 
-Accept only a validated `DataResult` after existing ACP or managed access and completeness checks. Producers must redact for every reader before publication. Never derive SQL from arguments, rows or original output. Without `displaySql` render nothing. Use the same `sanitizeControlChars` text for display, copy and drafts; retain tabs, newlines, comments and masking, not hidden controls. Toggle soft wrap without rewriting SQL. Show `rows.length`, `truncated`, optional `totalRows` and supplied `source`, `resultId`, `revision` as labels only. Unknown totals stay unknown; v1 supplies no duration, timestamp, engine or execution verdict.
+Accept only a validated `DataResult` after existing ACP or managed access and completeness checks. Producers must redact for every reader before publication. Never derive SQL from arguments, rows or original output. Without `displaySql` render nothing. Display, copy and drafts start from the same `sanitizeControlChars` text. Drafts additionally escape `@` to prevent mention routing, along with remaining format characters and Unicode line and paragraph separators. Tabs, newlines, comments, masking, SQL operators and parameters such as `$1` survive. Toggle soft wrap without rewriting SQL. Show `rows.length`, `truncated`, optional `totalRows` and supplied `source`, `resultId`, `revision` as labels only. Unknown totals stay unknown. v1 supplies no duration, timestamp, engine or execution verdict.
 
 ## Wiring
 
