@@ -827,23 +827,25 @@ describe('session transcript reader telemetry sidecar compatibility', () => {
         ),
       ).toBe(true);
 
-      resetSessionTranscriptIndexCacheForTest();
-      const badEvents: NativeTranscriptSelectModeEvent[] = [];
-      setNativeTranscriptSelectModeHookForTest((e) => badEvents.push(e));
-      await expect(
-        reader.readPage(sessionId, {
-          beforeRecordId: 'nonexistent-record-id',
-          limit: 10,
-        }),
-      ).rejects.toThrow(InvalidSessionTranscriptCursorError);
-      expect(badEvents.some((e) => e.op === 'page' && e.mode === 'rust')).toBe(
-        true,
-      );
-      expect(
-        badEvents.some(
-          (e) => e.reason === 'telemetry_sidecar_before_record_id',
-        ),
-      ).toBe(false);
+      for (const badId of ['nonexistent-record-id', 'tel-other-session']) {
+        resetSessionTranscriptIndexCacheForTest();
+        const badEvents: NativeTranscriptSelectModeEvent[] = [];
+        setNativeTranscriptSelectModeHookForTest((e) => badEvents.push(e));
+        await expect(
+          reader.readPage(sessionId, {
+            beforeRecordId: badId,
+            limit: 10,
+          }),
+        ).rejects.toThrow(InvalidSessionTranscriptCursorError);
+        expect(
+          badEvents.some((e) => e.op === 'page' && e.mode === 'rust'),
+        ).toBe(true);
+        expect(
+          badEvents.some(
+            (e) => e.reason === 'telemetry_sidecar_before_record_id',
+          ),
+        ).toBe(false);
+      }
     }
   });
 
