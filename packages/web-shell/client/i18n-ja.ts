@@ -1309,6 +1309,24 @@ ${v.url}`
   'approval.explanationThinking': '思考中…',
   'approval.explanationFailed': '説明に失敗しました',
   'approval.reExplain': 'もう一度説明',
+  'approval.autoMode.external_read':
+    '自動モードでワークスペース外のファイルを読み取るには手動承認が必要です。',
+  'approval.autoMode.external_write':
+    '自動モードでワークスペース外に書き込むには手動承認が必要です。',
+  'approval.autoMode.external_directory':
+    '自動モードでワークスペース外でコマンドを実行するには手動承認が必要です。',
+  'approval.autoMode.safety_check':
+    '自動モードでコミットを書き換えるには手動承認が必要です。',
+  'approval.autoMode.classifier_blocked_retry':
+    '自動モードで以前に同じ操作がブロックされました。手動で確認してください。',
+  'approval.autoMode.consecutive_block': (vars) =>
+    `自動モードでこの操作の連続拒否回数が上限に達しました${vars?.['detail'] ?? ''}。手動で確認してください。`,
+  'approval.autoMode.total_denial': (vars) =>
+    `自動モードでこのセッションの拒否回数が上限に達しました${vars?.['detail'] ?? ''}。手動で確認してください。`,
+  'approval.autoMode.consecutive_unavailable':
+    '自動モードで操作の分類に連続して失敗しました。この操作を手動で確認してください。',
+  'approval.autoMode.classifier_unavailable': (vars) =>
+    `自動モードでこの操作を分類できませんでした${vars?.['detail'] ?? ''}。手動で確認してください。分類器を使わずに続行する場合は、デフォルトモードへの切り替えをお勧めします。`,
   'approval.option.allowOnce': 'はい、1 回のみ許可',
   'approval.option.approvalScopes': '承認オプション',
   'approval.option.allowOnceAndSwitchToDefault':
@@ -2595,6 +2613,7 @@ ${v.url}`
   'prLinks.state.paused': '一時停止中',
   'prLinks.state.closed': 'クローズ済み',
   'prLinks.state.merged': 'マージ済み',
+  'prLinks.state.disabled': '無効',
   'autofixPrWatches.rowKind': '自動修正',
   'autofixPrWatches.empty':
     '/autofix-pr のウォッチはまだありません。セッションで /autofix-pr <PR> を実行すると開始できます。',
@@ -5696,6 +5715,14 @@ ${v?.facts ?? ''}`,
     `設定 ${v?.platform ?? 'チャンネル'}`,
   'channels.status.stopped': '停止済み',
   'channels.status.starting': '起動中',
+  'channels.health.all': 'すべて',
+  'channels.health.filter': '稼働状態で絞り込む',
+  'channels.health.inbound': '最終受信',
+  'channels.health.outbound': '最終送信',
+  'channels.health.poll': '最終ポーリング',
+  'channels.health.none': '一致する送受信またはポーリングの記録はありません',
+  'channels.health.noneTruncated':
+    '最近の記録ウィンドウに一致する送受信またはポーリングの記録はありません',
   'channels.status.connected': '接続済み',
   'channels.status.partial': '部分的に接続',
   'channels.status.error': 'エラー',
@@ -5726,14 +5753,15 @@ ${v?.facts ?? ''}`,
   'channels.action.start': '開始',
   'channels.action.stop': '停止',
   'channels.action.restart': '再起動',
+  'channels.action.restartNamed': (v) => `再起動 ${v?.name ?? 'チャンネル'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Qwen Code の起動時に接続: ${v?.name ?? 'チャンネル'}`,
   'channels.action.retry': '再試行',
   'channels.action.edit': '編集',
   'channels.action.editNamed': (v) => `編集 ${v?.name ?? 'チャンネル'}`,
   'channels.action.moreNamed': (v) => `その他の操作 ${v?.name ?? 'チャンネル'}`,
   'channels.action.delete': '削除',
   'channels.action.deleteNamed': (v) => `削除 ${v?.name ?? 'チャンネル'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `開始 ${v?.['name'] ?? ''} serve で`,
   'channels.delete.title': (v) => `削除 ${v?.name ?? 'チャンネル'}?`,
   'channels.delete.description':
     'チャンネルは停止され、このワークスペースから削除されます。この操作は元に戻せません。',
