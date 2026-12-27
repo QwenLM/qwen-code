@@ -79,6 +79,7 @@ export function useModelDraftLeaveGuard(
       pendingCancelsRef.current = [];
       pendingDisposesRef.current = [];
       discardDeferredRef.current = false;
+      setDiscardDeferred(false);
       setDialogOpen(false);
       for (const action of actions) action();
       return;
@@ -137,6 +138,7 @@ export function useModelDraftLeaveGuard(
     pendingCancelsRef.current = [];
     pendingDisposesRef.current = [];
     discardDeferredRef.current = false;
+    setDiscardDeferred(false);
     hasDirtyRef.current = false;
     discardAll();
     for (const action of actions) action();

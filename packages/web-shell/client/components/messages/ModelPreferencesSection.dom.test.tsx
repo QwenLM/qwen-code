@@ -402,14 +402,10 @@ describe('WorkspaceModelDefaultsBridge', () => {
   it.each([false, true])(
     'defers a discard during an in-flight save until the save settles (failure: %s)',
     async (fails) => {
+      const snapshot = { workspaceWritable: true, models: [chat] };
+      const pending = Promise.withResolvers<typeof snapshot>();
       const onWorkspaceChange = vi.fn();
-      preferencesApi.modelPreferences
-        .mockReset()
-        .mockResolvedValue({ workspaceWritable: true, models: [chat] });
-      const pending = Promise.withResolvers<{
-        workspaceWritable: boolean;
-        models: DaemonModelPreferenceRow[];
-      }>();
+      preferencesApi.modelPreferences.mockReset().mockResolvedValue(snapshot);
       preferencesApi.updateModelPreferences
         .mockReset()
         .mockReturnValueOnce(pending.promise);
@@ -428,37 +424,30 @@ describe('WorkspaceModelDefaultsBridge', () => {
           />
         ),
       });
+      const button = (selector: string) =>
+        container.querySelector<HTMLButtonElement>(selector)!;
       input(
         container.querySelector<HTMLInputElement>(
           '[aria-label="Chat · Context window"]',
         )!,
         '160000',
       );
-      await act(async () =>
-        container
-          .querySelector<HTMLButtonElement>('button[type="submit"]')!
-          .click(),
-      );
+      await act(async () => button('button[type="submit"]').click());
       await choose(
-        container.querySelector<HTMLButtonElement>(
-          'button[aria-label="Workspace selector"]',
-        )!,
+        button('button[aria-label="Workspace selector"]'),
         '/repo/b',
       );
-      await act(async () =>
-        Array.from(
-          document.querySelectorAll<HTMLButtonElement>(
-            '[role="alertdialog"] button',
-          ),
-        )
-          .find((button) => button.textContent === 'Discard changes')!
-          .click(),
-      );
+      const discard = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          '[role="alertdialog"] button',
+        ),
+      ).find((button) => button.textContent === 'Discard changes')!;
+      await act(async () => discard.click());
       expect(document.querySelector('[role="alertdialog"]')).toBeNull();
       expect(onWorkspaceChange).not.toHaveBeenCalled();
       await act(async () => {
         if (fails) pending.reject(new Error('save failed'));
-        else pending.resolve({ workspaceWritable: true, models: [chat] });
+        else pending.resolve(snapshot);
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
       expect(onWorkspaceChange).toHaveBeenCalledExactlyOnceWith('/repo/b');
