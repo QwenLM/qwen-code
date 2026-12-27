@@ -14,9 +14,17 @@ import {
   renderApp,
   flush,
 } from './test/app-fixture';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import { loadSplitSessions, saveSplitSessions } from './utils/splitUrl';
+import {
+  DaemonHttpError,
+  STANDALONE_SESSIONS_CAPABILITY,
+} from '@qwen-code/sdk/daemon';
+import {
+  loadSplitReturnTarget,
+  loadSplitSessions,
+  saveSplitSessions,
+} from './utils/splitUrl';
 
 // Split View exit semantics and pane-to-chat focus, split out of the oversized
 // session-callbacks suite.
@@ -374,5 +382,106 @@ describe('App Split View return semantics', () => {
     await flush();
 
     expect(loadSplitSessions()).toEqual([]);
+  });
+
+  it('notifies onSplitSessionIdsChange with [] when deleting the last uncontrolled split pane', async () => {
+    const onSplitSessionIdsChange = vi.fn();
+    mockConnection.status = 'connected';
+    mockConnection.sessionId = 'session-1';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    const { container } = renderApp({ onSplitSessionIdsChange });
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-split-view"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(loadSplitSessions()).toEqual(['session-1']);
+    onSplitSessionIdsChange.mockClear();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="delete-session"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(loadSplitSessions()).toEqual([]);
+    expect(
+      container.querySelector('[data-testid="split-view-page"]'),
+    ).toBeNull();
+    expect(onSplitSessionIdsChange).toHaveBeenCalledTimes(1);
+    expect(onSplitSessionIdsChange).toHaveBeenCalledWith([]);
+  });
+
+  it('preserves the sessions return target when a pane is deleted during pending split classification', async () => {
+    const pendingResolvers: Array<(err: unknown) => void> = [];
+    mockWorkspace.capabilities = {
+      features: [STANDALONE_SESSIONS_CAPABILITY],
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspace.client.getStandaloneSession.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          pendingResolvers.push(reject);
+        }),
+    );
+
+    const { container } = renderApp();
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(
+      container
+        .querySelector('[data-testid="inline-panel"]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Session Overview');
+
+    const overviewOnSessionsDeleted =
+      testState.latestSessionOverviewProps?.onSessionsDeleted;
+    await act(async () => {
+      testState.latestSessionOverviewProps?.onOpenSplit?.(['s1', 's2']);
+      await Promise.resolve();
+    });
+    // Initial classification for ['s1', 's2'] is still pending.
+    expect(pendingResolvers).toHaveLength(2);
+    expect(
+      container.querySelector('[data-testid="split-view-page"]'),
+    ).toBeNull();
+
+    // Delete s1 while classification is in flight; relaunch for ['s2'] must
+    // preserve 'sessions' as the return target rather than deriving 'chat'.
+    await act(async () => {
+      overviewOnSessionsDeleted?.(['s1']);
+      await Promise.resolve();
+    });
+
+    const notFound = new DaemonHttpError(
+      404,
+      { code: 'standalone_session_not_found' },
+      'not found',
+    );
+    await act(async () => {
+      for (const reject of pendingResolvers) reject(notFound);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(loadSplitSessions()).toEqual(['s2']);
+    expect(loadSplitReturnTarget()).toBe('sessions');
   });
 });

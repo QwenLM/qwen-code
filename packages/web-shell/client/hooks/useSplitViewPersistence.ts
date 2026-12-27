@@ -110,6 +110,7 @@ export interface PruneDeletedSplitViewParams {
   splitClassificationGenerationRef: MutableRefObject<number>;
   splitSessionIdsRef: RefObject<readonly string[]>;
   splitFoldedByShrinkRef: MutableRefObject<boolean>;
+  splitReturnTargetRef: RefObject<SplitReturnTarget>;
   mainViewRef: RefObject<string>;
   onSplitSessionIdsChangeRef: RefObject<
     ((sessionIds: string[]) => void) | undefined
@@ -119,7 +120,10 @@ export interface PruneDeletedSplitViewParams {
   ) => void;
   setSplitViewSettled: (settled: boolean) => void;
   setSplitSessionIds: (sessionIds: string[]) => void;
-  openSplitView: (sessionIds?: readonly string[]) => void;
+  openSplitView: (
+    sessionIds?: readonly string[],
+    explicitReturnTarget?: SplitReturnTarget,
+  ) => void;
   handleSplitExit: () => void;
 }
 
@@ -136,6 +140,7 @@ export function pruneDeletedSplitViewSessions(
     splitClassificationGenerationRef,
     splitSessionIdsRef,
     splitFoldedByShrinkRef,
+    splitReturnTargetRef,
     mainViewRef,
     onSplitSessionIdsChangeRef,
     setPendingSplitPaneIds,
@@ -164,7 +169,7 @@ export function pruneDeletedSplitViewSessions(
     setSplitViewSettled(true);
     if (!externalSplitControlled && remainingPending!.length > 0) {
       relaunchedPending = true;
-      openSplitView(remainingPending);
+      openSplitView(remainingPending, splitReturnTargetRef.current);
     }
   }
   const currentPanes = splitSessionIdsRef.current;
@@ -178,16 +183,19 @@ export function pruneDeletedSplitViewSessions(
   if (!externalSplitControlled) {
     setSplitSessionIds(remaining);
   }
-  if (remaining.length === 0) {
+  const nextIds =
+    externalSplitControlled && remainingPending !== undefined
+      ? remainingPending
+      : remaining;
+  if (nextIds.length === 0) {
     splitFoldedByShrinkRef.current = false;
     if (!relaunchedPending && mainViewRef.current === 'split') {
+      if (!externalSplitControlled) {
+        onSplitSessionIdsChangeRef.current?.([]);
+      }
       handleSplitExit();
       return;
     }
   }
-  onSplitSessionIdsChangeRef.current?.(
-    externalSplitControlled && remainingPending !== undefined
-      ? remainingPending
-      : remaining,
-  );
+  onSplitSessionIdsChangeRef.current?.(nextIds);
 }

@@ -13123,6 +13123,7 @@ export function App({
         splitClassificationGenerationRef,
         splitSessionIdsRef,
         splitFoldedByShrinkRef,
+        splitReturnTargetRef,
         mainViewRef,
         onSplitSessionIdsChangeRef,
         setPendingSplitPaneIds,
