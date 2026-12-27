@@ -703,6 +703,153 @@ describe('ChannelsManagerPage', () => {
     });
   });
 
+  it('falls back to the platform heading when the picker editor workspace is removed', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    card.focus();
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+  });
+
+  it('does not persist IME preedit across a temporary platform unload', async () => {
+    await renderPage('en');
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    const initialCards = container.querySelectorAll(
+      '[data-testid^="channel-platform-"]',
+    ).length;
+    act(() => {
+      input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      setInputValue(input, 'dingding');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(input.value).toBe('dingding');
+    expect(
+      container.querySelectorAll('[data-testid^="channel-platform-"]').length,
+    ).toBe(initialCards);
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(container.querySelector('input[type="search"]')).toBeNull();
+    await renderPage('en');
+    const restored = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    expect(restored.value).toBe('');
+    expect(
+      container.querySelectorAll('[data-testid^="channel-platform-"]').length,
+    ).toBe(initialCards);
+  });
+
+  it('falls back to the configured heading when the editor workspace is removed', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const edit = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find(
+      (button) => button.getAttribute('aria-label') === 'Edit DingTalk Bot',
+    )!;
+    edit.focus();
+    await act(async () => edit.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Edit DingTalk',
+      );
+    });
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
+  });
+
   it('closes the method dialog when navigation is requested', async () => {
     channelState.current.catalog.push(webhookType);
     await renderPage();

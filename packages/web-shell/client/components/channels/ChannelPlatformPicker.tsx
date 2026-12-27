@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PlusIcon, XIcon } from 'lucide-react';
 import type { DaemonChannelTypeDescriptor } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
@@ -56,7 +56,14 @@ export function ChannelPlatformPicker({
   const { language, t } = useI18n();
   const copy = pickerMessages[language];
   const input = useRef<HTMLInputElement>(null);
-  const term = query.trim().toLowerCase();
+  const [displayQuery, setDisplayQuery] = useState(query);
+  const [committedQuery, setCommittedQuery] = useState(query);
+  const composingRef = useRef(false);
+  useEffect(() => {
+    setDisplayQuery(query);
+    setCommittedQuery(query);
+  }, [query]);
+  const term = committedQuery.trim().toLowerCase();
   const matches = platforms.filter((platform) =>
     [
       getPlatformName(platform),
@@ -87,17 +94,37 @@ export function ChannelPlatformPicker({
           ref={input}
           aria-label={copy.search}
           placeholder={copy.search}
-          value={query}
-          onChange={(event) => onQueryChange(event.target.value)}
+          value={displayQuery}
+          onChange={(event) => {
+            const value = event.target.value;
+            setDisplayQuery(value);
+            if (!composingRef.current) {
+              setCommittedQuery(value);
+              onQueryChange(value);
+            }
+          }}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={(event) => {
+            composingRef.current = false;
+            const value = event.currentTarget.value;
+            setDisplayQuery(value);
+            setCommittedQuery(value);
+            onQueryChange(value);
+          }}
           className="[&::-webkit-search-cancel-button]:hidden"
         />
-        {query && (
+        {displayQuery && (
           <Button
             type="button"
             variant="ghost"
             size="icon"
             aria-label={copy.clear}
             onClick={() => {
+              composingRef.current = false;
+              setDisplayQuery('');
+              setCommittedQuery('');
               onQueryChange('');
               input.current?.focus();
             }}

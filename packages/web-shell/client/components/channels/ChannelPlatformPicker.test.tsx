@@ -86,13 +86,17 @@ function render(disabled = false, methods = ding.methods) {
   return select;
 }
 
+function setInputValue(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    'value',
+  )!.set!.call(input, value);
+}
+
 function search(value: string) {
   const input = container.querySelector('input')!;
   act(() => {
-    Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value',
-    )!.set!.call(input, value);
+    setInputValue(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   return input;
@@ -107,6 +111,72 @@ function categoryPlatforms() {
     ),
   ]);
 }
+
+it('keeps the full list during IME composition and filters after commit', () => {
+  render();
+  const full = categoryPlatforms();
+  const input = container.querySelector<HTMLInputElement>('input')!;
+  act(() => {
+    input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+  });
+  act(() => {
+    setInputValue(input, 'dingding');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(input.value).toBe('dingding');
+  expect(categoryPlatforms()).toEqual(full);
+  expect(container.querySelector('[role="status"]')).toBeNull();
+  act(() => {
+    setInputValue(input, '钉钉');
+    input.dispatchEvent(
+      new CompositionEvent('compositionend', { bubbles: true, data: '钉钉' }),
+    );
+  });
+  expect(categoryPlatforms()).toEqual([
+    ['通信与邮件', ['channel-platform-dingtalk']],
+  ]);
+  expect(container.querySelector('[role="status"]')).toBeNull();
+});
+
+it('keeps IME preedit local until committed to the parent', () => {
+  const onQueryChange = vi.fn();
+  act(() =>
+    root.render(
+      <I18nProvider language="zh-CN">
+        <ChannelPlatformPicker
+          platforms={[ding, ...others]}
+          disabled={false}
+          getPlatformName={(p) =>
+            p.type === 'dingtalk' ? '钉钉' : p.displayName
+          }
+          onSelect={vi.fn()}
+          query=""
+          onQueryChange={onQueryChange}
+        />
+      </I18nProvider>,
+    ),
+  );
+  const full = categoryPlatforms();
+  const input = container.querySelector<HTMLInputElement>('input')!;
+  act(() => {
+    input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    setInputValue(input, 'dingding');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(input.value).toBe('dingding');
+  expect(onQueryChange).not.toHaveBeenCalled();
+  expect(categoryPlatforms()).toEqual(full);
+  act(() => {
+    setInputValue(input, '钉钉');
+    input.dispatchEvent(
+      new CompositionEvent('compositionend', { bubbles: true, data: '钉钉' }),
+    );
+  });
+  expect(onQueryChange).toHaveBeenLastCalledWith('钉钉');
+  expect(categoryPlatforms()).toEqual([
+    ['通信与邮件', ['channel-platform-dingtalk']],
+  ]);
+});
 
 it('shows only matching categories and restores all groups and focus on clear', () => {
   render();

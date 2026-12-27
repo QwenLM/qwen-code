@@ -413,21 +413,6 @@ export function ChannelsManagerPage({
   }, [activeWorkspaceCwd]);
 
   useEffect(() => {
-    if (navigationRequest === undefined) return;
-    if (initialWorkspaceCwd !== undefined) {
-      setManagementWorkspaceCwd(initialWorkspaceCwd);
-    }
-    editorReturnTrigger.current = null;
-    editorReturnSource.current = 'platform';
-    pendingEditorFocus.current = false;
-    methodTrigger.current = null;
-    setMethodPlatformType(undefined);
-    setEditor(undefined);
-    setDeleteTarget(undefined);
-    setDeleteError(undefined);
-  }, [initialWorkspaceCwd, navigationRequest]);
-
-  useEffect(() => {
     if (
       managementWorkspaceCwd &&
       !registeredWorkspaces.some(
@@ -441,11 +426,25 @@ export function ChannelsManagerPage({
       !registeredWorkspaces.some((entry) => entry.cwd === editor.workspaceCwd)
     ) {
       editorReturnTrigger.current = null;
-      editorReturnSource.current = 'platform';
-      pendingEditorFocus.current = false;
+      pendingEditorFocus.current = true;
       setEditor(undefined);
     }
   }, [editor, managementWorkspaceCwd, registeredWorkspaces]);
+
+  useEffect(() => {
+    if (navigationRequest === undefined) return;
+    if (initialWorkspaceCwd !== undefined) {
+      setManagementWorkspaceCwd(initialWorkspaceCwd);
+    }
+    editorReturnTrigger.current = null;
+    editorReturnSource.current = 'platform';
+    pendingEditorFocus.current = false;
+    methodTrigger.current = null;
+    setMethodPlatformType(undefined);
+    setEditor(undefined);
+    setDeleteTarget(undefined);
+    setDeleteError(undefined);
+  }, [initialWorkspaceCwd, navigationRequest]);
 
   const manageableTypes = useMemo(
     () => catalog.filter(isChannelPlatformAvailable),
