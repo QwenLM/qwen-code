@@ -354,6 +354,59 @@ describe('assertNoLegacyToolNamesForServe', () => {
       assertNoLegacyToolNamesForServe(workspace),
     ).resolves.toBeUndefined();
   });
+
+  it('reads QWEN_CONFIG_DIR from ~/.qwen/.env and ~/.env even when QWEN_HOME is set, plus trusted workspace .env', async () => {
+    const customQwenHome = path.join(root, 'custom-qwen-home');
+    const legacyConfigDir = path.join(root, 'legacy-config-dir');
+    mkdirSync(customQwenHome, { recursive: true });
+    mkdirSync(legacyConfigDir, { recursive: true });
+    writeFileSync(path.join(customQwenHome, 'settings.json'), '{}');
+    const legacyConfigSettings = path.join(legacyConfigDir, 'settings.json');
+    writeFileSync(legacyConfigSettings, JSON.stringify(LEGACY_HOOK_SETTINGS));
+
+    // Exported QWEN_HOME points to a clean dir, while ~/.qwen/.env sets QWEN_CONFIG_DIR.
+    vi.stubEnv('QWEN_HOME', customQwenHome);
+    writeFileSync(
+      path.join(home, '.qwen', '.env'),
+      `QWEN_CONFIG_DIR='${legacyConfigDir}'\n`,
+    );
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace),
+    ).rejects.toMatchObject({
+      exitCode: 52,
+      message: expect.stringContaining(
+        `user settings (${legacyConfigSettings})`,
+      ),
+    });
+
+    // Also falls back to ~/.env when ~/.qwen/.env does not set QWEN_CONFIG_DIR.
+    rmSync(path.join(home, '.qwen', '.env'));
+    writeFileSync(
+      path.join(home, '.env'),
+      `QWEN_CONFIG_DIR='${legacyConfigDir}'\n`,
+    );
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace),
+    ).rejects.toMatchObject({
+      exitCode: 52,
+      message: expect.stringContaining(
+        `user settings (${legacyConfigSettings})`,
+      ),
+    });
+
+    // Trusted primary workspace .qwen/.env overrides home fallbacks when present.
+    const cleanConfigDir = path.join(root, 'workspace-clean-config');
+    mkdirSync(cleanConfigDir, { recursive: true });
+    writeFileSync(path.join(cleanConfigDir, 'settings.json'), '{}');
+    writeFileSync(
+      path.join(workspace, '.qwen', '.env'),
+      `QWEN_CONFIG_DIR='${cleanConfigDir}'\n`,
+    );
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace),
+    ).resolves.toBeUndefined();
+    expect(process.env['QWEN_CONFIG_DIR']).toBeUndefined();
+  });
 });
 
 describe('mayContainLegacyToolName superset gate', () => {
