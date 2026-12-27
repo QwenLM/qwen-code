@@ -361,7 +361,7 @@ final class AgentExecutionOperations {
 
     boolean settleContextCompression(OperationRecord operation, String owner, String outcome, Long revision, String failureCode) {
         boolean failed = "failed".equals(outcome);
-        boolean withdrawDemand = failed && ("JAVA_DURABLE".equals(operation.admissionStage())
+        boolean withdrawDemand = failed && (!"HARNESS_ACCEPTED".equals(operation.admissionStage())
                 || "hosted_harness_capacity_unavailable".equals(failureCode));
         if (withdrawDemand) {
             storeRows.lockSession(operation.tenantId(), operation.sessionId());
@@ -385,14 +385,14 @@ final class AgentExecutionOperations {
         return settled;
     }
 
-    void retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {
+    boolean retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {
         List<Object> args = new ArrayList<>();
         args.add(retryAt);
         args.addAll(List.of(compressionArguments(operation, owner)));
-        jdbc.update("UPDATE ma_operation SET state = 'PENDING', admission_stage = 'JAVA_DURABLE',"
+        return jdbc.update("UPDATE ma_operation SET state = 'PENDING', admission_stage = 'JAVA_DURABLE',"
                 + " delivery_state = 'BLOCKED', available_at = ?, claim_owner = NULL, claim_until = NULL,"
                 + " gmt_modified = " + ManagedSchemaTime.SQL_NOW + " WHERE" + compressionClaim()
-                + " AND admission_stage IN ('JAVA_DURABLE', 'HARNESS_SUBMITTED')", args.toArray());
+                + " AND admission_stage IN ('JAVA_DURABLE', 'HARNESS_SUBMITTED')", args.toArray()) == 1;
     }
 
     void awaitContextCompression(OperationRecord operation, String owner, boolean acceptanceKnown, String failureCode, long retryAt) {

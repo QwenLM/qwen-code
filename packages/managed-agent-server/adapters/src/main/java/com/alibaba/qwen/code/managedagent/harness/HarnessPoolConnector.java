@@ -16,6 +16,8 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCol
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessPreparationFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -1122,12 +1124,23 @@ public class HarnessPoolConnector implements HarnessConnector {
             try {
                 return call(selected, leaf -> submission.submit());
             } catch (HarnessAttachmentLostFailure lost) {
-                Selected fresh = select(tenant, session, true);
-                var selectedCall = fresh.call();
-                var retry = new QwenHostedHarnessConnector.PoolCall(tenant, session, selectedCall.placement(),
-                        selectedCall.writerToken(), true);
-                Selected target = new Selected(fresh.placement(), fresh.channel(), retry);
-                var prepared = call(target, leaf -> leaf.prepareContextCompression(tenant, session, body));
+                Selected target;
+                ContextCompressionSubmission prepared;
+                try {
+                    Selected fresh = select(tenant, session, true);
+                    var selectedCall = fresh.call();
+                    var retry = new QwenHostedHarnessConnector.PoolCall(tenant, session, selectedCall.placement(),
+                            selectedCall.writerToken(), true);
+                    target = new Selected(fresh.placement(), fresh.channel(), retry);
+                    prepared = call(target, leaf -> leaf.prepareContextCompression(tenant, session, body));
+                } catch (RuntimeException error) {
+                    if (error instanceof HarnessClaimWait
+                            || error instanceof HarnessAttachmentLostFailure
+                            || error instanceof HarnessHttpFailure) {
+                        throw error;
+                    }
+                    throw new HarnessPreparationFailure(error);
+                }
                 return call(target, leaf -> prepared.submit());
             }
         };

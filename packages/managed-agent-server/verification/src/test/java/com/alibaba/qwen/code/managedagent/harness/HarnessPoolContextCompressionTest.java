@@ -4,8 +4,10 @@ import com.alibaba.qwen.code.daemon.HostedHarnessCapabilities;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessPreparationFailure;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcHarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.HarnessContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
@@ -15,8 +17,10 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -58,71 +62,173 @@ class HarnessPoolContextCompressionTest {
     @Test
     void prepareContextCompressionReSelectsAndRetriesPassivelyAfterAttachmentLoss() {
         var placements = placementStore();
-        var channelClient = client("pod-a");
-        String boot = channelClient.capabilities().getBootId();
-        var first = new Placement("tenant", "session", "workspace", "pod-a", boot, 1, "ACTIVE");
-        var second = new Placement("tenant", "session", "workspace", "pod-a", boot, 2, "ACTIVE");
+        var clientA = client("pod-a");
+        var clientB = client("pod-b");
+        String bootA = clientA.capabilities().getBootId();
+        String bootB = clientB.capabilities().getBootId();
+        var first = new Placement("tenant", "session", "workspace", "pod-a", bootA, 1, "ACTIVE");
+        var second = new Placement("tenant", "session", "workspace", "pod-b", bootB, 2, "ACTIVE");
         var calls = new AtomicInteger();
         when(placements.holder("tenant", "session")).thenAnswer(call ->
                 calls.getAndIncrement() == 0 ? new Holder(first, true, true) : new Holder(second, true, true));
 
-        var channelLeaf = leaf();
-        var prepared = new AtomicInteger();
+        var leafA = leaf();
+        var leafB = leaf();
         var body = Map.<String, Object>of("operationId", "op-1", "expectedCompactionRevision", 0);
-        when(channelLeaf.prepareContextCompression("tenant", "session", body)).thenAnswer(call -> {
-            if (prepared.getAndIncrement() == 0) {
-                return (HarnessConnector.ContextCompressionSubmission) () -> {
-                    throw new HarnessAttachmentLostFailure(new RuntimeException("hosted_session_not_found"));
-                };
-            }
-            return (HarnessConnector.ContextCompressionSubmission) () -> Map.of("status", "pending");
+        when(leafA.prepareContextCompression("tenant", "session", body)).thenReturn(() -> {
+            throw new HarnessAttachmentLostFailure(new RuntimeException("hosted_session_not_found"));
         });
+        when(leafB.prepareContextCompression("tenant", "session", body))
+                .thenReturn(() -> Map.of("status", "pending"));
 
         var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
-        when(builder.build()).thenReturn(channelClient);
+        when(builder.build()).thenReturn(clientA, clientB);
         try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
-                var pool = pool(placements, channelLeaf)) {
+                var pool = pool(placements, leafA, leafB)) {
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
             var submission = pool.prepareContextCompression("tenant", "session", body);
             assertThat(submission.submit()).containsEntry("status", "pending");
-            var poolCalls = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
-            verify(channelLeaf, times(4)).withPlacement(poolCalls.capture(), any());
-            assertThat(poolCalls.getAllValues().get(0).recoveringAdmission()).isFalse();
-            assertThat(poolCalls.getAllValues().get(2).recoveringAdmission()).isTrue();
-            assertThat(poolCalls.getAllValues().get(2).placement().getPlacementEpoch()).isEqualTo(2L);
+
+            var callsA = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
+            verify(leafA, times(2)).withPlacement(callsA.capture(), any());
+            assertThat(callsA.getAllValues()).allSatisfy(call -> {
+                assertThat(call.recoveringAdmission()).isFalse();
+                assertThat(call.placement().getInstanceId()).isEqualTo("pod-a");
+                assertThat(call.placement().getBootId()).isEqualTo(bootA);
+                assertThat(call.placement().getPlacementEpoch()).isEqualTo(1L);
+            });
+
+            var callsB = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
+            verify(leafB, times(2)).withPlacement(callsB.capture(), any());
+            assertThat(callsB.getAllValues()).allSatisfy(call -> {
+                assertThat(call.recoveringAdmission()).isTrue();
+                assertThat(call.placement().getInstanceId()).isEqualTo("pod-b");
+                assertThat(call.placement().getBootId()).isEqualTo(bootB);
+                assertThat(call.placement().getPlacementEpoch()).isEqualTo(2L);
+            });
+        }
+    }
+
+    @Test
+    void prepareContextCompressionWrapsRePreparationFailureAsPreExecution() {
+        var placements = placementStore();
+        var clientA = client("pod-a");
+        var clientB = client("pod-b");
+        var first = new Placement("tenant", "session", "workspace", "pod-a",
+                clientA.capabilities().getBootId(), 1, "ACTIVE");
+        var second = new Placement("tenant", "session", "workspace", "pod-b",
+                clientB.capabilities().getBootId(), 2, "ACTIVE");
+        var calls = new AtomicInteger();
+        when(placements.holder("tenant", "session")).thenAnswer(call ->
+                calls.getAndIncrement() == 0 ? new Holder(first, true, true) : new Holder(second, true, true));
+
+        var leafA = leaf();
+        var leafB = leaf();
+        var body = Map.<String, Object>of("operationId", "op-1", "expectedCompactionRevision", 0);
+        when(leafA.prepareContextCompression("tenant", "session", body)).thenReturn(() -> {
+            throw new HarnessAttachmentLostFailure(new RuntimeException("hosted_session_not_found"));
+        });
+        var unsupported = new ManagedAgentException(409, "unsupported_feature", "compression unavailable");
+        when(leafB.prepareContextCompression("tenant", "session", body)).thenThrow(unsupported);
+
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(clientA, clientB);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(placements, leafA, leafB)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            var submission = pool.prepareContextCompression("tenant", "session", body);
+            assertThatThrownBy(submission::submit)
+                    .isInstanceOfSatisfying(HarnessPreparationFailure.class,
+                            wrapped -> assertThat(wrapped.failure()).isSameAs(unsupported));
+        }
+    }
+
+    @Test
+    void prepareContextCompressionPropagatesSecondCodedNotFoundWithoutLooping() {
+        var placements = placementStore();
+        var clientA = client("pod-a");
+        var clientB = client("pod-b");
+        var first = new Placement("tenant", "session", "workspace", "pod-a",
+                clientA.capabilities().getBootId(), 1, "ACTIVE");
+        var second = new Placement("tenant", "session", "workspace", "pod-b",
+                clientB.capabilities().getBootId(), 2, "ACTIVE");
+        var calls = new AtomicInteger();
+        when(placements.holder("tenant", "session")).thenAnswer(call ->
+                calls.getAndIncrement() == 0 ? new Holder(first, true, true) : new Holder(second, true, true));
+
+        var leafA = leaf();
+        var leafB = leaf();
+        var body = Map.<String, Object>of("operationId", "op-1", "expectedCompactionRevision", 0);
+        var submissions = new AtomicInteger();
+        when(leafA.prepareContextCompression("tenant", "session", body)).thenReturn(() -> {
+            submissions.incrementAndGet();
+            throw new HarnessAttachmentLostFailure(new RuntimeException("hosted_session_not_found"));
+        });
+        var secondNotFound = mock(HarnessHttpFailure.class);
+        when(secondNotFound.getStatusCode()).thenReturn(404);
+        when(secondNotFound.getErrorCode()).thenReturn("hosted_session_not_found");
+        when(leafB.prepareContextCompression("tenant", "session", body)).thenReturn(() -> {
+            submissions.incrementAndGet();
+            throw secondNotFound;
+        });
+
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(clientA, clientB);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(placements, leafA, leafB)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            var submission = pool.prepareContextCompression("tenant", "session", body);
+            assertThatThrownBy(submission::submit).isSameAs(secondNotFound);
+            assertThat(submissions).hasValue(2);
         }
     }
 
     @Test
     void readContextCompressionReSelectsAfterAttachmentLoss() {
         var placements = placementStore();
-        var channelClient = client("pod-a");
-        String boot = channelClient.capabilities().getBootId();
-        var placement = new Placement("tenant", "session", "workspace", "pod-a", boot, 1, "ACTIVE");
-        when(placements.holder("tenant", "session")).thenReturn(new Holder(placement, true, true));
+        var clientA = client("pod-a");
+        var clientB = client("pod-b");
+        String bootA = clientA.capabilities().getBootId();
+        String bootB = clientB.capabilities().getBootId();
+        var first = new Placement("tenant", "session", "workspace", "pod-a", bootA, 1, "ACTIVE");
+        var second = new Placement("tenant", "session", "workspace", "pod-b", bootB, 2, "ACTIVE");
+        var calls = new AtomicInteger();
+        when(placements.holder("tenant", "session")).thenAnswer(call ->
+                calls.getAndIncrement() == 0 ? new Holder(first, true, true) : new Holder(second, true, true));
 
-        var channelLeaf = leaf();
-        var reads = new AtomicInteger();
-        when(channelLeaf.readContextCompression("tenant", "session", "op-1")).thenAnswer(call -> {
-            if (reads.getAndIncrement() == 0) {
-                throw new HarnessAttachmentLostFailure(new RuntimeException("hosted_session_not_found"));
-            }
-            return Map.of("operationId", "op-1", "status", "running");
-        });
+        var leafA = leaf();
+        var leafB = leaf();
+        when(leafA.readContextCompression("tenant", "session", "op-1"))
+                .thenThrow(new HarnessAttachmentLostFailure(new RuntimeException("hosted_session_not_found")));
+        when(leafB.readContextCompression("tenant", "session", "op-1"))
+                .thenReturn(Map.of("operationId", "op-1", "status", "running"));
 
         var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
-        when(builder.build()).thenReturn(channelClient);
+        when(builder.build()).thenReturn(clientA, clientB);
         try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
-                var pool = pool(placements, channelLeaf)) {
+                var pool = pool(placements, leafA, leafB)) {
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
             assertThat(pool.readContextCompression("tenant", "session", "op-1")).containsEntry("status", "running");
-            verify(channelLeaf, times(2)).readContextCompression("tenant", "session", "op-1");
+            var callA = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
+            verify(leafA).withPlacement(callA.capture(), any());
+            assertThat(callA.getValue().recoveringAdmission()).isFalse();
+            assertThat(callA.getValue().placement().getPlacementEpoch()).isEqualTo(1L);
+
+            var callB = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
+            verify(leafB).withPlacement(callB.capture(), any());
+            assertThat(callB.getValue().recoveringAdmission()).isTrue();
+            assertThat(callB.getValue().placement().getInstanceId()).isEqualTo("pod-b");
+            assertThat(callB.getValue().placement().getPlacementEpoch()).isEqualTo(2L);
         }
     }
 
-    private static HarnessPoolConnector pool(JdbcHarnessPlacementStore placements, QwenHostedHarnessConnector leaf) {
-        return new HarnessPoolConnector(settings(), placements, mock(HarnessRequestStore.class), () -> leaf, null,
-                false);
+    private static HarnessPoolConnector pool(JdbcHarnessPlacementStore placements,
+            QwenHostedHarnessConnector... leaves) {
+        Queue<QwenHostedHarnessConnector> queue = new ArrayDeque<>();
+        queue.add(leaf()); // HarnessPoolConnector consumes one leaf up front for sessionProfiles.
+        queue.addAll(List.of(leaves));
+        return new HarnessPoolConnector(settings(), placements, mock(HarnessRequestStore.class),
+                () -> queue.size() > 1 ? queue.remove() : queue.peek(), null, false);
     }
 
     private static QwenHostedHarnessConnector leaf() {

@@ -2,17 +2,21 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WakeStamp;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.session.ContextCompressionCoordinator;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -40,6 +44,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -47,6 +52,11 @@ import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class ManagedContextCompressionOperationTest {
     protected ManagedSchemaJdbcTemplate jdbc;
@@ -390,6 +400,35 @@ class ManagedContextCompressionOperationTest {
         jdbc.update("UPDATE ma_session_head SET phase = 'OPEN' WHERE tenant_id = 'tenant' AND session_id = ?",
                 session);
 
+        jdbc.update("UPDATE ma_session_head SET recovery_status = 'RECOVERY_BLOCKED'"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        assertThatThrownBy(() -> admit("resident-recovery-blocked", "resident-recovery-blocked", 0, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("session_context_busy"));
+        jdbc.update("UPDATE ma_session_head SET recovery_status = 'READY'"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", session);
+
+        jdbc.update(
+                "INSERT INTO ma_runtime_session (scope_id, runtime_session_id, tenant_id, workspace_id,"
+                        + " workspace_generation, canonical_cwd, capability_digest, isolation_class,"
+                        + " harness_session_id, turn_kind, binding_id, runtime_generation, session_state,"
+                        + " record_version, last_active_at) VALUES (?, 'rt-active-shell', 'tenant', 'workspace',"
+                        + " ?, '.', ?, 'standard', ?, 'terminal', 'binding-1', 1, 'RELEASED', 1, 0)",
+                "scope-active-shell".getBytes(StandardCharsets.UTF_8), "1".getBytes(StandardCharsets.UTF_8),
+                "cap".getBytes(StandardCharsets.UTF_8), session);
+        jdbc.update(
+                "INSERT INTO ma_tool_execution (execution_call_id, idempotency_key, binding_id,"
+                        + " runtime_generation, harness_session_id, runtime_session_id, turn_id, tool_call_id,"
+                        + " request_digest, reference_json, execution_state, last_sequence, is_cancel_requested,"
+                        + " dispatch_generation, record_version) VALUES ('call-active-shell', 'idem-active-shell',"
+                        + " 'binding-1', 1, ?, 'rt-active-shell', 'turn-1', 'cmd-active-1', 'sha256:digest', '{}',"
+                        + " 'PREPARED', 0, 0, 0, 0)", session);
+        assertThatThrownBy(() -> admit("resident-user-shell", "resident-user-shell", 0, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("session_context_busy"));
+        jdbc.update("DELETE FROM ma_tool_execution WHERE execution_call_id = 'call-active-shell'");
+        jdbc.update("DELETE FROM ma_runtime_session WHERE runtime_session_id = 'rt-active-shell'");
+
         var admitted = admit("resident-ok", "resident-ok", 0, true);
         assertThat(admitted.operation().state()).isEqualTo("PENDING");
     }
@@ -405,7 +444,8 @@ class ManagedContextCompressionOperationTest {
             "wake-pending-stamped",
             "lagging-wake-projection",
             "stale-wake-seal",
-            "parked-prompt",
+            "parked-prompt-id",
+            "parked-until",
             "parked-approval-revision",
             "parked-owner",
             "retained-runtime",
@@ -415,6 +455,7 @@ class ManagedContextCompressionOperationTest {
             "unsettled-child-run",
             "unsettled-monitor-run",
             "unsettled-hook",
+            "unsettled-history-maintenance",
             "owed-cleanup",
             "queued-user-message",
             "claimed-user-message",
@@ -423,12 +464,16 @@ class ManagedContextCompressionOperationTest {
             "recovery-blocked-turn",
             "decidable-action",
             "missing-head-after-attach",
+            "missing-head-after-epoch",
             "closed"
     })
     void unsafeOrBusySealedSessionRefusesCompressionFailClosed(String shape) {
         if ("missing-head-after-attach".equals(shape)) {
             jdbc.update("UPDATE ma_session SET harness_boot_id = 'boot-old' WHERE tenant_id = 'tenant' AND session_id = ?",
                     session);
+        } else if ("missing-head-after-epoch".equals(shape)) {
+            jdbc.update("UPDATE ma_session SET harness_event_epoch = 'epoch-old'"
+                    + " WHERE tenant_id = 'tenant' AND session_id = ?", session);
         } else {
             String token = "writer-token-" + shape + "-0123456789abcdef";
             sealCleanIdleSuspension(token, !"wake-pending-unstamped".equals(shape),
@@ -462,10 +507,12 @@ class ManagedContextCompressionOperationTest {
             case "stale-wake-seal" -> jdbc.update(
                     "UPDATE ma_session_head SET wake_seal_revision = 0 WHERE tenant_id = 'tenant' AND session_id = ?",
                     session);
-            case "parked-prompt" -> jdbc.update(
-                    "UPDATE ma_session_head SET wake_seal_parked_prompt_id = 'prompt-1',"
-                            + " wake_seal_parked_until = 9999999999999 WHERE tenant_id = 'tenant' AND session_id = ?",
-                    session);
+            case "parked-prompt-id" -> jdbc.update(
+                    "UPDATE ma_session_head SET wake_seal_parked_prompt_id = 'prompt-1'"
+                            + " WHERE tenant_id = 'tenant' AND session_id = ?", session);
+            case "parked-until" -> jdbc.update(
+                    "UPDATE ma_session_head SET wake_seal_parked_until = 9999999999999"
+                            + " WHERE tenant_id = 'tenant' AND session_id = ?", session);
             case "parked-approval-revision" -> jdbc.update(
                     "UPDATE ma_session_head SET wake_seal_parked_approval_revision = 1"
                             + " WHERE tenant_id = 'tenant' AND session_id = ?", session);
@@ -525,6 +572,11 @@ class ManagedContextCompressionOperationTest {
                             + " record_resource_id, gmt_create, record_kind)"
                             + " VALUES ('tenant', 'workspace', ?, 'hook_execution', 'hook-1', 1, 'res-hook', 1, 'DOMAIN')",
                     session);
+            case "unsettled-history-maintenance" -> jdbc.update(
+                    "INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain, record_id, revision,"
+                            + " record_resource_id, gmt_create, record_kind)"
+                            + " VALUES ('tenant', 'workspace', ?, 'history_maintenance', 'hm-1', 1, 'res-hm', 1, 'DOMAIN')",
+                    session);
             case "owed-cleanup" -> {
                 jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind,"
                                 + " schema_version, byte_length, sha256, storage_kind, state, gmt_create, last_verified_at)"
@@ -559,8 +611,8 @@ class ManagedContextCompressionOperationTest {
                             + " record_kind, state, action_id, action_version, options_json)"
                             + " VALUES ('tenant', ?, 'action', 'action-1', 1, 1, 'ACTION', 'requested', 'action-1', 1, ?)",
                     session, "{\"expiresAt\":" + (System.currentTimeMillis() + 100_000) + "}");
-            case "missing-head-after-attach" -> {
-                // Already set harness_boot_id without a head.
+            case "missing-head-after-attach", "missing-head-after-epoch" -> {
+                // Already populated harness_boot_id or harness_event_epoch without a head.
             }
             case "closed" -> jdbc.update(
                     "UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = 'tenant' AND session_id = ?", session);
@@ -585,9 +637,14 @@ class ManagedContextCompressionOperationTest {
         String id = admit("capacity-fail", "capacity-fail", 0, true).operation().operationId();
         var claimed = tx(() -> store.claimContextCompression("tenant", session, id, "owner", Duration.ofMinutes(1)))
                 .orElseThrow();
+        // A stale claim that fails to settle must leave claim demand intact.
+        assertThat(tx(() -> store.settleContextCompression(claimed, "other-owner", "failed", null,
+                "hosted_harness_capacity_unavailable"))).isFalse();
+        assertThat(jdbc.queryForObject("SELECT harness_claim_requested_at FROM ma_session"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", Long.class, session)).isEqualTo(12345L);
+
         assertThat(tx(() -> store.settleContextCompression(claimed, "owner", "failed", null,
                 "hosted_harness_capacity_unavailable"))).isTrue();
-
         assertThat(store.findOperation("tenant", session, id).orElseThrow().state()).isEqualTo("FAILED");
         assertThat(store.findOperation("tenant", session, id).orElseThrow().failureCode())
                 .isEqualTo("hosted_harness_capacity_unavailable");
@@ -595,9 +652,76 @@ class ManagedContextCompressionOperationTest {
                 + " WHERE tenant_id = 'tenant' AND session_id = ?", Long.class, session)).isNull();
         assertThat(store.contextCompressionState("tenant", session).operationId()).isNull();
 
+        // Settling capacity failure from HARNESS_SUBMITTED also withdraws demand and frees admission.
+        jdbc.update("UPDATE ma_session SET harness_claim_requested_at = 67890"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        String submittedId = admit("capacity-submitted", "capacity-submitted", 0, true).operation().operationId();
+        var submittedClaim = tx(() -> store.claimContextCompression("tenant", session, submittedId,
+                "owner", Duration.ofMinutes(1))).orElseThrow();
+        assertThat(tx(() -> store.markContextCompressionSubmitted(submittedClaim, "owner"))).isTrue();
+        var refreshedSubmitted = store.findOperation("tenant", session, submittedId).orElseThrow();
+        assertThat(refreshedSubmitted.admissionStage()).isEqualTo("HARNESS_SUBMITTED");
+        assertThat(tx(() -> store.settleContextCompression(refreshedSubmitted, "owner", "failed", null,
+                "hosted_harness_capacity_unavailable"))).isTrue();
+        assertThat(jdbc.queryForObject("SELECT harness_claim_requested_at FROM ma_session"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", Long.class, session)).isNull();
+
         // A fresh request succeeds once capacity returns.
         var retried = admit("capacity-retry", "capacity-retry", 0, true);
         assertThat(retried.operation().state()).isEqualTo("PENDING");
+    }
+
+    @Test
+    void retryContextCompressionPreparationResetsSubmittedStageAndIgnoresConfirmed() {
+        String id = admit("retry-stage", "retry-stage", 0, true).operation().operationId();
+        var claimed = tx(() -> store.claimContextCompression("tenant", session, id, "owner", Duration.ofMinutes(1)))
+                .orElseThrow();
+        assertThat(tx(() -> store.markContextCompressionSubmitted(claimed, "owner"))).isTrue();
+        assertThat(tx(() -> store.retryContextCompressionPreparation(claimed, "owner", 0L))).isTrue();
+
+        var reset = store.findOperation("tenant", session, id).orElseThrow();
+        assertThat(reset.state()).isEqualTo("PENDING");
+        assertThat(reset.admissionStage()).isEqualTo("JAVA_DURABLE");
+        assertThat(reset.leaseOwner()).isNull();
+
+        var confirmedClaim = tx(() -> store.claimContextCompression("tenant", session, id, "owner",
+                Duration.ofMinutes(1))).orElseThrow();
+        assertThat(tx(() -> store.markContextCompressionSubmitted(confirmedClaim, "owner"))).isTrue();
+        assertThat(tx(() -> store.settleContextCompression(confirmedClaim, "owner", "noop", null, null))).isTrue();
+        assertThat(tx(() -> store.retryContextCompressionPreparation(confirmedClaim, "owner", 0L))).isFalse();
+
+        var confirmed = store.findOperation("tenant", session, id).orElseThrow();
+        assertThat(confirmed.state()).isEqualTo("COMPLETED");
+        assertThat(confirmed.admissionStage()).isEqualTo("HARNESS_CONFIRMED");
+    }
+
+    @Test
+    void expiredClaimOnSubmittedPreExecutionWaitRecoversViaReclaimInsteadOfStranding() {
+        String id = admit("lease-expire", "lease-expire", 0, true).operation().operationId();
+        var records = new JdbcManagedExtensionRecordStore(jdbc, store);
+        var harness = mock(HarnessConnector.class);
+        when(harness.prepareContextCompression(eq("tenant"), eq(session), any()))
+                .thenReturn(() -> {
+                    jdbc.update("UPDATE ma_operation SET claim_until = 1 WHERE tenant_id = 'tenant'"
+                            + " AND session_id = ? AND operation_id = ?", session, id);
+                    throw new HarnessAttachmentLostFailure(new RuntimeException("404"));
+                });
+        var executor = mock(ExecutorService.class);
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(0).run();
+            return null;
+        }).when(executor).execute(any());
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setClaimDeadline(Duration.ofSeconds(60));
+        var coordinator = new ContextCompressionCoordinator(
+                store, records, harness, executor, Clock.systemUTC(), properties);
+
+        coordinator.dispatch("tenant", session, id);
+
+        var recovered = store.findOperation("tenant", session, id).orElseThrow();
+        assertThat(recovered.state()).isEqualTo("PENDING");
+        assertThat(recovered.admissionStage()).isEqualTo("JAVA_DURABLE");
+        assertThat(recovered.failureCode()).isNull();
     }
 
     protected void sealCleanIdleSuspension(String token, boolean wakeStamped, boolean wakePending) {
@@ -611,6 +735,21 @@ class ManagedContextCompressionOperationTest {
                 + " revision, record_resource_id, gmt_create, settled_at, first_sequence, record_kind)"
                 + " VALUES ('tenant', 'workspace', ?, 'hosted_context_compaction', 'latest', 0, 'res-empty', 1, 1, 0, 'DOMAIN')",
                 session);
+        // Seed excluded-state rows that real idle sessions retain so admit assertions pin the SQL filters.
+        jdbc.update("INSERT INTO ma_runtime_session (scope_id, runtime_session_id, tenant_id, workspace_id,"
+                + " workspace_generation, canonical_cwd, capability_digest, isolation_class,"
+                + " harness_session_id, turn_kind, binding_id, runtime_generation, session_state,"
+                + " record_version, last_active_at) VALUES (?, 'rt-released', 'tenant', 'workspace',"
+                + " ?, '.', ?, 'standard', ?, 'shell', 'binding-released', 1, 'RELEASED', 1, 0)",
+                "scope-released".getBytes(StandardCharsets.UTF_8), "1".getBytes(StandardCharsets.UTF_8),
+                "cap".getBytes(StandardCharsets.UTF_8), session);
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                + " actor_id, input_json, state) VALUES ('tenant', ?, 'msg-consumed', 99, 1, 'operator', '[]', 'consumed')",
+                session);
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, session_id, domain, record_id, revision, gmt_create,"
+                + " record_kind, state, action_id, action_version, options_json)"
+                + " VALUES ('tenant', ?, 'action', 'action-expired', 1, 1, 'ACTION', 'requested', 'action-expired', 1, ?)",
+                session, "{\"expiresAt\":1}");
         WakeStamp wake = wakeStamped ? new WakeStamp(1, wakePending, 0, false, null) : null;
         tx(() -> privateStore.sealWriter("tenant", session, token,
                 new SealWriterRequest("workspace", "writer-1", grant.writerGeneration(), wake)));

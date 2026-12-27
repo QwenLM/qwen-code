@@ -4,10 +4,12 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
+import com.alibaba.qwen.code.managedagent.contracts.session.HarnessConflictCodes;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessPreparationFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -22,22 +24,18 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.function.Predicate;
 
 /** A submitted compression is reconciled from its native record, never blindly sent again. */
 @Component
 public class ContextCompressionCoordinator {
     private static final Logger LOG = LoggerFactory.getLogger(ContextCompressionCoordinator.class);
     private static final long RETRY_DELAY_MILLIS = 1_000L;
-    private static final Set<String> POOL_WAIT_CODES = Set.of(
-            "harness_owner_still_live", "harness_placement_changed",
-            "harness_placement_quiescing", "harness_placement_released");
-    private static final Set<String> PRE_EXECUTION_WAIT_409_CODES = Set.of(
-            "hosted_harness_quiescing", "hosted_session_suspending", "hosted_session_closing",
-            "managed_session_writer_conflict", "managed_session_writer_boot_lapsed");
 
     private final SessionLifecycleStore store;
     private final ManagedExtensionRecordStore records;
@@ -60,7 +58,8 @@ public class ContextCompressionCoordinator {
         this.clock = clock;
         this.lease = properties.getDispatch().getLeaseDuration();
         Duration configuredDeadline = properties.getHarness().getClaimDeadline();
-        this.claimDeadline = configuredDeadline == null ? Duration.ofSeconds(120) : configuredDeadline;
+        this.claimDeadline = configuredDeadline == null
+                ? ManagedAgentSettings.Harness.DEFAULT_CLAIM_DEADLINE : configuredDeadline;
         if (claimDeadline.isNegative() || claimDeadline.isZero()) {
             throw new IllegalStateException("Hosted Harness claim deadline must be positive");
         }
@@ -109,39 +108,45 @@ public class ContextCompressionCoordinator {
             }
         } catch (RuntimeException error) {
             if (evidence == null && evidence(operation) == null) {
+                if (error instanceof HarnessPreparationFailure preparation) {
+                    error = preparation.failure();
+                    submitted = false;
+                }
                 if (isPreExecutionWait(error)) {
                     long remaining = claimWaitLeft(operation, error);
                     if (remaining <= 0) {
                         LOG.warn("Context compression found no Hosted Harness capacity in time"
                                 + " tenant={} session={} operation={}", tenantId, sessionId, operationId);
-                        store.settleContextCompression(operation, owner, "failed", null,
-                                "hosted_harness_capacity_unavailable");
+                        operation = settlePreExecutionFailure(operation, "hosted_harness_capacity_unavailable");
                     } else {
-                        store.retryContextCompressionPreparation(operation, owner,
+                        operation = retryPreparation(operation,
                                 clock.millis() + Math.max(1L, Math.min(RETRY_DELAY_MILLIS, remaining)));
                     }
-                    return;
-                }
-                if (error instanceof HarnessHttpFailure refusal
+                    if (operation == null) {
+                        return;
+                    }
+                } else if (error instanceof HarnessHttpFailure refusal
                         && refusal.getStatusCode() >= 400 && refusal.getStatusCode() < 500) {
-                    store.settleContextCompression(operation, owner, "failed", null,
+                    operation = settlePreExecutionFailure(operation,
                             refusal.getErrorCode() == null ? "context_compression_refused" : refusal.getErrorCode());
-                    return;
-                }
-                if (!submitted) {
+                    if (operation == null) {
+                        return;
+                    }
+                } else if (!submitted) {
                     if (error instanceof ManagedAgentException refusal) {
-                        store.settleContextCompression(operation, owner, "failed", null, refusal.getCode());
+                        operation = settlePreExecutionFailure(operation, refusal.getCode());
                     } else if (error instanceof HostedHarnessRecoveryDeclinedException) {
-                        store.settleContextCompression(operation, owner, "failed", null,
+                        operation = settlePreExecutionFailure(operation,
                                 HostedHarnessRecoveryDeclinedException.CODE);
                     } else if (operation.createdAt() > 0
                             && clock.millis() - operation.createdAt() >= claimDeadline.toMillis()) {
-                        store.settleContextCompression(operation, owner, "failed", null,
-                                "context_compression_unavailable");
+                        operation = settlePreExecutionFailure(operation, "context_compression_unavailable");
                     } else {
-                        store.retryContextCompressionPreparation(operation, owner, clock.millis() + RETRY_DELAY_MILLIS);
+                        operation = retryPreparation(operation, clock.millis() + RETRY_DELAY_MILLIS);
                     }
-                    return;
+                    if (operation == null) {
+                        return;
+                    }
                 }
             }
             LOG.debug("Context compression waits for durable evidence tenant={} session={} operation={} failure={}",
@@ -163,16 +168,56 @@ public class ContextCompressionCoordinator {
         store.awaitContextCompression(operation, owner, evidence != null, blocked, clock.millis() + RETRY_DELAY_MILLIS);
     }
 
+    private OperationRecord retryPreparation(OperationRecord operation, long retryAt) {
+        if (store.retryContextCompressionPreparation(operation, owner, retryAt)) {
+            return null;
+        }
+        return reclaimAndHandle(operation, reclaimed ->
+                store.retryContextCompressionPreparation(reclaimed, owner, retryAt));
+    }
+
+    private OperationRecord settlePreExecutionFailure(OperationRecord operation, String failureCode) {
+        if (store.settleContextCompression(operation, owner, "failed", null, failureCode)) {
+            return null;
+        }
+        return reclaimAndHandle(operation, reclaimed ->
+                store.settleContextCompression(reclaimed, owner, "failed", null, failureCode));
+    }
+
+    private OperationRecord reclaimAndHandle(OperationRecord operation, Predicate<OperationRecord> action) {
+        Optional<OperationRecord> reclaimed = store.claimContextCompression(
+                operation.tenantId(), operation.sessionId(), operation.operationId(), owner, lease);
+        if (reclaimed.isEmpty()) {
+            return null;
+        }
+        OperationRecord current = reclaimed.get();
+        if (current.claimGeneration() <= operation.claimGeneration()) {
+            return null;
+        }
+        if (evidence(current) != null) {
+            return current;
+        }
+        if ("JAVA_DURABLE".equals(current.admissionStage())
+                || "HARNESS_SUBMITTED".equals(current.admissionStage())) {
+            action.test(current);
+        }
+        return null;
+    }
+
     private static boolean isPreExecutionWait(RuntimeException error) {
         if (error instanceof HarnessClaimWait || error instanceof HarnessAttachmentLostFailure) {
             return true;
         }
-        if (error instanceof ManagedAgentException refusal && POOL_WAIT_CODES.contains(refusal.getCode())) {
+        if (error instanceof ManagedAgentException refusal
+                && refusal.getStatus() == 409
+                && HarnessConflictCodes.isPoolOwnershipWait(refusal.getCode())) {
             return true;
         }
         return error instanceof HarnessHttpFailure http
                 && http.getErrorCode() != null
-                && ((http.getStatusCode() == 409 && PRE_EXECUTION_WAIT_409_CODES.contains(http.getErrorCode()))
+                && ((http.getStatusCode() == 409
+                                && ("hosted_harness_quiescing".equals(http.getErrorCode())
+                                        || HarnessConflictCodes.isTransient(http.getErrorCode())))
                         || (http.getStatusCode() == 404 && "hosted_session_not_found".equals(http.getErrorCode())));
     }
 

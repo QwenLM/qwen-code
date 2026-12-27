@@ -42,10 +42,10 @@ for three reasons:
    (`wake-dispatch` disabled) or collide with a work-poll claim load.
 3. **Pre-execution placement/suspension handoff races.**
    A transient `harness_placement_quiescing`, `harness_placement_changed`,
-   `harness_owner_still_live`, or pre-handler `409 hosted_session_suspending` /
-   `hosted_harness_quiescing` / `hosted_session_closing` during preparation or
-   before wire execution could prematurely fail an operation instead of
-   retrying within the claim deadline.
+   `harness_owner_still_live`, or pre-handler `409 hosted_session_closing` /
+   `hosted_harness_quiescing` / `hosted_session_open_busy` / `workspace_busy` /
+   `workspace_unavailable` during preparation or before wire execution could
+   prematurely fail an operation instead of retrying within the claim deadline.
 
 Users returning to a long suspended Session therefore had to send a user Turn
 just to wake the Session before compressing context, which consumes context and
@@ -180,31 +180,46 @@ and wakes the Session. Therefore compression strictly requires
 - `ContextCompressionCoordinator` reads
   `qwen.managed-agent.harness.claim-deadline` (default `120s`, validated
   positive) from `ManagedAgentSettings`.
-- Wait time is computed identically to `HarnessCoordinator.claimWaitLeft(...)`:
-  from the later of `operation.createdAt()` and the start of the Session's
-  current claim demand (`now - demandAgeMillis`), so stale demand from an
-  earlier failed operation never shortens a new compression's wait.
+- Wait time is computed as follows: for `HarnessClaimWait`, from the later of
+  `operation.createdAt()` and the start of the Session's current claim demand
+  (`now - demandAgeMillis`), matching `HarnessCoordinator.claimWaitLeft(...)` so
+  stale demand from an earlier failed operation never shortens a new
+  compression's wait; for other pre-execution waits (`HarnessAttachmentLostFailure`,
+  pool ownership wait codes, transient 409 conflicts, and `404 hosted_session_not_found`)
+  and uncoded local preparation failures, directly from `operation.createdAt()`.
 - Proven pre-execution capacity, ownership-handoff, and suspension-transition
-  waits (`HarnessClaimWait`, `HarnessAttachmentLostFailure`,
-  `harness_placement_released`, `harness_placement_quiescing`,
-  `harness_placement_changed`, `harness_owner_still_live`, `404`
-  `hosted_session_not_found`, and `409`
-  `hosted_harness_quiescing` / `hosted_session_suspending` /
-  `hosted_session_closing` / `managed_session_writer_conflict` /
-  `managed_session_writer_boot_lapsed`) retry with bounded delay while
-  `claimWaitLeft > 0` and settle terminally as `FAILED` with
-  `hosted_harness_capacity_unavailable` once the deadline elapses. Other
-  non-4xx local preparation errors before submission are likewise bounded by
-  `claimDeadline` (`context_compression_unavailable`).
+  waits (`HarnessClaimWait`, `HarnessAttachmentLostFailure`, pool ownership wait
+  codes from `HarnessConflictCodes.isPoolOwnershipWait`, `404`
+  `hosted_session_not_found`, and `409` `hosted_harness_quiescing` plus
+  `HarnessConflictCodes.isTransient`: `hosted_session_closing`,
+  `hosted_session_open_busy`, `workspace_busy`, `workspace_unavailable`,
+  `managed_session_writer_conflict`, `managed_session_writer_boot_lapsed`) retry
+  with bounded delay while `claimWaitLeft > 0` and settle terminally as `FAILED`
+  with `hosted_harness_capacity_unavailable` once the deadline elapses. If a
+  dispatch lease expires before resetting or settling a proven pre-execution
+  failure, the coordinator re-claims once under a higher `claim_generation` and
+  re-verifies `evidence == null` before applying the update so slow passive
+  loads never strand in `RECOVERY_BLOCKED`.
+- Coded local refusals before submission (`ManagedAgentException` such as
+  `harness_pool_unavailable` or `unsupported_feature`, and
+  `HostedHarnessRecoveryDeclinedException`) — including failures during
+  post-attachment-loss re-selection/re-preparation wrapped in
+  `HarnessPreparationFailure` — settle immediately as `FAILED` with their own
+  failure code. Uncoded non-4xx local preparation errors before submission retry
+  up to `claimDeadline` and then settle terminally as `FAILED` with
+  `context_compression_unavailable` (an operation-level terminal code, distinct
+  from the transient HTTP 503 returned on Harness routes).
 - Unknown wire acceptance after `submission.submit()` (timeouts, transport
   errors, 5xx, crashes) continues to enter `RECOVERY_BLOCKED`
   (`context_compression_acceptance_unknown`) without resending and reconciles
   strictly from native `history_maintenance` evidence.
 - When `AgentExecutionOperations.settleContextCompression(...)` settles a
-  pre-submission (`JAVA_DURABLE`) or `hosted_harness_capacity_unavailable`
-  failure, it locks `ma_session` first (preserving the `ma_session -> ma_operation`
-  lock order) and calls `JdbcHarnessPlacementStore.withdrawDemand(...)` so no
-  poller wakes the Session for an already-failed compression.
+  pre-acceptance (`JAVA_DURABLE` or `HARNESS_SUBMITTED`) or
+  `hosted_harness_capacity_unavailable` failure, it locks `ma_session` first
+  (preserving the `ma_session -> ma_operation` lock order) and calls
+  `JdbcHarnessPlacementStore.withdrawDemand(...)` only when the claim-fenced
+  update settled so no poller wakes the Session for an already-failed
+  compression.
 
 ## 4. Concurrency and lock ordering
 
@@ -244,9 +259,13 @@ and wakes the Session. Therefore compression strictly requires
 - **Risk: unknown acceptance conflated with pre-execution refusal.** Mitigated
   by allowing preparation retry only for explicit pre-execution error types
   (`HarnessClaimWait`, `HarnessAttachmentLostFailure`, pool ownership wait
-  codes, and pre-handler suspension/quiescing 409s) when no native
-  `history_maintenance` record exists; transport/timeout/5xx errors after
-  submission remain `RECOVERY_BLOCKED` (`context_compression_acceptance_unknown`).
+  codes, transient 409 / `hosted_harness_quiescing` / vanished `404`, and
+  uncoded pre-submission preparation errors, including re-selection/re-prepare
+  errors explicitly wrapped in `HarnessPreparationFailure`) when no native
+  `history_maintenance` record exists; coded local refusals before submission
+  settle immediately with their own failure code, and transport/timeout/5xx
+  errors after the actual wire send remain `RECOVERY_BLOCKED`
+  (`context_compression_acceptance_unknown`).
 - **Risk: H2 vs MySQL locking differences.** Mitigated by running the
   compression operation, concurrency, and backfill suite on real MySQL 8.4 via
   `ManagedContextCompressionMySqlIT` (and CI Hosted profiles).

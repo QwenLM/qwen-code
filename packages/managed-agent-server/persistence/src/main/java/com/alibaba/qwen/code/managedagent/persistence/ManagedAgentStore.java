@@ -461,8 +461,8 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public void retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {
-        executionOperations.retryContextCompressionPreparation(operation, owner, retryAt);
+    public boolean retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {
+        return executionOperations.retryContextCompressionPreparation(operation, owner, retryAt);
     }
 
     @Override

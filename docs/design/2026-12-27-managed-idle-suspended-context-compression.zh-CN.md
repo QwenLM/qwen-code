@@ -37,9 +37,10 @@
 3. **执行前的放置/挂起切换竞态。**
    在准备阶段或真正进入 Harness 处理函数之前出现的瞬时
    `harness_placement_quiescing`、`harness_placement_changed`、
-   `harness_owner_still_live`，以及中间件返回的 `409 hosted_session_suspending` /
-   `hosted_harness_quiescing` / `hosted_session_closing`，可能过早导致压缩失败，
-   而不是在认领截止时间内安全等待切换完成。
+   `harness_owner_still_live`，以及中间件返回的 `409 hosted_session_closing` /
+   `hosted_harness_quiescing` / `hosted_session_open_busy` / `workspace_busy` /
+   `workspace_unavailable`，可能过早导致压缩失败，而不是在认领截止时间内安全等待
+   切换完成。
 
 因此，用户回到长期未活动而挂起的长对话时，必须先发送一条用户 Turn 唤醒 Session
 才能压缩上下文，既消耗上下文窗口，又可能触发工具调用。
@@ -85,8 +86,8 @@
 
 1. **不存在任何活跃或排队的控制面工作（适用于新创建、常驻与挂起所有 Session）：**
    - `!hasOpenOperation(tenantId, sessionId)`（覆盖阻塞中的配置安装、待处理
-     `SESSION_COMMAND` 回执以及进行中的 `ma_operation`，含另一压缩、关闭/归档/删除、
-     目录切换、审批响应和非停靠任务取消）
+     `SESSION_COMMAND` 回执以及进行中的 `ma_operation`，含另一 `CONTEXT_COMPRESSION`、
+     关闭/归档/删除、目录切换、审批响应和非停靠任务取消）
    - `!hasActiveTurn(tenantId, sessionId)`（`ACCEPTED`、`RUNNING`、`CANCELLING`）
    - `!hasDecidableAction(session)`（未过期的 `requested` Action）
    - `!UserShellAdmission.hasUserShellHold(jdbc, tenantId, sessionId, "")`
@@ -117,9 +118,9 @@
      - 无指向 `REFERENCED` 状态 `ma_resource` 的 `HOSTED_CLEANUP` 资源引用
    - **其他任意日志头状态或多条日志头：** 一律失败关闭（`409 session_context_busy`）。
 
-与审批模式变更（#19420，仅更新 `ma_session` 且保持日志头封口不变，因此允许带延迟
-唤醒的盖戳封口）不同，上下文压缩会重新获取写入者并唤醒 Harness，因此在两种
-`wake-dispatch` 模式下均严格要求 `is_wake_pending = 0` 且
+与 `IdleSuspendedApprovalAdmission`（#19420，仅更新 `ma_session` 且保持日志头
+封口不变，因此允许带延迟唤醒的盖戳封口）不同，上下文压缩会重新获取写入者并唤醒
+Harness，因此在两种 `wake-dispatch` 模式下均严格要求 `is_wake_pending = 0` 且
 `wake_head_revision = journal_revision`，确保所有未解决的唤醒工作均被阻断。
 
 ### 3.2 Harness 认领与被动重新附着
@@ -146,26 +147,38 @@
   （保留默认 `0L` 的向后兼容构造器）。
 - `ContextCompressionCoordinator` 从 `ManagedAgentSettings` 读取
   `qwen.managed-agent.harness.claim-deadline`（默认 `120s`，校验为正值）。
-- 等待时长计算与 `HarnessCoordinator.claimWaitLeft(...)` 保持一致：取
-  `operation.createdAt()` 与当前 Session 认领需求起始时间（`now - demandAgeMillis`）
-  中较晚者起算，确保先前失败操作遗留的陈旧 demand 不会缩短新压缩请求的等待窗口。
+- 等待时长按错误类型计算：对 `HarnessClaimWait`，取 `operation.createdAt()` 与
+  当前 Session 认领需求起始时间（`now - demandAgeMillis`）中较晚者起算（与
+  `HarnessCoordinator.claimWaitLeft(...)` 一致），确保先前失败操作遗留的陈旧
+  demand 不会缩短新压缩请求的等待窗口；对其他执行前等待
+  （`HarnessAttachmentLostFailure`、放置归属等待码、瞬时 409 冲突与
+  `404 hosted_session_not_found`）及无错误码的本地准备异常，直接从
+  `operation.createdAt()` 起算。
 - 对明确发生在执行前的容量、归属切换与挂起过渡等待（`HarnessClaimWait`、
-  `HarnessAttachmentLostFailure`、`harness_placement_released`、
-  `harness_placement_quiescing`、`harness_placement_changed`、`harness_owner_still_live`、
-  `404 hosted_session_not_found`，以及 `409` 的 `hosted_harness_quiescing` /
-  `hosted_session_suspending` / `hosted_session_closing` /
-  `managed_session_writer_conflict` / `managed_session_writer_boot_lapsed`），
-  在 `claimWaitLeft > 0` 时以有界延迟重试，
-  超过截止时间后以 `hosted_harness_capacity_unavailable` 终态失败。提交前的其他非
-  4xx 本地准备异常同样受 `claimDeadline` 约束（`context_compression_unavailable`）。
+  `HarnessAttachmentLostFailure`、`HarnessConflictCodes.isPoolOwnershipWait`
+  中的放置归属等待码、`404 hosted_session_not_found`，以及 `409` 的
+  `hosted_harness_quiescing` 与 `HarnessConflictCodes.isTransient`：
+  `hosted_session_closing` / `hosted_session_open_busy` / `workspace_busy` /
+  `workspace_unavailable` / `managed_session_writer_conflict` /
+  `managed_session_writer_boot_lapsed`），在 `claimWaitLeft > 0` 时以有界延迟
+  重试，超过截止时间后以 `FAILED` 终态失败（错误码
+  `hosted_harness_capacity_unavailable`）。若慢速被动加载或提交期间派发租约过期，
+  协调器会在重置或失败结算返回未命中时重新认领一次（要求 `claim_generation` 递增
+  且复查 `evidence == null`），避免明确的执行前失败卡死在 `RECOVERY_BLOCKED`。
+- 提交前有明确错误码的本地拒绝（如 `harness_pool_unavailable`、`unsupported_feature`
+  等 `ManagedAgentException`，以及 `HostedHarnessRecoveryDeclinedException`，含
+  附着丢失后重新选择/准备阶段由 `HarnessPreparationFailure` 包装的拒绝）会立即以
+  各自错误码进入 `FAILED` 终态。提交前其他无错误码的非 4xx 本地准备异常在
+  `claimDeadline` 内重试，超期后以 `FAILED` 终态失败并记录操作级终态错误码
+  `context_compression_unavailable`（区别于 Harness 路由上表示可重试的瞬时 HTTP 503）。
 - `submission.submit()` 之后发生的未知投递异常（超时、传输异常、5xx、进程崩溃）仍进入
   `RECOVERY_BLOCKED`（`context_compression_acceptance_unknown`），绝不盲目重发，仅
   依赖原生 `history_maintenance` 证据和解。
-- 当 `AgentExecutionOperations.settleContextCompression(...)` 结算提交前
-  （`JAVA_DURABLE`）或 `hosted_harness_capacity_unavailable` 失败时，先按
-  `ma_session -> ma_operation` 锁序锁定 `ma_session`，再调用
-  `JdbcHarnessPlacementStore.withdrawDemand(...)` 撤回未认领 demand，避免 poller
-  为已失败的压缩唤醒 Session。
+- 当 `AgentExecutionOperations.settleContextCompression(...)` 结算受理前
+  （`JAVA_DURABLE` 或 `HARNESS_SUBMITTED`）或 `hosted_harness_capacity_unavailable`
+  失败时，先按 `ma_session -> ma_operation` 锁序锁定 `ma_session`，且仅在受租约栅栏
+  保护的更新成功落定后调用 `JdbcHarnessPlacementStore.withdrawDemand(...)` 撤回
+  未认领 demand，避免 poller 为已失败的压缩唤醒 Session。
 
 ## 4. 并发与锁序
 
@@ -196,8 +209,10 @@
 
 - **风险：将未知发送结果误判为执行前拒绝。** 缓解措施：仅在没有原生
   `history_maintenance` 记录且异常类型为明确的执行前等待/拒绝（`HarnessClaimWait`、
-  `HarnessAttachmentLostFailure`、放置归属等待码、或中间件级挂起/排空 409）时才重置
-  准备重试；提交后的传输/超时/5xx 异常仍保持 `RECOVERY_BLOCKED`
+  `HarnessAttachmentLostFailure`、放置归属等待码、瞬时 409 / `hosted_harness_quiescing`
+  / 实例未找到 `404`，以及未编码的提交前准备异常，含 `HarnessPreparationFailure`
+  包装的重选/重准备异常）时才重置准备重试；提交前有编码的本地拒绝直接以各自错误码
+  终态失败，而真正发出压缩请求后的传输/超时/5xx 异常仍保持 `RECOVERY_BLOCKED`
   （`context_compression_acceptance_unknown`）。
 - **风险：H2 与 MySQL 锁行为差异。** 缓解措施：通过 `ManagedContextCompressionMySqlIT`
   在真实 MySQL 8.4 上运行压缩操作、并发互斥和回填测试，并由 CI Hosted 套件覆盖完整进程路径。
@@ -218,8 +233,8 @@
     活跃领域 `runtime_state`、未结算 child/monitor/hook、未结清理债务、排队/已认领/阻塞
     用户消息、活跃/恢复阻塞 Turn、可决断 Action、已附着但缺少日志头）。
   - 验证提交前失败撤回未认领 demand。
-  - 在真实 MySQL 8.4 上并发验证干净挂起 Session 的 Turn 与压缩互斥（有且仅有一个成功，
-    另一个返回 `session_context_busy`）。
+  - 在真实 MySQL 8.4 上并发验证干净挂起 Session 的 Turn 与压缩互斥（有且仅有一个成功
+    `accepted`，另一个返回 `session_context_busy`）。
 - **协调器与 Harness 适配器（`ContextCompressionCoordinatorTest`、
   `HarnessPoolContextCompressionTest`、
   `QwenHostedVanishedAttachmentReproductionTest`）：**
