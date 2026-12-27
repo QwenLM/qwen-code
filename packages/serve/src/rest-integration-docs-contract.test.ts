@@ -174,22 +174,15 @@ function routeCell(row: string): string {
   return row.split('|')[1] ?? '';
 }
 
-/** Data rows of every guide table whose first column header is `Route`. */
+/** Table rows whose Route column names at least one backticked route. */
 function guideRouteRows(markdown: string): string[] {
-  const lines = markdown.split('\n');
-  const rows: string[] = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (!line?.startsWith('|') || routeCell(line).trim() !== 'Route') {
-      continue;
-    }
-    for (let j = i + 2; j < lines.length; j += 1) {
-      const row = lines[j];
-      if (!row?.startsWith('|')) break;
-      rows.push(row);
-    }
-  }
-  return rows;
+  return markdown
+    .split('\n')
+    .filter(
+      (line) =>
+        line.startsWith('|') &&
+        new RegExp('`' + ROUTE_METHODS + ' \\/').test(routeCell(line)),
+    );
 }
 
 function rowToOperations(row: string): string[] {
@@ -792,7 +785,9 @@ describe('REST integration documentation contract', () => {
 
   it('points every guide flow command at the published server', () => {
     const guide = readFileSync(GUIDE, 'utf8');
-    const minimalFlow = guide.match(/## Minimal flow\n([\s\S]*?)\n## /)?.[1];
+    const minimalFlow = guide.match(
+      /## Minimal flow\n([\s\S]*?)\n## Operations/,
+    )?.[1];
     expect(minimalFlow).toBeTruthy();
     const flowCommands = [
       ...(minimalFlow ?? '').matchAll(/```bash\n([\s\S]*?)```/g),

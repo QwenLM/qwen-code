@@ -3,6 +3,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import {
+  TableComposerProvider,
+  type TableComposer,
+} from '../table-selection/TableSelectionAction';
 import { ManagedToolResultContent } from './ManagedToolResultPanel';
 import { artifact, result } from './managed-tool-result.test-fixtures';
 import type {
@@ -66,16 +70,19 @@ async function render(
   sessionId = 'session-1',
   clientId = 'client',
   itemId = 'item-1',
+  target?: TableComposer,
 ) {
   await act(async () =>
     root.render(
       <I18nProvider language="en">
-        <ManagedToolResultContent
-          reader={reader}
-          sessionId={sessionId}
-          clientId={clientId}
-          itemId={itemId}
-        />
+        <TableComposerProvider value={target}>
+          <ManagedToolResultContent
+            reader={reader}
+            sessionId={sessionId}
+            clientId={clientId}
+            itemId={itemId}
+          />
+        </TableComposerProvider>
       </I18nProvider>,
     ),
   );
@@ -84,6 +91,8 @@ async function render(
 it('only promotes the matching complete stdout already read for the panel', async () => {
   await render();
   expect(host.querySelector('td')?.textContent).toBe('東京');
+  expect(host.querySelector('[data-web-shell-table-chart-trigger]')).toBeNull();
+  expect(host.querySelector('[data-table-add]')).toBeNull();
   expect(host.textContent).toContain('All rows shown');
   expect(
     host.querySelector('[aria-label="Approved preview"] pre')?.textContent,
@@ -141,6 +150,44 @@ it.each([
       expect(host.textContent).toContain('Preview clipped');
   },
 );
+
+it('unmounts an open chart on reader revocation even with an injected draft target', async () => {
+  const addTags = vi.fn();
+  const target = {
+    scope: 'session-1',
+    enabled: true,
+    isCurrent: () => true,
+    editor: {
+      current: {
+        addTags,
+        getText: () => '',
+        isShellMode: () => false,
+        focus: vi.fn(),
+      },
+    },
+  };
+  await render('session-1', 'client', 'item-1', target);
+  const trigger = host.querySelector<HTMLButtonElement>(
+    '[data-web-shell-table-chart-trigger]',
+  )!;
+  expect(host.querySelector('[data-table-add]')).not.toBeNull();
+  await act(async () => trigger.click());
+  const dialog = () =>
+    document.querySelector('[data-web-shell-table-chart-dialog]');
+  expect(dialog()).not.toBeNull();
+  expect(reader.getResult).toHaveBeenCalledTimes(1);
+  expect(reader.getArtifact).toHaveBeenCalledTimes(1);
+  expect(reader.readRange).toHaveBeenCalledTimes(1);
+  reader = {
+    ...reader,
+    getResult: vi.fn().mockResolvedValue({ result: success, access: denied }),
+  };
+  await render('session-1', 'client', 'item-1', target);
+  expect(dialog()).toBeNull();
+  expect(host.querySelector('[data-table-add]')).toBeNull();
+  expect(host.querySelector('table')).toBeNull();
+  expect(addTags).not.toHaveBeenCalled();
+});
 
 it('requires the result and current artifact permissions independently', async () => {
   vi.mocked(reader.getResult).mockResolvedValueOnce({

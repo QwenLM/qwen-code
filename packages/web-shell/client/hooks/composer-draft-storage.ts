@@ -1,9 +1,3 @@
-/**
- * @license
- * Copyright 2026 Qwen Team
- * SPDX-License-Identifier: Apache-2.0
- */
-
 import type { WebShellComposerTag } from '../customization';
 import {
   type ComposerReferenceDraft,
@@ -14,13 +8,26 @@ import {
 import { hasCodexReference, normalizeDraftTags } from './composer-codex-tags';
 import { findComposerDraftSession } from './composer-draft-session';
 
-export type DraftReferenceRange = Pick<InlineTagPlacement, 'start' | 'end'>;
+const SESSION_DRAFT_STORAGE_PREFIX = 'qwen-web-shell-session-draft:';
+const PENDING_TASK_DRAFT_STORAGE_PREFIX = 'qwen-web-shell-pending-task-draft:';
+export const REFERENCE_DRAFT_PREFIX = '\0qwen-file-draft:1:';
+
+export function getComposerDraftStorageKey(
+  sessionId: string | undefined,
+  workspaceCwd: string | undefined,
+): string | undefined {
+  if (sessionId) {
+    return `${SESSION_DRAFT_STORAGE_PREFIX}${encodeURIComponent(sessionId)}`;
+  }
+  if (workspaceCwd) {
+    return `${PENDING_TASK_DRAFT_STORAGE_PREFIX}${encodeURIComponent(workspaceCwd)}`;
+  }
+  return undefined;
+}
 
 export type StoredComposerReferenceDraft = ComposerReferenceDraft & {
-  customInlineRanges?: DraftReferenceRange[];
+  customInlineRanges?: Array<Pick<InlineTagPlacement, 'start' | 'end'>>;
 };
-
-export const REFERENCE_DRAFT_PREFIX = '\0qwen-file-draft:1:';
 
 export function restorableDraftTags(
   draft: ComposerReferenceDraft,
@@ -77,9 +84,45 @@ export function loadComposerDraftData(
           ),
         });
       }
+      return null;
     }
-    return tune({ text, inlineTags: [], tags: [] });
+    return { text, inlineTags: [], tags: [] };
   } catch {
     return null;
+  }
+}
+
+export function loadComposerDraft(
+  storageKey: string | undefined,
+): string | null {
+  return loadComposerDraftData(storageKey)?.text ?? null;
+}
+
+export function saveComposerDraft(
+  storageKey: string | undefined,
+  text: string,
+  references?: Omit<StoredComposerReferenceDraft, 'text'>,
+): void {
+  if (!storageKey) return;
+  try {
+    if (
+      references &&
+      (references.inlineTags.length ||
+        references.tags.length ||
+        (text &&
+          (references.customInlineRanges ||
+            references.suppressSessionSuggestion)))
+    ) {
+      localStorage.setItem(
+        storageKey,
+        REFERENCE_DRAFT_PREFIX + JSON.stringify({ text, ...references }),
+      );
+    } else if (text) {
+      localStorage.setItem(storageKey, text);
+    } else {
+      localStorage.removeItem(storageKey);
+    }
+  } catch {
+    // Ignore storage failures in private browsing or restricted contexts.
   }
 }

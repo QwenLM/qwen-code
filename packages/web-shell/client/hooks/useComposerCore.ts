@@ -37,6 +37,7 @@ import {
   defaultKeymap,
   history,
   historyKeymap,
+  invertedEffects,
   isolateHistory,
 } from '@codemirror/commands';
 import {
@@ -69,11 +70,7 @@ import {
 } from './pasted-image-uploads';
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
-import {
-  hasCodexReference,
-  isCodexTag,
-  normalizeDraftTags,
-} from './composer-codex-tags.js';
+import * as codexDraft from './composer-codex-draft.js';
 import {
   followupCursorAtEnd,
   getFollowupCompletion,
@@ -166,7 +163,6 @@ import {
   type InlineTagPlacement,
   type ComposerReferenceDraft,
   hoistInlineDraftReferences,
-  validDraftReferences,
   getComposerTagDisplay,
   getComposerTagIconUrl,
   getComposerTagLabel,
@@ -190,12 +186,17 @@ import {
   type ContinuationDraft,
 } from './useComposerContinuation';
 export type { ContinuationDraft } from './useComposerContinuation';
+import { selectionMessages } from '../components/table-selection/messages';
+import { useAssetReference, type AssetSource } from './use-asset-reference';
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import {
+  hasTableSnapshot,
   mapRestoredInputAnnotationsAfterTextChange,
   resolveSlashCommandForSubmission,
   sameComposerTags,
   sameInputAnnotations,
+  shiftAnnotations,
+  withoutRestoredSnapshots,
   type ComposerSubmitCommit,
   type ComposerSubmitMetadata,
 } from './composer-submission';
@@ -239,19 +240,20 @@ import {
   type ComposerDraftAttachments,
 } from './composer-draft-attachments';
 import {
+  getComposerDraftStorageKey,
+  loadComposerDraft,
+  loadComposerDraftData,
+  saveComposerDraft,
+  type StoredComposerReferenceDraft,
+} from './composer-draft-storage';
+export { getComposerDraftStorageKey } from './composer-draft-storage';
+import {
   findComposerDraftSession,
   getComposerDraftSession,
   type ComposerDraftChange,
   type ComposerDraftContent,
   type ComposerDraftSession,
 } from './composer-draft-session';
-import {
-  REFERENCE_DRAFT_PREFIX,
-  loadComposerDraftData,
-  restorableDraftTags,
-  type DraftReferenceRange,
-  type StoredComposerReferenceDraft,
-} from './composer-reference-draft';
 import {
   createPastedTextFile,
   detectTablePaste,
@@ -331,6 +333,7 @@ export const removeInlineTagEffect = StateEffect.define<{
   predicate?: (tag: WebShellComposerTag) => boolean;
 }>();
 export const clearInlineTagsEffect = StateEffect.define<void>();
+const restoreSuggestionProtection = StateEffect.define<void>();
 const setInlineTagRemoveLabelEffect =
   StateEffect.define<(name: string) => string>();
 
@@ -950,7 +953,10 @@ export interface UseComposerCoreOptions {
    */
   prepareSubmit?: () => Promise<void>;
   preparedInsertRef?: React.MutableRefObject<((text: string) => void) | null>;
-  onInputTextChange?: (text: string) => void;
+  onInputTextChange?: (
+    text: string,
+    suppressSessionSuggestion?: boolean,
+  ) => void;
   onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
   onDraftReplaced?: () => void;
   onCycleMode?: () => void;
@@ -997,6 +1003,7 @@ export interface UseComposerCoreOptions {
   composerInputVersion?: number;
   builtinAtProviders?: WebShellBuiltinAtProvidersConfig;
   atProviders?: readonly WebShellAtProvider[];
+  assetSource?: AssetSource;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
@@ -1034,23 +1041,10 @@ export interface UseComposerCoreOptions {
   editorTheme: Parameters<typeof EditorView.theme>[0];
 }
 
-const SESSION_DRAFT_STORAGE_PREFIX = 'qwen-web-shell-session-draft:';
-const PENDING_TASK_DRAFT_STORAGE_PREFIX = 'qwen-web-shell-pending-task-draft:';
 const COMPOSER_DRAFT_SAVE_DELAY_MS = 2000;
 const DEFER_CUSTOM_DRAFT_REFERENCES_LENGTH = 64 * 1024;
 
-export function getComposerDraftStorageKey(
-  sessionId: string | undefined,
-  workspaceCwd: string | undefined,
-): string | undefined {
-  if (sessionId) {
-    return `${SESSION_DRAFT_STORAGE_PREFIX}${encodeURIComponent(sessionId)}`;
-  }
-  if (workspaceCwd) {
-    return `${PENDING_TASK_DRAFT_STORAGE_PREFIX}${encodeURIComponent(workspaceCwd)}`;
-  }
-  return undefined;
-}
+type DraftReferenceRange = Pick<InlineTagPlacement, 'start' | 'end'>;
 
 export interface PendingComposerDraftReferences {
   draft: StoredComposerReferenceDraft;
@@ -1081,12 +1075,7 @@ function getCustomDraftReferences(
   );
   if (!parts) return [];
 
-  const fileReferences = validDraftReferences(
-    draft,
-    true,
-    hasCodexReference(draft),
-    true,
-  );
+  const fileReferences = codexDraft.draftFileReferences(draft);
   const ranges = draft.customInlineRanges?.flatMap((range) =>
     Number.isInteger(range?.start) && Number.isInteger(range?.end)
       ? [`${range.start}:${range.end}`]
@@ -1133,37 +1122,6 @@ function mapPendingDraftRange<T extends DraftReferenceRange>(
     text.slice(start, end) === pending.draft.text.slice(range.start, range.end)
     ? [{ ...range, start, end }]
     : [];
-}
-
-function loadComposerDraft(storageKey: string | undefined): string | null {
-  return loadComposerDraftData(storageKey)?.text ?? null;
-}
-
-function saveComposerDraft(
-  storageKey: string | undefined,
-  text: string,
-  references?: Omit<StoredComposerReferenceDraft, 'text'>,
-): void {
-  if (!storageKey) return;
-  try {
-    if (
-      references &&
-      (references.inlineTags.length ||
-        references.tags.length ||
-        (text && references.customInlineRanges))
-    ) {
-      localStorage.setItem(
-        storageKey,
-        REFERENCE_DRAFT_PREFIX + JSON.stringify({ text, ...references }),
-      );
-    } else if (text) {
-      localStorage.setItem(storageKey, text);
-    } else {
-      localStorage.removeItem(storageKey);
-    }
-  } catch {
-    // Ignore storage failures in private browsing or restricted contexts.
-  }
 }
 
 export function captureComposerDraftGuard(storageKey: string | undefined) {
@@ -1472,15 +1430,17 @@ export function useComposerCore(
   const isTouchComposer = useIsTouchComposer();
   const mobileTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const expandedTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const [mobileText, setMobileTextState] = useState(() =>
-    isTouchComposer
-      ? (loadComposerDraftData(
-          composerDraftStorageKey,
-          true,
-          persistFileReferences,
-        )?.text ?? '')
-      : '',
-  );
+  const suppressSuggestionRef = useRef(false);
+  const [mobileText, setMobileTextState] = useState(() => {
+    if (!isTouchComposer) return '';
+    const draft = loadComposerDraftData(
+      composerDraftStorageKey,
+      true,
+      persistFileReferences,
+    );
+    suppressSuggestionRef.current = !!draft?.suppressSessionSuggestion;
+    return draft?.text ?? '';
+  });
   const mobileTextRef = useRef(mobileText);
   const mobileTextVersionRef = useRef(0);
   const mobileSelectionRef = useRef<[number, number]>([
@@ -1579,10 +1539,19 @@ export function useComposerCore(
   onSubmitRef.current = onSubmit;
   const onInputTextChangeRef = useRef(onInputTextChange);
   onInputTextChangeRef.current = onInputTextChange;
+  const notifyInputChange = useCallback((text: string) => {
+    if (!text) suppressSuggestionRef.current = false;
+    if (suppressSuggestionRef.current)
+      onInputTextChangeRef.current?.(text, true);
+    else onInputTextChangeRef.current?.(text);
+  }, []);
   const onPromptLinkFillMarkersRef = useRef(onPromptLinkFillMarkers);
   onPromptLinkFillMarkersRef.current = onPromptLinkFillMarkers;
   const onDraftReplacedRef = useRef(onDraftReplaced);
-  onDraftReplacedRef.current = onDraftReplaced;
+  onDraftReplacedRef.current = () => {
+    clearAsset();
+    onDraftReplaced?.();
+  };
   // Mirrors the CodeMirror updateListener contract: every draft change —
   // typing or programmatic (setText, clear, history restore, post-submit
   // clear) — notifies onInputTextChange, so parent trackers never go stale.
@@ -1610,42 +1579,45 @@ export function useComposerCore(
   // calls; without this exemption the reset would erase the column we just
   // remembered and the vertical run would crawl like the pre-fix behavior.
   const programmaticSelectionRef = useRef<[number, number] | null>(null);
-  const setMobileText = useCallback((text: string) => {
-    if (!applyingSharedDraftRef.current && mobileTextRef.current !== text) {
-      markComposerDraftEdited(draftIdentityRef.current.storageKey);
-    }
-    restoredInputAnnotationsRef.current =
-      mapRestoredInputAnnotationsAfterTextChange(
-        restoredInputAnnotationsRef.current,
-        mobileTextRef.current,
-        text,
-      );
-    mobileTextVersionRef.current += 1;
-    mobileTextRef.current = text;
-    verticalColumnRef.current = null;
-    verticalLineStartRef.current = null;
-    verticalLayoutKeyRef.current = null;
-    programmaticSelectionRef.current = null;
-    if (text === '') {
-      for (const host of mirrorHostsRef.current) discardMirror(host);
-    }
-    setMobileTextState(text);
-    if (draftIdentityRef.current.storageKey === undefined) {
-      unscopedDraftEditedRef.current = true;
-    }
-    if (
-      !applyingSharedDraftRef.current &&
-      !historyBrowseActiveRef.current &&
-      !searchModeRef.current
-    ) {
-      scheduleDraftSaveRef.current();
-    }
-    onInputTextChangeRef.current?.(text);
-    publishDraftContentRef.current();
-  }, []);
+  const setMobileText = useCallback(
+    (text: string) => {
+      if (!applyingSharedDraftRef.current && mobileTextRef.current !== text) {
+        markComposerDraftEdited(draftIdentityRef.current.storageKey);
+      }
+      restoredInputAnnotationsRef.current =
+        mapRestoredInputAnnotationsAfterTextChange(
+          restoredInputAnnotationsRef.current,
+          mobileTextRef.current,
+          text,
+        );
+      mobileTextVersionRef.current += 1;
+      mobileTextRef.current = text;
+      verticalColumnRef.current = null;
+      verticalLineStartRef.current = null;
+      verticalLayoutKeyRef.current = null;
+      programmaticSelectionRef.current = null;
+      if (text === '') {
+        for (const host of mirrorHostsRef.current) discardMirror(host);
+      }
+      setMobileTextState(text);
+      if (draftIdentityRef.current.storageKey === undefined) {
+        unscopedDraftEditedRef.current = true;
+      }
+      if (
+        !applyingSharedDraftRef.current &&
+        !historyBrowseActiveRef.current &&
+        !searchModeRef.current
+      ) {
+        scheduleDraftSaveRef.current();
+      }
+      notifyInputChange(text);
+      publishDraftContentRef.current();
+    },
+    [notifyInputChange],
+  );
   useEffect(() => {
     if (isTouchComposer && mobileTextRef.current) {
-      onInputTextChangeRef.current?.(mobileTextRef.current);
+      notifyInputChange(mobileTextRef.current);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1857,14 +1829,12 @@ export function useComposerCore(
   const shellModeRef = useRef(shellMode);
   shellModeRef.current = shellMode;
   const [composerTags, setComposerTagsState] = useState<WebShellComposerTag[]>(
-    () => {
-      const stored = loadComposerDraftData(
+    () =>
+      codexDraft.restorableComposerDraftTags(
         composerDraftStorageKey,
         isTouchComposer,
         persistFileReferences,
-      );
-      return stored ? restorableDraftTags(stored, persistFileReferences) : [];
-    },
+      ),
   );
   const hadPersistedCodexTagRef = useRef(false);
   const composerTagsRef = useRef<WebShellComposerTag[]>([]);
@@ -1928,6 +1898,17 @@ export function useComposerCore(
       },
     };
   }, [addTopTags, isTouchComposer, setMobileText]);
+  // Opening a chart temporarily disables the editor without replacing its draft.
+  const assets = useAssetReference(
+    (disabled && !dialogOpen) ||
+      submitDisabled ||
+      shellMode ||
+      continuationDraft
+      ? undefined
+      : options.assetSource,
+    atProviders,
+  );
+  const { clear: clearAsset, current: assetRef } = assets;
   const atMenu = useAtMentionMenu({
     viewRef,
     getTouchEditor: getTouchAtEditor,
@@ -1938,7 +1919,8 @@ export function useComposerCore(
     workspaceKey: workspaceActionsRef.current?.scopeKey ?? atWorkspaceCwd,
     workspaceClient: workspace?.client,
     builtinProviders: builtinAtProviders,
-    providers: atProviders,
+    providers: assets.providers,
+    assetSource: assets.adapter,
     onUploadRequest: onFileUploadRequest,
     createInlineTagEffect: (range) =>
       addInlineTagEffect.of({
@@ -2148,19 +2130,15 @@ export function useComposerCore(
       const existing = findComposerDraftSession(key);
       const content = existing?.content ?? readDraftContentRef.current();
       const parser = parseUserMessageContentRef.current;
+      const persistFiles = persistFileReferencesRef.current;
       const stored =
         !existing &&
         (switchedDraft ??
           (!viewRef.current && !isTouchComposer
-            ? loadComposerDraftData(
-                key,
-                false,
-                persistFileReferencesRef.current,
-              )
+            ? codexDraft.loadDraftForEdit(key, persistFiles)
             : null));
       const restoreCustom =
         stored && parser && canRestoreCustomDraftReferences(stored);
-      const codexDraft = stored ? hasCodexReference(stored) : false;
       const deferCustom =
         restoreCustom &&
         stored.text.length >= DEFER_CUSTOM_DRAFT_REFERENCES_LENGTH;
@@ -2169,19 +2147,12 @@ export function useComposerCore(
         stored
           ? {
               ...content,
+              suppressSessionSuggestion: stored.suppressSessionSuggestion,
               text: stored.text,
-              tags: restorableDraftTags(
-                stored,
-                persistFileReferencesRef.current,
-              ),
+              tags: codexDraft.restorableDraftTags(stored, persistFiles),
               replyQuotes: composerReplyQuotes.loadReplyQuoteDraft(key),
               inlineTags: [
-                ...validDraftReferences(
-                  stored,
-                  persistFileReferencesRef.current || codexDraft,
-                  codexDraft,
-                  true,
-                ),
+                ...codexDraft.draftInlineReferences(stored, persistFiles),
                 ...(restoreCustom && !deferCustom
                   ? getCustomDraftReferences(stored, parser)
                   : []),
@@ -2738,22 +2709,29 @@ export function useComposerCore(
   ): Omit<StoredComposerReferenceDraft, 'text'> | undefined {
     const persistFiles = persistFileReferencesRef.current;
     const persistCustom = view && parseUserMessageContentRef.current;
+    const suppressSessionSuggestion = suppressSuggestionRef.current;
     const inlineTags = view ? getInlineComposerTagPlacements(view) : [];
     const tags = composerTagsRef.current;
-    const persistCodex = hasCodexReference({ tags, inlineTags });
-    if (!persistFiles && !persistCustom && !persistCodex) return undefined;
+    if (
+      !persistFiles &&
+      !persistCustom &&
+      !suppressSessionSuggestion &&
+      !codexDraft.hasCodexReference({ tags, inlineTags })
+    )
+      return undefined;
     const pending =
       sharedDraftRef.current?.session.content.pendingCustomReferences;
     const pendingText = pending?.changes
       ? (view?.state.doc.toString() ?? '')
       : '';
     return {
-      ...normalizeDraftTags({ inlineTags, tags }, persistFiles),
+      suppressSessionSuggestion: suppressSessionSuggestion || undefined,
+      ...codexDraft.normalizeDraftTags({ inlineTags, tags }, persistFiles),
       customInlineRanges:
         persistCustom && (!pending || pending.draft.customInlineRanges)
           ? [
               ...inlineTags
-                .filter(({ tag }) => tag.kind !== 'file' && !isCodexTag(tag))
+                .filter(({ tag }) => codexDraft.isCustomDraftInlineTag(tag))
                 .map(({ start, end }) => ({ start, end })),
               ...(pending?.draft.customInlineRanges?.flatMap((range) =>
                 mapPendingDraftRange(range, pending, pendingText),
@@ -2766,12 +2744,10 @@ export function useComposerCore(
     (draft: ComposerReferenceDraft | null) => {
       return (
         draft
-          ? validDraftReferences(
+          ? codexDraft.draftInlineReferences(
               draft,
-              persistFileReferencesRef.current || hasCodexReference(draft),
-              Boolean(parseUserMessageContentRef.current) ||
-                hasCodexReference(draft),
-              true,
+              persistFileReferencesRef.current,
+              Boolean(parseUserMessageContentRef.current),
             )
           : []
       ).map(({ start, end, tag }) =>
@@ -2943,10 +2919,12 @@ export function useComposerCore(
   const prepareForSubmit = async () => {
     if (!prepareSubmit || submitPreparingRef.current) return;
     const owner = submitOwnerRef.current;
+    const selectedAsset = assetRef.current;
     const view = viewRef.current;
     const sameComposer = () =>
       composerMountedRef.current &&
       submitOwnerRef.current === owner &&
+      assetRef.current === selectedAsset &&
       viewRef.current === view;
     const revision = () => {
       const selection = view?.state.selection.main;
@@ -3099,10 +3077,9 @@ export function useComposerCore(
   }, []);
 
   useEffect(() => {
-    const hasCodex = composerTags.some(isCodexTag);
-    if (persistFileReferences || hasCodex || hadPersistedCodexTagRef.current) {
+    const hasCodex = composerTags.some(codexDraft.isCodexTag);
+    if (persistFileReferences || hasCodex || hadPersistedCodexTagRef.current)
       scheduleDraftSaveRef.current();
-    }
     hadPersistedCodexTagRef.current = hasCodex;
   }, [composerTags, persistFileReferences]);
 
@@ -3512,7 +3489,8 @@ export function useComposerCore(
   );
 
   // Track whether editor has content for send button state
-  const [hasContent, setHasContent] = useState(false);
+  const [hasEditorContent, setHasContent] = useState(false);
+  const hasContent = hasEditorContent || !!assets.tag;
   const hasContentRef = useRef(false);
   const updateHasContent = useCallback((next: boolean) => {
     if (hasContentRef.current === next) return;
@@ -3521,6 +3499,7 @@ export function useComposerCore(
   }, []);
 
   readDraftContentRef.current = () => ({
+    suppressSessionSuggestion: suppressSuggestionRef.current,
     text: viewRef.current?.state.doc.toString() ?? mobileTextRef.current,
     inlineTags: viewRef.current
       ? getInlineComposerTagPlacements(viewRef.current)
@@ -3581,21 +3560,17 @@ export function useComposerCore(
       const shared = sharedDraftRef.current;
       if (shared) shared.showingMigratedHistory = false;
       const draft = isTouchComposer
-        ? {
-            ...session.content,
-            ...hoistInlineDraftReferences(
-              session.content,
-              persistFileReferencesRef.current ||
-                hasCodexReference(session.content),
-              hasCodexReference(session.content),
-            ),
-          }
+        ? codexDraft.hoistDraftForTouch(
+            session.content,
+            persistFileReferencesRef.current,
+          )
         : session.content;
       applyingSharedDraftRef.current = true;
       try {
         historyBrowseActiveRef.current = false;
         searchModeRef.current = false;
         setSearchMode(false);
+        suppressSuggestionRef.current = !!draft.suppressSessionSuggestion;
         searchDraftRef.current = draft.text;
         composerTagsRef.current = draft.tags;
         setComposerTagsState(draft.tags);
@@ -4146,7 +4121,25 @@ export function useComposerCore(
             }))
         : [];
     const tags = forceSlash ? [] : (tagsOverride ?? composerTagsRef.current);
+    const restored =
+      textOverride === undefined ? restoredInputAnnotationsRef.current : [];
     const isShellMode = !forceSlash && shellModeRef.current;
+    const command =
+      shellModeRef.current || shellModeInput.isCommandPrefix(rawText);
+    const hasSnapshot = hasTableSnapshot(tags, restored, rawText);
+    if (command && hasSnapshot) {
+      emitImageIngestionNotice('warning', selectionMessages[language].blocked);
+      return true;
+    }
+    const assetAtSubmit = assetRef.current;
+    const asset =
+      textOverride === undefined &&
+      tagsOverride === undefined &&
+      !forceSlash &&
+      !command &&
+      !historyBrowseActiveRef.current
+        ? assetAtSubmit
+        : undefined;
     const images = forceSlash ? [] : pastedImagesRef.current;
     const files = forceSlash ? [] : pastedFilesRef.current;
     if (
@@ -4160,6 +4153,7 @@ export function useComposerCore(
     }
     if (
       !rawText &&
+      !asset &&
       tags.length === 0 &&
       inlineTags.length === 0 &&
       !quoteState.hasActiveQuotes(
@@ -4171,11 +4165,10 @@ export function useComposerCore(
     ) {
       return true;
     }
-    const textWithInlineTags =
+    const text =
       tagsOverride === undefined
         ? replaceInlineTagPlacements(rawText, normalizedInlineTags)
         : rawText;
-    const text = textWithInlineTags;
     const handledSlashCommandNames = new Set([
       ...commandsRef.current.map((command) => command.name.toLowerCase()),
       ...(reservedSlashCommandNamesRef.current ?? []).map((name) =>
@@ -4194,9 +4187,10 @@ export function useComposerCore(
         knownNames: handledSlashCommandNames,
         resolve: resolveSlashCommandRef.current,
       });
+    const restoredAnnotations = shiftAnnotations(restored, leadingTrimLength);
     const submitted = quoteState.buildSubmission(
       text,
-      tags,
+      asset ? [asset, ...tags] : tags,
       normalizedInlineTags,
       isShellMode,
       forceSlash,
@@ -4204,7 +4198,7 @@ export function useComposerCore(
       slashCommandHandled,
       shellModeEnabledRef.current,
       textOverride === undefined,
-      restoredInputAnnotationsRef.current,
+      restoredAnnotations,
       buildComposerPrompt,
     );
     if (submitted.exceeded) return true;
@@ -4215,6 +4209,13 @@ export function useComposerCore(
       draftReplyQuotes,
       quotesExpanded,
     } = submitted;
+    const localHistoryOnly = Boolean(asset) || hasSnapshot;
+    const historyText = localHistoryOnly
+      ? quoteState.encodeHistory(
+          withoutRestoredSnapshots(text, restoredAnnotations),
+          quotesExpanded,
+        )
+      : promptText;
     const continuationReferenceId = continuationDraft?.reference.id;
     const continuationCommand =
       continuationReferenceId &&
@@ -4365,21 +4366,25 @@ export function useComposerCore(
         currentIdentity.draftStorageKey !== draftAssignment.storageKey ||
         currentIdentity.promptHistoryStorageKey !==
           submissionIdentity.promptHistoryStorageKey;
-      if (sourceChanged) {
-        if (isShellMode) {
-          shellHistoryActionsRef.current.push(text);
-        } else if (
+      if (isShellMode) {
+        if (text) shellHistoryActionsRef.current.push(text);
+      } else if (historyText) {
+        if (
           currentIdentity.promptHistoryStorageKey ===
           submissionIdentity.promptHistoryStorageKey
         ) {
-          historyActionsRef.current.push(promptText);
+          historyActionsRef.current.push(historyText, {
+            keepLocalOnRemoteMiss: localHistoryOnly,
+          });
         } else {
           pushInputHistoryEntry(
             submissionIdentity.promptHistoryStorageKey,
-            promptText,
+            historyText,
             submissionIdentity.promptHistoryFallbackStorageKey,
           );
         }
+      }
+      if (sourceChanged) {
         const key = draftAssignment.storageKey;
         if (
           !preserveDraft &&
@@ -4414,18 +4419,18 @@ export function useComposerCore(
         return;
       }
       if (isShellMode) {
-        shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
       } else {
-        historyActionsRef.current.push(promptText);
         historyActionsRef.current.reset();
         recordSlashHistory();
       }
       if (preserveDraft) return;
+      if (assetRef.current && assetRef.current !== assetAtSubmit) return;
       clearParkedHistoryQuotes(historyParkedQuotesRef);
       historyDraftComposerTagsRef.current[isShellMode ? 'shell' : 'prompt'] =
         null;
       if (!isComposerUnchanged()) return;
+      clearAsset();
       const shared = sharedDraftRef.current;
       if (historyBrowseActiveRef.current && shared?.showingMigratedHistory) {
         // Sending the recalled entry finishes browsing. Resume the parked
@@ -4477,10 +4482,10 @@ export function useComposerCore(
         scheduleTouchKeyboardDismiss();
       }
     };
-    const selectedTags = [
-      ...tags,
-      ...normalizedInlineTags.map(({ tag }) => tag),
-    ];
+    const codexTags = codexDraft.composerSubmissionCodexTags(
+      tags,
+      normalizedInlineTags,
+    );
     const accepted = onSubmitRef.current(
       promptText,
       images.length > 0 ? [...images] : undefined,
@@ -4488,12 +4493,11 @@ export function useComposerCore(
       commitAccepted,
       {
         ...(inputAnnotations.length > 0 ? { inputAnnotations } : {}),
+        ...(asset ? { assetReference: true } : {}),
         ...(isShellMode ? { shellMode: true } : {}),
         ...(continuationCommand ? { continuationCommand } : {}),
         ...(tags.length > 0 ? { draftTags: tags } : {}),
-        ...(selectedTags.some((tag) => tag.id === 'builtin:codex')
-          ? { codexTags: selectedTags }
-          : {}),
+        ...(codexTags ? { codexTags } : {}),
         ...(draftReplyQuotes.length > 0 ? { draftReplyQuotes } : {}),
         ...(draftInputAnnotations?.length ? { draftInputAnnotations } : {}),
         ...(slashCommandResolved
@@ -5102,6 +5106,8 @@ export function useComposerCore(
       false,
       persistFileReferencesRef.current,
     );
+    suppressSuggestionRef.current =
+      !!initialReferenceDraft?.suppressSessionSuggestion;
     const initialDraft = initialReferenceDraft?.text ?? '';
     const state = EditorState.create({
       doc: initialDraft,
@@ -5119,6 +5125,11 @@ export function useComposerCore(
         Prec.highest(submitKeymap),
         minimalSetup,
         history(),
+        invertedEffects.of((tr) =>
+          tr.docChanged && !tr.newDoc.length && suppressSuggestionRef.current
+            ? [restoreSuggestionProtection.of()]
+            : [],
+        ),
         promptLinkFillInvertedEffects,
         keymap.of([...defaultKeymap, ...historyKeymap]),
         autocompletion({
@@ -5201,6 +5212,15 @@ export function useComposerCore(
             }
           }
           if (update.docChanged) {
+            if (
+              update.transactions.some((tr) =>
+                tr.effects.some((effect) =>
+                  effect.is(restoreSuggestionProtection),
+                ),
+              )
+            ) {
+              suppressSuggestionRef.current = true;
+            }
             if (!applyingSharedDraftRef.current) {
               markComposerDraftEdited(draftIdentityRef.current.storageKey);
               const draft = sharedDraftRef.current?.session.content;
@@ -5237,7 +5257,7 @@ export function useComposerCore(
             ) {
               scheduleDraftSaveRef.current();
             }
-            onInputTextChangeRef.current?.(text);
+            notifyInputChange(text);
             updateHasContent(
               text.trim().length > 0 ||
                 composerTagsRef.current.length > 0 ||
@@ -5331,7 +5351,7 @@ export function useComposerCore(
     const initialTextValue = view.state.doc.toString();
     const initialText = initialTextValue.trim();
     if (initialTextValue) {
-      onInputTextChangeRef.current?.(initialTextValue);
+      notifyInputChange(initialTextValue);
     }
     updateHasContent(
       initialText.length > 0 ||
@@ -5443,9 +5463,8 @@ export function useComposerCore(
       // is never persisted.
       if (wasBrowsingHistory || wasSearchingHistory) {
         const pendingDraft: StoredComposerReferenceDraft =
-          loadComposerDraftData(
+          codexDraft.loadDraftForEdit(
             assignment.storageKey,
-            false,
             persistFileReferencesRef.current,
           ) ?? {
             text: '',
@@ -5465,6 +5484,7 @@ export function useComposerCore(
               inlineTags: pendingDraft.inlineTags,
               tags: pendingDraft.tags,
               customInlineRanges: pendingDraft.customInlineRanges,
+              suppressSessionSuggestion: pendingDraft.suppressSessionSuggestion,
             });
           saveComposerDraft(assignment.storageKey, '');
           forgetDraftAttachments(assignment.storageKey);
@@ -5602,12 +5622,17 @@ export function useComposerCore(
     unscopedDraftEditedRef.current = false;
     const carryCurrentDraft =
       adoptUnscopedInMemoryDraft || transferDraftToTarget;
+    if (!carryCurrentDraft)
+      suppressSuggestionRef.current =
+        !!storedReferenceDraft?.suppressSessionSuggestion;
     const nextText = carryCurrentDraft ? currentText : (storedDraft ?? '');
     if (carryCurrentDraft) {
       saveComposerDraft(
         composerDraftStorageKey,
         currentText,
-        adoptUnscopedInMemoryDraft ? referenceDraft(view) : undefined,
+        adoptUnscopedInMemoryDraft || suppressSuggestionRef.current
+          ? referenceDraft(view)
+          : undefined,
       );
     }
     qRef.current.switchReplyQuotes(
@@ -5624,14 +5649,12 @@ export function useComposerCore(
         storedReferenceDraft ?? { text: '', inlineTags: [], tags: [] },
       );
     } else {
-      const nextTags = carryCurrentDraft
-        ? composerTagsRef.current
-        : storedReferenceDraft
-          ? restorableDraftTags(
-              storedReferenceDraft,
-              persistFileReferencesRef.current,
-            )
-          : [];
+      const nextTags = codexDraft.nextDraftTags(
+        carryCurrentDraft,
+        composerTagsRef.current,
+        storedReferenceDraft,
+        persistFileReferencesRef.current,
+      );
       setComposerTags(nextTags);
       if (view && !adoptUnscopedInMemoryDraft) {
         view.dispatch({
@@ -6152,8 +6175,11 @@ export function useComposerCore(
     ],
   );
   const insertText = useCallback(
-    (text: string, options?: WebShellComposerTextOptions) =>
-      applyTextEdit(text, options),
+    (text: string, options?: WebShellComposerTextOptions) => {
+      if (text && options?.suppressSessionSuggestion)
+        suppressSuggestionRef.current = true;
+      applyTextEdit(text, options);
+    },
     [applyTextEdit],
   );
   const replaceTextRange = useCallback(
@@ -6452,7 +6478,10 @@ export function useComposerCore(
   const saveDraftToHistory = useCallback(
     (kind: 'prompt' | 'shell', includeQuotes = kind === 'prompt') => {
       if (!composerMountedRef.current) return;
-      const text = getText().trim();
+      const text = withoutRestoredSnapshots(
+        getText(),
+        restoredInputAnnotationsRef.current,
+      );
       const entry = qRef.current.encodeHistory(text, includeQuotes);
       if (!entry.trim()) return;
       const history =
@@ -6489,6 +6518,7 @@ export function useComposerCore(
 
   const setText = useCallback(
     (rawText: string, options?: ComposerTextReplacementOptions) => {
+      if (!options?.prepend) clearAsset();
       if (options?.exitShellMode && shellModeRef.current) {
         shellModeRef.current = false;
         setShellMode(false);
@@ -6543,6 +6573,7 @@ export function useComposerCore(
       view.focus();
     },
     [
+      clearAsset,
       closeAtMenu,
       isTouchComposer,
       refreshSlashMenuForMobile,
@@ -6573,6 +6604,7 @@ export function useComposerCore(
     (options?: { text?: boolean; tags?: boolean }) => {
       const clearTextOpt = options?.text ?? true;
       const clearTags = options?.tags ?? true;
+      if (clearTags) clearAsset();
       if (clearTextOpt) historyBrowseActiveRef.current = false;
       const view = viewRef.current;
       if (clearTextOpt && view && view.state.doc.length > 0) {
@@ -6604,6 +6636,7 @@ export function useComposerCore(
       }
     },
     [
+      clearAsset,
       closeAtMenu,
       forgetDraftAttachments,
       isTouchComposer,
@@ -6746,6 +6779,7 @@ export function useComposerCore(
   );
   const removeTopTag = useCallback(
     (id: string) => {
+      if (assetRef.current?.id === id) return clearAsset();
       setComposerTags((current) => {
         const next = current.filter(
           (tag) => tag.id !== id || tag.removable === false,
@@ -6754,7 +6788,7 @@ export function useComposerCore(
       });
       removeInlineTags((tag) => tag.id === id && tag.removable !== false);
     },
-    [removeInlineTags, setComposerTags],
+    [assetRef, clearAsset, removeInlineTags, setComposerTags],
   );
   const hasInput = useCallback(() => {
     const text = isTouchComposer
@@ -6762,12 +6796,13 @@ export function useComposerCore(
       : (viewRef.current?.state.doc.toString() ?? '');
     return (
       text.trim().length > 0 ||
+      !!assetRef.current ||
       composerTagsRef.current.length > 0 ||
       quoteState.replyQuotesRef.current.length > 0 ||
       pastedImagesRef.current.length > 0 ||
       pastedFilesRef.current.length > 0
     );
-  }, [isTouchComposer, quoteState.replyQuotesRef]);
+  }, [assetRef, isTouchComposer, quoteState.replyQuotesRef]);
   const hasAttachments = useCallback(() => {
     if (!historyBrowseActiveRef.current) restoreDeferredDraftReferences();
     const inlineTags = viewRef.current
@@ -6775,11 +6810,12 @@ export function useComposerCore(
       : [];
     return (
       inlineTags.length > 0 ||
+      !!assetRef.current ||
       composerTagsRef.current.length > 0 ||
       pastedImagesRef.current.length > 0 ||
       pastedFilesRef.current.length > 0
     );
-  }, [restoreDeferredDraftReferences]);
+  }, [assetRef, restoreDeferredDraftReferences]);
   const submit = useCallback(
     (input?: WebShellComposerInput) => {
       const view = viewRef.current;
@@ -6897,6 +6933,7 @@ export function useComposerCore(
   useEffect(() => {
     const input = composerInputRef.current;
     if (!input) return;
+    clearAsset();
     const view = viewRef.current;
     if (!view && !isTouchComposer) return;
     if (
@@ -7045,6 +7082,7 @@ export function useComposerCore(
     };
   }, [
     composerInputVersion,
+    clearAsset,
     forgetDraftAttachments,
     isTouchComposer,
     resolveComposerTagIcon,
@@ -7605,7 +7643,7 @@ export function useComposerCore(
     clearText,
     getText,
     hasInput,
-    hasAttachments: hasInlineTags || hasComposerAttachments,
+    hasAttachments: !!assets.tag || hasInlineTags || hasComposerAttachments,
     hasContent,
     canSubmit,
     submitBlocked,
@@ -7621,7 +7659,7 @@ export function useComposerCore(
     pastedFiles,
     removeFile,
     expandPastedText,
-    composerTags,
+    composerTags: assets.tag ? [assets.tag, ...composerTags] : composerTags,
     removeTopTag,
     addTags,
     ...quoteState.publicApi,

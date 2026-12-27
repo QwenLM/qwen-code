@@ -10,7 +10,7 @@ import {
   REFERENCE_DRAFT_PREFIX,
   loadComposerDraftData,
   restorableDraftTags,
-} from './composer-reference-draft';
+} from './composer-draft-storage';
 import { getComposerDraftSession } from './composer-draft-session';
 import type { InlineTagPlacement } from '../utils/composerTag';
 

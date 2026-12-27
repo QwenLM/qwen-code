@@ -8,6 +8,7 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerTag } from '../customization';
 import type { ReplyQuote } from '../utils/reply-quote';
 import { SLASH_COMMAND_PATTERN } from '../utils/slash-command-action';
+import { hasTablePreview } from '../utils/table-preview';
 
 export function sameComposerTags(
   left: readonly WebShellComposerTag[],
@@ -41,6 +42,72 @@ export function sameInputAnnotations(
           annotation.reference.id === right[index]!.reference.id,
       ))
   );
+}
+
+export function hasTableSnapshot(
+  tags: readonly WebShellComposerTag[],
+  annotations: readonly DaemonInputAnnotation[],
+  text: string,
+): boolean {
+  return (
+    hasTablePreview(text) ||
+    tags.some((tag) => tag.kind === 'table-selection') ||
+    annotations.some(({ reference }) => reference.kind === 'table-selection')
+  );
+}
+
+export function shiftAnnotations(
+  annotations: readonly DaemonInputAnnotation[],
+  trim: number,
+): DaemonInputAnnotation[] {
+  if (!trim) return [...annotations];
+  return annotations.map((annotation) => ({
+    ...annotation,
+    start: annotation.start - trim,
+    end: annotation.end - trim,
+  }));
+}
+
+// Cancelled and queued prompts restore their references as ranges in the text.
+export function withoutRestoredSnapshots(
+  text: string,
+  annotations: readonly DaemonInputAnnotation[],
+): string {
+  const removed = new Set<string>();
+  let cursor = 0;
+  let body = '';
+  for (const annotation of annotations) {
+    const { start, end, reference } = annotation;
+    if (
+      reference.kind !== 'table-selection' ||
+      start < cursor ||
+      text.slice(start, end) !== annotation.text
+    ) {
+      continue;
+    }
+    body += text.slice(cursor, start);
+    removed.add(annotation.text);
+    cursor = end;
+  }
+  const remaining = (body + text.slice(cursor)).trim();
+  if (!hasTablePreview(remaining)) return remaining;
+
+  // Edits invalidate individual ranges and can insert newlines in a sample.
+  // A literal copy of an intact reference in the question stays user text.
+  const lines: string[] = [];
+  let inPreview = false;
+  let afterPreview = false;
+  for (const line of remaining.split('\n')) {
+    if (inPreview || (hasTablePreview(line) && !removed.has(line))) {
+      inPreview = !line.trimEnd().endsWith('}}');
+      afterPreview = true;
+      continue;
+    }
+    if (afterPreview && /^@\S+$/.test(line)) continue;
+    afterPreview = false;
+    lines.push(line);
+  }
+  return lines.join('\n').trim();
 }
 
 export function mapRestoredInputAnnotationsAfterTextChange(
@@ -103,6 +170,7 @@ export interface ComposerSubmitMetadata {
   isCurrentDraft?: (options?: { allowSessionAssignment?: boolean }) => boolean;
   inputAnnotations?: DaemonInputAnnotation[];
   shellMode?: boolean;
+  assetReference?: boolean;
   continuationCommand?: { text: string; referenceId: string };
   slashCommandResolved?: boolean;
   slashCommandHandled?: boolean;
