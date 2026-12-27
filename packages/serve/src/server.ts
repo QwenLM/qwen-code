@@ -50,6 +50,7 @@ import type {
   DaemonTurnTimingSummary,
 } from './daemon-status.js';
 import { resolveSseAdmissionCaps } from './daemon-status.js';
+import { isAcpMethodNotFoundError } from './server/acp-method-not-found.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import type {
   ChannelWorkerSnapshot,
@@ -4075,6 +4076,7 @@ export function createServeApp(
           : [workspaceRegistry.primary]
         ).filter((runtime) => !runtime.routeFileSystemFactory.sshWorkspace),
       updateSiblingSessionWorkflows: async () => {
+        let requiresRestart = false;
         for (const runtime of workspaceRegistry.listAll()) {
           if (runtime.primary) continue;
           try {
@@ -4094,6 +4096,10 @@ export function createServeApp(
               ),
             );
           } catch (err) {
+            if (isAcpMethodNotFoundError(err)) {
+              requiresRestart = true;
+              continue;
+            }
             // A draining or dead sibling must not fail the write; its
             // sessions converge on daemon restart (no production caller
             // re-triggers workspaceReload on sibling runtimes).
@@ -4104,6 +4110,7 @@ export function createServeApp(
             );
           }
         }
+        return requiresRestart ? { requiresRestart: true } : undefined;
       },
       broadcastSettingsChanged,
       parseAndValidateClientId: (req, res) =>

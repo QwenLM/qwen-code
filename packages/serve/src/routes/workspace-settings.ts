@@ -1141,7 +1141,9 @@ export interface WorkspaceSettingsRouteDeps {
    * would otherwise keep deriving the stale gate. Best-effort by contract:
    * implementations must not throw for an unreachable sibling.
    */
-  updateSiblingSessionWorkflows?: () => Promise<void>;
+  updateSiblingSessionWorkflows?: () => Promise<void | {
+    requiresRestart?: boolean;
+  }>;
   /** The runtimes a Generated UI setting write reaches; none over SSH. */
   generatedUiRuntimes?: (userScope: boolean) => readonly GeneratedUiRuntime[];
   broadcastSettingsChanged: (
@@ -1537,8 +1539,10 @@ export function registerWorkspaceSettingsRoutes(
           // the sibling runtimes (best-effort, non-throwing by contract).
           // A workspace-scope write only touched this workspace's file, so
           // siblings keep their own value and need no push.
+          let siblingRequiresRestart = false;
           if (settingScope === SettingScope.User) {
-            await deps.updateSiblingSessionWorkflows?.();
+            const siblingOutcome = await deps.updateSiblingSessionWorkflows?.();
+            siblingRequiresRestart = siblingOutcome?.requiresRestart === true;
           }
           if (livePushOutcome === 'failed') {
             // The persist above already changed the file; only the live
@@ -1552,7 +1556,10 @@ export function registerWorkspaceSettingsRoutes(
             if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
             throw err;
           }
-          if (livePushOutcome === 'requires_restart') {
+          if (
+            livePushOutcome === 'requires_restart' ||
+            siblingRequiresRestart
+          ) {
             return 'ok_requires_restart';
           }
         }

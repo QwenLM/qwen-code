@@ -3789,6 +3789,7 @@ export interface DaemonSessionContextUsageStatus {
   v: 1;
   sessionId: string;
   workspaceCwd: string;
+  unavailable?: boolean;
   /**
    * Stable workspace root the session was admitted under. Unlike
    * `workspaceCwd` (the live target dir, which moves when a session enters a

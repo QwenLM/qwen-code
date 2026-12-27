@@ -11,10 +11,17 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Response } from 'express';
-import { WorkspaceChangePartiallyAppliedError } from '@qwen-code/acp-bridge/bridgeErrors';
+import {
+  SessionNotFoundError,
+  WorkspaceChangePartiallyAppliedError,
+} from '@qwen-code/acp-bridge/bridgeErrors';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 import { WorkspaceDrainingError } from './acp-session-bridge.js';
-import type { WorkspaceRuntime } from './workspace-registry.js';
+import {
+  createWorkspaceGenerationGuard,
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from './workspace-registry.js';
 import {
   acpMethodNotFoundPayload,
   extractAcpMethodNotFoundMethod,
@@ -473,6 +480,7 @@ describe('HTTP routes on ACP -32601', () => {
     expect(usage.status).toBe(200);
     expect(usage.body).toMatchObject({
       sessionId,
+      unavailable: true,
       usage: { contextWindowSize: 0, totalTokens: 0 },
     });
 
@@ -867,6 +875,114 @@ describe('BtwStreamRequests and live transcript flush on -32601', () => {
       expect(bridge.flushSessionTranscriptCalls).toContain(sid);
     } finally {
       await fs.rm(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports requiresRestart: true when a sibling workspace returns -32601 on user-scope experimental.sessionWorkflow', async () => {
+    const root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'serve-acp-sibling-wf-')),
+    );
+    const primaryDir = path.join(root, 'primary');
+    const siblingDir = path.join(root, 'sibling');
+    const qwenHome = path.join(root, '.qwen');
+    await fs.mkdir(primaryDir, { recursive: true });
+    await fs.mkdir(siblingDir, { recursive: true });
+    await fs.mkdir(qwenHome, { recursive: true });
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = qwenHome;
+    try {
+      const primaryBridge = fakeBridge();
+      const siblingBridge = fakeBridge();
+      let primaryThrowsIdle = false;
+      let siblingUnsupported = true;
+      primaryBridge.invokeWorkspaceCommand = vi.fn(async () => {
+        if (primaryThrowsIdle) throw new SessionNotFoundError('idle');
+        return {};
+      }) as AcpSessionBridge['invokeWorkspaceCommand'];
+      siblingBridge.invokeWorkspaceCommand = vi.fn(async (method: string) => {
+        if (siblingUnsupported) throw wireMethodNotFound(method);
+        return {};
+      }) as AcpSessionBridge['invokeWorkspaceCommand'];
+
+      const primaryRuntime = {
+        workspaceId: 'primary',
+        workspaceCwd: primaryDir,
+        sessionRuntimeBaseDir: path.join(root, 'primary-rt'),
+        primary: true,
+        trusted: true,
+        bridge: primaryBridge,
+        routeFileSystemFactory: {},
+        generationGuard: createWorkspaceGenerationGuard(),
+      } as unknown as WorkspaceRuntime;
+      const siblingRuntime = {
+        workspaceId: 'sibling',
+        workspaceCwd: siblingDir,
+        sessionRuntimeBaseDir: path.join(root, 'sibling-rt'),
+        primary: false,
+        trusted: true,
+        bridge: siblingBridge,
+        routeFileSystemFactory: {},
+        generationGuard: createWorkspaceGenerationGuard(),
+      } as unknown as WorkspaceRuntime;
+      const workspaceRegistry = createWorkspaceRegistry([primaryRuntime]);
+      workspaceRegistry.add(siblingRuntime);
+
+      const app = createServeApp(
+        { ...baseOpts, workspace: primaryDir },
+        undefined,
+        {
+          bridge: primaryBridge,
+          primaryWorkspaceTrusted: true,
+          workspaceRegistry,
+          persistSetting: vi.fn(async () => {}),
+        },
+      );
+
+      // Primary succeeds, sibling returns -32601 -> HTTP 200 with requiresRestart: true.
+      const res1 = await request(app)
+        .post('/workspace/settings')
+        .set('Host', HOST)
+        .set('Origin', ORIGIN)
+        .send({
+          scope: 'user',
+          key: 'experimental.sessionWorkflow',
+          value: true,
+        });
+      expect(res1.status).toBe(200);
+      expect(res1.body.requiresRestart).toBe(true);
+
+      // Primary idle (SessionNotFoundError), sibling returns -32601 -> still requiresRestart: true.
+      primaryThrowsIdle = true;
+      const res2 = await request(app)
+        .post('/workspace/settings')
+        .set('Host', HOST)
+        .set('Origin', ORIGIN)
+        .send({
+          scope: 'user',
+          key: 'experimental.sessionWorkflow',
+          value: false,
+        });
+      expect(res2.status).toBe(200);
+      expect(res2.body.requiresRestart).toBe(true);
+
+      // Both primary and sibling succeed -> requiresRestart: false.
+      primaryThrowsIdle = false;
+      siblingUnsupported = false;
+      const res3 = await request(app)
+        .post('/workspace/settings')
+        .set('Host', HOST)
+        .set('Origin', ORIGIN)
+        .send({
+          scope: 'user',
+          key: 'experimental.sessionWorkflow',
+          value: true,
+        });
+      expect(res3.status).toBe(200);
+      expect(res3.body.requiresRestart).toBe(false);
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 });

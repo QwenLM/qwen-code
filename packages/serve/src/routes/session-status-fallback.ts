@@ -46,13 +46,14 @@ export function sessionStatus(runtime: WorkspaceRuntime) {
     contextUsage(
       sessionId: string,
       opts: { detail?: boolean },
-    ): Promise<ServeSessionContextUsageStatus> {
+    ): Promise<ServeSessionContextUsageStatus & { unavailable?: true }> {
       return fallbackOnAcpMethodNotFound(
         () => runtime.bridge.getSessionContextUsageStatus(sessionId, opts),
         () => ({
           v: 1,
           sessionId,
           workspaceCwd: runtime.workspaceCwd,
+          unavailable: true,
           usage: {
             modelName: '',
             totalTokens: 0,
