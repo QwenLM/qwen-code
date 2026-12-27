@@ -121,6 +121,22 @@ jobs:
         ]
 `;
   assert.deepEqual(measureWorkflow(multilineFlow), [1, 10, 0, 2, 0]);
+
+  // An apostrophe inside a plain scalar is a literal character, so both entries
+  // keep every key: the first augments the ubuntu leg, the second adds one.
+  const apostrophes = `on:
+  pull_request:
+jobs:
+  test:
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        os: [ubuntu-latest]
+        include:
+          - {label: don't stop, note: can't, os: ubuntu-latest}
+          - {os: macos-latest, label: it's fine}
+`;
+  assert.deepEqual(measureWorkflow(apostrophes), [1, 10, 0, 2, 0]);
 });
 
 test('tracks dynamic expression matrices separately and rejects unsupported matrix syntax', () => {
@@ -170,6 +186,99 @@ jobs:
           - os: '\${{ inputs.target_os }}'
 `;
   assert.deepEqual(measureWorkflow(dynamicInclude), [1, 10, 0, 0, 1]);
+
+  // An expression inside a dimension item leaves the leg count to the runner,
+  // whether or not the matrix also has include/exclude.
+  const dynamicSequenceItem = `on:
+  pull_request:
+jobs:
+  run:
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        shard: ['\${{ inputs.shards }}']
+`;
+  assert.deepEqual(measureWorkflow(dynamicSequenceItem), [1, 10, 0, 0, 1]);
+  assert.deepEqual(
+    measureWorkflow(
+      dynamicSequenceItem.replace(
+        "shard: ['${{ inputs.shards }}']",
+        "shard:\n          - '${{ inputs.shards }}'",
+      ),
+    ),
+    [1, 10, 0, 0, 1],
+  );
+
+  // An include-only matrix has nothing to match, so an expression in any entry
+  // decides the expanded count; a literal entry still counts one leg.
+  const includeOnly = `on:
+  pull_request:
+jobs:
+  run:
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - os: '\${{ fromJSON(inputs.os_list) }}'
+`;
+  assert.deepEqual(measureWorkflow(includeOnly), [1, 10, 0, 0, 1]);
+  assert.deepEqual(
+    measureWorkflow(
+      includeOnly.replace("'${{ fromJSON(inputs.os_list) }}'", 'ubuntu-latest'),
+    ),
+    [1, 10, 0, 1, 0],
+  );
+
+  // The whole strategy or matrix can sit behind an expression one level up.
+  const inlineStrategy = `on:
+  pull_request:
+jobs:
+  run:
+    timeout-minutes: 10
+    strategy: \${{ fromJSON(needs.plan.outputs.strategy) }}
+`;
+  assert.deepEqual(measureWorkflow(inlineStrategy), [1, 10, 0, 0, 1]);
+  assert.deepEqual(
+    measureWorkflow(
+      inlineStrategy.replace(
+        '${{ fromJSON(needs.plan.outputs.strategy) }}',
+        '{}',
+      ),
+    ),
+    [1, 10, 0, 1, 0],
+  );
+  assert.deepEqual(
+    measureWorkflow(
+      inlineStrategy.replace(
+        'strategy: ${{ fromJSON(needs.plan.outputs.strategy) }}',
+        'strategy:\n      matrix: >-\n        ${{ fromJSON(inputs.matrix) }}',
+      ),
+    ),
+    [1, 10, 0, 0, 1],
+  );
+
+  // Values the parser cannot fold or compare faithfully are rejected instead of
+  // being counted as legs the workflow will not run.
+  for (const matrix of [
+    'include:\n          - os: >-\n              ubuntu-latest',
+    'exclude:\n          - os: >-\n              macos-latest',
+    'cfg: [{os: macos}, {os: linux}]\n        exclude:\n          - cfg: {os: macos}',
+    'include: [{cfg: {os: macos}}]',
+    'include:\n          - cfg:\n              os: macos',
+  ]) {
+    assert.throws(
+      () =>
+        measureWorkflow(`on:
+  pull_request:
+jobs:
+  bad:
+    strategy:
+      matrix:
+        ${matrix}
+`),
+      /Unsupported nested matrix value|Unexpected indentation in matrix/,
+    );
+  }
 
   assert.throws(
     () =>

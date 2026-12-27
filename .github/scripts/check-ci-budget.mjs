@@ -5,6 +5,8 @@ import { pathToFileURL } from 'node:url';
 
 // Dependency-free: workflows use block mappings with two-space indentation.
 // Reject unsupported headers instead of silently excluding them from the gate.
+// Counted semantics and the accepted subset:
+// docs/design/2026-12-27-ci-budget-matrix-legs.md.
 function block(source, key) {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const start = lines.findIndex((line) => key.test(line));
@@ -31,11 +33,16 @@ function isIgnorable(line) {
   return !trimmed || trimmed.startsWith('#');
 }
 
+// A quote only opens a quoted scalar at a scalar boundary; an apostrophe inside
+// a plain scalar (`label: don't`) is a literal character.
+const SCALAR_BOUNDARY = new Set([',', '[', ']', '{', '}', ':', '-']);
+
 // Walks characters outside YAML single/double quotes. Returns false if a quote
 // was left open, or the non-undefined return value of `visit(ch, i)`.
 function scanUnquoted(text, visit) {
   let inSingle = false;
   let inDouble = false;
+  let inPlain = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inSingle) {
@@ -46,11 +53,12 @@ function scanUnquoted(text, visit) {
     } else if (inDouble) {
       if (ch === '\\') i++;
       else if (ch === '"') inDouble = false;
-    } else if (ch === "'") {
-      inSingle = true;
-    } else if (ch === '"') {
-      inDouble = true;
+    } else if ((ch === "'" || ch === '"') && !inPlain) {
+      if (ch === "'") inSingle = true;
+      else inDouble = true;
     } else {
+      if (SCALAR_BOUNDARY.has(ch)) inPlain = false;
+      else if (ch !== ' ' && ch !== '\t') inPlain = true;
       const stop = visit(ch, i);
       if (stop !== undefined) return stop;
     }
@@ -131,7 +139,7 @@ function parseFlowMapping(text) {
   for (const part of splitFlowItems(text.slice(1, -1).trim(), 'mapping')) {
     const kv = splitKeyValue(part);
     if (!kv) throw new Error(`Malformed flow mapping entry: ${part}`);
-    obj[kv[0]] = unquote(kv[1]);
+    obj[kv[0]] = entryValue(kv[1]);
   }
   return obj;
 }
@@ -147,18 +155,27 @@ function parseFlowSequence(text) {
   );
 }
 
+// Mapping entry values must be plain scalars. A block scalar or a flow
+// collection cannot be folded or compared faithfully here, so reject it instead
+// of counting legs the workflow will not run.
+function entryValue(value) {
+  if (isBlockScalarHeader(value) || /^[{[]/.test(value)) {
+    throw new Error(`Unsupported nested matrix value: ${value}`);
+  }
+  return unquote(value);
+}
+
 function parseMappingLines(lines, expectedIndent, key, seed) {
   const obj = Object.create(null);
-  if (seed) obj[seed[0]] = unquote(seed[1]);
+  if (seed) obj[seed[0]] = entryValue(seed[1]);
   for (const line of lines) {
     const indent = indentOf(line);
-    if (indent > expectedIndent) continue;
-    if (indent < expectedIndent) {
+    if (indent !== expectedIndent) {
       throw new Error(`Unexpected indentation in matrix '${key}'`);
     }
     const kv = splitKeyValue(stripComment(line.slice(indent)));
     if (!kv) throw new Error(`Expected mapping entry in matrix '${key}'`);
-    obj[kv[0]] = unquote(kv[1]);
+    obj[kv[0]] = entryValue(kv[1]);
   }
   return obj;
 }
@@ -250,16 +267,6 @@ function hasExpression(value) {
   return false;
 }
 
-function valuesEqual(a, b) {
-  if (a === b) return true;
-  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
-  const aKeys = Object.keys(a);
-  return (
-    aKeys.length === Object.keys(b).length &&
-    aKeys.every((key) => b[key] === a[key])
-  );
-}
-
 function countMatrixLegs(inlineRaw, bodyLines) {
   const inline = stripComment(inlineRaw);
   if (inline) {
@@ -327,15 +334,16 @@ function countMatrixLegs(inlineRaw, bodyLines) {
   );
   const excludeEntry = entries.get('exclude');
   const includeEntry = entries.get('include');
+  // An expression inside a dimension item leaves both the expanded leg count
+  // and any exclude/include matching to the runner.
+  if (dimKeys.some((key) => entries.get(key).items.some(hasExpression))) {
+    return null;
+  }
   if (!excludeEntry && !includeEntry) {
     return dimKeys.reduce(
       (prod, key) => prod * entries.get(key).items.length,
       1,
     );
-  }
-  // Expressions inside dimension items make exclude/include matching runtime-dependent.
-  if (dimKeys.some((key) => entries.get(key).items.some(hasExpression))) {
-    return null;
   }
 
   const maxExpanded = 10000;
@@ -363,7 +371,7 @@ function countMatrixLegs(inlineRaw, bodyLines) {
         return null;
       }
       combos = combos.filter(
-        (combo) => !pairs.every(([k, v]) => valuesEqual(combo[k], v)),
+        (combo) => !pairs.every(([k, v]) => combo[k] === v),
       );
     }
   }
@@ -377,10 +385,14 @@ function countMatrixLegs(inlineRaw, bodyLines) {
       }
       const pairs = Object.entries(inc);
       if (!pairs.length) throw new Error('Empty mapping in matrix include');
-      const dimPairs = pairs.filter(([k]) => dimKeySet.has(k));
-      if (dimPairs.some(([, v]) => hasExpression(v))) return null;
+      // Without dimension keys every include entry adds a leg, so an
+      // expression anywhere in it decides the expanded count.
+      const matchPairs = dimKeySet.size
+        ? pairs.filter(([k]) => dimKeySet.has(k))
+        : pairs;
+      if (matchPairs.some(([, v]) => hasExpression(v))) return null;
       const matched = combos.some((combo) =>
-        dimPairs.every(([k, v]) => valuesEqual(combo[k], v)),
+        matchPairs.every(([k, v]) => combo[k] === v),
       );
       if (!matched) added++;
     }
