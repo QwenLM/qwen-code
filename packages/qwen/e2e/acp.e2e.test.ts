@@ -858,7 +858,7 @@ describe('W1 core conversation seams and ext methods', () => {
       formattedText: expect.stringContaining('## Context Usage'),
     });
 
-    // 5. supported_commands returns availableCommands
+    // 5. supported_commands returns availableCommands and saved workflow catalog
     const commands = await acp.connection.extMethod(
       'qwen/status/session/supported_commands',
       { sessionId: ID },
@@ -870,8 +870,59 @@ describe('W1 core conversation seams and ext methods', () => {
         expect.objectContaining({ name: 'rename' }),
       ]),
       availableSkills: expect.any(Array),
-      workflowsEnabled: false,
-      savedWorkflows: [],
+      workflowsEnabled: true,
+      savedWorkflows: expect.arrayContaining([
+        { name: 'deep-research', source: 'extension' },
+      ]),
+    });
+
+    // 5b. W3-B session tasks, task_runtime, and saved_workflow ext methods
+    const tasksStatus = await acp.connection.extMethod(
+      'qwen/status/session/tasks',
+      { sessionId: ID, includeWorkflows: true },
+    );
+    expect(tasksStatus).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      tasks: [],
+      scheduledTasks: [],
+    });
+
+    const missingRuntime = await acp.connection.extMethod(
+      'qwen/status/session/task_runtime',
+      { sessionId: ID, taskId: 'missing-task' },
+    );
+    expect(missingRuntime).toEqual({
+      v: 1,
+      sessionId: ID,
+      taskId: 'missing-task',
+      runtime: null,
+    });
+
+    const savedWorkflow = await acp.connection.extMethod(
+      'qwen/status/session/saved_workflow',
+      { sessionId: ID, name: 'deep-research' },
+    );
+    expect(savedWorkflow).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      name: 'deep-research',
+      workflow: expect.objectContaining({
+        name: 'deep-research',
+        source: 'extension',
+        meta: expect.objectContaining({ name: 'deep-research' }),
+      }),
+    });
+
+    const unknownWorkflow = await acp.connection.extMethod(
+      'qwen/status/session/saved_workflow',
+      { sessionId: ID, name: 'does-not-exist' },
+    );
+    expect(unknownWorkflow).toEqual({
+      v: 1,
+      sessionId: ID,
+      name: 'does-not-exist',
+      workflow: null,
     });
 
     // 6. cancelPendingPrompt returns false when idle, true when cancelling
