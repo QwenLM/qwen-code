@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -93,6 +99,12 @@ export function SwarmGraphTab({
   const [focusedHexId, setFocusedHexId] = useState<string | null>(null);
 
   const totalPosts = snapshot.posts.length;
+  // A merged snapshot rebuilds `posts`, so the step timer reads it through a
+  // ref: depending on the array re-arms the step on every live refresh.
+  const postsRef = useRef(snapshot.posts);
+  useEffect(() => {
+    postsRef.current = snapshot.posts;
+  }, [snapshot.posts]);
 
   // Keep cursor pinned at head while graph-level Live is active.
   useEffect(() => {
@@ -114,8 +126,8 @@ export function SwarmGraphTab({
 
     let delayMs = Math.round(900 / speed);
     if (pacing === 'wall' && cursorCount > 0 && cursorCount < totalPosts) {
-      const prevTs = snapshot.posts[cursorCount - 1]!.ts;
-      const nextTs = snapshot.posts[cursorCount]!.ts;
+      const prevTs = postsRef.current[cursorCount - 1]!.ts;
+      const nextTs = postsRef.current[cursorCount]!.ts;
       const delta = Math.max(150, Math.min(4_000, nextTs - prevTs));
       delayMs = Math.max(120, Math.round(delta / speed));
     }
@@ -132,7 +144,7 @@ export function SwarmGraphTab({
     }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [cursorCount, pacing, playing, snapshot.posts, speed, totalPosts]);
+  }, [cursorCount, pacing, playing, speed, totalPosts]);
 
   const effectiveCursor = graphLive ? totalPosts : cursorCount;
   const activePost =

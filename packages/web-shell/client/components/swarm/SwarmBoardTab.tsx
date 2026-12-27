@@ -480,7 +480,9 @@ export function SwarmBoardTab({
                       member: composerTarget,
                     })
               }
-              disabled={composerSending}
+              // readOnly, not disabled: disabling the focused control drops
+              // focus to <body>, so the caret would be lost after every send.
+              readOnly={composerSending}
               data-testid="swarm-composer-input"
             />
             <button

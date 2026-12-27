@@ -777,4 +777,72 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
       'sess-1',
     );
   });
+
+  it('keeps the composer input focused while a board post is in flight', async () => {
+    let release!: () => void;
+    const post = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    renderPanel({
+      getSwarm: vi.fn().mockResolvedValue(makeSnapshot()),
+      navigation: { tab: 'board' },
+      onPostBoardMessage: post,
+    });
+    const input = (await screen.findByTestId(
+      'swarm-composer-input',
+    )) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'next step' } });
+    input.focus();
+    fireEvent.submit(screen.getByTestId('swarm-board-composer'));
+    await waitFor(() => expect(post).toHaveBeenCalledWith('next step'));
+
+    // A focused control that becomes disabled drops focus to <body>, so the
+    // caret would be gone for the message the user types next.
+    expect(input.disabled).toBe(false);
+    expect(input.readOnly).toBe(true);
+    expect(document.activeElement).toBe(input);
+
+    release();
+    await waitFor(() => expect(input.readOnly).toBe(false));
+  });
+
+  it('keeps replay stepping while live refreshes rebuild the posts array', async () => {
+    const getSwarm = vi
+      .fn()
+      .mockResolvedValueOnce(makeSnapshot())
+      .mockResolvedValue(makeSnapshot({ etag: 'etag-2' }));
+    const { rerenderPanel } = renderPanel({ getSwarm });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-tab-graph')).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId('swarm-tab-graph'));
+    fireEvent.change(screen.getByTestId('swarm-replay-slider'), {
+      target: { value: '1' },
+    });
+    const cursor = () =>
+      (screen.getByTestId('swarm-replay-slider') as HTMLInputElement).value;
+    expect(cursor()).toBe('1');
+    fireEvent.click(screen.getByTestId('swarm-replay-play'));
+
+    // One pacing step is 900ms; every SSE-driven refresh below lands inside
+    // that window and rebuilds `posts` with a new array identity.
+    for (let i = 0; i < 6; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      rerenderPanel({
+        swarmUpdate: {
+          swarmId: 'swarm-alpha',
+          head: 5,
+          revision: 6 + i,
+          receivedAt: Date.now(),
+        },
+      });
+    }
+    await waitFor(() => expect(cursor()).toBe('2'), {
+      timeout: 400,
+      interval: 20,
+    });
+  });
 });
