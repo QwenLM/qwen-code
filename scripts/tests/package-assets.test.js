@@ -719,6 +719,9 @@ describe('package asset scripts', () => {
       'export-transcript-document.css',
     );
     expect(distPackageJson.files).toContain('execution-worker.js');
+    expect(distPackageJson.files).toContain(
+      'managed-workspace-github-identity.mjs',
+    );
     expect(distPackageJson.files).toContain('mem0');
     expect(distPackageJson.files).toContain('worker-gateway');
     expect(distPackageJson.files).toContain('generated-ui');
@@ -726,6 +729,7 @@ describe('package asset scripts', () => {
 
   it.each([
     'execution-worker.js',
+    'managed-workspace-github-identity.mjs',
     'mem0/main.js',
     'mem0/write-confirmation.js',
     'worker-gateway/cli.js',
@@ -2985,6 +2989,7 @@ syncBuiltinESMExports();
     }
     writeFile(rootDir, 'dist/cli.js', '');
     writeFile(rootDir, 'dist/execution-worker.js', '');
+    writeFile(rootDir, 'dist/managed-workspace-github-identity.mjs', '');
     writeFile(rootDir, 'dist/sandboxBwrapRelay.js', '');
     writeFile(rootDir, 'dist/sandboxLandlockRelay.js', '');
     writeFile(rootDir, 'dist/sandboxFileWorker.js', '');
