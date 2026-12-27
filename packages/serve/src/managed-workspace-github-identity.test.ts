@@ -137,6 +137,24 @@ describe('standalone managed GitHub identity worker', () => {
     }
   });
 
+  it('uses the workspace token rules for ports and hostless defaults', () => {
+    const initial = success();
+    const http = 'http://github.com/example/project.git';
+    const customPort = 'https://github.com:8443/example/project.git';
+    git('config', 'remote.origin.gh-resolved', 'example/project');
+    try {
+      git('remote', 'set-url', 'origin', http);
+      expect(success()).toEqual(initial);
+      git('remote', 'set-url', 'origin', customPort);
+      expect(run(JSON.stringify(request))).toEqual(denied);
+      git('remote', 'set-url', 'origin', '/local/mirror.git');
+      expect(run(JSON.stringify(request))).toEqual(denied);
+    } finally {
+      git('remote', 'set-url', 'origin', origin);
+      git('config', '--unset', 'remote.origin.gh-resolved');
+    }
+  });
+
   it('rejects a remote changed between the two Git observations', async () => {
     const preload = path.join(tmp, 'change.mjs');
     await fs.writeFile(

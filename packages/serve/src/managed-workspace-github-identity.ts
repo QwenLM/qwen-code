@@ -104,8 +104,8 @@ async function probe() {
   };
   const first = await readGitHubRepoIdentity(root, dirs, env);
   const second = await readGitHubRepoIdentity(root, dirs, env);
-  if (first.key !== second.key) throw new Error();
-  return first.key;
+  if (first !== second) throw new Error();
+  return first;
 }
 
 try {

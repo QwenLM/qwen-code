@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyRoundIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { canonicalSessionPrUrl } from '../../utils/pr-command';
@@ -27,21 +27,24 @@ interface CredentialStatus {
   localGhFallbackEnabled: boolean;
 }
 
-function sourceLabel(status: CredentialStatus | null, zh: boolean): string {
-  if (!status) return zh ? '检查凭据状态…' : 'Checking credentials…';
+function sourceLabel(
+  status: CredentialStatus | null,
+  t: (key: string) => string,
+): string {
+  if (!status) return t('managed.githubPrs.credential.checking');
   switch (status.source) {
-    case 'workspace':
-      return zh
-        ? `工作区 GitHub Token${status.host ? ` (${status.host})` : ''}`
-        : `Workspace GitHub token${status.host ? ` (${status.host})` : ''}`;
-    case 'channel':
-      return zh
-        ? `GitHub Channel Token${status.host ? ` (${status.host})` : ''}`
-        : `GitHub Channel token${status.host ? ` (${status.host})` : ''}`;
+    case 'workspace': {
+      const base = t('managed.githubPrs.credential.sourceWorkspace');
+      return status.host ? `${base} (${status.host})` : base;
+    }
+    case 'channel': {
+      const base = t('managed.githubPrs.credential.sourceChannel');
+      return status.host ? `${base} (${status.host})` : base;
+    }
     case 'local_gh':
-      return zh ? '本机 gh 登录态' : 'Host gh CLI login';
+      return t('managed.githubPrs.credential.sourceLocalGh');
     default:
-      return zh ? '未配置 GitHub Token' : 'No GitHub token configured';
+      return t('managed.githubPrs.credential.sourceNone');
   }
 }
 
@@ -64,8 +67,9 @@ export function ManagedGitHubPrsDialog({
   onOpenSession?: (sessionId: string, workspaceId?: string) => void;
   onClose: () => void;
 }) {
-  const { t, language } = useI18n();
-  const zh = language === 'zh-CN' || language === 'zh-TW';
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [subtitle, setSubtitle] = useState<string | undefined>();
   const [status, setStatus] = useState<CredentialStatus | null>(null);
   const [showTokenForm, setShowTokenForm] = useState(false);
@@ -93,7 +97,7 @@ export function ManagedGitHubPrsDialog({
       setStatusError(
         err instanceof Error
           ? err.message
-          : 'Failed to load GitHub credentials',
+          : tRef.current('managed.githubPrs.credential.loadFailed'),
       );
     }
   }, [clientId, githubPrs, workspaceId]);
@@ -187,9 +191,7 @@ export function ManagedGitHubPrsDialog({
       setCredError(
         err instanceof Error
           ? err.message
-          : zh
-            ? '保存 GitHub Token 失败'
-            : 'Failed to save GitHub token',
+          : t('managed.githubPrs.credential.saveFailed'),
       );
     } finally {
       setSavingCred(false);
@@ -211,9 +213,7 @@ export function ManagedGitHubPrsDialog({
       setCredError(
         err instanceof Error
           ? err.message
-          : zh
-            ? '清除 GitHub Token 失败'
-            : 'Failed to clear GitHub token',
+          : t('managed.githubPrs.credential.clearFailed'),
       );
     } finally {
       setSavingCred(false);
@@ -237,7 +237,7 @@ export function ManagedGitHubPrsDialog({
                 {statusError}
               </span>
             ) : (
-              <span>{sourceLabel(status, zh)}</span>
+              <span>{sourceLabel(status, t)}</span>
             )}
           </div>
           <div className="flex items-center gap-2">
@@ -248,7 +248,7 @@ export function ManagedGitHubPrsDialog({
                 size="sm"
                 onClick={() => void loadStatus()}
               >
-                {zh ? '重试' : 'Retry'}
+                {t('managed.githubPrs.credential.retry')}
               </Button>
             )}
             {status?.source === 'workspace' && (
@@ -259,7 +259,7 @@ export function ManagedGitHubPrsDialog({
                 disabled={savingCred}
                 onClick={() => void handleClearToken()}
               >
-                {zh ? '清除 Token' : 'Clear token'}
+                {t('managed.githubPrs.credential.clear')}
               </Button>
             )}
             <Button
@@ -269,16 +269,10 @@ export function ManagedGitHubPrsDialog({
               onClick={() => setShowTokenForm((prev) => !prev)}
             >
               {showTokenForm
-                ? zh
-                  ? '收起'
-                  : 'Hide'
+                ? t('managed.githubPrs.credential.hide')
                 : status?.source === 'workspace'
-                  ? zh
-                    ? '更新 Token'
-                    : 'Update token'
-                  : zh
-                    ? '配置 Token'
-                    : 'Configure token'}
+                  ? t('managed.githubPrs.credential.update')
+                  : t('managed.githubPrs.credential.configure')}
             </Button>
           </div>
         </div>
@@ -296,24 +290,16 @@ export function ManagedGitHubPrsDialog({
                 type="password"
                 value={tokenInput}
                 onChange={(event) => setTokenInput(event.target.value)}
-                placeholder={
-                  zh
-                    ? 'GitHub Personal Access Token (ghp_... / github_pat_...)'
-                    : 'GitHub Personal Access Token (ghp_... / github_pat_...)'
-                }
-                aria-label="GitHub token"
+                placeholder={t('managed.githubPrs.credential.tokenPlaceholder')}
+                aria-label={t('managed.githubPrs.credential.tokenAria')}
                 className="min-w-[220px] flex-1"
               />
               <Input
                 type="text"
                 value={hostInput}
                 onChange={(event) => setHostInput(event.target.value)}
-                placeholder={
-                  zh
-                    ? '可选主机 (默认 github.com)'
-                    : 'Optional host (github.com)'
-                }
-                aria-label="GitHub host"
+                placeholder={t('managed.githubPrs.credential.hostPlaceholder')}
+                aria-label={t('managed.githubPrs.credential.hostAria')}
                 className="w-48"
               />
               <Button
@@ -323,12 +309,8 @@ export function ManagedGitHubPrsDialog({
                 onClick={() => void handleSaveToken()}
               >
                 {savingCred
-                  ? zh
-                    ? '保存中…'
-                    : 'Saving…'
-                  : zh
-                    ? '保存'
-                    : 'Save'}
+                  ? t('managed.githubPrs.credential.saving')
+                  : t('managed.githubPrs.credential.save')}
               </Button>
             </div>
           </div>
