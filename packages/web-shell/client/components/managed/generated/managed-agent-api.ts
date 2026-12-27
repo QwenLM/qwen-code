@@ -3678,27 +3678,54 @@ export interface components {
             prs: components["schemas"]["WebShellSessionPr"][];
         };
         WebShellWorkspaceGitReadRequest: {
-            sessionId?: string;
-            workspaceId?: string;
-            cwdRelative?: string;
+            sessionId: string;
             /** @enum {string} */
-            operation: "status" | "diff" | "diffFile" | "log";
+            operation: "status";
+        } | {
+            sessionId: string;
+            /** @enum {string} */
+            operation: "diff";
+        } | {
+            sessionId: string;
+            /** @enum {string} */
+            operation: "diffFile";
             /** @description Literal repository-relative file path. */
-            path?: string;
+            path: string;
+        } | {
+            sessionId: string;
+            /** @enum {string} */
+            operation: "log";
             /** @default 0 */
             skip?: number;
             /** @default 50 */
             limit?: number;
-        } & ((unknown | unknown) & ({
-            /** @enum {unknown} */
-            operation?: "status" | "diff";
         } | {
-            /** @enum {unknown} */
-            operation?: "diffFile";
+            workspaceId: string;
+            cwdRelative: string;
+            /** @enum {string} */
+            operation: "status";
         } | {
-            /** @enum {unknown} */
-            operation?: "log";
-        }));
+            workspaceId: string;
+            cwdRelative: string;
+            /** @enum {string} */
+            operation: "diff";
+        } | {
+            workspaceId: string;
+            cwdRelative: string;
+            /** @enum {string} */
+            operation: "diffFile";
+            /** @description Literal repository-relative file path. */
+            path: string;
+        } | {
+            workspaceId: string;
+            cwdRelative: string;
+            /** @enum {string} */
+            operation: "log";
+            /** @default 0 */
+            skip?: number;
+            /** @default 50 */
+            limit?: number;
+        };
         WebShellWorkspaceGitReadResponse: {
             /** @enum {string} */
             operation: "status";

@@ -222,5 +222,162 @@ describe.skipIf(process.platform === 'win32')(
       expect(await run(request, scope)).toMatchObject(invalid);
       expect(read).toHaveBeenCalledTimes(1);
     });
+    it('returns workspace_git_not_repository for all four operations outside a repository', async () => {
+      const plain = path.join(root, 'plain');
+      await fs.mkdir(plain);
+      const identityOfPlain = await identity(plain);
+      const ops = [
+        { operation: 'status' },
+        { operation: 'diff' },
+        { operation: 'diffFile', path: 'a.txt' },
+        { operation: 'log' },
+      ];
+      for (const query of ops) {
+        expect(
+          await runManagedWorkspaceGit(
+            plain,
+            '.',
+            { protocolVersion: 1, ...query },
+            identityOfPlain,
+            undefined,
+            read,
+          ),
+        ).toEqual({
+          protocolVersion: 1,
+          error: { code: 'workspace_git_not_repository' },
+        });
+      }
+      expect(read).not.toHaveBeenCalled();
+    });
+    it('detects metadata and pointer swaps during read even when restored', async () => {
+      const invalid = { error: { code: 'workspace_git_scope_invalid' } };
+      let calls = 0;
+      const mutateAndRestore = async (mutate: () => Promise<void>) =>
+        runManagedWorkspaceGit(
+          root,
+          'src',
+          request,
+          await identity(root),
+          undefined,
+          async () => {
+            calls++;
+            await mutate();
+            return result;
+          },
+        );
+      expect(
+        await mutateAndRestore(async () => {
+          const head = path.join(root, '.git/HEAD');
+          const original = await fs.readFile(head, 'utf8');
+          await fs.writeFile(head, 'ref: refs/heads/swapped\n');
+          await fs.writeFile(head, original);
+        }),
+      ).toMatchObject(invalid);
+      expect(
+        await mutateAndRestore(async () => {
+          const alt = path.join(root, '.git/objects/info/alternates');
+          await fs.writeFile(alt, '/outside\n');
+          await fs.unlink(alt);
+        }),
+      ).toMatchObject(invalid);
+      expect(calls).toBe(2);
+    });
+    it('rejects a diffFile intermediate symlink introduced during read', async () => {
+      const outside = path.join(root, 'outside-dir');
+      await fs.mkdir(outside);
+      await fs.writeFile(path.join(outside, 'f.txt'), 'secret\n');
+      const sub = path.join(root, 'sub');
+      await fs.mkdir(sub);
+      const file = 'sub/alias/f.txt';
+      const out = await runManagedWorkspaceGit(
+        root,
+        'src',
+        { protocolVersion: 1, operation: 'diffFile', path: file },
+        await identity(root),
+        undefined,
+        async () => {
+          await fs.symlink(outside, path.join(sub, 'alias'));
+          return {
+            operation: 'diffFile',
+            data: { v: 1 as const, available: true, path: file, hunks: [] },
+          };
+        },
+      );
+      expect(out).toEqual({
+        protocolVersion: 1,
+        error: { code: 'workspace_git_scope_invalid' },
+      });
+    });
+    it('rejects object store and ref namespace symlinks and metadata windows', async () => {
+      const invalid = { error: { code: 'workspace_git_scope_invalid' } };
+      const objects = path.join(root, '.git/objects');
+      const packDir = path.join(objects, 'pack');
+      const externalPack = path.join(root, 'external-pack');
+      await fs.mkdir(externalPack);
+      await fs.rm(packDir, { recursive: true });
+      await fs.symlink(externalPack, packDir);
+      expect(await run()).toMatchObject(invalid);
+      await fs.unlink(packDir);
+      await fs.mkdir(packDir);
+
+      const refsHeads = path.join(root, '.git/refs/heads');
+      await fs.rm(refsHeads, { recursive: true, force: true });
+      const externalRefs = path.join(root, 'external-refs');
+      await fs.mkdir(externalRefs);
+      await fs.symlink(externalRefs, refsHeads);
+      expect(await run()).toMatchObject(invalid);
+      await fs.unlink(refsHeads);
+      await fs.mkdir(refsHeads);
+      expect(await run()).toMatchObject({ operation: 'log' });
+      await fs.writeFile(path.join(objects, '.DS_Store'), 'finder');
+      expect(await run()).toMatchObject({ operation: 'log' });
+
+      const packedRefs = path.join(root, '.git/packed-refs');
+      await fs.writeFile(packedRefs, 'a'.repeat(40) + ' refs/heads/main\n');
+      const original = await fs.readFile(packedRefs, 'utf8');
+      const custom = vi.fn(async () => {
+        await fs.writeFile(packedRefs, 'b'.repeat(40) + ' refs/heads/main\n');
+        await fs.writeFile(packedRefs, original);
+        return result;
+      });
+      expect(
+        await runManagedWorkspaceGit(
+          root,
+          'src',
+          request,
+          await identity(root),
+          undefined,
+          custom,
+        ),
+      ).toMatchObject(invalid);
+      expect(custom).toHaveBeenCalledTimes(1);
+    });
+    it('aligns drive-letter handling with Java without Unicode folding', async () => {
+      for (const pathValue of ['ſ:a', 'K:a']) {
+        const reader = vi.fn(async () => ({
+          operation: 'diffFile' as const,
+          data: { v: 1 as const, available: true, path: pathValue, hunks: [] },
+        }));
+        expect(
+          await runManagedWorkspaceGit(
+            root,
+            'src',
+            { protocolVersion: 1, operation: 'diffFile', path: pathValue },
+            await identity(root),
+            undefined,
+            reader,
+          ),
+        ).toMatchObject({ operation: 'diffFile' });
+        expect(reader).toHaveBeenCalledTimes(1);
+      }
+      expect(await run({ operation: 'diffFile', path: 's:a' })).toEqual({
+        protocolVersion: 1,
+        error: { code: 'invalid_request' },
+      });
+    });
+    it('accepts repositories without optional empty objects/info directory', async () => {
+      await fs.rmdir(path.join(root, '.git/objects/info'));
+      expect(await run()).toEqual({ protocolVersion: 1, ...result });
+    });
   },
 );

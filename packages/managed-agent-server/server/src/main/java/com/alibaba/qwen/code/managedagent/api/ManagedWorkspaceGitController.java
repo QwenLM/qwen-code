@@ -23,9 +23,20 @@ public class ManagedWorkspaceGitController {
     @PostMapping("/api/agent/web-shell/v1/workspaces/git/read")
     public ResponseEntity<Map<String, Object>> read(TenantContext tenant, @RequestBody Map<String, Object> request) {
         String actor = tenant.requireActorId();
+        if (request == null) {
+            throw new ManagedAgentException(400, "invalid_request", "Invalid Git request.");
+        }
         var query = new LinkedHashMap<>(request);
-        var locator = new WorkspaceFileStore.Locator(remove(query, "sessionId"), remove(query, "workspaceId"),
-                remove(query, "cwdRelative"));
+        WorkspaceFileStore.Locator locator;
+        try {
+            locator = new WorkspaceFileStore.Locator(remove(query, "sessionId"), remove(query, "workspaceId"),
+                    remove(query, "cwdRelative"));
+        } catch (ManagedAgentException failure) {
+            if ("invalid_cwd".equals(failure.getCode())) {
+                throw new ManagedAgentException(400, "invalid_request", "Invalid Git request.");
+            }
+            throw failure;
+        }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(files.git(tenant.tenantId(), actor, locator, query));
     }
 

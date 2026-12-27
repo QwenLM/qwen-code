@@ -240,7 +240,11 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         var request = new LinkedHashMap<>(target.request());
         request.put("git", git);
         var result = connections().bootstrap(target.node(), request);
-        verifyBinding(binding);
+        try {
+            verifyBinding(binding);
+        } catch (RuntimeBrokerException failure) {
+            throw new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace file scope changed.");
+        }
         if (!target.qwenVersion().equals(result.get("qwenVersion"))) {
             throw new ManagedAgentException(502, "workspace_git_unavailable", "Workspace Git worker version mismatch.");
         }

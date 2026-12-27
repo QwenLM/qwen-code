@@ -44,6 +44,34 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void maintenanceBlockedWorktreeMapsToGitScopeInvalidBeforeDispatch() {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        var locator = session("sess-blocked-wt");
+        jdbc.update("UPDATE ma_session SET cwd_relative = '.qwen-managed-worktrees/wt-blocked' WHERE session_id = ?",
+                "sess-blocked-wt");
+        var binding = files.scope("tenant", "actor", locator).binding();
+        var plan = new com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan(
+                "tenant", binding.getWorkspaceId(), binding.getWorkspaceGeneration(), binding.getStorageId(), ".",
+                binding.getContextConfigRef(), 1, temp.resolve("root").toString(), "r", ".", ".",
+                temp.resolve("root/.git").toString(), "c", "HEAD", "0".repeat(40), "wt-blocked",
+                ".qwen-managed-worktrees/wt-blocked", ".qwen-managed-worktrees/wt-blocked", "b");
+        String opId = UUID.randomUUID().toString().replace("-", "");
+        jdbc.update("INSERT INTO ma_session_worktree (tenant_id, session_id, workspace_id, storage_id, physical_id,"
+                        + " worktree_id, owner_actor_key, state, revision, plan_json, operation_id, failure_code, gmt_create, gmt_modified)"
+                        + " VALUES ('tenant', 'sess-blocked-wt', ?, ?, 'phys', 'wt-blocked', 'actor', 'BLOCKED', 1, ?, ?, 'maintenance_stop_unverified', 1, 1)",
+                binding.getWorkspaceId(), binding.getStorageId(), new ObjectMapper().valueToTree(plan).toString(), opId);
+        new WorkspaceOperations(jdbc, "tenant").create(WorkspaceOperations.Kind.SESSION_WORKTREE, opId,
+                WorkspaceOperations.values("session_id", "sess-blocked-wt", "state", "BLOCKED", "phase", "BLOCKED"));
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, Map.of("operation", "status")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(409);
+                    assertThat(e.getCode()).isEqualTo("workspace_git_scope_invalid");
+                });
+        verifyNoInteractions(local);
+    }
+
+    @Test
     void oversizedLocalGitProbeIsAnInvalidRequest() {
         properties.getRuntimeBroker().setNodeExecutable("node");
         properties.getRuntimeBroker().setWorkerEntry("unused.js");

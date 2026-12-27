@@ -47,7 +47,7 @@ function parseQuery(raw: unknown): Query | undefined {
     operation === 'diffFile' &&
     keys.length === 1 &&
     typeof file === 'string' &&
-    !/^[a-z]:|[\\\0\p{Cs}]/iu.test(file) &&
+    !/^[a-zA-Z]:|[\\\0\p{Cs}]/u.test(file) &&
     file
       .split('/')
       .every(
@@ -86,6 +86,30 @@ async function stat(file: string) {
 
 function requireScope(valid: unknown): asserts valid {
   if (!valid) throw new Error('Invalid checkout');
+}
+
+function signature(info: {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}): string {
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+}
+
+async function validDiffPath(
+  repoRoot: string,
+  target: string,
+): Promise<boolean> {
+  let file = repoRoot;
+  for (const segment of target.split('/')) {
+    file = path.join(file, segment);
+    const info = await stat(file);
+    if (!info || info.isFile()) return true;
+    if (info.isSymbolicLink()) return false;
+  }
+  return true;
 }
 
 async function pointer(file: string) {
@@ -149,6 +173,11 @@ async function checkout(
     );
   }
   const identity = [repo, git];
+  const markerStat = await stat(marker);
+  if (scope) {
+    if (!markerStat?.isFile()) throw new Error('Invalid checkout');
+    identity.push(signature(markerStat));
+  }
   for (const dir of new Set([
     git,
     common,
@@ -159,24 +188,53 @@ async function checkout(
     requireScope(
       info && info.isDirectory() && (await fs.realpath(dir)) === dir,
     );
-    identity.push(`${info.dev}:${info.ino}`);
+    identity.push(signature(info));
   }
-  requireScope((await stat(path.join(git, 'HEAD')))?.isFile());
+  for (const dir of [
+    path.join(common, 'objects', 'info'),
+    path.join(common, 'objects', 'pack'),
+    path.join(common, 'refs', 'heads'),
+    path.join(common, 'refs', 'tags'),
+  ]) {
+    const info = await stat(dir);
+    if (info) {
+      requireScope(info.isDirectory() && (await fs.realpath(dir)) === dir);
+      identity.push(signature(info));
+    }
+  }
+  const head = await stat(path.join(git, 'HEAD'));
+  if (!head?.isFile()) throw new Error('Invalid checkout');
+  identity.push(signature(head));
   requireScope(!(await stat(path.join(common, 'commondir'))));
   for (const name of [
     'config',
     'config.worktree',
-    'objects/info',
     'objects/info/alternates',
     'objects/info/http-alternates',
   ]) {
     const info = await stat(path.join(common, name));
-    if (info)
-      requireScope(
-        name === 'objects/info'
-          ? info.isDirectory()
-          : name.startsWith('config') && info.isFile(),
-      );
+    if (info) {
+      requireScope(name.startsWith('config') && info.isFile());
+      if (name.startsWith('config')) identity.push(signature(info));
+    }
+  }
+  const wtConfig =
+    git !== common ? await stat(path.join(git, 'config.worktree')) : undefined;
+  if (wtConfig) {
+    if (!wtConfig.isFile()) throw new Error('Invalid checkout');
+    identity.push(signature(wtConfig));
+  }
+  if (scope) {
+    for (const name of ['commondir', 'gitdir']) {
+      const info = await stat(path.join(git, name));
+      if (!info?.isFile()) throw new Error('Invalid checkout');
+      identity.push(signature(info));
+    }
+  }
+  const packedRefs = await stat(path.join(common, 'packed-refs'));
+  if (packedRefs) {
+    if (!packedRefs.isFile()) throw new Error('Invalid checkout');
+    identity.push(signature(packedRefs));
   }
   return { repo, identity: JSON.stringify(identity) };
 }
@@ -202,15 +260,11 @@ export async function runManagedWorkspaceGit(
     );
     const before = await checkout(root, dirs.base, sessionScope);
     if (!before) return failure('workspace_git_not_repository');
-    if (query.operation === 'diffFile') {
-      let file = before.repo;
-      for (const segment of query.path.split('/')) {
-        file = path.join(file, segment);
-        const info = await stat(file);
-        if (!info || info.isFile()) break;
-        if (info.isSymbolicLink()) return failure('invalid_request');
-      }
-    }
+    if (
+      query.operation === 'diffFile' &&
+      !(await validDiffPath(before.repo, query.path))
+    )
+      return failure('invalid_request');
     let response: Record<string, unknown>;
     try {
       const result = await read(before.repo, query);
@@ -236,6 +290,8 @@ export async function runManagedWorkspaceGit(
       before.identity ===
         (await checkout(root, dirs.base, sessionScope))?.identity,
     );
+    if (query.operation === 'diffFile')
+      requireScope(await validDiffPath(before.repo, query.path));
     return response;
   } catch {
     return failure('workspace_git_scope_invalid');
