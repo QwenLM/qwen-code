@@ -4,10 +4,52 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback } from 'react';
-import { runNavigationWithGuard } from './unsaved-navigation-guard';
+import { useCallback, type DependencyList } from 'react';
+import {
+  runGuardedCreateSession,
+  runNavigationWithGuard,
+  runNavigationWithGuardAsync,
+} from './unsaved-navigation-guard';
 
 type PluginsTab = 'extensions' | 'mcp' | 'skills';
+
+export function useGuardedCallback<Args extends unknown[]>(
+  callback: (...args: Args) => void,
+  deps: DependencyList,
+): (...args: Args) => void {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const guarded = useCallback(callback, deps);
+  return useCallback(
+    (...args: Args) => {
+      runNavigationWithGuard(() => guarded(...args));
+    },
+    [guarded],
+  );
+}
+
+export function useGuardedCallbackAsync<Args extends unknown[]>(
+  callback: (...args: Args) => Promise<void>,
+  deps: DependencyList,
+): (...args: Args) => Promise<void> {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const guarded = useCallback(callback, deps);
+  return useCallback(
+    (...args: Args) => runNavigationWithGuardAsync(() => guarded(...args)),
+    [guarded],
+  );
+}
+
+export function useGuardedCreateSession<Args extends unknown[], T>(
+  callback: (...args: Args) => Promise<T>,
+  deps: DependencyList,
+): (...args: Args) => Promise<T | false> {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const guarded = useCallback(callback, deps);
+  return useCallback(
+    (...args: Args) => runGuardedCreateSession(() => guarded(...args)),
+    [guarded],
+  );
+}
 
 export function useNavigateToPlugins(
   setPluginInitialTab: (tab: PluginsTab) => void,
