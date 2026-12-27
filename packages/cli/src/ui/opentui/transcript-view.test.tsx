@@ -2636,13 +2636,8 @@ describe('canonical compact group boundaries', () => {
     >(foldLiveEvent, []);
 
   it('fits read names to the current viewport without changing history', () => {
-    const history: HistoryItem[] = [
-      {
-        id: 48000,
-        type: 'tool_group',
-        tools: [read('a', 'src/a.ts'), read('b', 'src/b.ts')],
-      },
-    ];
+    const tools = [read('a', 'src/a.ts'), read('b', 'src/b.ts')];
+    const history: HistoryItem[] = [{ id: 48000, type: 'tool_group', tools }];
     const items = foldGroups(history);
     const summary = 'Read 2 files · src/{a.ts, b.ts}';
     const transcript = (width: number) => (
@@ -2681,17 +2676,23 @@ describe('canonical compact group boundaries', () => {
     }
   });
 
-  it('retains the individual canceled label and status styling', () => {
+  it('keeps canceled output individual and omits the sibling read preview', () => {
     const items = foldGroups([
       {
         id: 48002,
         type: 'tool_group',
-        tools: [read('cancelled', 'a.txt', ToolCallStatus.Canceled)],
+        tools: [
+          read('first', 'src/a.ts'),
+          read('second', 'src/b.ts'),
+          read('cancelled', 'a.txt', ToolCallStatus.Canceled),
+        ],
       },
     ]);
     const view = render(<OpenTuiTranscriptView items={items} />);
     try {
       expect(view.container.textContent).toContain('ReadFile');
+      expect(view.container.textContent).toContain('Read 2 files');
+      expect(view.container.textContent).not.toContain('src/');
       expect(
         view.container.querySelector('[data-attributes="128"]'),
       ).not.toBeNull();

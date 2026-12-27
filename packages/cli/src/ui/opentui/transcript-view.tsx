@@ -648,7 +648,9 @@ function projectCompactToolGroups(
       compactToolSummary: buildToolSummary(
         compact,
         false,
-        width - STATUS_INDICATOR_WIDTH,
+        group.tools.every((tool) => tool.status === ToolCallStatus.Success)
+          ? width - STATUS_INDICATOR_WIDTH
+          : 0,
       ),
     };
     projected.push(presentation);

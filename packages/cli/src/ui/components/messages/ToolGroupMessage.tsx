@@ -156,6 +156,8 @@ interface ToolGroupMessageProps {
   fullDetail?: boolean;
   /** Render only status, tool name/count, elapsed time, and an expand hint. */
   hideDetails?: boolean;
+  /** True only when the user explicitly opened this group. */
+  explicitlyExpanded?: boolean;
   expandHint?: string;
   summaryRef?: React.Ref<DOMElement>;
 }
@@ -220,6 +222,7 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
   isUserInitiated,
   fullDetail = false,
   hideDetails = false,
+  explicitlyExpanded = false,
   expandHint,
   summaryRef,
 }) => {
@@ -512,15 +515,28 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
     </Box>
   ) : null;
 
+  // A finished read can share its group with an unfinished or canceled tool.
+  const compactSummary =
+    collapsibleTools.length > 0 ? (
+      <CompactToolGroupDisplay
+        toolCalls={collapsibleTools}
+        contentWidth={contentWidth}
+        explicitlyExpanded={explicitlyExpanded}
+        allowReadPreview={
+          !isPending &&
+          inlineToolCalls.every(
+            (tool) => tool.status === ToolCallStatus.Success,
+          )
+        }
+      />
+    ) : null;
+
   // When all tools are collapsible (pure read/search/list batch),
   // render summary line + memory badge if applicable.
-  if (collapsibleTools.length > 0 && nonCollapsibleTools.length === 0) {
+  if (compactSummary && nonCollapsibleTools.length === 0) {
     return (
       <Box flexDirection="column" width={contentWidth}>
-        <CompactToolGroupDisplay
-          toolCalls={collapsibleTools}
-          contentWidth={contentWidth}
-        />
+        {compactSummary}
         {memoryBadge}
       </Box>
     );
@@ -581,13 +597,7 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
 
   return (
     <Box flexDirection="column" width={contentWidth} gap={0}>
-      {/* Summary line for collapsible tools (read/search/list) */}
-      {collapsibleTools.length > 0 && (
-        <CompactToolGroupDisplay
-          toolCalls={collapsibleTools}
-          contentWidth={contentWidth}
-        />
-      )}
+      {compactSummary}
       {memoryBadge}
       {nonCollapsibleTools.map((tool) => {
         const isConfirming = toolAwaitingApproval?.callId === tool.callId;

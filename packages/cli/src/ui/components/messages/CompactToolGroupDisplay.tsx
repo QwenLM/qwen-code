@@ -111,8 +111,16 @@ export function estimateCompactToolGroupHeight(
 }
 
 export const CompactToolGroupDisplay: FC<
-  CompactToolGroupDisplayProps & { explicitlyExpanded?: boolean }
-> = ({ toolCalls, contentWidth, explicitlyExpanded = false }) => {
+  CompactToolGroupDisplayProps & {
+    explicitlyExpanded?: boolean;
+    allowReadPreview?: boolean;
+  }
+> = ({
+  toolCalls,
+  contentWidth,
+  explicitlyExpanded = false,
+  allowReadPreview = true,
+}) => {
   const hideDetails =
     useContext(SettingsContext)?.merged.ui?.showToolCallDetails === false &&
     !explicitlyExpanded;
@@ -138,7 +146,9 @@ export const CompactToolGroupDisplay: FC<
           {buildToolSummary(
             toolCalls,
             isActive,
-            contentWidth - STATUS_INDICATOR_WIDTH - timerWidth,
+            allowReadPreview
+              ? contentWidth - STATUS_INDICATOR_WIDTH - timerWidth
+              : 0,
             { hideDetails },
           )}
           {isActive && <Text key="ellipsis">…</Text>}

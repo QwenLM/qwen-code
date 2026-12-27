@@ -291,6 +291,38 @@ describe('<CollapsibleToolGroupMessage />', () => {
     });
   });
 
+  it.each([
+    { paths: ['src/a.ts'], summary: 'Read src/a.ts' },
+    {
+      paths: ['src/a.ts', 'src/b.ts'],
+      summary: 'Read 2 files · src/{a.ts, b.ts}',
+    },
+  ])(
+    'reveals "$summary" after expanding a group with an edit',
+    ({ paths, summary }) => {
+      const { handler, lastFrame } = renderCollapsedTool(true, [
+        ...paths.map((description) => ({
+          ...tool,
+          name: 'ReadFile',
+          callId: description,
+          description,
+        })),
+        { ...tool, name: 'Edit', description: 'x.ts' },
+      ]);
+      expect(lastFrame()).toContain('click to expand');
+      expect(lastFrame()).not.toMatch(/src\/|x\.ts/);
+
+      act(() => {
+        handler?.(mouseEvent('left-press', 5));
+        handler?.(mouseEvent('left-release', 5));
+      });
+
+      expect(lastFrame()).toContain(summary);
+      expect(lastFrame()).not.toContain('Read 1 file');
+      expect(lastFrame()).toContain('Edit x.ts');
+    },
+  );
+
   it('expands after a complete click', () => {
     const { handler, lastFrame } = renderCollapsedTool();
 

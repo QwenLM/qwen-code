@@ -501,6 +501,51 @@ describe('<ToolGroupMessage />', () => {
       expect(frame).toContain('MockTool[s1]');
     });
 
+    it.each([
+      { statuses: [ToolCallStatus.Success], preview: true },
+      { statuses: [ToolCallStatus.Pending], preview: false },
+      { statuses: [ToolCallStatus.Executing], preview: false },
+      { statuses: [ToolCallStatus.Canceled], preview: false },
+      {
+        statuses: [ToolCallStatus.Canceled, ToolCallStatus.Pending],
+        preview: false,
+      },
+    ])(
+      'checks sibling shell statuses $statuses before previewing read paths',
+      ({ statuses, preview }) => {
+        const reads = ['a.ts', 'b.ts', 'very-long-file-name-here.ts'].map(
+          (file) =>
+            createToolCall({
+              callId: file,
+              name: 'ReadFile',
+              description: `src/${file}`,
+            }),
+        );
+        const shells = statuses.map((status, index) =>
+          createToolCall({ callId: `sh-${index}`, name: 'Shell', status }),
+        );
+        const { lastFrame } = renderWithProviders(
+          <ToolGroupMessage {...baseProps} toolCalls={[...reads, ...shells]} />,
+        );
+        const frame = lastFrame() ?? '';
+        expect(frame).toContain('Read 3 files');
+        expect(frame.includes('src/')).toBe(preview);
+        for (const shell of shells)
+          expect(frame).toContain(`MockTool[${shell.callId}]`);
+      },
+    );
+
+    it('waits for the pending group to commit before previewing finished reads', () => {
+      const reads = ['a.ts', 'b.ts'].map((description) =>
+        createToolCall({ name: 'ReadFile', callId: description, description }),
+      );
+      const { lastFrame } = renderWithProviders(
+        <ToolGroupMessage {...baseProps} toolCalls={reads} isPending />,
+      );
+      expect(lastFrame()).toContain('Read 2 files');
+      expect(lastFrame()).not.toContain('a.ts');
+    });
+
     it('forceExpandAll bypasses partition when group has error', () => {
       const toolCalls = [
         createToolCall({ callId: 'r1', name: 'ReadFile', description: 'a.ts' }),

@@ -19,9 +19,11 @@ and approvals visible individually stay unchanged.
 - When `ui.showToolCallDetails` is false, compact and process summaries show
   counts even for a single read or command. Omit the active path too. A
   cancellation or image may still require its own output, but does not
-  reveal other calls. Explicit expansion and Ctrl+O still show details.
+  reveal other calls. Clicking to expand a group with an edit restores the
+  single read path or the multi-read preview. Ctrl+O shows individual calls.
 - With details enabled, keep the current path and timer for active groups.
-  Only successful reads in completed groups can add a preview.
+  Add a multi-read preview only once the group is committed and all calls
+  have succeeded, including tools shown on their own rows.
 - Keep the localized category counts in their current order. Append the read
   paths after a middle dot, using the same separator as the active hint.
   For example, `Read 3 files · src/{a.ts, b.ts, c.ts}` or
@@ -57,6 +59,8 @@ the control hint. Compare Ink and OpenTUI, check active and expanded rows, and
 verify the underlying history still contains each call exactly once. Reserve
 both status cells at the exact fit boundary. With details hidden, check a
 single call after a thought and a batch beside a canceled or image result.
+Click to expand one or two reads with an edit. With details enabled, check
+that waiting, running or canceled siblings suppress the multi-read preview.
 
 ## Open questions
 
