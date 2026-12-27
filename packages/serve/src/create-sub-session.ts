@@ -47,9 +47,10 @@ import {
   withPrimedTranscriptTailUuid,
 } from './prompt-terminal-ledger.js';
 import {
-  buildSentCompletionNotification,
+  buildSentCompletionPair,
   linkedCompletionNotification,
   readLinkedCompletionResult,
+  sentCompletionResultBudget,
   sentCompletionStatus,
   subSessionName,
   truncateUtf16,
@@ -2979,18 +2980,19 @@ export function createSubSessionLauncher(
       // One session can report several completions to the same caller, and
       // the caller treats a repeated task id as one it already has.
       const completionTaskId = reusing ? `${sessionId}:${promptId}` : sessionId;
+      const existingTitleInfo = reusing
+        ? cleanedSessionTitleInfo(bridge, sessionId)
+        : undefined;
+      const existingTitle = existingTitleInfo?.title;
+      const label = existingTitle ?? subSessionName(info.name ?? info.prompt);
+      const labelFromName =
+        existingTitle === undefined && info.name !== undefined;
+      const promptDerivedLabel =
+        !labelFromName && existingTitleInfo?.titleSource !== 'manual';
 
       if (info.completion === 'sent') {
         let settledStatus: Exclude<OutgoingSubSessionStatus, 'running'> =
           'cancelled';
-        const existingTitleInfo = reusing
-          ? cleanedSessionTitleInfo(bridge, sessionId)
-          : undefined;
-        const existingTitle = existingTitleInfo?.title;
-        const label = existingTitle ?? subSessionName(info.name ?? info.prompt);
-        const promptDerivedLabel =
-          info.name === undefined &&
-          (!existingTitleInfo || existingTitleInfo.titleSource !== 'manual');
         // A person's message goes into the caller's conversation as a record;
         // the reply comes back as a turn in which the caller's model tells the
         // person what the target said, named by where it came from.
@@ -3015,7 +3017,13 @@ export function createSubSessionLauncher(
           const completionLabel = byPerson
             ? `${basename(boundWorkspace)} · ${displayTitle ?? sessionId.slice(0, 8)}`
             : (displayTitle ?? label);
-          return { displayTitle, completionLabel };
+          // A rename can change provenance without changing the normalized
+          // text. Only an unchanged explicit name is safe to keep as auto.
+          const redactOutboxTitle =
+            displayTitle !== undefined &&
+            live?.titleSource !== 'manual' &&
+            !(labelFromName && displayTitle === label);
+          return { displayTitle, completionLabel, redactOutboxTitle };
         };
         const linkWorkspace = remote || byPerson ? boundWorkspace : undefined;
         const personMessage = byPerson ? info.prompt : undefined;
@@ -3030,6 +3038,34 @@ export function createSubSessionLauncher(
         const sentRecord = byPerson
           ? sentMessageRecord(task, info.prompt)
           : undefined;
+        const buildCompletionNotifications = (
+          resultText: string,
+          stopReason: string,
+          titles: {
+            displayTitle?: string;
+            completionLabel: string;
+            redactOutboxTitle: boolean;
+          },
+        ) =>
+          buildSentCompletionPair({
+            sessionId,
+            label: titles.completionLabel,
+            result: resultText,
+            stopReason,
+            ...(linkWorkspace !== undefined
+              ? { workspaceCwd: linkWorkspace }
+              : {}),
+            taskId: completionTaskId,
+            ...(personMessage !== undefined ? { personMessage } : {}),
+            fromSession,
+            ...(sentRecord?.modelText !== undefined
+              ? { sentMessageContext: sentRecord.modelText }
+              : {}),
+            ...(titles.displayTitle !== undefined
+              ? { displayTitle: titles.displayTitle }
+              : {}),
+            redactTitle: titles.redactOutboxTitle,
+          });
         const releaseListed = listedReport?.reserveFirstTurn();
         const listed = report ?? (releaseListed ? listedReport : undefined);
         listed?.started(task, sentRecord);
@@ -3052,9 +3088,8 @@ export function createSubSessionLauncher(
           (async () => {
             let result: string | undefined;
             let lostContact = false;
-            let notification:
-              | ReturnType<typeof buildSentCompletionNotification>
-              | undefined;
+            let notification: BridgeBackgroundNotification | undefined;
+            let persistedNotification: BridgeBackgroundNotification | undefined;
             try {
               try {
                 const completion = await followSentTurn(
@@ -3100,20 +3135,13 @@ export function createSubSessionLauncher(
                 result = completion.result;
                 lostContact = completion.lostContact === true;
                 if (notify) {
-                  const { displayTitle, completionLabel } =
-                    resolveCompletionTitles();
-                  notification = buildSentCompletionNotification(
-                    sessionId,
-                    completionLabel,
+                  const built = buildCompletionNotifications(
                     completion.result,
                     completion.stopReason,
-                    linkWorkspace,
-                    completionTaskId,
-                    personMessage,
-                    fromSession,
-                    sentRecord?.modelText,
-                    displayTitle,
+                    resolveCompletionTitles(),
                   );
+                  notification = built.live;
+                  persistedNotification = built.persisted;
                 }
               } catch (err) {
                 if (
@@ -3125,20 +3153,13 @@ export function createSubSessionLauncher(
                 if (!notify) return;
                 const message =
                   err instanceof Error ? err.message : String(err);
-                const { displayTitle, completionLabel } =
-                  resolveCompletionTitles();
-                notification = buildSentCompletionNotification(
-                  sessionId,
-                  completionLabel,
+                const built = buildCompletionNotifications(
                   message,
                   targetStopped() ? 'shutdown' : 'error',
-                  linkWorkspace,
-                  completionTaskId,
-                  personMessage,
-                  fromSession,
-                  sentRecord?.modelText,
-                  displayTitle,
+                  resolveCompletionTitles(),
                 );
+                notification = built.live;
+                persistedNotification = built.persisted;
               } finally {
                 if (!settled) {
                   settled = true;
@@ -3147,7 +3168,7 @@ export function createSubSessionLauncher(
                     result,
                     lostContact,
                     captureDeliveryMetadata,
-                    notification,
+                    persistedNotification,
                   );
                   releaseListed?.();
                   if (remote) {
@@ -3189,7 +3210,7 @@ export function createSubSessionLauncher(
                   result,
                   lostContact,
                   captureDeliveryMetadata,
-                  notification,
+                  persistedNotification,
                 );
                 releaseListed?.();
                 releaseReusedClient();
@@ -3250,21 +3271,13 @@ export function createSubSessionLauncher(
         if (listedReport && releaseListed) {
           slotFollowsTurn = remote?.link !== undefined;
           const listed = listedReport;
-          const existingTitleInfo = reusing
-            ? cleanedSessionTitleInfo(bridge, sessionId)
-            : undefined;
           listed.started({
             id: completionTaskId,
             sessionId,
             workspaceCwd: boundWorkspace,
-            label:
-              existingTitleInfo?.title ??
-              subSessionName(info.name ?? info.prompt),
+            label,
             byPerson: false,
-            promptDerivedLabel:
-              info.name === undefined &&
-              (!existingTitleInfo ||
-                existingTitleInfo.titleSource !== 'manual'),
+            promptDerivedLabel,
           });
           const followAc = new AbortController();
           const followSignal = AbortSignal.any([
@@ -4534,21 +4547,51 @@ export function createSubSessionLauncher(
       ) => {
         if (sessionId === undefined || deliveredStatus !== undefined) return;
         linkedResult = readLinkedCompletionResult(remote?.['modelText']);
+        const resultText =
+          remote === undefined
+            ? lostContactNote
+            : (linkedResult ??
+              'The linked daemon did not provide a readable result.');
         const notification = linkedCompletionNotification(
           link.name,
           binding,
           sessionId,
           label,
           remote,
-          remote === undefined
-            ? lostContactNote
-            : (linkedResult ??
-                'The linked daemon did not provide a readable result.'),
+          resultText,
           taskId,
           byPerson ? local.prompt : undefined,
         );
         deliveredStatus = notification.status;
-        record?.pendingNotification?.(notification);
+        // Linked notifications carry no titleSource for remote.label: mask
+        // whenever a non-blank remote label (or prompt-derived local label)
+        // supplied the title, keeping local explicit `name` only as fallback.
+        // Person linked envelopes already use shortId titles.
+        const redactLinkedOutbox =
+          !byPerson &&
+          (subSessionName(
+            typeof remote?.['label'] === 'string' ? remote['label'] : '',
+          ) !== '' ||
+            !name);
+        const pendingCopy = redactLinkedOutbox
+          ? linkedCompletionNotification(
+              link.name,
+              binding,
+              sessionId,
+              sessionId.slice(0, 8),
+              remote === undefined ? undefined : { ...remote, label: '' },
+              resultText,
+              taskId,
+              undefined,
+              {
+                compactSummary: true,
+                resultBudget: sentCompletionResultBudget(
+                  notification.modelText,
+                ),
+              },
+            )
+          : notification;
+        record?.pendingNotification?.(pendingCopy);
         void deliverSentCompletion(
           bridge,
           boundWorkspace,
