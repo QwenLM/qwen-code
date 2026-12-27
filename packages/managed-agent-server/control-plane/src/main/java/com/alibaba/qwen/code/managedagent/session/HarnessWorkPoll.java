@@ -752,6 +752,9 @@ public class HarnessWorkPoll implements SmartLifecycle {
             }
             return null;
         }
+        if (claim == null) {
+            return null;
+        }
         if (claim.loads() && (load == null || !claim.placement().equals(next))) {
             load = load(claim.placement());
             if (load == null) {

@@ -809,6 +809,9 @@ describe('standalone release packaging', () => {
     ]) {
       expect(requiredBlock[1]).toContain(`'generated-ui/${asset}'`);
     }
+    expect(allowedBlock[1]).toContain("'worker-gateway'");
+    expect(npmOnlyBlock[1]).not.toContain("'worker-gateway'");
+    expect(requiredBlock[1]).toContain("'worker-gateway/cli.js'");
   });
 
   it('loads the standalone release packaging helper', () => {
@@ -5704,6 +5707,7 @@ function ensureMinimalDist({
 
   mkdirSync(path.join(distPath, 'chunks'), { recursive: true });
   mkdirSync(path.join(distPath, 'mem0'), { recursive: true });
+  mkdirSync(path.join(distPath, 'worker-gateway'), { recursive: true });
   for (const file of [
     'main.js',
     'app.html',
@@ -5719,6 +5723,7 @@ function ensureMinimalDist({
     path.join(distPath, 'mem0/write-confirmation.js'),
     'export {};\n',
   );
+  writeFileSync(path.join(distPath, 'worker-gateway/cli.js'), 'export {};\n');
   mkdirSync(path.join(distPath, 'vendor'), { recursive: true });
   mkdirSync(path.join(distPath, 'bundled/qc-helper/docs'), {
     recursive: true,

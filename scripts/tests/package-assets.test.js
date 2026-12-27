@@ -720,6 +720,7 @@ describe('package asset scripts', () => {
     );
     expect(distPackageJson.files).toContain('execution-worker.js');
     expect(distPackageJson.files).toContain('mem0');
+    expect(distPackageJson.files).toContain('worker-gateway');
     expect(distPackageJson.files).toContain('generated-ui');
   });
 
@@ -727,6 +728,7 @@ describe('package asset scripts', () => {
     'execution-worker.js',
     'mem0/main.js',
     'mem0/write-confirmation.js',
+    'worker-gateway/cli.js',
     'generated-ui/main.js',
     'generated-ui/app.html',
     'generated-ui/skills/generated-ui/SKILL.md',
@@ -762,7 +764,11 @@ describe('package asset scripts', () => {
     ).toBe(true);
   });
 
-  it.each(['mem0/main.js', 'mem0/write-confirmation.js'])(
+  it.each([
+    'mem0/main.js',
+    'mem0/write-confirmation.js',
+    'worker-gateway/cli.js',
+  ])(
     'recognizes a Windows missing-artifact error for %s',
     (missingArtifact) => {
       const message =
@@ -2968,6 +2974,7 @@ syncBuiltinESMExports();
     createNativeVendorArtifacts(rootDir);
     writeFile(rootDir, 'dist/mem0/main.js', '');
     writeFile(rootDir, 'dist/mem0/write-confirmation.js', '');
+    writeFile(rootDir, 'dist/worker-gateway/cli.js', '');
     for (const file of [
       'main.js',
       'app.html',

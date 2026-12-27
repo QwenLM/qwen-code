@@ -260,12 +260,53 @@ function entrypoint(workdir: string, cliArgs: string[]): string[] {
   return ['bash', '-c', args.join(' ')];
 }
 
+export interface StartSandboxOptions {
+  /**
+   * Forward `process.stdin` to the sandbox child over a pipe instead of
+   * inheriting fd 0. Required when the outer process already attached a
+   * reader to `process.stdin` (for example during ACP standby bind), because
+   * Node's `Readable` buffers bytes in userspace that an inherited fd 0
+   * cannot see.
+   */
+  forwardStdin?: boolean;
+}
+
+function shouldForwardSandboxStdin(options?: StartSandboxOptions): boolean {
+  return (
+    !process.stdin.isTTY &&
+    (options?.forwardStdin === true || process.stdin.readableLength > 0)
+  );
+}
+
+function attachSandboxStdinForwarder(child: ChildProcess): () => void {
+  const childStdin = child.stdin;
+  if (!childStdin) return () => {};
+  const onChildStdinError = () => {
+    // Ignore EPIPE/ERR_STREAM_DESTROYED if the sandbox exits while
+    // forwarded stdin bytes are still in flight.
+  };
+  childStdin.on('error', onChildStdinError);
+  if (process.stdin.readableEnded && process.stdin.readableLength === 0) {
+    childStdin.end();
+  } else {
+    process.stdin.pipe(childStdin);
+  }
+  let detached = false;
+  return () => {
+    if (detached) return;
+    detached = true;
+    process.stdin.unpipe(childStdin);
+    process.stdin.pause();
+  };
+}
+
 export async function start_sandbox(
   config: SandboxConfig,
   nodeArgs: string[] = [],
   cliConfig?: Config,
   cliArgs: string[] = [],
   childEnv?: Readonly<Record<string, string>>,
+  options?: StartSandboxOptions,
 ): Promise<number> {
   if (config.command === 'bwrap')
     throw new FatalSandboxError(BWRAP_MIGRATION_MESSAGE);
@@ -416,16 +457,30 @@ export async function start_sandbox(
         `until timeout 0.25 curl -s http://localhost:8877; do sleep 0.25; done`,
       );
     }
-    // spawn child and let it inherit stdio
-    process.stdin.pause();
+    // spawn child and let it inherit stdio (or forward stdin when Node's
+    // Readable stream has already read/buffered fd 0, e.g. standby bind).
+    const forwardStdin = shouldForwardSandboxStdin(options);
+    if (!forwardStdin) {
+      process.stdin.pause();
+    }
     sandboxProcess = spawn(config.command, args, {
-      stdio: 'inherit',
+      stdio: forwardStdin ? ['pipe', 'inherit', 'inherit'] : 'inherit',
       ...(childEnv ? { env: { ...process.env, ...childEnv } } : {}),
     });
+    const detachStdinForwarder = forwardStdin
+      ? attachSandboxStdinForwarder(sandboxProcess)
+      : undefined;
     return new Promise((resolve, reject) => {
-      sandboxProcess?.on('error', reject);
+      sandboxProcess?.on('error', (err) => {
+        detachStdinForwarder?.();
+        reject(err);
+      });
       sandboxProcess?.on('close', (code) => {
-        process.stdin.resume();
+        if (detachStdinForwarder) {
+          detachStdinForwarder();
+        } else {
+          process.stdin.resume();
+        }
         resolve(code ?? 1);
       });
     });
@@ -1014,21 +1069,33 @@ export async function start_sandbox(
     );
   }
 
-  // spawn child and let it inherit stdio
-  process.stdin.pause();
+  // spawn child and let it inherit stdio (or forward stdin when Node's
+  // Readable stream has already read/buffered fd 0, e.g. standby bind).
+  const forwardStdin = shouldForwardSandboxStdin(options);
+  if (!forwardStdin) {
+    process.stdin.pause();
+  }
   sandboxProcess = spawn(config.command, args, {
-    stdio: 'inherit',
+    stdio: forwardStdin ? ['pipe', 'inherit', 'inherit'] : 'inherit',
     ...(childEnv ? { env: { ...process.env, ...childEnv } } : {}),
   });
+  const detachStdinForwarder = forwardStdin
+    ? attachSandboxStdinForwarder(sandboxProcess)
+    : undefined;
 
   return new Promise<number>((resolve, reject) => {
     sandboxProcess.on('error', (err) => {
+      detachStdinForwarder?.();
       writeStderrLine(`Sandbox process error: ${err}`);
       reject(err);
     });
 
     sandboxProcess?.on('close', (code, signal) => {
-      process.stdin.resume();
+      if (detachStdinForwarder) {
+        detachStdinForwarder();
+      } else {
+        process.stdin.resume();
+      }
       if (code !== 0 && code !== null) {
         writeStderrLine(
           `Sandbox process exited with code: ${code}, signal: ${signal}`,

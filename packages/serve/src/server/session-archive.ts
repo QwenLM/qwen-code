@@ -6,6 +6,7 @@
 
 import { readdir, realpath } from 'node:fs/promises';
 import * as path from 'node:path';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { withWorktreeSnapshotAnchorOp } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
 import {
   readCronTasks,
@@ -39,6 +40,14 @@ import {
   SessionNotFoundError,
 } from '../acp-session-bridge.js';
 import {
+  finalizeWorktreeSessionMoves,
+  preflightWorktreeSessionMove,
+  preflightWorktreeSessionMoves,
+  rollbackWorktreeSessionMoves,
+  stageWorktreeSessionMoves,
+  type WorktreeMoveFinalResult,
+} from './session-move-worktree.js';
+import {
   LOG_LINE_UNSAFE_RE,
   writeStderrLine,
 } from '../support/utils/stdioHelpers.js';
@@ -60,7 +69,10 @@ import {
   withWorktreeArchiveMove,
   type WorktreeSidecarIndex,
 } from './worktree-orphan-cleanup.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 import type { SnapshotConsumerOperation } from '../workspace-runtime-storage.js';
 import {
   releaseDetachedSnapshotAnchorIfUnused,
@@ -1697,6 +1709,8 @@ export async function moveDaemonSession(params: {
   sessionIds: string[];
   source: SessionService;
   target: SessionService;
+  sourceRuntime?: WorkspaceRuntime;
+  targetRuntime?: WorkspaceRuntime;
   bridge: Pick<
     AcpSessionBridge,
     | 'closeSession'
@@ -1705,8 +1719,20 @@ export async function moveDaemonSession(params: {
     | 'listWorkspaceSessions'
   >;
   assertCanMutate: () => void;
-}): Promise<void> {
-  const { sessionIds, source, target, bridge, assertCanMutate } = params;
+  protectedWorkspaceCwds?: readonly string[];
+  onWarning?: (message: string) => void;
+}): Promise<WorktreeMoveFinalResult> {
+  const {
+    sessionIds,
+    source,
+    target,
+    sourceRuntime,
+    targetRuntime,
+    bridge,
+    assertCanMutate,
+    protectedWorkspaceCwds,
+    onWarning,
+  } = params;
   const projectRoot = source.getProjectRoot();
   const selected = new Set(sessionIds);
   const assertNoScheduledTasks = (tasks: readonly DurableCronTask[]) => {
@@ -1725,11 +1751,14 @@ export async function moveDaemonSession(params: {
     }
   };
   assertNoScheduledTasks(await readCronTasks(projectRoot));
+
   const storedIds = new Map<string, string>();
+  const storedToOriginal = new Map<string, string>();
   for (const id of sessionIds) {
     const persistedId = await resolveSessionIdForRestore(source, id);
     const stored = persistedId ?? id;
     storedIds.set(id, stored);
+    storedToOriginal.set(stored, id);
     source.assertSessionMoveStorageCompatible(stored, target);
     try {
       const summary = bridge.getSessionSummary(id);
@@ -1750,9 +1779,36 @@ export async function moveDaemonSession(params: {
         throw error;
       if (!persistedId) throw new SessionMoveError(id, 'not_found');
     }
-    await source.assertSessionMoveSupported(stored, target);
+    const worktreePlan = await preflightWorktreeSessionMove({
+      sessionId: id,
+      persistedSessionId: stored,
+      source,
+      target,
+      sourceRuntime,
+      targetRuntime,
+      onWarning,
+    });
+    await source.assertSessionMoveSupported(stored, target, {
+      allowWorktree: worktreePlan.kind !== 'none',
+    });
     await assertNoAttachments(id, stored);
   }
+  const movedSessions = [...new Set(storedIds.values())]
+    .sort()
+    .map((persistedSessionId) => ({
+      sessionId: storedToOriginal.get(persistedSessionId) ?? persistedSessionId,
+      persistedSessionId,
+    }));
+  const preflightWorktreeEntries = () =>
+    preflightWorktreeSessionMoves({
+      sessions: movedSessions,
+      source,
+      target,
+      sourceRuntime,
+      targetRuntime,
+      onWarning,
+    });
+
   for (const id of sessionIds) {
     assertCanMutate();
     try {
@@ -1772,6 +1828,7 @@ export async function moveDaemonSession(params: {
   const persisted = [...storedIds.values()].sort();
   const writers: Array<{ check: () => Promise<void>; cleanup: () => void }> =
     [];
+  let finalResult: WorktreeMoveFinalResult = {};
   const commit = async () => {
     // A live session can spawn a child or publish a task binding during preflight.
     const current = await sessionMoveIds(sessionIds[0]!, source, bridge);
@@ -1786,14 +1843,68 @@ export async function moveDaemonSession(params: {
       return tasks;
     });
     for (const [id, stored] of storedIds) await assertNoAttachments(id, stored);
-    await source.moveSessionsToProject(persisted, target, {
-      assertStorageUnchanged: async () => {
-        for (const writer of writers) await writer.check();
-      },
-      assertCanMutate,
-      assertCleanupOwned: () => {
-        for (const writer of writers) writer.cleanup();
-      },
+
+    const worktreeEntries = await preflightWorktreeEntries();
+    const { staged, relocations } = await stageWorktreeSessionMoves({
+      entries: worktreeEntries,
+      target,
+      source,
+      onWarning,
+    });
+    let publishedSessionIds: readonly string[] = [];
+    try {
+      await source.moveSessionsToProject(persisted, target, {
+        assertStorageUnchanged: async () => {
+          for (const writer of writers) await writer.check();
+        },
+        assertCanMutate,
+        assertCleanupOwned: () => {
+          for (const writer of writers) writer.cleanup();
+        },
+        ...(relocations.size > 0 ? { relocations } : {}),
+        onPublished: (ids) => {
+          publishedSessionIds = [...ids];
+        },
+      });
+    } catch (error) {
+      // Once target transcripts are published, moved sessions point at the
+      // staged worktrees; deleting those checkouts would be worse than
+      // leaving the partial move for cleanup.
+      const keep = new Set(publishedSessionIds);
+      for (const id of publishedSessionIds) {
+        const relocation = relocations.get(id);
+        if (!relocation) continue;
+        const cwd = path.resolve(relocation.cwd);
+        for (const entry of staged) {
+          const targetWorktreePath = entry.staged.targetWorktreePath;
+          if (!targetWorktreePath) continue;
+          const relative = path.relative(path.resolve(targetWorktreePath), cwd);
+          if (isContainedRelative(relative)) {
+            keep.add(entry.persistedSessionId);
+            keep.add(entry.sessionId);
+          }
+        }
+      }
+      const toRollback = staged.filter(
+        (entry) =>
+          !keep.has(entry.persistedSessionId) && !keep.has(entry.sessionId),
+      );
+      if (toRollback.length > 0) {
+        await rollbackWorktreeSessionMoves(toRollback);
+      }
+      if (keep.size > 0 && staged.length > 0) {
+        onWarning?.(
+          'moveSession: target sessions were published before an error; keeping their staged target worktrees',
+        );
+      }
+      throw error;
+    }
+    finalResult = await finalizeWorktreeSessionMoves({
+      staged,
+      rootSessionId: sessionIds[0]!,
+      target,
+      protectedWorkspaceCwds,
+      onWarning,
     });
   };
   const withWriter = async (index: number): Promise<void> => {
@@ -1813,6 +1924,7 @@ export async function moveDaemonSession(params: {
     if (mutation.error !== undefined) throw mutation.error;
   };
   await withWriter(0);
+  return finalResult;
 }
 export async function unarchiveDaemonSessions(params: {
   sessionIds: string[];

@@ -18,6 +18,11 @@ import {
 } from '../../ui/dialog';
 import { Input } from '../../ui/input';
 import { Label } from '../../ui/label';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentWorkspace,
+} from '../managed-agent-provider';
+import { readPersonalWorkspace } from './personal-worker-binding';
 import { WorkerRegistrationSteps } from './WorkerRegistrationSteps';
 import {
   formatWorkerGatewayError,
@@ -30,6 +35,36 @@ import type {
   WorkerGatewayNode,
   WorkspaceIsolationClass,
 } from './worker-gateway-client';
+import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
+
+export function isUsableFocusTarget(
+  el: HTMLElement | null | undefined,
+): el is HTMLElement {
+  if (
+    !el ||
+    !el.isConnected ||
+    el.hasAttribute('disabled') ||
+    el.getAttribute('aria-disabled') === 'true' ||
+    el.closest('[hidden], [inert], [aria-hidden="true"]')
+  ) {
+    return false;
+  }
+  if (typeof window !== 'undefined' && window.getComputedStyle) {
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none') {
+      return false;
+    }
+  }
+  return true;
+}
+
+function firstUsableFromSelector(selector: string): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  for (const el of document.querySelectorAll<HTMLElement>(selector)) {
+    if (isUsableFocusTarget(el)) return el;
+  }
+  return null;
+}
 
 export interface WorkerWorkspaceBindDialogProps {
   readonly open: boolean;
@@ -37,17 +72,35 @@ export interface WorkerWorkspaceBindDialogProps {
   readonly node: WorkerGatewayNode | null;
   readonly fromWizard?: boolean;
   readonly client: WorkerGatewayClient;
-  readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
+  readonly managedBinding?: {
+    binding: NonNullable<ManagedAgentProvider['workspaceBinding']>;
+    clientId: string;
+  };
+  readonly onWorkspaceCreated?: (
+    workspace: PersonalWorkspaceRecord,
+    verified?: ManagedAgentWorkspace,
+  ) => void;
+  readonly returnFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
 export const WorkerWorkspaceBindDialog = React.forwardRef<
   HTMLDivElement,
   WorkerWorkspaceBindDialogProps
 >(function WorkerWorkspaceBindDialog(
-  { open, onOpenChange, node, client, onWorkspaceCreated, fromWizard },
+  {
+    open,
+    onOpenChange,
+    node,
+    client,
+    managedBinding,
+    onWorkspaceCreated,
+    fromWizard,
+    returnFocusRef,
+  },
   ref,
 ) {
   const copy = useComputeNodesMessages();
+  const workerCopy = useWorkerWorkspaceMessages();
   const [targetPath, setTargetPath] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [isolationClass, setIsolationClass] =
@@ -72,6 +125,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   currentNodeIdRef.current = nodeId;
   const probeSeqRef = useRef(0);
   const probeAbortRef = useRef<AbortController | null>(null);
+  const createAbortRef = useRef<AbortController | null>(null);
 
   const cancelInFlightProbe = useCallback(() => {
     probeSeqRef.current += 1;
@@ -85,6 +139,9 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     probeSeqRef.current += 1;
     probeAbortRef.current?.abort();
     probeAbortRef.current = null;
+    createAbortRef.current?.abort();
+    createAbortRef.current = null;
+    setCreateBusy(false);
     setProbeBusy(false);
     setProbeState(null);
     if (!open || !nodeId) return;
@@ -99,6 +156,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     () => () => {
       probeSeqRef.current += 1;
       probeAbortRef.current?.abort();
+      createAbortRef.current?.abort();
     },
     [],
   );
@@ -175,29 +233,69 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     const requestPath = activeProbe?.canonicalPath ?? inputPathAtSubmit;
     setCreateBusy(true);
     setError(null);
+    createAbortRef.current?.abort();
+    const controller = new AbortController();
+    createAbortRef.current = controller;
+    const timeoutId = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      createAbortRef.current = null;
+      setCreateBusy(false);
+      setError(workerCopy.bindingTimeout);
+    }, 30_000);
     try {
-      const workspace = await client.createWorkspace({
-        nodeId: requestNodeId,
-        path: requestPath,
-        ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
-        isolationClass,
-      });
-      onWorkspaceCreated?.(workspace);
+      const workspace = await client.createWorkspace(
+        {
+          nodeId: requestNodeId,
+          path: requestPath,
+          ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
+          isolationClass,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      if (workspace.isolationClass !== isolationClass) {
+        setError(
+          copy.existingWorkspaceDifferentIsolation(
+            workspace.isolationClass === 'workspace'
+              ? copy.workspaceIsolationWorkspace
+              : copy.workspaceIsolationSession,
+          ),
+        );
+        return;
+      }
+      const verified =
+        managedBinding &&
+        (await readPersonalWorkspace(
+          managedBinding.binding,
+          workspace.workspaceId,
+          managedBinding.clientId,
+          controller.signal,
+          copy,
+        ));
+      if (controller.signal.aborted) return;
       if (
         currentNodeIdRef.current === requestNodeId &&
         currentPathRef.current === inputPathAtSubmit
       ) {
         setCreatedWorkspace(workspace);
+        if (verified) onWorkspaceCreated?.(workspace, verified);
+        else onWorkspaceCreated?.(workspace);
       }
     } catch (failure) {
       if (
+        !controller.signal.aborted &&
         currentNodeIdRef.current === requestNodeId &&
         currentPathRef.current === inputPathAtSubmit
       ) {
         setError(formatWorkerGatewayError(failure, copy));
       }
     } finally {
-      setCreateBusy(false);
+      window.clearTimeout(timeoutId);
+      if (createAbortRef.current === controller) {
+        setCreateBusy(false);
+        createAbortRef.current = null;
+      }
     }
   };
 
@@ -226,6 +324,37 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
         ref={ref}
         data-testid="worker-workspace-bind-dialog"
         className="sm:max-w-lg"
+        onCloseAutoFocus={(event) => {
+          if (!returnFocusRef) return;
+          const preferred = returnFocusRef.current;
+          let chosen: HTMLElement | null = isUsableFocusTarget(preferred)
+            ? preferred
+            : null;
+          if (!chosen && preferred?.parentElement) {
+            for (const btn of preferred.parentElement.querySelectorAll<HTMLElement>(
+              'button',
+            )) {
+              if (isUsableFocusTarget(btn)) {
+                chosen = btn;
+                break;
+              }
+            }
+          }
+          if (!chosen) {
+            chosen = firstUsableFromSelector(
+              'button[data-add-workspace-trigger="true"], button[aria-label="Add workspace"], button[title="Add workspace"]',
+            );
+          }
+          if (!chosen) {
+            chosen = firstUsableFromSelector(
+              'main button:not([disabled]), main textarea:not([disabled]), [role="main"] button:not([disabled]), textarea:not([disabled])',
+            );
+          }
+          if (chosen) {
+            event.preventDefault();
+            chosen.focus();
+          }
+        }}
       >
         <form
           className="min-w-0"
@@ -240,7 +369,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
             </DialogDescription>
           </DialogHeader>
 
-          <div className="my-3 min-w-0 space-y-3">
+          <fieldset disabled={createBusy} className="my-3 min-w-0 space-y-3">
             {fromWizard && <WorkerRegistrationSteps step={3} />}
             {node && node.allowedRoots.length > 0 && (
               <div className="space-y-1">
@@ -281,6 +410,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                   type="button"
                   size="sm"
                   variant="outline"
+                  data-testid="worker-directory-probe"
                   disabled={probeBusy || !node || !targetPath.trim()}
                   onClick={() => void handleProbe()}
                 >
@@ -335,8 +465,12 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                       variant={
                         isolationClass === option ? 'default' : 'outline'
                       }
+                      data-isolation={option}
                       aria-pressed={isolationClass === option}
-                      onClick={() => setIsolationClass(option)}
+                      onClick={() => {
+                        setIsolationClass(option);
+                        setError(null);
+                      }}
                     >
                       {option === 'session'
                         ? copy.workspaceIsolationSession
@@ -373,14 +507,15 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                 </span>
               </div>
             )}
-          </div>
+          </fieldset>
 
           <DialogFooter>
             <Button
               type="button"
               variant="outline"
+              data-testid="worker-bind-close"
               disabled={createBusy}
-              onClick={() => onOpenChange(false)}
+              onClick={() => handleOpenChange(false)}
             >
               {copy.close}
             </Button>
