@@ -98,13 +98,19 @@ export function useWorkspaceBindingWorkerSupport({
     }
   }, [creationInteractive, catalog.client]);
 
-  // Edge-triggered refresh only on closed -> open transitions when gateway is not unsupported (S6).
+  const canChooseWorker =
+    Boolean(catalog.client) &&
+    !hasPendingWorkspace &&
+    (catalog.supported === true || Boolean(catalog.error));
+  const showTargetSelector =
+    canChooseWorker && (catalog.nodes.length > 0 || Boolean(catalog.error));
+
   const isCreationSurfaceOpen = workspaceDialogOpen || directoryPickerOpen;
   const prevOpenRef = useRef(isCreationSurfaceOpen);
   const refreshCatalogRef = useRef(catalog.refresh);
   refreshCatalogRef.current = catalog.refresh;
   useEffect(() => {
-    if (!workspaceDialogOpen) {
+    if (!workspaceDialogOpen || !showTargetSelector) {
       setExecutionTarget('local');
     }
     const wasOpen = prevOpenRef.current;
@@ -112,18 +118,7 @@ export function useWorkspaceBindingWorkerSupport({
     if (!wasOpen && isCreationSurfaceOpen) {
       refreshCatalogRef.current();
     }
-  }, [workspaceDialogOpen, isCreationSurfaceOpen]);
-
-  useEffect(() => {
-    if (
-      executionTarget === 'remote-worker' &&
-      catalog.nodes.length === 0 &&
-      !catalog.error &&
-      catalog.supported === true
-    ) {
-      setExecutionTarget('local');
-    }
-  }, [executionTarget, catalog.nodes.length, catalog.error, catalog.supported]);
+  }, [workspaceDialogOpen, isCreationSurfaceOpen, showTargetSelector]);
 
   const hasWorkerContext =
     catalog.hasPersonalWorkerContext ||
@@ -185,9 +180,9 @@ export function useWorkspaceBindingWorkerSupport({
         <span className="min-w-0 truncate">{item.label}</span>
         {isRemoteHost ? (
           remoteHostLabel
-        ) : hasWorkerContext ? (
+        ) : item.executionBadge ? (
           <WorkspaceExecutionPill className="ms-auto">
-            {workerCopy.localBadge}
+            {item.executionBadge}
           </WorkspaceExecutionPill>
         ) : null}
       </>
@@ -197,13 +192,7 @@ export function useWorkspaceBindingWorkerSupport({
   const directoryPickerRemoteWorkerTarget = useMemo<
     AddWorkspaceRemoteWorkerTarget | undefined
   >(() => {
-    if (
-      (catalog.supported !== true && !catalog.error) ||
-      !catalog.client ||
-      hasPendingWorkspace
-    ) {
-      return undefined;
-    }
+    if (!canChooseWorker) return undefined;
     return {
       loading: catalog.loading,
       error: catalog.error,
@@ -216,27 +205,16 @@ export function useWorkspaceBindingWorkerSupport({
       },
     };
   }, [
-    catalog.supported,
-    catalog.client,
+    canChooseWorker,
     catalog.loading,
     catalog.error,
     catalog.nodes,
     catalog.refresh,
-    hasPendingWorkspace,
     onCloseDirectoryPicker,
     onCloseWorkspaceDialog,
   ]);
 
-  const showTargetSelector =
-    Boolean(catalog.client) &&
-    !hasPendingWorkspace &&
-    (catalog.nodes.length > 0 || Boolean(catalog.error)) &&
-    (catalog.supported === true || Boolean(catalog.error));
-
-  const showGatewayHint =
-    catalog.supported === true &&
-    catalog.nodes.length === 0 &&
-    !hasPendingWorkspace;
+  const showGatewayHint = canChooseWorker && !showTargetSelector;
 
   const targetSectionNode = showTargetSelector ? (
     <WorkspaceExecutionTargetSection
@@ -284,7 +262,7 @@ export function useWorkspaceBindingWorkerSupport({
     ) : null;
 
   return {
-    executionTarget,
+    executionTarget: showTargetSelector ? executionTarget : 'local',
     bindDialogOpen: Boolean(
       creationInteractive && bindWorkerNode && catalog.client,
     ),

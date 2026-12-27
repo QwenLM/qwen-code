@@ -21,6 +21,7 @@ export interface WorkerWorkspaceMessages {
   readonly bindRemoteDirectoryAction: string;
   readonly cancel: string;
   readonly gatewayPairHint: string;
+  readonly bindingTimeout: string;
   readonly moreAllowedRoots: (count: number) => string;
   readonly localBadge: string;
   readonly remoteWorkerBadge: string;
@@ -66,7 +67,9 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   bindRemoteDirectoryAction: 'Choose folder on remote node…',
   cancel: 'Cancel',
   gatewayPairHint:
-    'Need a folder on another computer? Pair a Remote Worker in Status & Connections or Local service.',
+    'In the project folder on the remote computer, run qwen worker connect --server <gateway-url> --start and ask the gateway administrator to approve the pairing code.',
+  bindingTimeout:
+    'Workspace binding timed out after 30 seconds. Check the workspace list before retrying.',
   moreAllowedRoots: (count) => `+${count} more`,
   localBadge: 'This machine',
   remoteWorkerBadge: 'Remote worker',
@@ -115,7 +118,8 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   bindRemoteDirectoryAction: '在远程节点上选择目录…',
   cancel: '取消',
   gatewayPairHint:
-    '想在另一台电脑上运行？可在「状态与连接」或「本机服务」中配对远程 Worker 节点。',
+    '请在远程电脑的项目目录中运行 qwen worker connect --server <网关地址> --start，然后请网关管理员批准配对码。',
+  bindingTimeout: '绑定工作区已超时（30 秒）。请先检查工作区列表再重试。',
   moreAllowedRoots: (count) => `另有 ${count} 个`,
   localBadge: '本机',
   remoteWorkerBadge: '远程节点',
@@ -163,7 +167,8 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   bindRemoteDirectoryAction: '在遠端節點上選擇目錄…',
   cancel: '取消',
   gatewayPairHint:
-    '想在另一台電腦上執行？可在「狀態與連線」或「本機服務」中配對遠端 Worker 節點。',
+    '請在遠端電腦的專案目錄中執行 qwen worker connect --server <閘道位址> --start，然後請閘道管理員核准配對碼。',
+  bindingTimeout: '綁定工作區已逾時（30 秒）。請先檢查工作區清單再重試。',
   moreAllowedRoots: (count) => `另有 ${count} 個`,
   localBadge: '本機',
   remoteWorkerBadge: '遠端節點',
@@ -211,7 +216,9 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   bindRemoteDirectoryAction: 'リモートノード上のフォルダーを選択…',
   cancel: 'キャンセル',
   gatewayPairHint:
-    '別のマシンで実行する場合は、「ステータスと接続」または「ローカルサービス」でリモート Worker をペアリングしてください。',
+    'リモート端末のプロジェクトフォルダーで qwen worker connect --server <ゲートウェイURL> --start を実行し、ゲートウェイ管理者にペアリングコードの承認を依頼してください。',
+  bindingTimeout:
+    'ワークスペースの登録が 30 秒でタイムアウトしました。再試行の前にワークスペース一覧を確認してください。',
   moreAllowedRoots: (count) => `他 ${count} 件`,
   localBadge: 'このマシン',
   remoteWorkerBadge: 'リモート Worker',
@@ -260,7 +267,9 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   bindRemoteDirectoryAction: 'Выбрать папку на удалённом узле…',
   cancel: 'Отмена',
   gatewayPairHint:
-    'Нужна папка на другом компьютере? Подключите удалённый Worker в разделе «Статус и подключения» или «Локальная служба».',
+    'В папке проекта на удалённом компьютере выполните qwen worker connect --server <адрес-шлюза> --start и попросите администратора шлюза подтвердить код сопряжения.',
+  bindingTimeout:
+    'Время привязки рабочей области истекло (30 секунд). Перед повторной попыткой проверьте список рабочих областей.',
   moreAllowedRoots: (count) => `и ещё ${count}`,
   localBadge: 'Этот компьютер',
   remoteWorkerBadge: 'Удалённый узел',
@@ -310,7 +319,9 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   bindRemoteDirectoryAction: 'اختيار مجلد على العقدة البعيدة…',
   cancel: 'إلغاء',
   gatewayPairHint:
-    'هل تحتاج إلى مجلد على جهاز آخر؟ قم بإقران Worker بعيد من «الحالة والاتصالات» أو «الخدمة المحلية».',
+    'في مجلد المشروع على الجهاز البعيد، شغّل \u2066qwen worker connect --server <gateway-url> --start\u2069 واطلب من مسؤول البوابة الموافقة على رمز الإقران.',
+  bindingTimeout:
+    'انتهت مهلة ربط مساحة العمل بعد 30 ثانية. تحقّق من قائمة مساحات العمل قبل إعادة المحاولة.',
   moreAllowedRoots: (count) => `+${count} إضافية`,
   localBadge: 'هذا الجهاز',
   remoteWorkerBadge: 'عقدة بعيدة',

@@ -789,6 +789,7 @@ import {
   mobileDrawerKeepsEscape,
 } from './components/sidebar/sidebar-drawer-overlays';
 import {
+  daemonWorkspacePresentation,
   isAgentCollaborationEnabledForWorkspace,
   workspaceLabel,
   disambiguateWorkspaceLabels,
@@ -4610,22 +4611,25 @@ export function App({
   const composerWorkspacesRef = useRef<WorkspaceSelectorOption[] | undefined>(
     undefined,
   );
+  const localModeLabel = managedAgentProvider
+    ? t('managed.localMode')
+    : undefined;
   const nextComposerWorkspaces: WorkspaceSelectorOption[] | undefined =
     !lockedWorkspaceCwd
       ? [
           ...ordinaryWorkspaces.map((entry) => ({
             id: entry.id,
             cwd: entry.cwd,
-            label: managedAgentProvider
-              ? `${workspaceLabel(entry)} · ${t('managed.localMode')}`
-              : workspaceLabel(entry),
+            ...daemonWorkspacePresentation(
+              entry,
+              localModeLabel,
+              focusedHostOrigin === window.location.origin
+                ? personalWorkerBridge.localExecutionBadge
+                : undefined,
+            ),
             primary: entry.primary,
             trusted: entry.trusted,
             hostOrigin: focusedHostOrigin,
-            ...(personalWorkerBridge.localExecutionBadge &&
-            focusedHostOrigin === window.location.origin
-              ? { executionBadge: personalWorkerBridge.localExecutionBadge }
-              : {}),
           })),
           // Fan-out hosts offer their own live workspaces in the same picker
           // (#13727); composite ids keep a cwd that exists on two hosts one
@@ -4637,9 +4641,7 @@ export function App({
               .map((entry) => ({
                 id: `${origin}${entry.id}`,
                 cwd: entry.cwd,
-                label: managedAgentProvider
-                  ? `${workspaceLabel(entry)} · ${t('managed.localMode')}`
-                  : workspaceLabel(entry),
+                ...daemonWorkspacePresentation(entry, localModeLabel),
                 primary: entry.primary,
                 trusted: entry.trusted,
                 hostOrigin: origin,
@@ -4660,6 +4662,7 @@ export function App({
         current.primary !== next.primary ||
         current.trusted !== next.trusted ||
         current.hostOrigin !== next.hostOrigin ||
+        current.tooltip !== next.tooltip ||
         current.executionBadge !== next.executionBadge
       );
     })

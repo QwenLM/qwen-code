@@ -2026,8 +2026,8 @@ export function WorkspaceBindingCreator({
                       (item) => ({
                         key: item.id,
                         disabled: !item.trusted || Boolean(pendingWorkspace),
-                        title: item.cwd,
-                        searchText: `${item.label}\n${item.cwd}`,
+                        title: item.tooltip ?? item.cwd,
+                        searchText: `${item.label}\n${item.tooltip ?? item.cwd}`,
                         onSelect: () => {
                           if (
                             interactive &&

@@ -335,6 +335,57 @@ describe('Personal Worker UX audit regressions', () => {
     expect(onCreated).not.toHaveBeenCalled();
   });
 
+  it('unlocks binding on timeout and ignores the late response during a retry', async () => {
+    const node = makeWorkerNode();
+    const onCreated = vi.fn();
+    let resolveFirst!: (value: PersonalWorkspaceRecord) => void;
+    const createWorkspace = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<PersonalWorkspaceRecord>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const client = { createWorkspace } as unknown as WorkerGatewayClient;
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="zh-CN">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={vi.fn()}
+              node={node}
+              client={client}
+              onWorkspaceCreated={onCreated}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    const submit = portal.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+    vi.useFakeTimers();
+    try {
+      act(() => submit.click());
+      expect(submit.disabled).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(portal.textContent).toContain('绑定工作区已超时');
+      expect(submit.disabled).toBe(false);
+      act(() => submit.click());
+      await act(async () => resolveFirst(makePersonalWorkspace()));
+      expect(createWorkspace).toHaveBeenCalledTimes(2);
+      expect(onCreated).not.toHaveBeenCalled();
+      expect(submit.disabled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('AppPersonalWorkerBindDialog clears pending node on lockedWorkspaceCwd so it does not resurrect', async () => {
     const node = makeWorkerNode();
     const client = {

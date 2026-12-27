@@ -5,14 +5,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { WorkspaceSelector } from '../WorkspaceSelector';
+import { SessionSearchDialog } from '../sidebar/SessionSearchDialog';
 import { SessionSortMenu } from '../sidebar/SessionSortMenu';
 import { ManagedSessionsPage } from './ManagedSessionsPage';
+import { ManagedGatewayContext } from './ManagedStandaloneSidebar';
+import type { ManagedSidebarSnapshot } from './managed-sidebar-bridge';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import {
@@ -259,6 +262,110 @@ describe('Unified Local vs Remote Worker Workspace UX', () => {
     ).toBeNull();
   });
 
+  it.each(['unified', 'standalone'])(
+    'finds only the remote session by node or path in %s search',
+    async (mode) => {
+      const remote = makePersonalWorkspace();
+      const sessions = [
+        makeSessionSummary('remote', remote.workspaceId),
+        makeSessionSummary('local', 'local-id'),
+      ];
+      const provider: ManagedAgentProvider = {
+        ...makeProvider(
+          [remote.workspaceId, 'local-id'].map((workspaceId) => ({
+            workspaceId,
+            displayName: remote.displayName,
+            state: 'active',
+            canCreateSession: true,
+          })),
+        ),
+        titleSearch: true,
+        listSessions: async ({ titleQuery }) => ({
+          sessions: titleQuery ? [] : sessions,
+        }),
+      };
+      const unified = mode === 'unified';
+      const nav = document.createElement('aside');
+      host.after(nav);
+      const request: WorkerGatewayRequester = async (path) =>
+        jsonResponse(
+          path.includes('/nodes')
+            ? { nodes: [makeWorkerNode()] }
+            : { workspaces: [remote] },
+        );
+      function Search() {
+        const [query, setQuery] = useState('');
+        const [snapshot, setSnapshot] = useState<ManagedSidebarSnapshot>();
+        return (
+          <ManagedGatewayContext.Provider value={!unified}>
+            <ManagedSessionsPage
+              managedAgentProvider={provider}
+              navigationTarget={unified ? nav : undefined}
+              navigationActive
+              navigationSearch={unified ? query : undefined}
+              interactive
+              onSidebarSnapshotChange={unified ? setSnapshot : undefined}
+            />
+            {unified && (
+              <SessionSearchDialog
+                client={undefined}
+                initialSessions={[]}
+                workspaces={[]}
+                includeStandalone={false}
+                organizationEnabled
+                qualified
+                catalogKey="v1"
+                onClose={vi.fn()}
+                onSelect={vi.fn()}
+                restoreFocus={null}
+                managedCandidates={snapshot?.searchCandidates}
+                managedActive
+                onQueryChange={setQuery}
+              />
+            )}
+          </ManagedGatewayContext.Provider>
+        );
+      }
+      try {
+        await act(async () => {
+          root.render(
+            <WebShellPortalRootContext.Provider value={portal}>
+              <I18nProvider language="en">
+                <PersonalWorkerCatalogProvider enabled request={request}>
+                  <Search />
+                </PersonalWorkerCatalogProvider>
+              </I18nProvider>
+            </WebShellPortalRootContext.Provider>,
+          );
+        });
+        if (!unified) {
+          await act(async () =>
+            host
+              .querySelector<HTMLButtonElement>(
+                '[aria-label="Search session titles"]',
+              )!
+              .click(),
+          );
+        }
+        const attr = unified
+          ? 'data-managed-search-option'
+          : 'data-managed-session-id';
+        for (const term of ['macbook', '/Users/wenshao/git']) {
+          await act(async () =>
+            setInputValue(portal.querySelector('input')!, term),
+          );
+          expect(
+            [...portal.querySelectorAll(`[${attr}]`)].map((el) =>
+              el.getAttribute(attr),
+            ),
+          ).toEqual(['remote']);
+        }
+      } finally {
+        nav.remove();
+      }
+    },
+  );
+
   it('degrades gracefully on 16-hex pw_ workspaces when gateway metadata fails, and adds zero badge clutter when no worker context exists', async () => {
     const localWs: ManagedAgentWorkspace = {
       workspaceId: 'ws_local_only',
@@ -346,6 +453,70 @@ describe('Unified Local vs Remote Worker Workspace UX', () => {
       host.querySelector('[data-testid="managed-workspace-execution-badge"]'),
     ).toBeNull();
   });
+
+  it.each([200, 503])(
+    'keeps local creation reachable across node refresh after HTTP %i',
+    async (initial) => {
+      const provider = makeProvider([]);
+      let finish!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+      let refreshing = false;
+      const request: WorkerGatewayRequester = async (path) => {
+        if (!path.includes('/nodes')) return jsonResponse({ workspaces: [] });
+        if (refreshing) return pending;
+        return jsonResponse(
+          initial === 200 ? { nodes: [makeWorkerNode()] } : {},
+          initial,
+        );
+      };
+      await act(async () => {
+        root.render(
+          <WebShellPortalRootContext.Provider value={portal}>
+            <I18nProvider language="en">
+              <PersonalWorkerCatalogProvider enabled request={request}>
+                <WorkspaceBindingCreator
+                  provider={provider}
+                  clientId="c1"
+                  interactive
+                  workspaceCreationOpen
+                  onCreated={vi.fn()}
+                />
+              </PersonalWorkerCatalogProvider>
+            </I18nProvider>
+          </WebShellPortalRootContext.Provider>,
+        );
+      });
+      const click = (id: string) =>
+        act(async () =>
+          portal
+            .querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
+            .click(),
+        );
+      await click('workspace-target-remote-worker');
+      expect(portal.querySelector('#managed-new-workspace-name')).toBeNull();
+      refreshing = true;
+      await click('workspace-remote-nodes-refresh');
+      if (initial === 503) {
+        await click('workspace-target-local');
+        expect(
+          portal.querySelector('#managed-new-workspace-name'),
+        ).not.toBeNull();
+        await act(async () =>
+          finish(jsonResponse({ nodes: [makeWorkerNode()] })),
+        );
+      } else {
+        await act(async () => finish(jsonResponse({}, 404)));
+        expect(
+          portal.querySelector('[data-testid="workspace-target-local"]'),
+        ).toBeNull();
+      }
+      expect(
+        portal.querySelector('#managed-new-workspace-name'),
+      ).not.toBeNull();
+    },
+  );
 
   it('hands off from WorkspaceBindingCreator to WorkerWorkspaceBindDialog with real /v1/personal-workers/probe-directory (S2) and clears stale bind state when deactivated (C5)', async () => {
     const macNode = makeWorkerNode();

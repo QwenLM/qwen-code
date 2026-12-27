@@ -198,18 +198,9 @@ export function AddWorkspaceDialog({
   const [executionTarget, setExecutionTarget] =
     useState<WorkspaceExecutionTarget>('local');
   const [selectedRemoteNodeId, setSelectedRemoteNodeId] = useState('');
-  const remoteTargetSupported = Boolean(remoteWorkerTarget);
+  const [path, setPath] = useState(initialPath);
+  const [source, setSource] = useState<WorkspaceSource>('directory');
   const remoteNodeCount = remoteWorkerTarget?.nodes.length ?? 0;
-
-  useEffect(() => {
-    if (
-      executionTarget === 'remote-worker' &&
-      remoteNodeCount === 0 &&
-      !remoteWorkerTarget?.error
-    ) {
-      setExecutionTarget('local');
-    }
-  }, [executionTarget, remoteNodeCount, remoteWorkerTarget?.error]);
 
   const selectedLocationEntry = locations?.find(
     (location) => location.origin === selectedLocation,
@@ -219,22 +210,23 @@ export function AddWorkspaceDialog({
       ? selectedLocationEntry.remote
       : selectedLocation && selectedLocation !== window.location.origin,
   );
-  const hasRemoteTargetError = Boolean(remoteWorkerTarget?.error);
-  const showRemoteWorkerChoice =
-    remoteTargetSupported &&
+  const canChooseWorker =
+    Boolean(remoteWorkerTarget) &&
     !isRemoteHostSource &&
-    (remoteNodeCount > 0 || hasRemoteTargetError);
-  const showRemoteWorkerHint =
-    remoteTargetSupported &&
-    remoteNodeCount === 0 &&
-    !hasRemoteTargetError &&
-    !isRemoteHostSource;
-  const [path, setPath] = useState(initialPath);
+    !(source === 'directory' && path.trim().startsWith('ssh://'));
+  const showRemoteWorkerChoice =
+    canChooseWorker &&
+    (remoteNodeCount > 0 || Boolean(remoteWorkerTarget?.error));
+  const showRemoteWorkerHint = canChooseWorker && !showRemoteWorkerChoice;
+
+  useEffect(() => {
+    if (!showRemoteWorkerChoice) setExecutionTarget('local');
+  }, [showRemoteWorkerChoice]);
+
   const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [persist, setPersist] = useState(true);
-  const [source, setSource] = useState<WorkspaceSource>('directory');
   const [gitUrl, setGitUrl] = useState('');
   const [gitTarget, setGitTarget] = useState('');
   const [cloneJob, setCloneJob] = useState<GitWorkspaceCloneJob | undefined>();

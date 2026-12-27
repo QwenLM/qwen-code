@@ -683,9 +683,10 @@ export function WorkspaceSelector({
                         remoteHost || workspace.remoteWorker,
                       );
                       const isSelected = selectedId === workspace.id;
+                      const pathMeta = workspace.tooltip ?? workspace.cwd;
                       const showPathMeta =
-                        Boolean(workspace.cwd) &&
-                        workspace.cwd !== workspace.label &&
+                        Boolean(pathMeta) &&
+                        !workspace.label.endsWith(pathMeta) &&
                         workspace.cwd !== workspace.id;
                       return (
                         <button
@@ -767,11 +768,11 @@ export function WorkspaceSelector({
                             ) : remoteHost ? (
                               <span className={styles.sheetItemMeta}>
                                 {new URL(remoteHost).host}
-                                {showPathMeta ? ` · ${workspace.cwd}` : ''}
+                                {showPathMeta ? ` · ${pathMeta}` : ''}
                               </span>
                             ) : showPathMeta ? (
                               <span className={styles.sheetItemMeta}>
-                                {workspace.cwd}
+                                {pathMeta}
                               </span>
                             ) : null}
                           </span>

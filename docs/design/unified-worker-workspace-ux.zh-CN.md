@@ -11,7 +11,7 @@
 
 ## 范围与约束
 
-- **仅限 Web Shell 前端改动**：不修改后端 API 或表结构，也不改动 `WorkerWorkspaceBindDialog.tsx`、`WorkerPairingDialog.tsx` 与 `compute-nodes-messages.ts`。
+- **仅限 Web Shell 前端改动**。绑定弹窗处理焦点、取消和超时。后端 API、表结构和配对弹窗保持不变。
 - **复用既有绑定协议与弹窗**：远程目录探测与绑定继续完全复用 `createWorkerGatewayClient` 与 `WorkerWorkspaceBindDialog`，不重复实现接口逻辑。
 - **未启用 Worker 网关时零干扰**：普通本地守护进程模式以及未启用 Worker 网关的托管部署保持原有简洁界面，不增加额外控件或徽标。
 - **非阻塞优雅降级**：`/v1/personal-workers/*` 慢响应、不可用或失败时，绝不阻塞本地工作区渲染或本地工作区创建。
@@ -39,7 +39,7 @@
 同时嵌入 `AddWorkspaceDialog`（侧边栏 `+` 入口及 `WorkspaceBindingCreator` 的目录选择弹窗）以及 `WorkspaceBindingCreator` 的「新建工作区」弹窗：
 
 - **Worker 网关未启用（`supported === false` 或未开启）**：不渲染任何额外 UI。
-- **Worker 网关已启用但尚无已配对节点**：保留完整本机表单，仅在底部显示一行轻提示（`RemoteWorkerGatewayHint`），引导用户前往「状态与连接」或「本机服务」配对远程 Worker。
+- **Worker 网关已启用但尚无已配对节点**。两种模式均保留本机表单。`RemoteWorkerGatewayHint` 提示用户在远程电脑的项目目录中运行 `qwen worker connect --server <网关地址> --start`，并请网关管理员批准配对码。
 - **Worker 网关已启用且存在节点（`nodes.length > 0`）**：
   - 在表单顶部提供无障碍单列纵向单选切换（`role="radiogroup"`）：**本机（Local）** vs **远程 Worker 节点**（带在线数量徽标），支持 roving `tabIndex` 与方向键焦点迁移，默认选中本机以保持原有本地添加流程顺畅。
   - 仅在弹窗由关闭转为打开的边沿异步触发非阻塞 `refresh()`，新上线的远端节点无需刷新页面即可立即可见且不重复请求。
@@ -50,7 +50,11 @@
   - 移交生命周期与焦点：`WorkerWorkspaceBindDialog` 在关闭、切换节点或卸载时中止在途 `createWorkspace` 请求，中止后不再触发迟到的 `onWorkspaceCreated` 回调。App 级 `AppPersonalWorkerBindDialog` 在 `lockedWorkspaceCwd` 变为 true 时清空 `pendingBindWorkerNode`，避免程序化关闭后对话框死灰复燃。由 `WorkspaceBindingCreator` 打开子绑定对话框时，通过 `returnFocusRef` 在子对话框关闭后将键盘焦点还给可用控件（统一通过 `isUsableFocusTarget` 只接受已连接、未禁用且可见的目标，回退链依次为邻近可用按钮、与语言无关的 `button[data-add-workspace-trigger="true"]` 侧边栏钩子和主区/输入框可用控件）。
   - 宿主 `Source` 与执行目标互斥：在 `AddWorkspaceDialog` 中，当 `Source` 位置选择器选中远程计算机源（`location.remote`）时隐藏「本机 vs 远程 Worker」目标选择器，并在每次 `selectedLocation` 变化时将 `executionTarget` 重置为 `local`，杜绝显示「This machine」却提交到远程计算机的误标。
 
+节点请求重试期间仍可切回本机。若响应表明网关不受支持，立即恢复本机表单。绑定请求超过 30 秒后解除表单锁定，迟到的响应不会完成或解锁下一次尝试。
+
 ### 3. 本地与远程 Worker 身份标识
+
+工作区切换器与托管模式的 daemon 菜单共用 SSH 展示逻辑，显示 SSH 主机，在提示中展示远程目录，切换时仍使用 daemon 的原始 cwd。输入 SSH URL 时隐藏本机执行选项。统一模式和独立托管模式均可按工作区名称、Worker 节点名和远程根目录搜索会话，标题与筛选菜单保留原工作区名称。
 
 当存在 Personal Worker 上下文（Worker 网关已启用且存在节点/工作区，或列表中包含任何 `pw_` 工作区）时，全链路工作区展示统一标明执行位置：
 

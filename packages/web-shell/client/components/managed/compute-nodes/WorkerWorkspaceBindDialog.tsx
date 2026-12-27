@@ -30,6 +30,7 @@ import type {
   WorkerGatewayNode,
   WorkspaceIsolationClass,
 } from './worker-gateway-client';
+import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 
 export function isUsableFocusTarget(
   el: HTMLElement | null | undefined,
@@ -86,6 +87,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   ref,
 ) {
   const copy = useComputeNodesMessages();
+  const workerCopy = useWorkerWorkspaceMessages();
   const [targetPath, setTargetPath] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [isolationClass, setIsolationClass] =
@@ -221,10 +223,12 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     createAbortRef.current?.abort();
     const controller = new AbortController();
     createAbortRef.current = controller;
-    let timedOut = false;
     const timeoutId = window.setTimeout(() => {
-      timedOut = true;
+      if (controller.signal.aborted) return;
       controller.abort();
+      createAbortRef.current = null;
+      setCreateBusy(false);
+      setError(workerCopy.bindingTimeout);
     }, 30_000);
     try {
       const workspace = await client.createWorkspace(
@@ -245,28 +249,18 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
         setCreatedWorkspace(workspace);
       }
     } catch (failure) {
-      if (timedOut) {
-        setError(
-          formatWorkerGatewayError(
-            new Error('Workspace binding request timed out after 30s.'),
-            copy,
-          ),
-        );
-      } else if (!controller.signal.aborted) {
-        if (
-          currentNodeIdRef.current === requestNodeId &&
-          currentPathRef.current === inputPathAtSubmit
-        ) {
-          setError(formatWorkerGatewayError(failure, copy));
-        }
+      if (
+        !controller.signal.aborted &&
+        currentNodeIdRef.current === requestNodeId &&
+        currentPathRef.current === inputPathAtSubmit
+      ) {
+        setError(formatWorkerGatewayError(failure, copy));
       }
     } finally {
       window.clearTimeout(timeoutId);
-      if (!controller.signal.aborted || timedOut) {
+      if (createAbortRef.current === controller) {
         setCreateBusy(false);
-        if (createAbortRef.current === controller) {
-          createAbortRef.current = null;
-        }
+        createAbortRef.current = null;
       }
     }
   };

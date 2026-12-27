@@ -11,7 +11,7 @@ In `managed-local` deployments (`qwen serve --managed` and `--managed-only`) wit
 
 ## Scope & Constraints
 
-- **Web Shell–only change**: No backend API changes, no schema changes, and no edits to `WorkerWorkspaceBindDialog.tsx`, `WorkerPairingDialog.tsx`, or `compute-nodes-messages.ts`.
+- **Web Shell scope**. The binding dialog handles focus, cancellation and timeouts. Backend APIs, schemas and the pairing dialog stay unchanged.
 - **Reuse existing binding APIs and dialogs**: Remote directory probing and binding continue to flow exclusively through `createWorkerGatewayClient` and `WorkerWorkspaceBindDialog`.
 - **Zero clutter when worker-gateway is absent**: Standard local daemon sessions and managed deployments without worker-gateway management show no extra controls or badges.
 - **Non-blocking graceful degradation**: Slow, unavailable, or failing `/v1/personal-workers/*` queries must never block local workspace rendering or local workspace creation.
@@ -39,7 +39,7 @@ A single React context (`PersonalWorkerCatalogContext`) backed by `usePersonalWo
 Embedded in both `AddWorkspaceDialog` (sidebar `+` entry and `WorkspaceBindingCreator`'s `directoryPicker`) and `WorkspaceBindingCreator`'s **New workspace** dialog:
 
 - **Worker-gateway disabled (`supported === false` or not enabled)**: Zero extra UI.
-- **Worker-gateway enabled with zero paired nodes**: Preserves the local form cleanly and displays a single non-intrusive hint (`RemoteWorkerGatewayHint`) pointing users to **Status & Connections or Local service** to pair a remote worker.
+- **Worker-gateway enabled with zero paired nodes**. Both modes keep the local form visible. `RemoteWorkerGatewayHint` explains how to run `qwen worker connect --server <gateway-url> --start` in the project directory on the remote computer and have the gateway administrator approve the code.
 - **Worker-gateway enabled with paired nodes (`nodes.length > 0`)**:
   - Displays an accessible two-option vertical `radiogroup` (**This machine (Local)** vs **Remote Worker node** with an online-count badge) with roving `tabIndex` and DOM focus transfer on keyboard navigation, defaulting to **This machine (Local)** so local workflows remain unobstructed.
   - Opening the dialog triggers a non-blocking background `refresh()` strictly on the closed-to-open transition so recently connected workers appear immediately without duplicate fetches.
@@ -50,7 +50,11 @@ Embedded in both `AddWorkspaceDialog` (sidebar `+` entry and `WorkspaceBindingCr
   - Handoff lifecycle and focus: `WorkerWorkspaceBindDialog` aborts its in-flight `createWorkspace` request on close/node change/unmount and skips late `onWorkspaceCreated` callbacks after abort. App-level `AppPersonalWorkerBindDialog` clears `pendingBindWorkerNode` when `lockedWorkspaceCwd` becomes true so programmatic closure never resurrects a closed dialog. When `WorkspaceBindingCreator` opens the child bind dialog, closing the child restores keyboard focus to an enabled focus target via `returnFocusRef` (selecting only connected, enabled, visible targets via `isUsableFocusTarget` and falling back to a nearby enabled button, the locale-independent `button[data-add-workspace-trigger="true"]` sidebar hook, or an enabled composer/main control).
   - Host `Source` vs execution target: in `AddWorkspaceDialog`, when the `Source` location selector chooses a remote computer origin (`location.remote`), the Local vs Remote Worker target selector is hidden and `executionTarget` resets to `local` on every `selectedLocation` change, so "This machine" is never displayed while submitting to a remote computer.
 
+The local option stays available during a retry. A response indicating an unsupported gateway restores the local form immediately. A binding timeout after 30 seconds releases the form, and a late response cannot complete or unlock a subsequent attempt.
+
 ### 3. Unambiguous Local vs Remote Worker Badges
+
+The workspace switcher and managed daemon menu share the same SSH presentation. They show the SSH host and use the remote directory in the tooltip while preserving the daemon cwd for selection. Entering an SSH URL hides the local execution choice. Unified and standalone session searches index the worker node name and canonical root alongside the workspace name. Headers and filters keep the original workspace names.
 
 When `hasPersonalWorkerContext` is true (worker-gateway active with nodes/workspaces, or any `pw_` workspace is present in the list), every workspace surface disambiguates execution location:
 

@@ -550,6 +550,34 @@ export function useManagedSidebarBridge({
     () => buildManagedWorkspaceLabelMap(knownWorkspaces),
     [knownWorkspaces],
   );
+  const personalWorkerCatalog = usePersonalWorkerCatalog();
+  const workspaceSearchLabels = useMemo(() => {
+    if (!personalWorkerCatalog.workspaces.length) return workspaceLabelMap;
+    const labels = new Map(workspaceLabelMap);
+    const nodes = new Map(
+      personalWorkerCatalog.nodes.map((node) => [
+        node.nodeId,
+        node.displayName,
+      ]),
+    );
+    for (const {
+      workspaceId,
+      displayName,
+      nodeId,
+      canonicalRoot,
+    } of personalWorkerCatalog.workspaces) {
+      const name = workspaceLabelMap.get(workspaceId) ?? displayName;
+      labels.set(
+        workspaceId,
+        `${name} · ${nodes.get(nodeId)?.trim() || nodeId} · ${canonicalRoot}`,
+      );
+    }
+    return labels;
+  }, [
+    workspaceLabelMap,
+    personalWorkerCatalog.nodes,
+    personalWorkerCatalog.workspaces,
+  ]);
   const handleKnownWorkspacesChange = useCallback(
     (next: ManagedAgentWorkspace[]) => {
       setKnownWorkspaces(next);
@@ -562,7 +590,7 @@ export function useManagedSidebarBridge({
     const localMatches = filterManagedNavigationSessionsForQuery(
       unfilteredSessions,
       listTitleQuery,
-      workspaceLabelMap,
+      workspaceSearchLabels,
     );
     const merged = new Map<string, ManagedAgentSessionSummary>();
     for (const s of sessions) merged.set(s.sessionId, s);
@@ -575,7 +603,7 @@ export function useManagedSidebarBridge({
     navigationSummaries,
     sessions,
     unfilteredSessions,
-    workspaceLabelMap,
+    workspaceSearchLabels,
   ]);
   const callbackRef = useRef(onSidebarSnapshotChange);
   callbackRef.current = onSidebarSnapshotChange;
@@ -596,7 +624,6 @@ export function useManagedSidebarBridge({
     },
     [],
   );
-  const personalWorkerCatalog = usePersonalWorkerCatalog();
   const workerCopy = useWorkerWorkspaceMessages();
   const workspaces = useMemo(() => {
     const hasWorkerContext =
@@ -660,7 +687,7 @@ export function useManagedSidebarBridge({
           title: s.title,
           workspaceId: wsId,
           workspaceLabel: wsId
-            ? (workspaceLabelMap.get(wsId) ?? wsId)
+            ? (workspaceSearchLabels.get(wsId) ?? wsId)
             : undefined,
           updatedAt: s.updatedAt,
           ...contentSnippet,
@@ -673,7 +700,7 @@ export function useManagedSidebarBridge({
     navigationSessions,
     searchMatches,
     unfilteredSessions,
-    workspaceLabelMap,
+    workspaceSearchLabels,
   ]);
   const hasCallback = onSidebarSnapshotChange !== undefined;
   useEffect(() => {
@@ -710,6 +737,7 @@ export function useManagedSidebarBridge({
   return {
     navigationSessions,
     workspaceLabelMap,
+    workspaceSearchLabels,
     handleKnownWorkspacesChange,
     managedWorkspaceFilterId,
   };

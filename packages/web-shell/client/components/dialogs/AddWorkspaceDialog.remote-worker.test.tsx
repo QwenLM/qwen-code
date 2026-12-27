@@ -106,9 +106,27 @@ describe('AddWorkspaceDialog unified Local vs Remote Worker target', () => {
       '[data-testid="workspace-remote-gateway-hint"]',
     );
     expect(hint?.textContent).toContain(
-      'Status & Connections or Local service',
+      'qwen worker connect --server <gateway-url> --start',
     );
+    expect(hint?.textContent).not.toContain('Local service');
     expect(portal.querySelector('#add-workspace-path')).not.toBeNull();
+  });
+
+  it('hides the local target while the directory is an SSH URL', () => {
+    renderDialog({
+      remoteWorkerTarget: {
+        nodes: [makeWorkerNode()],
+        onRefreshNodes: vi.fn(),
+        onSelectRemoteNode: vi.fn(),
+      },
+    });
+    const input = portal.querySelector<HTMLInputElement>(
+      '#add-workspace-path',
+    )!;
+    act(() => setInputValue(input, 'ssh://alice@build-box/srv/project'));
+    expect(portal.textContent).not.toContain('This machine');
+    act(() => setInputValue(input, '/srv/project'));
+    expect(portal.textContent).toContain('This machine');
   });
 
   it('presents Local vs Remote Worker choice, lists online/offline nodes, and hands off to remote bind', async () => {

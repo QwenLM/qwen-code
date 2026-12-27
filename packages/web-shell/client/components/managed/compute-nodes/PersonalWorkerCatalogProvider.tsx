@@ -154,14 +154,15 @@ export function usePersonalWorkerCatalogController({
     abortRef.current = controller;
     inFlightRef.current = true;
     setLoading(true);
-    setError(null);
 
+    // Keep the retry controls mounted until the next node result arrives.
     try {
       const nodeResult = await client.listNodes({
         signal: controller.signal,
         includeRevoked: true,
       });
       if (controller.signal.aborted) return;
+      setError(null);
       if (!nodeResult.supported) {
         setSupported(false);
         setNodes([]);
@@ -182,6 +183,7 @@ export function usePersonalWorkerCatalogController({
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
+        setError(null);
         setSupported(false);
         setNodes([]);
         setWorkspaces([]);

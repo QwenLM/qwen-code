@@ -3024,6 +3024,7 @@ function ManagedSessionsContent({
   const {
     navigationSessions,
     workspaceLabelMap,
+    workspaceSearchLabels,
     handleKnownWorkspacesChange,
     managedWorkspaceFilterId,
   } = useManagedSidebarBridge({
@@ -5021,7 +5022,7 @@ function ManagedSessionsContent({
       searchMatches={searchState.matches}
       searchTruncated={searchState.truncated}
       contentSearch={Boolean(provider.contentSearch || supportsContentSearch)}
-      workspaceLabelMap={workspaceLabelMap}
+      workspaceLabelMap={workspaceSearchLabels}
       archiveState={provider.lifecycle ? archiveState : undefined}
       onArchiveStateChange={provider.lifecycle ? setArchiveState : undefined}
       searchError={listError}
