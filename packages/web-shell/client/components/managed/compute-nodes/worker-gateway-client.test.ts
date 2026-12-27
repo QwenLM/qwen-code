@@ -12,6 +12,7 @@ import {
 } from './compute-nodes-messages';
 import {
   WorkerGatewayClientError,
+  buildLoopbackReverseTunnelCommand,
   buildWorkerEnrollCommand,
   createWorkerGatewayClient,
   formatCapacityBytes,
@@ -412,36 +413,101 @@ describe('worker-gateway-client', () => {
         '/srv/app',
       ),
     ).toBe(
-      'qwen worker connect --server https://gw.example.com --token tok_123 --root /srv/app --start',
+      "printf '%s' 'tok_123' | qwen worker connect --server https://gw.example.com --root /srv/app --token-stdin --start",
     );
     expect(
       buildWorkerEnrollCommand(
-        'tok_123',
+        "tok'123$x",
         'https://gw.example.com',
         "/srv/Bob's $repo",
       ),
-    ).toContain(`--root '/srv/Bob'"'"'s $repo' --start`);
+    ).toBe(
+      `printf '%s' 'tok'"'"'123$x' | qwen worker connect --server https://gw.example.com --root '/srv/Bob'"'"'s $repo' --token-stdin --start`,
+    );
     expect(
       buildWorkerEnrollCommand(
         'tok_123',
         'https://gw.example.com',
         '/srv/$repo',
       ),
-    ).toContain(`--root '/srv/$repo' --start`);
+    ).toContain(`--root '/srv/$repo' --token-stdin --start`);
     expect(
       buildWorkerEnrollCommand(
         'tok_123',
         'https://gw.example.com',
         'C:\\Users\\Alice\\My Project',
       ),
-    ).toContain('--root "C:\\Users\\Alice\\My Project" --start');
+    ).toBe(
+      'echo tok_123 | qwen worker connect --server "https://gw.example.com" --root "C:\\Users\\Alice\\My Project" --token-stdin --start',
+    );
     expect(
       buildWorkerEnrollCommand(
         'tok_123',
         'https://gw.example.com',
         'C:\\Projects\\R&D',
       ),
-    ).toContain('--root "C:\\Projects\\R&D" --start');
+    ).toContain('--root "C:\\Projects\\R&D" --token-stdin --start');
+    // Safe ASCII tokens that start with a digit or match cmd echo keywords use
+    // powershell -NoProfile -Command so the command works in both cmd.exe and PowerShell.
+    expect(
+      buildWorkerEnrollCommand(
+        'on',
+        'https://gw.example.com',
+        'C:\\Projects\\ok',
+      ),
+    ).toBe(
+      `powershell -NoProfile -Command "'on'" | qwen worker connect --server "https://gw.example.com" --root "C:\\Projects\\ok" --token-stdin --start`,
+    );
+    expect(
+      buildWorkerEnrollCommand(
+        '00123',
+        'https://gw.example.com',
+        'C:\\Projects\\ok',
+      ),
+    ).toBe(
+      `powershell -NoProfile -Command "'00123'" | qwen worker connect --server "https://gw.example.com" --root "C:\\Projects\\ok" --token-stdin --start`,
+    );
+    // Windows enrollment tokens fail closed on Unicode smart quotes, cmd.exe
+    // metacharacters, whitespace, and lone surrogates.
+    for (const badWinToken of [
+      "tok'123$x",
+      'tok\u2018bad',
+      'tok\u2019bad',
+      'tok\u201Abad',
+      'tok\u201Bbad',
+      'tok&calc',
+      'tok|calc',
+      'tok>out',
+      'tok<in',
+      'tok^x',
+      'tok%PATH%',
+      'tok"quote',
+      'tok;cmd',
+      'tok space',
+    ]) {
+      expect(() =>
+        buildWorkerEnrollCommand(
+          badWinToken,
+          'https://gw.example.com',
+          'C:\\Projects\\ok',
+        ),
+      ).toThrow(/unsupported shell characters/);
+    }
+    for (const badToken of [
+      '',
+      '   ',
+      'tok\nrm -rf /',
+      'tok\r\nevil',
+      'tok\uD800bad',
+    ]) {
+      expect(() =>
+        buildWorkerEnrollCommand(
+          badToken,
+          'https://gw.example.com',
+          '/srv/app',
+        ),
+      ).toThrow(/Enrollment token/);
+    }
     for (const unsafeRoot of [
       'C:\\Projects\\$repo',
       'C:\\Projects\\%USER%\\repo',
@@ -463,8 +529,8 @@ describe('worker-gateway-client', () => {
         'http://[::1]:4170',
         'C:\\Projects\\R&D',
       ),
-    ).toContain(
-      '--server "http://[::1]:4170" --token tok_123 --root "C:\\Projects\\R&D" --start',
+    ).toBe(
+      'echo tok_123 | qwen worker connect --server "http://[::1]:4170" --root "C:\\Projects\\R&D" --token-stdin --start',
     );
     expect(
       buildWorkerEnrollCommand(
@@ -472,7 +538,7 @@ describe('worker-gateway-client', () => {
         'https://gw.example.com/',
         'C:\\Users\\alice\\project\\',
       ),
-    ).toContain('--root "C:\\Users\\alice\\project\\\\" --start');
+    ).toContain('--root "C:\\Users\\alice\\project\\\\" --token-stdin --start');
     for (const unsafeServer of [
       'https://gw.example.com/$gw',
       'https://gw.example.com/a%20b',
@@ -499,16 +565,17 @@ describe('worker-gateway-client', () => {
         winCase.server,
         winCase.root,
       );
-      expect(parseMsvcCommandLine(cmd)).toEqual([
+      const [pipePrefix, qwenCmd] = cmd.split(' | ');
+      expect(pipePrefix).toBe('echo tok_123');
+      expect(parseMsvcCommandLine(qwenCmd)).toEqual([
         'qwen',
         'worker',
         'connect',
         '--server',
         winCase.server.replace(/\/+$/, ''),
-        '--token',
-        'tok_123',
         '--root',
         winCase.root,
+        '--token-stdin',
         '--start',
       ]);
     }
@@ -518,11 +585,62 @@ describe('worker-gateway-client', () => {
         'https://gw.example.com',
         '\\\\server\\share\\repo',
       ),
-    ).toContain('--root "\\\\server\\share\\repo" --start');
+    ).toContain('--root "\\\\server\\share\\repo" --token-stdin --start');
     expect(isCandidateEligible({ nodeId: 'a', score: 0.8 })).toBe(true);
     expect(
       isCandidateEligible({ nodeId: 'b', ineligibleReason: 'draining' }),
     ).toBe(false);
+  });
+
+  it('builds SSH reverse-tunnel guidance only for loopback gateway URLs', () => {
+    expect(buildLoopbackReverseTunnelCommand('http://127.0.0.1:8780')).toEqual({
+      host: '127.0.0.1',
+      port: 8780,
+      command:
+        'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:8780:127.0.0.1:8780" user@remote-host',
+    });
+    expect(buildLoopbackReverseTunnelCommand('http://localhost:4170/')).toEqual(
+      {
+        host: '127.0.0.1',
+        port: 4170,
+        command:
+          'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:4170:127.0.0.1:4170" user@remote-host',
+      },
+    );
+    expect(buildLoopbackReverseTunnelCommand('http://127.0.0.2:9000')).toEqual({
+      host: '127.0.0.2',
+      port: 9000,
+      command:
+        'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.2:9000:127.0.0.2:9000" user@remote-host',
+    });
+    expect(buildLoopbackReverseTunnelCommand('http://[::1]:8780')).toEqual({
+      host: '[::1]',
+      port: 8780,
+      command:
+        'ssh -N -o ExitOnForwardFailure=yes -R "[::1]:8780:[::1]:8780" user@remote-host',
+    });
+    expect(buildLoopbackReverseTunnelCommand('https://127.0.0.1')).toEqual({
+      host: '127.0.0.1',
+      port: 443,
+      command:
+        'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:443:127.0.0.1:443" user@remote-host',
+    });
+    expect(buildLoopbackReverseTunnelCommand('http://localhost')).toEqual({
+      host: '127.0.0.1',
+      port: 80,
+      command:
+        'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:80:127.0.0.1:80" user@remote-host',
+    });
+    for (const nonLoopback of [
+      '',
+      'not-a-url',
+      'https://gw.example.com',
+      'http://192.168.0.128:8780',
+      'http://127.0.0.1:8780?x=1',
+      'http://user:pass@127.0.0.1:8780',
+    ]) {
+      expect(buildLoopbackReverseTunnelCommand(nonLoopback)).toBeNull();
+    }
   });
 
   it('normalizes minimal node payloads without required display fields', async () => {
@@ -648,5 +766,106 @@ describe('worker-gateway-client', () => {
       maxSessions: 8,
       weight: 250,
     });
+  });
+
+  it('lists remote child directories and treats 404/501 as unsupported', async () => {
+    const calls: Array<{
+      url: string;
+      headers: Record<string, string>;
+      body?: unknown;
+    }> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const headers: Record<string, string> = {};
+        new Headers(init?.headers).forEach((value, key) => {
+          headers[key.toLowerCase()] = value;
+        });
+        calls.push({
+          url,
+          headers,
+          body:
+            typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+        });
+        if (url.endsWith('/v1/personal-workers/list-directory')) {
+          return jsonResponse({
+            exists: true,
+            isDirectory: true,
+            allowed: true,
+            canonicalPath: '/Users/alice/Work',
+            directories: [
+              { name: 'alpha', canonicalPath: '/Users/alice/Work/alpha' },
+              { name: 'bad-entry', canonicalPath: 123 },
+            ],
+            truncated: true,
+          });
+        }
+        return jsonResponse({}, 404);
+      },
+    );
+
+    const client = createWorkerGatewayClient({
+      baseUrl: 'https://gw.example.com',
+      getHeaders: async () => ({ Authorization: 'Bearer daemon-tok' }),
+      fetch: fetchMock,
+    });
+    const listing = await client.listDirectory('pwn_1', '/Users/alice/Work');
+    expect(listing).toEqual({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: '/Users/alice/Work',
+      directories: [
+        { name: 'alpha', canonicalPath: '/Users/alice/Work/alpha' },
+      ],
+      truncated: true,
+    });
+    expect(calls[0]).toMatchObject({
+      url: 'https://gw.example.com/v1/personal-workers/list-directory',
+      body: { nodeId: 'pwn_1', path: '/Users/alice/Work' },
+    });
+    expect(calls[0]?.headers['authorization']).toBe('Bearer daemon-tok');
+    expect(calls[0]?.headers['x-qwen-management-token']).toBeUndefined();
+
+    const unsupportedClient = createWorkerGatewayClient({
+      fetch: vi.fn(async () => jsonResponse({ error: 'not_found' }, 501)),
+    });
+    await expect(
+      unsupportedClient.listDirectory('pwn_1', '/Users/alice/Work'),
+    ).rejects.toMatchObject({
+      status: 501,
+      isUnsupported: true,
+    });
+
+    const malformedClient = createWorkerGatewayClient({
+      fetch: vi.fn(async () => jsonResponse({ exists: true })),
+    });
+    await expect(
+      malformedClient.listDirectory('pwn_1', '/Users/alice/Work'),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+
+    const credInits: Array<RequestInit | undefined> = [];
+    const syncUndefinedClient = createWorkerGatewayClient({
+      getHeaders: () => undefined,
+      credentials: 'include',
+      fetch: vi.fn(async (_url, init) => {
+        credInits.push(init);
+        return jsonResponse({ nodes: [] });
+      }),
+    });
+    await syncUndefinedClient.listNodes();
+    expect(credInits[0]?.credentials).toBe('include');
+
+    const defaultCredClient = createWorkerGatewayClient({
+      fetch: vi.fn(async (_url, init) => {
+        credInits.push(init);
+        return jsonResponse({ nodes: [] });
+      }),
+    });
+    await defaultCredClient.listNodes();
+    expect(credInits[1]?.credentials).toBeUndefined();
   });
 });
