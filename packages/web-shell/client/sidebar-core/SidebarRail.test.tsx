@@ -199,6 +199,47 @@ describe('SidebarRail', () => {
     ).toBe(false);
   });
 
+  it.each([
+    { mode: 'touch', height: 212, row: 40, pill: 40, strips: 0, visible: 2 },
+    { mode: 'Care', height: 338, row: 44, pill: 44, strips: 0, visible: 4 },
+    {
+      mode: 'Care with a warning',
+      height: 286,
+      row: 44,
+      pill: 44,
+      strips: 1,
+      visible: 2,
+    },
+  ])(
+    'fits the rendered controls in $mode mode',
+    ({ height, row, pill, strips, visible }) => {
+      stubRailHeight(height);
+      const sizes = vi
+        .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+        .mockImplementation(function (this: HTMLElement) {
+          return this.hasAttribute('data-web-shell-rail-overflow-pill')
+            ? pill
+            : row;
+        });
+      try {
+        const rail = mount({
+          entries: makeEntries(6),
+          healthStripCount: strips,
+          healthStrips: <button className={styles.overloadStrip} />,
+        });
+        expect(
+          rail.querySelectorAll(`.${styles.primaryNav} button`),
+        ).toHaveLength(visible);
+        expect(
+          rail.querySelector('[data-web-shell-rail-overflow-pill]')
+            ?.textContent,
+        ).toBe(`+${6 - visible}`);
+      } finally {
+        sizes.mockRestore();
+      }
+    },
+  );
+
   it('marks the More trigger active when a footer view inside More is active', () => {
     stubRailHeight(1000);
     mount({

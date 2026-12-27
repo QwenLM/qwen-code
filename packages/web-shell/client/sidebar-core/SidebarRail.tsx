@@ -330,11 +330,6 @@ export function SidebarNavigationSheet({
   );
 }
 
-const RAIL_ITEM_HEIGHT = 40;
-const RAIL_ITEM_GAP = 6;
-const RAIL_ITEM_STEP = RAIL_ITEM_HEIGHT + RAIL_ITEM_GAP;
-const RAIL_OVERFLOW_HEIGHT = 22 + RAIL_ITEM_GAP;
-
 export function SidebarRail({
   entries,
   mobileOpen,
@@ -363,17 +358,47 @@ export function SidebarRail({
   const railStripCount =
     healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
   const primaryRef = useRef<HTMLDivElement>(null);
-  const [primaryHeight, setPrimaryHeight] = useState(0);
+  const hasHealthStrips = railStripCount > 0 && Boolean(healthStrips);
+  const [railNavVisibleCount, setRailNavVisibleCount] = useState(
+    entries.length,
+  );
+  const hasOverflow = railNavVisibleCount < entries.length;
   useLayoutEffect(() => {
     const primary = primaryRef.current;
     if (!primary) return;
-    const updateHeight = () => setPrimaryHeight(primary.clientHeight);
-    updateHeight();
+    const homeButton = primary.querySelector<HTMLElement>(
+      '[data-web-shell-home-trigger]',
+    )!;
+    const pill = primary.querySelector<HTMLElement>(
+      '[data-web-shell-rail-overflow-pill]',
+    );
+    const updateCount = () => {
+      const gap = Number.parseFloat(getComputedStyle(primary).rowGap);
+      const rowGap = Number.isFinite(gap) ? gap : 6;
+      const rowHeight = homeButton.offsetHeight || 40;
+      const step = rowHeight + rowGap;
+      const strip = hasHealthStrips
+        ? primary.querySelector<HTMLElement>(`.${styles.overloadStrip}`)
+        : null;
+      const available =
+        primary.clientHeight -
+        rowHeight -
+        railStripCount * ((strip?.offsetHeight || 32) + rowGap);
+      if (!primary.clientHeight || entries.length * step <= available) {
+        setRailNavVisibleCount(entries.length);
+        return;
+      }
+      const roomWithPill = available - (pill?.offsetHeight || 22) - rowGap;
+      setRailNavVisibleCount(Math.max(0, Math.floor(roomWithPill / step)));
+    };
+    updateCount();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(primary);
+    const observer = new ResizeObserver(updateCount);
+    for (const element of [primary, homeButton, pill]) {
+      if (element) observer.observe(element, { box: 'border-box' });
+    }
     return () => observer.disconnect();
-  }, []);
+  }, [entries.length, hasOverflow, hasHealthStrips, railStripCount]);
   const [navigationHint, setNavigationHint] =
     useState<HTMLButtonElement | null>(null);
   const railHintDisabled = Boolean(mobileOpen);
@@ -385,17 +410,6 @@ export function SidebarRail({
     }
   });
 
-  // The primary region already excludes the title, status readings and footer.
-  const available = primaryHeight - RAIL_ITEM_STEP - railStripCount * 38;
-  const railNavVisibleCount =
-    primaryHeight && entries.length * RAIL_ITEM_STEP - RAIL_ITEM_GAP > available
-      ? Math.max(
-          0,
-          Math.floor(
-            (available - RAIL_OVERFLOW_HEIGHT + RAIL_ITEM_GAP) / RAIL_ITEM_STEP,
-          ),
-        )
-      : entries.length;
   const visibleRailNavEntries = entries.slice(0, railNavVisibleCount);
   const overflowRailNavEntries = entries.slice(railNavVisibleCount);
   const hasActiveOverflowNav = overflowRailNavEntries.some(
