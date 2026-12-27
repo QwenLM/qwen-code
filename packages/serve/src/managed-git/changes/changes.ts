@@ -1,10 +1,19 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
+import { devNull, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { isUtf8 } from 'node:buffer';
-import type { Stats } from 'node:fs';
+import { constants, type Stats } from 'node:fs';
 import { workspaceFilePath } from '../../managed-workspace-files.js';
 import { checkedGitDirectory, copyIndex } from '../../workspace-git-read.js';
 
@@ -132,16 +141,30 @@ async function inspect(
   let objectsAlt = '';
   function git(
     args: string[],
-    opts: { stdin?: string; index?: string; allowOne?: boolean } = {},
+    opts: {
+      cwd?: string;
+      gitDir?: string;
+      stdin?: string;
+      index?: string;
+      allowOne?: boolean;
+      alt?: boolean;
+    } = {},
   ): Promise<Buffer> {
-    const { stdin = '', index, allowOne = false } = opts;
+    const {
+      cwd = root,
+      gitDir = '.git',
+      stdin = '',
+      index,
+      allowOne = false,
+      alt = true,
+    } = opts;
     signal.throwIfAborted();
     const isPatchDiff = args.includes('-p');
     return new Promise((resolve, reject) => {
       const child = execFile(
         'git',
         [
-          '--git-dir=.git',
+          `--git-dir=${gitDir}`,
           '--work-tree=.',
           '--no-pager',
           '-c',
@@ -154,13 +177,14 @@ async function inspect(
           '-c',
           'core.fsmonitor=false',
           '-c',
-          'core.hooksPath=/dev/null',
+          `core.hooksPath=${devNull}`,
           '-c',
           'core.untrackedCache=false',
           ...args,
         ],
         {
-          cwd: root,
+          cwd,
+          windowsHide: true,
           signal,
           timeout: 10000,
           maxBuffer: isPatchDiff ? replyLimit : limit,
@@ -170,19 +194,24 @@ async function inspect(
             ...(objectsAlt
               ? {
                   GIT_OBJECT_DIRECTORY: objectDir,
-                  GIT_ALTERNATE_OBJECT_DIRECTORIES: envQuote(objectsAlt),
+                  ...(alt
+                    ? {
+                        GIT_ALTERNATE_OBJECT_DIRECTORIES: envQuote(objectsAlt),
+                      }
+                    : {}),
                 }
               : {}),
             PATH: process.env['PATH'],
+            SYSTEMROOT: process.env['SYSTEMROOT'],
             LC_ALL: 'C',
-            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_CONFIG_GLOBAL: devNull,
             GIT_CONFIG_NOSYSTEM: '1',
             GIT_ATTR_NOSYSTEM: '1',
             GIT_OPTIONAL_LOCKS: '0',
             GIT_TERMINAL_PROMPT: '0',
             GIT_ALLOW_PROTOCOL: '',
             GIT_NO_LAZY_FETCH: '1',
-            GIT_CEILING_DIRECTORIES: dirname(root),
+            GIT_CEILING_DIRECTORIES: dirname(cwd),
           },
         },
         (error, stdout) => {
@@ -201,6 +230,9 @@ async function inspect(
     });
   }
 
+  const repoGitDir = (await git(['rev-parse', '--absolute-git-dir']))
+    .toString()
+    .trimEnd();
   const commonRaw = (await git(['rev-parse', '--git-common-dir']))
     .toString()
     .trimEnd();
@@ -374,7 +406,42 @@ async function inspect(
     }
 
     let remaining = limit;
+    async function readVerified(file: string, stat: Stats) {
+      const handle = await open(
+        file,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      try {
+        const current = await handle.stat();
+        if (
+          current.ino !== stat.ino ||
+          current.dev !== stat.dev ||
+          current.size !== stat.size ||
+          !current.isFile()
+        )
+          unavailable();
+        const bytes = Buffer.alloc(stat.size);
+        let offset = 0;
+        while (offset < stat.size) {
+          signal.throwIfAborted();
+          const { bytesRead } = await handle.read(
+            bytes,
+            offset,
+            stat.size - offset,
+            offset,
+          );
+          if (!bytesRead) break;
+          offset += bytesRead;
+        }
+        if (offset !== stat.size) unavailable();
+        return bytes;
+      } finally {
+        await handle.close();
+      }
+    }
+
     const regular: Array<{ path: string; mode: string }> = [];
+    const materialize = new Map<string, { bytes: Buffer; mode: string }>();
     const diskFiles = new Set<string>();
     for (const path of paths) {
       signal.throwIfAborted();
@@ -382,6 +449,11 @@ async function inspect(
       const info = await statIfPresent(file);
       if (!info || info.isDirectory()) continue;
       remaining -= info.size;
+      const mode = !filemode
+        ? (indexModes.get(path) ?? '100644')
+        : info.mode & 0o100
+          ? '100755'
+          : '100644';
       if (
         !info.isFile() ||
         info.nlink !== 1 ||
@@ -389,18 +461,46 @@ async function inspect(
         (await realpath(file)).normalize('NFC') !== file.normalize('NFC')
       )
         unavailable();
+      const bytes = await readVerified(file, info);
+      materialize.set(path, { bytes, mode });
       if (input.operation === 'patch') diskFiles.add(fileId(info));
-      regular.push({
-        path,
-        mode: !filemode
-          ? (indexModes.get(path) ?? '100644')
-          : info.mode & 0o100
-            ? '100755'
-            : '100644',
+      regular.push({ path, mode });
+    }
+
+    const attrDirs = new Set<string>(['']);
+    for (const path of paths) {
+      const parts = path.split('/');
+      for (let i = 1; i < parts.length; i++)
+        attrDirs.add(parts.slice(0, i).join('/'));
+      if (attrDirs.size > 50000) unavailable();
+    }
+    for (const dirRel of attrDirs) {
+      const rel = dirRel ? `${dirRel}/.gitattributes` : '.gitattributes';
+      if (!visible(rel) || materialize.has(rel)) continue;
+      safe(rel);
+      const st = await statIfPresent(join(root, rel));
+      if (!st) continue;
+      if (!st.isFile() || st.nlink !== 1) unavailable();
+      remaining -= st.size;
+      if (remaining < 0) unavailable();
+      materialize.set(rel, {
+        bytes: await readVerified(join(root, rel), st),
+        mode: st.mode & 0o100 ? '100755' : '100644',
       });
     }
 
-    const netIndex = join(temp, `net-index-${captureSeq++}`);
+    const workDir = join(temp, `net-worktree-${captureSeq++}`);
+    await mkdir(workDir, { recursive: true });
+    for (const [rel, item] of materialize) {
+      const target = join(workDir, rel);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, item.bytes, {
+        flag: 'wx',
+        mode: item.mode === '100755' ? 0o755 : 0o644,
+      });
+    }
+
+    const netIndex = join(temp, `net-index-${captureSeq}`);
     await git(['read-tree', '--empty'], { index: netIndex });
     if (regular.length) {
       const stdinPaths =
@@ -413,6 +513,9 @@ async function inspect(
           .join('\n') + '\n';
       const blobIds = (
         await git(['hash-object', '-w', '--stdin-paths'], {
+          cwd: workDir,
+          gitDir: repoGitDir,
+          alt: false,
           stdin: stdinPaths,
         })
       )

@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -452,6 +453,90 @@ it('marks deep NUL and non-UTF8 clean blobs as binary and blocks export', async 
   expect(
     withText.files.some((f) => f.status === 'binary' && f.path === 'deep-nul'),
   ).toBe(true);
+});
+
+it.skipIf(process.platform === 'win32')(
+  'does not let a symlink swap during hashing read outside file bytes',
+  async () => {
+    write('f.txt', 'legit base\n');
+    git('add', 'f.txt');
+    git('commit', '-qm', 'f base');
+    ctx.baseCommit = git('rev-parse', 'HEAD');
+    write('f.txt', 'legit modified\n');
+    const outsideDir = mkdtempSync(join(tmpdir(), 'g6-secret-out-'));
+    const secretFile = join(outsideDir, 'secret');
+    writeFileSync(secretFile, 'TOP_SECRET_OUTSIDE_WORKSPACE_12345\n');
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], {
+      encoding: 'utf8',
+    }).trim();
+    const bin = mkdtempSync(join(tmpdir(), 'g6-swap-bin-'));
+    writeFileSync(
+      join(bin, 'git'),
+      [
+        '#!/bin/sh',
+        'is_hash=0',
+        'for arg do',
+        '  [ "$arg" = hash-object ] && is_hash=1',
+        'done',
+        'if [ "$is_hash" = 1 ]; then',
+        `  target=${JSON.stringify(join(dir, 'f.txt'))}`,
+        '  mv "$target" "$target.bak"',
+        `  ln -s ${JSON.stringify(secretFile)} "$target"`,
+        `  "${realGit}" "$@"`,
+        '  rc=$?',
+        '  mv -f "$target.bak" "$target"',
+        '  exit $rc',
+        'fi',
+        `exec "${realGit}" "$@"`,
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+    const originalPath = process.env['PATH'];
+    process.env['PATH'] = `${bin}:${originalPath}`;
+    try {
+      const listed = await changes();
+      const output = await patch(listed.snapshot);
+      if (output.operation !== 'patch') throw new Error();
+      expect(output.data.patch).not.toContain(
+        'TOP_SECRET_OUTSIDE_WORKSPACE_12345',
+      );
+      expect(output.data.patch).toContain('+legit modified');
+      expect(readFileSync(join(dir, 'f.txt'), 'utf8')).toBe('legit modified\n');
+    } finally {
+      process.env['PATH'] = originalPath;
+      rmSync(bin, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  },
+);
+
+it('does not write or freshen source loose objects even when blobs already exist', async () => {
+  write('already-staged.txt', 'pre-existing loose blob bytes\n');
+  git('add', 'already-staged.txt');
+  const blobId = git('rev-parse', ':already-staged.txt');
+  const loosePath = join(
+    dir,
+    '.git/objects',
+    blobId.slice(0, 2),
+    blobId.slice(2),
+  );
+  const beforeStat = statSync(loosePath);
+  const beforeIndex = readFileSync(join(dir, '.git/index'));
+  const listed = await changes();
+  await patch(listed.snapshot);
+  const afterStat = statSync(loosePath);
+  expect({
+    ino: afterStat.ino,
+    size: afterStat.size,
+    mtimeMs: afterStat.mtimeMs,
+    ctimeMs: afterStat.ctimeMs,
+  }).toEqual({
+    ino: beforeStat.ino,
+    size: beforeStat.size,
+    mtimeMs: beforeStat.mtimeMs,
+    ctimeMs: beforeStat.ctimeMs,
+  });
+  expect(readFileSync(join(dir, '.git/index'))).toEqual(beforeIndex);
 });
 
 it('supports filenames starting with a double quote in hash-object input', async () => {

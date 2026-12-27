@@ -204,7 +204,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     {
       reason:
         'Session changes resolves git via host PATH without inheriting credentials or Git configuration from the host environment.',
-      accesses: { 'key:PATH': 1 },
+      accesses: { 'key:PATH': 1, 'key:SYSTEMROOT': 1 },
     },
   ],
   [
