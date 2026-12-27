@@ -2118,9 +2118,17 @@ function collectPendingPage(
   }
   for (const action of page.data) {
     if (
+      action?.state === 'decided' ||
+      action?.state === 'cancelled' ||
+      action?.state === 'expired'
+    ) {
+      continue;
+    }
+    if (
       !isNonBlankString(action?.sessionId) ||
       !isNonBlankString(action?.actionId) ||
       (!scope.includeChildren && action.sessionId !== scope.sessionId) ||
+      (action.turnId !== undefined && !isNonBlankString(action.turnId)) ||
       !isValidActionSource(action.source) ||
       !['permission', 'question'].includes(action.kind) ||
       !['requested', 'decided', 'cancelled', 'expired'].includes(

@@ -70,6 +70,8 @@ it.each([
     'permission option blank label',
     { ...action, options: [{ id: 'allow', label: ' ' }] },
   ],
+  ['numeric turnId', { ...action, turnId: 42 }],
+  ['blank turnId', { ...action, turnId: ' ' }],
   ['missing source', { ...action, source: undefined }],
   [
     'invalid source kind',
@@ -79,6 +81,10 @@ it.each([
   [
     'numeric question id',
     { ...action, kind: 'question', questions: [{ ...question, id: 42 }] },
+  ],
+  [
+    'blank question id',
+    { ...action, kind: 'question', questions: [{ ...question, id: ' ' }] },
   ],
   [
     'blank question prompt',
@@ -168,6 +174,74 @@ it.each([
   expect([...result.keys()]).toEqual(['b']);
   expect(batch.calls()).toHaveLength(1);
 });
+
+it('skips known non-requested Actions before validation so live approvals survive', async () => {
+  const decided = {
+    ...action,
+    actionId: 'decided',
+    state: 'decided',
+    toolName: ' ',
+  };
+  const live = { ...action, actionId: 'live' };
+  const single = setup({ ...page, data: [decided, live] });
+  const singleActions = await single.provider.actions!.listPending('a', {
+    clientId: 'fleet',
+  });
+  expect(singleActions.map((item) => item.actionId)).toEqual(['live']);
+
+  const batch = setup({
+    results: [
+      { ...a, page: { ...page, data: [decided, live] } },
+      { ...b, page: { data: [], hasMore: false } },
+    ],
+  });
+  const result = await batch.batch([a, b], request);
+  expect([...result.keys()]).toEqual(['a', 'b']);
+  expect(result.get('a')?.map((item) => item.actionId)).toEqual(['live']);
+});
+
+it.each(['tool_call', 'automation_run', 'team_plan', 'user_operation'])(
+  'accepts source kind %s in single and batch reads',
+  async (kind) => {
+    const valid = { ...action, source: { kind, id: 'call-1' } };
+    const single = setup({ ...page, data: [valid] });
+    const singleActions = await single.provider.actions!.listPending('a', {
+      clientId: 'fleet',
+    });
+    expect(singleActions).toHaveLength(1);
+
+    const batch = setup({
+      results: [
+        { ...a, page: { ...page, data: [valid] } },
+        { ...b, page: { data: [], hasMore: false } },
+      ],
+    });
+    const result = await batch.batch([a, b], request);
+    expect(result.get('a')).toHaveLength(1);
+    expect(result.has('b')).toBe(true);
+  },
+);
+
+it.each(['decided', 'cancelled', 'expired'])(
+  'accepts known history state %s in single and batch reads',
+  async (state) => {
+    const historical = { ...action, state };
+    const single = setup({ ...page, data: [historical] });
+    await expect(
+      single.provider.actions!.listPending('a', { clientId: 'fleet' }),
+    ).resolves.toEqual([]);
+
+    const batch = setup({
+      results: [
+        { ...a, page: { ...page, data: [historical] } },
+        { ...b, page: { data: [], hasMore: false } },
+      ],
+    });
+    const result = await batch.batch([a, b], request);
+    expect(result.get('a')).toEqual([]);
+    expect(result.has('b')).toBe(true);
+  },
+);
 
 it('accepts valid option fields and continues single reads with cursor and includeChildren', async () => {
   const questionAction = {
