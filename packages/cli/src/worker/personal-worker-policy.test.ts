@@ -18,6 +18,7 @@ import {
   loadPersonalWorkerConfig,
   normalizeServerUrl,
   removePersonalWorkerRoots,
+  resolvePersonalWorkerConfigPath,
   resolvePhysicalConfigPath,
   savePersonalWorkerConfig,
   verifyContainedDirectory,
@@ -823,5 +824,37 @@ describe('personal-worker-policy', () => {
     } finally {
       await fs.rm(base, { recursive: true, force: true });
     }
+  });
+
+  it('resolves explicit, env override, default, and physical paths via one helper', async () => {
+    const base = await makeTempDir('qwen-pw-shared-resolve-');
+    const sub = path.join(base, 'sub');
+    await fs.mkdir(sub, { recursive: true });
+    const alias = path.join(base, 'alias');
+    await fs.symlink(sub, alias);
+    const linkDotDot = `${base}/alias/../worker.json`;
+    const expectedPhysical = path.join(base, 'worker.json');
+
+    expect(resolvePersonalWorkerConfigPath(linkDotDot)).toBe(expectedPhysical);
+    expect(resolvePersonalWorkerConfigPath(`  ${linkDotDot}  `)).toBe(
+      expectedPhysical,
+    );
+    expect(resolvePersonalWorkerConfigPath(undefined, base, {})).toBe(
+      resolvePhysicalConfigPath(
+        path.join(base, '.qwen', 'personal-worker.json'),
+      ),
+    );
+    const envOverride = `${base}/alias/custom.json`;
+    expect(
+      resolvePersonalWorkerConfigPath(undefined, base, {
+        QWEN_PERSONAL_WORKER_CONFIG: envOverride,
+      }),
+    ).toBe(resolvePhysicalConfigPath(path.join(sub, 'custom.json')));
+    expect(() => resolvePersonalWorkerConfigPath('   ')).toThrow(
+      /--config path must be non-empty/,
+    );
+    expect(() => resolvePersonalWorkerConfigPath('/tmp/a\nb')).toThrow(
+      /--config path contains invalid control characters/,
+    );
   });
 });

@@ -286,6 +286,49 @@ describe('worker roots subcommands', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'keeps explicit, env-default, and whitespace-trimmed config paths physical across commands',
+    async () => {
+      const base = await makeTempDir('qwen-worker-shared-cfg-');
+      const physical = path.join(base, 'real');
+      const realDir = path.join(physical, 'sub');
+      const repo = path.join(base, 'repo');
+      await fs.mkdir(repo);
+      await fs.mkdir(realDir, { recursive: true });
+      await fs.symlink(realDir, path.join(base, 'alias'));
+      await seedConfig(realDir, [repo]);
+      const target = path.join(realDir, 'personal-worker.json');
+      const linkDotDot = `${base}/alias/../sub/personal-worker.json`;
+      const paddedArgs = ['--config', `  ${linkDotDot}  `];
+      try {
+        expect(
+          JSON.parse(await runWorkerCli(['status', ...paddedArgs])),
+        ).toMatchObject({
+          configPath: target,
+          nodeId: 'pw_node_ergo',
+        });
+        expect(
+          JSON.parse(
+            await runWorkerCli(['roots', 'list', '--json', ...paddedArgs]),
+          ).configPath,
+        ).toBe(target);
+
+        vi.stubEnv('QWEN_PERSONAL_WORKER_CONFIG', linkDotDot);
+        expect(JSON.parse(await runWorkerCli(['status']))).toMatchObject({
+          configPath: target,
+        });
+        expect(
+          JSON.parse(await runWorkerCli(['roots', 'list', '--json']))
+            .configPath,
+        ).toBe(target);
+        await runWorkerCli(['disconnect']);
+        expect(await loadPersonalWorkerConfig(target)).toBeNull();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it('restarts the installed service when --restart is passed to roots add', async () => {
     const base = await makeTempDir('qwen-worker-roots-restart-');
     const rootA = path.join(base, 'repo-a');

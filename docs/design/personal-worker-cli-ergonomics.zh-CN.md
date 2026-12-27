@@ -33,7 +33,7 @@
 - **策略加固（`packages/cli/src/worker/personal-worker-policy.ts`）**：
   - 扩展 `isUnsafeRoot`，默认拒绝文件系统根目录、`os.homedir()` 及其祖先目录（如 `/Users`、`/home`、`C:\Users`）、`~/.qwen`（含其子目录及软链 `~/.qwen` 的父级目录）以及 `QWEN_HOME`（若设置，含其子目录与祖先目录），除非显式传入 `--allow-unsafe-root`。此外 `canonicalizeAllowedRoots` 支持可选 `configPath`，同时校验配置文件的词法路径、解析父目录后保留文件名的路径和完整的物理目标，拒绝任何包含其中之一的根路径，避免自定义 `--config` 位于 `~/.qwen` 之外或软链被原子重命名替换时泄露 `deviceToken`；该校验同时覆盖 `worker connect`、`worker start --root` 覆盖参数与 `worker roots add`。
   - 扩展 `canonicalizeAllowedRoots`，支持 `{ allowUnsafeRoot?, requireAbsolute?, configPath? }` 选项对象（同时兼容原有布尔参数），使根目录变更命令强制要求显式绝对路径。
-  - 通过 `resolveExplicitConfigPath` 拒绝空 `--config ""`，并与 `personal-worker-service.ts` 复用原子 `0o600` 写入（`writeFileAtomic`）与 `resolveCanonicalMaybe`。
+  - 通过 `resolveExplicitConfigPath` 拒绝空 `--config ""`，并与 `personal-worker-service.ts` 复用原子 `0o600` 写入（`writeFileAtomic`）与 `resolveCanonicalMaybe`。CLI 配置路径解析（`connect` 安装失败提示、`status`、`disconnect`、`roots list`、`removePersonalWorkerRoots` 以及经 `resolveServiceConfigPath` 的 `service install`/`service status`）统一复用 `resolvePersonalWorkerConfigPath`（`resolveExplicitConfigPath` 校验 + `QWEN_PERSONAL_WORKER_CONFIG`/`~/.qwen` 默认回退 + `resolvePhysicalConfigPath`），将物理路径语义集中在单一入口。
   - 新增 `addPersonalWorkerRoots` 与 `removePersonalWorkerRoots`：
     - 要求已存在有效的 `personal-worker.json`（支持 `--config`）。
     - `add` 通过 `canonicalizeAllowedRoots(..., { allowUnsafeRoot, requireAbsolute: true })` 校验所有输入路径、规范化符号链接并去重；有新增时以 `0o600` 原子写回，完整保留 `deviceToken`、`nodeId`、`serverUrl`、`displayName`、`allowShell` 和 `allowInsecureHttp`。
@@ -82,7 +82,7 @@
   - **Windows**：采用严格白名单 fail-closed 策略，仅允许 ASCII `[A-Za-z0-9_.-]+` 令牌（拒绝 PowerShell Unicode 弯引号 `U+2018`–`U+201B` 及 `cmd.exe`/PowerShell 元字符）。对字母/下划线开头且非 `on`/`off` 的安全令牌生成兼容 `cmd.exe` 与 PowerShell 的 `echo <token> | qwen ... --token-stdin --start`；对数字/点/连字符开头或 `on`/`off` 的安全 ASCII 令牌生成同样兼容 `cmd.exe` 与 PowerShell 的 `powershell -NoProfile -Command "'<token>'" | qwen ... --token-stdin --start`，并继续保留 `--server` 与 `--root` 的 MSVC 双引号转义及 `hasWindowsEnrollShellSpecials` 校验。
 - **`WorkerPairingDialog.tsx` 与 `compute-nodes-messages.ts`**：
   - 当检测到回环网关地址时，在第一步设置表单、第二步一键命令区域及设备码配对标签页展示响应式双语（`en` / `zh-CN`）SSH 反向隧道提示块与独立复制按钮（`Copy SSH command` / `复制 SSH 命令`）；切换为非回环 HTTPS 地址时立即隐藏。
-  - 在进入第二步前预先校验 `hasEnrollControlChars` 与 `buildWorkerEnrollCommand`（同时在渲染期做异常保护），防止异常网关响应在渲染期抛出未捕获异常。
+  - 在进入第二步前预先校验实际生效的预检网关地址（区分 `serverEdited` 与自动发现的网关地址）与 `buildWorkerEnrollCommand`（同时在渲染期做异常保护），防止异常网关响应在渲染期抛出未捕获异常。`buildWorkerEnrollCommand` 抛出带 `WorkerEnrollCommandError` 类型的错误并区分 `'arguments'`（origin/root 含控制字符，或 Windows origin/root 含 Shell 特殊字符——映射为本地化的 `invalidSettings`）与 `'token'`（空令牌/含控制字符令牌或 Windows 令牌字符集不受支持——映射为 `invalidEnrollmentToken`），避免参数问题误导用户重新生成有效的一次性令牌。
 
 ## 关键设计决策与权衡
 

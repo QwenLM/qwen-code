@@ -217,6 +217,17 @@ export function resolvePhysicalConfigPath(rawPath: string): string {
   }
 }
 
+export function resolvePersonalWorkerConfigPath(
+  configPath?: string,
+  homedir?: string,
+  env?: NodeJS.ProcessEnv,
+): string {
+  return resolvePhysicalConfigPath(
+    resolveExplicitConfigPath(configPath) ??
+      defaultPersonalWorkerConfigPath(homedir, env),
+  );
+}
+
 export async function writeFileAtomic(
   filePath: string,
   content: string,
@@ -743,10 +754,7 @@ export async function removePersonalWorkerRoots(
     configPath?: string;
   },
 ): Promise<RemovePersonalWorkerRootsResult> {
-  const configPath = resolvePhysicalConfigPath(
-    resolveExplicitConfigPath(options?.configPath) ??
-      defaultPersonalWorkerConfigPath(),
-  );
+  const configPath = resolvePersonalWorkerConfigPath(options?.configPath);
   return withExistingConfig(configPath, async (loaded, signal) => {
     const parsedTargets: Array<{ display: string; keys: string[] }> = [];
     const seenTargets = new Set<string>();

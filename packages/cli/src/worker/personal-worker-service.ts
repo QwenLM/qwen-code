@@ -16,7 +16,7 @@ import {
   hasControlChars,
   loadPersonalWorkerConfig,
   resolveCanonicalMaybe,
-  resolveExplicitConfigPath,
+  resolvePersonalWorkerConfigPath,
   resolvePhysicalConfigPath,
   writeFileAtomic,
 } from './personal-worker-policy.js';
@@ -172,13 +172,10 @@ function resolveServiceConfigPath(
   configPath: string | undefined,
   serviceEnv: PersonalWorkerServiceEnv,
 ): string {
-  const explicit = resolveExplicitConfigPath(configPath);
-  return resolvePhysicalConfigPath(
-    explicit ??
-      defaultPersonalWorkerConfigPath(
-        serviceEnv.homedir ?? os.homedir(),
-        serviceEnv.env ?? process.env,
-      ),
+  return resolvePersonalWorkerConfigPath(
+    configPath,
+    serviceEnv.homedir,
+    serviceEnv.env,
   );
 }
 

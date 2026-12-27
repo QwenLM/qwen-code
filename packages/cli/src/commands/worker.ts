@@ -25,6 +25,7 @@ import {
   normalizeServerUrl,
   removePersonalWorkerRoots,
   resolveExplicitConfigPath,
+  resolvePersonalWorkerConfigPath,
   resolvePhysicalConfigPath,
   savePersonalWorkerConfig,
   type PersonalWorkerConfig,
@@ -388,10 +389,7 @@ export const workerCommand: CommandModule = {
                       ? serviceError.message
                       : String(serviceError)
                   }). Run "qwen worker service install --config ${shellQuoteConfigPath(
-                    resolvePhysicalConfigPath(
-                      resolveExplicitConfigPath(explicitConfig) ??
-                        defaultPersonalWorkerConfigPath(),
-                    ),
+                    resolvePersonalWorkerConfigPath(argv.config),
                   )}" after fixing the cause.`,
                 );
               }
@@ -494,10 +492,7 @@ export const workerCommand: CommandModule = {
             describe: 'Path to personal worker config file',
           }),
         async (argv) => {
-          const configPath = resolvePhysicalConfigPath(
-            resolveExplicitConfigPath(argv.config) ??
-              defaultPersonalWorkerConfigPath(),
-          );
+          const configPath = resolvePersonalWorkerConfigPath(argv.config);
           const loaded = await loadPersonalWorkerConfig(configPath);
           if (!loaded) {
             process.stdout.write(
@@ -530,10 +525,7 @@ export const workerCommand: CommandModule = {
             describe: 'Path to personal worker config file',
           }),
         async (argv) => {
-          const configPath = resolvePhysicalConfigPath(
-            resolveExplicitConfigPath(argv.config) ??
-              defaultPersonalWorkerConfigPath(),
-          );
+          const configPath = resolvePersonalWorkerConfigPath(argv.config);
           const serviceConfig = await getInstalledWorkerConfigPath();
           if (serviceConfig === configPath) {
             throw new Error(
@@ -568,10 +560,7 @@ export const workerCommand: CommandModule = {
                     describe: 'Output allowed roots as JSON',
                   }),
               async (argv) => {
-                const configPath = resolvePhysicalConfigPath(
-                  resolveExplicitConfigPath(argv.config) ??
-                    defaultPersonalWorkerConfigPath(),
-                );
+                const configPath = resolvePersonalWorkerConfigPath(argv.config);
                 const loaded = await loadPersonalWorkerConfig(configPath);
                 if (!loaded) {
                   throw new Error(
