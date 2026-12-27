@@ -3026,6 +3026,8 @@ button.livePendingSession:hover {
     position: static;
     transform: none;
     visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
     background: transparent;
     gap: 2px;
   }
@@ -3199,6 +3201,8 @@ button.livePendingSession:hover {
   position: static;
   transform: none;
   visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
   background: transparent;
   gap: 2px;
 }

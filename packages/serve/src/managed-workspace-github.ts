@@ -32,7 +32,10 @@ import {
   resolveVerifiedWorkspaceRepo,
   stripTrailingDotHost,
 } from './managed-workspace-github-repo.js';
-import { fetchManagedGitHubGraphQL } from './managed-workspace-github-preview.js';
+import {
+  fetchManagedGitHubGraphQL,
+  previewScopeChanged,
+} from './managed-workspace-github-preview.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import {
   isValidSessionPrUrl,
@@ -309,11 +312,14 @@ export async function runManagedWorkspaceGitHub(
         before.repo,
         dirs.base,
         env,
-      );
+      ).catch(() => undefined);
+      // A failed query can still coincide with a confirmed remote change.
+      if (!verified && result?.kind === 'previewScopeChanged')
+        return previewScopeChanged;
       const after = await readGitHubRepoIdentity(root, dirs, env);
-      return before.key === after.key
-        ? { ...result, gitIdentity: before.key }
-        : unavailable;
+      if (before.key !== after.key)
+        return verified ? unavailable : previewScopeChanged;
+      return result ? { ...result, gitIdentity: before.key } : unavailable;
     } catch {
       return unavailable;
     }

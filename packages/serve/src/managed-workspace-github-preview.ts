@@ -15,7 +15,14 @@ import {
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 
 const exec = promisify(execFile);
+export const previewScopeChanged = {
+  protocolVersion: 1,
+  kind: 'previewScopeChanged',
+} as const;
+
 const text = z.string().regex(/\S/);
+const repoId = z.string().regex(/^\S{1,256}$/);
+const repoName = z.string().regex(/^[\w-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/);
 const number = z.int().positive().max(999_999_999);
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const timestamp = z.iso.datetime({ offset: true });
@@ -35,8 +42,8 @@ const requestSchema = z.discriminatedUnion('operation', [
     operation: z.literal('previewChecks'),
     number,
     headSha: sha,
-    repositoryId: text,
-    repositoryName: text,
+    repositoryId: repoId,
+    repositoryName: repoName,
   }),
 ]);
 const statusState = z.enum([
@@ -155,8 +162,8 @@ const envelope = z.object({
   errors: z.array(z.never()).optional(),
   data: z.object({
     repository: z.object({
-      id: text,
-      nameWithOwner: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+      id: repoId,
+      nameWithOwner: repoName,
       visibility: z.enum(['PUBLIC', 'PRIVATE', 'INTERNAL']),
       pullRequests: z.unknown().optional(),
       pullRequest: z.unknown().optional(),
@@ -254,6 +261,7 @@ function fields(cursor?: string | null) {
 
 class IncompleteChecks extends Error {}
 class QueryTimeout extends Error {}
+class ScopeChanged extends Error {}
 
 function* checkPages(
   first: z.infer<typeof pr>,
@@ -367,17 +375,17 @@ export async function fetchManagedGitHubGraphQL(
       throw error;
     }
     const result = envelope.parse(JSON.parse(stdout)).data.repository;
-    requireValid(
-      result.nameWithOwner.toLowerCase() === slug &&
-        (verified || result.visibility === 'PUBLIC'),
-    );
-    // A replacement or visibility change must survive rejection of the page.
-    if (verified) observed = result;
+    if (verified) {
+      requireValid(result.nameWithOwner.toLowerCase() === slug);
+      // A replacement or visibility change must survive rejection of the page.
+      observed = result;
+    }
     return result;
   }
 
   const detail = request.operation === 'previewChecks';
-  if (detail) requireValid(request.repositoryName.toLowerCase() === slug);
+  if (detail && request.repositoryName.toLowerCase() !== slug)
+    return previewScopeChanged;
   const single = (n: number, cursor: string | null) =>
     `pullRequest(number:${n}) {${fields(cursor)}}`;
   const selection = detail
@@ -406,6 +414,15 @@ export async function fetchManagedGitHubGraphQL(
       return async () => {
         while (!step.done) {
           const page = await query(single(row.number, step.value));
+          if (
+            detail &&
+            (page.id !== repositoryId ||
+              page.nameWithOwner !== repositoryName ||
+              page.visibility !== 'PUBLIC' ||
+              page.nameWithOwner.toLowerCase() !== slug)
+          ) {
+            throw new ScopeChanged();
+          }
           requireValid(
             page.id === repositoryId &&
               page.nameWithOwner === repositoryName &&
@@ -416,11 +433,18 @@ export async function fetchManagedGitHubGraphQL(
         return step.value;
       };
     }
+    if (!verified) {
+      if (
+        visibility !== 'PUBLIC' ||
+        repositoryName.toLowerCase() !== slug ||
+        (detail &&
+          (repositoryId !== request.repositoryId ||
+            repositoryName !== request.repositoryName))
+      ) {
+        return previewScopeChanged;
+      }
+    }
     if (detail) {
-      requireValid(
-        repositoryId === request.repositoryId &&
-          repositoryName === request.repositoryName,
-      );
       const row = pr.parse(pullRequest);
       requireValid(
         row.number === request.number && row.headRefOid === request.headSha,
@@ -464,6 +488,7 @@ export async function fetchManagedGitHubGraphQL(
       truncated: mapped.length >= 30,
     };
   } catch (error) {
+    if (detail && error instanceof ScopeChanged) return previewScopeChanged;
     if (
       detail &&
       (error instanceof IncompleteChecks || error instanceof QueryTimeout)
