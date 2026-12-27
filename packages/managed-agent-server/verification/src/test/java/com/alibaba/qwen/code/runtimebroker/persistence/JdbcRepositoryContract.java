@@ -80,6 +80,7 @@ public final class JdbcRepositoryContract {
         verifyFencedAbandonment(dataSource, prefix + "-fenced");
         verifyBackgroundProcesses(dataSource, prefix + "-holds");
         ExecutionTakeoverContract.verify(new JdbcToolExecutionRepository(dataSource), prefix + "-takeover-scan");
+        ExecutionTakeoverContract.verifyAdoption(new JdbcToolExecutionRepository(dataSource), prefix + "-adoption");
         verifyLeaseDeadlines(dataSource, prefix);
         RuntimeRecoveryContract.verify(new JdbcRuntimeBindingRepository(dataSource, protector(prefix)),
                 new JdbcRuntimeSessionRepository(dataSource), new JdbcToolExecutionRepository(dataSource),

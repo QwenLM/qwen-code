@@ -101,7 +101,15 @@ import {
   hasModelSwitchSinceLastTurn,
 } from './components/status-actions/pr-suggestion-runtime';
 import { createPrSubmit } from './components/status-actions/pr-suggestion-submit';
-import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
+import {
+  collectPendingAsyncUserQuestions,
+  useAsyncUserQuestionTail,
+  type PendingAsyncUserQuestion,
+} from './components/messages/AsyncUserQuestions';
+import {
+  collectPendingDetailsRequestIds,
+  resolveReusableDetailsChild,
+} from './App-ask-user-details';
 import {
   createRef,
   useCallback,
@@ -2128,9 +2136,9 @@ function writeStoredBooleanMap(
 
 // Pending AskUser request -> details side-task child, per parent session.
 // Survives closing the details tab (and reloads) so "Ask for details" reopens
-// the existing child instead of provisioning a duplicate. One entry per
-// parent: a session has at most one pending question, so a newer details
-// task supersedes the resolved question's association.
+// the existing child instead of provisioning a duplicate. Entries for
+// currently pending questions are retained while resolved questions'
+// associations are pruned when a newer details task is recorded.
 type StoredDetailsChildren = Record<string, Record<string, string>>;
 
 function readStoredDetailsChildren(key: string): StoredDetailsChildren {
@@ -5741,9 +5749,14 @@ export function App({
     readStoredDetailsChildren(DETAILS_CHILDREN_STORAGE_KEY),
   );
   const detailsChildrenRef = useRef(initialDetailsChildren);
-  // Details creations that are still in flight, keyed by tab id: the parent
-  // identity must survive the draft tab closing before creation resolves.
-  const detailsParentByTabRef = useRef(new Map<string, string>());
+  const getPendingDetailsRequestIdsRef = useRef<
+    (parentSessionId: string) => ReadonlySet<string> | null
+  >(() => null);
+  // Maps a newly created side-task child sessionId back to its parentSessionId
+  // so handleSideTaskCreated always updates the creating session's tab/storage
+  // even if the draft tab closed or another session reuses the same tabId
+  // (e.g. deterministic per-session async toolCallIds like call_qwen_1).
+  const sideTaskParentByChildRef = useRef(new Map<string, string>());
   const initialArtifactPanelOpen = Boolean(
     panelStateKey && initialArtifactPanelPersistedStates[panelStateKey]?.open,
   );
@@ -6327,10 +6340,9 @@ export function App({
       // A details side task is one-per-pending-question: repeat clicks focus
       // the existing tab instead of provisioning a duplicate child session.
       // /btw side keeps the unique draft id — each invocation is a new task.
-      // The id must stay short: SideTaskPanel derives the pane's clientId as
-      // `side-task:<parentSessionId>:<tabId>` and the daemon rejects client
-      // ids over 128 chars. The request id alone is unique (uuid); tabs are
-      // already bucketed per parent session.
+      // Tabs are bucketed per parent session, and SideTaskPanel bounds and
+      // sanitizes the derived daemon clientId when detailsRequestId (such as
+      // a provider toolCallId) is long or contains disallowed characters.
       const id = detailsRequestId
         ? `${DETAILS_TAB_ID_PREFIX}${detailsRequestId}`
         : `side-task:draft:${Date.now()}:${++nextSideTaskTabIdRef.current}`;
@@ -6444,7 +6456,8 @@ export function App({
   );
   const createSideTaskSession = useCallback(
     (tabId: string, parentSessionId: string, title: string) => {
-      const pending = sideTaskCreationPromisesRef.current.get(tabId);
+      const creationKey = `${parentSessionId}\0${tabId}`;
+      const pending = sideTaskCreationPromisesRef.current.get(creationKey);
       if (pending) return pending;
       if (overloadPausedRef.current && !managedModeRef.current) {
         // A failed tab's Retry bypasses the tab-opening guard.
@@ -6457,11 +6470,6 @@ export function App({
             _alreadyDispatched: true,
           }),
         );
-      }
-      if (tabId.startsWith(DETAILS_TAB_ID_PREFIX)) {
-        // Capture the parent identity now: the draft tab may close before
-        // creation resolves, and the association must still be recorded.
-        detailsParentByTabRef.current.set(tabId, parentSessionId);
       }
       const creation = (async () => {
         const owner = sessionOwnerGuard.capture();
@@ -6486,20 +6494,18 @@ export function App({
         await workspace.client
           .detachSession(session.sessionId, session.clientId)
           .catch(() => undefined);
+        sideTaskParentByChildRef.current.set(
+          session.sessionId,
+          parentSessionId,
+        );
         return {
           sessionId: session.sessionId,
           displayName: session.displayName,
         };
-      })()
-        .catch((error: unknown) => {
-          // A failed creation never reaches handleSideTaskCreated, so release
-          // the captured parent identity here or it leaks until reload. The
-          // success path keeps it: handleSideTaskCreated reads then deletes it.
-          detailsParentByTabRef.current.delete(tabId);
-          throw error;
-        })
-        .finally(() => sideTaskCreationPromisesRef.current.delete(tabId));
-      sideTaskCreationPromisesRef.current.set(tabId, creation);
+      })().finally(() =>
+        sideTaskCreationPromisesRef.current.delete(creationKey),
+      );
+      sideTaskCreationPromisesRef.current.set(creationKey, creation);
       return creation;
     },
     [
@@ -6515,15 +6521,16 @@ export function App({
   );
   const handleSideTaskCreated = useCallback(
     (tabId: string, sessionId: string) => {
-      let createdTab = artifactPanelTabsRef.current.find(
-        (candidate) => candidate.id === tabId,
-      );
+      const expectedParentId = sideTaskParentByChildRef.current.get(sessionId);
+      sideTaskParentByChildRef.current.delete(sessionId);
+      const matchesTab = (candidate: ArtifactPanelTab) =>
+        candidate.id === tabId &&
+        candidate.kind === 'side_task' &&
+        (expectedParentId === undefined ||
+          candidate.parentSessionId === expectedParentId);
+      let createdTab = artifactPanelTabsRef.current.find(matchesTab);
       setArtifactPanelTabs((tabs) =>
-        tabs.map((tab) =>
-          tab.id === tabId && tab.kind === 'side_task'
-            ? { ...tab, sessionId }
-            : tab,
-        ),
+        tabs.map((tab) => (matchesTab(tab) ? { ...tab, sessionId } : tab)),
       );
       if (!createdTab) {
         // Creation can resolve after we navigate away from the parent session;
@@ -6534,15 +6541,11 @@ export function App({
           sessionKey,
           state,
         ] of artifactPanelStateBySessionRef.current) {
-          const candidate = state.tabs.find(
-            (bucketTab) => bucketTab.id === tabId,
-          );
+          const candidate = state.tabs.find(matchesTab);
           if (!candidate) continue;
           createdTab = candidate;
           state.tabs = state.tabs.map((bucketTab) =>
-            bucketTab.id === tabId && bucketTab.kind === 'side_task'
-              ? { ...bucketTab, sessionId }
-              : bucketTab,
+            matchesTab(bucketTab) ? { ...bucketTab, sessionId } : bucketTab,
           );
           const previousPersistedState =
             artifactPanelPersistedStatesRef.current[sessionKey];
@@ -6575,22 +6578,32 @@ export function App({
         // Remember which child explains this pending question so closing the
         // tab (or reloading) cannot trick "Ask for details" into provisioning
         // a duplicate. Record it even when the draft tab already closed:
-        // server-side creation is not cancelled by closing the tab. One entry
-        // per parent supersedes the resolved question's association.
+        // server-side creation is not cancelled by closing the tab. Retain
+        // sibling pending questions (multiple async questions can coexist) and
+        // prune resolved questions' associations.
         const requestId = tabId.slice(DETAILS_TAB_ID_PREFIX.length);
         const parentId =
           (createdTab?.kind === 'side_task'
             ? createdTab.parentSessionId
-            : undefined) ?? detailsParentByTabRef.current.get(tabId);
-        detailsParentByTabRef.current.delete(tabId);
+            : undefined) ?? expectedParentId;
         if (requestId && parentId) {
           // Re-insert the parent so a re-recorded entry moves to the newest
           // key slot: the writer evicts the oldest key, and a plain spread
           // would leave a live, frequently re-recorded parent first in line
           // (see utils/bounded-map.ts).
           const nextParents = { ...detailsChildrenRef.current };
+          const existingEntries = nextParents[parentId];
           delete nextParents[parentId];
-          nextParents[parentId] = { [requestId]: sessionId };
+          const pendingIds = getPendingDetailsRequestIdsRef.current(parentId);
+          const nextEntries: Record<string, string> = pendingIds
+            ? Object.fromEntries(
+                Object.entries(existingEntries ?? {}).filter(([id]) =>
+                  pendingIds.has(id),
+                ),
+              )
+            : { ...existingEntries };
+          nextEntries[requestId] = sessionId;
+          nextParents[parentId] = nextEntries;
           detailsChildrenRef.current = nextParents;
           writeStoredDetailsChildren(
             DETAILS_CHILDREN_STORAGE_KEY,
@@ -10553,6 +10566,11 @@ export function App({
       failedPromptRetryIsCurrent &&
       (!failedPromptRetry.admitted || failedPromptRetry.settled),
   );
+  const transcriptIsResponding =
+    Boolean(activePendingWelcomePrompt) ||
+    (streamingState !== 'idle' && !suppressFailedPromptRetryStreaming);
+  const transcriptIsRespondingRef = useRef(transcriptIsResponding);
+  transcriptIsRespondingRef.current = transcriptIsResponding;
   const streamingStateRef = useRef<DaemonStreamingState>(streamingState);
   streamingStateRef.current = streamingState;
   // Cleared in three places: the session-switch effect, the drain loop, and
@@ -16053,6 +16071,8 @@ export function App({
     ),
   });
 
+  const queuedPromptsRef = useRef(queuedPrompts);
+  queuedPromptsRef.current = queuedPrompts;
   const mcpAppQueueBusyRef = useRef(queuedPrompts.length > 0);
   mcpAppQueueBusyRef.current = queuedPrompts.length > 0;
   const submitMcpAppMessage = useCallback(
@@ -23681,7 +23701,16 @@ export function App({
           }
           if (cmd === 'copy') {
             const copyArg = text.slice(match[0].length).trim();
-            copyFromLastAssistantMessage(messagesRef.current, copyArg)
+            copyFromLastAssistantMessage(
+              messagesRef.current,
+              copyArg,
+              undefined,
+              {
+                isResponding: transcriptIsRespondingRef.current,
+                isMessageSettled: (message) =>
+                  messageListRef.current?.isMessageSettled?.(message.id),
+              },
+            )
               .then((result) => {
                 store.dispatch([
                   {
@@ -24926,78 +24955,90 @@ export function App({
     [promptLinkAttribution, resumeChatBottomFollow],
   );
 
-  // The composer is hidden while a question is pending, so the panel itself
-  // offers the /btw-side escape hatch: a side task that explains the question
-  // without answering it or touching the main session.
-  const handleAskUserDetails = useCallback(async () => {
-    const request = pendingAskUserApproval;
-    const parentSessionId = connection.sessionId;
-    const workspaceCwd = connection.workspaceCwd;
-    if (!request || !parentSessionId) return;
-    // The association outlives the details tab (and reloads): a closed tab
-    // must reopen its existing child, not provision a second one.
-    const existingChild =
-      detailsChildrenRef.current[parentSessionId]?.[request.id];
-    const questions = formatAskUserQuestions(request.rawInput);
-    const prompt = t('askUser.detailsPrompt', { questions });
-    let childToReuse: string | undefined = existingChild;
-    if (existingChild && workspaceCwd) {
-      // A child can be archived from any surface (sidebar, overview, activity
-      // catalog) or another browser tab, none of which touch this binding.
-      // Confirm it is still active before attaching: an archived child's load
-      // 409s (session_archived), which would otherwise trap every later click.
-      // On a query failure fall back to the persisted binding (no worse than
-      // trusting it outright).
-      try {
-        const page = await loadSessionCatalogOnce(
-          workspace.client,
-          {
-            routeKind: resolveSessionCatalogRouteKind(
-              workspace.client,
-              workspace.capabilities,
+  getPendingDetailsRequestIdsRef.current = (parentSessionId) => {
+    const current = connectionRef.current;
+    return collectPendingDetailsRequestIds({
+      parentSessionId,
+      activeSessionId: current.sessionId,
+      transcriptSettling: Boolean(
+        current.loadingTranscript || current.catchingUp,
+      ),
+      blocks: getLatestBlocks(),
+      queuedPrompts: queuedPromptsRef.current,
+      blockingRequestId: pendingAskUserApprovalRef.current?.id,
+    });
+  };
+
+  // Opens (or reopens) a details side task that explains a pending question
+  // without answering it or touching the main session. Shared by blocking
+  // ask_user_question cards and inline ask_user_question_async cards.
+  const openAskUserDetailsSideTask = useCallback(
+    async (
+      request: { id: string; rawInput?: Record<string, unknown> },
+      isStillPending: () => boolean,
+    ) => {
+      const parentSessionId = connection.sessionId;
+      const workspaceCwd = connection.workspaceCwd;
+      if (!parentSessionId) return;
+      // The association outlives the details tab (and reloads): a closed tab
+      // must reopen its existing child, not provision a second one.
+      const existingChild =
+        detailsChildrenRef.current[parentSessionId]?.[request.id];
+      const questions = formatAskUserQuestions(request.rawInput);
+      const prompt = t('askUser.detailsPrompt', { questions });
+      const childToReuse =
+        existingChild && workspaceCwd
+          ? await resolveReusableDetailsChild({
+              existingChild,
+              parentSessionId,
               workspaceCwd,
-            ),
-            workspaceCwd,
-            options: {
-              pageSize: SESSION_LIST_PAGE_SIZE,
-              archiveState: 'active',
-              sourceType: WEB_SHELL_SIDE_TASK_SOURCE_TYPE,
-              sourceId: parentSessionId,
-            },
-          },
-          { fresh: true },
-        );
-        if (
-          !page.sessions.some((session) => session.sessionId === existingChild)
-        ) {
-          forgetDetailsChildren(new Set([existingChild]));
-          childToReuse = undefined;
-        }
-      } catch {
-        // Keep the persisted binding when the check cannot run.
+              client: workspace.client,
+              capabilities: workspace.capabilities,
+              forgetDetailsChildren,
+            })
+          : existingChild;
+      // The catalog query is async: the question may have been answered, ignored
+      // or cancelled, or the user may have switched sessions, during the
+      // round-trip. Re-check before opening a tab so we do not add a details tab
+      // for a resolved question or into another session's tab list.
+      if (
+        !isStillPending() ||
+        connectionRef.current.sessionId !== parentSessionId
+      ) {
+        return;
       }
-    }
-    // The catalog query is async: the question may have been answered, ignored
-    // or cancelled, or the user may have switched sessions, during the
-    // round-trip. Re-check before opening a tab so we do not add a details tab
-    // for a resolved question or into another session's tab list.
-    if (
-      pendingAskUserApprovalRef.current?.id !== request.id ||
-      connectionRef.current.sessionId !== parentSessionId
-    ) {
-      return;
-    }
-    createSideTask(prompt, request.id, childToReuse);
-  }, [
-    pendingAskUserApproval,
-    connection.sessionId,
-    connection.workspaceCwd,
-    createSideTask,
-    forgetDetailsChildren,
-    t,
-    workspace.capabilities,
-    workspace.client,
-  ]);
+      createSideTask(prompt, request.id, childToReuse);
+    },
+    [
+      connection.sessionId,
+      connection.workspaceCwd,
+      createSideTask,
+      forgetDetailsChildren,
+      t,
+      workspace.capabilities,
+      workspace.client,
+    ],
+  );
+
+  const handleAskUserDetails = useCallback(() => {
+    const request = pendingAskUserApproval;
+    if (!request) return;
+    return openAskUserDetailsSideTask(
+      request,
+      () => pendingAskUserApprovalRef.current?.id === request.id,
+    );
+  }, [openAskUserDetailsSideTask, pendingAskUserApproval]);
+
+  const handleAsyncAskUserDetails = useCallback(
+    (request: PendingAsyncUserQuestion) =>
+      openAskUserDetailsSideTask(request, () =>
+        collectPendingAsyncUserQuestions(
+          getLatestBlocks(),
+          queuedPromptsRef.current,
+        ).some((entry) => entry.id === request.id),
+      ),
+    [getLatestBlocks, openAskUserDetailsSideTask],
+  );
 
   // Runs once the daemon has settled the cancelled turn, so the transcript
   // holds everything the turn produced.
@@ -27397,6 +27438,7 @@ export function App({
     queuedPrompts,
     enqueuePrompt: rawEnqueuePrompt,
     onError: reportError,
+    onAskDetails: sideTasksAvailable ? handleAsyncAskUserDetails : undefined,
     disabled:
       tailDisabled ||
       !connected ||
@@ -31290,11 +31332,7 @@ export function App({
                                     ? reloadTranscript
                                     : undefined
                                 }
-                                isResponding={
-                                  Boolean(activePendingWelcomePrompt) ||
-                                  (streamingState !== 'idle' &&
-                                    !suppressFailedPromptRetryStreaming)
-                                }
+                                isResponding={transcriptIsResponding}
                                 transcriptReloadPaused={
                                   streamingState !== 'idle'
                                 }
