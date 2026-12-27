@@ -104,7 +104,8 @@ it('waits for session-agent disposal before app close settles', async () => {
     });
   await vi.waitFor(() => expect(entered).toBe(true));
   expect(closed).toBe(false);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Outlast the listener close so an un-awaited drain would settle here.
+  await new Promise((resolve) => setTimeout(resolve, 400));
   expect(closed).toBe(false);
   release();
   await closing;

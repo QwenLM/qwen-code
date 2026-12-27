@@ -341,3 +341,30 @@ it('treats workspace-global recovery as retryable for unknown events and results
     ).status,
   ).toBe(503);
 });
+
+it('falls back to workspace-global recovery for an older orchestrator', async () => {
+  const { result } = await setup();
+  const scoped = orchestrator.hasPendingCollaborationRecoveryForSession;
+  (
+    orchestrator as {
+      hasPendingCollaborationRecoveryForSession?: typeof scoped;
+    }
+  ).hasPendingCollaborationRecoveryForSession = undefined;
+  try {
+    orchestrator.hasPendingCollaborationRecovery.mockReturnValue(true);
+    orchestrator.completeHostTurn.mockResolvedValueOnce({
+      ok: false,
+      reason: 'unknown_run',
+    });
+    const input = {
+      ...LEASE,
+      result: { status: 'completed', outputText: 'answer' },
+    };
+    expect((await result(input)).status).toBe(503);
+    expect(orchestrator.hasPendingCollaborationRecovery).toHaveBeenCalledTimes(
+      1,
+    );
+  } finally {
+    orchestrator.hasPendingCollaborationRecoveryForSession = scoped;
+  }
+});
