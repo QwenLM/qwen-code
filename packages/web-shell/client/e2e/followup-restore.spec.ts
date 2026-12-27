@@ -88,7 +88,7 @@ async function seedVerifiedFollowups(page: Page, info: TestInfo) {
   return { sessionId, other, scenario, options, daemon, ready, chips, ghost };
 }
 
-test('restores verified follow-ups on session switch and reload and clears them on the next turn @smoke', async ({
+test('restores verified follow-ups on session switch and reload and clears them on the next turn', async ({
   page,
 }, info) => {
   const { sessionId, other, daemon, ready, chips, ghost } =
@@ -155,7 +155,7 @@ test('restores verified follow-ups on session switch and reload and clears them 
   ).toBeNull();
 });
 
-test('does not restore verified follow-ups in a different tab that inherits sessionStorage @smoke', async ({
+test('does not restore verified follow-ups in a different tab that inherits sessionStorage', async ({
   page,
 }, info) => {
   const { sessionId, scenario, options } = await seedVerifiedFollowups(

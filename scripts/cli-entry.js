@@ -40,8 +40,18 @@ function hasFlag(flag, alias) {
   return false;
 }
 
+function cliCommandArgs() {
+  const first = cliArgs[0]?.replace(/\\/g, '/');
+  return first !== undefined &&
+    (first.endsWith('/dist/qwen-cli/cli.js') ||
+      first.endsWith('/dist/cli.js') ||
+      first.endsWith('/dist/cli/cli.js'))
+    ? cliArgs.slice(1)
+    : cliArgs;
+}
+
 function isInProcessFastPath() {
-  const first = cliArgs[0];
+  const first = cliCommandArgs()[0];
   if (
     first === 'serve' ||
     first === 'mcp' ||
@@ -58,7 +68,7 @@ function isInProcessFastPath() {
 }
 
 const isTopLevelVersion =
-  (cliArgs[0] === undefined || cliArgs[0].startsWith('-')) &&
+  (cliCommandArgs()[0] === undefined || cliCommandArgs()[0].startsWith('-')) &&
   hasFlag('--version', '-v');
 
 if (isTopLevelVersion && process.env['CLI_VERSION']) {
@@ -244,8 +254,8 @@ const standaloneShim = process.env['QWEN_CODE_LAUNCHER_PATH'];
 delete process.env['QWEN_CODE_LAUNCHER_PATH'];
 
 const managedRuntimeBootstrap =
-  cliArgs[0] === 'managed-runtime-bootstrap' ||
-  cliArgs[0] === 'managed-runtime-bootstrap-worker';
+  cliCommandArgs()[0] === 'managed-runtime-bootstrap' ||
+  cliCommandArgs()[0] === 'managed-runtime-bootstrap-worker';
 const managedNpmInstallation = managedRuntimeBootstrap
   ? undefined
   : getManagedNpmInstallation();
@@ -307,7 +317,7 @@ if (isInProcessFastPath()) {
   const { default: module } = await import('node:module');
   const compileCache = module.enableCompileCache?.();
   if (
-    cliArgs[0] === 'serve' &&
+    cliCommandArgs()[0] === 'serve' &&
     !process.env['NODE_COMPILE_CACHE'] &&
     compileCache?.status === module.constants?.compileCacheStatus?.ENABLED &&
     compileCache?.directory
@@ -458,10 +468,13 @@ if (isInProcessFastPath()) {
   // A fresh Node image (the spawned or relaunched CLI) reaches the cache only
   // through NODE_COMPILE_CACHE; enabling it here also resolves the default
   // directory and honours NODE_DISABLE_COMPILE_CACHE. Like the serve fast
-  // path, the value then reaches tool subprocesses too.
+  // path, the value then reaches tool subprocesses too — except for the
+  // managed-runtime-worker, whose workspace shells must stay clean (the worker
+  // enables the cache itself without publishing it).
   const { default: module } = await import('node:module');
   const compileCache = module.enableCompileCache?.();
   const compileCacheEnv =
+    cliCommandArgs()[0] !== 'managed-runtime-worker' &&
     !process.env['NODE_COMPILE_CACHE'] &&
     compileCache?.status === module.constants?.compileCacheStatus?.ENABLED &&
     compileCache?.directory
@@ -471,6 +484,11 @@ if (isInProcessFastPath()) {
   // Bun cannot expose gc at runtime (no v8.setFlagsFromString), so it keeps
   // the child with --expose-gc in argv, as Windows does.
   if (process.platform !== 'win32' && !process.versions.bun) {
+    // The worker itself already enabled the cache above; shell children must
+    // not inherit it. Spawned children clean it in cli.ts after enabling.
+    if (cliCommandArgs()[0] === 'managed-runtime-worker') {
+      delete process.env['NODE_COMPILE_CACHE'];
+    }
     // Running the CLI in this process instead of a child saves a Node boot and
     // the idle launcher's memory for the whole session. The memory-pressure
     // monitor's global.gc() comes from the runtime flag instead of argv.

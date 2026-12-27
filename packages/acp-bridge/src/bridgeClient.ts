@@ -50,6 +50,10 @@ import type { BridgeEvent, EventBus } from './eventBus.js';
 // so a rename can't silently break the protocol.
 import { MID_TURN_MESSAGE_INJECTED_EVENT } from './daemonEventTypes.js';
 import {
+  publishReasoningSelectionPersistedFromUpdate,
+  type ReasoningSelectionPersistedHandler,
+} from './bridgeClient-reasoning-persistence.js';
+import {
   CHILD_NOTIFICATIONS,
   MOD_LOG_NOTIFICATION,
   PUBLISH_VIDEO_ARTIFACT_METHOD,
@@ -982,7 +986,11 @@ export class BridgeClient implements Client {
      */
     private readonly mediator: Pick<
       PermissionMediator,
-      'policy' | 'request' | 'cancelForPrompt' | 'cancelWorkflowApproval'
+      | 'policy'
+      | 'request'
+      | 'cancelForPrompt'
+      | 'cancelChildPermission'
+      | 'cancelWorkflowApproval'
     >,
     /**
      * Bd1yh: wall-clock ms before `requestPermission` resolves as cancelled
@@ -1141,6 +1149,7 @@ export class BridgeClient implements Client {
     private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
     private readonly onSessionReference?: BridgeOptions['onSessionReference'],
     private readonly previewDesktopProject?: BridgeOptions['previewDesktopProject'],
+    private readonly onReasoningSelectionPersisted?: ReasoningSelectionPersistedHandler,
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1331,10 +1340,14 @@ export class BridgeClient implements Client {
     entry.pendingPermissionIds.add(requestId);
     if (interaction) entry.pendingInteractions.set(requestId, interaction);
     try {
+      const childRequestId = params._meta?.[META_KEYS.childPermissionRequestId];
       const record: PermissionRequestRecord = {
         requestId,
         sessionId: entry.sessionId,
         promptId: appClientId ? appCallId : permissionPromptId,
+        ...(typeof childRequestId === 'string' && childRequestId.length > 0
+          ? { childRequestId }
+          : {}),
         ...(backgroundWorkflowApproval
           ? { workflowApprovalToolCallId: params.toolCall.toolCallId }
           : {}),
@@ -1416,6 +1429,12 @@ export class BridgeClient implements Client {
     } catch {
       // Metrics callback failed; artifact processing must still run.
     }
+    publishReasoningSelectionPersistedFromUpdate(
+      update,
+      params.sessionId,
+      prepared.turn.originatorClientId,
+      this.onReasoningSelectionPersisted,
+    );
     if (entry && prepared.artifacts.length > 0) {
       await this.upsertAndPublishArtifacts(
         entry,
@@ -3260,6 +3279,25 @@ export class BridgeClient implements Client {
       typeof notificationSessionId === 'string' &&
       this.abandonedRestoreIds.has(notificationSessionId)
     ) {
+      return;
+    }
+    if (method === CHILD_NOTIFICATIONS.permissionCancelled) {
+      const sessionId = params['sessionId'];
+      const childRequestId = params['childRequestId'];
+      if (
+        typeof sessionId === 'string' &&
+        typeof childRequestId === 'string' &&
+        childRequestId.length > 0 &&
+        this.ownsSession(sessionId)
+      ) {
+        const entry = this.resolveEntry(sessionId);
+        if (entry) {
+          this.mediator.cancelChildPermission?.(
+            entry.sessionId,
+            childRequestId,
+          );
+        }
+      }
       return;
     }
     if (method === RETRY_STATUS_NOTIFICATION_METHOD) {

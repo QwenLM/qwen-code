@@ -853,9 +853,11 @@ public class HarnessCoordinator {
             recoveredCancellation = "CANCELLING".equals(claimed.status());
             if (!recoveredCancellation && session.harnessBootId() != null
                     && claimed.harnessEventEpoch() != null) {
+                Long savedReply = runtimeRecovery.savedReplySequence();
                 store.retractContinuationOutput(session.tenantId(),
                         session.sessionId(), claimed.turnId(), owner,
-                        session.harnessBootId(), claimed.harnessEventEpoch());
+                        session.harnessBootId(), claimed.harnessEventEpoch(),
+                        savedReply == null ? 0 : savedReply + 1);
             }
             if (!store.bindRecoveredHarness(session.tenantId(),
                     session.sessionId(), claimed.turnId(), owner,

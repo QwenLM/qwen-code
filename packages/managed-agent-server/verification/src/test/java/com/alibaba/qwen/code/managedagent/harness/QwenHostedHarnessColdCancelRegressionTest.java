@@ -120,7 +120,7 @@ class QwenHostedHarnessColdCancelRegressionTest {
         when(recovery.getCheckpointId()).thenReturn("checkpoint-of-T1");
         when(recovery.getActivationId()).thenReturn("activation-of-T1");
         var expectedRecovery = new com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery(
-                null, "checkpoint-of-T1", "activation-of-T1", List.of(), false, false, false);
+                null, "checkpoint-of-T1", "activation-of-T1", List.of(), false, false, false, 0L);
         when(attached.getRuntimeRecovery()).thenReturn(recovery);
         JdbcManagedActionStore actions = mock(JdbcManagedActionStore.class);
         when(actions.approvalMode(tenant, session)).thenReturn("yolo");
@@ -289,7 +289,7 @@ class QwenHostedHarnessColdCancelRegressionTest {
                     fixture.tenant(), fixture.session(), fixture.turn(), fixture.owner(), prompt);
             assertThat(recovered.runtimeRecovery()).isEqualTo(
                     new com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery(
-                            null, "failure-checkpoint", "failure-activation", List.of(), false, false, false));
+                            null, "failure-checkpoint", "failure-activation", List.of(), false, false, false, 0L));
             clearInvocations(fixture.client());
             fixture.connector().recoverManagedFailureCancellation(
                     fixture.tenant(), fixture.session(), fixture.turn(), fixture.owner(), prompt);

@@ -851,6 +851,7 @@ export interface AgentResultDisplay {
   // If the subagent is awaiting approval for a tool call,
   // this contains the confirmation details for inline UI rendering.
   pendingConfirmation?: ToolCallConfirmationDetails;
+  pendingConfirmationCallId?: string;
 
   toolCalls?: Array<{
     callId: string;
@@ -1321,6 +1322,7 @@ export interface AutoModeFallbackConfirmation {
     // A human-only safety floor, currently the `git commit --amend` guard.
     | 'safety_check';
   message: string;
+  detail?: string;
 }
 
 export type ToolCallConfirmationDetails = (

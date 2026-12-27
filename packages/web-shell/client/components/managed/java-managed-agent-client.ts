@@ -1,4 +1,9 @@
 import type {
+  DaemonGitHubPullRequest,
+  DaemonGitHubPullRequestFile,
+  DaemonSessionPrInfo,
+} from '@qwen-code/sdk/daemon';
+import type {
   ManagedExtensionManifest,
   ManagedExtensionPin,
   ManagedExtensionCatalog,
@@ -14,10 +19,12 @@ import type {
   ManagedRuntimeSkillOwner,
 } from './managed-extension-types';
 import type { components } from './generated/managed-agent-api';
+import type { Locator, Query, Result } from './managed-workspace-git';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import type {
   ManagedWorkspaceFileQueryRequest,
   ManagedWorkspaceFileReadRequest,
+  ManagedWorkspaceFileSaveRequest,
   ManagedWorkspaceFileUploadRequest,
 } from './managed-agent-provider';
 import type {
@@ -73,10 +80,44 @@ export interface JavaAgentEnvironment {
 
 export type JavaAgentSession = Omit<
   Schemas['WebShellSession'],
-  'environment'
+  'environment' | 'prs'
 > & {
   environment?: JavaAgentEnvironment | null;
+  prs?: DaemonSessionPrInfo[] | null;
 };
+
+export interface ManagedSessionPrsResponse {
+  sessionId: string;
+  prs: DaemonSessionPrInfo[];
+}
+
+export interface ManagedWorkspaceGitHubCredentialStatus {
+  workspaceId: string;
+  configured: boolean;
+  source: 'workspace' | 'channel' | 'local_gh' | 'none';
+  host?: string | null;
+  localGhFallbackEnabled: boolean;
+}
+
+export interface ManagedWorkspaceGitHubPrListRaw {
+  protocolVersion?: number;
+  kind: string;
+  pullRequests?: DaemonGitHubPullRequest[];
+  truncated?: boolean;
+  limit?: number;
+  message?: string;
+}
+
+export interface ManagedWorkspaceGitHubPrFilesRaw {
+  protocolVersion?: number;
+  kind: string;
+  files?: DaemonGitHubPullRequestFile[];
+  hiddenCount?: number;
+  additions?: number;
+  deletions?: number;
+  headSha?: string;
+  message?: string;
+}
 
 export type JavaAgentWorkspace = Schemas['WebShellWorkspace'];
 export type ManagedModelHealthQueryRequest =
@@ -93,7 +134,26 @@ export type JavaAgentSessionPage = Omit<
   data: JavaAgentSession[];
 };
 
+export type JavaAgentSessionSearchHit = Omit<
+  Schemas['WebShellSessionSearchHit'],
+  'session'
+> & {
+  session: JavaAgentSession;
+};
+
+export type JavaAgentSessionSearchResponse = Omit<
+  Schemas['WebShellSessionSearchResponse'],
+  'data'
+> & {
+  data: JavaAgentSessionSearchHit[];
+};
+
 export type JavaAgentEvent = Schemas['WebShellEvent'];
+
+export type JavaAgentConfirmExternalReattachRequest =
+  Schemas['WebShellConfirmExternalReattachRequest'];
+
+export type JavaAgentExternalReattachResult = Schemas['ExternalReattachResult'];
 
 export type JavaAgentResyncRequired = Schemas['WebShellResyncRequired'];
 
@@ -188,7 +248,7 @@ export class JavaManagedAgentClient {
   searchSessions(
     request: Schemas['WebShellSessionSearchRequest'],
     signal?: AbortSignal,
-  ): Promise<Schemas['WebShellSessionSearchResponse']> {
+  ): Promise<JavaAgentSessionSearchResponse> {
     return this.post('/sessions/search', request, signal);
   }
 
@@ -242,6 +302,26 @@ export class JavaManagedAgentClient {
     );
   }
 
+  async confirmSessionReattach(
+    request: JavaAgentConfirmExternalReattachRequest,
+    signal?: AbortSignal,
+  ): Promise<JavaAgentExternalReattachResult> {
+    const response = await this.request(
+      '/session-recovery/confirm-reattach',
+      request,
+      signal,
+      false,
+    );
+    const result = (await response.json()) as JavaAgentExternalReattachResult;
+    if (
+      response.headers.get('x-qwen-idempotent-replay') === 'true' &&
+      !result.replayed
+    ) {
+      return { ...result, replayed: true };
+    }
+    return result;
+  }
+
   async renameSession(
     request: Schemas['WebShellRenameRequest'],
     signal?: AbortSignal,
@@ -275,6 +355,157 @@ export class JavaManagedAgentClient {
       { workspaceId },
       signal,
     );
+  }
+
+  bindSessionPr(
+    request: {
+      sessionId: string;
+      ref?: string;
+      number?: number;
+      url?: string;
+      state?: 'open' | 'merged' | 'closed';
+      headRefName?: string;
+      baseRefName?: string;
+      isDraft?: boolean;
+      role?: 'author' | 'review' | 'watch';
+    },
+    signal?: AbortSignal,
+  ): Promise<ManagedSessionPrsResponse> {
+    return this.post('/sessions/prs/bind', request, signal);
+  }
+
+  unbindSessionPr(
+    request: { sessionId: string; number: number; url?: string },
+    signal?: AbortSignal,
+  ): Promise<ManagedSessionPrsResponse> {
+    return this.post('/sessions/prs/unbind', request, signal);
+  }
+
+  refreshSessionPrs(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<ManagedSessionPrsResponse> {
+    return this.post('/sessions/prs/refresh', { sessionId }, signal);
+  }
+
+  async readWorkspaceGit(
+    request: Locator & Query,
+    signal?: AbortSignal,
+  ): Promise<Result> {
+    const result = await this.post<Result>(
+      '/workspaces/git/read',
+      request,
+      signal,
+    );
+    const nonNegativeInt = (value: unknown) =>
+      Number.isInteger(value) && (value as number) >= 0;
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      !result.data ||
+      result.operation !== request.operation ||
+      result.data.v !== (request.operation === 'status' ? 2 : 1) ||
+      (result.operation === 'status' &&
+        (typeof result.data.branch !== 'string' ||
+          !result.data.branch ||
+          typeof result.data.detached !== 'boolean' ||
+          typeof result.data.hasHead !== 'boolean' ||
+          !nonNegativeInt(result.data.staged) ||
+          !nonNegativeInt(result.data.unstaged) ||
+          !nonNegativeInt(result.data.untracked) ||
+          !nonNegativeInt(result.data.conflicted))) ||
+      (result.operation !== 'status' &&
+        typeof result.data.available !== 'boolean') ||
+      (result.operation === 'diff' &&
+        (!nonNegativeInt(result.data.filesCount) ||
+          !nonNegativeInt(result.data.linesAdded) ||
+          !nonNegativeInt(result.data.linesRemoved) ||
+          !nonNegativeInt(result.data.hiddenCount) ||
+          !Array.isArray(result.data.files) ||
+          result.data.files.some(
+            (file) =>
+              typeof file?.path !== 'string' ||
+              !file.path ||
+              (file.oldPath !== undefined &&
+                typeof file.oldPath !== 'string') ||
+              (file.added !== undefined && !nonNegativeInt(file.added)) ||
+              (file.removed !== undefined && !nonNegativeInt(file.removed)) ||
+              typeof file.isBinary !== 'boolean' ||
+              typeof file.isUntracked !== 'boolean' ||
+              typeof file.isDeleted !== 'boolean' ||
+              typeof file.truncated !== 'boolean',
+          ))) ||
+      (result.operation === 'log' &&
+        (!Array.isArray(result.data.entries) ||
+          typeof result.data.hasMore !== 'boolean' ||
+          (result.data.hasMore && result.data.entries.length === 0) ||
+          result.data.entries.some(
+            (entry) =>
+              typeof entry?.sha !== 'string' ||
+              typeof entry.shortSha !== 'string' ||
+              typeof entry.subject !== 'string' ||
+              typeof entry.authorName !== 'string' ||
+              !Number.isFinite(entry.authorDate),
+          ))) ||
+      (result.operation === 'diffFile' &&
+        request.operation === 'diffFile' &&
+        (result.data.path !== request.path ||
+          !Array.isArray(result.data.hunks) ||
+          result.data.hunks.some(
+            (hunk) =>
+              !Number.isInteger(hunk?.oldStart) ||
+              !Number.isInteger(hunk.newStart) ||
+              !Array.isArray(hunk.lines) ||
+              hunk.lines.some((line) => typeof line !== 'string'),
+          )))
+    ) {
+      throw new Error('Invalid workspace Git response');
+    }
+    return result;
+  }
+
+  listWorkspaceGitHubPrs(
+    request: {
+      workspaceId: string;
+      cwdRelative?: string;
+      state?: 'open' | 'closed' | 'merged' | 'all';
+      author?: string;
+      search?: string;
+      limit?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubPrListRaw> {
+    return this.post('/workspaces/github/prs/list', request, signal);
+  }
+
+  listWorkspaceGitHubPrFiles(
+    request: { workspaceId: string; cwdRelative?: string; number: number },
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubPrFilesRaw> {
+    return this.post('/workspaces/github/prs/files', request, signal);
+  }
+
+  getWorkspaceGitHubCredentialStatus(
+    workspaceId: string,
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubCredentialStatus> {
+    return this.post(
+      '/workspaces/github/credentials/status',
+      { workspaceId },
+      signal,
+    );
+  }
+
+  setWorkspaceGitHubCredential(
+    request: {
+      workspaceId: string;
+      token?: string;
+      host?: string;
+      clear?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubCredentialStatus> {
+    return this.post('/workspaces/github/credentials/set', request, signal);
   }
 
   listRuntimeNodes(signal?: AbortSignal) {
@@ -334,6 +565,13 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<Schemas['WebShellWorkspaceFileSnapshot']> {
     return this.post('/workspaces/files/read', request, signal);
+  }
+
+  saveWorkspaceFile(
+    request: ManagedWorkspaceFileSaveRequest,
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceFileUploadResult']> {
+    return this.post('/workspaces/files/save', request, signal);
   }
 
   async uploadWorkspaceFile(

@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import {
+  ACK_STORAGE_KEY,
   applyAckToEngineState,
   createInitialEventInboxEngineState,
+  INBOX_ACKS_CHANGED_EVENT,
   isEventAcked,
   pruneInboxAckMap,
   readInboxAckMap,
@@ -18,6 +20,23 @@ import {
   type EventInboxEngineState,
 } from './event-inbox-model';
 import type { EventInboxItem } from './event-inbox-types';
+
+function sameAckMap(
+  left: Readonly<EventInboxAckMap>,
+  right: Readonly<EventInboxAckMap>,
+): boolean {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    const a = left[key];
+    const b = right[key];
+    if (!b || a.fingerprint !== b.fingerprint || a.ackedAt !== b.ackedAt) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function restorableIds(
   state: EventInboxEngineState,
@@ -39,14 +58,55 @@ export function useInboxLocalActions() {
   current.current = { ackMap, engineState };
 
   const save = useCallback((map: EventInboxAckMap) => {
-    current.current.ackMap = map;
-    setAckMap(map);
-    writeInboxAckMap(map);
+    const pruned = pruneInboxAckMap(map);
+    current.current.ackMap = pruned;
+    setAckMap(pruned);
+    writeInboxAckMap(pruned);
   }, []);
+
+  // Reconcile from the shared store, preserving entry identity for unchanged
+  // acks so Undo's identity guard keeps working across tabs.
+  const syncFromStore = useCallback(() => {
+    const previous = current.current.ackMap;
+    const stored = readInboxAckMap();
+    const next: EventInboxAckMap = {};
+    for (const key of Object.keys(stored)) {
+      const entry = stored[key]!;
+      const prev = Object.prototype.hasOwnProperty.call(previous, key)
+        ? previous[key]
+        : undefined;
+      next[key] =
+        prev &&
+        prev.fingerprint === entry.fingerprint &&
+        prev.ackedAt === entry.ackedAt
+          ? prev
+          : entry;
+    }
+    if (!sameAckMap(previous, next)) {
+      current.current.ackMap = next;
+      setAckMap(next);
+    }
+    return current.current.ackMap;
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== ACK_STORAGE_KEY) return;
+      syncFromStore();
+    };
+    window.addEventListener(INBOX_ACKS_CHANGED_EVENT, syncFromStore);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(INBOX_ACKS_CHANGED_EVENT, syncFromStore);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [syncFromStore]);
 
   const mark = useCallback(
     (items: readonly EventInboxItem[]): EventInboxAckMap => {
-      const { engineState: state, ackMap: map } = current.current;
+      const { engineState: state } = current.current;
+      const map = syncFromStore();
       const { nextState, ackPatch } = applyAckToEngineState(
         state,
         items.filter(
@@ -62,12 +122,13 @@ export function useInboxLocalActions() {
       save(pruneInboxAckMap({ ...map, ...ackPatch }));
       return ackPatch;
     },
-    [save],
+    [save, syncFromStore],
   );
 
   const rollbackAck = useCallback(
     (patch: EventInboxAckMap): string[] => {
-      const { engineState: state, ackMap: map } = current.current;
+      const { engineState: state } = current.current;
+      const map = syncFromStore();
       const ids = restorableIds(state, map, patch);
       if (ids.length === 0) return [];
       const next = { ...map };
@@ -75,7 +136,7 @@ export function useInboxLocalActions() {
       save(next);
       return ids;
     },
-    [save],
+    [save, syncFromStore],
   );
 
   const clear = useCallback(() => {

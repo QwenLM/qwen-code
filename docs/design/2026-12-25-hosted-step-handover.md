@@ -2,7 +2,7 @@
 
 [English](2026-12-25-hosted-step-handover.md) | [简体中文](2026-12-25-hosted-step-handover.zh-CN.md)
 
-Status: implemented on the current branch, 2026-12-25. Baseline: `main` at `0822ae4e22`; section 1 describes it. Extends [2026-12-24-hosted-drain-hook-mcp-handover](2026-12-24-hosted-drain-hook-mcp-handover.md), which covers idle Sessions, and reuses the teardown of [2026-11-16-managed-stateless-harness](2026-11-16-managed-stateless-harness.md).
+Status: implemented, 2026-12-25: Turns between two steps in [#22428](https://github.com/QwenLM/qwen-code/pull/22428), Turns that wait for the user (section 3.8) on the current branch. Baseline: `main` at `0822ae4e22`; section 1 describes it. Extends [2026-12-24-hosted-drain-hook-mcp-handover](2026-12-24-hosted-drain-hook-mcp-handover.md), which covers idle Sessions, and reuses the teardown of [2026-11-16-managed-stateless-harness](2026-11-16-managed-stateless-harness.md).
 
 ## 1. Problem and current state
 
@@ -21,10 +21,11 @@ Goals:
 - A draining Harness gives a running Turn to another Harness after the Turn's current step. No tool, Hook or model request runs twice and no published text is lost.
 - The next Harness starts at once, without waiting for a lease to lapse.
 - An idle Session that ran a Shell, with or without MCP, no longer holds the drain.
+- A Turn that waits for the user no longer holds the drain, where the deployment allows parking.
 
 Out of scope:
 
-- A Turn that waits for an approval. It is refused as today; a follow-up change will hand it over with the existing approval parking.
+- A waiting Turn that approval parking refuses, and turning parking on by default ([#20037](https://github.com/QwenLM/qwen-code/issues/20037)).
 - A step that itself takes longer than the drain limit, for example one long Shell command. The limit still has to cover the longest step.
 - A Turn with a live background Shell, Monitor or child Agent, a Turn of a child Session, a Turn started by a wake, and a Session with another unsettled input. They stay until they finish.
 - Recovery after a crash.
@@ -74,7 +75,8 @@ An older control plane rejects the end marker `handed_over`. The writer grant th
 
 ### 3.6 Failure
 
-- **An owner cannot be closed, or the Store does not answer.** The retries and the blocked gate of idle suspension apply. The Turn is recovered by another Harness once the leases have lapsed, as after a crash at the step boundary, where nothing was in flight.
+- **A check before the freeze fails**, for example on a Store read. The attempt is undone and the Turn goes on here; it is asked again after its next step.
+- **An owner cannot be closed, or the Store does not answer during the teardown.** The retries and the blocked gate of idle suspension apply. The Turn is recovered by another Harness once the leases have lapsed, as after a crash at the step boundary, where nothing was in flight.
 - **The end marker is lost.** The journal is sealed, but the dispatch lease stays until it lapses (60 s). Then the Turn is dispatched. The published text of the earlier steps may be blanked, as in any takeover today.
 - **The process is killed during the hand-over.** Same as above.
 - **A cancel arrives.** Before the freeze it wins, and the Turn is cancelled here. After it the Session answers as closing, and the cancel reaches the next Harness.
@@ -84,6 +86,15 @@ An older control plane rejects the end marker `handed_over`. The writer grant th
 - **Only raise the drain limit.** Many Turns would still be cut off, and each release would take as long as the longest Turn. The limit is still needed for a long step.
 - **Exit at the step boundary without a hand-over.** Recovery would work, but only after the leases have lapsed, and with the text retraction.
 - **Move a Turn in the middle of a step.** A model stream or a running command cannot be moved.
+
+### 3.8 Turns that wait for the user
+
+[Approval parking](2026-11-21-managed-action-parking.md) already lets a Turn that waits for an approval or an answer leave its Harness: the Session is sealed with a `parkedTurn`, the end marker is `parked`, and the answer dispatches the Turn again. Two things kept it from helping a drain:
+
+- **It starts only after an idle delay, and never on a draining Harness.** A drain now parks such a Turn on its next pass (0.5 s), with the eligibility rules and the teardown of approval parking. A Turn those rules refuse stays, as before.
+- **The answer can arrive while the Harness parks.** The control plane then refuses `parked`, because no Action is open any more. The writer is already sealed, so nobody could continue the Turn until its dispatch lease lapsed (60 s). The control plane now treats this case like `handed_over`: it releases the lease and keeps the text, and the next scan dispatches the Turn. This also helps a park outside a drain. A Turn that was cancelled meanwhile is still refused.
+
+Parking stays off by default. The chart value `server.actionParking` turns on `action-parking.enabled` and `runtime-broker.mcp-parking.enabled` together, because a Session with MCP needs both. With it on, waiting Turns also park outside a drain, after the idle delay (60 s).
 
 ## 4. Risks
 
@@ -96,11 +107,14 @@ An older control plane rejects the end marker `handed_over`. The writer grant th
 
 Unit tests:
 
-- `hosted-harness-session.step-handover.test.ts`: a draining Harness hands a Turn over after its step with the expected order of quiesce, seal, end marker and release; a second Harness takes it over and hands it over again. The Turn stays when the Harness does not drain, when the capability is missing, and when the Harness does not push the events. A cancelled Turn is cancelled.
+- `hosted-harness-session.step-handover.test.ts`: a draining Harness hands a Turn over after its step with the expected order of quiesce, seal, end marker and release; a second Harness takes it over and hands it over again. The Turn stays when the Harness does not drain, when the capability is missing, when the Harness does not push the events, and when a Store read of the hand-over fails. A cancelled Turn is cancelled.
+- `hosted-harness-session.approval-drain.test.ts`: a drain parks a waiting Turn at once and releases its Session; without the parking capability the Turn stays.
 - `hosted-harness-session.drain-release.test.ts`: an idle Session that ran a Shell, and a Shell Session with MCP, are released.
-- `HarnessEventIngestTest`: `handed_over` releases the lease, leaves the Turn dispatchable and keeps its text; it is refused while the journal is ahead of the pushed events.
+- `HarnessEventIngestTest`: `handed_over` releases the lease, leaves the Turn dispatchable and keeps its text; it is refused while the journal is ahead of the pushed events. A `parked` marker that comes after the answer hands the Turn over.
 
 `sigtermHandsARunningTurnToTheNextHarnessAfterItsStepOnMySql` in `HostedHookMessageDisplayReloadIT` uses real processes: MySQL, two packaged Harnesses and a durable Worker. The first Harness receives SIGTERM during a model request that then asks for a tool.
+
+`sigtermParksAWaitingApprovalAtOnceAndANewHarnessResumesItOnMySql` in `HostedPublicWorkspaceIT` stops a Harness while an approval is open. The process has to exit long before the idle delay and the drain limit, and a new Harness finishes the Turn once the approval is given.
 
 A local probe with the same parts runs several Sessions at once and stops two Harnesses one after the other, with a drain limit of 20 s. The Sessions cover Hooks, MCP and Shell alone and together, and file tools:
 
@@ -123,3 +137,4 @@ Not covered: a background Shell, which needs tool publication, and a run on a de
 - A Turn with background work, a wake-started Turn and a Turn with unknown tool results are never handed over.
 - With a control plane or a Harness that does not know the capability, a drain treats running Turns as before.
 - An idle Session that ran a Shell does not hold a drain.
+- With parking on, a Turn that waits for the user does not hold a drain, and an answer given before, during or after the move is applied once.

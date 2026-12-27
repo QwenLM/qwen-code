@@ -917,3 +917,32 @@ describe('allowOriginCors (T2.4 #4514)', () => {
     }
   });
 });
+
+describe('bearerAuth auth-rejection counting', () => {
+  it('records an auth rejection for the empty bearer credential branch', () => {
+    const credentials = new CredentialStore('daemon-token');
+    const recordRejection = vi.spyOn(credentials, 'recordAuthRejection');
+    let status: number | undefined;
+    const response = {} as Response;
+    response.status = ((code: number): Response => {
+      status = code;
+      return response;
+    }) as Response['status'];
+    response.json = (() => response) as Response['json'];
+
+    bearerAuth(credentials)(
+      {
+        method: 'GET',
+        path: '/protected',
+        headers: { authorization: 'Bearer ' },
+      } as unknown as Request,
+      response,
+      () => {
+        throw new Error('rejected request must not reach next()');
+      },
+    );
+
+    expect(status).toBe(401);
+    expect(recordRejection).toHaveBeenCalledTimes(1);
+  });
+});

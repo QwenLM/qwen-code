@@ -11,6 +11,7 @@
 import * as GenAiLib from '@google/genai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  fake,
   fakeMcpToTool,
   holdConnect,
   resetFake,
@@ -28,7 +29,13 @@ import {
 } from '../test-utils/mcp-pool-world.js';
 import { MCPServerStatus } from './mcp-client.js';
 import { McpBudgetWouldExceedError } from './mcp-client-manager.js';
-import { getMCPServerStatus, removeMCPServerStatus } from './mcp-status.js';
+import {
+  addMCPStatusChangeListener,
+  getMCPServerLastError,
+  getMCPServerStatus,
+  removeMCPServerStatus,
+  removeMCPStatusChangeListener,
+} from './mcp-status.js';
 
 vi.mock('@modelcontextprotocol/client', async (importOriginal) =>
   (await import('../test-utils/mcp-fake-sdk.js')).fakeClientModule(
@@ -138,6 +145,103 @@ describe('the status every session shares', () => {
     expect(openTargets()).toEqual(['one']);
     expect(shared()).toBe(MCPServerStatus.CONNECTED);
   });
+
+  /** `a` is connected to `one`, `b` connects to `two` until told to go on. */
+  async function connecting(kind: string) {
+    const { pool, open } = world();
+    const [a, b] = [open('a'), open('b')];
+    const server = (target: string) =>
+      kind === 'shared' ? stdio(target) : http(target);
+    await a.manager.addRuntimeMcpServer('srv', server('one'), 'client');
+    const connect = holdConnect('two');
+    const added = b.manager.addRuntimeMcpServer('srv', server('two'), 'client');
+    added.catch(() => {});
+    await settle();
+    return { pool, a, b, connect, added };
+  }
+
+  it.each(['shared', 'own'])(
+    'follows all connections while another session connects (%s connection)',
+    async (kind) => {
+      const { a, connect, added } = await connecting(kind);
+      expect(shared()).toBe(MCPServerStatus.CONNECTED);
+
+      await remove(a);
+      expect(shared()).toBe(MCPServerStatus.CONNECTING);
+
+      connect.open();
+      await added;
+      expect(shared()).toBe(MCPServerStatus.CONNECTED);
+    },
+  );
+
+  it.each(['shared', 'own'])(
+    'stays connected when another session fails to connect (%s connection)',
+    async (kind) => {
+      const { connect, added } = await connecting(kind);
+      connect.fail();
+      await expect(added).rejects.toThrow('two is down');
+
+      expect(shared()).toBe(MCPServerStatus.CONNECTED);
+    },
+  );
+
+  it.each(['shared', 'own'])(
+    'is gone, with the reason, when the only connect fails (%s connection)',
+    async (kind) => {
+      const { open } = world();
+      const a = open('a', {
+        srv: kind === 'shared' ? stdio('one') : http('one'),
+      });
+      const connect = holdConnect('one');
+      const pass = a.manager.discoverAllMcpToolsIncremental(a.config);
+      await settle();
+      expect(shared()).toBe(MCPServerStatus.CONNECTING);
+
+      connect.fail();
+      await pass;
+
+      expect(shared()).toBe(MCPServerStatus.DISCONNECTED);
+      expect(getMCPServerLastError('srv')).toContain('one is down');
+    },
+  );
+
+  it.each([
+    ['reconnects', 'shared'],
+    ['reconnects', 'own'],
+    ['fails to reconnect', 'shared'],
+    ['fails to reconnect', 'own'],
+  ])(
+    'stays connected while another connection %s (%s connection)',
+    async (outcome, kind) => {
+      const { pool, a, connect, added } = await connecting(kind);
+      connect.open();
+      await added;
+      const seen: Array<MCPServerStatus | undefined> = [];
+      const listener = (_: string, status?: MCPServerStatus) =>
+        seen.push(status);
+      addMCPStatusChangeListener(listener);
+      const again = holdConnect('two');
+      const restarting = pool.restartByName('srv', { entryIndex: 1 });
+      await settle();
+      expect(fake.connects.at(-1)).toBe('two');
+      if (outcome === 'reconnects') again.open();
+      else again.fail();
+      await expect(restarting).resolves.toMatchObject([
+        { restarted: outcome === 'reconnects' },
+      ]);
+      await settle();
+      removeMCPStatusChangeListener(listener);
+
+      expect(new Set(seen)).toEqual(new Set([MCPServerStatus.CONNECTED]));
+      await remove(a);
+      expect(shared()).toBe(
+        outcome === 'reconnects'
+          ? MCPServerStatus.CONNECTED
+          : MCPServerStatus.DISCONNECTED,
+      );
+    },
+  );
 
   it('is gone when the last session gave the server up', async () => {
     const { open } = world();

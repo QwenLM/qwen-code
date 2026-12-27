@@ -510,7 +510,7 @@ async function settledToolRecord(
   return { record, outcome };
 }
 
-async function recoveredShellCancellationReceipt(input: {
+async function recoveredShellReceipt(input: {
   session: ManagedSession;
   promptId: string;
   item: HarnessToolItem;
@@ -699,7 +699,7 @@ export async function settleParkedTurnCancelled(input: {
       input.shell &&
       item.toolName === 'run_shell_command' &&
       !input.unobserved?.has(item.executionCallId)
-        ? await recoveredShellCancellationReceipt({
+        ? await recoveredShellReceipt({
             session: input.session,
             promptId: input.promptId,
             item,
@@ -2741,6 +2741,22 @@ export async function settleInterruptedTurnRuntime(input: {
 }
 
 /**
+ * The result of a Shell command the dead owner started. The command keeps
+ * running without its output receiver, and the Worker still reports how it
+ * ended. One that was reserved but never started is cancelled: only its own
+ * owner could have received its output.
+ */
+async function originalShellResult(
+  broker: HostedWorkspaceBroker,
+  id: string,
+  signal: AbortSignal,
+  limitMs?: number,
+): Promise<ManagedToolResultPayload> {
+  if ((await broker.status(id))?.state === 'prepared') await broker.cancel(id);
+  return broker.observe(id, signal, limitMs, true);
+}
+
+/**
  * Reconciles a parked Runtime turn on a replacement Harness. A continuation
  * load (`passive: false`) re-dispatches every in-progress execution under its
  * original `executionCallId` — the Broker's durable record keeps that
@@ -2788,6 +2804,17 @@ export async function recoverHostedRuntimeTurn(input: {
    * release persists RELEASED and wedges every later redrive on
    * runtime_session_not_acquirable. */
   leaseAlreadyHeld?: boolean;
+  /** Set when the caller waits beside an attached Session until the tools of
+   * the dead owner have ended, a Shell command included. */
+  wait?: {
+    /** An abort stops the tools. */
+    signal: AbortSignal;
+    /** For each tool. An outcome the Broker lost sight of is asked for again
+     * until then, because the tool may still be running. */
+    limitMs: number;
+    /** Records the receipt a Shell result needs before its Session can close. */
+    shell?: HostedShellTurnOptions;
+  };
 }): Promise<HostedRuntimeRecoveryOutcome> {
   const { session, promptId, passive } = input;
   // One entry to the journal-only settle (#13847): every decline arm
@@ -3113,7 +3140,10 @@ export async function recoverHostedRuntimeTurn(input: {
     } else {
       // The Shell profile's drives need the original publisher, which a
       // replacement cannot rebuild; refuse rather than risk a replay.
-      if (pending.some((item) => item.toolName === 'run_shell_command')) {
+      if (
+        !input.wait &&
+        pending.some((item) => item.toolName === 'run_shell_command')
+      ) {
         return declined('shell_in_flight');
       }
       try {
@@ -3137,39 +3167,50 @@ export async function recoverHostedRuntimeTurn(input: {
             'argsRef'
           ] as ManagedSessionDurableRef | undefined;
           if (argsRef === undefined) throw new RecoveryDeclined();
-          const stored = JSON.parse(
-            (await session.resources.read(argsRef)).toString('utf8'),
-          ) as { payloadJson?: unknown };
-          if (typeof stored.payloadJson !== 'string')
+          const shell = item.toolName === 'run_shell_command';
+          const stored = shell
+            ? {}
+            : (JSON.parse(
+                (await session.resources.read(argsRef)).toString('utf8'),
+              ) as { payloadJson?: unknown });
+          if (!shell && typeof stored.payloadJson !== 'string')
             throw new RecoveryDeclined();
           if (input.canStart?.() === false)
             throw new HostedRecoveryQuiescingError('The Harness is quiescing.');
-          const result = await broker
-            .execute(
-              item.executionCallId,
-              stored.payloadJson,
-              new AbortController().signal,
-              undefined,
-              false,
-              // A record the dead owner left UNKNOWN is reconciled once:
-              // its settled answer is journaled below, and anything still
-              // unproved is reported unknown instead of re-dispatched.
-              true,
+          const signal = input.wait?.signal ?? new AbortController().signal;
+          const result = await (
+            shell
+              ? originalShellResult(
+                  broker,
+                  item.executionCallId,
+                  signal,
+                  input.wait?.limitMs,
+                )
+              : broker.execute(
+                  item.executionCallId,
+                  stored.payloadJson as string,
+                  signal,
+                  input.wait?.limitMs,
+                  input.wait !== undefined,
+                  // A record the dead owner left UNKNOWN is reconciled once:
+                  // its settled answer is journaled below, and anything still
+                  // unproved is reported unknown instead of re-dispatched.
+                  input.wait === undefined,
+                )
+          ).catch((cause) => {
+            if (isTerminalUnknownRejection(cause)) {
+              // Fenced permanently: the outcome can never be observed, so
+              // the report keeps it for the cancel route to settle.
+              states.set(item.executionCallId, { state: 'abandoned' });
+              return undefined;
+            }
+            if (
+              cause instanceof HostedWorkspaceBrokerExecutionUnresolved ||
+              isUnprovableExecutionAnswer(cause)
             )
-            .catch((cause) => {
-              if (isTerminalUnknownRejection(cause)) {
-                // Fenced permanently: the outcome can never be observed, so
-                // the report keeps it for the cancel route to settle.
-                states.set(item.executionCallId, { state: 'abandoned' });
-                return undefined;
-              }
-              if (
-                cause instanceof HostedWorkspaceBrokerExecutionUnresolved ||
-                isUnprovableExecutionAnswer(cause)
-              )
-                return undefined;
-              throw cause;
-            });
+              return undefined;
+            throw cause;
+          });
           if (result === undefined) continue;
           const { record, outcome } = await settledToolRecord(
             input,
@@ -3177,10 +3218,17 @@ export async function recoverHostedRuntimeTurn(input: {
             result,
             broker,
           );
-          const outcomeRef = await session.resources.publish(
-            'managed-tool-outcome',
-            outcome,
-          );
+          const outcomeRef =
+            (shell && input.wait?.shell
+              ? await recoveredShellReceipt({
+                  session,
+                  promptId,
+                  item,
+                  broker,
+                  shell: input.wait.shell,
+                })
+              : undefined) ??
+            (await session.resources.publish('managed-tool-outcome', outcome));
           await recordManagedToolMeasurements(
             session,
             item.executionCallId,

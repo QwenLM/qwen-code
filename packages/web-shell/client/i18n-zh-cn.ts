@@ -9,6 +9,7 @@ import { MANAGED_LIFECYCLE_MESSAGES_ZH } from './components/managed/managed-life
 import { ACTIVITY_MESSAGES_ZH } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_ZH } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_ZH } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_ZH } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
@@ -33,6 +34,7 @@ import { CONTEXT_COMPRESSION_UX_MESSAGES_ZH } from './components/context-compres
 import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { PR_DISCUSSION_MESSAGES_ZH } from './components/pr/pr-discussion-messages.js';
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH } from './components/remote-access-approval-messages.js';
@@ -62,6 +64,7 @@ import { WATCH_FIX_CHECK_MESSAGES_ZH } from './components/watch-fix-check-messag
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
+import { SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH } from './components/dialogs/scheduled-task-webhook-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_ZH } from './components/new-session-policy-messages.js';
@@ -733,7 +736,7 @@ export const ZH: Messages = {
         'gitMode.worktreeBaseRefLabel': '基准引用',
         'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
         'gitMode.worktreeHint':
-          '可选——基准留空使用当前 HEAD；分支留空保持分离检出',
+          '基准留空自动选择，输入 HEAD 使用当前提交；分支留空保持分离检出',
         'gitMode.confirmWorktree': '创建工作树',
       }),
   'gitMode.resetToCurrent': '恢复当前分支',
@@ -1323,6 +1326,28 @@ export const ZH: Messages = {
   'approval.explanationThinking': '思考中…',
   'approval.explanationFailed': '解释失败',
   'approval.reExplain': '重新解释',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'approval.autoMode.external_read':
+          '在自动模式下，读取工作区外的文件需要手动批准。',
+        'approval.autoMode.external_write':
+          '在自动模式下，写入工作区外的文件需要手动批准。',
+        'approval.autoMode.external_directory':
+          '在自动模式下，在工作区外执行命令需要手动批准。',
+        'approval.autoMode.safety_check':
+          '在自动模式下，改写提交需要手动批准。',
+        'approval.autoMode.classifier_blocked_retry':
+          '自动模式之前已拦截过此操作。请手动审核。',
+        'approval.autoMode.consecutive_block': (vars) =>
+          `自动模式连续拒绝此操作的次数已达上限${vars?.['detail'] ?? ''}。请手动审核。`,
+        'approval.autoMode.total_denial': (vars) =>
+          `自动模式在本次会话中的拒绝次数已达上限${vars?.['detail'] ?? ''}。请手动审核。`,
+        'approval.autoMode.consecutive_unavailable':
+          '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
+        'approval.autoMode.classifier_unavailable': (vars) =>
+          `自动模式无法判断此操作是否安全${vars?.['detail'] ?? ''}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。`,
+      }),
   'approval.option.allowOnce': '允许一次',
   'approval.option.approvalScopes': '同意选项',
   'approval.option.allowOnceAndSwitchToDefault': '允许一次并切换到默认模式',
@@ -2480,9 +2505,9 @@ export const ZH: Messages = {
       } satisfies Messages)),
   'autofixPrWatches.title': 'PR 监视',
   'autofixPrWatches.description':
-    '查看绑定会话、Verify 和 Autofix 监听及近期 GitHub Channel 事件。监听不等于正在执行。',
+    '查看绑定会话、Verify 和 Autofix 监视及近期 GitHub Channel 事件。监视不等于正在执行。',
   'prLinks.bound': '已绑定',
-  'prLinks.verify': 'Verify 监听',
+  'prLinks.verify': 'Verify 监视',
   'prLinks.unknown': '未知',
   'prLinks.partial': '部分 PR 关联或 Channel 历史不可用。',
   'prLinks.threads': '未解决评审线程',
@@ -2503,6 +2528,7 @@ export const ZH: Messages = {
   'prLinks.state.paused': '已暂停',
   'prLinks.state.closed': '已关闭',
   'prLinks.state.merged': '已合并',
+  'prLinks.state.disabled': '已禁用',
   'autofixPrWatches.rowKind': '自动修复',
   'autofixPrWatches.empty':
     '还没有 /autofix-pr 监视。在会话里运行 /autofix-pr <PR> 即可开始。',
@@ -2520,10 +2546,10 @@ export const ZH: Messages = {
   'autofixPrWatches.phase.watching': '监视中',
   'autofixPrWatches.phase.idle': '最近没有检查',
   'autofixPrWatches.health.initializing': '首轮检查中',
-  'autofixPrWatches.health.watching': '正常看守',
+  'autofixPrWatches.health.watching': '正常监视',
   'autofixPrWatches.health.fixing': '修复中',
-  'autofixPrWatches.health.stalled': '看守中断',
-  'autofixPrWatches.health.degraded': '看守降级',
+  'autofixPrWatches.health.stalled': '监视中断',
+  'autofixPrWatches.health.degraded': '监视降级',
   'autofixPrWatches.health.needs_human': '需要人工处理',
   'autofixPrWatches.health.paused': '已暂停',
   'autofixPrWatches.health.completed': '已完成',
@@ -3240,6 +3266,11 @@ export const ZH: Messages = {
     `已选择的 ${v?.count ?? 0} 个对话及其聊天记录将被永久删除，此操作无法撤销。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '包含当前打开的对话，删除后将关闭该对话。',
+  'sidebar.deleteUnavailable': '不可删除',
+  'sidebar.deleteSkipped': '将跳过',
+  'sidebar.deleteNotDirect': '不直接删除',
+  'sidebar.deleteCascadeNote':
+    '本组中的子会话若在确认时处于空闲状态，仍可能随父会话一同删除。',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `另有 ${v?.count ?? 0} 个已选对话正在运行或无法删除，将自动跳过。`,
   'sidebar.unpin': '取消置顶',
@@ -3247,6 +3278,27 @@ export const ZH: Messages = {
   'sidebar.moveToWorkspace': '移动到 workspace…',
   'sidebar.moveToWorkspaceHint':
     '对话会在所选 workspace 中继续，工具也在那里运行；会话会离开当前 workspace 的分组。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sidebar.moveToWorkspaceWorktreeHint':
+          '同 Git 仓库间移动会连带迁移分支与本地改动到新 worktree；跨不同仓库时仅搬迁对话到目标根目录，有本地改动的源 worktree 会保留在原地。',
+        'sidebar.moveToWorkspaceSearchPlaceholder': '搜索 workspace…',
+        'sidebar.moveToWorkspaceNoMatches': '没有匹配的 workspace',
+        'sidebar.moveToWorkspaceBulkTitle': (v) =>
+          `移动 ${v?.count ?? 0} 个会话到 workspace…`,
+        'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+          `另有 ${v?.count ?? 0} 个已选会话正在运行或无法移动，将自动跳过。`,
+        'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+          `已移动 ${v?.moved ?? 0} 个会话，另有 ${v?.failed ?? 0} 个移动失败。`,
+        'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+          `源 worktree 已保留在 ${v?.path ?? ''}。`,
+        'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+          `已将分支与本地改动迁移到新 worktree；源 worktree 已保留在 ${v?.path ?? ''}。`,
+        'sidebar.bulkMove': '移动',
+        'sessionsOverview.bulkMoveHint': (v) =>
+          `将已选的 ${v?.count ?? 0} 个会话移动到其他 workspace`,
+      } satisfies Messages)),
   'sidebar.moveToWorkspaceFailed': '无法移动会话',
   'sidebar.moveRunningDisabled': '请等会话运行结束后再移动',
   'sidebar.groupFilter': '会话分组',
@@ -4855,6 +4907,7 @@ export const ZH: Messages = {
   'message.moreActions': '更多操作',
   ...MESSAGE_DELETION_MESSAGES_ZH,
   ...TURN_BOOKMARKS_MESSAGES_ZH,
+  ...REPLY_QUOTE_MESSAGES_ZH,
   'userMessage.editSubmit': '发送',
   'userMessage.editSending': '发送中…',
   'userMessage.editBusy': '请先等待当前轮次结束再编辑。',
@@ -5357,6 +5410,13 @@ export const ZH: Messages = {
   'channels.platform.configureNamed': (v) => `配置${v?.platform ?? '频道'}`,
   'channels.status.stopped': '已停止',
   'channels.status.starting': '启动中',
+  'channels.health.all': '全部',
+  'channels.health.filter': '按运行状态筛选',
+  'channels.health.inbound': '最近接收',
+  'channels.health.outbound': '最近发送',
+  'channels.health.poll': '最近轮询',
+  'channels.health.none': '暂无匹配的收发或轮询记录',
+  'channels.health.noneTruncated': '当前日志窗口内无匹配的收发或轮询记录',
   'channels.status.connected': '已连接',
   'channels.status.partial': '部分连接',
   'channels.status.error': '错误',
@@ -5382,14 +5442,15 @@ export const ZH: Messages = {
   'channels.action.start': '启动',
   'channels.action.stop': '停止',
   'channels.action.restart': '重启',
+  'channels.action.restartNamed': (v) => `重启${v?.name ?? '频道'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Qwen Code 启动时自动连接：${v?.name ?? '频道'}`,
   'channels.action.retry': '重试',
   'channels.action.edit': '编辑',
   'channels.action.editNamed': (v) => `编辑${v?.name ?? '频道'}`,
   'channels.action.moreNamed': (v) => `${v?.name ?? '频道'}的更多操作`,
   'channels.action.delete': '删除',
   'channels.action.deleteNamed': (v) => `删除${v?.name ?? '频道'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `让 ${v?.['name'] ?? ''} 随服务启动`,
   'channels.delete.title': (v) => `删除${v?.name ?? '频道'}？`,
   'channels.delete.description':
     '该频道将停止运行，并从当前工作区移除。此操作无法撤销。',
@@ -5941,6 +6002,7 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...PR_DISCUSSION_MESSAGES_ZH,
   ...SESSION_STACK_MESSAGES_ZH,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
@@ -5974,6 +6036,7 @@ export const ZH: Messages = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,
+  ...SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH,
   ...LIVE_COMMAND_MESSAGES['zh-CN'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
   ...NEW_SESSION_POLICY_MESSAGES_ZH,

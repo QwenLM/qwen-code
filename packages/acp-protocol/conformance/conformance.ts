@@ -6,7 +6,7 @@
 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import type { MethodName } from '../src/child/contract.js';
 import type { Actions, ChildUnderTest } from './child-under-test.js';
 import {
@@ -67,7 +67,12 @@ beforeAll(async () => {
   );
   await daemon.handshake;
 });
-beforeEach(() => daemon?.reset());
+beforeEach(async () => {
+  await daemon?.reset();
+});
+afterEach(async () => {
+  await daemon?.reset();
+});
 afterAll(async () => {
   startup.abort();
   await daemon?.stop();

@@ -681,7 +681,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'gitMode.worktreeBaseRefLabel': 'المرجع الأساسي',
   'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
   'gitMode.worktreeHint':
-    'اختياري — اترك المرجع فارغًا لاستخدام HEAD الحالي، واترك الفرع فارغًا للبقاء منفصلًا',
+    'اترك المرجع فارغًا للاختيار التلقائي أو أدخل HEAD لاستخدام الالتزام الحالي. اترك الفرع فارغًا للبقاء في وضع منفصل.',
   'gitMode.confirmWorktree': 'إنشاء worktree',
   'gitMode.resetToCurrent': 'إعادة التعيين إلى الفرع الحالي',
   'gitLog.title': 'السجل',
@@ -1043,6 +1043,24 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'approval.execQuestion': (v) => `السماح بتنفيذ: '${v?.['tool'] ?? ''}'؟`,
   'approval.changeQuestion': 'تطبيق هذا التغيير؟',
   'approval.launchAgentQuestion': 'تشغيل هذا الوكيل؟',
+  'approval.autoMode.external_read':
+    'تتطلب القراءة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'approval.autoMode.external_write':
+    'تتطلب الكتابة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'approval.autoMode.external_directory':
+    'يتطلب تنفيذ الأوامر خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'approval.autoMode.safety_check':
+    'تتطلب إعادة كتابة التزام Git موافقة يدوية في الوضع التلقائي.',
+  'approval.autoMode.classifier_blocked_retry':
+    'سبق أن حظر الوضع التلقائي هذا الإجراء نفسه. راجعه يدويًا.',
+  'approval.autoMode.consecutive_block': (vars) =>
+    `بلغ الوضع التلقائي الحد الأقصى لمرات الرفض المتتالية لهذا الإجراء${vars?.['detail'] ?? ''}. راجعه يدويًا.`,
+  'approval.autoMode.total_denial': (vars) =>
+    `بلغ الوضع التلقائي الحد الأقصى لمرات الرفض في هذه الجلسة${vars?.['detail'] ?? ''}. راجع الإجراء يدويًا.`,
+  'approval.autoMode.consecutive_unavailable':
+    'تعذّر على الوضع التلقائي تصنيف عدة إجراءات متتالية. راجع هذا الإجراء يدويًا.',
+  'approval.autoMode.classifier_unavailable': (vars) =>
+    `تعذّر على الوضع التلقائي تصنيف هذا الإجراء${vars?.['detail'] ?? ''}. راجعه يدويًا. نوصي بالتبديل إلى الوضع الافتراضي للمتابعة دون المصنّف.`,
   'approval.option.allowOnce': 'نعم، السماح مرة واحدة',
   'approval.option.allowOnceAndSwitchToDefault':
     'السماح مرة واحدة والتبديل إلى الوضع الافتراضي',
@@ -1997,6 +2015,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'prLinks.state.paused': 'متوقفة مؤقتًا',
   'prLinks.state.closed': 'مغلق',
   'prLinks.state.merged': 'مدمج',
+  'prLinks.state.disabled': 'معطّلة',
   'autofixPrWatches.rowKind': 'إصلاح تلقائي',
   'watchManagement.here': 'هذه الجلسة',
   'watchManagement.other': 'جلسة أخرى',
@@ -2748,8 +2767,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrStateMerged': 'مدمج',
   'sidebar.sessionPrStateClosed': 'مغلق',
   'sidebar.sessionPrConflict': 'تعارض دمج',
-  'sidebar.sessionPrCiFailed': 'فشل CI',
-  'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrCiFailed': 'الفحوصات فاشلة',
+  'sidebar.sessionPrCiFailedCount': (v) =>
+    `الفحوصات فاشلة (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
   'sidebar.sessionPrCiPending': 'الفحوصات معلقة',
   'sidebar.sessionPrRefresh': 'تحديث',
@@ -2943,10 +2963,37 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `سيتم حذف ${arPlural(v?.['count'], '0 جلسات', 'الجلسة المحددة', 'الجلستين المحددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} وسجل المحادثة نهائياً. لا يمكن التراجع عن هذا الإجراء.`,
   'sidebar.bulkDeleteIncludesCurrent':
     'يشمل المحادثة الحالية، وسيتم إغلاقها بعد الحذف.',
+  'sidebar.deleteUnavailable': 'لا يمكن الحذف',
+  'sidebar.deleteSkipped': 'سيتم التخطي',
+  'sidebar.deleteNotDirect': 'غير محددة للحذف المباشر',
+  'sidebar.deleteCascadeNote':
+    'قد تُحذف الجلسات الفرعية في هذه المجموعة مع الجلسة الأصلية إذا كانت خاملة عند التأكيد.',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة قيد التشغيل أو لا يمكن حذفها', 'جلستين قيد التشغيل أو لا يمكن حذفهما', `${v?.['count']} جلسات قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`)}.`,
   'sidebar.unpin': 'إلغاء التثبيت',
   'sidebar.sessionGroup': 'المجموعة',
+  'sidebar.moveToWorkspace': 'نقل إلى مساحة عمل…',
+  'sidebar.moveToWorkspaceHint':
+    'تستمر المحادثة في مساحة العمل المختارة وتعمل أدواتها هناك، وتغادر مجموعات مساحة العمل الحالية.',
+  'sidebar.moveToWorkspaceWorktreeHint':
+    'تنقل جلسات worktree الفرع والتغييرات المحلية عند مشاركة نفس مستودع Git؛ وبين المستودعات المختلفة تنتقل المحادثة فقط ويُحتفظ بـ worktree المصدر إذا احتوى على تغييرات.',
+  'sidebar.moveToWorkspaceSearchPlaceholder': 'تصفية مساحات العمل…',
+  'sidebar.moveToWorkspaceNoMatches': 'لا توجد مساحات عمل مطابقة',
+  'sidebar.moveToWorkspaceBulkTitle': (v) =>
+    `نقل ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة', 'جلستين', `${v?.['count']} جلسات`, `${v?.['count']} جلسة`, `${v?.['count']} جلسة`)} إلى مساحة عمل…`,
+  'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+    `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة محددة', 'جلستين محددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} لأنها قيد التشغيل أو لا يمكن نقلها.`,
+  'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+    `تم نقل ${v?.['moved'] ?? 0}؛ تعذّر نقل ${v?.['failed'] ?? 0}.`,
+  'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+    `تم الاحتفاظ بـ worktree المصدر في ${v?.['path'] ?? ''}.`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `تم نقل الفرع والتغييرات المحلية إلى worktree الجديد؛ تم الاحتفاظ بـ worktree المصدر في ${v?.['path'] ?? ''}.`,
+  'sidebar.bulkMove': 'نقل',
+  'sidebar.moveToWorkspaceFailed': 'تعذّر نقل الجلسة',
+  'sidebar.moveRunningDisabled': 'انتظر حتى تنتهي الجلسة قبل نقلها',
+  'sessionsOverview.bulkMoveHint': (v) =>
+    `نقل ${arPlural(v?.['count'], '0 جلسات محددة', 'جلسة واحدة محددة', 'جلستين محددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} إلى مساحة عمل أخرى`,
   'sidebar.groupFilter': 'مجموعة الجلسات',
   'sidebar.groupAll': 'الكل',
   'sidebar.groupPinned': 'المثبتة',
@@ -4357,6 +4404,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} خطوة`,
       `${v?.['count']} خطوة`,
     ),
+  'tasks.waitingForInput': 'بانتظار إجابتك',
   'tasks.pill.agent': (v) => `${v?.['count'] ?? 0} وكيل محلي`,
   'tasks.pill.agents': (v) => `${v?.['count'] ?? 0} وكلاء محليين`,
   'tasks.pill.monitor': (v) => `${v?.['count'] ?? 0} مراقب`,
@@ -4618,6 +4666,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تهيئة ${v?.['platform'] ?? 'القناة'}`,
   'channels.status.stopped': 'متوقفة',
   'channels.status.starting': 'قيد البدء',
+  'channels.health.all': 'الكل',
+  'channels.health.filter': 'تصفية حسب حالة التشغيل',
+  'channels.health.inbound': 'آخر استلام',
+  'channels.health.outbound': 'آخر إرسال',
+  'channels.health.poll': 'آخر استطلاع',
+  'channels.health.none':
+    'لا توجد سجلات مطابقة للاستلام أو الإرسال أو الاستطلاع',
+  'channels.health.noneTruncated':
+    'لا توجد سجلات مطابقة للاستلام أو الإرسال أو الاستطلاع في نافذة السجل الأخيرة',
   'channels.status.connected': 'متصلة',
   'channels.status.partial': 'متصلة جزئيًا',
   'channels.status.error': 'خطأ',
@@ -4645,6 +4702,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.action.start': 'بدء',
   'channels.action.stop': 'إيقاف',
   'channels.action.restart': 'إعادة تشغيل',
+  'channels.action.restartNamed': (v) =>
+    `إعادة تشغيل ${v?.['name'] ?? 'القناة'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `الاتصال عند بدء تشغيل Qwen Code: ${v?.['name'] ?? 'القناة'}`,
   'channels.action.retry': 'إعادة المحاولة',
   'channels.action.edit': 'تعديل',
   'channels.action.editNamed': (v) => `تعديل ${v?.['name'] ?? 'القناة'}`,
@@ -4652,8 +4713,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `المزيد من الإجراءات لـ ${v?.['name'] ?? 'القناة'}`,
   'channels.action.delete': 'حذف',
   'channels.action.deleteNamed': (v) => `حذف ${v?.['name'] ?? 'القناة'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `بدء ${v?.['name'] ?? ''} مع الخدمة`,
   'channels.delete.title': (v) => `حذف ${v?.['name'] ?? 'القناة'}؟`,
   'channels.delete.description':
     'سيتم إيقاف القناة وإزالتها من مساحة العمل هذه. لا يمكن التراجع عن هذا الإجراء.',
@@ -5388,6 +5447,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.install.editMcp': 'تعديل تكوين الاتصال',
   'managed.install.files': 'ملفات الحزمة',
   'managed.install.truncated': 'قائمة الملفات مقتطعة.',
+  'managed.install.workflowsNotRun':
+    'تحتوي هذه الحزمة على سير عمل لا يشغّله Managed Agent. لا تتأثر المكوّنات الأخرى.',
   'managed.install.review': 'مراجعة الحزمة',
   'managed.install.reviewed':
     'تم تحميل التحديد الحالي. أكّد التثبيت الأصلي مرة أخرى لتطبيق حزمته المحفوظة.',

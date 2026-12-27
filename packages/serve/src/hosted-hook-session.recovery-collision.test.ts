@@ -48,6 +48,11 @@ let reply: 'sent' | 'lost' | 'held';
 let cancelReply: 'settled' | 'running' | 'lost';
 /** Runs before the Broker answers a control. */
 let beforeAnswer: (kind: string) => void;
+/** What the next controls of a kind meet instead of the Worker. */
+type Fault = 'dropped' | 'silent' | { status: number; body: string };
+let faults: Record<string, Fault[]>;
+/** Whether the Turn goes on while the Hook runs. */
+let async: boolean;
 
 const result = {
   success: true,
@@ -70,7 +75,7 @@ function worker(operation: Record<string, string>): ManagedHookOperationView {
               hookId: 'before',
               eventName: HookEventName.PreToolUse,
               sequential: false,
-              async: false,
+              async,
               failClosed: true,
               onceKey: null,
               config: { type: 'command' },
@@ -115,6 +120,8 @@ beforeEach(async () => {
   reply = 'sent';
   cancelReply = 'settled';
   beforeAnswer = () => {};
+  faults = {};
+  async = false;
   root = await mkdtemp(path.join(tmpdir(), 'qwen-hosted-hooks-collision-'));
   const key = {
     tenantId: 'tenant',
@@ -183,6 +190,13 @@ beforeEach(async () => {
       );
       return;
     }
+    const fault = faults[kind]?.shift();
+    if (fault === 'dropped') res.destroy();
+    else if (typeof fault === 'object') {
+      res.statusCode = fault.status;
+      res.end(fault.body);
+    }
+    if (fault) return;
     if (
       kind === 'hook-cancel' &&
       cancelReply === 'lost' &&
@@ -490,11 +504,12 @@ it.each(['started', 'lost', 'resumed', 'reacquired'] as const)(
 it('waits for the Worker to stop a cancelled Hook during a Runtime recovery', async () => {
   started = 'running';
   cancelReply = 'running';
-  collisions = { 'hook-status': 1 };
   const cancel = new AbortController();
   beforeAnswer = (kind) => {
     if (kind === 'hook-execute') cancel.abort();
   };
+  // The status reads wait as long as before, although the cancel is confirmed.
+  holdClaim('hook-status', 150_000);
 
   await expect(
     hooks.fire(
@@ -505,7 +520,7 @@ it('waits for the Worker to stop a cancelled Hook during a Runtime recovery', as
     ),
   ).resolves.toMatchObject({ continue: false });
   expect(count(received, 'hook-cancel')).toBe(1);
-  expect(count(received, 'hook-status')).toBe(2);
+  expect(count(forwarded, 'hook-status')).toBe(1);
   expect(execution()).toMatchObject({ execution: 'settled', reason: null });
 });
 
@@ -556,6 +571,141 @@ it('gives up on a cancel that a recovery refuses to the last', async () => {
     state: 'recovery_blocked',
     execution: 'outcome_unknown',
   });
+});
+
+const rejection = (status: number, code: string): Fault => ({
+  status,
+  body: JSON.stringify({ error: 'failed', code, retryable: status === 503 }),
+});
+
+it.each<[string, Fault]>([
+  ['a broken connection', 'dropped'],
+  ['no reply', 'silent'],
+  ['the error page of a proxy', { status: 502, body: '<html></html>' }],
+  ['a Broker error', rejection(500, 'runtime_broker_internal_error')],
+  ['an unreachable Worker', rejection(503, 'managed_runtime_unavailable')],
+])('reads the status of a running Hook again after %s', async (_, fault) => {
+  started = 'running';
+  faults = { 'hook-status': [fault, fault] };
+  if (fault === 'silent') {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      timeout(Math.min(ms, 200)),
+    );
+  }
+
+  const output = await hooks.fire(
+    HookEventName.PreToolUse,
+    'call',
+    { tool_name: 'read_file' },
+    new AbortController().signal,
+  );
+
+  expect(output?.hookSpecificOutput?.['additionalContext']).toBe('checked');
+  expect(count(received, 'hook-status')).toBe(3);
+  expect(count(forwarded, 'hook-execute')).toBe(1);
+  expect(execution()).toMatchObject({ state: 'settled', reason: null });
+});
+
+it('stops asking for a Hook once the Broker gives a definite answer', async () => {
+  started = 'running';
+  faults = {
+    'hook-status': ['dropped', rejection(409, 'runtime_admission_closed')],
+  };
+
+  await expect(
+    hooks.fire(
+      HookEventName.PreToolUse,
+      'call',
+      { tool_name: 'read_file' },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow('requires reconciliation');
+  expect(count(received, 'hook-status')).toBe(2);
+  expect(execution()).toMatchObject({
+    state: 'recovery_blocked',
+    execution: 'outcome_unknown',
+  });
+});
+
+it.each([
+  // Two outages of 150 s, with an answer in between.
+  { answered: [4, 8], settles: true, reads: 9 },
+  // One that does not end.
+  { answered: [], settles: false, reads: 4 },
+])(
+  'waits 180 seconds for a Hook that nobody answers for ($reads reads)',
+  async ({ answered, settles, reads }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    started = 'running';
+    cancelReply = 'lost';
+    beforeAnswer = (kind) => {
+      if (kind !== 'hook-status') return;
+      const read = count(received, kind);
+      if (settles && read === reads) forwarded.push('hook-cancel');
+      else if (!answered.includes(read)) {
+        faults = { [kind]: ['dropped'] };
+        vi.setSystemTime(Date.now() + 50_000);
+      }
+    };
+
+    const outcome = await hooks
+      .fire(
+        HookEventName.PreToolUse,
+        'call',
+        { tool_name: 'read_file' },
+        new AbortController().signal,
+      )
+      .then(
+        () => true,
+        () => false,
+      );
+
+    expect(outcome).toBe(settles);
+    expect(count(received, 'hook-status')).toBe(reads);
+    expect(execution().execution).toBe(settles ? 'settled' : 'outcome_unknown');
+  },
+);
+
+it('sends a cancel again when neither it nor the status read gets an answer', async () => {
+  started = 'running';
+  faults = { 'hook-cancel': ['dropped'], 'hook-status': ['dropped'] };
+  const cancel = new AbortController();
+  beforeAnswer = (kind) => {
+    if (kind === 'hook-execute') cancel.abort();
+  };
+
+  await expect(
+    hooks.fire(
+      HookEventName.PreToolUse,
+      'call',
+      { tool_name: 'read_file' },
+      cancel.signal,
+    ),
+  ).resolves.toMatchObject({ continue: false });
+  expect(count(forwarded, 'hook-cancel')).toBe(1);
+  expect(execution()).toMatchObject({ execution: 'settled', reason: null });
+});
+
+it('lets the Turn go on beside an async Hook found running after an outage', async () => {
+  async = true;
+  started = 'running';
+  reply = 'lost';
+  // Keeps the Hook running until it is cancelled.
+  cancelReply = 'lost';
+  faults = { 'hook-status': ['dropped'] };
+
+  await hooks.fire(
+    HookEventName.PreToolUse,
+    'call',
+    { tool_name: 'read_file' },
+    new AbortController().signal,
+  );
+
+  expect(count(received, 'hook-status')).toBeGreaterThan(1);
+  expect(execution().execution).not.toBe('settled');
+  await hooks.drain();
+  expect(execution()).toMatchObject({ execution: 'settled', reason: null });
 });
 
 it.each([
@@ -610,20 +760,143 @@ it.each([
   },
 );
 
-it('gives up on a Hook that a recovery refuses to the last', async () => {
-  holdClaim('hook-execute', 600_000);
+it.each([
+  { kind: 'hook-execute', before: [] },
+  { kind: 'hook-status', before: ['hook-execute'] },
+])(
+  'gives up on a Hook whose $kind a recovery refuses to the last',
+  async ({ kind, before }) => {
+    reply = 'lost';
+    holdClaim(kind, 600_000);
+
+    await expect(
+      hooks.fire(
+        HookEventName.PreToolUse,
+        'call',
+        { tool_name: 'read_file' },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('requires reconciliation');
+    // Each refusal takes a minute, so these fill the 180 seconds once.
+    expect(received.filter((entry) => entry !== 'hook-catalog')).toEqual([
+      ...before,
+      kind,
+      kind,
+      kind,
+    ]);
+    expect(execution()).toMatchObject({
+      state: 'recovery_blocked',
+      execution: 'outcome_unknown',
+    });
+  },
+);
+
+it.each([
+  { lossAt: 181_000, settles: true, reads: 8 },
+  { lossAt: 354_000, settles: true, reads: 8 },
+  { lossAt: 355_000, settles: false, reads: 7 },
+])(
+  'gives status reads a fresh 180 s window after cancel answers running (loss at $lossAt ms)',
+  async ({ lossAt, settles, reads }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now();
+    started = 'running';
+    cancelReply = 'running';
+    const cancel = new AbortController();
+    beforeAnswer = (kind) => {
+      if (kind === 'hook-status') {
+        const read = count(received, kind);
+        if (read <= 7) {
+          vi.setSystemTime(start + (read <= 6 ? read * 28_000 : lossAt));
+          if (read === 6) cancel.abort();
+          faults = {
+            'hook-status': [{ status: 502, body: '<html>bad gateway</html>' }],
+          };
+        } else {
+          vi.setSystemTime(start + lossAt + 1_000);
+        }
+      } else if (kind === 'hook-cancel') {
+        vi.setSystemTime(start + 175_000);
+      }
+    };
+
+    const outcome = await hooks
+      .fire(
+        HookEventName.PreToolUse,
+        'call',
+        { tool_name: 'read_file' },
+        cancel.signal,
+      )
+      .then(
+        (output) => output?.continue === false,
+        () => false,
+      );
+
+    expect(outcome).toBe(settles);
+    expect(count(forwarded, 'hook-execute')).toBe(1);
+    expect(count(received, 'hook-cancel')).toBe(1);
+    expect(count(forwarded, 'hook-cancel')).toBe(1);
+    expect(count(received, 'hook-status')).toBe(reads);
+    expect(execution()).toMatchObject(
+      settles
+        ? { execution: 'settled', reason: null }
+        : { state: 'recovery_blocked', execution: 'outcome_unknown' },
+    );
+  },
+);
+
+it('keeps the 660 s overall deadline after cancel answers running', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const start = Date.now();
+  started = 'running';
+  cancelReply = 'running';
+  const cancel = new AbortController();
+  beforeAnswer = (kind) => {
+    if (kind === 'hook-execute') cancel.abort();
+    else if (kind === 'hook-cancel') vi.setSystemTime(start + 650_000);
+    else if (kind === 'hook-status') {
+      vi.setSystemTime(start + 660_000);
+      faults = {
+        'hook-status': [{ status: 502, body: '<html>bad gateway</html>' }],
+      };
+    }
+  };
 
   await expect(
     hooks.fire(
       HookEventName.PreToolUse,
       'call',
       { tool_name: 'read_file' },
-      new AbortController().signal,
+      cancel.signal,
     ),
   ).rejects.toThrow('requires reconciliation');
-  expect(received.filter((kind) => kind !== 'hook-catalog')).toEqual(
-    Array(received.length - 1).fill('hook-execute'),
-  );
+  expect(count(forwarded, 'hook-execute')).toBe(1);
+  expect(count(received, 'hook-cancel')).toBe(1);
+  expect(count(received, 'hook-status')).toBe(1);
+  expect(execution()).toMatchObject({
+    state: 'recovery_blocked',
+    execution: 'outcome_unknown',
+  });
+});
+
+it('stops at once when a cancel gets a definite Broker rejection', async () => {
+  started = 'running';
+  faults = { 'hook-cancel': [rejection(409, 'runtime_admission_closed')] };
+  const cancel = new AbortController();
+  beforeAnswer = (kind) => {
+    if (kind === 'hook-execute') cancel.abort();
+  };
+
+  await expect(
+    hooks.fire(
+      HookEventName.PreToolUse,
+      'call',
+      { tool_name: 'read_file' },
+      cancel.signal,
+    ),
+  ).rejects.toThrow('requires reconciliation');
+  expect(count(received, 'hook-cancel')).toBe(1);
+  expect(count(received, 'hook-status')).toBe(0);
   expect(execution()).toMatchObject({
     state: 'recovery_blocked',
     execution: 'outcome_unknown',

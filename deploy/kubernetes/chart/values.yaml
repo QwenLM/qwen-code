@@ -1,6 +1,15 @@
 server:
   image: ''
   replicas: 1
+  # Let a Turn that waits for an approval or an answer leave its Harness Pod
+  # until the user responds; see the README.
+  actionParking: false
+  # Seconds an approval or a question waits for the user before it expires.
+  # Empty keeps the server default of 600; see the README.
+  approvalTimeoutSeconds: ''
+  # Seconds a Turn may take in all, time spent waiting for the user included.
+  # Empty keeps the server default of 1800; see the README.
+  turnDeadlineSeconds: ''
   resources:
     requests:
       cpu: '250m'

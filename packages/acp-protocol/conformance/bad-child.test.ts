@@ -33,6 +33,8 @@ async function runCases(
   env: Record<string, string>,
   testNamePattern?: string,
 ): Promise<{
+  exitCode: number;
+  output: string;
   scenarios: Case[];
   methods: Case[];
 }> {
@@ -42,7 +44,10 @@ async function runCases(
   const inherited = Object.entries(process.env).filter(
     ([name]) => !name.startsWith('VITEST'),
   );
-  const output = await new Promise<string>((resolve) =>
+  const { exitCode, output } = await new Promise<{
+    exitCode: number;
+    output: string;
+  }>((resolve) =>
     // Vitest exits with 1 when a case fails, which is the point here.
     execFile(
       process.execPath,
@@ -65,7 +70,16 @@ async function runCases(
           ...env,
         },
       },
-      (_error, stdout, stderr) => resolve(stdout + stderr),
+      (error, stdout, stderr) =>
+        resolve({
+          exitCode:
+            error === null
+              ? 0
+              : typeof error.code === 'number'
+                ? error.code
+                : 1,
+          output: stdout + stderr,
+        }),
     ),
   );
   const { testResults } = JSON.parse(
@@ -79,6 +93,8 @@ async function runCases(
   ).toEqual([]);
   const cases = testResults.flatMap(({ assertionResults }) => assertionResults);
   return {
+    exitCode,
+    output,
     scenarios: cases.filter(({ title }) => title.startsWith(SCENARIO)),
     methods: cases.filter(({ title }) => !title.startsWith(SCENARIO)),
   };
@@ -149,7 +165,7 @@ const plain = (names: string[]) =>
 it(
   'passes what the child lists as unsupported and does not have',
   async () => {
-    const { scenarios, methods } = await runCases({
+    const { exitCode, output, scenarios, methods } = await runCases({
       BAD_CHILD_ANSWER: 'not-found',
       BAD_CHILD_ADMITS: 'everything',
       BAD_CHILD_DECLINES: '1',
@@ -157,6 +173,7 @@ it(
       BAD_CHILD_LAST_PROMPT: 'request',
     });
     expect(titles([...scenarios, ...methods], 'failed')).toEqual([]);
+    expect(exitCode, output).toBe(0);
   },
   TIMEOUT_MS,
 );

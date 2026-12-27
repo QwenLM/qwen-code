@@ -30,7 +30,8 @@ final class HarnessSdkValues {
                     new HarnessRuntimeRecovery.Execution(execution.getFunctionCallId(), execution.getToolName(),
                         execution.getExecutionCallId(), execution.getRuntimeSessionId(), execution.getProgressCursor(),
                         execution.getOutcome(), execution.getStatus())).toList(),
-                value.hasUnknownOutcome(), value.isContinuationReady(), value.isCancellationReady());
+                value.hasUnknownOutcome(), value.isContinuationReady(), value.isCancellationReady(),
+                value.getSavedReplySequence());
     }
 
     static Throwable failure(Throwable error) {

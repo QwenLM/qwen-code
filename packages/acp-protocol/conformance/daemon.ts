@@ -136,17 +136,6 @@ export async function startDaemon(
       resolve();
     });
   });
-  const stop = async (): Promise<void> => {
-    const { pid } = childProcess;
-    try {
-      // The group takes the child's own children with it.
-      if (pid) process.kill(ownGroup ? -pid : pid, 'SIGKILL');
-    } catch {
-      // Already gone.
-    }
-    await closed;
-  };
-
   const waitMs = child.waitMs ?? DEFAULT_WAIT_MS;
   let received: Received[] = [];
   let nextSequence = 0;
@@ -157,6 +146,8 @@ export async function startDaemon(
   const record = (kind: MessageKind, method: string, params: Params): void => {
     received.push({ kind, method, params, sequence: nextSequence++ });
   };
+  /** Unsettled prompts that still need cancel/cleanup on reset or stop. */
+  const inFlightPrompts = new Map<Promise<PromptResponse>, string>();
 
   const connection = new ClientSideConnection(
     () => ({
@@ -183,6 +174,67 @@ export async function startDaemon(
       Readable.toWeb(childProcess.stdout) as ReadableStream<Uint8Array>,
     ),
   );
+
+  const canSendCancel = (): boolean =>
+    !connection.signal.aborted &&
+    childProcess.exitCode === null &&
+    childProcess.signalCode === null;
+
+  const waitForSettled = async (
+    promises: ReadonlyArray<Promise<unknown>>,
+    timeoutMs: number,
+  ): Promise<void> => {
+    const timer = new AbortController();
+    try {
+      await Promise.race([
+        Promise.allSettled(promises),
+        setTimeout(timeoutMs, undefined, { signal: timer.signal }).catch(
+          () => {},
+        ),
+      ]);
+    } finally {
+      timer.abort();
+    }
+  };
+
+  const cancelWaitMs = child.waitMs ?? DEFAULT_WAIT_MS;
+
+  const cancelInFlight = async (): Promise<
+    Array<readonly [Promise<PromptResponse>, string]>
+  > => {
+    const inflight = [...inFlightPrompts.entries()];
+    if (inflight.length === 0) return inflight;
+    const sessions = new Set<string>();
+    for (const [pending, sessionId] of inflight) {
+      void pending.catch(() => {});
+      sessions.add(sessionId);
+    }
+    if (canSendCancel()) {
+      await waitForSettled(
+        [...sessions].map((sessionId) => connection.cancel({ sessionId })),
+        cancelWaitMs,
+      );
+    }
+    return inflight;
+  };
+
+  const stop = async (): Promise<void> => {
+    const inflight = await cancelInFlight();
+    const { pid } = childProcess;
+    try {
+      // The group takes the child's own children with it.
+      if (pid) process.kill(ownGroup ? -pid : pid, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+    await closed;
+    if (inflight.length > 0) {
+      await waitForSettled(
+        inflight.map(([pending]) => pending),
+        1_000,
+      );
+    }
+  };
 
   const childExited = (cause: unknown) =>
     new Error(`the child exited; its stderr ends with:\n${stderr}`, { cause });
@@ -246,7 +298,14 @@ export async function startDaemon(
     stop,
 
     /** Forgets what earlier cases received and how they answered. */
-    reset(): void {
+    async reset(): Promise<void> {
+      const inflight = await cancelInFlight();
+      if (inflight.length > 0) {
+        await waitForSettled(
+          inflight.map(([pending]) => pending),
+          cancelWaitMs,
+        );
+      }
       received = [];
       updates = [];
       answers = new Map(DEFAULT_ANSWERS);
@@ -270,18 +329,30 @@ export async function startDaemon(
       text: string,
       promptId: string = randomUUID(),
     ): Promise<PromptResponse> {
-      const response = settled(
-        connection.prompt({
-          sessionId,
-          prompt: [{ type: 'text', text }],
-          _meta: {
-            [INVOCATION_CONTEXT_META_KEY]: { version: 1, sessionId, promptId },
-          },
-        }),
-      );
-      // A case can fail before it awaits this.
-      response.catch(() => {});
-      return response;
+      const tracked: { promise?: Promise<PromptResponse> } = {};
+      const pending = (async () => {
+        try {
+          return await settled(
+            connection.prompt({
+              sessionId,
+              prompt: [{ type: 'text', text }],
+              _meta: {
+                [INVOCATION_CONTEXT_META_KEY]: {
+                  version: 1,
+                  sessionId,
+                  promptId,
+                },
+              },
+            }),
+          );
+        } finally {
+          if (tracked.promise) inFlightPrompts.delete(tracked.promise);
+        }
+      })();
+      tracked.promise = pending;
+      inFlightPrompts.set(pending, sessionId);
+      pending.catch(() => {});
+      return pending;
     },
 
     cancel: (sessionId: string): Promise<void> =>
