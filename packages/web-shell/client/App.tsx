@@ -95,6 +95,12 @@ import {
   usePrSuggestionFillHost,
   useStatusTail,
 } from './components/status-actions/StatusTail';
+import {
+  buildPrSuggestionPrecompressInput,
+  createWorkspaceConflictPreflightFetcher,
+  hasModelSwitchSinceLastTurn,
+} from './components/status-actions/pr-suggestion-runtime';
+import { createPrSubmit } from './components/status-actions/pr-suggestion-submit';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
@@ -373,7 +379,7 @@ import {
   buildComposerCompressionStripProps,
   hasComposerSubmissionAttachments,
 } from './components/composer/composer-compression-strip-policy';
-import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
+import { useSessionRecovery } from './components/SessionRecoveryBanner';
 import { withModelRetry } from './components/TurnModelSwitch';
 import { buildRecoveryModels } from './components/recoveryModels';
 import { SessionLimitBanner } from './components/SessionLimitBanner';
@@ -415,9 +421,10 @@ import {
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
 import {
-  SessionPrHeaderStatus,
+  renderSessionPrHeaderStatus,
   useHeaderPrSession,
 } from './components/SessionPrHeaderStatus';
+import { PrDiscussionProvider } from './components/pr/PrDiscussionContext';
 import {
   PrConsoleOpenerContext,
   type PrConsoleOpenRequest,
@@ -1914,7 +1921,6 @@ function getStandaloneRecoverySessionId(
 type PendingReasoningIntent = {
   modelId: string;
   value: ReasoningSelection;
-  fromToggle?: true;
 };
 
 const emptyComposerApi: WebShellComposerApi = {
@@ -13495,26 +13501,9 @@ export function App({
   connectionRef.current = connection;
   const selectWelcomeModel = useCallback(
     (modelId: string) => {
-      const models = connectionRef.current.models;
-      const reasoningIntent = pendingReasoningIntentRef.current;
-      const sourceReasoningIntent =
-        reasoningIntent?.modelId === currentModelRef.current
-          ? reasoningIntent
-          : undefined;
-      const reasoningPreview = models?.find(
-        (model) => model.id === modelId,
-      )?.reasoningPreview;
-      const keepReasoningIntent =
-        sourceReasoningIntent &&
-        reasoningPreview &&
-        reasoningPreviewSupports(reasoningPreview, sourceReasoningIntent.value);
-      setPendingReasoningIntent(
-        sourceReasoningIntent?.fromToggle && modelId !== currentModelRef.current
-          ? undefined
-          : sourceReasoningIntent && keepReasoningIntent
-            ? { ...sourceReasoningIntent, modelId }
-            : undefined,
-      );
+      if (modelId !== currentModelRef.current) {
+        setPendingReasoningIntent(undefined);
+      }
       setPendingModel(modelId);
       explicitWelcomeSelection.current = modelId;
     },
@@ -14038,6 +14027,8 @@ export function App({
                 'session_startup_config',
               ),
             reasoningEffort: policyDecision.effectiveReasoningEffort,
+            persistWelcomeReasoning:
+              reasoningEffort !== undefined && !subscriptionDraftModel,
             modeId,
             planMode,
             workspaceCwd: targetWorkspaceCwd,
@@ -16305,6 +16296,7 @@ export function App({
             }
           }
         })();
+        lastSubmitDeferredRef.current = true;
         return false;
       }
       return enqueuePreparedPrompt(
@@ -23032,6 +23024,7 @@ export function App({
     ],
   );
 
+  const lastSubmitDeferredRef = useRef(false);
   const handleSubmit = useCallback(
     (
       submittedText: string,
@@ -23362,6 +23355,7 @@ export function App({
         if (!clearComposerOnPromptStart)
           markPastedImagesSubmitted(promptImages);
         void attempt().finally(releaseUnusedImages);
+        lastSubmitDeferredRef.current = clearComposerOnPromptStart;
         return clearComposerOnPromptStart ? false : true;
       };
       if (text.startsWith('/')) {
@@ -25991,7 +25985,7 @@ export function App({
       const model = connectionRef.current.currentModel;
       try {
         await sessionActions.setReasoningEffort(value, {
-          persistIfUnset:
+          persistModelPreference:
             connectionRef.current.sessionContext?.kind !== 'standalone',
         });
         const applied =
@@ -26012,7 +26006,7 @@ export function App({
   );
 
   const handleWelcomeReasoningEffort = useCallback(
-    (value: ReasoningSelection, source?: 'toggle') => {
+    (value: ReasoningSelection) => {
       const activeConnection = connectionRef.current;
       if (
         sessionWriteBlockedRef.current ||
@@ -26026,13 +26020,7 @@ export function App({
         (model) => model.id === modelId,
       )?.reasoningPreview;
       if (!preview || !reasoningPreviewSupports(preview, value)) return false;
-      setPendingReasoningIntent({
-        modelId,
-        value,
-        ...(value !== 'none' && source === 'toggle'
-          ? { fromToggle: true }
-          : {}),
-      });
+      setPendingReasoningIntent({ modelId, value });
       return true;
     },
     [setPendingReasoningIntent],
@@ -27093,6 +27081,16 @@ export function App({
     recoveryLock,
     () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
   );
+  const sessionRecovery = useSessionRecovery({
+    t,
+    recoveryModels,
+    recoveryLock,
+    blocked:
+      isDisabled ||
+      isStartingNewSessionSuggestion ||
+      interactionBlocked ||
+      sessionHasActivePrompt,
+  });
   const {
     activeSession: activeHeaderPrSession,
     headerSession: headerPrSession,
@@ -27114,6 +27112,10 @@ export function App({
   const fillFollowup = useFillFollowup(
     editorRef,
     effectiveComposerCollapsed ? expandMobileComposerIfCollapsed : undefined,
+  );
+  const conflictPreflightFetcher = useMemo(
+    () => createWorkspaceConflictPreflightFetcher(workspaceClientRef),
+    [],
   );
   const { leadingTail, intents, prBar, prDetails, hasStatusActions } =
     useStatusTail({
@@ -27142,9 +27144,26 @@ export function App({
               preparing:
                 isPreparingPrompt && connected && !sessionHasActivePrompt,
               fill: fillFollowup,
-              submit: (prompt, commit) =>
-                editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
+              submit: createPrSubmit(lastSubmitDeferredRef, editorRef),
+              submitBlocked: composerSubmitBlocked,
               clear: clearFollowup,
+              preflightConflict: conflictPreflightFetcher,
+              precompress: buildPrSuggestionPrecompressInput({
+                clientRef: workspaceClientRef,
+                sessionId: connection.sessionId,
+                workspaceCwd: activeWorkspaceCwd,
+                sessionIdle: !sessionHasActivePrompt,
+                tokenCount: connection.tokenCount,
+                contextWindow: connection.contextWindow,
+                modelSwitchedSinceLastTurn: hasModelSwitchSinceLastTurn(
+                  store.getSnapshot().blocks,
+                ),
+                settings:
+                  mainVoiceTarget?.route === 'legacy-primary' &&
+                  !workspaceSettingsState.error
+                    ? workspaceSettingsState.status
+                    : qualifiedWorkspaceSettings,
+              }),
             },
       leading: sessionAgentTail,
       blocked: tailDisabled || !connected || sessionHasActivePrompt,
@@ -28804,6 +28823,14 @@ export function App({
           <ImageProxyContext.Provider value={imageProxyConfig}>
           <ModelChannelsEnabledContext.Provider value={showModelChannels}>
           <ModelHealthEnabledContext.Provider value={showModelHealth}>
+          <PrDiscussionProvider
+            workspaces={ordinaryWorkspaces}
+            lockedWorkspaceCwd={lockedWorkspaceCwd}
+            activeSessionId={connection.sessionId}
+            activeSession={currentSessionSummary}
+            canPrefillActiveSession={Boolean(mainView === 'chat' && !isDisabled && activeWorkspaceTrusted)}
+            onPrefillPrompt={handleReturnToEditor}
+          >
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
@@ -29995,21 +30022,26 @@ export function App({
                         ) : null
                       }
                       secondaryContent={
-                        !compactShell && activeHeaderPrSession ? (
-                          <SessionPrHeaderStatus
-                            key={activeHeaderPrSession.sessionId}
-                            session={activeHeaderPrSession}
-                            label={headerPrLabel}
-                            compact={false}
-                            standalone={connection.sessionContext?.kind === 'standalone'}
-                            capabilityFeatures={connection.capabilities?.features}
-                            hidePrSummary={!headerPrSession}
-                            onOpen={refreshCurrentSessionStatus}
-                            onRefreshPr={headerPrRefreshAction}
-                            prDetails={prDetails}
-                            onSendSyncFollowUp={sendStackSyncFollowUp}
-                          />
-                        ) : undefined
+                        compactShell
+                          ? undefined
+                          : renderSessionPrHeaderStatus(
+                              activeHeaderPrSession,
+                              headerPrLabel,
+                              false,
+                              refreshCurrentSessionStatus,
+                              undefined,
+                              {
+                                hidePrSummary: !headerPrSession,
+                                standalone:
+                                  connection.sessionContext?.kind ===
+                                  'standalone',
+                                capabilityFeatures:
+                                  connection.capabilities?.features,
+                                onRefreshPr: headerPrRefreshAction,
+                                prDetails,
+                                onSendSyncFollowUp: sendStackSyncFollowUp,
+                              },
+                            )
                       }
                       parentSession={headerParentSession}
                       stackEntry={renderSessionStackHeaderEntry(
@@ -30117,19 +30149,23 @@ export function App({
                       renderLeadingAction={
                         compactShell && headerPrSession
                           ? (actionClassName) => (
-                                  <SessionPrHeaderStatus
-                                    key={headerPrSession.sessionId}
-                                    session={headerPrSession}
-                                    label={headerPrLabel}
-                                    compact
-                                    standalone={connection.sessionContext?.kind === 'standalone'}
-                                    capabilityFeatures={connection.capabilities?.features}
-                                    actionClassName={actionClassName}
-                                    onOpen={refreshCurrentSessionStatus}
-                                    onRefreshPr={headerPrRefreshAction}
-                                    prDetails={prDetails}
-                                    onSendSyncFollowUp={sendStackSyncFollowUp}
-                                  />
+                              renderSessionPrHeaderStatus(
+                                headerPrSession,
+                                headerPrLabel,
+                                true,
+                                refreshCurrentSessionStatus,
+                                actionClassName,
+                                {
+                                  standalone:
+                                    connection.sessionContext?.kind ===
+                                    'standalone',
+                                  capabilityFeatures:
+                                    connection.capabilities?.features,
+                                  onRefreshPr: headerPrRefreshAction,
+                                  prDetails,
+                                  onSendSyncFollowUp: sendStackSyncFollowUp,
+                                },
+                              )
                             )
                           : undefined
                       }
@@ -31784,16 +31820,7 @@ export function App({
                             onStopAll={stopAllSessionAgents}
                           />
                         )}
-                        <SessionRecoveryBanner
-                          recoveryModels={recoveryModels}
-                          recoveryLock={recoveryLock}
-                          blocked={
-                            isDisabled ||
-                            isStartingNewSessionSuggestion ||
-                            interactionBlocked ||
-                            sessionHasActivePrompt
-                          }
-                        />
+                        {sessionRecovery?.banner}
                         {sessionLimitReached && workspaceContextActive && (
                           <SessionLimitBanner
                             onRelease={() => setShowReleaseDialog(true)}
@@ -31822,6 +31849,7 @@ export function App({
                             ? slashPolicy.resolveSlashCommand
                             : undefined,
                           addMenuScopeKey: composerMenuScopeKey,
+                          continueAction: sessionRecovery?.continueAction,
                           continuationDraft,
                           liveVoicePortalContainer:
                             collapsedComposerVoice.liveVoicePortalContainer,
@@ -32461,6 +32489,7 @@ export function App({
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
+        </PrDiscussionProvider>
         </ModelHealthEnabledContext.Provider>
         </ModelChannelsEnabledContext.Provider>
         </ImageProxyContext.Provider>
