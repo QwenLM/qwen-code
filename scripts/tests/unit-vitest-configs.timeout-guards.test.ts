@@ -114,27 +114,39 @@ describe('vitest timeout guard scanner', () => {
   });
 });
 
+function flatClampViolations(src: string, filePath: string): string[] {
+  return findSetConfigTimeoutOverrides(src, filePath, [
+    'testTimeout',
+    'hookTimeout',
+  ])
+    .filter(
+      (match) =>
+        match.literalMs !== null &&
+        match.literalMs > 0 &&
+        match.literalMs < 60_000,
+    )
+    .map((match) => `${filePath}:${match.line} (${match.literalMs}ms)`);
+}
+
 describe('core and cli suites do not clamp below the 60s slow-host ceiling', () => {
+  it('flags a flat hookTimeout clamp through the same scan the repo loop uses', () => {
+    expect(
+      flatClampViolations(
+        'vi.setConfig({ hookTimeout: 15_000, testTimeout: 60_000 });',
+        'packages/core/src/fixture.test.ts',
+      ),
+    ).toEqual(['packages/core/src/fixture.test.ts:1 (15000ms)']);
+  });
+
   it('forbids flat literal setConfig testTimeout or hookTimeout values under 60_000 in packages/core and packages/cli', () => {
     const violations: string[] = [];
     for (const root of ['packages/core/src', 'packages/cli/src']) {
       for (const filePath of collectTestFiles(join(REPO_ROOT, root))) {
         const src = readFileSync(filePath, 'utf8');
         if (!/testTimeout|hookTimeout/.test(src)) continue;
-        for (const match of findSetConfigTimeoutOverrides(src, filePath, [
-          'testTimeout',
-          'hookTimeout',
-        ])) {
-          if (
-            match.literalMs !== null &&
-            match.literalMs > 0 &&
-            match.literalMs < 60_000
-          ) {
-            violations.push(
-              `${relative(REPO_ROOT, filePath)}:${match.line} (${match.literalMs}ms)`,
-            );
-          }
-        }
+        violations.push(
+          ...flatClampViolations(src, relative(REPO_ROOT, filePath)),
+        );
       }
     }
     expect(
