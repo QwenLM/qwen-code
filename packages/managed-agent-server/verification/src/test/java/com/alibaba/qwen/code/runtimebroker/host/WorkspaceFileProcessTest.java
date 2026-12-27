@@ -5,13 +5,16 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -22,6 +25,29 @@ import static org.mockito.Mockito.times;
 class WorkspaceFileProcessTest {
     @TempDir
     Path temp;
+
+    @Test
+    void boundsLocalGitAndRejectsLegacyWorkers() throws Exception {
+        Path entry = temp.resolve("git.mjs");
+        var process = new WorkspaceFileProcess();
+        Map<String, Object> request = Map.of("git", Map.of("protocolVersion", 1, "operation", "status"));
+        Files.writeString(entry, "console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceGitHub:1}}));");
+        assertThatThrownBy(() -> process.readGit("node", entry.toString(), request)).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+        Files.writeString(entry, """
+                if(process.argv.includes('--help')) console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceGit:1}}));
+                else { for await(const bytes of process.stdin) {} console.log('x'.repeat(2097152)); }
+                """);
+        assertThatThrownBy(() -> process.readGit("node", entry.toString(), request)).isInstanceOf(RuntimeBrokerException.class);
+        try (var runner = mockStatic(HostCommandRunner.class)) {
+            runner.when(() -> HostCommandRunner.probe(any(), any())).thenReturn(new HostCommandRunner.Result(0,
+                    JsonCodec.encode(Map.of("protocolVersion", 1, "capabilities", Map.of("workspaceGit", 1)))));
+            runner.when(() -> HostCommandRunner.run(List.of("node", "entry", "managed-runtime-bootstrap"), JsonCodec.encode(request),
+                    Duration.ofSeconds(30), 2097152)).thenThrow(new RuntimeBrokerException(503, "timeout", "Timed out", true));
+            assertThatThrownBy(() -> process.readGit("node", "entry", request)).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("timeout"));
+        }
+    }
 
     @Test
     void refusesLegacyHelpWithoutEverExecutingTheRequestedOperation() throws Exception {
@@ -245,6 +271,53 @@ class WorkspaceFileProcessTest {
     }
 
     @Test
+    void conflictingGitCapabilitiesDoNotAuthorizeDispatch() {
+        String help = """
+                {"protocolVersion":1,"capabilities":{"workspaceGit":0,"workspaceGit":1}}
+                """;
+        var probe = new HostCommandRunner.Result(0, help.getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> WorkspaceFileProcess.requireCapability(probe, "workspaceGit"))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+    }
+
+    @Test
+    void gitRequiresOneStrictJsonObjectWithUniqueKeys() {
+        String valid = """
+                {"protocolVersion":1,"ok":true,"result":{"git":{"operation":"log"}}}
+                """;
+        assertThat(WorkspaceFileProcess.gitResult(new HostCommandRunner.Result(0, valid.getBytes(StandardCharsets.UTF_8))))
+                .containsEntry("git", Map.of("operation", "log"));
+        for (String bad : List.of(valid.replace('"', '\''), valid.stripTrailing() + " {}", valid.replace("}}}", "}},}"),
+                valid.replace("true", "false,\"ok\":true"), valid.replace("\"log\"", "\"diff\",\"operation\":\"log\""),
+                valid.replace("\"log\"", "Infinity"))) {
+            assertThatThrownBy(() -> WorkspaceFileProcess.gitResult(new HostCommandRunner.Result(0, bad.getBytes(StandardCharsets.UTF_8))))
+                    .as(bad).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                        assertThat(error.getStatusCode()).isEqualTo(502);
+                        assertThat(error.getCode()).isEqualTo("workspace_git_unavailable");
+                        assertThat(error.isRetryable()).isTrue();
+                    });
+        }
+    }
+
+    @Test
+    void gitRejectsMalformedUtf8() {
+        byte[] prefix = "{\"protocolVersion\":1,\"ok\":true,\"result\":{\"a\":\""
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] suffix = "\"}}".getBytes(StandardCharsets.UTF_8);
+        byte[] badUtf8 = new byte[prefix.length + 1 + suffix.length];
+        System.arraycopy(prefix, 0, badUtf8, 0, prefix.length);
+        badUtf8[prefix.length] = (byte) 0xFF;
+        System.arraycopy(suffix, 0, badUtf8, prefix.length + 1, suffix.length);
+        assertThatThrownBy(() -> WorkspaceFileProcess.gitResult(new HostCommandRunner.Result(0, badUtf8)))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(502);
+                    assertThat(error.getCode()).isEqualTo("workspace_git_unavailable");
+                    assertThat(error.isRetryable()).isTrue();
+                });
+    }
+
+    @Test
     void listIdentityNeedsDedicatedCapabilityAndOnlyDispatchesTheCredentialFreeProbe() throws Exception {
         String node = nodePath();
         Path entry = temp.resolve("cli.js");
@@ -345,12 +418,16 @@ class WorkspaceFileProcessTest {
         assertThat(live.exitCode()).isZero();
         assertThat(identity.exitCode()).isZero();
         assertThat(identity.stdout()).isEqualTo(live.stdout());
-            var keysRun = HostCommandRunner.runGitIdentity(
+        var keysRun = HostCommandRunner.runGitIdentity(
                 List.of(nodePath(), "-p", "Object.keys(process.env).sort().join(',')"), input);
         assertThat(keysRun.exitCode()).isZero();
-        var allowedKeys = java.util.Set.of("path", "home", "systemroot");
-        for (String key : new String(keysRun.stdout(), java.nio.charset.StandardCharsets.UTF_8).trim().split(",")) {
-            assertThat(allowedKeys.contains(key.toLowerCase(java.util.Locale.ROOT))).as("env key %s", key).isTrue();
+        var allowedKeys = Set.of("path", "home", "systemroot");
+        for (String key : new String(keysRun.stdout(), StandardCharsets.UTF_8).trim().split(",")) {
+            // CoreFoundation adds this key even to a child started with an empty environment.
+            if (System.getProperty("os.name").startsWith("Mac") && key.equals("__CF_USER_TEXT_ENCODING")) {
+                continue;
+            }
+            assertThat(allowedKeys.contains(key.toLowerCase(Locale.ROOT))).as("env key %s", key).isTrue();
         }
     }
 

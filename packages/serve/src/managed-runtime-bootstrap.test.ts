@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -15,6 +16,7 @@ import {
   type SshStorageIdentity,
   type SshStorageMarker,
 } from './managed-runtime-bootstrap.js';
+import * as engine from './workspace-git-read.js';
 import { pinHostMachineId } from './managed-runtime-bootstrap.test-helper.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 
@@ -152,6 +154,81 @@ setInterval(() => {}, 1000);
     pids.clear();
     vi.restoreAllMocks();
     await rm(root, { recursive: true, force: true });
+  });
+
+  function gitProbe() {
+    return {
+      protocolVersion: 1,
+      operation: 'probe',
+      nodeId: 'node-a',
+      stateDirectory,
+      root: workspace,
+      allowedRoots: [root],
+      cwdRelative: '.',
+      git: { protocolVersion: 1, operation: 'status' },
+    };
+  }
+
+  it('reads a real checkout through both local and SSH probes', async () => {
+    execFileSync('git', ['init', '-q', '-b', 'managed-test'], {
+      cwd: workspace,
+    });
+    for (const binding of [
+      { localRootIdentity: identity },
+      { identity, marker },
+    ]) {
+      const result = await executeSshBootstrap({ ...gitProbe(), ...binding });
+      expect(result).toEqual({
+        qwenVersion: expectedQwenVersion,
+        git: {
+          protocolVersion: 1,
+          operation: 'status',
+          data: expect.objectContaining({
+            v: 2,
+            branch: 'managed-test',
+            hasHead: false,
+            untracked: 0,
+          }),
+        },
+      });
+    }
+  });
+
+  it('rejects invalid SSH identity instead of falling back to local', async () => {
+    await expect(
+      executeSshBootstrap({
+        ...gitProbe(),
+        identity: null,
+        localRootIdentity: identity,
+      }),
+    ).rejects.toMatchObject({ code: 'ssh_runtime_identity_conflict' });
+  });
+
+  it('rejects mixed probe operations before dispatch', async () => {
+    for (const extra of [{ files: {} }, { github: {} }]) {
+      await expect(
+        executeSshBootstrap({ ...gitProbe(), ...extra, identity, marker }),
+      ).rejects.toThrow('only one');
+    }
+  });
+
+  it('checks the SSH marker before and after the Git read', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: workspace });
+    const read = engine.readWorkspaceGit;
+    const spy = vi
+      .spyOn(engine, 'readWorkspaceGit')
+      .mockImplementationOnce(async (...args) => {
+        const result = await read(...args);
+        await writeFile(
+          path.join(workspace, '.qwen-managed-storage.json'),
+          '{}',
+        );
+        return result;
+      });
+    const probe = { ...gitProbe(), identity, marker };
+    await expect(executeSshBootstrap(probe)).rejects.toThrow('marker changed');
+    await expect(executeSshBootstrap(probe)).rejects.toThrow('marker changed');
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it('returns READY directly in one ensure call when worker becomes ready within readyWaitMs', async () => {

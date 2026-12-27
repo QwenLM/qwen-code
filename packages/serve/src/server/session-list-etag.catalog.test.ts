@@ -687,6 +687,63 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     expect(single.headers['cache-control']).toBe('private, no-cache');
   });
 
+  it('sorts by the last user prompt before paging a conditional catalog request', async () => {
+    const lastPrompt = '2026-06-01T00:03:00.000Z';
+    await writeTranscript(chatsDirB, workspaceB, sessionA, 'first');
+    const fileA = path.join(chatsDirB, `${sessionA}.jsonl`);
+    await fs.appendFile(
+      fileA,
+      `${JSON.stringify({
+        uuid: `${sessionA}-u2`,
+        parentUuid: `${sessionA}-u1`,
+        sessionId: sessionA,
+        timestamp: lastPrompt,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'follow-up' }] },
+        cwd: workspaceB,
+      })}\n`,
+    );
+    await writeTranscript(
+      chatsDirB,
+      workspaceB,
+      sessionB,
+      'second',
+      '2026-06-01T00:02:00.000Z',
+    );
+    // B was created and modified later, but A has the newest question.
+    const modified = new Date(lastPrompt);
+    await fs.utimes(fileA, modified, modified);
+    const later = new Date('2026-06-01T00:04:00.000Z');
+    await fs.utimes(path.join(chatsDirB, `${sessionB}.jsonl`), later, later);
+
+    const { post } = makeMultiWorkspaceApp();
+    const workspace = 'workspace-b';
+    const options = { size: 1, sortBy: 'updatedAt' };
+    const initial = await post({ workspaces: [{ workspace }], options }).expect(
+      200,
+    );
+    const first = initial.body.workspaces[0];
+    expect(first.sessions).toMatchObject([{ sessionId: sessionB }]);
+    const etag = await settleFastRecord(
+      post,
+      workspace,
+      options,
+      false,
+      first.etag,
+    );
+
+    const sorted = await post({
+      workspaces: [{ workspace, etag }],
+      options: { size: 1, sortBy: 'lastUserPromptAt' },
+    }).expect(200);
+    const member = sorted.body.workspaces[0];
+    expect(member.sessions).toMatchObject([
+      { sessionId: sessionA, lastUserPromptAt: lastPrompt },
+    ]);
+    expect(member.etag).toMatch(/^W\/"sl-/);
+    expect(member.etag).not.toBe(etag);
+  });
+
   it('isolates batch catalog ETags and member order between createdAt and recencyAt', async () => {
     await writeTranscript(
       chatsDirA,

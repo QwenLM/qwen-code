@@ -305,9 +305,14 @@ describe('foreground Shell local result capture', () => {
       expect(finished).toContainEqual(['stderr', true]);
       expect(output).toContain('last words');
       expect(result).toMatchObject({ exitCode: 0, leftoversStopped: true });
+      // Pipe EOF can settle handle.result before the OS reaps the killed
+      // orphan, and process.kill(pid, 0) still succeeds on a zombie.
+      const pid = pidOf(output);
       await vi.waitFor(
-        () => expect(() => process.kill(pidOf(output), 0)).toThrow(),
-        { timeout: 5_000 },
+        () => {
+          expect(() => process.kill(pid, 0)).toThrow();
+        },
+        { timeout: 2_000, interval: 25 },
       );
     },
     10_000,

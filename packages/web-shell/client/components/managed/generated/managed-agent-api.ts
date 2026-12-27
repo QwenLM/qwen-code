@@ -887,6 +887,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/workspaces/git/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read Workspace or Session Git state
+         * @description Requires an actor and Workspace reader access or a visible Session with create access. Runs only on the selected storage with workspaceGit v1. No credentials or network Git.
+         */
+        post: operations["webShellWorkspaceGitRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/github/prs/list": {
         parameters: {
             query?: never;
@@ -1157,7 +1177,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Recheck only the latest original Turn under the existing cancellation/cleanup authorization. Repeated requests coalesce and may only advance existing cancellation/reconciliation or retry settled cleanup; they never resubmit input, replay effects, reset retry budgets or change claim generations. For a Turn with hosted_harness_recovery_blocked, a recheck brings the next automatic one forward, which may continue that Turn. A stale Turn returns recovery_target_changed and ineligible work returns recovery_recheck_unavailable. A cleanup recheck that no Hosted Harness can serve returns 503 recovery_runtime_unavailable; a typed terminal decline returns 409 hosted_turn_recovery_declined, and retrying cannot change a decline. 202 means requested, not cancelled or ready. For a terminal Java Turn whose Harness attachment is cold or whose status cannot be read, this POST may attempt a narrow cleanup-only load. It must verify the original prompt has a durable native terminal, covered continuation checkpoint or lawful initial state, and no pending input before retrying only its existing cleanup. A Turn cancelled before Harness admission keeps its public Turn id, while its cleanup recheck targets the settled prompt the Harness names for the Session. It never resumes models, tools, MCP or Hooks, clears a permanent journal block, or treats a historical SQL failure as native settlement. */
+        /** @description Recheck only the latest original Turn under the existing cancellation/cleanup authorization. Repeated requests coalesce and may only advance existing cancellation/reconciliation or retry settled cleanup; they never resubmit input, replay effects, reset retry budgets or change claim generations. For a Turn with hosted_harness_recovery_blocked, a recheck brings the next automatic one forward, which may continue that Turn. A stale Turn returns recovery_target_changed and ineligible work returns recovery_recheck_unavailable. A cleanup recheck that no Hosted Harness can serve returns 503 recovery_runtime_unavailable; a typed terminal decline returns 409 hosted_turn_recovery_declined, and retrying cannot change a decline. 202 means requested, not cancelled or ready. For a terminal Java Turn whose Harness attachment is cold or whose status cannot be read, this POST may attempt a narrow cleanup-only load. It must verify the original prompt has a durable native terminal, covered continuation checkpoint or lawful initial state, and no pending input before retrying only its existing cleanup. A Turn cancelled or failed before Harness admission keeps its public Turn id, while its cleanup recheck targets the settled prompt the Harness names for the Session. Without that evidence, a failed Turn's recheck targets the last input a Harness may hold, and a cancelled Turn's returns recovery_recheck_unavailable. It never resumes models, tools, MCP or Hooks, clears a permanent journal block, or treats a historical SQL failure as native settlement. */
         post: operations["recheckWebShellSessionRecovery"];
         delete?: never;
         options?: never;
@@ -3660,6 +3680,117 @@ export interface components {
         WebShellSessionPrsResponse: {
             sessionId: string;
             prs: components["schemas"]["WebShellSessionPr"][];
+        };
+        WebShellWorkspaceGitReadRequest: ({
+            sessionId: string;
+        } | {
+            workspaceId: string;
+            cwdRelative: string;
+        }) & ({
+            /** @constant */
+            operation: "status";
+        } | {
+            /** @constant */
+            operation: "diff";
+        } | {
+            /** @constant */
+            operation: "diffFile";
+            /** @description Literal repository-relative file path. */
+            path: string;
+        } | {
+            /** @constant */
+            operation: "log";
+            /** @default 0 */
+            skip?: number;
+            /** @default 50 */
+            limit?: number;
+        });
+        WebShellWorkspaceGitReadResponse: {
+            /** @constant */
+            operation: "status";
+            data: components["schemas"]["WebShellGitStatus"];
+        } | {
+            /** @constant */
+            operation: "diff";
+            data: components["schemas"]["WebShellGitDiff"];
+        } | {
+            /** @constant */
+            operation: "diffFile";
+            data: components["schemas"]["WebShellGitFileDiff"];
+        } | {
+            /** @constant */
+            operation: "log";
+            data: components["schemas"]["WebShellGitLog"];
+        };
+        WebShellGitFile: {
+            path: string;
+            oldPath?: string;
+            added?: number;
+            removed?: number;
+            isBinary: boolean;
+            isUntracked: boolean;
+            isDeleted: boolean;
+            truncated: boolean;
+        };
+        WebShellGitHunk: {
+            oldStart: number;
+            oldLines: number;
+            newStart: number;
+            newLines: number;
+            lines: string[];
+        };
+        WebShellGitCommit: {
+            sha: string;
+            shortSha: string;
+            authorName: string;
+            authorEmail: string;
+            authorDate: number;
+            subject: string;
+            refs?: string;
+            parents: string[];
+        };
+        WebShellGitStatus: {
+            /** @constant */
+            v: 2;
+            branch: string;
+            detached: boolean;
+            hasHead: boolean;
+            staged: number;
+            unstaged: number;
+            untracked: number;
+            conflicted: number;
+            hasUpstream?: boolean;
+            ahead?: number;
+            behind?: number;
+            stashCount?: number;
+            computedAt?: number;
+            /** @enum {string} */
+            operation?: "merge" | "rebase" | "cherry-pick" | "revert" | "bisect";
+        };
+        WebShellGitDiff: {
+            /** @constant */
+            v: 1;
+            available: boolean;
+            filesCount: number;
+            linesAdded: number;
+            linesRemoved: number;
+            hiddenCount: number;
+            files: components["schemas"]["WebShellGitFile"][];
+        };
+        WebShellGitFileDiff: {
+            /** @constant */
+            v: 1;
+            available: boolean;
+            path: string;
+            truncated?: boolean;
+            hunks: components["schemas"]["WebShellGitHunk"][];
+        };
+        WebShellGitLog: {
+            /** @constant */
+            v: 1;
+            available: boolean;
+            hasMore: boolean;
+            entries: components["schemas"]["WebShellGitCommit"][];
         };
         WebShellWorkspaceGitHubPrListRequest: {
             workspaceId: string;
@@ -7610,6 +7741,45 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellWorkspaceGitRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitReadRequest"];
+            };
+        };
+        responses: {
+            /** @description Git result for the requested operation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitReadResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Git worker failed or returned invalid data. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            503: components["responses"]["Unavailable"];
         };
     };
     webShellWorkspaceGitHubPrsList: {

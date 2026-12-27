@@ -110,6 +110,14 @@ describe('InboxSchedulerSettings', () => {
       'Inherit',
       'model1',
     ]);
+    fireEvent.click(screen.getByText(/Model pools/));
+    click('Add pool');
+    const member = within(screen.getByLabelText('Member model'));
+    expect(member.getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'Not selected',
+      'model1',
+    ]);
+    click('Remove pool');
     click('Save settings');
     expect(onSave).toHaveBeenCalledWith({
       ...view.settings,
@@ -156,6 +164,424 @@ describe('InboxSchedulerSettings', () => {
       expect(hint).toContain('[::1]');
       expect(hint).not.toContain('الاسترجاع المحلي');
       expect(hint).not.toMatch(/https?:\/\//i);
+    }
+  });
+
+  it('keeps decision grants separate and sends ordered, independent efforts to preview and save', () => {
+    const { onSave, onPreview } = setup();
+    click('Save settings');
+    expect(onSave.mock.calls[0][0]).toStrictEqual(view.settings);
+    fireEvent.click(screen.getByText(/Model pools/));
+    click('Add pool');
+    change('Pool ID', 'dev');
+    change('Pool name', 'Development pool');
+    change('Purpose', 'development');
+    change('Cost tier', 'high');
+    change('Member model', 'model1');
+    change('Requested effort', 'max');
+    change('Mode', 'assist');
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledTimes(1);
+    change('Decision model', 'model2');
+    click('Add member');
+    const second = within(screen.getByRole('group', { name: 'Member 2' }));
+    fireEvent.change(second.getByLabelText('Member model'), {
+      target: { value: 'model1' },
+    });
+    const effort = second.getByLabelText('Requested effort');
+    fireEvent.change(effort, { target: { value: 'max' } });
+    fireEvent.click(second.getByLabelText('Enabled'));
+    click('Preview matches');
+    click('Save settings');
+    expect(onPreview).not.toHaveBeenCalled();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    fireEvent.change(effort, { target: { value: '' } });
+    fireEvent.click(second.getByText('Move up'));
+    click('Preview matches');
+    click('Save settings');
+    const expected = {
+      ...view.settings,
+      mode: 'assist',
+      modelServiceId: 'model2',
+      modelPools: [
+        {
+          id: 'dev',
+          name: 'Development pool',
+          purpose: 'development',
+          costTier: 'high',
+          members: [
+            { modelServiceId: 'model1', enabled: false },
+            { modelServiceId: 'model1', enabled: true, reasoningEffort: 'max' },
+          ],
+        },
+      ],
+    };
+    expect(onPreview.mock.calls[0][0]).toStrictEqual(expected);
+    expect(onSave.mock.calls[1][0]).toStrictEqual(expected);
+    const moved = within(screen.getByRole('group', { name: 'Member 1' }));
+    fireEvent.click(moved.getByText('Remove'));
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledTimes(3);
+    expect(onSave.mock.calls[2][0].modelPools[0].members).toStrictEqual([
+      { modelServiceId: 'model1', enabled: true, reasoningEffort: 'max' },
+    ]);
+    click('Remove pool');
+    click('Save settings');
+    expect(onSave.mock.calls[3][0]).not.toHaveProperty('modelPools');
+  });
+
+  it('keeps member row identity and focus during keyboard reordering', () => {
+    const pool = {
+      id: 'p',
+      name: 'Pool',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'low' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'medium' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'high' as const,
+          enabled: true,
+        },
+      ],
+    };
+    const { onSave } = setup({
+      view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
+    });
+    fireEvent.click(screen.getByText(/Model pools/));
+    const first = within(screen.getByRole('group', { name: 'Member 1' }));
+    const last = within(screen.getByRole('group', { name: 'Member 3' }));
+    expect(
+      (first.getByRole('button', { name: 'Move up' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (last.getByRole('button', { name: 'Move down' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    const moveDown = first.getByRole('button', { name: 'Move down' });
+    moveDown.focus();
+    fireEvent.click(moveDown);
+    expect(document.activeElement).toBe(moveDown);
+    expect(
+      screen.getByRole('group', { name: 'Member 2' }).contains(moveDown),
+    ).toBe(true);
+    expect(
+      (
+        within(screen.getByRole('group', { name: 'Member 1' })).getByLabelText(
+          'Requested effort',
+        ) as HTMLSelectElement
+      ).value,
+    ).toBe('medium');
+    expect(
+      (
+        within(screen.getByRole('group', { name: 'Member 2' })).getByLabelText(
+          'Requested effort',
+        ) as HTMLSelectElement
+      ).value,
+    ).toBe('low');
+    click('Save settings');
+    expect(
+      onSave.mock.calls[0][0].modelPools[0].members.map(
+        (member: { reasoningEffort?: string }) => member.reasoningEffort,
+      ),
+    ).toStrictEqual(['medium', 'low', 'high']);
+  });
+
+  it('moves keyboard focus to the opposite enabled control at a reorder boundary', () => {
+    const pool = {
+      id: 'p',
+      name: 'Pool',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'low' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'medium' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'high' as const,
+          enabled: true,
+        },
+      ],
+    };
+    const { onSave } = setup({
+      view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
+    });
+    fireEvent.click(screen.getByText(/Model pools/));
+    const first = within(screen.getByRole('group', { name: 'Member 1' }));
+    const moveDown = first.getByRole('button', { name: 'Move down' });
+    moveDown.focus();
+    fireEvent.click(moveDown);
+    fireEvent.click(moveDown);
+    const boundaryRow = within(screen.getByRole('group', { name: 'Member 3' }));
+    expect((moveDown as HTMLButtonElement).disabled).toBe(true);
+    expect(document.activeElement).toBe(
+      boundaryRow.getByRole('button', { name: 'Move up' }),
+    );
+    click('Save settings');
+    expect(
+      onSave.mock.calls[0][0].modelPools[0].members.map(
+        (member: { reasoningEffort?: string }) => member.reasoningEffort,
+      ),
+    ).toStrictEqual(['medium', 'high', 'low']);
+  });
+
+  it('moves keyboard focus to Move down when a member reaches the first position', () => {
+    const pool = {
+      id: 'p',
+      name: 'Pool',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'low' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'medium' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'high' as const,
+          enabled: true,
+        },
+      ],
+    };
+    const { onSave } = setup({
+      view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
+    });
+    fireEvent.click(screen.getByText(/Model pools/));
+    const second = within(screen.getByRole('group', { name: 'Member 2' }));
+    const moveUp = second.getByRole('button', { name: 'Move up' });
+    moveUp.focus();
+    fireEvent.click(moveUp);
+    const boundaryRow = within(screen.getByRole('group', { name: 'Member 1' }));
+    expect((moveUp as HTMLButtonElement).disabled).toBe(true);
+    expect(document.activeElement).toBe(
+      boundaryRow.getByRole('button', { name: 'Move down' }),
+    );
+    click('Save settings');
+    expect(
+      onSave.mock.calls[0][0].modelPools[0].members.map(
+        (member: { reasoningEffort?: string }) => member.reasoningEffort,
+      ),
+    ).toStrictEqual(['medium', 'low', 'high']);
+  });
+
+  it('restores keyboard focus after removing a member', () => {
+    const pool = {
+      id: 'p',
+      name: 'Pool',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'low' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'medium' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'high' as const,
+          enabled: true,
+        },
+      ],
+    };
+    setup({
+      view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
+    });
+    fireEvent.click(screen.getByText(/Model pools/));
+    const first = within(screen.getByRole('group', { name: 'Member 1' }));
+    const remove = first.getByRole('button', { name: 'Remove' });
+    remove.focus();
+    fireEvent.click(remove);
+    const nextFirst = within(screen.getByRole('group', { name: 'Member 1' }));
+    expect(
+      (nextFirst.getByLabelText('Requested effort') as HTMLSelectElement).value,
+    ).toBe('medium');
+    expect(document.activeElement).toBe(
+      nextFirst.getByRole('button', { name: 'Move down' }),
+    );
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Member 2' })).getByRole(
+        'button',
+        { name: 'Remove' },
+      ),
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Add member' }),
+    );
+  });
+
+  it('restores keyboard focus after removing a pool', () => {
+    const pool = {
+      id: 'one',
+      name: 'One',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [{ modelServiceId: 'model1', enabled: true }],
+    };
+    setup({
+      view: {
+        ...view,
+        settings: {
+          ...view.settings,
+          modelPools: [pool, { ...pool, id: 'two', name: 'Two' }],
+        },
+      },
+    });
+    fireEvent.click(screen.getByText(/Model pools/));
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Pool 1' })).getByRole(
+        'button',
+        { name: 'Remove pool' },
+      ),
+    );
+    const remaining = within(screen.getByRole('group', { name: 'Pool 1' }));
+    expect(
+      (remaining.getByLabelText('Pool ID') as HTMLInputElement).value,
+    ).toBe('two');
+    expect(document.activeElement).toBe(remaining.getByLabelText('Pool ID'));
+    fireEvent.click(remaining.getByRole('button', { name: 'Remove pool' }));
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Add pool' }),
+    );
+  });
+
+  it('falls back to the pools summary when the last pool is removed without session models', () => {
+    const pool = {
+      id: 'one',
+      name: 'One',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [{ modelServiceId: 'model1', enabled: true }],
+    };
+    setup({
+      view: {
+        ...view,
+        modelServiceIds: [],
+        settings: { ...view.settings, modelPools: [pool] },
+      },
+    });
+    expect(screen.getByText('No authorized session models.')).toBeTruthy();
+    const summary = screen.getByText(/Model pools/);
+    fireEvent.click(summary);
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Pool 1' })).getByRole(
+        'button',
+        { name: 'Remove pool' },
+      ),
+    );
+    expect(document.activeElement).toBe(summary);
+  });
+
+  it('preserves custom purposes and blocks duplicate IDs and stale models even when disabled', () => {
+    const pool = {
+      id: 'one',
+      name: 'One',
+      purpose: 'custom',
+      costTier: 'flash' as const,
+      members: [
+        { modelServiceId: 'model1', enabled: true },
+        { modelServiceId: 'model2', enabled: false },
+      ],
+    };
+    const settings = {
+      ...view.settings,
+      modelPools: [pool, { ...pool, id: 'two' }],
+    };
+    const { onSave, update } = setup({ view: { ...view, settings } });
+    click('Save settings');
+    expect(onSave.mock.calls[0][0]).toStrictEqual(settings);
+    const id = screen.getAllByLabelText('Pool ID')[1];
+    for (const value of ['one', ' ', 'bad\u0007']) {
+      fireEvent.change(id, { target: { value } });
+      click('Save settings');
+    }
+    expect(onSave).toHaveBeenCalledTimes(1);
+    update({
+      view: { ...view, revision: 2, settings, modelServiceIds: ['model1'] },
+    });
+    expect(screen.getAllByText('model2 — Unavailable')).toHaveLength(2);
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledTimes(2);
+    change('Decision model', 'model1');
+    change('Mode', 'assist');
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledTimes(2);
+    change('Mode', 'off');
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledTimes(3);
+    update({ view: { ...view, revision: 3, modelServiceIds: [] } });
+    expect(screen.getByText('Add pool').hasAttribute('disabled')).toBe(true);
+  });
+
+  it('blocks saving pools with an invalid purpose or cost tier', () => {
+    const pool = {
+      id: 'one',
+      name: 'One',
+      purpose: 'maintenance',
+      costTier: 'flash',
+      members: [{ modelServiceId: 'model1', enabled: true }],
+    };
+    for (const invalid of [
+      { ...pool, purpose: ' ' },
+      { ...pool, purpose: 'bad\u0007' },
+      { ...pool, name: ' ' },
+      { ...pool, name: 'bad\u0007' },
+      { ...pool, costTier: 'medium' as unknown as 'flash' },
+      {
+        ...pool,
+        members: [{ ...pool.members[0], modelServiceId: '' }],
+      },
+      {
+        ...pool,
+        members: [{ ...pool.members[0], modelServiceId: 'bad\u0007' }],
+      },
+      {
+        ...pool,
+        members: [{ ...pool.members[0], reasoningEffort: 'ultra' as never }],
+      },
+      {
+        ...pool,
+        members: [{ ...pool.members[0], enabled: 'yes' as unknown as boolean }],
+      },
+    ]) {
+      const { onSave } = setup({
+        view: {
+          ...view,
+          settings: { ...view.settings, modelPools: [invalid] },
+        },
+      });
+      click('Save settings');
+      expect(onSave).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert').textContent).toContain('Give each pool');
+      cleanup();
     }
   });
 
@@ -336,11 +762,49 @@ describe('InboxSchedulerSettings', () => {
     expect(preview().disabled).toBe(false);
     expect(onSave).not.toHaveBeenCalled();
   });
+  it('preserves unavailable models on pause and requires explicit repair to resume', () => {
+    const unavailableModels = {
+      mode: 'automatic' as const,
+      modelServiceId: 'removed-decision',
+      executionModelServiceId: 'removed-session',
+    };
+    const { onSave } = setup({ view: { ...view, unavailableModels } });
+    expect((screen.getByLabelText('Mode') as HTMLSelectElement).value).toBe(
+      'automatic',
+    );
+    for (const id of ['removed-decision', 'removed-session']) {
+      expect(
+        (screen.getByText(`${id} — Unavailable`) as HTMLOptionElement).disabled,
+      ).toBe(true);
+    }
+    click('Save settings');
+    expect(onSave).not.toHaveBeenCalled();
+    change('Mode', 'off');
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledWith({
+      ...view.settings,
+      ...unavailableModels,
+      mode: 'off',
+    });
+    change('Mode', 'automatic');
+    change('Decision model', 'model1');
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledTimes(1);
+    change('New session model', '');
+    click('Save settings');
+    expect(onSave).toHaveBeenLastCalledWith({
+      ...view.settings,
+      mode: 'automatic',
+      modelServiceId: 'model1',
+      executionModelServiceId: undefined,
+    });
+  });
   it('blocks invalid limits and unavailable models, and resets drafts on revision changes', () => {
     const { onSave, onPreview, update } = setup();
     change('Concurrent tasks', '0');
     click('Save settings');
     expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain('limits');
     change('Concurrent tasks', '1');
     change('Decision model', 'model1');
     update({ view: { ...view, modelServiceIds: ['model2'] } });
