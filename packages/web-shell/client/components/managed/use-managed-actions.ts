@@ -129,6 +129,7 @@ export function useManagedActions(
   events: readonly ManagedAgentSessionEvent[],
   includeChildren = false,
   summaryFailed = false,
+  activeTurnId?: string,
 ): ManagedActionsState {
   const reader = enabled === false ? undefined : provider.actions;
   const credentials = useMemo(
@@ -177,11 +178,13 @@ export function useManagedActions(
   const [inboxState, setInboxState] = useState<{
     owner: typeof owner;
     status: 'loading' | 'unavailable';
+    turnId?: string;
   }>();
   const cancelInboxFocus = useCallback(() => {
     inbox.current = undefined;
     setInboxState(undefined);
   }, []);
+  const loadFailures = useRef(0);
   function focusInboxAction({
     ownerSessionId,
     actionSessionId,
@@ -189,16 +192,22 @@ export function useManagedActions(
     expiresAt,
   }: InboxTarget) {
     if (ownerRef.current !== owner) return;
+    loadFailures.current = 0;
     inbox.current = {
       credentials,
       target: { ownerSessionId, actionSessionId, actionId, expiresAt },
     };
     if (ownerSessionId === sessionId) {
-      setInboxState({ owner, status: 'loading' });
+      setInboxState((current) => ({
+        owner,
+        status: 'loading',
+        turnId:
+          activeTurnId ??
+          (current?.owner === owner ? current.turnId : undefined),
+      }));
       setRevision((value) => value + 1);
     }
   }
-  const loadFailures = useRef(0);
   // Actions hidden because the service reported them ended when answered. A
   // read that still lists one shows it again, so a wrong report cannot hide
   // an approvable Action.
@@ -235,32 +244,95 @@ export function useManagedActions(
     setForbiddenSessions(new Set());
   }, [credentials]);
 
+  const unknownTurnBaseline =
+    inboxState?.owner === owner &&
+    inboxState.turnId === undefined &&
+    activeTurnId !== undefined;
+  useEffect(() => {
+    if (!unknownTurnBaseline) return;
+    setInboxState((current) =>
+      current?.owner === owner &&
+      current.turnId === undefined &&
+      activeTurnId !== undefined
+        ? { ...current, turnId: activeTurnId }
+        : current,
+    );
+  }, [unknownTurnBaseline, owner, activeTurnId]);
+
+  const turnChanged =
+    inboxState?.owner === owner &&
+    inboxState.turnId !== undefined &&
+    activeTurnId !== undefined &&
+    inboxState.turnId !== activeTurnId;
+  useEffect(() => {
+    if (!turnChanged) return;
+    loadFailures.current = 0;
+    setPending({ actions: [] });
+    setSelection(undefined);
+    setInboxState((current) =>
+      current?.owner === owner &&
+      current.turnId !== undefined &&
+      activeTurnId !== undefined &&
+      current.turnId !== activeTurnId
+        ? { owner, status: 'loading', turnId: activeTurnId }
+        : current,
+    );
+  }, [turnChanged, owner, activeTurnId]);
+
   useEffect(() => {
     const intent =
       inbox.current?.target.ownerSessionId === sessionId
         ? inbox.current
         : undefined;
-    function finishInboxRead(actions: ManagedAgentPendingAction[]) {
-      if (!intent || inbox.current !== intent) return;
+    function finishInboxRead(
+      actions: ManagedAgentPendingAction[],
+      failed = false,
+    ) {
+      if (!intent || inbox.current !== intent) {
+        if (!intent) {
+          setInboxState((current) =>
+            current?.owner === owner && current.status === 'loading'
+              ? failed
+                ? {
+                    owner,
+                    status: 'unavailable',
+                    turnId: activeTurnId ?? current.turnId,
+                  }
+                : undefined
+              : current,
+          );
+        }
+        return;
+      }
       inbox.current = undefined;
       const { actionSessionId, actionId, expiresAt } = intent.target;
       const now = Date.now();
-      const match = actions.find(
-        (entry) =>
-          entry.sessionId === actionSessionId &&
-          entry.actionId === actionId &&
-          expiresAt > now &&
-          entry.expiresAt > now &&
-          !current.current.answered.has(managedActionKey(entry)) &&
-          inFlight.current.get(managedActionKey(entry)) !== owner,
+      const match = failed
+        ? undefined
+        : actions.find(
+            (entry) =>
+              entry.sessionId === actionSessionId &&
+              entry.actionId === actionId &&
+              expiresAt > now &&
+              entry.expiresAt > now &&
+              !current.current.answered.has(managedActionKey(entry)) &&
+              inFlight.current.get(managedActionKey(entry)) !== owner,
+          );
+      setInboxState((current) =>
+        match
+          ? undefined
+          : {
+              owner,
+              status: 'unavailable',
+              turnId: activeTurnId ?? current?.turnId,
+            },
       );
-      setInboxState(match ? undefined : { owner, status: 'unavailable' });
       setSelection(
         match ? { owner, key: actionSelectionKey(match) } : undefined,
       );
     }
     if (!reader || !sessionId) {
-      finishInboxRead([]);
+      finishInboxRead([], true);
       setPending({ actions: [] });
       // A withdrawn reader is not a failed read: a restored reader gets the
       // whole retry budget back instead of a single attempt with no ladder.
@@ -269,7 +341,7 @@ export function useManagedActions(
     }
     if (includeChildren && !visible) return undefined;
     if (enabled === undefined) {
-      if (summaryFailed) finishInboxRead([]);
+      if (summaryFailed) finishInboxRead([], true);
       // So is a reload, which is how a user retries from the page: the
       // reader comes back with the same Session and a fresh retry budget.
       loadFailures.current = 0;
@@ -316,23 +388,21 @@ export function useManagedActions(
       })
       .catch((failure: unknown) => {
         if (abort.signal.aborted || ownerRef.current !== owner) return;
-        finishInboxRead([]);
+        if (isNonRetryableClientError(failure)) {
+          finishInboxRead([], true);
+          setLoadError(failure);
+          return;
+        }
+        const ladderDelay = LOAD_RETRY_DELAYS_MS[loadFailures.current];
+        if (ladderDelay === undefined) finishInboxRead([], true);
         setLoadError(failure);
-        // A 4xx the service will answer the same way every time is not a
-        // hiccup: retrying it only burns requests, and the Retry button would
-        // keep offering an attempt that cannot succeed. Timeouts and rate
-        // limits still back off as before.
-        if (isNonRetryableClientError(failure)) return;
-        const delay =
-          LOAD_RETRY_DELAYS_MS[loadFailures.current] ??
-          (includeChildren ? 10_000 : undefined);
         loadFailures.current += 1;
-        if (delay !== undefined) {
+        const delay = ladderDelay ?? (includeChildren ? 10_000 : undefined);
+        if (delay !== undefined)
           retryTimer = setTimeout(
             () => setRevision((value) => value + 1),
             delay,
           );
-        }
       });
     return () => {
       abort.abort();
@@ -342,6 +412,7 @@ export function useManagedActions(
     reader,
     enabled,
     summaryFailed,
+    activeTurnId,
     sessionId,
     clientId,
     trigger,
@@ -364,11 +435,11 @@ export function useManagedActions(
   }, [earliestExpiry]);
 
   const actions = useMemo(
-    () => (pending.owner === owner ? pending.actions : []),
-    [pending.owner, pending.actions, owner],
+    () => (pending.owner === owner && !turnChanged ? pending.actions : []),
+    [pending.owner, pending.actions, owner, turnChanged],
   );
   // `pending.owner` is set by the success branch of a read only.
-  const loaded = pending.owner === owner;
+  const loaded = pending.owner === owner && !turnChanged;
   const available = useMemo(
     () =>
       actions
@@ -383,7 +454,11 @@ export function useManagedActions(
     [actions, answered],
   );
   const inboxStatus =
-    inboxState?.owner === owner ? inboxState.status : undefined;
+    inboxState?.owner === owner
+      ? turnChanged
+        ? 'loading'
+        : inboxState.status
+      : undefined;
   const action = inboxStatus
     ? undefined
     : (available.find(

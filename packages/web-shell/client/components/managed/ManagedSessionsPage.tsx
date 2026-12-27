@@ -1543,8 +1543,13 @@ function ManagedSessionsContent({
     detail.summary ? detail.summary.capabilities.actions === true : undefined,
     detail.events,
     publicChildren,
-    !detail.summary && Boolean(detail.error || detail.stoppedReason),
+    !detail.summary && Boolean(detail.signals?.session?.final),
+    detail.summary?.activeTurnId,
   );
+  const hasPendingActions =
+    approvals.actions.length > 0 || approvals.inboxStatus === 'loading';
+  const hasPendingActionsRef = useRef(false);
+  hasPendingActionsRef.current = hasPendingActions;
   const childApprovalSessions = useMemo(
     () =>
       new Set(
@@ -1621,6 +1626,7 @@ function ManagedSessionsContent({
       !encoding.current &&
       !detail.loading &&
       !pendingRef.current &&
+      !hasPendingActions &&
       !approvals.action &&
       !modelChange.isBlocked() &&
       !approvalChange.isBlocked() &&
@@ -1640,6 +1646,7 @@ function ManagedSessionsContent({
     !busy &&
     !compression.blocked &&
     !active &&
+    !hasPendingActions &&
     !approvals.action &&
     !pendingRestoreFailed &&
     !lifecycle.blocked(sessionId) &&
@@ -1795,6 +1802,7 @@ function ManagedSessionsContent({
   // MessageItem compares this prop by identity, so an inline arrow would
   // re-render every visible message row on each page render.
   const retryMessage = useCallback(() => {
+    if (hasPendingActionsRef.current) return;
     if (pendingHereRef.current) {
       void submitRef.current();
       return;
@@ -1843,7 +1851,8 @@ function ManagedSessionsContent({
       !hasRetryAction ||
       busy ||
       compression.blocked ||
-      pendingApproval
+      pendingApproval ||
+      hasPendingActions
     )
       return;
     const retry = (event: KeyboardEvent) => {
@@ -1886,6 +1895,7 @@ function ManagedSessionsContent({
     busy,
     compression.blocked,
     pendingApproval,
+    hasPendingActions,
     retryMessage,
     portalRoot,
   ]);
@@ -2344,6 +2354,7 @@ function ManagedSessionsContent({
     metadata?: ComposerSubmitMetadata,
     options?: { retryTurn?: boolean },
   ) {
+    if (hasPendingActionsRef.current) return;
     const retryTurn = options?.retryTurn === true;
     composerStatus.clear();
     if (
@@ -2897,6 +2908,7 @@ function ManagedSessionsContent({
     blocked:
       !interactive ||
       Boolean(pendingApproval) ||
+      hasPendingActions ||
       busy ||
       Boolean(
         confirmation ||
@@ -4022,6 +4034,7 @@ function ManagedSessionsContent({
                     (Boolean(pendingHere) ||
                       Boolean(requestFailure) ||
                       Boolean(retryableTurnTarget)) &&
+                    !hasPendingActions &&
                     !busy &&
                     !compression.blocked,
                   onRetryClick: retryMessage,
@@ -4172,6 +4185,7 @@ function ManagedSessionsContent({
                 }}
                 askUserSubmitDisabled={questionTooLarge}
                 hideComposerWhenCardActive={true}
+                pendingActionsActive={hasPendingActions}
                 onError={() => {
                   /* Managed surfaces render action and cancel errors in dedicated status lines. */
                 }}
@@ -4485,6 +4499,7 @@ function ManagedSessionsContent({
                     busy ||
                     Boolean(active) ||
                     Boolean(pendingApproval) ||
+                    hasPendingActions ||
                     Boolean(pending) ||
                     modelChange.isBlocked() ||
                     approvalChange.options.approvalRevision !==
@@ -4497,6 +4512,7 @@ function ManagedSessionsContent({
                             !encoding.current &&
                             !active &&
                             !pendingApproval &&
+                            !hasPendingActions &&
                             !pendingRef.current &&
                             !modelChange.isBlocked() &&
                             !compression.isBlocked()
@@ -4519,7 +4535,9 @@ function ManagedSessionsContent({
                     approvalChange.blocked ||
                     compression.blocked ||
                     busy ||
-                    ((Boolean(active) || Boolean(pendingApproval)) &&
+                    ((Boolean(active) ||
+                      Boolean(pendingApproval) ||
+                      hasPendingActions) &&
                       !approvalChange.options.liveSupported) ||
                     summary?.phase === 'cancelling' ||
                     Boolean(pending) ||
@@ -4534,7 +4552,7 @@ function ManagedSessionsContent({
                           busy ||
                           encoding.current ||
                           pendingRef.current ||
-                          ((active || pendingApproval) &&
+                          ((active || pendingApproval || hasPendingActions) &&
                             !approvalChange.options?.liveSupported) ||
                           summary?.phase === 'cancelling' ||
                           modelChange.isBlocked() ||
@@ -4705,6 +4723,7 @@ function ManagedSessionsContent({
                             busy ||
                             Boolean(active) ||
                             Boolean(pendingApproval) ||
+                            hasPendingActions ||
                             Boolean(pending) ||
                             approvalChange.options.approvalRevision !==
                               (summary?.approvalRevision ?? 0)
@@ -4850,9 +4869,12 @@ function ManagedSessionsContent({
               />
             </ToolDetailsContext.Provider>
           )}
-          {!composerVisible && !pendingApproval && cancelButton && (
-            <div className="flex shrink-0 justify-end">{cancelButton}</div>
-          )}
+          {!composerVisible &&
+            !pendingApproval &&
+            !hasPendingActions &&
+            cancelButton && (
+              <div className="flex shrink-0 justify-end">{cancelButton}</div>
+            )}
           {interactive &&
             artifactLibraryWorkspace &&
             provider.workspaceArtifacts &&
