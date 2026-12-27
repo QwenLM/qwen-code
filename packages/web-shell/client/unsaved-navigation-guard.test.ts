@@ -8,10 +8,18 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   continueGuardedNavigation,
   registerUnsavedNavigationGuard,
+  runGuardedCreateSession,
   runNavigationWithGuardAsync,
 } from './unsaved-navigation-guard';
 
 describe('unsaved navigation guard', () => {
+  it('returns the action promise directly when no guard is active', () => {
+    const pending = new Promise<number>(() => {});
+    const proceed = vi.fn(() => pending);
+    expect(runNavigationWithGuardAsync(proceed)).toBe(pending);
+    expect(runGuardedCreateSession(proceed)).toBe(pending);
+  });
+
   it('keeps an async guarded action pending until navigation continues', async () => {
     const proceed = vi.fn(async () => 'loaded');
     const guarded: Array<() => void> = [];

@@ -37,6 +37,13 @@ export function runNavigationWithGuard(proceed: () => void): boolean {
 export function runNavigationWithGuardAsync<T>(
   proceed: () => T | Promise<T>,
 ): Promise<T> {
+  if (bypassDepth > 0 || !activeGuard) {
+    try {
+      return Promise.resolve(proceed());
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
   let settled = false;
   let started = false;
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -100,15 +107,16 @@ export function withNavigationGuardAsync<Args extends unknown[]>(
   return (...args) => runNavigationWithGuardAsync(() => proceed(...args));
 }
 
-export async function runGuardedCreateSession<T>(
+export function runGuardedCreateSession<T>(
   proceed: () => Promise<T>,
 ): Promise<T | false> {
-  try {
-    return await runNavigationWithGuardAsync(proceed);
-  } catch (error) {
+  if (bypassDepth > 0 || !activeGuard) {
+    return proceed();
+  }
+  return runNavigationWithGuardAsync(proceed).catch((error) => {
     if (error instanceof DOMException && error.name === 'AbortError') {
       return false;
     }
     throw error;
-  }
+  });
 }
