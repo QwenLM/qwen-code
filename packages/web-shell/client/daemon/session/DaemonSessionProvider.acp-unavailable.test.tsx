@@ -16,8 +16,10 @@ import type {
 import { McpAppGeneratedUiOwnerContext } from '../../mcpAppHostContext.js';
 import {
   DaemonSessionProvider,
+  useDaemonActions,
   useDaemonConnection,
   type DaemonConnectionState,
+  type DaemonSessionActions,
 } from './DaemonSessionProvider.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -148,6 +150,7 @@ const sdkMocks = vi.hoisted(() => {
   const capabilities = vi.fn();
   const brand = vi.fn();
   const workspaceProviders = vi.fn();
+  const reloadModelProviders = vi.fn();
   const workspaceSkills = vi.fn();
   const workspaceConfigSkills = vi.fn();
   const workspaceRuntimeSkills = vi.fn();
@@ -187,6 +190,7 @@ const sdkMocks = vi.hoisted(() => {
     capabilities,
     brand,
     workspaceProviders,
+    reloadModelProviders,
     workspaceByCwd,
     MockDaemonClient,
     MockDaemonSessionClient,
@@ -202,6 +206,7 @@ const sdkMocks = vi.hoisted(() => {
       workspaceProviders
         .mockReset()
         .mockResolvedValue(workspaceProvidersWithoutAuthType());
+      reloadModelProviders.mockReset().mockResolvedValue({ status: 'applied' });
       workspaceSkills.mockReset().mockResolvedValue({
         v: 1,
         initialized: true,
@@ -229,6 +234,7 @@ const sdkMocks = vi.hoisted(() => {
       });
       workspaceByCwd.mockReset().mockImplementation(() => ({
         workspaceProviders,
+        reloadModelProviders,
         workspaceSkills,
         workspaceConfigSkills,
         workspaceRuntimeSkills,
@@ -344,9 +350,11 @@ describe('DaemonSessionProvider ACP -32601 unavailable event refreshes', () => {
     sdkMocks.createOrAttach.mockImplementation(loadSession);
 
     let connection: DaemonConnectionState | undefined;
+    let actions: DaemonSessionActions | undefined;
     let owner: ContextType<typeof McpAppGeneratedUiOwnerContext> = null;
     function Probe() {
       connection = useDaemonConnection();
+      actions = useDaemonActions();
       owner = useContext(McpAppGeneratedUiOwnerContext);
       return null;
     }
@@ -375,6 +383,7 @@ describe('DaemonSessionProvider ACP -32601 unavailable event refreshes', () => {
     return {
       context,
       getConnection: () => connection!,
+      getActions: () => actions!,
       getOwner: () => owner,
     };
   }
@@ -510,5 +519,102 @@ describe('DaemonSessionProvider ACP -32601 unavailable event refreshes', () => {
     expect(getConnection().models).toHaveLength(1);
     expect(getConnection().models?.[0]?.id).toBe('qwen3.8-max');
     expect(getConnection().reasoning?.effort).toBe('xhigh');
+  });
+
+  it('replaces provider-backed model choices on model picker reload when context is unavailable', async () => {
+    const initialProviders = {
+      ...workspaceProvidersWithoutAuthType(),
+      current: { modelId: 'qwen3.8-max', authType: 'qwen-oauth' },
+      providers: [
+        {
+          kind: 'model_provider',
+          status: 'ok',
+          authType: 'qwen-oauth',
+          current: true,
+          models: [
+            {
+              modelId: 'qwen3.8-max',
+              baseModelId: 'qwen3.8-max',
+              name: 'Qwen 3.8 Max',
+              isCurrent: true,
+              isRuntime: false,
+              configOptions: reasoningConfigOptions('xhigh'),
+            },
+            {
+              modelId: 'old-alt',
+              baseModelId: 'old-alt',
+              name: 'Old Alt',
+              isCurrent: false,
+              isRuntime: false,
+            },
+          ],
+        },
+      ],
+    };
+    const reloadedProviders = {
+      ...initialProviders,
+      providers: [
+        {
+          ...initialProviders.providers[0],
+          models: [
+            initialProviders.providers[0].models[0],
+            {
+              modelId: 'new-alt',
+              baseModelId: 'new-alt',
+              name: 'New Alt',
+              isCurrent: false,
+              isRuntime: false,
+            },
+          ],
+        },
+      ],
+    };
+    sdkMocks.workspaceProviders.mockResolvedValue(initialProviders);
+
+    const { getConnection, getActions } = await mountProvider(async () => ({
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/mock-workspace',
+      state: { configOptions: [] },
+      unavailable: true,
+    }));
+
+    await act(async () => {
+      queue!.push({
+        v: 1,
+        id: 2,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: reasoningConfigOptions('medium'),
+          },
+        },
+      });
+      await flushPromises();
+    });
+
+    expect(getConnection().models?.map((m) => m.id)).toEqual([
+      'qwen3.8-max',
+      'old-alt',
+    ]);
+    expect(getConnection().currentModel).toBe('qwen3.8-max');
+    expect(getConnection().reasoning?.effort).toBe('medium');
+
+    sdkMocks.workspaceProviders.mockResolvedValue(reloadedProviders);
+
+    await act(async () => {
+      await getActions().refreshModels();
+      await flushPromises();
+    });
+
+    expect(sdkMocks.reloadModelProviders).toHaveBeenCalledTimes(1);
+    expect(getConnection().providers).toBe(reloadedProviders);
+    expect(getConnection().models?.map((m) => m.id)).toEqual([
+      'qwen3.8-max',
+      'new-alt',
+    ]);
+    expect(getConnection().currentModel).toBe('qwen3.8-max');
+    expect(getConnection().reasoning?.effort).toBe('medium');
   });
 });

@@ -83,7 +83,6 @@ import {
   applySessionConfigContext,
   getPlanExecutionMode,
   mapProviderStatus,
-  mapSessionContextModels,
   mapReasoningControls,
   mapSessionContextReasoning,
   mapSupportedCommands,
@@ -92,7 +91,7 @@ import {
   resolveSwitchDisplayNameHint,
   selectGoalState,
   selectGoalStateFromRead,
-  applyUnavailableModelRefresh,
+  resolveSessionModelRefresh,
   applyUnavailableSessionContext,
 } from './mappers.js';
 import {
@@ -2720,16 +2719,15 @@ export function createDaemonSessionActions({
               'Unable to read the refreshed model list.',
           );
         }
-        const refreshed = status.unavailable
-          ? undefined
-          : mapSessionContextModels(status);
-        if (
-          status.sessionId !== session.sessionId ||
-          (!status.unavailable && !refreshed && providers.current?.authType)
-        ) {
-          throw new Error('Unable to read the refreshed session model list.');
-        }
-        const providerModels = mapProviderStatus(providers).models;
+        const { refreshed, providerModels, applyUnavailable } =
+          resolveSessionModelRefresh(
+            status,
+            session.sessionId,
+            getConnection().context,
+            providers,
+            readOnly,
+            modelCatalogWarning,
+          );
         const models = refreshed
           ? {
               ...refreshed,
@@ -2744,8 +2742,8 @@ export function createDaemonSessionActions({
         setConnection((current) =>
           !isCurrent(current) || !canApplyConfigRead()
             ? current
-            : status.unavailable
-              ? applyUnavailableModelRefresh(current, providers, providerModels)
+            : applyUnavailable
+              ? applyUnavailable(current)
               : {
                   ...current,
                   providers,
@@ -2794,8 +2792,9 @@ export function createDaemonSessionActions({
                     : {}),
                 },
         );
-        if (!status.unavailable && !readOnly && !modelCatalogWarning)
-          checkSubscriptionSelection(models.models);
+        const nextModels = applyUnavailable ? providerModels : models.models;
+        if (!readOnly && !modelCatalogWarning)
+          checkSubscriptionSelection(nextModels);
       } else {
         const providers = await workspace.workspaceProviders();
         if (!isCurrent()) return;

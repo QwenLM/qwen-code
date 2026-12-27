@@ -264,4 +264,144 @@ describe('createDaemonSessionActions ACP -32601 unavailable degradation', () => 
     expect(h.getConnection().models).toEqual([]);
     expect(h.getConnection().currentModel).toBeUndefined();
   });
+
+  it('updates provider-backed session models on explicit refreshModels() when context is unavailable', async () => {
+    const h = createModelRefreshHarness();
+    const initialProviders = workspaceProvidersStatus('medium');
+    h.replaceConnection({
+      ...h.getConnection(),
+      providers: initialProviders,
+      currentModel: 'qwen3.8-max',
+      models: [
+        { id: 'qwen3.8-max', label: 'Qwen 3.8 Max' },
+        { id: 'old-alt', label: 'Old Alt' },
+      ],
+      context: {
+        ...contextStatus('session-a'),
+        state: { configOptions: [] },
+        unavailable: true,
+      },
+      reasoning: {
+        supported: true,
+        enabled: true,
+        effort: 'medium',
+        efforts: ['low', 'medium', 'xhigh'],
+      },
+    });
+    const reloadedProviders = {
+      ...initialProviders,
+      current: { modelId: 'qwen3.8-max', authType: 'qwen-oauth' },
+      providers: [
+        {
+          kind: 'model_provider' as const,
+          status: 'ok' as const,
+          authType: 'qwen-oauth',
+          current: true,
+          models: [
+            {
+              modelId: 'qwen3.8-max',
+              baseModelId: 'qwen3.8-max',
+              name: 'Qwen 3.8 Max',
+              isCurrent: true,
+              isRuntime: false,
+              configOptions: reasoningConfigOptions('medium'),
+            },
+            {
+              modelId: 'new-alt',
+              baseModelId: 'new-alt',
+              name: 'New Alt',
+              isCurrent: false,
+              isRuntime: false,
+            },
+          ],
+        },
+      ],
+    };
+    h.workspace.reloadModelProviders.mockResolvedValueOnce({
+      status: 'applied',
+    });
+    h.workspace.workspaceProviders.mockResolvedValueOnce(reloadedProviders);
+    h.session.context.mockResolvedValueOnce({
+      ...contextStatus('session-a'),
+      state: { configOptions: [] },
+      unavailable: true,
+    });
+
+    await h.actions.refreshModels();
+
+    expect(h.getConnection().providers).toBe(reloadedProviders);
+    expect(h.getConnection().models?.map((model) => model.id)).toEqual([
+      'qwen3.8-max',
+      'new-alt',
+    ]);
+    expect(h.getConnection().currentModel).toBe('qwen3.8-max');
+    expect(h.getConnection().reasoning?.effort).toBe('medium');
+  });
+
+  it('rejects explicit refreshModels() when session-context catalog cannot be re-read or provider catalog is empty', async () => {
+    const h = createModelRefreshHarness();
+    h.replaceConnection({
+      ...h.getConnection(),
+      currentModel: 'qwen3.8-max',
+      models: [{ id: 'qwen3.8-max', label: 'Qwen 3.8 Max' }],
+      context: {
+        ...contextStatus('session-a'),
+        state: {
+          models: {
+            currentModelId: 'qwen3.8-max',
+            availableModels: [{ modelId: 'qwen3.8-max', name: 'Qwen 3.8 Max' }],
+          },
+        },
+      },
+    });
+    h.workspace.reloadModelProviders.mockResolvedValueOnce({
+      status: 'applied',
+    });
+    h.workspace.workspaceProviders.mockResolvedValueOnce(
+      workspaceProvidersStatus('medium'),
+    );
+    h.session.context.mockResolvedValueOnce({
+      ...contextStatus('session-a'),
+      state: { configOptions: [] },
+      unavailable: true,
+    });
+
+    await expect(h.actions.refreshModels()).rejects.toThrow(
+      'Unable to read the refreshed session model list.',
+    );
+    expect(h.getConnection().models?.map((model) => model.id)).toEqual([
+      'qwen3.8-max',
+    ]);
+
+    h.replaceConnection({
+      ...h.getConnection(),
+      context: {
+        ...contextStatus('session-a'),
+        state: { configOptions: [] },
+        unavailable: true,
+      },
+    });
+    h.workspace.reloadModelProviders.mockResolvedValueOnce({
+      status: 'applied',
+    });
+    h.workspace.workspaceProviders.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: '/workspace',
+      initialized: true,
+      current: { modelId: 'qwen3.8-max', authType: 'qwen-oauth' },
+      providers: [],
+    });
+    h.session.context.mockResolvedValueOnce({
+      ...contextStatus('session-a'),
+      state: { configOptions: [] },
+      unavailable: true,
+    });
+
+    await expect(h.actions.refreshModels()).rejects.toThrow(
+      'Unable to read the refreshed model list.',
+    );
+    expect(h.getConnection().models?.map((model) => model.id)).toEqual([
+      'qwen3.8-max',
+    ]);
+  });
 });
