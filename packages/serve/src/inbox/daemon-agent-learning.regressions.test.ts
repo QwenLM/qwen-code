@@ -44,6 +44,7 @@ import {
   type InboxEpisodeInput,
 } from './episode-store.js';
 import type { InboxAuditEntry } from './executor.js';
+import { listenForInboxTest } from './inbox-fixtures.test-helper.js';
 
 const AUTH = { Authorization: 'Bearer primary-token' };
 const NOW = 1_800_000_000_000;
@@ -479,10 +480,11 @@ describe('daemon inbox learning regressions', () => {
       record(1, 'redirect');
       record(2, 'redirect');
       const base = '/daemon/inbox/agent/learning/proposals';
-      const mine = (app = h.app) =>
-        request(app).post(`${base}/mine`).set(AUTH).send({}).expect(200);
+      const http = request(await listenForInboxTest(h.app));
+      const mine = (client = http) =>
+        client.post(`${base}/mine`).set(AUTH).send({}).expect(200);
       if (scenario === 'legacy') {
-        const page = await request(h.app)
+        const page = await http
           .get('/daemon/inbox/agent/learning/episodes')
           .set(AUTH)
           .expect(200);
@@ -494,8 +496,10 @@ describe('daemon inbox learning regressions', () => {
           resolveInboxEpisodesFilePath(auditFilePath),
           JSON.stringify({ version: 1, episodes: page.body.items }),
         );
-        const [proposal] = (await mine(makeLearning(makeSettings()).app)).body
-          .created;
+        const restarted = await listenForInboxTest(
+          makeLearning(makeSettings()).app,
+        );
+        const [proposal] = (await mine(request(restarted))).body.created;
         expect(proposal.draftExperience?.guidance ?? '').not.toContain(
           'existing developer sessions',
         );
@@ -517,14 +521,14 @@ describe('daemon inbox learning regressions', () => {
       record(3, 'accept');
       if (scenario === 'remine') {
         await mine();
-        const stale = await request(h.app)
+        const stale = await http
           .get(`${base}?status=superseded`)
           .set(AUTH)
           .expect(200);
         expect(stale.body.items).toMatchObject([{ id: proposal.id }]);
       }
       const valid = scenario === 'unrelated';
-      await request(h.app)
+      await http
         .post(`${base}/${proposal.id}/decide`)
         .set(AUTH)
         .send({
@@ -622,7 +626,7 @@ describe('daemon inbox learning regressions', () => {
       decisionId: 'dec-1',
     });
     expect(readEpisodes()).toMatchObject([{ hasHumanDecision: true }]);
-    const page = await request(h.app)
+    const page = await request(await listenForInboxTest(h.app))
       .get('/daemon/inbox/agent/learning/episodes')
       .set(AUTH)
       .expect(200);
@@ -769,8 +773,9 @@ describe('daemon inbox learning regressions', () => {
       policies: [],
     });
     const h = makeLearning(settings);
+    const http = request(await listenForInboxTest(h.app));
     const replay = (id: string) =>
-      request(h.app)
+      http
         .post('/daemon/inbox/agent/learning/replay')
         .set(AUTH)
         .send({
@@ -822,14 +827,15 @@ describe('daemon inbox learning regressions', () => {
     const h = makeLearning(settings);
     const reads = vi.mocked(readUserInboxAgentSettings);
     reads.mockClear();
-    const first = await request(h.app)
+    const http = request(await listenForInboxTest(h.app));
+    const first = await http
       .post('/daemon/inbox/agent/learning/replay')
       .set(AUTH)
       .send({ settings })
       .expect(200);
     expect(first.body.sampleCount).toBe(2000);
     expect(reads).toHaveBeenCalledTimes(1);
-    const second = await request(h.app)
+    const second = await http
       .post('/daemon/inbox/agent/learning/replay')
       .set(AUTH)
       .send({ settings })
@@ -837,7 +843,7 @@ describe('daemon inbox learning regressions', () => {
     expect(second.body.sampleCount).toBe(2000);
     expect(reads).toHaveBeenCalledTimes(2);
     reads.mockClear();
-    const mined = await request(h.app)
+    const mined = await http
       .post('/daemon/inbox/agent/learning/proposals/mine')
       .set(AUTH)
       .send({ workspaceIds: ['ws-a'] })
@@ -846,7 +852,7 @@ describe('daemon inbox learning regressions', () => {
     expect(reads.mock.calls.length).toBeLessThan(20);
   });
 
-  it('captures the normalized effective off mode when the configured route is revoked', () => {
+  it('uses the effective off mode for capture and replay when the configured route is revoked', async () => {
     const settings = makeSettings({ mode: 'assist' });
     const feedback: Array<{ decisionId: string; feedback: string }> = [];
     const h = makeLearning(
@@ -861,7 +867,16 @@ describe('daemon inbox learning regressions', () => {
       makeCase(),
       { revision: 3, decisionId: 'dec-1', choice: 'accept' },
       makeCase(),
+      ['failingCi'],
     );
     expect(readEpisodes()[0]).toMatchObject({ proposedMode: 'off' });
+    const response = await request(await listenForInboxTest(h.app))
+      .post('/daemon/inbox/agent/learning/replay')
+      .set(AUTH)
+      .send({ settings })
+      .expect(200);
+    expect(response.body.samples).toMatchObject([
+      { baselineMode: 'off', candidateMode: 'assist' },
+    ]);
   });
 });

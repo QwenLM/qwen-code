@@ -28,6 +28,16 @@ export interface InboxAgentSettingsScope {
 export interface SettingsView extends InboxAgentSettingsScope {
   revision: number;
   settings: InboxAgentSettings;
+  unavailableModels?: Pick<
+    InboxAgentSettings,
+    'mode' | 'modelServiceId' | 'executionModelServiceId'
+  >;
+}
+
+export function configuredInboxAgentSettings(view: SettingsView) {
+  return view.unavailableModels
+    ? { ...view.settings, ...view.unavailableModels }
+    : view.settings;
 }
 
 export class InboxAgentSettingsError extends Error {
@@ -40,34 +50,24 @@ export class InboxAgentSettingsError extends Error {
   }
 }
 
-export function normalizeInboxAgentSettings(
+export function resolveInboxAgentSettings(
   settings: InboxAgentSettings,
   modelServiceIds: readonly string[],
-): InboxAgentSettings {
+): Pick<SettingsView, 'settings' | 'unavailableModels'> {
   const available = new Set(modelServiceIds);
-  if (
-    [settings.modelServiceId, settings.executionModelServiceId].every(
-      (id) => id === undefined || available.has(id),
-    )
-  ) {
-    return settings;
+  let unavailableModels: SettingsView['unavailableModels'];
+  const effective = { ...settings };
+  for (const key of ['modelServiceId', 'executionModelServiceId'] as const) {
+    const id = settings[key];
+    if (id === undefined || available.has(id)) continue;
+    unavailableModels ??= { mode: settings.mode };
+    unavailableModels[key] = id;
+    delete effective[key];
+    effective.mode = 'off';
   }
-  const next = { ...settings };
-  if (
-    next.modelServiceId !== undefined &&
-    !available.has(next.modelServiceId)
-  ) {
-    delete next.modelServiceId;
-    next.mode = 'off';
-  }
-  if (
-    next.executionModelServiceId !== undefined &&
-    !available.has(next.executionModelServiceId)
-  ) {
-    delete next.executionModelServiceId;
-    next.mode = 'off';
-  }
-  return next;
+  return unavailableModels
+    ? { settings: effective, unavailableModels }
+    : { settings };
 }
 
 export function createInboxAgentSettingsService(
@@ -130,8 +130,11 @@ export function createInboxAgentSettingsService(
       const settings = bootSettings ?? readUserInboxAgentSettings();
       observe(settings);
       const scope = scopeFor(settings, false);
-      const next = normalizeInboxAgentSettings(settings, scope.modelServiceIds);
-      return { revision, settings: next, ...scope };
+      return {
+        revision,
+        ...resolveInboxAgentSettings(settings, scope.modelServiceIds),
+        ...scope,
+      };
     },
     update(input: unknown): SettingsView {
       bootSettings = undefined;
@@ -152,7 +155,7 @@ export function createInboxAgentSettingsService(
       observe(settings, true);
       return {
         revision,
-        settings: normalizeInboxAgentSettings(settings, scope.modelServiceIds),
+        ...resolveInboxAgentSettings(settings, scope.modelServiceIds),
         ...scope,
       };
     },

@@ -481,6 +481,30 @@ it('only falls back explicitly within the granted pool, even with an available p
   expect(recommend(fallback)).toBeUndefined();
 });
 
+it.each([
+  { ...grant.compatibility, modelServiceIds: ['backup'] },
+  { ...grant.compatibility, reasoningEfforts: ['medium'] as const },
+])(
+  'stops on a configuration failure even when the primary is incompatible',
+  (compatibility) => {
+    const input = { ...grant, allowFallback: true, compatibility };
+    expect(recommend({ ...replay, grant: input })?.modelServiceId).toBe(
+      'backup',
+    );
+    expect(
+      recommend({
+        ...replay,
+        grant: {
+          ...input,
+          modelStates: new Map([
+            [primary.modelServiceId, { failure: 'config-invalid' }],
+          ]),
+        },
+      }),
+    ).toBeUndefined();
+  },
+);
+
 it('keeps the existing observe action, route and prompt independent of replay', async () => {
   const run = vi
     .spyOn(model, 'completeInboxDecision')

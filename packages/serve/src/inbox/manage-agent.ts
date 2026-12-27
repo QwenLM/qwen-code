@@ -26,6 +26,7 @@ import {
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
 import {
+  configuredInboxAgentSettings,
   InboxAgentSettingsError,
   type InboxAgentSettingsService,
   type SettingsView,
@@ -424,6 +425,7 @@ function assertEnableReady(
   authSet: ReadonlySet<string>,
 ): void {
   const { settings: cur } = view;
+  deny(!view.unavailableModels, 'Repair unavailable models before enabling');
   deny(
     cur.modelServiceId && view.modelServiceIds.includes(cur.modelServiceId),
     'Registered modelServiceId is required to enable Inbox Agent',
@@ -754,7 +756,7 @@ function buildManagePrompt(
     b.humanActions[ep.humanAction] = (b.humanActions[ep.humanAction] ?? 0) + 1;
   }
   const settings = {
-    mode: ctx.view.settings.mode,
+    mode: ctx.view.unavailableModels?.mode ?? ctx.view.settings.mode,
     workspaceIds: ctx.scopedWorkspaces,
     modelServiceId: ctx.view.settings.modelServiceId ?? null,
     session: ctx.view.settings.session,
@@ -1374,7 +1376,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         );
         const m = inboxAgentModeSchema.safeParse(rawPayload['mode']);
         bad(m.success, 'Invalid mode in patch_mode');
-        bad(m.data !== cur.mode, 'Mode is already set to the requested value');
+        const savedMode = commitView.unavailableModels?.mode ?? cur.mode;
+        bad(m.data !== savedMode, 'Mode is already set to the requested value');
         deny(
           cur.workspaceIds.every(
             (w) => authSet.has(w) && (reqWs === undefined || reqWs === w),
@@ -1397,7 +1400,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         );
         replayWorkspaces = reqWs !== undefined ? [reqWs] : authWs;
         diffPreview = sanitizeManageMultilineText(
-          `~ global.mode: ${cur.mode} -> ${m.data}\n  workspaces: ${authWs.join(', ') || '(none)'}`,
+          `~ global.mode: ${savedMode} -> ${m.data}\n  workspaces: ${authWs.join(', ') || '(none)'}`,
           MAX_MANAGE_DIFF_PREVIEW_BYTES,
         );
         plan = {
@@ -2136,9 +2139,16 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           ...(proposal ? { proposal } : {}),
         };
       };
-      const commitSettings = (settings: InboxAgentSettings) =>
+      const commitSettings = (
+        change:
+          | Pick<InboxAgentSettings, 'mode'>
+          | Pick<InboxAgentSettings, 'policies'>,
+      ) =>
         applied(
-          deps.settingsService.update({ revision: settingsRevision, settings }),
+          deps.settingsService.update({
+            revision: settingsRevision,
+            settings: { ...configuredInboxAgentSettings(liveView), ...change },
+          }),
         );
       const verifyReplay = (
         candidate: InboxAgentSettings,
@@ -2169,7 +2179,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
             if (plan.mode !== 'off') assertEnableReady(liveView, authSet);
             const next = { ...cur, mode: plan.mode };
             verifyReplay(next);
-            return commitSettings(next);
+            return commitSettings({ mode: plan.mode });
           }
           case 'upsert_policy': {
             const policy = structuredClone(plan.policy);
@@ -2190,7 +2200,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               loadAllEpisodes(policy.workspaceIds, episodeCache),
               existing !== undefined,
             );
-            return commitSettings(next);
+            return commitSettings({ policies: next.policies });
           }
           case 'disable_policy': {
             const target = cur.policies.find((p) => p.id === plan.policyId);
@@ -2208,7 +2218,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               target.id,
             );
             verifyReplay(next);
-            return commitSettings(next);
+            return commitSettings({ policies: next.policies });
           }
           case 'rollback_policy': {
             const targetProp = getAuthProposal(plan.targetProposalId, authSet);

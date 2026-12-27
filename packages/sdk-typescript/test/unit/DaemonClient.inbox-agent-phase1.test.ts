@@ -137,6 +137,8 @@ const routes: Array<{
       { knowledge: [{ workspaceId: 'w' }] },
       { knowledge: [{ workspaceId: 'w', text: '' }] },
       { modelPools: [{ ...modelPools[0], costTier: 'medium' }] },
+      { modelPools: [{ ...modelPools[0], id: ' ' }] },
+      { modelPools: [{ ...modelPools[0], name: 'bad\u0007' }] },
       { modelPools: [{ ...modelPools[0], extra: true }] },
       {
         modelPools: [
@@ -585,6 +587,57 @@ it('accepts a GET repair view after the primary decision model is revoked', asyn
   const client = new DaemonClient({ baseUrl, fetch });
   try {
     await expect(client.getInboxAgentSettings()).resolves.toEqual(revokedView);
+  } finally {
+    client.dispose();
+  }
+});
+
+it('keeps unavailable models separate from effective settings on read and pause', async () => {
+  const suspended = {
+    ...view,
+    settings: { ...settings, mode: 'off' as const },
+    unavailableModels: {
+      mode: 'automatic',
+      executionModelServiceId: 'removed',
+    },
+  };
+  const paused = {
+    ...suspended,
+    revision: 2,
+    unavailableModels: { ...suspended.unavailableModels, mode: 'off' },
+  };
+  let response: unknown = suspended;
+  const client = new DaemonClient({
+    baseUrl,
+    fetch: async () => Response.json(response),
+  });
+  try {
+    await expect(client.getInboxAgentSettings()).resolves.toEqual(suspended);
+    response = paused;
+    await expect(
+      client.updateInboxAgentSettings({
+        revision: 1,
+        settings: { ...suspended.settings, executionModelServiceId: 'removed' },
+      }),
+    ).resolves.toEqual(paused);
+    for (const invalid of [
+      { settings },
+      { settings: { ...suspended.settings, modelServiceId: undefined } },
+      { unavailableModels: { mode: 'automatic' } },
+      { unavailableModels: { mode: 'off', modelServiceId: 'other' } },
+      { unavailableModels: { mode: 'assist', executionModelServiceId: 'm2' } },
+      {
+        unavailableModels: {
+          mode: 'off',
+          executionModelServiceId: 'inbox-http:a',
+        },
+      },
+    ]) {
+      response = { ...suspended, ...invalid };
+      await expect(client.getInboxAgentSettings()).rejects.toThrow(
+        'Invalid Inbox Agent response',
+      );
+    }
   } finally {
     client.dispose();
   }

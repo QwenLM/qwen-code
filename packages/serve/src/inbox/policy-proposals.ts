@@ -20,6 +20,7 @@ import {
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
 import {
+  configuredInboxAgentSettings,
   InboxAgentSettingsError,
   type InboxAgentSettingsService,
   type SettingsView,
@@ -892,18 +893,19 @@ export function createInboxPolicyProposalService(
   function commitSettingsAndProposal(
     activeView: SettingsView,
     expectedRevision: number,
-    nextSettings: InboxAgentSettings,
+    policies: InboxAgentSettings['policies'],
     buildProposal: (updatedView: SettingsView) => InboxPolicyProposal,
   ) {
     if (expectedRevision !== activeView.revision) {
       throw new InboxProposalError(409, 'Inbox Agent settings changed');
     }
     assertSafeTargetPath(deps.file);
+    const configured = configuredInboxAgentSettings(activeView);
     let updatedView: SettingsView;
     try {
       updatedView = deps.settingsService.update({
         revision: expectedRevision,
-        settings: nextSettings,
+        settings: { ...configured, policies },
       });
     } catch (error) {
       mapDependencyError(error);
@@ -917,7 +919,7 @@ export function createInboxPolicyProposalService(
       try {
         deps.settingsService.update({
           revision: updatedView.revision,
-          settings: activeView.settings,
+          settings: configured,
         });
       } catch {
         // Best-effort compensating revert when proposal persistence fails.
@@ -1702,7 +1704,7 @@ export function createInboxPolicyProposalService(
       return commitSettingsAndProposal(
         activeView,
         req.settingsRevision,
-        nextSettings,
+        nextSettings.policies,
         (uv) =>
           inboxPolicyProposalSchema.parse({
             ...rest,
@@ -1823,7 +1825,7 @@ export function createInboxPolicyProposalService(
       return commitSettingsAndProposal(
         activeView,
         req.settingsRevision,
-        restoredSettings,
+        restoredPolicies,
         (uv) =>
           inboxPolicyProposalSchema.parse({
             ...existing,

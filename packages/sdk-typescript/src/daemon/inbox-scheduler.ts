@@ -133,6 +133,13 @@ function createValidators() {
   });
   const viewCheck = object({
     revision: count,
+    unavailableModels: optional(
+      object({
+        mode,
+        modelServiceId: optional(id),
+        executionModelServiceId: optional(sessionModelId),
+      }),
+    ),
     settings: (s): s is Value<typeof settings> =>
       settings(s) &&
       (s.mode === 'off' || !!s.modelServiceId) &&
@@ -148,6 +155,22 @@ function createValidators() {
     if (!viewCheck(v)) return false;
     const allowed = new Set(v.modelServiceIds);
     const { modelServiceId, executionModelServiceId } = v.settings;
+    const missing = v.unavailableModels;
+    if (missing) {
+      if (
+        v.settings.mode !== 'off' ||
+        (!missing.modelServiceId && !missing.executionModelServiceId) ||
+        (missing.mode !== 'off' && !modelServiceId && !missing.modelServiceId)
+      )
+        return false;
+      for (const key of [
+        'modelServiceId',
+        'executionModelServiceId',
+      ] as const) {
+        const value = missing[key];
+        if (value && (v.settings[key] || allowed.has(value))) return false;
+      }
+    }
     return (
       (modelServiceId === undefined || allowed.has(modelServiceId)) &&
       (executionModelServiceId === undefined ||

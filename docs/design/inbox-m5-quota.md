@@ -8,6 +8,8 @@ Preserve the resolver algorithm while adding disabled-member skip and quota/rate
 
 Disabled members are skipped before evaluation and are not listed in `skipped`; only enabled candidates that fail authorization, compatibility or availability are reported there. Inbox exposes the health key (auth type, model and endpoint) as `registryRouteKey`. The resolver instead expects `modelStates` keyed by the full authorized Inbox service ID (the `id` of each route returned by `inboxRoutes()`), not a bare model name or a model-effort pair. A caller must map health to the current routes before selection. M5 adds no mapping service, clock, network calls, executor or M1 schema changes.
 
+For an enabled member, an explicit `config-invalid` stops selection even when its model or reasoning effort is also incompatible. Incompatibility alone still permits authorized fallback.
+
 ## Acceptance
 
 Run `npx vitest run src/inbox/model-pool.test.ts` in `packages/serve`.

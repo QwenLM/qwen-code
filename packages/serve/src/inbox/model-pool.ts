@@ -77,7 +77,11 @@ function memberFailure(
   compatibleModelServiceIds: ReadonlySet<string> | undefined,
   compatibleReasoningEfforts: ReadonlySet<ReasoningEffort> | undefined,
 ): InboxModelPoolFailureReason | undefined {
-  if (!authorizedModelServiceIds.has(member.modelServiceId)) {
+  const state = input.modelStates?.get(member.modelServiceId);
+  if (
+    !authorizedModelServiceIds.has(member.modelServiceId) ||
+    state?.failure === 'config-invalid'
+  ) {
     return 'config-invalid';
   }
   if (
@@ -93,7 +97,6 @@ function memberFailure(
   ) {
     return 'context-incompatible';
   }
-  const state = input.modelStates?.get(member.modelServiceId);
   if (state?.failure) return state.failure;
   if (state?.health === 'unhealthy') return 'service-unavailable';
   return undefined;

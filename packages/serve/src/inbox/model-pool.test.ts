@@ -126,6 +126,11 @@ describe('resolveInboxModelPoolCandidate', () => {
           },
         ],
       });
+      expect(select({ failure, health: 'unhealthy' })).toMatchObject({
+        outcome: 'selected',
+        modelServiceId: backup.id,
+        fallbackReason: failure,
+      });
       expect(select({ health: 'unhealthy' })).toMatchObject({
         outcome: 'selected',
         modelServiceId: backup.id,

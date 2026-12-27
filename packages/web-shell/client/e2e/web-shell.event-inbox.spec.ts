@@ -311,6 +311,7 @@ for (const width of [390, 1360]) {
     const patches: unknown[] = [];
     const filters: string[] = [];
     let savedWorkspaces = [...settings.workspaceIds];
+    let modelRemoved = false;
     let removedCaseRequests = 0;
     await page.route('**/daemon/inbox/agent/**', (route) => {
       const req = route.request();
@@ -402,6 +403,12 @@ for (const width of [390, 1360]) {
               : settings,
             workspaceIds: ['project', 'extra'],
             modelServiceIds: [south.id, 'model', north.id],
+            unavailableModels: modelRemoved
+              ? {
+                  mode: patches.length === 4 ? 'automatic' : 'off',
+                  executionModelServiceId: 'removed',
+                }
+              : undefined,
           });
         case 'status':
           return reply({
@@ -667,6 +674,31 @@ for (const width of [390, 1360]) {
       },
     });
     expect(writes).toHaveLength(2);
+    modelRemoved = true;
+    await agent
+      .getByRole('button', { name: 'Needs my decision', exact: true })
+      .click();
+    await agent.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(agent).toContainText(
+      'Model unavailable. Resumes when restored',
+    );
+    await expect(button('Pause')).toBeEnabled();
+    await page.screenshot({
+      path: testInfo.outputPath('suspended.png'),
+      animations: 'disabled',
+    });
+    await button('Pause').click();
+    await expect(button('Pause')).toHaveCount(0);
+    await expect(agent).not.toContainText('Model unavailable');
+    expect(patches[4]).toEqual({
+      revision: 5,
+      settings: {
+        ...settings,
+        mode: 'off',
+        workspaceIds: ['extra'],
+        executionModelServiceId: 'removed',
+      },
+    });
     await button('All events').click();
     await expect(agent).toHaveCount(0);
   });

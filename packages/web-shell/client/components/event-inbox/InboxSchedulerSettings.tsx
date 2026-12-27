@@ -88,15 +88,16 @@ function Editor({
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.schedulerSettings.${key}`);
   const schedulerLabel = (key: string) => t(`eventInbox.scheduler.${key}`);
-  const [draft, setDraft] = useState<Settings>(() =>
-    draftPolicy &&
-    !view.settings.policies.some((entry) => entry.id === draftPolicy.policy.id)
-      ? {
-          ...view.settings,
-          policies: [...view.settings.policies, draftPolicy.policy],
-        }
-      : view.settings,
-  );
+  const [draft, setDraft] = useState<Settings>(() => {
+    const settings = { ...view.settings, ...view.unavailableModels };
+    if (
+      draftPolicy &&
+      !settings.policies.some((entry) => entry.id === draftPolicy.policy.id)
+    ) {
+      settings.policies = [...settings.policies, draftPolicy.policy];
+    }
+    return settings;
+  });
   const nextRowKey = useRef(0);
   const rowKeysRef = useRef<{ pools: string[]; members: string[][] } | null>(
     null,
@@ -290,13 +291,20 @@ function Editor({
       pools.every(({ members }) =>
         members.every((m) => sessionModels.includes(m.modelServiceId)),
       ));
+  function validModel(key: 'modelServiceId' | 'executionModelServiceId') {
+    const id = draft[key];
+    const ids = key === 'modelServiceId' ? view.modelServiceIds : sessionModels;
+    return (
+      !id ||
+      ids.includes(id) ||
+      (draft.mode === 'off' && id === view.unavailableModels?.[key])
+    );
+  }
   const valid =
     validPools &&
     (draft.mode === 'off' || !!draft.modelServiceId) &&
-    (!draft.modelServiceId ||
-      view.modelServiceIds.includes(draft.modelServiceId)) &&
-    (!draft.executionModelServiceId ||
-      sessionModels.includes(draft.executionModelServiceId)) &&
+    validModel('modelServiceId') &&
+    validModel('executionModelServiceId') &&
     workspaceIds.every((id) => view.workspaceIds.includes(id)) &&
     Number.isSafeInteger(session.archiveDelayMinutes) &&
     session.archiveDelayMinutes >= 0 &&

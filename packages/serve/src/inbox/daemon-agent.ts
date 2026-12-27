@@ -26,7 +26,7 @@ import {
 } from './agent-runner.js';
 import {
   createInboxAgentSettingsService,
-  normalizeInboxAgentSettings,
+  resolveInboxAgentSettings,
 } from './agent-settings.js';
 import {
   createInboxCaseExecution,
@@ -145,10 +145,10 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     boot ? [...boot.routes] : inboxRoutes(config);
   const models = () => routesFor(deps.config());
   const readEffectiveSettings = () =>
-    normalizeInboxAgentSettings(
+    resolveInboxAgentSettings(
       readUserInboxAgentSettings(),
       routesFor(deps.config()).map((route) => route.id),
-    );
+    ).settings;
   let restrictedRuntime: InboxRestrictedRuntime | undefined;
   const reconcileRestrictedAuthorization = () => {
     const runtime = restrictedRuntime;

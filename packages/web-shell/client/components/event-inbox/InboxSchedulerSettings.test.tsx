@@ -468,7 +468,7 @@ describe('InboxSchedulerSettings', () => {
       });
       click('Save settings');
       expect(onSave).not.toHaveBeenCalled();
-      expect(screen.getByRole('alert').textContent).toContain('unique ID');
+      expect(screen.getByRole('alert').textContent).toContain('Give each pool');
       cleanup();
     }
   });
@@ -650,11 +650,49 @@ describe('InboxSchedulerSettings', () => {
     expect(preview().disabled).toBe(false);
     expect(onSave).not.toHaveBeenCalled();
   });
+  it('preserves unavailable models on pause and requires explicit repair to resume', () => {
+    const unavailableModels = {
+      mode: 'automatic' as const,
+      modelServiceId: 'removed-decision',
+      executionModelServiceId: 'removed-session',
+    };
+    const { onSave } = setup({ view: { ...view, unavailableModels } });
+    expect((screen.getByLabelText('Mode') as HTMLSelectElement).value).toBe(
+      'automatic',
+    );
+    for (const id of ['removed-decision', 'removed-session']) {
+      expect(
+        (screen.getByText(`${id} — Unavailable`) as HTMLOptionElement).disabled,
+      ).toBe(true);
+    }
+    click('Save settings');
+    expect(onSave).not.toHaveBeenCalled();
+    change('Mode', 'off');
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledWith({
+      ...view.settings,
+      ...unavailableModels,
+      mode: 'off',
+    });
+    change('Mode', 'automatic');
+    change('Decision model', 'model1');
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledTimes(1);
+    change('New session model', '');
+    click('Save settings');
+    expect(onSave).toHaveBeenLastCalledWith({
+      ...view.settings,
+      mode: 'automatic',
+      modelServiceId: 'model1',
+      executionModelServiceId: undefined,
+    });
+  });
   it('blocks invalid limits and unavailable models, and resets drafts on revision changes', () => {
     const { onSave, onPreview, update } = setup();
     change('Concurrent tasks', '0');
     click('Save settings');
     expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain('limits');
     change('Concurrent tasks', '1');
     change('Decision model', 'model1');
     update({ view: { ...view, modelServiceIds: ['model2'] } });
