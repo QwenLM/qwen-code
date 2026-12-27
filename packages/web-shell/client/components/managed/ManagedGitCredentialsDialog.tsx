@@ -193,7 +193,7 @@ export function ManagedGitCredentialControls({
             type="button"
             variant="outline"
             size="sm"
-            disabled={saving || (!status && !error)}
+            disabled={saving || !status}
             aria-expanded={showForm}
             onClick={() => {
               setHasToken(false);

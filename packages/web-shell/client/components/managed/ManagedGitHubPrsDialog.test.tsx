@@ -438,21 +438,10 @@ describe('Managed shared GitHub PR UI', () => {
       Array.from(portal.querySelectorAll<HTMLButtonElement>('button')).find(
         (button) => button.textContent === label,
       );
-    await act(async () => {
-      buttonByText('Configure token')!.click();
-    });
-    const tokenInput = portal.querySelector<HTMLInputElement>(
-      'input[aria-label="GitHub token"]',
-    )!;
-    const setter = Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value',
-    )?.set;
-    await act(async () => {
-      setter?.call(tokenInput, 'ghp_new');
-      tokenInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    expect(buttonByText('Save')?.disabled).toBe(true);
+    expect(buttonByText('Configure token')?.disabled).toBe(true);
+    expect(portal.querySelector('input[aria-label="GitHub token"]')).toBeNull();
+    expect(buttonByText('Save')).toBeUndefined();
+    expect(buttonByText('Retry')?.disabled).toBe(false);
 
     await act(async () => {
       buttonByText('Retry')!.click();

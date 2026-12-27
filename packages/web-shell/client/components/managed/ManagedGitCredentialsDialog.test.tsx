@@ -215,7 +215,32 @@ describe('ManagedGitCredentialsDialog', () => {
     expect(input('token').value).toBe('');
   });
 
-  it('wipes unsent values on switch and keyboard dismissal', async () => {
+  it('allows only retry after a failed status request until status is known', async () => {
+    const pending = Promise.withResolvers<Response>();
+    fetch
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(Response.json(empty));
+    await render();
+    expect(button('Configure token')?.disabled).toBe(true);
+    await act(async () => pending.reject(new Error('status unavailable')));
+    await click('Configure token');
+    expect(input('token')).toBeNull();
+    expect(input('host')).toBeNull();
+    expect(button('Save')).toBeUndefined();
+    expect(button('Clear token')).toBeUndefined();
+    await click('Retry');
+    await type('token', 'synthetic-only');
+    expect(button('Save')?.disabled).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('wipes unsent values on switch and restores the opener on Escape', async ({
+    onTestFinished,
+  }) => {
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    onTestFinished(() => opener.remove());
+    opener.focus();
     fetch
       .mockResolvedValueOnce(Response.json(empty))
       .mockResolvedValueOnce(Response.json({ ...empty, workspaceId: 'two' }));
@@ -230,6 +255,7 @@ describe('ManagedGitCredentialsDialog', () => {
     await type('token', 'unsent-two');
     await act(async () => {
       second.focus();
+      expect(document.activeElement).toBe(second);
       second.dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'Escape',
@@ -239,6 +265,7 @@ describe('ManagedGitCredentialsDialog', () => {
       );
     });
     expect(close).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(opener);
     expect(second.value).toBe('');
     expect(fetch).toHaveBeenCalledTimes(2);
   });
