@@ -1572,6 +1572,14 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
     }
   }
 
+  // The integration test spawns both built servers, so neither entry point
+  // appears in its imports.
+  const mcpTest = 'integrations/generated-ui/src/mcp.integration.test.ts';
+  if (testFileSet.has(mcpTest)) {
+    addEdge(mcpTest, 'integrations/generated-ui/src/main.ts');
+    addEdge(mcpTest, 'integrations/generated-ui/src/bundled-main.ts');
+  }
+
   // Compute runtime SCC inside packages/core (non-test files only).
   const coreProdNodes = new Set();
   for (const f of codeFiles) {
