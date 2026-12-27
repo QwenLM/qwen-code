@@ -42,11 +42,19 @@ import type { DaemonSubSessionSendResult } from '@qwen-code/sdk/daemon';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import {
   prefetchBridgeTranscriptTailUuid,
   withPrimedTranscriptTailUuid,
 } from './prompt-terminal-ledger.js';
+import {
+  buildSentCompletionPair,
+  linkedCompletionNotification,
+  readLinkedCompletionResult,
+  sentCompletionResultBudget,
+  sentCompletionStatus,
+  subSessionName,
+  truncateUtf16,
+} from './sub-session-completion-notification.js';
 import {
   escapeXml,
   escapeXmlWithinBudget,
@@ -91,7 +99,6 @@ import {
   readsInheritedSubSessionPolicy,
   resolveConfirmedModelChannel,
 } from './session-model-policy.js';
-import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
@@ -260,15 +267,6 @@ const ROLLBACK_CLOSE_WATCHDOG_SLACK_MS = 5_000;
 const MAX_RESULT_CHARS = 32_000;
 const MAX_QUERY_RESULTS = 128;
 const MAX_QUERY_RESULT_CHARS = 8_000;
-
-/** Agent-side validation applies to the fully serialized model text. */
-const MAX_SENT_COMPLETION_MODEL_TEXT_CHARS = 32_768;
-
-const SENT_COMPLETION_RESULT_SUFFIX = '</result></task-notification>';
-const SENT_COMPLETION_RESULT_TRUNCATION_MARKER = '\n[…result truncated]';
-
-/** Cap on the session display name (a label, not the full prompt). */
-const MAX_NAME_LENGTH = 60;
 
 /** How many parent links the depth gate remembers. Far above any
  * plausible live sub-session count (`maxSessions` defaults to 128), so eviction
@@ -476,6 +474,27 @@ function sessionTitle(
 ): string | undefined {
   try {
     return bridge.getSessionSummary(sessionId).displayName?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function cleanedSessionTitleInfo(
+  bridge: AcpSessionBridge,
+  sessionId: string,
+): { title: string; titleSource?: 'manual' | 'auto' } | undefined {
+  try {
+    const summary = bridge.getSessionSummary(sessionId);
+    const title = summary.displayName
+      ? subSessionName(summary.displayName)
+      : '';
+    if (!title) return undefined;
+    return {
+      title,
+      ...(summary.titleSource !== undefined
+        ? { titleSource: summary.titleSource }
+        : {}),
+    };
   } catch {
     return undefined;
   }
@@ -777,233 +796,6 @@ async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
 type IsolatedWorkspace = NonNullable<
   CreateSubSessionLauncherOptions['isolatedWorkspace']
 >;
-
-/** A readable, control-char-free session name (the bridge's title guard rejects
- * control chars, silently dropping an unsanitized rename). */
-// Unicode Bidi_Control marks — ALM (U+061C), LRM/RLM (U+200E/200F), the
-// embedding/override set (U+202A..U+202E), and the isolates (U+2066..U+2069): a
-// Trojan-Source-style reordering defense for the session list, mirroring the
-// scheduled-task session namer. Built from a string (not a literal regex) so no
-// invisible control chars appear in the source.
-const BIDI_CONTROL_MARKS = new RegExp(
-  '[\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]',
-  'g',
-);
-
-function subSessionName(label: string): string {
-  const cleaned = stripTerminalControlSequences(label)
-    .replace(BIDI_CONTROL_MARKS, '')
-    .trim()
-    .replace(/\s+/g, ' ');
-  if (cleaned.length <= MAX_NAME_LENGTH) return cleaned;
-  let cut = MAX_NAME_LENGTH - 1;
-  const boundary = cleaned.charCodeAt(cut - 1);
-  if (boundary >= 0xd800 && boundary <= 0xdbff) cut -= 1;
-  return `${cleaned.slice(0, cut)}…`;
-}
-
-function sentCompletionStatus(
-  stopReason: string,
-): 'completed' | 'failed' | 'cancelled' {
-  if (stopReason === 'end_turn') return 'completed';
-  if (stopReason === 'cancelled' || stopReason === 'shutdown') {
-    return 'cancelled';
-  }
-  return 'failed';
-}
-
-function truncateCodePoints(value: string, max: number): string {
-  const codePoints = Array.from(value);
-  if (codePoints.length <= max) return value;
-  return `${codePoints.slice(0, Math.max(0, max - 1)).join('')}…`;
-}
-
-function truncateUtf16(value: string, max: number): string {
-  if (value.length <= max) return value;
-  let cut = max - 1;
-  const boundary = value.charCodeAt(cut - 1);
-  if (boundary >= 0xd800 && boundary <= 0xdbff) cut -= 1;
-  return `${value.slice(0, cut)}…`;
-}
-
-/** How much of a person's `/send` message the reply's notification repeats. */
-const MAX_PERSON_MESSAGE_CHARS = 2_000;
-
-function formatSentCompletionModelText(prefix: string, result: string): string {
-  const resultBudget = Math.max(
-    0,
-    MAX_SENT_COMPLETION_MODEL_TEXT_CHARS -
-      prefix.length -
-      SENT_COMPLETION_RESULT_SUFFIX.length,
-  );
-  const preview = escapeXmlWithinBudget(result, resultBudget);
-  const marker = SENT_COMPLETION_RESULT_TRUNCATION_MARKER;
-  const text =
-    preview.truncated && marker.length <= resultBudget
-      ? escapeXmlWithinBudget(result, resultBudget - marker.length).text +
-        marker
-      : preview.text;
-  return `${prefix}${text}${SENT_COMPLETION_RESULT_SUFFIX}`;
-}
-
-function personReplySummary(statusText: string, message: string): string {
-  return (
-    `<summary>The user sent the message below to another session with /send. That session's turn ${escapeXml(statusText)}, and its reply is the result. Tell the user what it replied, in your own words, and anything they need to act on.</summary>` +
-    `<message>${escapeXml(truncateCodePoints(message, MAX_PERSON_MESSAGE_CHARS))}</message>`
-  );
-}
-
-function buildSentCompletionNotification(
-  sessionId: string,
-  label: string,
-  result: string,
-  stopReason: string,
-  workspaceCwd?: string,
-  taskId = sessionId,
-  /**
-   * The message a person sent with `/send`. Its reply comes back as a turn
-   * in which the caller's model tells the person what the target said.
-   */
-  personMessage?: string,
-  fromSession?: BridgeBackgroundNotification['fromSession'],
-  sentMessageContext?: string,
-): BridgeBackgroundNotification {
-  const status = sentCompletionStatus(stopReason);
-  const boundedStopReason = truncateCodePoints(stopReason, 128);
-  const statusText =
-    status === 'completed'
-      ? 'completed'
-      : status === 'cancelled'
-        ? 'was cancelled'
-        : `failed (${boundedStopReason})`;
-  const sessionUrl =
-    `qwen-session://${sessionId}` +
-    (workspaceCwd
-      ? `?${new URLSearchParams({ workspace: workspaceCwd })}`
-      : '');
-  const sessionLink = `[${sessionId.slice(0, 8)}](${sessionUrl})`;
-  const safeResult =
-    result.trim() || `No text output (stopReason: ${stopReason}).`;
-  const modelTaskId = truncateCodePoints(taskId, 256);
-  const modelLabel = truncateUtf16(label, 256);
-  const modelTextPrefix = [
-    '<task-notification>',
-    `<task-id>${escapeXml(modelTaskId)}</task-id>`,
-    `<status>${status}</status>`,
-    personMessage === undefined
-      ? `<summary>Sub-session &quot;${escapeXml(modelLabel)}&quot; ${escapeXml(statusText)}.</summary>`
-      : personReplySummary(statusText, personMessage),
-    // A person's reply is for the person, who has the session in the page.
-    ...(personMessage === undefined
-      ? [`<session-link>${escapeXml(sessionUrl)}</session-link>`]
-      : []),
-    '<result>',
-  ].join('');
-  return {
-    displayText:
-      personMessage === undefined
-        ? `Sub-session ${sessionLink} ${statusText}.`
-        : `Session ${sessionLink} replied (${statusText}).`,
-    modelText: formatSentCompletionModelText(modelTextPrefix, safeResult),
-    taskId,
-    status,
-    kind: 'agent' as const,
-    ...(fromSession !== undefined ? { fromSession } : {}),
-    ...(sentMessageContext !== undefined ? { sentMessageContext } : {}),
-    // `subSessionName` strips bidi and control marks and trims, so a name that
-    // was only those characters leaves an empty label -- which the receiving
-    // gate rejects as invalid params. The acceptance wait treats that as
-    // retryable and gives up 30 minutes later, so the parent's completion turn
-    // never runs. An absent label is valid; an empty one is not.
-    ...(modelLabel.trim() ? { label: modelLabel } : {}),
-  };
-}
-
-function readLinkedCompletionResult(modelText: unknown): string | undefined {
-  if (
-    typeof modelText !== 'string' ||
-    modelText.length > MAX_SENT_COMPLETION_MODEL_TEXT_CHARS ||
-    !modelText.startsWith('<task-notification>') ||
-    !modelText.endsWith(SENT_COMPLETION_RESULT_SUFFIX)
-  ) {
-    return undefined;
-  }
-  // Protocol v1 sends a serialized notification. Read only its result text.
-  const resultTag = '<result>';
-  const resultStart = modelText.indexOf(resultTag);
-  if (resultStart === -1) return undefined;
-  const encoded = modelText.slice(
-    resultStart + resultTag.length,
-    -SENT_COMPLETION_RESULT_SUFFIX.length,
-  );
-  if (encoded.includes('<')) return undefined;
-  // Decode the sender's escaping once; the caller escapes again on formatting.
-  return encoded
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
-}
-
-/**
- * A completion from a linked daemon, as the caller receives it. Its session
- * lives on that daemon: the display text links there by workspace binding,
- * and nothing in it links to a session here.
- */
-function linkedCompletionNotification(
-  link: string,
-  binding: { workspaceId: string; workspaceGeneration?: string },
-  sessionId: string,
-  label: string,
-  remote: Record<string, unknown> | undefined,
-  result: string,
-  taskId = sessionId,
-  personMessage?: string,
-): BridgeBackgroundNotification {
-  const remoteStatus = remote?.['status'];
-  const status =
-    remoteStatus === 'completed' ||
-    remoteStatus === 'failed' ||
-    remoteStatus === 'cancelled'
-      ? remoteStatus
-      : 'failed';
-  const statusText =
-    remote === undefined
-      ? 'lost contact'
-      : status === 'completed'
-        ? 'completed'
-        : status === 'cancelled'
-          ? 'was cancelled'
-          : 'failed';
-  const modelTextPrefix = [
-    '<task-notification>',
-    `<task-id>${escapeXml(taskId)}</task-id>`,
-    `<status>${status}</status>`,
-    personMessage === undefined
-      ? `<summary>Sub-session &quot;${escapeXml(label)}&quot; ${statusText}.</summary>`
-      : personReplySummary(statusText, personMessage),
-    `<daemon>${escapeXml(link)}</daemon>`,
-    '<result>',
-  ].join('');
-  return {
-    displayText: `Sub-session ${
-      binding.workspaceGeneration
-        ? remoteSessionMarkdownLink({
-            daemon: link,
-            sessionId,
-            workspaceId: binding.workspaceId,
-            workspaceGeneration: binding.workspaceGeneration,
-          })
-        : sessionId
-    } on daemon "${link}": ${statusText}.`,
-    modelText: formatSentCompletionModelText(modelTextPrefix, result),
-    taskId,
-    status,
-    kind: 'agent',
-    ...(label.trim() ? { label } : {}),
-  };
-}
 
 function isBackgroundNotificationForTask(
   event: { type: string; data: unknown },
@@ -3195,23 +2987,51 @@ export function createSubSessionLauncher(
       // One session can report several completions to the same caller, and
       // the caller treats a repeated task id as one it already has.
       const completionTaskId = reusing ? `${sessionId}:${promptId}` : sessionId;
+      const existingTitleInfo = reusing
+        ? cleanedSessionTitleInfo(bridge, sessionId)
+        : undefined;
+      const existingTitle = existingTitleInfo?.title;
+      const label = existingTitle ?? subSessionName(info.name ?? info.prompt);
+      const labelFromName =
+        existingTitle === undefined && info.name !== undefined;
+      const promptDerivedLabel =
+        !labelFromName && existingTitleInfo?.titleSource !== 'manual';
 
       if (info.completion === 'sent') {
         let settledStatus: Exclude<OutgoingSubSessionStatus, 'running'> =
           'cancelled';
-        // A person sending to an existing session knows it by its title.
-        const existingTitle =
-          byPerson && reusing ? sessionTitle(bridge, sessionId) : undefined;
-        const label = existingTitle ?? subSessionName(info.name ?? info.prompt);
-        const promptDerivedLabel =
-          existingTitle === undefined && info.name === undefined;
         // A person's message goes into the caller's conversation as a record;
         // the reply comes back as a turn in which the caller's model tells the
         // person what the target said, named by where it came from.
         const notify = reportsBack;
-        const notificationLabel = byPerson
-          ? `${basename(boundWorkspace)} · ${label}`
-          : label;
+        const resolveCompletionTitles = () => {
+          // Fall back to the launch-time title snapshot if the live summary is
+          // no longer readable (e.g. lost contact), so known manual titles stay.
+          const live =
+            cleanedSessionTitleInfo(bridge, sessionId) ?? existingTitleInfo;
+          const liveTitle = live?.title;
+          // Only admit a person /send title when it is manual (including a
+          // rename during the turn) or a pre-existing auto title that was
+          // already on the session at launch — never an auto title minted
+          // from this /send message's prompt mid-turn.
+          const displayTitle = byPerson
+            ? liveTitle &&
+              (live?.titleSource !== 'auto' ||
+                (reusing && liveTitle === existingTitle))
+              ? liveTitle
+              : undefined
+            : (liveTitle ?? label);
+          const completionLabel = byPerson
+            ? `${basename(boundWorkspace)} · ${displayTitle ?? sessionId.slice(0, 8)}`
+            : (displayTitle ?? label);
+          // A rename can change provenance without changing the normalized
+          // text. Only an unchanged explicit name is safe to keep as auto.
+          const redactOutboxTitle =
+            displayTitle !== undefined &&
+            live?.titleSource !== 'manual' &&
+            !(labelFromName && displayTitle === label);
+          return { displayTitle, completionLabel, redactOutboxTitle };
+        };
         const linkWorkspace = remote || byPerson ? boundWorkspace : undefined;
         const personMessage = byPerson ? info.prompt : undefined;
         const fromSession = { sessionId, workspaceCwd: boundWorkspace };
@@ -3225,6 +3045,34 @@ export function createSubSessionLauncher(
         const sentRecord = byPerson
           ? sentMessageRecord(task, info.prompt)
           : undefined;
+        const buildCompletionNotifications = (
+          resultText: string,
+          stopReason: string,
+          titles: {
+            displayTitle?: string;
+            completionLabel: string;
+            redactOutboxTitle: boolean;
+          },
+        ) =>
+          buildSentCompletionPair({
+            sessionId,
+            label: titles.completionLabel,
+            result: resultText,
+            stopReason,
+            ...(linkWorkspace !== undefined
+              ? { workspaceCwd: linkWorkspace }
+              : {}),
+            taskId: completionTaskId,
+            ...(personMessage !== undefined ? { personMessage } : {}),
+            fromSession,
+            ...(sentRecord?.modelText !== undefined
+              ? { sentMessageContext: sentRecord.modelText }
+              : {}),
+            ...(titles.displayTitle !== undefined
+              ? { displayTitle: titles.displayTitle }
+              : {}),
+            redactTitle: titles.redactOutboxTitle,
+          });
         const releaseListed = listedReport?.reserveFirstTurn();
         const listed = report ?? (releaseListed ? listedReport : undefined);
         listed?.started(task, sentRecord);
@@ -3247,9 +3095,8 @@ export function createSubSessionLauncher(
           (async () => {
             let result: string | undefined;
             let lostContact = false;
-            let notification:
-              | ReturnType<typeof buildSentCompletionNotification>
-              | undefined;
+            let notification: BridgeBackgroundNotification | undefined;
+            let persistedNotification: BridgeBackgroundNotification | undefined;
             try {
               try {
                 const completion = await followSentTurn(
@@ -3295,17 +3142,13 @@ export function createSubSessionLauncher(
                 result = completion.result;
                 lostContact = completion.lostContact === true;
                 if (notify) {
-                  notification = buildSentCompletionNotification(
-                    sessionId,
-                    notificationLabel,
+                  const built = buildCompletionNotifications(
                     completion.result,
                     completion.stopReason,
-                    linkWorkspace,
-                    completionTaskId,
-                    personMessage,
-                    fromSession,
-                    sentRecord?.modelText,
+                    resolveCompletionTitles(),
                   );
+                  notification = built.live;
+                  persistedNotification = built.persisted;
                 }
               } catch (err) {
                 if (
@@ -3317,17 +3160,13 @@ export function createSubSessionLauncher(
                 if (!notify) return;
                 const message =
                   err instanceof Error ? err.message : String(err);
-                notification = buildSentCompletionNotification(
-                  sessionId,
-                  notificationLabel,
+                const built = buildCompletionNotifications(
                   message,
                   targetStopped() ? 'shutdown' : 'error',
-                  linkWorkspace,
-                  completionTaskId,
-                  personMessage,
-                  fromSession,
-                  sentRecord?.modelText,
+                  resolveCompletionTitles(),
                 );
+                notification = built.live;
+                persistedNotification = built.persisted;
               } finally {
                 if (!settled) {
                   settled = true;
@@ -3336,7 +3175,7 @@ export function createSubSessionLauncher(
                     result,
                     lostContact,
                     captureDeliveryMetadata,
-                    notification,
+                    persistedNotification,
                   );
                   releaseListed?.();
                   if (remote) {
@@ -3378,7 +3217,7 @@ export function createSubSessionLauncher(
                   result,
                   lostContact,
                   captureDeliveryMetadata,
-                  notification,
+                  persistedNotification,
                 );
                 releaseListed?.();
                 releaseReusedClient();
@@ -3443,9 +3282,9 @@ export function createSubSessionLauncher(
             id: completionTaskId,
             sessionId,
             workspaceCwd: boundWorkspace,
-            label: subSessionName(info.name ?? info.prompt),
+            label,
             byPerson: false,
-            promptDerivedLabel: info.name === undefined,
+            promptDerivedLabel,
           });
           const followAc = new AbortController();
           const followSignal = AbortSignal.any([
@@ -4702,21 +4541,51 @@ export function createSubSessionLauncher(
       ) => {
         if (sessionId === undefined || deliveredStatus !== undefined) return;
         linkedResult = readLinkedCompletionResult(remote?.['modelText']);
+        const resultText =
+          remote === undefined
+            ? lostContactNote
+            : (linkedResult ??
+              'The linked daemon did not provide a readable result.');
         const notification = linkedCompletionNotification(
           link.name,
           binding,
           sessionId,
           label,
           remote,
-          remote === undefined
-            ? lostContactNote
-            : (linkedResult ??
-                'The linked daemon did not provide a readable result.'),
+          resultText,
           taskId,
           byPerson ? local.prompt : undefined,
         );
         deliveredStatus = notification.status;
-        record?.pendingNotification?.(notification);
+        // Linked notifications carry no titleSource for remote.label: mask
+        // whenever a non-blank remote label (or prompt-derived local label)
+        // supplied the title, keeping local explicit `name` only as fallback.
+        // Person linked envelopes already use shortId titles.
+        const redactLinkedOutbox =
+          !byPerson &&
+          (subSessionName(
+            typeof remote?.['label'] === 'string' ? remote['label'] : '',
+          ) !== '' ||
+            !name);
+        const pendingCopy = redactLinkedOutbox
+          ? linkedCompletionNotification(
+              link.name,
+              binding,
+              sessionId,
+              sessionId.slice(0, 8),
+              remote === undefined ? undefined : { ...remote, label: '' },
+              resultText,
+              taskId,
+              undefined,
+              {
+                compactSummary: true,
+                resultBudget: sentCompletionResultBudget(
+                  notification.modelText,
+                ),
+              },
+            )
+          : notification;
+        record?.pendingNotification?.(pendingCopy);
         void deliverSentCompletion(
           bridge,
           boundWorkspace,
