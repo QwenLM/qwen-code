@@ -113,7 +113,7 @@ it('matches daemon counts, numstat, deletions, renames and hunks without refresh
       ...row,
     })),
   });
-  for (const path of ['a', 'new', 'gone', 'extra']) {
+  for (const path of ['a', 'gone', 'extra']) {
     const hunks = await fetchGitDiffHunksForFile(root, path);
     expect(hunks?.hunks.length).toBeGreaterThan(0);
     expect(await read({ operation: 'diffFile', path })).toEqual({
@@ -123,7 +123,7 @@ it('matches daemon counts, numstat, deletions, renames and hunks without refresh
       hunks: hunks!.hunks,
     });
   }
-  for (const path of ['same', 'binary', 'raw'])
+  for (const path of ['new', 'same', 'binary', 'raw'])
     expect(await read({ operation: 'diffFile', path })).toEqual({
       v: 1,
       path,
@@ -132,6 +132,46 @@ it('matches daemon counts, numstat, deletions, renames and hunks without refresh
     });
   expect(snapshot()).toEqual(before);
 });
+
+it.each([false, true])(
+  'matches daemon rename hunks (edited: %s)',
+  async (edited) => {
+    const oldPath = 'old[1]';
+    const path = 'new';
+    const text = 'one\ntwo\nthree\nfour\nfive\nsix\n';
+    write(oldPath, text);
+    commit();
+    git('mv', oldPath, path);
+    if (edited) write(path, text.replace('three', 'THREE'));
+    expect(await read({ operation: 'diff' })).toMatchObject({
+      files: [
+        { path, oldPath, added: Number(edited), removed: Number(edited) },
+      ],
+    });
+    const daemon = await fetchGitDiffHunksForFile(root, path, oldPath);
+    expect(daemon?.hunks.length ?? 0).toBe(Number(edited));
+    expect(await read({ operation: 'diffFile', path })).toEqual({
+      v: 1,
+      path,
+      available: edited,
+      hunks: daemon?.hunks ?? [],
+    });
+  },
+);
+
+it.each(['never', 'always'])(
+  'reads ordinary hunks with color.diff=%s',
+  async (color) => {
+    write('a', 'old\n');
+    commit();
+    write('a', 'new\n');
+    git('config', 'color.diff', color);
+    expect(await read({ operation: 'diffFile', path: 'a' })).toMatchObject({
+      available: true,
+      hunks: [{ lines: ['-old', '+new'] }],
+    });
+  },
+);
 
 it('keeps unborn branch and returns unavailable for HEAD reads', async () => {
   write('new', 'text');

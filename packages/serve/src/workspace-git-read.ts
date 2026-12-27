@@ -67,6 +67,7 @@ const reserved = '.qwen-managed-worktrees';
 const scope = ['--', `:(top,exclude,icase)${reserved}`];
 const diff = [
   'diff',
+  '--no-color',
   '--no-ext-diff',
   '--no-textconv',
   '--ignore-submodules=all',
@@ -254,14 +255,33 @@ async function fileDiff(
     hunks: [],
   };
   if (!available) return result;
+  // A destination-only pathspec hides the delete side from Git's rename detection.
+  const renames = records(
+    await git(
+      ...diff,
+      '--diff-filter=R',
+      '--name-status',
+      '-z',
+      'HEAD',
+      ...scope,
+    ),
+  );
   const literal = `:(top,literal)${path}`;
+  const paths = [literal];
+  for (let i = 0; i < renames.length; i += 3) {
+    if (renames[i + 2] !== path) continue;
+    const oldPath = renames[i + 1];
+    await checkFile(root, oldPath);
+    paths.unshift(`:(top,literal)${oldPath}`);
+    break;
+  }
   const patch = await git(
     ...diff,
     '--src-prefix=a/',
     '--dst-prefix=b/',
     'HEAD',
     '--',
-    literal,
+    ...paths,
   );
   if (Buffer.byteLength(patch) > MAX_DIFF_SIZE_BYTES) throw new ReadError();
   const truncated = new Set<string>();
