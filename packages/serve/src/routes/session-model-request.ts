@@ -34,11 +34,16 @@ export function parseModelSwitchRequest(
   const cancelPendingModel = metaRecord?.['cancelPendingModel'];
   const cancelValid =
     typeof cancelPendingModel === 'string' && cancelPendingModel.length > 0;
-  if (
-    metaRecord !== undefined &&
-    MODEL_SWITCH_GUARD_META_KEY in metaRecord &&
-    (metaRecord['modelAtTurnBoundary'] === true || cancelValid)
-  ) {
+  const hasGuard =
+    metaRecord !== undefined && MODEL_SWITCH_GUARD_META_KEY in metaRecord;
+  const guard = metaRecord?.[MODEL_SWITCH_GUARD_META_KEY];
+  if (hasGuard && (typeof guard !== 'string' || guard.length === 0)) {
+    return {
+      ok: false,
+      error: '`_meta.qwenModelSwitchGuard` must be a non-empty string',
+    };
+  }
+  if (hasGuard && (metaRecord['modelAtTurnBoundary'] === true || cancelValid)) {
     return {
       ok: false,
       error:

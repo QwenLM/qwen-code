@@ -4184,7 +4184,7 @@ export class BridgeClient implements Client {
     entry: BridgeClientSessionEntry,
     params: Record<string, unknown>,
   ): void {
-    if (entry.closing) return;
+    if (entry.closing || entry.promptActive) return;
     const goalTurnId = admissionFence.goalTurnIdOf(params);
     if (entry.goalTurnActive && entry.goalTurnId === goalTurnId) return;
     if (entry.goalTurnId !== goalTurnId) clearGoalTurn(entry, this.mediator);

@@ -4795,6 +4795,15 @@
                 "type": "string",
                 "minLength": 1,
                 "description": "Guard token for a guarded switch. Cannot be combined with `modelAtTurnBoundary: true` or `cancelPendingModel` (400)."
+              },
+              "cancelPendingModel": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Cancel the pending boundary intent with this id. Requires an empty `modelId`."
+              },
+              "qwen.session.modelPersistDefault": {
+                "type": "boolean",
+                "description": "Whether the switch is persisted as the default model."
               }
             },
             "description": "Optional request metadata: `qwen.session.modelPersistDefault`, `modelAtTurnBoundary`, `cancelPendingModel`, and the model switch guard. When present, `_meta` must be an object or null; any other type returns 400."

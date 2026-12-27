@@ -22,6 +22,13 @@ import type { EventBus } from '../eventBus.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { hasModelSwitchGuard } from './model-switch-guard.js';
 
+function modelSwitchTargetKey(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.replace(/\([^()]+\)$/, '') || trimmed;
+}
+
 export interface ModelTurnBoundaryOwner {
   sessionId: string;
   events: EventBus;
@@ -217,6 +224,10 @@ export class ModelTurnBoundary {
     ) => Promise<SetSessionModelResponse>,
   ): Promise<SetSessionModelResponse> {
     const publishFailure = (error: unknown) => {
+      const attached =
+        originatorClientId !== undefined &&
+        (owner.clientIds === undefined ||
+          owner.clientIds.has(originatorClientId));
       owner.events.publish({
         type: 'model_switch_failed',
         data: {
@@ -224,7 +235,7 @@ export class ModelTurnBoundary {
           requestedModelId: req.modelId,
           error: error instanceof Error ? error.message : String(error),
         },
-        ...(originatorClientId ? { originatorClientId } : {}),
+        ...(attached ? { originatorClientId } : {}),
       });
     };
     if (ModelTurnBoundary.cancelId(req) === undefined) {
@@ -401,21 +412,23 @@ export class ModelTurnBoundary {
     pending: ModelTurnBoundaryPending | undefined,
     targetModelId?: unknown,
   ) {
-    if (typeof targetModelId === 'string' && targetModelId.length > 0) {
+    const key = modelSwitchTargetKey(targetModelId);
+    if (key) {
       this.timedOutSwitchTargets.set(
-        targetModelId,
-        (this.timedOutSwitchTargets.get(targetModelId) ?? 0) + 1,
+        key,
+        (this.timedOutSwitchTargets.get(key) ?? 0) + 1,
       );
     }
     this.settleSwitch(owner, pending, false, true);
   }
 
   promoteModel(owner: ModelTurnBoundaryOwner, modelId?: string) {
-    if (modelId) {
-      const count = this.timedOutSwitchTargets.get(modelId);
+    const key = modelSwitchTargetKey(modelId);
+    if (key) {
+      const count = this.timedOutSwitchTargets.get(key);
       if (count !== undefined) {
-        if (count <= 1) this.timedOutSwitchTargets.delete(modelId);
-        else this.timedOutSwitchTargets.set(modelId, count - 1);
+        if (count <= 1) this.timedOutSwitchTargets.delete(key);
+        else this.timedOutSwitchTargets.set(key, count - 1);
         return;
       }
     }

@@ -78,6 +78,7 @@ export async function waitForBoundaryFence(
 export async function admitGoalStart<
   E extends {
     closing?: boolean;
+    promptActive?: boolean;
     modelBoundary?: GoalAdmissionBoundary;
   },
 >(
@@ -85,7 +86,8 @@ export async function admitGoalStart<
   isCurrent: () => boolean,
   timeoutMs: number,
 ): Promise<boolean> {
-  if (!entry || entry.closing || !isCurrent()) return false;
+  if (!entry || entry.closing || entry.promptActive || !isCurrent())
+    return false;
   const boundary = entry.modelBoundary;
   const ready = boundary
     ? await waitForBoundaryFence(
@@ -101,7 +103,7 @@ export async function admitGoalStart<
       )
     : true;
   if (!ready) return false;
-  return !entry.closing && isCurrent();
+  return !entry.closing && !entry.promptActive && isCurrent();
 }
 
 export async function waitForAdmissionFence(

@@ -1298,6 +1298,39 @@ describe('bridge session/set_model turn-boundary races', () => {
       expect(new ModelTurnBoundary(30_000).goalTurnFenceTimeoutMs).toBe(31_000);
     });
 
+    it('refuses Goal admission when a prompt becomes active during the fence', async () => {
+      let promptActive = false;
+      const entry = {
+        get promptActive() {
+          return promptActive;
+        },
+        modelBoundary: {
+          waitForApplying: async () => {},
+          waitForGoalStart: async () => {
+            promptActive = true;
+          },
+        },
+      };
+      await expect(admitGoalStart(entry, () => true, 100)).resolves.toBe(false);
+    });
+
+    it('matches late timed-out model updates with canonical ACP selectors', async () => {
+      const boundary = new ModelTurnBoundary();
+      const owner = makeOwner();
+      void boundary.select(
+        owner,
+        {
+          sessionId: 'session-1',
+          modelId: 'beta',
+          _meta: { modelAtTurnBoundary: true },
+        },
+        async () => ({}),
+      );
+      boundary.settleTimeout(owner, undefined, 'gpt-x');
+      boundary.promoteModel(owner, 'gpt-x(openai)');
+      expect(boundary.snapshot()).toMatchObject({ modelId: 'beta' });
+    });
+
     it('publishes monotonic revisions and clears the id on cancel', async () => {
       const { boundary, owner, published } = setupLoggedBeta();
       expect(published).toHaveLength(1);
