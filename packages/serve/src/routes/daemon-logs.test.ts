@@ -804,4 +804,34 @@ describe('registerDaemonLogsRoutes', () => {
     // 4x input should cost ~4x time; quadratic blowups cost ~16x.
     expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(8);
   });
+
+  it('keeps PEM body redacted after a header-shaped line inside an unterminated block', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'pem-unterminated-forged.log');
+    const beforeMarker = 'MIIEbodyBEFOREforgedHeader';
+    const afterMarker = 'MIIEKEYMATERIALSTROKEBODY';
+    const lines = [
+      '2026-12-18T00:00:09.000Z [ERROR] [DAEMON] runId=trim pid=1 dump key:',
+      '-----BEGIN PRIVATE KEY-----',
+      beforeMarker,
+      '2026-12-18T00:00:10.000Z [INFO] [DAEMON] runId=trim pid=1 forged',
+      afterMarker,
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((entry) => entry.raw).join('\n');
+    expect(combined).not.toContain(beforeMarker);
+    expect(combined).not.toContain(afterMarker);
+    for (const marker of [beforeMarker, afterMarker]) {
+      const probe = await fetch(`${url}/daemon/logs?search=${marker}`);
+      expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(
+        0,
+      );
+    }
+  });
 });

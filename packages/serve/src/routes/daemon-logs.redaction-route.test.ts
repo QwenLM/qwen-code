@@ -683,4 +683,53 @@ describe('daemon log route redaction matrix', () => {
     expect(combined).toContain('status=200');
     expect(combined).toContain('tail');
   });
+
+  it('redacts review round-5 CLI, mixed-quote, marker-tail, and cookie entrances', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'review-round5.log');
+    const ts = '2026-12-18T00:00:01.000Z [WARN] [DAEMON] ';
+    const messages = [
+      'spawn qwen --password routeCliFlagPasswordSecret',
+      'run: qwen serve --token routeCliFlagTokenSecret',
+      String.raw`{"password\":\"routeMixedQuoteKeySecret\"}`,
+      String.raw`{\"authorization\": Bearer \"routeEscapedBearerSchemeSecret\"}`,
+      '[INFO] [DAEMON] {"authorization": routeUnknownSchemeJsonSecret ok}',
+      'password=[REDACTED]routeGluedMarkerSecret',
+      'client_secret=[REDACTED] routeSpacedMarkerProseSecret value',
+      String.raw`{"password"\u003a"routeEscapedColonPasswordSecret"}`,
+      'Cookie: theme=dark;;qwsso=routeEmptyAttrCookieSecret status=200',
+    ];
+    await fs.writeFile(
+      logPath,
+      `${messages.map((message) => `${ts}${message}`).join('\n')}\n`,
+    );
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
+    const res = await fetch(`${url}/daemon/logs?tailLines=100`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+    for (const secret of [
+      'routeCliFlagPasswordSecret',
+      'routeCliFlagTokenSecret',
+      'routeMixedQuoteKeySecret',
+      'routeEscapedBearerSchemeSecret',
+      'routeUnknownSchemeJsonSecret',
+      'routeGluedMarkerSecret',
+      'routeSpacedMarkerProseSecret',
+      'routeEscapedColonPasswordSecret',
+      'routeEmptyAttrCookieSecret',
+    ]) {
+      expect(combined).not.toContain(secret);
+      const probe = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(
+        0,
+      );
+    }
+    expect(combined).toContain('status=200');
+    expect(combined).toContain('password=[REDACTED]');
+  });
 });

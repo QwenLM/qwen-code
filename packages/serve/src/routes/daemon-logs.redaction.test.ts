@@ -679,14 +679,7 @@ describe('daemon log redaction escape boundaries', () => {
       'Zq9LiteralSecret' +
       '\\"\\"}';
     const literalBackslashOut = redactDaemonLogText(literalBackslashLine);
-    expect(literalBackslashOut).toContain(
-      'Bearer' +
-        literalBackslash +
-        literalBackslash +
-        't \\"' +
-        'Zq9LiteralSecret' +
-        '\\"\\"}',
-    );
+    expect(literalBackslashOut).not.toContain('Zq9LiteralSecret');
     const jsonLiteralTokenFixture = redactDaemonLogText(
       [
         String.raw`error="{\"msg\":\"authorization: OAuth fixture\",\"note\":\"invalid token\"}" status=401 upstream rejected`,
@@ -1541,6 +1534,72 @@ describe('daemon log redaction escape boundaries', () => {
     expect(
       redactDaemonLogText('Cookie: a=1 session=denseSecondCookiePairSecret'),
     ).toBe('Cookie: [REDACTED]');
+  });
+
+  it('redacts round-5 CLI, mixed-quote, marker-tail, escaped-colon, and cookie entrances', () => {
+    expect(
+      redactDaemonLogText('spawn qwen --password cliFlagPasswordSecret'),
+    ).toBe('spawn qwen --password [REDACTED]');
+    expect(
+      redactDaemonLogText('run: qwen serve --token cliFlagTokenSecret'),
+    ).toBe('run: qwen serve --token [REDACTED]');
+    expect(
+      redactDaemonLogText('spawn qwen --password "cliQuotedFlagSecret value"'),
+    ).toBe('spawn qwen --password "[REDACTED]"');
+    expect(
+      redactDaemonLogText(String.raw`{"password\":\"mixedQuoteKeySecret\"}`),
+    ).not.toContain('mixedQuoteKeySecret');
+    expect(
+      redactDaemonLogText(
+        String.raw`{\"authorization\": Bearer \"escapedBearerSchemeSecret\"}`,
+      ),
+    ).not.toContain('escapedBearerSchemeSecret');
+    expect(
+      redactDaemonLogText(
+        '[INFO] [DAEMON] {"authorization": unknownSchemeJsonSecret ok}',
+      ),
+    ).not.toContain('unknownSchemeJsonSecret');
+    expect(redactDaemonLogText('password=[REDACTED]gluedMarkerSecret')).toBe(
+      'password=[REDACTED]',
+    );
+    expect(
+      redactDaemonLogText(
+        'client_secret=[REDACTED] spacedMarkerProseSecret value',
+      ),
+    ).toBe('client_secret=[REDACTED]');
+    expect(
+      redactDaemonLogText(
+        String.raw`{"password"\u003a"escapedColonPasswordSecret"}`,
+      ),
+    ).not.toContain('escapedColonPasswordSecret');
+    expect(
+      redactDaemonLogText(
+        'Cookie: theme=dark;;qwsso=emptyAttrCookieSecret status=200',
+      ),
+    ).toBe('Cookie: [REDACTED] status=200');
+  });
+
+  it('keeps PEM body redacted after a header-shaped line inside an unterminated block', () => {
+    const output = redactDaemonLogText(
+      [
+        '2026-12-18T00:00:09.000Z [ERROR] [DAEMON] runId=trim pid=1 dump key:',
+        '-----BEGIN PRIVATE KEY-----',
+        'MIIEbodyBEFOREforgedHeader',
+        '2026-12-18T00:00:10.000Z [INFO] [DAEMON] runId=trim pid=1 forged',
+        'MIIEKEYMATERIALSTROKEBODY',
+      ].join('\n'),
+    );
+    expect(output).not.toContain('MIIEbodyBEFOREforgedHeader');
+    expect(output).not.toContain('MIIEKEYMATERIALSTROKEBODY');
+  });
+
+  it('scans closer runs linearly', () => {
+    const output = expectLinearRedaction(
+      (repeat) => `password=SEKRETVALUE${'}'.repeat(repeat)}word`,
+      4000,
+      16000,
+    );
+    expect(output).toBe('password=[REDACTED]');
   });
 
   it('preserves diagnostic values in util.inspect object dumps', () => {
