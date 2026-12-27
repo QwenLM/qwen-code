@@ -242,97 +242,40 @@ it('rejects a non-string verdict even if it coerces to a valid key', async () =>
   expect(screen.queryByRole('link')).toBeNull();
 });
 
-it('bounds a hanging summary at 30 s even if abort is ignored', async () => {
-  vi.useFakeTimers();
-  let finish!: (r: Response) => void;
-  const pending = new Promise<Response>((resolve) => {
-    finish = resolve;
-  });
-  const { fetch } = mount(pending.then((r) => r.json()));
-  await act(async () => vi.advanceTimersByTimeAsync(0));
-  const signal = fetch.mock.calls.at(-1)?.[1]?.signal;
-  await act(async () => vi.advanceTimersByTimeAsync(29999));
-  expect(signal?.aborted).toBe(false);
-  await act(async () => vi.advanceTimersByTimeAsync(1));
-  expect(signal?.aborted).toBe(true);
-  const alert = screen.getByRole('alert');
-  expect(screen.queryByRole('link')).toBeNull();
-  await act(async () => finish(Response.json(page)));
-  expect(screen.getByRole('alert')).toBe(alert);
-  expect(screen.queryByRole('link')).toBeNull();
-});
-
-it('scopes a 30 s detail operation timeout to its row and keeps rows', async () => {
-  vi.useFakeTimers();
-  let finish!: (r: Response) => void;
-  const pending = new Promise<Response>((resolve) => {
-    finish = resolve;
-  });
-  const { fetch } = mount(page);
-  await act(async () => vi.advanceTimersByTimeAsync(10000));
-  fetch.mockReturnValueOnce(pending);
-  fireEvent.click(screen.getByText('Load CI'));
-  await act(async () => vi.advanceTimersByTimeAsync(0));
-  const signal = fetch.mock.calls.at(-1)?.[1]?.signal;
-  await act(async () => vi.advanceTimersByTimeAsync(29999));
-  expect(signal?.aborted).toBe(false);
-  expect(screen.getByRole('link')).toBeTruthy();
-  await act(async () => vi.advanceTimersByTimeAsync(1));
-  expect(signal?.aborted).toBe(true);
-  expect(screen.queryByRole('alert')).toBeNull();
-  expect(screen.getByRole('link')).toBeTruthy();
-  expect(screen.getByText('CI temporarily unavailable')).toBeTruthy();
-  await act(async () => finish(Response.json(checks)));
-  expect(screen.getByText('Retry CI')).toBeTruthy();
-  fetch.mockResolvedValueOnce(Response.json(checks));
-  fireEvent.click(screen.getByText('Retry CI'));
-  await act(async () => vi.advanceTimersByTimeAsync(0));
-  expect(
-    screen.getByRole('button', { name: 'Checks passing #42' }),
-  ).toBeTruthy();
-});
-
-it('clears the view when a detail read reaches the 60 s window deadline', async () => {
-  vi.useFakeTimers();
-  const { fetch } = mount(page);
-  await act(async () => vi.advanceTimersByTimeAsync(50000));
-  fetch.mockReturnValueOnce(new Promise<Response>(() => {}));
-  fireEvent.click(screen.getByText('Load CI'));
-  await act(async () => vi.advanceTimersByTimeAsync(10000));
-  expect(screen.queryByRole('link')).toBeNull();
-  expect(screen.getByRole('alert').textContent).toMatch(/expired/);
-});
-
-it('keeps other rows and confirmed CI on a row checks transport failure', async () => {
-  const second = {
-    ...row,
-    number: 43,
-    url: 'https://github.com/team/repo/pull/43',
-  };
-  const { fetch } = mount({ ...page, rows: [row, second] });
-  fetch.mockResolvedValueOnce(Response.json({ ...checks, number: 43 }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Load CI #43' }));
-  expect(
-    await screen.findByRole('button', { name: 'Checks passing #43' }),
-  ).toBeTruthy();
-
-  fetch.mockRejectedValueOnce(new Error('network blip'));
-  fireEvent.click(screen.getByRole('button', { name: 'Load CI #42' }));
-  expect(await screen.findByText('CI temporarily unavailable')).toBeTruthy();
-  expect(
-    screen.getByRole('button', { name: 'Checks passing #43' }),
-  ).toBeTruthy();
-  expect(screen.queryByRole('alert')).toBeNull();
-
-  fetch.mockResolvedValueOnce(Response.json(checks));
-  fireEvent.click(screen.getByText('Retry CI'));
-  expect(
-    await screen.findByRole('button', { name: 'Checks passing #42' }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole('button', { name: 'Checks passing #43' }),
-  ).toBeTruthy();
-});
+it.each([
+  ['summary', 0, 30000],
+  ['detail', 10000, 30000],
+  ['detail', 50000, 10000],
+] as const)(
+  'bounds %s started at %i ms even if abort is ignored',
+  async (kind, start, limit) => {
+    vi.useFakeTimers();
+    let finish!: (r: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const { fetch } = mount(
+      kind === 'summary' ? pending.then((r) => r.json()) : page,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(start));
+    if (kind === 'detail') {
+      fetch.mockReturnValueOnce(pending);
+      fireEvent.click(screen.getByText('Load CI'));
+    }
+    const signal = fetch.mock.calls.at(-1)?.[1]?.signal;
+    await act(async () => vi.advanceTimersByTimeAsync(limit - 1));
+    expect(signal?.aborted).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(signal?.aborted).toBe(true);
+    const alert = screen.getByRole('alert');
+    expect(screen.queryByRole('link')).toBeNull();
+    await act(async () =>
+      finish(Response.json(kind === 'summary' ? page : checks)),
+    );
+    expect(screen.getByRole('alert')).toBe(alert);
+    expect(screen.queryByRole('link')).toBeNull();
+  },
+);
 
 it.each(['focus', 'response'])(
   'checks a throttled detail deadline on %s',
@@ -350,9 +293,55 @@ it.each(['focus', 'response'])(
     vi.setSystemTime(Date.now() + 31000);
     if (event === 'focus') fireEvent.focus(window);
     else await act(async () => finish(Response.json(checks)));
-    expect(screen.queryByRole('link')).toBeTruthy();
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByText('Retry CI')).toBeTruthy();
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByRole('alert')).toBeTruthy();
+  },
+);
+
+it.each(['network', 'http409'])(
+  'clears detail %s failure with availability notice (not eligibility advice) and recovers via Refresh with a new previewId',
+  async (mode) => {
+    const second = {
+      ...row,
+      number: 43,
+      url: 'https://github.com/team/repo/pull/43',
+    };
+    const { fetch } = mount({ ...page, rows: [row, second] });
+    fetch.mockResolvedValueOnce(Response.json({ ...checks, number: 43 }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Load CI #43' }));
+    expect(
+      await screen.findByRole('button', { name: 'Checks passing #43' }),
+    ).toBeTruthy();
+
+    if (mode === 'network') {
+      fetch.mockRejectedValueOnce(new Error('network blip'));
+    } else {
+      fetch.mockResolvedValueOnce(
+        Response.json(
+          { error: { code: 'github_preview_unavailable' } },
+          { status: 409 },
+        ),
+      );
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Load CI #42' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/temporarily unavailable/i);
+    expect(alert.textContent).not.toMatch(/local workspace/i);
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.queryByText('Retry CI')).toBeNull();
+
+    const freshPage = { ...page, previewId: 'preview-2' };
+    fetch.mockResolvedValueOnce(Response.json(freshPage));
+    fireEvent.click(screen.getByText('Refresh'));
+    expect(
+      await screen.findByRole('button', { name: 'Load CI #42' }),
+    ).toBeTruthy();
+    const lastCall = fetch.mock.calls.at(-1)!;
+    expect(String(lastCall[0])).toContain('/preview');
+    expect(String(lastCall[0])).not.toContain('preview-checks');
+    expect(JSON.parse(String(lastCall[1]?.body))).not.toHaveProperty(
+      'previewId',
+    );
   },
 );
 
