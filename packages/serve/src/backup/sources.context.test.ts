@@ -4,7 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, mkdir, open, writeFile, rm } from 'node:fs/promises';
+import {
+  mkdtemp,
+  mkdir,
+  open,
+  realpath,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -23,7 +32,7 @@ const line = `${JSON.stringify({ sessionId, uuid: 'u1', parentUuid: null, timest
 const transcript = `projects/demo/chats/${sessionId}.jsonl`;
 
 beforeEach(async () => {
-  base = await mkdtemp(join(tmpdir(), 'backup-context-'));
+  base = await mkdtemp(join(await realpath(tmpdir()), 'backup-context-'));
   qwenHome = join(base, 'home');
   runtimeRoot = join(base, 'runtime');
   await mkdir(qwenHome);
@@ -80,6 +89,33 @@ it('collects default AGENTS.md from qwenHome when QWEN.md is absent', async () =
     ['user-memory', 'memories/topic.md'],
   ]);
   expect(files[0].data.toString()).toBe('default agents body');
+});
+
+it('rejects loss of the next global context while streaming the first', async () => {
+  await put(qwenHome, 'QWEN.md', 'first');
+  const second = await put(qwenHome, 'AGENTS.md', 'second');
+  async function consume() {
+    for await (const file of streamBackupFiles({ qwenHome, runtimeRoot })) {
+      if (file.path === 'QWEN.md') await unlink(second);
+      for await (const chunk of file.chunks) void chunk;
+    }
+  }
+  await expect(consume()).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('rejects a global context link redirected while its file is being copied', async () => {
+  const link = join(qwenHome, 'QWEN.md');
+  const first = await put(base, 'first.md', 'original');
+  const second = await put(base, 'second.md', 'replacement');
+  await symlink(first, link);
+  async function consume() {
+    for await (const file of streamBackupFiles({ qwenHome, runtimeRoot })) {
+      await unlink(link);
+      await symlink(second, link);
+      for await (const chunk of file.chunks) void chunk;
+    }
+  }
+  await expect(consume()).rejects.toThrow('Backup source path changed');
 });
 
 it.each(['', '\n', `${line.trimEnd().slice(0, -5)}`])(

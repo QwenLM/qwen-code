@@ -278,3 +278,16 @@ it('refuses restore on volumes that report inode zero', async () => {
   );
   expect(await fs.readdir(root)).toEqual([]);
 });
+
+it('preserves unexpected contents when the initial staging check fails', async () => {
+  let sentinel = '';
+  vi.mocked(fs.lstat).mockImplementationOnce(async (dir) => {
+    sentinel = path.join(String(dir), 'sentinel');
+    await fs.writeFile(sentinel, 'other');
+    throw new Error('cannot verify staging');
+  });
+  await expect(restoreBackup(target, files)).rejects.toThrow(
+    'cannot verify staging',
+  );
+  expect(await fs.readFile(sentinel, 'utf8')).toBe('other');
+});

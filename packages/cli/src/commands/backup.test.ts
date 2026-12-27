@@ -657,9 +657,24 @@ it('restores an uppercase .md global context file name', async () => {
   const created = await run('create', '--to', target);
   const to = path.join(root, 'restored-uppercase');
   await run('restore', created.snapshotId, '--from', target, '--to', to);
+  expect(await fs.readdir(to)).toContain('QWEN.MD');
   expect(await fs.readFile(path.join(to, 'QWEN.MD'), 'utf8')).toBe(
     'uppercase context body',
   );
+});
+
+it('lists and restores with an explicit runtime when settings are unreadable', async () => {
+  await run('init', '--to', target);
+  const { snapshotId } = await run('create', '--to', target);
+  const settings = path.join(home, 'settings.json');
+  await fs.writeFile(settings, '{"context":');
+  const listed = await run('list', '--from', target);
+  expect(listed).toEqual([expect.objectContaining({ snapshotId })]);
+  const to = path.join(root, 'restored-after-corruption');
+  await run('restore', snapshotId, '--from', target, '--to', to);
+  expect(await fs.readFile(path.join(to, 'QWEN.md'), 'utf8')).toBe('original');
+  await expect(run('create', '--to', target)).rejects.toThrow('settings.json');
+  expect(await fs.readFile(settings, 'utf8')).toBe('{"context":');
 });
 
 it('backs up and restores more than 16 configured context files without truncating', async () => {

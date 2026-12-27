@@ -121,29 +121,10 @@ async function* scan(
   async function* add(
     path: string,
     source: 'global' | 'user-memory' | 'project-memory' | 'sessions',
-    absolute: string,
+    physical: string,
     initial?: BigIntStats,
   ): AsyncGenerator<BackupStreamFile> {
-    let physical = absolute;
-    if (source === 'global') {
-      const linkStat = await optionalStat(absolute);
-      if (!linkStat) return;
-      if (linkStat.isSymbolicLink()) {
-        physical = await realpath(absolute).catch(
-          (error: NodeJS.ErrnoException) => {
-            if (error.code !== 'ENOENT') throw error;
-            return '';
-          },
-        );
-        if (!physical) return;
-      } else {
-        physical = absolute;
-      }
-    }
-    const stat =
-      initial && physical === absolute
-        ? initial
-        : await lstat(physical, statOptions);
+    const stat = initial ?? (await lstat(physical, statOptions));
     if (!stat.isFile()) return;
     for (const part of path.split('/')) {
       if (
@@ -300,6 +281,22 @@ async function* scan(
 
   // Discover optional sources before yielding: streaming a single file can
   // suspend the walk long enough for an entire source to disappear.
+  const contexts = [];
+  for (const name of new Set(contextFileNames)) {
+    if (!isGlobalContextBackupPath(name)) continue;
+    const logical = join(qwenHome, name);
+    // Keep the configured spelling in the snapshot even when the volume
+    // resolves it to another case or the file is a symlink.
+    const physical = await realpath(logical).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+      },
+    );
+    if (!physical) continue;
+    const stat = await lstat(physical, statOptions);
+    if (stat.isFile()) contexts.push({ name, logical, physical, stat });
+  }
   await register(memoryRoot, 'memories', 'memory');
   const projectRoots = new Set([memoryRoot]);
   if (includeSessions === true) projectRoots.add(sessionRoot);
@@ -340,9 +337,11 @@ async function* scan(
     }
   }
 
-  for (const name of new Set(contextFileNames)) {
-    if (!isGlobalContextBackupPath(name)) continue;
-    yield* add(name, 'global', join(qwenHome, name));
+  for (const { name, logical, physical, stat } of contexts) {
+    yield* add(name, 'global', physical, stat);
+    if ((await realpath(logical)) !== physical) {
+      throw new Error('Backup source path changed');
+    }
   }
   for (const { root, physical, path, kind } of sources) {
     yield* visit(physical, path, kind);

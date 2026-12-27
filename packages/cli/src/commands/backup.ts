@@ -26,12 +26,17 @@ import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
 import { commandMetadata } from './command-metadata.js';
 
-async function sourceRoots() {
+async function sourceRoots(action: Options['action']) {
   const cwd = process.cwd();
-  const settings = readSettingsSnapshot(cwd, {
-    environment: process.env,
-    workspaceTrusted: false,
-  });
+  // Only creation needs context.fileName. An explicit runtime directory
+  // lets users recover even if their original settings file is damaged.
+  const settings =
+    action === 'create' || !process.env['QWEN_RUNTIME_DIR']
+      ? readSettingsSnapshot(cwd, {
+          environment: process.env,
+          workspaceTrusted: false,
+        })
+      : undefined;
   const runtimeDir = resolvePersistedHistoryRuntimeBaseDir(
     cwd,
     settings,
@@ -55,10 +60,10 @@ async function sourceRoots() {
   };
 }
 
-function contextFileNames(settings: {
-  merged?: { context?: { fileName?: string | string[] } };
-}): { names: string[]; dropped: string[] } {
-  const raw = settings.merged?.context?.fileName;
+function contextFileNames(raw: unknown): {
+  names: string[];
+  dropped: string[];
+} {
   const list = (Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [])
     .filter((name) => typeof name === 'string')
     .map((name) => name.trim())
@@ -196,7 +201,7 @@ async function run(options: Options) {
       throw new Error();
     if (!path.isAbsolute(target)) throw new Error();
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
-    const { roots: sources, settings } = await sourceRoots();
+    const { roots: sources, settings } = await sourceRoots(action);
     // Both destination checks resolve each root. The collector follows this
     // link even when its target is outside the configured memory base.
     const protectedRoots = [
@@ -248,7 +253,7 @@ async function run(options: Options) {
         break;
       case 'create': {
         step = 'collect backup sources and publish snapshot';
-        const context = contextFileNames(settings);
+        const context = contextFileNames(settings?.merged.context?.fileName);
         if (context.dropped.length) {
           throw new Error(
             `Unsupported context.fileName for backup: ${[...new Set(context.dropped)].join(', ')} ` +

@@ -143,7 +143,9 @@ export async function restoreBackup(
   try {
     checkStaging = await directoryGuard(staging);
   } catch (error) {
-    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    // No files have been staged yet. Only remove an empty directory if
+    // its identity could not be established.
+    await rmdir(staging).catch(() => {});
     throw error;
   }
   const marker = path.join(staging, 'INCOMPLETE');

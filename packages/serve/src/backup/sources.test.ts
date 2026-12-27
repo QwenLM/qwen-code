@@ -840,18 +840,12 @@ it('concatenates a cross-chunk record once per pass instead of per chunk', async
   }
 });
 
-it('never copies an unterminated 8 MiB+ oversized line into managed records', async () => {
-  const huge = `${JSON.stringify({
-    sessionId,
+it('rejects an oversized first record even if a valid record follows', async () => {
+  const huge = withFields({
     uuid: 'huge',
-    parentUuid: null,
-    timestamp: '2026-01-01T00:00:00.000Z',
-    cwd: '/work',
-    version: '1',
-    type: 'user',
     padding: 'z'.repeat(8 * 1024 * 1024),
-  })}\n${line}`;
-  await put(runtimeRoot, transcript, huge);
+  });
+  await put(runtimeRoot, transcript, `${huge}\n${line}`);
   await expect(withSessions()).rejects.toThrow('Oversized session record');
 });
 
