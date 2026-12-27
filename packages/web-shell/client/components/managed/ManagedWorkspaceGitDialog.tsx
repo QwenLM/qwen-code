@@ -201,11 +201,10 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
 
 function escapeLiteralPath(path: string) {
   return sanitizeControlChars(path.replaceAll('\\', '\\\\'))
-    .replaceAll('\u00a0', '\\u00a0')
-    .replaceAll('\u2007', '\\u2007')
-    .replaceAll('\u202f', '\\u202f')
-    .replaceAll('\u2028', '\\u2028')
-    .replaceAll('\u2029', '\\u2029')
+    .replace(
+      /(?! )[\p{Zs}\p{Zl}\p{Zp}\ufeff]/gu,
+      (ch) => `\\u${ch.codePointAt(0)!.toString(16).padStart(4, '0')}`,
+    )
     .replaceAll('\t', '\\t')
     .replaceAll('\n', '\\n')
     .replace(/ {2,}|^ | $/g, (spaces) => '\\x20'.repeat(spaces.length));
@@ -275,6 +274,7 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
             page.operation === 'log' &&
             !page.data.available)
         ) {
+          setRetrying(false);
           setFailed(true);
           return;
         }
@@ -341,8 +341,26 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
   if (result.operation === 'log') {
     const { available, entries, hasMore } = result.data;
     const loading = !failed && pageRequest.skip === entries.length;
-    if (!available) return <p>{t('gitLog.unavailable')}</p>;
-    if (!entries.length) return <p>{t('gitLog.empty')}</p>;
+    if (!available)
+      return (
+        <p
+          ref={setPageStart}
+          tabIndex={-1}
+          className="focus-visible:-outline-offset-2"
+        >
+          {t('gitLog.unavailable')}
+        </p>
+      );
+    if (!entries.length)
+      return (
+        <p
+          ref={setPageStart}
+          tabIndex={-1}
+          className="focus-visible:-outline-offset-2"
+        >
+          {t('gitLog.empty')}
+        </p>
+      );
     const start = Math.min(pageRequest.skip, entries.length - 1);
     return (
       <>
@@ -391,11 +409,36 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
     linesRemoved,
     hiddenCount,
   } = result.data;
-  if (!available) return <p>{t('gitDiff.unavailable')}</p>;
-  if (!filesCount) return <p>{t('gitDiff.empty')}</p>;
+  if (!available)
+    return (
+      <p
+        ref={setPageStart}
+        tabIndex={-1}
+        className="focus-visible:-outline-offset-2"
+      >
+        {t('gitDiff.unavailable')}
+      </p>
+    );
+  if (!filesCount)
+    return (
+      <p
+        ref={setPageStart}
+        tabIndex={-1}
+        className="focus-visible:-outline-offset-2"
+      >
+        {t('gitDiff.empty')}
+      </p>
+    );
+  const firstExpandable = files.findIndex((file) => !file.isBinary);
   return (
     <>
-      <p>
+      <p
+        ref={files.length === 0 ? setPageStart : undefined}
+        tabIndex={files.length === 0 ? -1 : undefined}
+        className={
+          files.length === 0 ? 'focus-visible:-outline-offset-2' : undefined
+        }
+      >
         {t('gitDiff.summary', {
           count: filesCount,
           added: linesAdded,
@@ -405,10 +448,18 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
       <ul className="divide-y">
         {files.map((file, index) => {
           const expanded = path === file.path;
+          const focusRow = firstExpandable === -1 && index === 0;
           return (
-            <li key={file.path}>
+            <li
+              key={file.path}
+              ref={focusRow ? setPageStart : undefined}
+              tabIndex={focusRow ? -1 : undefined}
+              className={
+                focusRow ? 'focus-visible:-outline-offset-2' : undefined
+              }
+            >
               <button
-                ref={index === 0 ? setPageStart : undefined}
+                ref={index === firstExpandable ? setPageStart : undefined}
                 type="button"
                 className="flex w-full flex-wrap items-center gap-2 rounded-sm px-1 py-2 text-start enabled:hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 disabled={file.isBinary}

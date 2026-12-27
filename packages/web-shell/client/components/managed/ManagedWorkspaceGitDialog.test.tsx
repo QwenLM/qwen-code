@@ -83,7 +83,7 @@ describe('Managed workspace Git', () => {
   async function render(locator: Locator = session) {
     await act(async () =>
       root.render(
-        <I18nProvider initialLanguage="en">
+        <I18nProvider language="en">
           <WebShellPortalRootContext.Provider value={portal}>
             <ManagedWorkspaceGitDialog
               client={client}
@@ -423,7 +423,7 @@ describe('Managed workspace Git', () => {
       );
       await act(async () =>
         root.render(
-          <I18nProvider initialLanguage="en">
+          <I18nProvider language="en">
             <WebShellPortalRootContext.Provider value={portal}>
               <Host />
             </WebShellPortalRootContext.Provider>
@@ -493,7 +493,7 @@ describe('Managed workspace Git', () => {
     }
     await act(async () =>
       root.render(
-        <I18nProvider initialLanguage="en">
+        <I18nProvider language="en">
           <WebShellPortalRootContext.Provider value={portal}>
             <Host />
           </WebShellPortalRootContext.Provider>
@@ -589,6 +589,60 @@ describe('Managed workspace Git', () => {
     expect(document.activeElement).toBe(firstRowButton);
   });
   it.each([
+    [
+      'binary-first',
+      {
+        ...diff,
+        filesCount: 2,
+        hiddenCount: 0,
+        files: [
+          { ...file, path: 'img.png', oldPath: undefined, isBinary: true },
+          { ...file, path: 'src/app.ts', oldPath: undefined, isBinary: false },
+        ],
+      },
+      () => portal.querySelectorAll('ul li button')[1],
+    ],
+    [
+      'all-binary',
+      {
+        ...diff,
+        filesCount: 2,
+        hiddenCount: 0,
+        files: [
+          { ...file, path: 'a.png', oldPath: undefined, isBinary: true },
+          { ...file, path: 'b.png', oldPath: undefined, isBinary: true },
+        ],
+      },
+      () => portal.querySelector('ul li'),
+    ],
+    [
+      'empty-diff',
+      { ...diff, filesCount: 0, hiddenCount: 0, files: [] },
+      () => portal.querySelector('p[tabindex="-1"]'),
+    ],
+  ])(
+    'moves focus to a focusable result target after retry when %s',
+    async (_label, retryData, expectedTarget) => {
+      fetch
+        .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+        .mockResolvedValueOnce(
+          Response.json(
+            { error: { code: 'workspace_files_busy' } },
+            { status: 503 },
+          ),
+        )
+        .mockResolvedValueOnce(
+          response({ operation: 'diff', data: retryData }),
+        );
+      await render();
+      button('Try again').focus();
+      await click('Try again');
+      const target = expectedTarget();
+      expect(target).not.toBeNull();
+      expect(document.activeElement).toBe(target);
+    },
+  );
+  it.each([
     { available: false, entries: [], hasMore: false },
     { available: true, entries: [{}], hasMore: false },
     { available: true, entries: [], hasMore: true },
@@ -647,12 +701,21 @@ describe('Managed workspace Git', () => {
       client.readWorkspaceGit({ ...session, operation: 'diffFile', path }),
     ).rejects.toThrow('Invalid workspace Git response');
   });
-  it('renders injective labels for backslash escapes, spaces and NBSP and keeps raw paths', async () => {
+  it('renders injective labels for backslash escapes and all Unicode space separators and keeps raw paths', async () => {
     const literalEscape = 'src/a\\x20\\x20b.ts';
     const names = [
       'src/a  b.ts',
       literalEscape,
       'src/a\u00a0b.ts',
+      'src/a\u1680b.ts',
+      'src/a\u2003b.ts',
+      'src/a\u2007b.ts',
+      'src/a\u2009b.ts',
+      'src/a\u2028b.ts',
+      'src/a\u202fb.ts',
+      'src/a\u3000b.ts',
+      'src/a\ufeffb.ts',
+      'src/a\\u3000b.ts',
       'src/a b.ts',
     ];
     fetch
@@ -682,6 +745,15 @@ describe('Managed workspace Git', () => {
       'src/a\\x20\\x20b.ts',
       'src/a\\\\x20\\\\x20b.ts',
       'src/a\\u00a0b.ts',
+      'src/a\\u1680b.ts',
+      'src/a\\u2003b.ts',
+      'src/a\\u2007b.ts',
+      'src/a\\u2009b.ts',
+      'src/a\\u2028b.ts',
+      'src/a\\u202fb.ts',
+      'src/a\\u3000b.ts',
+      'src/a\\ufeffb.ts',
+      'src/a\\\\u3000b.ts',
       'src/a b.ts',
     ]);
     expect(new Set(labels).size).toBe(names.length);
