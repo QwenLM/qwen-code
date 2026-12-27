@@ -514,6 +514,17 @@ describe('start_sandbox', () => {
       ['0.22.0', ['Error response from daemon: manifest unk', 'nown\n']],
       ['0.22.0-rc.1', ['reading manifest 0.22.0-rc.1: MANIFEST_UNKNOWN']],
       ['0.32.0', ['\x1b[31mmanifest unknown: manifest unknown\x1b[0m\r\n']],
+      ['0.32.0', ['\x1b[31mmanifest unknown\x07\x1b[0m']],
+      ['0.32.0', ['manifest unknown\r\nSee docker pull --help for usage.\n']],
+      ...['0.401.0', '0.403.0', '0.22.0-rc.429', '0.22.0-denied.1'].map(
+        (tag) =>
+          [
+            tag,
+            [
+              `Error response from daemon: Head "https://ghcr.io/v2/qwenlm/qwen-code/manifests/${tag}": unknown: manifest unknown`,
+            ],
+          ] as const,
+      ),
     ] as const)(
       'points maintainers to the release workflow for %s',
       async (version, chunks) => {
@@ -545,7 +556,16 @@ describe('start_sandbox', () => {
       [release, 'manifest unknown\nconnection reset by peer', 1],
       [release, 'manifest unknown\nfailed to fetch anonymous token', 1],
       [release, 'no matching manifest for linux/arm64', 1],
+      [
+        release,
+        'Error response from daemon: no matching manifest for linux/arm64/v8 in the manifest list entries: manifest unknown',
+        1,
+      ],
+      [release, 'no match for platform in manifest: MANIFEST_UNKNOWN', 1],
       [release, 'HTTP 403: manifest unknown', 1],
+      [release, 'HTTP/1.1 401: manifest unknown', 1],
+      [release, 'unexpected status code: 429: manifest unknown', 1],
+      [release, 'manifest unknown\nnetwork is unreachable', 1],
       [release, 'manifest unknown', null],
       [release, 'manifest unknown', 0],
     ] as const)(

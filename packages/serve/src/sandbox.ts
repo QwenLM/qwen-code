@@ -13,7 +13,7 @@ import {
   getUserSettingsDir,
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/settings.js';
-import { promisify, stripVTControlCharacters } from 'node:util';
+import { promisify } from 'node:util';
 import { valid } from 'semver';
 import type {
   Config,
@@ -30,7 +30,10 @@ import {
 } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
 import { BWRAP_MIGRATION_MESSAGE } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { randomBytes } from 'node:crypto';
-import { writeStderrLine } from './support/utils/stdioHelpers.js';
+import {
+  stripAnsiAndControl,
+  writeStderrLine,
+} from './support/utils/stdioHelpers.js';
 import { parseSandboxImageName } from './support/utils/sandboxImageName.js';
 import { isContainerPathWithinWorkdir } from './support/utils/sandbox-path.js';
 import { parseSandboxMountSpec } from './support/utils/sandboxMounts.js';
@@ -1151,10 +1154,19 @@ function missingReleaseImageError(
 
   // A missing platform, an inaccessible registry, or a failed local inspect
   // says nothing about whether the release was published.
-  const diagnostic = stripVTControlCharacters(stderr).trim();
+  // Match whole diagnostic lines, including when the runtime appends help.
+  // An echoed tag can itself contain a status code or a word like "denied".
+  const diagnostic = stderr
+    .split(/\r\n?|\n/)
+    .map((line) => stripAnsiAndControl(line).trim())
+    .join('\n')
+    .replaceAll(version, '<tag>');
   if (
-    !/\bmanifest[ _]unknown\.?$/i.test(diagnostic) ||
-    /\b(?:unauthorized|forbidden|denied|authentication|timeout|timed out|connection|tls|proxy|401|403|429)\b/i.test(
+    !/\bmanifest[ _]unknown\.?$/im.test(diagnostic) ||
+    /\b(?:no matching manifest|no match for platform|unauthorized|forbidden|denied|authentication|token|timeout|timed out|connection|network|tls|proxy|too many requests)\b/i.test(
+      diagnostic,
+    ) ||
+    /\b(?:HTTP(?:\/[\d.]+)?|status(?: code)?)[ :=]+(?:401|403|429)\b/i.test(
       diagnostic,
     )
   ) {

@@ -8,7 +8,9 @@ In [#9961](https://github.com/QwenLM/qwen-code/issues/9961), Docker reported `ma
 
 ## Design
 
-`packages/serve/src/sandbox.ts` already checks the local image, streams pull progress and retains stderr until the pull exits. Only a failed pull with an explicit missing-manifest diagnostic for a versioned Qwen Code image qualifies for the recovery hint. Match the repository exactly and validate the tag with the existing `semver` dependency. Accept canonical prereleases. Treat an interrupted process, an ambiguous failure, access errors and changes in connectivity as ordinary pull failures.
+`packages/serve/src/sandbox.ts` already checks the local image, streams pull progress and retains stderr until the pull exits. Only a failed pull with an explicit missing-manifest diagnostic for a versioned Qwen Code image qualifies for the recovery hint. Match the repository exactly and validate the tag with the existing `semver` dependency. Accept canonical prereleases. Treat an interrupted process, an ambiguous failure, access errors and changes in connectivity as ordinary pull failures. A platform mismatch also keeps the general advice, even when the message ends with `manifest unknown`.
+
+Ignore terminal control characters and match the end of each diagnostic line so appended help text does not hide a missing manifest. Ignore the echoed version when checking for access errors. A version such as `0.403.0` is valid even though an HTTP 403 response rules out the hint.
 
 Report the missing reference with `FatalSandboxError`. A registry lookup cannot establish why a manifest is missing. Point maintainers to the release run of `build-and-publish-image.yml` or to a manual dispatch from the corresponding Git tag with `version` and `publish=true`. The workflow checks out the selected ref, so the version input alone is insufficient.
 

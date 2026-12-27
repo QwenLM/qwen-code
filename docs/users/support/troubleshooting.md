@@ -167,9 +167,11 @@ The Qwen Code uses specific exit codes to indicate the reason for termination. T
 | --------- | -------------------------- | --------------------------------------------------------------------------------------------------- |
 | 41        | `FatalAuthenticationError` | An error occurred during the authentication process.                                                |
 | 42        | `FatalInputError`          | Invalid or missing input was provided to the CLI. (non-interactive mode only)                       |
-| 44        | `FatalSandboxError`        | An error occurred with the sandboxing environment (e.g. Docker, Podman, or Seatbelt).               |
+| 44        | `FatalSandboxError`        | The CLI handled a sandbox error directly, for example while loading the sandbox configuration.      |
 | 52        | `FatalConfigError`         | A configuration file (`settings.json`) is invalid or contains errors.                               |
 | 53        | `FatalTurnLimitedError`    | The maximum number of conversational turns for the session was reached. (non-interactive mode only) |
+
+If the CLI fails while relaunching inside a sandbox, it prints the error and exits with code `1`. This includes a failed pull of a sandbox image. Scripts that check for sandbox failures should also inspect stderr when the exit code is `1`.
 
 ## Debugging Tips
 
