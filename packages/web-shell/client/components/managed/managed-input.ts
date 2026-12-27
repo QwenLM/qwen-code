@@ -9,6 +9,7 @@ import {
 } from '../../utils/reply-quote';
 import type { InlineTagPlacement } from '../../utils/composerTag';
 import type { PendingPrompt } from './managed-pending-prompt';
+import { hasManagedAsset } from './managed-turn-retry';
 
 const MAX_INPUT_BYTES = 8 * 1024 * 1024;
 const TEXT_EXTENSIONS = new Set([
@@ -384,7 +385,12 @@ export function restoreManagedPendingDraft(
   current: PendingPrompt,
 ): string {
   const parsed = parseReplyQuotesFromMessage(current.text);
-  const draftText = current.draftText ?? parsed.body;
+  const draftText =
+    current.draftText ??
+    (hasManagedAsset(parsed.body, current.assetReference) ||
+    current.snapshots?.length
+      ? ''
+      : parsed.body);
   const preserveComposerDraft = current.draftFromComposer === true;
   if (preserveComposerDraft && editor?.hasInput?.()) return draftText;
   if (editor) {
@@ -398,7 +404,14 @@ export function restoreManagedPendingDraft(
       }
     }
   }
-  restoreManagedDraftText(editor, current.text, draftText, true);
+  restoreManagedDraftText(
+    editor,
+    current.assetReference || current.snapshots?.length
+      ? draftText
+      : current.text,
+    draftText,
+    true,
+  );
   restoreManagedDraftQuotes(editor, current.draftQuotes ?? parsed.quotes);
   restoreManagedDraftTags(
     editor,
