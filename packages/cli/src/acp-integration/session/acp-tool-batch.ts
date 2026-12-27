@@ -588,10 +588,11 @@ export async function runAcpToolBatch(
     state.modeUpdateBeforeStart =
       details.type === 'edit' &&
       outcome === ToolConfirmationOutcome.ProceedAlways;
-    await details.onConfirm(outcome, payload);
-    if (grantSessionAccess && scope && !tools.signal.aborted) {
+    // onConfirm can await the whole tool execution, including an interruption.
+    if (grantSessionAccess && scope) {
       session.grants.set(scope.root, scope.generation);
     }
+    await details.onConfirm(outcome, payload);
   };
 
   const started = (callId: string, startedAt: number) => {

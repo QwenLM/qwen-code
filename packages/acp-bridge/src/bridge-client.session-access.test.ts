@@ -4,46 +4,65 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, it, vi } from 'vitest';
-import { BridgeClient, type BridgeClientSessionEntry } from './bridgeClient.js';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import type { BridgeOptions } from './bridgeOptions.js';
+import { SESSION_INITIAL_CWD_META_KEY } from './bridgeTypes.js';
+import { makeBridge, makeChannel, WS_A, WS_B } from './internal/testUtils.js';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 
-it('resolves session access only for an owned, non-channel caller', async () => {
-  const entry = {
-    sessionId: 'owned',
-    workspaceCwd: '/workspace',
-    effectiveCwd: '/workspace/sub',
-  } as BridgeClientSessionEntry;
-  const args: ConstructorParameters<typeof BridgeClient> = [
-    () => entry,
-    () => undefined,
-    {} as never,
-    0,
-    Infinity,
-  ];
-  args[9] = (id) => id === entry.sessionId;
-  const method = SERVE_CONTROL_EXT_METHODS.resolveSessionAccess;
-  const params = { callerSessionId: 'owned', directory: '/other/docs' };
-  await expect(
-    new BridgeClient(...args).extMethod(method, params),
-  ).resolves.toEqual({});
+async function startSession(
+  resolveSessionAccess?: BridgeOptions['resolveSessionAccess'],
+  sourceType?: 'channel',
+) {
+  const cwd = `${WS_A}/sub`;
+  const handle = makeChannel({
+    newSessionImpl: async () => ({
+      sessionId: 'owned',
+      _meta: { [SESSION_INITIAL_CWD_META_KEY]: cwd },
+    }),
+  });
+  const bridge = makeBridge({
+    sessionScope: 'thread',
+    channelFactory: async () => handle.channel,
+    resolveSessionAccess,
+  });
+  onTestFinished(() => bridge.shutdown());
+  const session = await bridge.spawnOrAttach({
+    workspaceCwd: WS_A,
+    sourceType,
+    initialCwd: { path: cwd, allowedRoots: [WS_A] },
+  });
+  expect(session.currentCwd).toBe(cwd);
+  return (params: Record<string, unknown>) =>
+    handle.agentConnection.extMethod(
+      SERVE_CONTROL_EXT_METHODS.resolveSessionAccess,
+      params,
+    );
+}
 
-  const scope = { root: '/other', generation: 'v1' };
+const params = { callerSessionId: 'owned', directory: `${WS_B}/docs` };
+
+it('resolves an owned caller through its workspace even with a different cwd', async () => {
+  const scope = { root: WS_B, generation: 'v1' };
   const resolve = vi.fn().mockReturnValue(scope);
-  args[37] = resolve;
-  const client = new BridgeClient(...args);
-  await expect(client.extMethod(method, params)).resolves.toEqual(scope);
-  expect(resolve).toHaveBeenCalledWith('/workspace', '/other/docs');
+  const request = await startSession(resolve);
+  await expect(request(params)).resolves.toEqual(scope);
+  expect(resolve).toHaveBeenCalledWith(WS_A, params.directory);
   for (const invalid of [
     { ...params, directory: 'relative' },
     { ...params, callerSessionId: 'foreign' },
-    { directory: '/other' },
+    { directory: WS_B },
   ]) {
-    await expect(client.extMethod(method, invalid)).rejects.toMatchObject({
-      code: -32602,
-    });
+    await expect(request(invalid)).rejects.toMatchObject({ code: -32602 });
   }
-  entry.sourceType = 'channel';
-  await expect(client.extMethod(method, params)).resolves.toEqual({});
   expect(resolve).toHaveBeenCalledOnce();
+});
+
+it('keeps one-time prompts for channels and unwired hosts', async () => {
+  const resolve = vi.fn().mockReturnValue({ root: WS_B });
+  const channel = await startSession(resolve, 'channel');
+  await expect(channel(params)).resolves.toEqual({});
+  expect(resolve).not.toHaveBeenCalled();
+  const unwired = await startSession();
+  await expect(unwired(params)).resolves.toEqual({});
 });

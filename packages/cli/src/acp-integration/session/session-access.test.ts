@@ -10,6 +10,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -40,6 +41,34 @@ it('does not reuse grants across sessions, workspace generations or directory bo
       generation: 'new',
     }),
   ).toBe(false);
+});
+
+it('uses the directory itself and allows writes into new descendants', async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'session-grant-')));
+  try {
+    const client = { extMethod: vi.fn().mockResolvedValue({ root }) };
+    expect(await resolveAccessScope(client, 's', root, false)).toMatchObject({
+      root,
+    });
+    expect(client.extMethod).toHaveBeenCalledWith(expect.any(String), {
+      callerSessionId: 's',
+      directory: root,
+    });
+    const directory = path.join(root, 'new', 'sub');
+    const target = path.join(directory, 'file.md');
+    client.extMethod.mockResolvedValue({ root: directory });
+    const scope = await resolveAccessScope(client, 's', target, true);
+    expect(scope).toEqual({ target, root: directory });
+    expect(hasSessionAccess(new Map([[root, undefined]]), scope!)).toBe(true);
+    client.extMethod.mockResolvedValue({ root: directory, generation: 'gone' });
+    expect(await resolveAccessScope(client, 's', target, true)).toBeUndefined();
+    client.extMethod.mockResolvedValue({ root: directory });
+    mkdirSync(path.dirname(directory));
+    writeFileSync(directory, '');
+    expect(await resolveAccessScope(client, 's', target, true)).toBeUndefined();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it('resolves new files through symlinks and rejects a mismatched or unavailable scope', async () => {

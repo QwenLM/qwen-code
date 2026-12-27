@@ -14,6 +14,7 @@ This applies to the main session’s ordinary tool batches in Web Shell under `q
 - Web Shell shows the scope and path alongside the one-time and reject choices. The grant covers ordinary reads and writes and allows using the directory for commands. The ACP session remembers only an explicitly selected scope in memory. Recheck the scope and workspace generation on selection and reuse.
 - Core skips only the AUTO external boundary check. Explicit rules, protected writes, command review and sandbox constraints remain in effect. No changes to TUI, persistent settings or shared workspace roots.
 - If the scope or workspace generation changes while the prompt is open, cancel the tool batch without storing a grant. This follows the existing behavior for a failed permission request.
+- A validated selection takes effect before the tool runs and survives interruption of that tool. Already queued prompts still require an answer because each tool may need additional checks. Later AUTO evaluations use the grant, including writes that create new subdirectories under an approved directory.
 
 ## Validation and acceptance
 

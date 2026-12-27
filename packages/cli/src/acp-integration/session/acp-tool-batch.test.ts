@@ -33,6 +33,7 @@ import {
 import {
   deferredToolUpdateContext,
   managedOutcomeUnknownError,
+  resetAcpToolRetryCounts,
   runAcpToolBatch,
   startAcpSharedLoopRound,
   type AcpToolBatchHost,
@@ -695,11 +696,12 @@ describe('runAcpToolBatch', () => {
     const target = join(root, 'a.txt');
     const allowed = () => batch.options.hasSessionAccess(write, target);
     const onConfirm = vi.fn();
-    const run = () =>
+    let reason: string;
+    const run = (signal = new AbortController().signal) =>
       runAcpToolBatch(host, {
         requests: [write],
         loop,
-        signal: new AbortController().signal,
+        signal,
         duplicates: { handled: new Map(), responded: new Set() },
       });
 
@@ -710,7 +712,8 @@ describe('runAcpToolBatch', () => {
         .fn()
         .mockResolvedValue({ root, generation: 'v1' });
       const confirmed = deferred<void>();
-      onConfirm.mockReset().mockImplementation(() => confirmed.resolve());
+      reason = 'external_write';
+      onConfirm.mockReset();
       batch.run = async () => {
         expect(await allowed()).toBe(false);
         batch.options.onToolCallsUpdate([
@@ -720,10 +723,11 @@ describe('runAcpToolBatch', () => {
             tool: { kind: 'edit' },
             invocation,
             confirmationDetails: {
-              ...editDetails(onConfirm),
-              autoModeFallback: {
-                reason: 'external_write',
-                message: 'External write',
+              ...editDetails(),
+              autoModeFallback: { reason, message: 'Approval required' },
+              onConfirm: async (...args: unknown[]) => {
+                await onConfirm(...args);
+                confirmed.resolve();
               },
             },
           },
@@ -764,6 +768,65 @@ describe('runAcpToolBatch', () => {
         host.ctx.config.getSessionId = () => 'after-clear';
         await run();
         expect(await allowed()).toBe(false);
+      },
+    );
+
+    it('retains an accepted grant if execution is interrupted, until rewind', async () => {
+      const controller = new AbortController();
+      requestPermission.mockResolvedValue({
+        outcome: { outcome: 'selected', optionId: 'allow_session_workspace' },
+      });
+      let duringExecution: boolean | undefined;
+      onConfirm.mockImplementation(async () => {
+        duringExecution = await allowed();
+        controller.abort();
+      });
+      await run(controller.signal);
+      expect(duringExecution).toBe(true);
+      batch.run = async () => ({ parts: [] });
+      await run();
+      expect(await allowed()).toBe(true);
+      resetAcpToolRetryCounts(host.ctx);
+      await run();
+      expect(await allowed()).toBe(false);
+    });
+
+    it.each(['proceed_once', 'cancel'])(
+      'does not store access for %s',
+      async (optionId) => {
+        requestPermission.mockResolvedValue({
+          outcome: { outcome: 'selected', optionId },
+        });
+        expect((await run()).stopAfterPermissionCancel).toBe(
+          optionId === 'cancel',
+        );
+        expect(onConfirm).toHaveBeenCalledWith(optionId, expect.anything());
+        expect(await allowed()).toBe(false);
+      },
+    );
+
+    it.each(['external_read', 'external_directory', 'ask_rule'])(
+      'only offers access for external prompts (%s)',
+      async (fallback) => {
+        reason = fallback;
+        await run();
+        expect(host.client.extMethod).toHaveBeenCalledOnce();
+        const [prompt] = requestPermission.mock.calls[0];
+        const expected = fallback === 'ask_rule' ? expect.not : expect;
+        expect(prompt.options).toEqual(
+          expected.arrayContaining([
+            expect.objectContaining({ optionId: 'allow_session_workspace' }),
+          ]),
+        );
+        expect(prompt.toolCall.content).toEqual(
+          expected.arrayContaining([
+            expect.objectContaining({
+              content: expect.objectContaining({
+                text: expect.stringMatching(/^Session access /),
+              }),
+            }),
+          ]),
+        );
       },
     );
 

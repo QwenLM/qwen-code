@@ -601,6 +601,21 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
+  it('keeps every external boundary when session access resolves false', async () => {
+    const access = { hasSessionAccess: vi.fn(async () => false) };
+    const shell = { toolName: ToolNames.SHELL, cwd: '/other' };
+    for (const [ctx, reason] of [
+      [onFile(ToolNames.READ_FILE, '/other/a'), 'external_read'],
+      [onFile(ToolNames.WRITE_FILE, '/other/a'), 'external_write'],
+      [shell, 'external_directory'],
+      [{ ...shell, command: 'npm test' }, 'external_directory'],
+    ] as const) {
+      expect(await evaluate(ctx, access)).toEqual({ via: 'fallback', reason });
+    }
+    expect(access.hasSessionAccess).toHaveBeenCalledTimes(4);
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
   it('only lifts the external boundary for a session grant', async () => {
     const access = { hasSessionAccess: vi.fn(async () => true) };
     const read = onFile(ToolNames.READ_FILE, '/other/notes.md');

@@ -51,11 +51,15 @@ export async function resolveAccessScope(
       (generation === undefined && root !== directory) ||
       !isPathWithinRoot(directory, root) ||
       resolveWorkspacePath(target) !== canonical ||
-      resolveWorkspacePath(root) !== root ||
-      !statSync(root).isDirectory()
+      resolveWorkspacePath(root) !== root
     ) {
       return;
     }
+    const creatingParent = !stats && generation === undefined;
+    const isDirectory = statSync(root, {
+      throwIfNoEntry: false,
+    })?.isDirectory();
+    if (!(isDirectory ?? creatingParent)) return;
     return { target, root, generation };
   } catch {
     // Unresolvable paths and older daemons keep the one-time prompt.
