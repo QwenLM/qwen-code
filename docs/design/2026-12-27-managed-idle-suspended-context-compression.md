@@ -203,12 +203,15 @@ and wakes the Session. Therefore compression strictly requires
 - Coded local refusals before submission (`ManagedAgentException` such as
   `harness_pool_unavailable` or `unsupported_feature`, and
   `HostedHarnessRecoveryDeclinedException`) — including failures during
-  post-attachment-loss re-selection/re-preparation wrapped in
-  `HarnessPreparationFailure` — settle immediately as `FAILED` with their own
-  failure code. Uncoded non-4xx local preparation errors before submission retry
-  up to `claimDeadline` and then settle terminally as `FAILED` with
-  `context_compression_unavailable` (an operation-level terminal code, distinct
-  from the transient HTTP 503 returned on Harness routes).
+  post-attachment-loss re-selection/re-preparation normalized via
+  `HarnessSdkValues.runtime` and wrapped in `HarnessPreparationFailure`
+  (preserved across `SdkHarnessBoundary`) — settle immediately as `FAILED` with
+  their own failure code. Uncoded non-4xx local preparation errors before
+  submission (including raw SDK 5xx or transport failures during re-preparation
+  wrapped in `HarnessPreparationFailure`) retry up to `claimDeadline` and then
+  settle terminally as `FAILED` with `context_compression_unavailable` (an
+  operation-level terminal code, distinct from the transient HTTP 503 returned
+  on Harness routes).
 - Unknown wire acceptance after `submission.submit()` (timeouts, transport
   errors, 5xx, crashes) continues to enter `RECOVERY_BLOCKED`
   (`context_compression_acceptance_unknown`) without resending and reconciles
@@ -261,11 +264,12 @@ and wakes the Session. Therefore compression strictly requires
   (`HarnessClaimWait`, `HarnessAttachmentLostFailure`, pool ownership wait
   codes, transient 409 / `hosted_harness_quiescing` / vanished `404`, and
   uncoded pre-submission preparation errors, including re-selection/re-prepare
-  errors explicitly wrapped in `HarnessPreparationFailure`) when no native
-  `history_maintenance` record exists; coded local refusals before submission
-  settle immediately with their own failure code, and transport/timeout/5xx
-  errors after the actual wire send remain `RECOVERY_BLOCKED`
-  (`context_compression_acceptance_unknown`).
+  errors normalized via `HarnessSdkValues.runtime` and wrapped in
+  `HarnessPreparationFailure`, which `SdkHarnessBoundary` preserves) when no
+  native `history_maintenance` record exists; coded local refusals before
+  submission settle immediately with their own failure code, and
+  transport/timeout/5xx errors after the actual wire send remain
+  `RECOVERY_BLOCKED` (`context_compression_acceptance_unknown`).
 - **Risk: H2 vs MySQL locking differences.** Mitigated by running the
   compression operation, concurrency, and backfill suite on real MySQL 8.4 via
   `ManagedContextCompressionMySqlIT` (and CI Hosted profiles).

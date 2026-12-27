@@ -1,27 +1,39 @@
 package com.alibaba.qwen.code.managedagent.harness;
 
+import com.alibaba.qwen.code.daemon.DaemonHttpException;
 import com.alibaba.qwen.code.daemon.HostedHarnessCapabilities;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessPreparationFailure;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcHarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.HarnessContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.SharedContract;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.session.ContextCompressionCoordinator;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -29,13 +41,16 @@ import java.util.function.Supplier;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -141,6 +156,106 @@ class HarnessPoolContextCompressionTest {
                     .isInstanceOfSatisfying(HarnessPreparationFailure.class,
                             wrapped -> assertThat(wrapped.failure()).isSameAs(unsupported));
         }
+    }
+
+    @Test
+    void prepareContextCompressionThroughSdkBoundaryPreservesRawSdk5xxRePrepareFailure() {
+        var raw503 = rawSdkHttp(503, "unavailable");
+        assertThat(HarnessSdkValues.runtime(new HarnessPreparationFailure(raw503)))
+                .isInstanceOfSatisfying(HarnessPreparationFailure.class, wrapped ->
+                        assertThat(wrapped.failure()).isInstanceOfSatisfying(HarnessHttpFailure.class,
+                                http -> assertThat(http.getStatusCode()).isEqualTo(503)));
+
+        var body = Map.<String, Object>of("operationId", "op-1", "expectedCompactionRevision", 0);
+        Clock clock = Clock.fixed(Instant.ofEpochMilli(100_000L), ZoneOffset.UTC);
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setClaimDeadline(Duration.ofSeconds(30));
+
+        // 1. Before deadline: raw SDK 503 during re-prepare retries boundedly rather than parking RECOVERY_BLOCKED.
+        var retryStore = runThroughSdkBoundary(body, clock, properties, 95_000L, raw503, null);
+        verify(retryStore).retryContextCompressionPreparation(any(), anyString(), eq(101_000L));
+        verify(retryStore, never()).awaitContextCompression(any(), anyString(), anyBoolean(), any(), anyLong());
+
+        // 2. Past deadline: raw SDK 503 during re-prepare settles context_compression_unavailable.
+        var settledStore = runThroughSdkBoundary(body, clock, properties, 60_000L, raw503, null);
+        verify(settledStore).settleContextCompression(any(), anyString(), eq("failed"),
+                eq(null), eq("context_compression_unavailable"));
+        verify(settledStore, never()).awaitContextCompression(any(), anyString(), anyBoolean(), any(), anyLong());
+
+        // 3. Control: raw SDK 503 thrown from the retried wire submit() itself stays RECOVERY_BLOCKED.
+        var postWireStore = runThroughSdkBoundary(body, clock, properties, 95_000L, null,
+                rawSdkHttp(503, "unavailable"));
+        verify(postWireStore).awaitContextCompression(any(), anyString(), eq(false), eq(null), eq(101_000L));
+        verify(postWireStore, never()).retryContextCompressionPreparation(any(), anyString(), anyLong());
+        verify(postWireStore, never()).settleContextCompression(any(), anyString(), anyString(), any(), any());
+    }
+
+    private static DaemonHttpException rawSdkHttp(int status, String code) {
+        var error = mock(DaemonHttpException.class);
+        when(error.getMessage()).thenReturn("HTTP " + status + " " + code);
+        when(error.getStatusCode()).thenReturn(status);
+        when(error.getResponseBody()).thenReturn("{\"code\":\"" + code + "\"}");
+        when(error.getBodyField("code")).thenReturn(code);
+        when(error.getSuppressed()).thenReturn(new Throwable[0]);
+        when(error.getStackTrace()).thenReturn(new StackTraceElement[0]);
+        return error;
+    }
+
+    private static SessionLifecycleStore runThroughSdkBoundary(Map<String, Object> body, Clock clock,
+            ManagedAgentProperties properties, long createdAt,
+            RuntimeException rePrepareError, RuntimeException retriedSubmitError) {
+        var placements = placementStore();
+        var clientA = client("pod-a");
+        var clientB = client("pod-b");
+        var first = new Placement("tenant", "session", "workspace", "pod-a",
+                clientA.capabilities().getBootId(), 1, "ACTIVE");
+        var second = new Placement("tenant", "session", "workspace", "pod-b",
+                clientB.capabilities().getBootId(), 2, "ACTIVE");
+        var calls = new AtomicInteger();
+        when(placements.holder("tenant", "session")).thenAnswer(call ->
+                calls.getAndIncrement() == 0 ? new Holder(first, true, true) : new Holder(second, true, true));
+
+        var leafA = leaf();
+        var leafB = leaf();
+        when(leafA.prepareContextCompression("tenant", "session", body)).thenReturn(() -> {
+            throw new HarnessAttachmentLostFailure(new RuntimeException("hosted_session_not_found"));
+        });
+        if (rePrepareError != null) {
+            when(leafB.prepareContextCompression("tenant", "session", body)).thenThrow(rePrepareError);
+        } else {
+            when(leafB.prepareContextCompression("tenant", "session", body)).thenReturn(() -> {
+                throw retriedSubmitError;
+            });
+        }
+
+        var store = mock(SessionLifecycleStore.class);
+        var records = mock(ManagedExtensionRecordStore.class);
+        var operation = new OperationRecord("tenant", "session", "op-1", OperationKind.CONTEXT_COMPRESSION,
+                "digest", "RUNNING", "JAVA_DURABLE", "LEASED", "ACTIVE", null, "owner", 1, 1,
+                null, null, null, null, 0, 0, null, null, null, createdAt);
+        when(store.claimContextCompression(anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(Optional.of(operation));
+        when(store.contextCompressionRequest("tenant", "session", "op-1")).thenReturn(body);
+        when(store.markContextCompressionSubmitted(eq(operation), anyString())).thenReturn(true);
+        when(store.retryContextCompressionPreparation(eq(operation), anyString(), anyLong())).thenReturn(true);
+        when(store.settleContextCompression(eq(operation), anyString(), anyString(), any(), any())).thenReturn(true);
+        when(records.findRecord(anyString(), anyString(), anyString(), anyString())).thenReturn(Optional.empty());
+        var executor = mock(ExecutorService.class);
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(0).run();
+            return null;
+        }).when(executor).execute(any());
+
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(clientA, clientB);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(placements, leafA, leafB)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            var coordinator = new ContextCompressionCoordinator(
+                    store, records, new SdkHarnessBoundary(pool), executor, clock, properties);
+            coordinator.dispatch("tenant", "session", "op-1");
+        }
+        return store;
     }
 
     @Test

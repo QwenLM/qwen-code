@@ -16,7 +16,6 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCol
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessPreparationFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
@@ -1136,10 +1135,10 @@ public class HarnessPoolConnector implements HarnessConnector {
                 } catch (RuntimeException error) {
                     if (error instanceof HarnessClaimWait
                             || error instanceof HarnessAttachmentLostFailure
-                            || error instanceof HarnessHttpFailure) {
+                            || error instanceof HarnessPreparationFailure) {
                         throw error;
                     }
-                    throw new HarnessPreparationFailure(error);
+                    throw new HarnessPreparationFailure(HarnessSdkValues.runtime(error));
                 }
                 return call(target, leaf -> prepared.submit());
             }

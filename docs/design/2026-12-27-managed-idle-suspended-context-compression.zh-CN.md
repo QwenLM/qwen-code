@@ -167,9 +167,11 @@ Harness，因此在两种 `wake-dispatch` 模式下均严格要求 `is_wake_pend
   且复查 `evidence == null`），避免明确的执行前失败卡死在 `RECOVERY_BLOCKED`。
 - 提交前有明确错误码的本地拒绝（如 `harness_pool_unavailable`、`unsupported_feature`
   等 `ManagedAgentException`，以及 `HostedHarnessRecoveryDeclinedException`，含
-  附着丢失后重新选择/准备阶段由 `HarnessPreparationFailure` 包装的拒绝）会立即以
-  各自错误码进入 `FAILED` 终态。提交前其他无错误码的非 4xx 本地准备异常在
-  `claimDeadline` 内重试，超期后以 `FAILED` 终态失败并记录操作级终态错误码
+  附着丢失后重新选择/准备阶段经 `HarnessSdkValues.runtime` 归一化并由
+  `HarnessPreparationFailure` 包装、经 `SdkHarnessBoundary` 原样透传的拒绝）会立即以
+  各自错误码进入 `FAILED` 终态。提交前其他无错误码的非 4xx 本地准备异常（含重准备期间
+  经 `HarnessPreparationFailure` 包装的原始 SDK 5xx 或传输异常）在 `claimDeadline`
+  内重试，超期后以 `FAILED` 终态失败并记录操作级终态错误码
   `context_compression_unavailable`（区别于 Harness 路由上表示可重试的瞬时 HTTP 503）。
 - `submission.submit()` 之后发生的未知投递异常（超时、传输异常、5xx、进程崩溃）仍进入
   `RECOVERY_BLOCKED`（`context_compression_acceptance_unknown`），绝不盲目重发，仅
@@ -210,9 +212,10 @@ Harness，因此在两种 `wake-dispatch` 模式下均严格要求 `is_wake_pend
 - **风险：将未知发送结果误判为执行前拒绝。** 缓解措施：仅在没有原生
   `history_maintenance` 记录且异常类型为明确的执行前等待/拒绝（`HarnessClaimWait`、
   `HarnessAttachmentLostFailure`、放置归属等待码、瞬时 409 / `hosted_harness_quiescing`
-  / 实例未找到 `404`，以及未编码的提交前准备异常，含 `HarnessPreparationFailure`
-  包装的重选/重准备异常）时才重置准备重试；提交前有编码的本地拒绝直接以各自错误码
-  终态失败，而真正发出压缩请求后的传输/超时/5xx 异常仍保持 `RECOVERY_BLOCKED`
+  / 实例未找到 `404`，以及未编码的提交前准备异常，含经 `HarnessSdkValues.runtime`
+  归一化、`HarnessPreparationFailure` 包装并由 `SdkHarnessBoundary` 保留的重选/重准备
+  异常）时才重置准备重试；提交前有编码的本地拒绝直接以各自错误码终态失败，而真正发出
+  压缩请求后的传输/超时/5xx 异常仍保持 `RECOVERY_BLOCKED`
   （`context_compression_acceptance_unknown`）。
 - **风险：H2 与 MySQL 锁行为差异。** 缓解措施：通过 `ManagedContextCompressionMySqlIT`
   在真实 MySQL 8.4 上运行压缩操作、并发互斥和回填测试，并由 CI Hosted 套件覆盖完整进程路径。
