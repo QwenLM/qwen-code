@@ -127,7 +127,7 @@ test('clearing from More actions only affects the confirmed session', async ({
     .locator('[role="listitem"]')
     .filter({ hasText: 'secondary goal' });
   const more = card.getByLabel('More actions');
-  const clear = card.getByRole('button', { name: 'Clear goal' });
+  const clear = page.getByRole('menuitem', { name: 'Clear goal' });
   const confirm = page.getByRole('alertdialog', { name: 'Clear goal' });
   const controls = () =>
     daemon.requests.filter(
@@ -135,8 +135,6 @@ test('clearing from More actions only affects the confirmed session', async ({
     );
   await more.focus();
   await page.keyboard.press('Enter');
-  await expect(clear).toBeVisible();
-  await more.evaluate((el) => (el as HTMLElement).blur());
   await expect(clear).toBeVisible();
   await clear.click();
   await expect(confirm).toContainText('secondary goal');
@@ -178,18 +176,12 @@ test('opening a goal from the card header loads its session @smoke', async ({
   // blue, distinct from the grey control icons beside it.
   const more = secondaryCard.getByLabel('More actions');
   await more.click();
-  await expect(
-    secondaryCard.getByRole('button', { name: 'Edit goal' }),
-  ).toBeVisible();
-  const [headerColor, editColor] = await secondaryCard.evaluate((card) => {
-    const header = card.querySelector(
-      '[data-testid="goal-open-session"]',
-    ) as HTMLElement;
-    const edit = card.querySelector(
-      'button[aria-label="Edit goal"]',
-    ) as HTMLElement;
-    return [getComputedStyle(header).color, getComputedStyle(edit).color];
-  });
+  const editItem = page.getByRole('menuitem', { name: 'Edit goal' });
+  await expect(editItem).toBeVisible();
+  const headerColor = await secondaryCard
+    .getByTestId('goal-open-session')
+    .evaluate((el) => getComputedStyle(el).color);
+  const editColor = await editItem.evaluate((el) => getComputedStyle(el).color);
   expect(headerColor).not.toBe(editColor);
   expect(headerColor).not.toBe(untintedFg);
   await more.press('Escape');
@@ -371,7 +363,14 @@ test('a paused goal strip paints the attention tone', async ({
   await openGoals(page, baseURL!, {
     goalSnapshot: {
       ...base,
-      goal: { ...base.goal, status: 'paused' as const },
+      goal: {
+        ...base.goal,
+        status: 'paused' as const,
+        turnCount: 2,
+        turnBudget: 20,
+        tokensUsed: 1234,
+        tokenBudget: 5000,
+      },
     },
   });
 
@@ -390,6 +389,11 @@ test('a paused goal strip paints the attention tone', async ({
   const strip = page.getByTestId('goal-status-strip');
   await expect(strip).toBeVisible();
   await expect(strip).toContainText('paused strip goal');
+  await expect(strip.getByTestId('goal-active-turns')).toBeHidden();
+  await expect(strip.getByTestId('goal-active-tokens')).toBeHidden();
+  await strip.getByTitle('Goal details').click();
+  await expect(strip.getByTestId('goal-active-turns')).toBeVisible();
+  await expect(strip.getByTestId('goal-active-tokens')).toBeVisible();
   await expect(strip.locator('[data-status]')).toHaveAttribute(
     'data-status',
     'attention',

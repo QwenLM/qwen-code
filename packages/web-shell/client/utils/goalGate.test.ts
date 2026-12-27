@@ -6,7 +6,12 @@
 
 import { describe, expect, it } from 'vitest';
 import type { GoalRecord } from '@qwen-code/sdk/daemon';
-import { canResumeGoal, isGoalGateBlocked } from './goalGate';
+import {
+  canResumeGoal,
+  hasVisibleGoal,
+  isGoalGateBlocked,
+  needsGoalAuthorization,
+} from './goalGate';
 
 // A real sentinel reason from core's goal-protocol.ts, used here as inert
 // prose: the gate must not parse `lastReason`, so the strongest fixture is the
@@ -67,6 +72,32 @@ describe('canResumeGoal', () => {
     ).toBe(true);
   });
 
+  it('requires a fresh authorization only for budget limit kinds', () => {
+    for (const limitKind of [
+      'token_budget',
+      'turn_budget',
+      'time_budget',
+    ] as const) {
+      expect(
+        needsGoalAuthorization(goal({ status: 'usage_limited', limitKind })),
+      ).toBe(true);
+    }
+    for (const limitKind of [
+      'evidence_catalog',
+      'checkpoint_request',
+      undefined,
+    ] as const) {
+      expect(
+        needsGoalAuthorization(goal({ status: 'usage_limited', limitKind })),
+      ).toBe(false);
+    }
+    for (const status of ['active', 'paused', 'blocked'] as const) {
+      expect(
+        needsGoalAuthorization(goal({ status, limitKind: 'token_budget' })),
+      ).toBe(false);
+    }
+  });
+
   it('decides by status alone, never by stop metadata', () => {
     // The reducer resumes an evidence-limited Goal by restarting its evidence
     // window, so `limitKind` and `lastReason` must not withhold the button --
@@ -87,5 +118,21 @@ describe('canResumeGoal', () => {
     expect(
       canResumeGoal(goal({ status: 'blocked', limitKind: 'evidence_catalog' })),
     ).toBe(true);
+  });
+});
+
+describe('hasVisibleGoal', () => {
+  it('hides absent and completed goals and keeps every live status', () => {
+    expect(hasVisibleGoal(null)).toBe(false);
+    expect(hasVisibleGoal(undefined)).toBe(false);
+    expect(hasVisibleGoal({ status: 'complete' })).toBe(false);
+    for (const status of [
+      'active',
+      'paused',
+      'blocked',
+      'usage_limited',
+    ] as const) {
+      expect(hasVisibleGoal({ status })).toBe(true);
+    }
   });
 });

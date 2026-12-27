@@ -4,11 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GoalSnapshotV2 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../i18n';
+import { hasVisibleGoal } from '../utils/goalGate';
 import {
   GoalStatusStrip,
   getGoalActiveTimeMs,
   goalStatusTone,
-  hasVisibleGoal,
 } from './GoalStatusStrip';
 
 function snapshot(
@@ -105,6 +105,27 @@ describe('GoalStatusStrip', () => {
     expect(
       container.querySelector('button[aria-expanded="false"]'),
     ).not.toBeNull();
+  });
+
+  it('hides turn and token figures with the collapsed panel and shows them when expanded', () => {
+    render('paused', {
+      turnCount: 2,
+      turnBudget: 20,
+      tokensUsed: 1234,
+      tokenBudget: 5000,
+    });
+    const turns = container.querySelector('[data-testid="goal-active-turns"]')!;
+    const tokens = container.querySelector(
+      '[data-testid="goal-active-tokens"]',
+    )!;
+    expect(turns.closest('[hidden]')).not.toBeNull();
+    expect(tokens.closest('[hidden]')).not.toBeNull();
+
+    click('button[aria-expanded="false"]');
+    expect(turns.closest('[hidden]')).toBeNull();
+    expect(tokens.closest('[hidden]')).toBeNull();
+    expect(turns.textContent).toContain('2');
+    expect(tokens.textContent).toContain('1.2k');
   });
 
   it.each(['token_budget', 'time_budget', 'turn_budget'] as const)(

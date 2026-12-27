@@ -58,7 +58,9 @@ function filterMenu(
           <ChevronDown aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-max max-w-[85vw] break-all">
+      <DropdownMenuContent
+        className={`${styles.menu} w-max max-w-[85vw] break-all`}
+      >
         <DropdownMenuRadioGroup value={value} onValueChange={onChange}>
           {Array.from(options, ([id, text]) => (
             <DropdownMenuRadioItem key={id} value={id}>

@@ -239,22 +239,12 @@
   margin-inline-start: auto;
   flex-shrink: 1;
 }
-.more {
-  position: relative;
-}
-.secondaryActions {
-  position: absolute;
-  inset-inline-end: 0;
-  z-index: 1;
-  background: var(--background);
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  display: grid;
+.cardMenuContent {
   width: max-content;
+  min-width: 8rem;
 }
-.secondaryActions .iconAction {
-  justify-content: flex-start;
+.cardMenuContent [data-slot='dropdown-menu-item'] {
+  gap: 6px;
 }
 .hint {
   color: var(--status-attention-fg);
@@ -280,6 +270,9 @@
   .card .iconAction {
     min-height: 44px;
     min-width: 44px;
+  }
+  .cardMenuContent [data-slot='dropdown-menu-item'] {
+    min-height: 44px;
   }
 }
 @media (max-width: 520px) {

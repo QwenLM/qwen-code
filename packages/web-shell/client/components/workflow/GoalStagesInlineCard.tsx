@@ -21,6 +21,7 @@ import { GoalStageFlowGraph } from './GoalStageFlowGraph';
 import { matchStageArtifacts } from './goal-stages-adapter';
 import type { SessionWorkflowGoalContext } from './SessionWorkflowInspector';
 import type { SessionWorkflowProjection } from './session-workflow-model';
+import { useGoalResumeConfirmation } from './useGoalResumeConfirmation';
 import styles from './GoalStagesInlineCard.module.css';
 
 export interface GoalStagesInlineCardProps {
@@ -110,6 +111,11 @@ export function GoalStagesInlineCard({
   const canResume = Boolean(
     !isTurnRunning && goal && canResumeGoal(goal) && goalContext.onResume,
   );
+  const { requestResume, confirmDialog } = useGoalResumeConfirmation({
+    goal,
+    onResume: goalContext.onResume,
+    busy: goalContext.busy,
+  });
 
   if (todos.length === 0) return null;
 
@@ -209,7 +215,7 @@ export function GoalStagesInlineCard({
               data-plan-interactive
               data-testid="goal-stages-inline-resume"
               disabled={goalContext.busy}
-              onClick={goalContext.onResume}
+              onClick={requestResume}
             >
               <PlayIcon aria-hidden="true" />
               <span>{t('workflow.goal.resume')}</span>
@@ -306,6 +312,7 @@ export function GoalStagesInlineCard({
           />
         </div>
       )}
+      {confirmDialog}
     </section>
   );
 }

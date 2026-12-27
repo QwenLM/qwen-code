@@ -25,13 +25,21 @@ export interface GoalControlExpectation {
   limitKind?: GoalRecord['limitKind'];
 }
 
+export function goalIdentityChangedSince(
+  goal: GoalRecord | null | undefined,
+  expected: Pick<GoalControlExpectation, 'goalId' | 'revision'>,
+): boolean {
+  return (
+    goal?.goalId !== expected.goalId || goal?.revision !== expected.revision
+  );
+}
+
 export function goalChangedSince(
   goal: GoalRecord | null | undefined,
   expected: GoalControlExpectation,
 ): boolean {
   return (
-    goal?.goalId !== expected.goalId ||
-    goal?.revision !== expected.revision ||
+    goalIdentityChangedSince(goal, expected) ||
     goal?.status !== expected.status ||
     goal?.limitKind !== expected.limitKind
   );

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { ACPToolCall, Message, TodoItem } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import type { GoalControlExpectation } from '../../utils/goalControlRequest';
 import { canResumeGoal } from '../../utils/goalGate';
 import { goalStatusTone } from '../GoalStatusStrip';
 import { artifactDisplayName } from '../artifacts/artifactUtils';
@@ -25,6 +26,7 @@ import {
   type GoalStageDetail,
 } from './goal-stages-adapter';
 import { GoalWorkflowInspector } from './GoalWorkflowInspector';
+import { useGoalResumeConfirmation } from './useGoalResumeConfirmation';
 import {
   buildSessionWorkflowProjection,
   getDefaultWorkflowTodoId,
@@ -42,7 +44,7 @@ export interface SessionWorkflowGoalContext {
   isTurnRunning?: boolean;
   blockedBannerAcknowledged?: boolean;
   onPause?: () => void;
-  onResume?: () => void;
+  onResume?: (expected?: GoalControlExpectation) => void;
   onConfirmContinue?: (stageId: string, pendingAction?: string) => void;
   stageDetails?: ReadonlyMap<string, GoalStageDetail>;
   stages?: readonly DaemonSessionGoalStage[];
@@ -106,6 +108,11 @@ export function SessionWorkflowInspector({
   const goal = goalContext?.snapshot?.goal ?? null;
   const goalComplete = goal?.status === 'complete';
   const stageDetails = goalContext?.stageDetails;
+  const { requestResume, confirmDialog } = useGoalResumeConfirmation({
+    goal,
+    onResume: goalContext?.onResume,
+    busy: goalContext?.busy,
+  });
 
   const attentionEntries = useMemo<SessionWorkflowAttentionEntry[]>(() => {
     if (!goalContext) {
@@ -242,7 +249,7 @@ export function SessionWorkflowInspector({
                       data-plan-interactive
                       data-testid="workflow-goal-resume"
                       disabled={goalContext.busy}
-                      onClick={goalContext.onResume}
+                      onClick={requestResume}
                       type="button"
                     >
                       <PlayIcon aria-hidden="true" />
@@ -281,6 +288,7 @@ export function SessionWorkflowInspector({
               {t('workflow.goal.emptyNoStages')}
             </p>
           </section>
+          {confirmDialog}
         </div>
       );
     }

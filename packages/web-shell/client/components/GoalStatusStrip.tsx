@@ -9,11 +9,15 @@ import {
   Target,
   Trash2,
 } from 'lucide-react';
-import { GoalActionConfirm, needsGoalAuthorization } from './GoalActionConfirm';
+import { GoalActionConfirm } from './GoalActionConfirm';
 import { useI18n } from '../i18n';
 import { formatRuntime } from '../utils/formatRuntime';
 import { formatContextTokens } from '../utils/formatTokenCount';
-import { canResumeGoal } from '../utils/goalGate';
+import {
+  canResumeGoal,
+  hasVisibleGoal,
+  needsGoalAuthorization,
+} from '../utils/goalGate';
 import type { GoalControlExpectation } from '../utils/goalControlRequest';
 import { focusIfFocusLost } from '../utils/goalFocus';
 import styles from './GoalStatusStrip.module.css';
@@ -34,18 +38,6 @@ export function goalStatusTone(
   if (status === 'active') return 'running';
   if (status === 'complete') return 'done';
   return 'attention';
-}
-
-/**
- * Whether a Goal is still a navigation aid: an absent or completed goal is
- * hidden, matching the Goals listings' `complete` filter. The strip, the
- * sidebar's reservation/marker decision and the marker's own guard all read
- * this one predicate so the three surfaces cannot drift apart.
- */
-export function hasVisibleGoal<T extends { status: GoalStatus }>(
-  goal: T | null | undefined,
-): goal is T {
-  return goal != null && goal.status !== 'complete';
 }
 
 export interface GoalStatusStripProps {

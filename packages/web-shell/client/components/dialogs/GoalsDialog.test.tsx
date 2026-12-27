@@ -78,6 +78,58 @@ function click(el: Element | null | undefined) {
   });
 }
 
+function menuTrigger(card?: Element | null) {
+  return (card ?? document).querySelector<HTMLButtonElement>(
+    'button[aria-label^="More actions"]',
+  );
+}
+
+function menuItem(label: string) {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((item) => item.textContent?.trim() === label);
+}
+
+async function openMore(card?: Element | null) {
+  const trigger = menuTrigger(card);
+  if (!trigger) throw new Error('More actions trigger not found');
+  await act(async () => {
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+}
+
+async function clickMoreAction(label: string, card?: Element | null) {
+  await openMore(card);
+  const item = menuItem(label);
+  if (!item) throw new Error(`Missing menu item: ${label}`);
+  click(item);
+}
+
+async function closeMenu() {
+  const target =
+    document.querySelector<HTMLElement>(
+      '[data-slot="dropdown-menu-content"]',
+    ) ??
+    document.activeElement ??
+    document.body;
+  await act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await flush();
+}
+
 function findButton(label: string): HTMLButtonElement | undefined {
   return Array.from(document.querySelectorAll('button')).find(
     (b) => b.textContent?.trim() === label,
@@ -270,11 +322,64 @@ describe('GoalsDialog', () => {
     expect(document.body.textContent).toContain(
       '2 sessions could not be reached',
     );
+    expect(document.body.textContent).not.toContain('No active goals');
   });
 
   it('shows no degradation notice when every session was probed', async () => {
     await mount([baseGoal()]);
     expect(document.querySelector('[data-testid="goals-dropped"]')).toBeNull();
+  });
+
+  it('shows the no-match status without the plain empty message', async () => {
+    await mount([baseGoal()]);
+    const search = document.querySelector<HTMLInputElement>('input')!;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value',
+      )!.set!;
+      setter.call(search, 'does-not-match');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flush();
+
+    expect(document.body.textContent).toContain(
+      'No goals match these filters.',
+    );
+    expect(document.body.textContent).not.toContain('No active goals');
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
+      'No goals match these filters.',
+    );
+  });
+
+  it('measures a clipped objective and toggles its accessible expand control', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(
+      function (this: HTMLElement) {
+        return this.className.includes('cardTitle') ? 120 : 0;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(
+      function (this: HTMLElement) {
+        return this.className.includes('cardTitle') ? 40 : 0;
+      },
+    );
+    await mount([
+      baseGoal({ condition: 'a long objective that is visually clamped' }),
+    ]);
+    const expand = document.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Expand:"]',
+    );
+    expect(expand).not.toBeNull();
+    const objectiveId = expand!.getAttribute('aria-controls');
+    expect(objectiveId).toBeTruthy();
+    expect(document.getElementById(objectiveId!)).not.toBeNull();
+    click(expand);
+    const collapse = document.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Collapse:"]',
+    );
+    expect(collapse?.getAttribute('aria-expanded')).toBe('true');
+    click(collapse);
+    expect(document.querySelector('[aria-label^="Expand:"]')).not.toBeNull();
   });
 
   const withSpend = (over: Partial<MockGoal['snapshot']['goal']>): MockGoal => {
@@ -674,12 +779,13 @@ describe('GoalsDialog', () => {
     document.querySelector('[aria-label="Resume goal"]');
 
   it('requires a fresh confirmation after the budget revision changes', async () => {
+    const onError = vi.fn();
     const goal = stopped({
       limitKind: 'turn_budget',
       turnCount: 20,
       turnBudget: 20,
     });
-    await mount([goal]);
+    await mount([goal], { onError });
     click(findButton('Authorize and resume'));
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
     expect(actions.controlGoal).not.toHaveBeenCalled();
@@ -690,6 +796,12 @@ describe('GoalsDialog', () => {
     click(findButton('Refresh'));
     await flush();
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'The goal changed. Review it and try again.',
+      }),
+      'The goal changed. Review it and try again.',
+    );
     click(findButton('Authorize and resume'));
     click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
@@ -698,6 +810,56 @@ describe('GoalsDialog', () => {
       expectedGoalId: 'goal-1',
       expectedRevision: 2,
     });
+  });
+
+  it.each([
+    ['goalId', { goalId: 'goal-2' }],
+    ['status', { status: 'paused' as const }],
+    ['limitKind', { limitKind: 'turn_budget' as const }],
+  ])(
+    'closes a budget resume confirmation when %s changes',
+    async (_label, override) => {
+      const onError = vi.fn();
+      const goal = stopped({ limitKind: 'token_budget' });
+      await mount([goal], { onError });
+      click(findButton('Authorize and resume'));
+      expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+      actions.listGoals.mockResolvedValue({
+        goals: [stopped({ ...goal.snapshot.goal, ...override })],
+        droppedCount: 0,
+      });
+      click(findButton('Refresh'));
+      await flush();
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'The goal changed. Review it and try again.',
+        }),
+        'The goal changed. Review it and try again.',
+      );
+    },
+  );
+
+  it('keeps a clear confirmation when only the goal status changes', async () => {
+    const onError = vi.fn();
+    await mount([baseGoal()], { onError });
+    await clickMoreAction('Clear goal');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    actions.listGoals.mockResolvedValue({
+      goals: [
+        baseGoal({
+          snapshot: {
+            ...baseGoal().snapshot,
+            goal: { ...baseGoal().snapshot.goal, status: 'paused' },
+          },
+        }),
+      ],
+      droppedCount: 0,
+    });
+    click(findButton('Refresh'));
+    await flush();
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('warns at 80% and escalates at 95%', async () => {
@@ -883,14 +1045,12 @@ describe('GoalsDialog', () => {
         }),
     );
 
-    click(document.querySelector('button[aria-label="Clear goal"]'));
+    await clickMoreAction('Clear goal');
     click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
-    expect(
-      document.querySelector<HTMLButtonElement>(
-        'button[aria-label="Clear goal"]',
-      )?.disabled,
-    ).toBe(true);
+    await openMore();
+    expect(menuItem('Clear goal')?.hasAttribute('data-disabled')).toBe(true);
+    await closeMenu();
 
     const jump = document.querySelector<HTMLButtonElement>(
       '[data-testid="goal-open-session"]',
@@ -943,14 +1103,12 @@ describe('GoalsDialog', () => {
         }),
     );
 
-    click(document.querySelector('button[aria-label="Clear goal"]'));
+    await clickMoreAction('Clear goal');
     click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
-    expect(
-      document.querySelector<HTMLButtonElement>(
-        'button[aria-label="Clear goal"]',
-      )?.disabled,
-    ).toBe(true);
+    await openMore();
+    expect(menuItem('Clear goal')?.hasAttribute('data-disabled')).toBe(true);
+    await closeMenu();
 
     const link = document.querySelector<HTMLButtonElement>(
       '[data-testid="goal-session-link"]',
@@ -1038,50 +1196,23 @@ describe('GoalsDialog', () => {
     });
   });
 
-  it('closes More actions on an outside press, not when its summary loses focus', async () => {
-    await mount([baseGoal()]);
-    const details = document.querySelector('details')!;
-    const summary = details.querySelector('summary')!;
-    await act(async () => {
-      details.open = true;
-      details.dispatchEvent(new Event('toggle'));
-    });
-    act(() => {
-      summary.dispatchEvent(
-        new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
-      );
-    });
-    expect(details.open).toBe(true);
-    act(() => {
-      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-    });
-    expect(details.open).toBe(false);
-  });
-
-  it('closes More actions when keyboard focus leaves to another control', async () => {
-    await mount([baseGoal()]);
-    const details = document.querySelector('details')!;
-    const summary = details.querySelector('summary')!;
-    const outside = document.createElement('button');
-    document.body.appendChild(outside);
-    await act(async () => {
-      details.open = true;
-      details.dispatchEvent(new Event('toggle'));
-    });
-    act(() => {
-      summary.dispatchEvent(
-        new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }),
-      );
-    });
-    expect(details.open).toBe(false);
-    outside.remove();
+  it('labels More actions with its goal and closes on Escape', async () => {
+    await mount([baseGoal({ displayName: 'Alpha goal' })]);
+    const trigger = menuTrigger()!;
+    expect(trigger.getAttribute('aria-label')).toBe('More actions: Alpha goal');
+    trigger.focus();
+    await openMore();
+    expect(menuItem('Edit goal')).toBeTruthy();
+    await closeMenu();
+    expect(menuItem('Edit goal')).toBeUndefined();
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it('clears a goal after confirmation and reloads the list', async () => {
     await mount([baseGoal()]);
     actions.listGoals.mockResolvedValue({ goals: [], droppedCount: 0 });
 
-    click(document.querySelector('button[aria-label="Clear goal"]'));
+    await clickMoreAction('Clear goal');
     click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
 
@@ -1092,6 +1223,12 @@ describe('GoalsDialog', () => {
       expectedRevision: 1,
     });
     expect(document.body.textContent).toContain('No active goals');
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
+      'No active goals',
+    );
+    expect(
+      document.querySelector('[role="list"]')?.getAttribute('aria-label'),
+    ).toBe('Goals');
     expect(document.activeElement).toBe(
       document.querySelector('[role="list"]'),
     );
@@ -1108,7 +1245,7 @@ describe('GoalsDialog', () => {
             resolve({ snapshot: { v: 2, activity: 'idle', goal: null } });
         }),
     );
-    click(document.querySelector('button[aria-label="Clear goal"]'));
+    await clickMoreAction('Clear goal');
     click(document.querySelector('[data-slot="alert-dialog-action"]'));
     const search = document.querySelector<HTMLInputElement>('input')!;
     search.focus();
@@ -1126,7 +1263,7 @@ describe('GoalsDialog', () => {
 
   it('does not clear when confirmation is cancelled', async () => {
     await mount([baseGoal()]);
-    click(document.querySelector('button[aria-label="Clear goal"]'));
+    await clickMoreAction('Clear goal');
     click(findButton('Cancel'));
     await flush();
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
@@ -1138,7 +1275,7 @@ describe('GoalsDialog', () => {
     await mount([baseGoal()], { onError });
     actions.controlGoal.mockRejectedValue(new Error('session is gone'));
 
-    click(document.querySelector('button[aria-label="Clear goal"]'));
+    await clickMoreAction('Clear goal');
     click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
 
@@ -1175,23 +1312,22 @@ describe('GoalsDialog', () => {
         }),
     );
 
-    const clearButton = () =>
-      document.querySelector<HTMLButtonElement>(
-        'button[aria-label="Clear goal"]',
-      );
-    expect(clearButton()?.disabled).toBe(false);
-
-    click(clearButton());
+    await openMore();
+    expect(menuItem('Clear goal')?.hasAttribute('data-disabled')).toBe(false);
+    click(menuItem('Clear goal'));
     click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
 
     expect(actions.controlGoal).toHaveBeenCalledTimes(1);
-    expect(clearButton()?.disabled).toBe(true);
+    await openMore();
+    const disabledItem = menuItem('Clear goal');
+    expect(disabledItem?.hasAttribute('data-disabled')).toBe(true);
 
-    // A second click while the first is still in flight must do nothing.
-    click(clearButton());
+    // A second activation while the first is still in flight must do nothing.
+    click(disabledItem);
     await flush();
     expect(actions.controlGoal).toHaveBeenCalledTimes(1);
+    await closeMenu();
 
     await act(async () => {
       release?.();
@@ -1201,10 +1337,15 @@ describe('GoalsDialog', () => {
   });
 
   it('keeps independent sessions busy until their own controls settle', async () => {
-    const first = baseGoal({ sessionId: 'sess-1', displayName: 'one' });
+    const first = baseGoal({
+      sessionId: 'sess-1',
+      displayName: 'one',
+      setAt: 2000,
+    });
     const second = baseGoal({
       sessionId: 'sess-2',
       displayName: 'two',
+      setAt: 1000,
       snapshot: {
         ...baseGoal().snapshot,
         goal: {
@@ -1225,26 +1366,32 @@ describe('GoalsDialog', () => {
     );
     const cards = () =>
       Array.from(document.querySelectorAll<HTMLElement>('[role="listitem"]'));
-    const clear = (index: number) =>
-      cards()[index]?.querySelector<HTMLButtonElement>(
-        'button[aria-label="Clear goal"]',
-      );
+    const clickClear = async (index: number) => {
+      await clickMoreAction('Clear goal', cards()[index]);
+      click(document.querySelector('[data-slot="alert-dialog-action"]'));
+    };
+    const clearDisabled = async (index: number) => {
+      await openMore(cards()[index]);
+      const disabled =
+        menuItem('Clear goal')?.hasAttribute('data-disabled') ?? false;
+      await closeMenu();
+      return disabled;
+    };
 
-    click(clear(0));
-    click(document.querySelector('[data-slot="alert-dialog-action"]'));
-    click(clear(1));
-    click(document.querySelector('[data-slot="alert-dialog-action"]'));
+    await clickClear(0);
+    await clickClear(1);
     await flush();
     expect(actions.controlGoal).toHaveBeenCalledTimes(2);
-    expect(clear(0)?.disabled).toBe(true);
-    expect(clear(1)?.disabled).toBe(true);
+    expect(await clearDisabled(0)).toBe(true);
+    expect(await clearDisabled(1)).toBe(true);
 
     await act(async () => {
       releases.get('sess-1')?.();
       await Promise.resolve();
     });
-    expect(clear(0)?.disabled).toBe(false);
-    expect(clear(1)?.disabled).toBe(true);
+    await flush();
+    expect(await clearDisabled(0)).toBe(false);
+    expect(await clearDisabled(1)).toBe(true);
 
     await act(async () => {
       releases.get('sess-2')?.();
@@ -1366,7 +1513,7 @@ describe('GoalsDialog', () => {
   it('submits an edit with the latest polled goal revision', async () => {
     await mount([baseGoal()]);
 
-    click(document.querySelector('button[aria-label="Edit goal"]'));
+    await clickMoreAction('Edit goal');
     setTextarea('updated objective');
     actions.listGoals.mockResolvedValue({
       goals: [
@@ -1417,7 +1564,10 @@ describe('GoalsDialog', () => {
       }),
     ]);
 
-    expect(document.querySelector('button[aria-label="Edit goal"]')).toBeNull();
+    await openMore();
+    expect(menuItem('Edit goal')).toBeUndefined();
+    expect(menuItem('Clear goal')).toBeTruthy();
+    await closeMenu();
   });
 
   it('reports an edit for a vanished session as unavailable', async () => {
@@ -1426,7 +1576,7 @@ describe('GoalsDialog', () => {
     // instead of the friendly copy this path was written for.
     await mount([baseGoal()]);
 
-    click(document.querySelector('button[aria-label="Edit goal"]'));
+    await clickMoreAction('Edit goal');
     setTextarea('updated objective');
     actions.listGoals.mockResolvedValue({ goals: [], droppedCount: 0 });
     click(findButton('Refresh'));
@@ -1444,7 +1594,7 @@ describe('GoalsDialog', () => {
   it('rejects an edit when polling finds a replacement goal', async () => {
     await mount([baseGoal()]);
 
-    click(document.querySelector('button[aria-label="Edit goal"]'));
+    await clickMoreAction('Edit goal');
     setTextarea('text meant for the old goal');
     actions.listGoals.mockResolvedValue({
       goals: [
@@ -2277,7 +2427,7 @@ describe('GoalsDialog multi-workspace', () => {
       },
     });
 
-    click(document.querySelector('button[aria-label="Edit goal"]'));
+    await clickMoreAction('Edit goal');
     expect(document.querySelector('textarea')).not.toBeNull();
     expect(document.querySelector('select')).toBeNull();
   });

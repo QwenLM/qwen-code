@@ -15,6 +15,7 @@ import type {
 import type { ACPToolCall, Message, TodoItem } from '../../adapters/types';
 import { isSubAgentToolCall } from '../../adapters/toolClassification';
 import type { DaemonSessionActions } from '../../daemon/session/types';
+import type { GoalControlExpectation } from '../../utils/goalControlRequest';
 import { canResumeGoal } from '../../utils/goalGate';
 import {
   adaptGoalStages,
@@ -401,7 +402,10 @@ export interface UseGoalStagesWorkflowArgs {
   setSelectedWorkflowTodoId: (todoId: string | undefined) => void;
   mainView: string;
   refreshGoal: () => Promise<GoalSnapshotV2 | null | undefined>;
-  runGoalControl: (action: 'pause' | 'resume') => void;
+  runGoalControl: (
+    action: 'pause' | 'resume',
+    expected?: GoalControlExpectation,
+  ) => void;
   sendPrompt: (
     text: string,
     images?: undefined,
@@ -643,7 +647,7 @@ export function useGoalStagesWorkflow({
             isTurnRunning: state.isTurnRunning,
             blockedBannerAcknowledged: state.blockedBannerAcknowledged,
             onPause: () => runGoalControl('pause'),
-            onResume: () => runGoalControl('resume'),
+            onResume: (expected) => runGoalControl('resume', expected),
             onConfirmContinue: handleConfirmContinue,
             stageDetails: state.adaptedGoalStages?.stageDetails,
             stages: state.effectiveGoalStages,

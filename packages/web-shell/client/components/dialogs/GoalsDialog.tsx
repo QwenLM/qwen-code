@@ -12,13 +12,14 @@ import {
   useRef,
   useState,
 } from 'react';
-import { buildGoalControlRequest } from '../../utils/goalControlRequest';
-import { canResumeGoal } from '../../utils/goalGate';
-import { focusIfFocusLost } from '../../utils/goalFocus';
 import {
-  GoalActionConfirm,
-  needsGoalAuthorization,
-} from '../GoalActionConfirm';
+  buildGoalControlRequest,
+  goalChangedSince,
+  goalIdentityChangedSince,
+} from '../../utils/goalControlRequest';
+import { canResumeGoal, needsGoalAuthorization } from '../../utils/goalGate';
+import { focusIfFocusLost } from '../../utils/goalFocus';
+import { GoalActionConfirm } from '../GoalActionConfirm';
 import { useGoalFilters } from './GoalFilters';
 import {
   useWorkspaceActions,
@@ -41,6 +42,12 @@ import {
   workspaceLabel,
 } from '../../utils/workspace';
 import { DialogShell } from './DialogShell';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../ui/dropdown-menu';
 import {
   getGoalActiveTimeLabel,
   getGoalActiveTimeMs,
@@ -109,85 +116,49 @@ function GoalObjective({ text }: { text: string }) {
 }
 
 function GoalCardMenu({
+  goalLabel,
   canEdit,
   busy,
   onEdit,
   onClear,
 }: {
+  goalLabel: string;
   canEdit: boolean;
   busy: boolean;
   onEdit: () => void;
-  onClear: () => void;
+  onClear: (trigger: HTMLButtonElement | null) => void;
 }) {
   const { t } = useI18n();
-  const ref = useRef<HTMLDetailsElement>(null);
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!ref.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [open]);
-  const close = () => {
-    setOpen(false);
-    ref.current?.querySelector('summary')?.focus();
-  };
+  const triggerRef = useRef<HTMLButtonElement>(null);
   return (
-    <details
-      ref={ref}
-      className={styles.more}
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-      onBlur={(event) => {
-        const next = event.relatedTarget as Node | null;
-        if (next && !event.currentTarget.contains(next)) setOpen(false);
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && open) {
-          event.stopPropagation();
-          close();
-        }
-      }}
-    >
-      <summary
-        className={styles.iconAction}
-        aria-label={t('sidebar.moreActions')}
-      >
-        <Ellipsis size={16} aria-hidden="true" />
-      </summary>
-      <div className={styles.secondaryActions}>
-        {canEdit && (
-          <button
-            type="button"
-            className={styles.iconAction}
-            onClick={() => {
-              close();
-              onEdit();
-            }}
-            disabled={busy}
-            aria-label={t('goal.edit')}
-          >
-            <Pencil size={15} aria-hidden="true" />
-            {t('goal.edit')}
-          </button>
-        )}
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           className={styles.iconAction}
-          onClick={() => {
-            close();
-            onClear();
-          }}
+          aria-label={`${t('sidebar.moreActions')}: ${goalLabel}`}
+        >
+          <Ellipsis size={16} aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className={styles.cardMenuContent}>
+        {canEdit && (
+          <DropdownMenuItem disabled={busy} onSelect={onEdit}>
+            <Pencil size={15} aria-hidden="true" />
+            {t('goal.edit')}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem
+          variant="destructive"
           disabled={busy}
-          aria-label={t('goals.clear')}
+          onSelect={() => onClear(triggerRef.current)}
         >
           <Trash2 size={15} aria-hidden="true" />
           {t('goals.clear')}
-        </button>
-      </div>
-    </details>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -306,6 +277,7 @@ export function GoalsDialog({
   const [confirm, setConfirm] = useState<{
     item: DaemonGoal;
     action: 'clear' | 'resume';
+    returnFocus?: HTMLElement | null;
   } | null>(null);
   const pending = confirm?.item.snapshot.goal;
   const current =
@@ -315,13 +287,11 @@ export function GoalsDialog({
         item.sessionId === confirm.item.sessionId &&
         item.workspaceCwd === confirm.item.workspaceCwd,
     )?.snapshot.goal;
-  const stale =
-    pending &&
-    (!current ||
-      current.goalId !== pending.goalId ||
-      current.revision !== pending.revision ||
-      current.status !== pending.status ||
-      current.limitKind !== pending.limitKind);
+  const stale = pending
+    ? confirm?.action === 'clear'
+      ? goalIdentityChangedSince(current, pending)
+      : goalChangedSince(current, pending)
+    : false;
   /** Sessions the daemon could not probe; their goals are missing from `goals`. */
   const [droppedCount, setDroppedCount] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -334,8 +304,12 @@ export function GoalsDialog({
   useEffect(() => {
     if (!stale) return;
     setConfirm(null);
+    onError(
+      new Error(t('goals.error.goalChanged')),
+      t('goals.error.goalChanged'),
+    );
     focusIfFocusLost(() => listRef.current?.focus());
-  }, [stale]);
+  }, [onError, stale, t]);
 
   const [showForm, setShowForm] = useState(false);
   const [editingGoal, setEditingGoal] = useState<DaemonGoal | null>(null);
@@ -808,6 +782,7 @@ export function GoalsDialog({
         <GoalActionConfirm
           goal={pending}
           action={confirm.action}
+          returnFocusElement={confirm.returnFocus}
           onClose={() => setConfirm(null)}
           onConfirm={() => {
             setConfirm(null);
@@ -826,13 +801,21 @@ export function GoalsDialog({
         goals.length === 0 &&
         !loadError &&
         !showSkippedNotice && (
-          <div className={styles.empty}>{t('goals.empty')}</div>
+          <div role="status" className={styles.empty}>
+            {t('goals.empty')}
+          </div>
         )}
 
       {/* Explicit list semantics: these are divs, and even a real <ul> loses its
           implicit role under `display: flex` in Safari. Without them a screen
           reader cannot announce "list, N items" or navigate goal by goal. */}
-      <div ref={listRef} className={styles.list} role="list" tabIndex={-1}>
+      <div
+        ref={listRef}
+        className={styles.list}
+        role="list"
+        aria-label={t('goals.title')}
+        tabIndex={-1}
+      >
         {visibleGoals.map((item) => {
           const goal = item.snapshot.goal;
           if (!goal) return null;
@@ -972,10 +955,17 @@ export function GoalsDialog({
                     </button>
                   )}
                   <GoalCardMenu
+                    goalLabel={item.displayName || item.sessionId}
                     canEdit={canEdit}
                     busy={busy}
                     onEdit={() => openEdit(item)}
-                    onClear={() => setConfirm({ item, action: 'clear' })}
+                    onClear={(trigger) =>
+                      setConfirm({
+                        item,
+                        action: 'clear',
+                        returnFocus: trigger,
+                      })
+                    }
                   />
                 </div>
               </div>

@@ -19,13 +19,23 @@
 @media (max-width: 600px) {
   .row .search {
     flex-basis: 100%;
-    font-size: max(
-      16px,
-      var(--web-shell-text-md, calc(15px * var(--web-shell-font-scale, 1)))
-    );
   }
 
   .row :is(input, button) {
     min-height: 40px;
+  }
+
+  .menu [data-slot='dropdown-menu-radio-item'] {
+    min-height: 40px;
+  }
+}
+
+@media (pointer: coarse) {
+  .row :is(input, button) {
+    min-height: 44px;
+  }
+
+  .menu [data-slot='dropdown-menu-radio-item'] {
+    min-height: 44px;
   }
 }

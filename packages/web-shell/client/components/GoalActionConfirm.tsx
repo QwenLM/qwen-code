@@ -14,25 +14,18 @@ import {
 
 type Goal = NonNullable<GoalSnapshotV2['goal']>;
 
-export function needsGoalAuthorization(goal: Goal): boolean {
-  return (
-    goal.status === 'usage_limited' &&
-    (goal.limitKind === 'token_budget' ||
-      goal.limitKind === 'turn_budget' ||
-      goal.limitKind === 'time_budget')
-  );
-}
-
 export function GoalActionConfirm({
   goal,
   action,
   onConfirm,
   onClose,
+  returnFocusElement,
 }: {
   goal: Goal;
   action: 'clear' | 'resume';
   onConfirm: () => void;
   onClose: () => void;
+  returnFocusElement?: HTMLElement | null;
 }) {
   const { t } = useI18n();
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -43,7 +36,9 @@ export function GoalActionConfirm({
     <AlertDialog open onOpenChange={(open) => !open && onClose()}>
       <AlertDialogContent
         onOpenAutoFocus={() => {
-          const origin = document.activeElement;
+          const origin = returnFocusElement?.isConnected
+            ? returnFocusElement
+            : document.activeElement;
           if (origin instanceof HTMLElement) {
             returnFocus.current =
               origin.closest('details')?.querySelector('summary') ?? origin;

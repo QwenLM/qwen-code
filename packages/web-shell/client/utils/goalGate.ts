@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { GoalSnapshotV2, GoalStatus } from '@qwen-code/sdk/daemon';
+import type {
+  GoalRecord,
+  GoalSnapshotV2,
+  GoalStatus,
+} from '@qwen-code/sdk/daemon';
 
 /** The slice of the daemon connection the Goal gate reads. */
 export interface GoalGateConnection {
@@ -50,4 +54,39 @@ export interface GoalResumeGateRecord {
 export function canResumeGoal(goal: GoalResumeGateRecord): boolean {
   if (goal.status === 'complete' || goal.status === 'active') return false;
   return true;
+}
+
+/**
+ * Mirrors `isGoalBudgetLimitKind` in
+ * `packages/core/src/goals/goal-protocol.ts`; keep the two lists in sync.
+ */
+const BUDGET_LIMIT_KINDS = [
+  'token_budget',
+  'turn_budget',
+  'time_budget',
+] as const satisfies readonly NonNullable<GoalRecord['limitKind']>[];
+
+/** Whether resuming this Goal re-arms a spent budget authorization. */
+export function needsGoalAuthorization(
+  goal: Pick<GoalRecord, 'status' | 'limitKind'>,
+): boolean {
+  return (
+    goal.status === 'usage_limited' &&
+    goal.limitKind !== undefined &&
+    BUDGET_LIMIT_KINDS.includes(
+      goal.limitKind as (typeof BUDGET_LIMIT_KINDS)[number],
+    )
+  );
+}
+
+/**
+ * Whether a Goal is still a navigation aid: an absent or completed goal is
+ * hidden, matching the Goals listings' `complete` filter. The strip, the
+ * sidebar's reservation/marker decision and the marker's own guard all read
+ * this one predicate so the three surfaces cannot drift apart.
+ */
+export function hasVisibleGoal<T extends { status: GoalStatus }>(
+  goal: T | null | undefined,
+): goal is T {
+  return goal != null && goal.status !== 'complete';
 }

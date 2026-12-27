@@ -40,6 +40,7 @@ import {
   workflowTaskStatusKey,
   type SessionWorkflowProjection,
 } from './session-workflow-model';
+import { useGoalResumeConfirmation } from './useGoalResumeConfirmation';
 import styles from './SessionWorkflowInspector.module.css';
 
 const OBJECTIVE_CLAMP_THRESHOLD = 90;
@@ -89,6 +90,11 @@ export function GoalWorkflowInspector({
   >({});
 
   const goal = goalContext.snapshot?.goal ?? null;
+  const { requestResume, confirmDialog } = useGoalResumeConfirmation({
+    goal,
+    onResume: goalContext.onResume,
+    busy: goalContext.busy,
+  });
   const stageDetails = goalContext.stageDetails;
   const goalComplete = goal?.status === 'complete';
   const isTurnRunning = Boolean(goalContext.isTurnRunning);
@@ -297,7 +303,7 @@ export function GoalWorkflowInspector({
                 data-plan-interactive
                 data-testid="workflow-goal-resume"
                 disabled={goalContext.busy}
-                onClick={goalContext.onResume}
+                onClick={requestResume}
                 type="button"
               >
                 <PlayIcon aria-hidden="true" />
@@ -857,6 +863,7 @@ export function GoalWorkflowInspector({
           ))}
         </div>
       )}
+      {confirmDialog}
     </div>
   );
 }

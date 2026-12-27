@@ -163,6 +163,7 @@ describe('GoalStagesInlineCard', () => {
         ?.click();
     });
     expect(onResume).toHaveBeenCalledOnce();
+    expect(onResume).toHaveBeenCalledWith();
     expect(onExpandGraph).toHaveBeenCalledOnce();
 
     // Collapsing hides the flowchart body while keeping the blocking confirmation banner visible.
@@ -351,6 +352,119 @@ describe('GoalStagesInlineCard', () => {
         '[data-testid="goal-stages-inline-flowchart"] [data-plan-node-id]',
       ),
     ).toHaveLength(6);
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('confirms before renewing a usage-limited budget Goal and discards a stale confirmation', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onResume = vi.fn();
+    const adapted = adaptGoalStages([
+      {
+        id: '1',
+        subject: 'Analyze repository',
+        description: 'Map architecture',
+        status: 'completed',
+        blocks: [],
+        blockedBy: [],
+      },
+    ]);
+    const projection = buildSessionWorkflowProjection(adapted.todos, [], []);
+    const limitedSnapshot = (revision: number): GoalSnapshotV2 => ({
+      v: 2,
+      activity: 'idle',
+      goal: {
+        goalId: 'goal-inline',
+        revision,
+        objective: 'Complete multi-stage refactor',
+        status: 'usage_limited',
+        limitKind: 'token_budget',
+        evidenceCursor: { recordId: null },
+        turnCount: 4,
+        activeTimeMs: 45_000,
+        createdAt: 1_000,
+        updatedAt: 5_000,
+      },
+    });
+    const renderCard = (snapshot: GoalSnapshotV2) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <GoalStagesInlineCard
+              todos={adapted.todos}
+              tools={[]}
+              tasks={[]}
+              projection={projection}
+              artifacts={[]}
+              onSelectStage={vi.fn()}
+              onExpandGraph={vi.fn()}
+              onOpenSubagent={vi.fn()}
+              goalContext={{
+                snapshot,
+                onResume,
+                stageDetails: adapted.stageDetails,
+              }}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    const resumeBtn = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="goal-stages-inline-resume"]',
+      );
+    renderCard(limitedSnapshot(4));
+
+    act(() => resumeBtn()?.click());
+    expect(
+      document.querySelector('[role="alertdialog"]')?.textContent,
+    ).toContain('Complete multi-stage refactor');
+    expect(onResume).not.toHaveBeenCalled();
+
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-cancel"]')
+        ?.click();
+    });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(onResume).not.toHaveBeenCalled();
+
+    act(() => resumeBtn()?.click());
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')
+        ?.click();
+    });
+    expect(onResume).toHaveBeenCalledOnce();
+    expect(onResume).toHaveBeenCalledWith({
+      goalId: 'goal-inline',
+      revision: 4,
+      status: 'usage_limited',
+      limitKind: 'token_budget',
+    });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+
+    act(() => resumeBtn()?.click());
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    renderCard(limitedSnapshot(5));
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+
+    act(() => resumeBtn()?.click());
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')
+        ?.click();
+    });
+    expect(onResume).toHaveBeenCalledTimes(2);
+    expect(onResume).toHaveBeenLastCalledWith({
+      goalId: 'goal-inline',
+      revision: 5,
+      status: 'usage_limited',
+      limitKind: 'token_budget',
+    });
 
     act(() => root.unmount());
     container.remove();
