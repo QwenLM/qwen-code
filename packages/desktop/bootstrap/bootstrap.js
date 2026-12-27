@@ -77,6 +77,7 @@ function showFailure(message, kind = 'generic') {
 
 async function chooseWorkspace() {
   if (!invoke) return;
+  const wasStopped = document.body.dataset.state === 'stopped';
   snapshotOverrideStatus = 'starting';
   currentError = '';
   currentErrorKind = null;
@@ -88,6 +89,12 @@ async function chooseWorkspace() {
   try {
     const path = await invoke('choose_workspace');
     if (path) currentWorkspace = path;
+    else if (wasStopped)
+      setStatus(
+        'stopped',
+        'Local daemon stopped',
+        'Start the local daemon again from the system tray or click Retry below.',
+      );
     else
       setStatus('idle', 'Choose another workspace', 'No folder was selected.');
   } catch (failure) {

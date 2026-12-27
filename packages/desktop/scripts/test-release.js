@@ -220,6 +220,11 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(stopped.element('#title').textContent, 'Local daemon stopped');
   assert.equal(stopped.element('#retry').hidden, false);
   assert.equal(stopped.element('#pulse').className, 'pulse stopped');
+  await stopped.element('#choose').listeners.click();
+  assert.equal(stopped.body.dataset.state, 'stopped');
+  assert.equal(stopped.element('#title').textContent, 'Local daemon stopped');
+  assert.equal(stopped.element('#retry').hidden, false);
+  assert.equal(stopped.element('#pulse').className, 'pulse stopped');
 
   // When an Intel (x64) build runs under Rosetta 2 on Apple Silicon and the
   // bundled runtime fails to start, the bootstrap screen guides the user to

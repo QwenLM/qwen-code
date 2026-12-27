@@ -581,19 +581,28 @@ fn bootstrap_state(
     let last_error = lock(&state.last_error).clone();
     Ok(BootstrapState {
         desktop_version: env!("CARGO_PKG_VERSION").to_string(),
-        status: if running {
-            "ready"
-        } else if starting {
-            "starting"
-        } else if manually_stopped && last_error.is_none() {
-            "stopped"
-        } else {
-            "idle"
-        },
+        status: bootstrap_status(running, starting, manually_stopped, last_error.is_some()),
         workspace: workspace.map(|path| path.to_string_lossy().into_owned()),
         error: last_error.as_ref().map(|failure| failure.message.clone()),
         error_kind: last_error.map(|failure| failure.kind),
     })
+}
+
+fn bootstrap_status(
+    running: bool,
+    starting: bool,
+    manually_stopped: bool,
+    has_error: bool,
+) -> &'static str {
+    if running {
+        "ready"
+    } else if starting {
+        "starting"
+    } else if manually_stopped && !has_error {
+        "stopped"
+    } else {
+        "idle"
+    }
 }
 
 fn bootstrap_workspace(
@@ -1183,27 +1192,45 @@ pub(crate) fn runtime_credentials(app: &AppHandle) -> Option<(Url, String)> {
     Some((runtime.base_url().clone(), runtime.token().to_string()))
 }
 
+fn stop_runtime_handles(
+    stop_unconfirmed: &AtomicBool,
+    runtime: Option<DesktopRuntime>,
+    pending: Option<PendingRuntime>,
+    graceful_timeout: Option<Duration>,
+) -> GracefulStopOutcome {
+    let mut outcome = GracefulStopOutcome::NoChild;
+    if let Some(runtime) = runtime {
+        outcome = outcome.merge(match graceful_timeout {
+            Some(timeout) => runtime.stop_gracefully(timeout),
+            None => runtime.stop(),
+        });
+    }
+    // Kill any daemon still inside DesktopRuntime::start's startup wait.
+    // Shares the child handle with a live runtime, so the take() inside
+    // stop_runtime_handle keeps this idempotent.
+    if let Some(pending) = pending {
+        outcome = outcome.merge(match graceful_timeout {
+            Some(timeout) => pending.stop_gracefully(timeout),
+            None => pending.stop(),
+        });
+    }
+    if !outcome.verified() {
+        // Record the failure before releasing the stop gate so a concurrent
+        // start task cannot spawn a replacement daemon.
+        latch_stop_unconfirmed(stop_unconfirmed);
+    }
+    outcome
+}
+
 fn stop_runtime(app: &AppHandle) {
     let state = app.state::<ApplicationState>();
     let _spawn_serial = lock(&state.runtime_spawn_serial);
     state.start_generation.fetch_add(1, Ordering::SeqCst);
     state.starting.store(0, Ordering::SeqCst);
     lock(&state.preview_origins).clear();
-    let mut outcome = GracefulStopOutcome::NoChild;
     let runtime = lock(&state.runtime).take();
-    if let Some(runtime) = runtime {
-        outcome = outcome.merge(runtime.stop());
-    }
-    // Kill any daemon still inside DesktopRuntime::start's startup wait.
-    // Shares the child handle with a live runtime, so the take() inside
-    // stop_runtime_handle keeps this idempotent.
     let pending = lock(&state.pending_runtime).take();
-    if let Some(pending) = pending {
-        outcome = outcome.merge(pending.stop());
-    }
-    if !outcome.verified() {
-        latch_stop_unconfirmed(&state.stop_unconfirmed);
-    }
+    stop_runtime_handles(&state.stop_unconfirmed, runtime, pending, None);
 }
 
 pub(crate) fn stop_runtime_gracefully(
@@ -1222,19 +1249,12 @@ pub(crate) fn stop_runtime_gracefully(
             lock(&state.pending_runtime).take(),
         )
     };
-    let mut outcome = GracefulStopOutcome::NoChild;
-    if let Some(runtime) = runtime {
-        outcome = outcome.merge(runtime.stop_gracefully(graceful_timeout));
-    }
-    if let Some(pending) = pending {
-        outcome = outcome.merge(pending.stop_gracefully(graceful_timeout));
-    }
-    if !outcome.verified() {
-        // Record the failure before releasing the stop gate so a concurrent
-        // start task cannot spawn a replacement daemon.
-        latch_stop_unconfirmed(&state.stop_unconfirmed);
-    }
-    outcome
+    stop_runtime_handles(
+        &state.stop_unconfirmed,
+        runtime,
+        pending,
+        Some(graceful_timeout),
+    )
 }
 
 fn clear_pending_runtime(state: &ApplicationState, generation: u64) {
@@ -1723,7 +1743,7 @@ where
             Err(error) => errors.push(error),
         }
     }
-    if successful_check {
+    if successful_check && errors.is_empty() {
         return Ok(None);
     }
     Err(format!(
@@ -1766,29 +1786,30 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        bootstrap_workspace, catch_tray_init, check_update_feeds, classify_failure,
-        configured_updater_target_from_plugins, default_workspace_override_dir,
+        bootstrap_status, bootstrap_workspace, catch_tray_init, check_update_feeds,
+        classify_failure, configured_updater_target_from_plugins, default_workspace_override_dir,
         default_workspace_path, ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url,
         is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
         preview_origin_of, resolve_update_endpoints, runtime_start_block_reason,
-        update_check_notice, update_check_notice_dialog, update_web_preview_origin,
-        updates_disabled_value, BootstrapState, ErrorKind, RuntimeFailure, UpdateCheckNotice,
-        UpdateCheckResult, BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL, STOP_UNCONFIRMED_START_ERROR,
-        UPDATE_FEED_URLS,
+        stop_runtime_handles, update_check_notice, update_check_notice_dialog,
+        update_web_preview_origin, updates_disabled_value, BootstrapState, ErrorKind,
+        PendingRuntime, RuntimeFailure, UpdateCheckNotice, UpdateCheckResult, BOOTSTRAP_URL,
+        DESKTOP_DOWNLOAD_URL, STOP_UNCONFIRMED_START_ERROR, UPDATE_FEED_URLS,
     };
     #[cfg(target_os = "macos")]
     use super::{
         cancel_pending_fullscreen_hide, should_restore_main_window, take_pending_fullscreen_hide,
         FULLSCREEN_HIDE_GENERATION, FULLSCREEN_HIDE_PENDING,
     };
+    use crate::runtime::{GracefulStopOutcome, SharedChild};
     use serde_json::json;
     use std::collections::HashMap;
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::path::PathBuf;
-    #[cfg(target_os = "macos")]
-    use std::sync::atomic::Ordering;
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
     use url::Url;
 
     #[test]
@@ -1801,6 +1822,46 @@ mod tests {
             .expect("exit confirmation blocks starts")
             .contains("exiting or installing an update"));
         assert_eq!(runtime_start_block_reason(false, false), None);
+    }
+
+    #[test]
+    fn bootstrap_status_covers_running_starting_stopped_and_error_states() {
+        assert_eq!(bootstrap_status(true, false, false, false), "ready");
+        assert_eq!(bootstrap_status(true, true, true, true), "ready");
+        assert_eq!(bootstrap_status(false, true, false, false), "starting");
+        assert_eq!(bootstrap_status(false, false, true, false), "stopped");
+        assert_eq!(bootstrap_status(false, false, true, true), "idle");
+        assert_eq!(bootstrap_status(false, false, false, false), "idle");
+        assert_eq!(bootstrap_status(false, false, false, true), "idle");
+    }
+
+    #[test]
+    fn stop_runtime_handles_latches_stop_unconfirmed_only_when_unverified() {
+        let pending = |outcome: GracefulStopOutcome| PendingRuntime {
+            generation: 1,
+            child: SharedChild::seeded_for_test(outcome),
+            stopping: Arc::new(AtomicBool::new(false)),
+        };
+        for (outcome, should_latch) in [
+            (GracefulStopOutcome::NoChild, false),
+            (GracefulStopOutcome::Exited, false),
+            (GracefulStopOutcome::Unverified, true),
+        ] {
+            let flag = AtomicBool::new(false);
+            let result = stop_runtime_handles(&flag, None, Some(pending(outcome)), None);
+            assert_eq!(result, outcome);
+            assert_eq!(flag.load(Ordering::SeqCst), should_latch, "{outcome:?}");
+        }
+
+        let flag = AtomicBool::new(false);
+        let result = stop_runtime_handles(
+            &flag,
+            None,
+            Some(pending(GracefulStopOutcome::Unverified)),
+            Some(Duration::from_millis(1)),
+        );
+        assert_eq!(result, GracefulStopOutcome::Unverified);
+        assert!(flag.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -1854,7 +1915,7 @@ mod tests {
     }
 
     #[test]
-    fn updater_returns_current_when_another_feed_answers() {
+    fn updater_reports_partial_failure_instead_of_current() {
         let result: Result<Option<&str>, String> =
             tauri::async_runtime::block_on(check_update_feeds(&["oss", "github"], |endpoint| {
                 std::future::ready(match endpoint {
@@ -1864,7 +1925,37 @@ mod tests {
                 })
             }));
 
+        assert_eq!(
+            result,
+            Err("Failed to check for updates: OSS unavailable".to_string())
+        );
+    }
+
+    #[test]
+    fn updater_returns_current_only_when_all_feeds_answer() {
+        let result: Result<Option<&str>, String> =
+            tauri::async_runtime::block_on(check_update_feeds(&["oss", "github"], |endpoint| {
+                std::future::ready(match endpoint {
+                    "oss" | "github" => Ok(None),
+                    _ => unreachable!(),
+                })
+            }));
+
         assert_eq!(result, Ok(None));
+    }
+
+    #[test]
+    fn updater_keeps_an_available_update_when_another_feed_fails() {
+        let result: Result<Option<&str>, String> =
+            tauri::async_runtime::block_on(check_update_feeds(&["oss", "github"], |endpoint| {
+                std::future::ready(match endpoint {
+                    "oss" => Err("OSS unavailable".to_string()),
+                    "github" => Ok(Some("0.29.5")),
+                    _ => unreachable!(),
+                })
+            }));
+
+        assert_eq!(result, Ok(Some("0.29.5")));
     }
 
     #[test]

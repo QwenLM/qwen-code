@@ -71,6 +71,13 @@ impl SharedChild {
         Self::from_child(None)
     }
 
+    #[cfg(test)]
+    pub(crate) fn seeded_for_test(outcome: GracefulStopOutcome) -> Self {
+        let handle = Self::from_child(None);
+        handle.stop_with_operation(|_| outcome);
+        handle
+    }
+
     fn from_child(child: Option<GroupChild>) -> Self {
         Self {
             inner: Arc::new(SharedChildInner {
@@ -238,6 +245,23 @@ mod windows_job {
             CloseHandle(handle.0);
         }
         empty
+    }
+
+    #[cfg(test)]
+    pub(super) fn active_processes(pid: u32) -> Option<u32> {
+        let jobs = jobs().lock().ok()?;
+        let handle = jobs.get(&pid)?;
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            QueryInformationJobObject(
+                handle.0,
+                JobObjectBasicAccountingInformation,
+                &mut info as *mut _ as LPVOID,
+                std::mem::size_of_val(&info) as DWORD,
+                std::ptr::null_mut(),
+            )
+        } != FALSE;
+        ok.then_some(info.ActiveProcesses)
     }
 }
 
@@ -1668,9 +1692,38 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         let mut child = spawn_runtime_group(&mut command).expect("spawn parent");
+        let pid = child.id();
+        let leader_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut leader_exited = false;
+        while std::time::Instant::now() < leader_deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    leader_exited = true;
+                    break;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(error) => panic!("failed to poll job leader: {error}"),
+            }
+        }
+        assert!(
+            leader_exited,
+            "the leader must exit while its background worker stays in the job"
+        );
+        let worker_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match super::windows_job::active_processes(pid) {
+                Some(active) if active > 0 => break,
+                Some(_) if std::time::Instant::now() < worker_deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Some(_) => panic!("the background worker never entered the Windows job"),
+                None => panic!("the Windows job handle disappeared before stop"),
+            }
+        }
         assert!(
             stop_runtime_child_gracefully(&mut child, Duration::from_secs(2)),
             "stop must wait until the whole Windows job is empty"
         );
+        assert_eq!(super::windows_job::active_processes(pid), None);
     }
 }

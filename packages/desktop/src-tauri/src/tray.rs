@@ -618,6 +618,23 @@ fn session_menu_target(
     )
 }
 
+fn show_active_section(snapshot: &TraySnapshot) -> bool {
+    !snapshot.active_sessions.is_empty() || snapshot.overflow_active_count > 0
+}
+
+fn show_new_session_item(status: &TrayDaemonStatus) -> bool {
+    matches!(
+        status,
+        TrayDaemonStatus::RunningActive { .. }
+            | TrayDaemonStatus::RunningUnknown { .. }
+            | TrayDaemonStatus::RunningIdle
+    )
+}
+
+fn show_start_daemon_item(status: &TrayDaemonStatus) -> bool {
+    matches!(status, TrayDaemonStatus::Stopped { .. })
+}
+
 fn build_tray_menu(
     app: &AppHandle,
     snapshot: &TraySnapshot,
@@ -645,7 +662,7 @@ fn build_tray_menu(
         builder = builder.item(&error_item);
     }
 
-    if !snapshot.active_sessions.is_empty() || snapshot.overflow_active_count > 0 {
+    if show_active_section(snapshot) {
         let active_total = match snapshot.status {
             TrayDaemonStatus::RunningActive { active_count }
             | TrayDaemonStatus::RunningUnknown { active_count } => active_count,
@@ -708,13 +725,8 @@ fn build_tray_menu(
         }
     }
 
-    let daemon_running = matches!(
-        snapshot.status,
-        TrayDaemonStatus::RunningActive { .. }
-            | TrayDaemonStatus::RunningUnknown { .. }
-            | TrayDaemonStatus::RunningIdle
-    );
-    let daemon_stopped = matches!(snapshot.status, TrayDaemonStatus::Stopped { .. });
+    let daemon_running = show_new_session_item(&snapshot.status);
+    let daemon_stopped = show_start_daemon_item(&snapshot.status);
 
     builder = builder.item(
         &PredefinedMenuItem::separator(app)
@@ -1213,8 +1225,9 @@ mod tests {
         build_new_session_script, build_open_session_script, build_tray_snapshot,
         escape_menu_label, format_macos_title, format_session_menu_label, format_status_header,
         format_tooltip, is_cached_active_fresh, running_unknown_snapshot, session_menu_target,
+        show_active_section, show_new_session_item, show_start_daemon_item, to_tray_session_item,
         TrayDaemonStatus, TraySessionItem, TraySessionKind, TraySnapshot, CACHE_FRESHNESS,
-        MAX_ACTIVE_SESSIONS, MAX_RECENT_SESSIONS, MENU_SESSION_ACTIVE_PREFIX,
+        MAX_ACTIVE_SESSIONS, MAX_MENU_TITLE_CHARS, MAX_RECENT_SESSIONS, MENU_SESSION_ACTIVE_PREFIX,
         MENU_SESSION_RECENT_PREFIX,
     };
     use crate::lifecycle_gate::{CatalogSessionEntry, DaemonHealthSnapshot};
@@ -1687,16 +1700,33 @@ mod tests {
         assert_eq!(format_status_header(&starting_status), "Daemon: Starting…");
         assert_eq!(format_macos_title(&starting_status), "…");
 
-        let stopped_snapshot = TraySnapshot {
-            status: TrayDaemonStatus::Stopped {
-                error: Some("port bind failed".to_string()),
-            },
+        let snapshot = |status| TraySnapshot {
+            status,
             active_sessions: Vec::new(),
             overflow_active_count: 0,
             recent_sessions: Vec::new(),
             available_update: None,
             update_checking: false,
         };
+        assert_eq!(
+            format_tooltip(&snapshot(TrayDaemonStatus::Starting)),
+            "Qwen Code — Starting daemon…"
+        );
+        assert_eq!(
+            format_tooltip(&snapshot(active_status.clone())),
+            "Qwen Code — Running · 3 active tasks"
+        );
+        assert_eq!(
+            format_tooltip(&snapshot(unknown_status.clone())),
+            "Qwen Code — Running · activity unknown"
+        );
+        assert_eq!(
+            format_tooltip(&snapshot(TrayDaemonStatus::RunningIdle)),
+            "Qwen Code — Idle"
+        );
+        let stopped_snapshot = snapshot(TrayDaemonStatus::Stopped {
+            error: Some("port bind failed".to_string()),
+        });
         assert_eq!(
             format_status_header(&stopped_snapshot.status),
             "Daemon: Stopped"
@@ -1706,6 +1736,101 @@ mod tests {
             "Qwen Code — Stopped (port bind failed)"
         );
         assert_eq!(format_macos_title(&stopped_snapshot.status), "");
+        let stopped_without_error = snapshot(TrayDaemonStatus::Stopped { error: None });
+        assert_eq!(
+            format_tooltip(&stopped_without_error),
+            "Qwen Code — Daemon stopped"
+        );
+        assert_eq!(format_macos_title(&stopped_without_error.status), "");
+    }
+
+    #[test]
+    fn tray_menu_decisions_cover_overflow_new_session_and_start_split() {
+        let snapshot = |status, active_sessions, overflow_active_count| TraySnapshot {
+            status,
+            active_sessions,
+            overflow_active_count,
+            recent_sessions: Vec::new(),
+            available_update: None,
+            update_checking: false,
+        };
+        let idle = snapshot(TrayDaemonStatus::RunningIdle, Vec::new(), 0);
+        assert!(!show_active_section(&idle));
+        assert!(show_new_session_item(&idle.status));
+        assert!(!show_start_daemon_item(&idle.status));
+
+        let overflow_only = snapshot(
+            TrayDaemonStatus::RunningActive { active_count: 2 },
+            Vec::new(),
+            2,
+        );
+        assert!(show_active_section(&overflow_only));
+        assert!(show_new_session_item(&overflow_only.status));
+        assert!(!show_start_daemon_item(&overflow_only.status));
+
+        let active_item = TraySessionItem {
+            session_id: "s-1".to_string(),
+            workspace_id: None,
+            workspace_cwd: None,
+            title: "Active".to_string(),
+            workspace_label: None,
+            kind: TraySessionKind::ActivePrompt,
+        };
+        assert!(show_active_section(&snapshot(
+            TrayDaemonStatus::RunningIdle,
+            vec![active_item],
+            0
+        )));
+        assert!(show_new_session_item(&TrayDaemonStatus::RunningUnknown {
+            active_count: 1
+        }));
+        for status in [
+            TrayDaemonStatus::Starting,
+            TrayDaemonStatus::Stopped { error: None },
+            TrayDaemonStatus::Stopped {
+                error: Some("port bind failed".to_string()),
+            },
+        ] {
+            assert!(!show_new_session_item(&status), "{status:?}");
+        }
+        assert!(show_start_daemon_item(&TrayDaemonStatus::Stopped {
+            error: None
+        }));
+        assert!(show_start_daemon_item(&TrayDaemonStatus::Stopped {
+            error: Some("port bind failed".to_string())
+        }));
+        assert!(!show_start_daemon_item(&TrayDaemonStatus::Starting));
+    }
+
+    #[test]
+    fn long_session_titles_are_truncated_to_the_menu_limit() {
+        let long_title = "长标题".repeat(30);
+        let session = make_session(
+            "long",
+            Some(&long_title),
+            "/repo",
+            "2026-12-22T10:02:00.000Z",
+            true,
+        );
+        let item = to_tray_session_item(&session, false, true);
+        let expected = format!(
+            "{}…",
+            long_title
+                .chars()
+                .take(MAX_MENU_TITLE_CHARS - 1)
+                .collect::<String>()
+        );
+        assert_eq!(item.title, expected);
+        assert_eq!(item.title.chars().count(), MAX_MENU_TITLE_CHARS);
+
+        let short = make_session(
+            "short",
+            Some("短标题"),
+            "/repo",
+            "2026-12-22T10:02:00.000Z",
+            true,
+        );
+        assert_eq!(to_tray_session_item(&short, false, true).title, "短标题");
     }
 
     #[test]

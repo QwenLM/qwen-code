@@ -1017,7 +1017,7 @@ mod tests {
     use std::net::TcpListener;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
     use tauri_plugin_dialog::MessageDialogResult;
@@ -1081,15 +1081,38 @@ mod tests {
         expected_token: &'static str,
         expected_requests: usize,
     ) -> (Url, thread::JoinHandle<()>) {
+        let (url, _stop, _requests, handle) =
+            spawn_recording_mock_daemon(health, catalog_pages, expected_token, expected_requests);
+        (url, handle)
+    }
+
+    fn spawn_recording_mock_daemon(
+        health: MockReply,
+        catalog_pages: Vec<MockReply>,
+        expected_token: &'static str,
+        max_requests: usize,
+    ) -> (
+        Url,
+        Arc<AtomicBool>,
+        Arc<Mutex<Vec<String>>>,
+        thread::JoinHandle<()>,
+    ) {
         assert!(!catalog_pages.is_empty());
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock daemon");
         listener.set_nonblocking(true).expect("nonblocking mock");
         let port = listener.local_addr().expect("local addr").port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let requests_thread = requests.clone();
         let handle = thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(6);
             let mut served = 0;
             let mut catalog_index = 0;
-            while served < expected_requests && Instant::now() < deadline {
+            while !stop_thread.load(Ordering::SeqCst)
+                && served < max_requests
+                && Instant::now() < deadline
+            {
                 let mut stream = match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
@@ -1104,7 +1127,31 @@ mod tests {
                 served += 1;
                 let mut buffer = [0_u8; 4096];
                 let bytes = stream.read(&mut buffer).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buffer[..bytes]);
+                let mut raw = buffer[..bytes].to_vec();
+                if let Some(header_end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&raw[..header_end]);
+                    let content_length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    let body_start = header_end + 4;
+                    while raw.len() < body_start + content_length {
+                        let bytes = stream.read(&mut buffer).unwrap_or(0);
+                        if bytes == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buffer[..bytes]);
+                    }
+                }
+                let request = String::from_utf8_lossy(&raw).into_owned();
+                if let Ok(mut log) = requests_thread.lock() {
+                    log.push(request.clone());
+                }
                 let auth_ok = request.lines().any(|line| {
                     line.eq_ignore_ascii_case(&format!("authorization: bearer {expected_token}"))
                 });
@@ -1135,6 +1182,8 @@ mod tests {
         });
         (
             Url::parse(&format!("http://127.0.0.1:{port}/")).expect("mock URL"),
+            stop,
+            requests,
             handle,
         )
     }
@@ -1495,12 +1544,45 @@ mod tests {
         let health =
             r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
         let page = r#"{"workspaces":[{"workspace":"/repo","workspaceId":"ws-1","cwd":"/repo","nextCursor":"more","sessions":[{"sessionId":"s-1","displayName":"Page"}]}]}"#;
-        let pages = (0..5).map(|_| MockReply::ok(page)).collect();
-        let (url, server) = spawn_mock_daemon_with_pages(MockReply::ok(health), pages, "tok", 6);
+        // Keep answering every page so hitting the cap is distinguishable from
+        // a refused connection.
+        let (url, stop, requests, server) = spawn_recording_mock_daemon(
+            MockReply::ok(health),
+            vec![MockReply::ok(page)],
+            "tok",
+            20,
+        );
         let work = probe_active_work(&url, "tok", None);
+        stop.store(true, Ordering::SeqCst);
         server.join().expect("server finishes");
         assert!(work.probe_incomplete);
         assert!(work.needs_warning());
+
+        let requests = requests.lock().expect("requests");
+        assert_eq!(
+            requests.len(),
+            MAX_CATALOG_PAGES + 1,
+            "health check plus the bounded catalog pages"
+        );
+        let catalog_requests = requests
+            .iter()
+            .filter(|request| request.starts_with("POST /sessions/catalog"))
+            .collect::<Vec<_>>();
+        assert_eq!(catalog_requests.len(), MAX_CATALOG_PAGES);
+        for (index, request) in catalog_requests.iter().enumerate() {
+            let body = request
+                .split("\r\n\r\n")
+                .nth(1)
+                .expect("catalog request body");
+            let body: serde_json::Value = serde_json::from_str(body).expect("catalog request JSON");
+            if index == 0 {
+                assert_eq!(body["workspaces"], "all");
+                assert!(body["workspaces"].is_string());
+            } else {
+                assert_eq!(body["workspaces"][0]["workspace"], "/repo");
+                assert_eq!(body["workspaces"][0]["cursor"], "more");
+            }
+        }
     }
 
     #[test]
@@ -1530,9 +1612,12 @@ mod tests {
         assert_eq!(body["workspaces"][0]["workspace"], "/repo");
         assert_eq!(body["workspaces"][0]["cursor"], "page-2");
         assert_eq!(body["options"]["size"], 100);
+        let without_cursor = catalog_request_body(Some("/repo"), None);
+        assert_eq!(without_cursor["workspaces"][0]["workspace"], "/repo");
+        assert!(without_cursor["workspaces"][0].get("cursor").is_none());
         let all = catalog_request_body(None, None);
         assert_eq!(all["workspaces"], "all");
-        assert!(all["workspaces"][0].get("cursor").is_none());
+        assert!(all["workspaces"].is_string());
     }
 
     #[test]

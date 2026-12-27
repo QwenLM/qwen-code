@@ -5,6 +5,7 @@ import {
   mockSessionActions,
   mockWorkspace,
   renderApp,
+  testState,
 } from './test/app-fixture';
 import { describe, expect, it } from 'vitest';
 import { act } from 'react';
@@ -42,6 +43,7 @@ describe('App session callbacks', () => {
       dropSessionContext: true,
       preserveFirstPrompt: true,
     });
+    expect(testState.latestSidebarSelectedWorkspaceCwd).toBeUndefined();
     expect(
       container.querySelector('[data-testid="settings-message"]'),
     ).toBeNull();
@@ -69,6 +71,7 @@ describe('App session callbacks', () => {
       dropSessionContext: true,
       preserveFirstPrompt: true,
     });
+    expect(testState.latestSidebarSelectedWorkspaceCwd).toBe('/workspace');
   });
 
   it('keeps workspace session context when receiving qwen:new-session', async () => {
@@ -92,6 +95,7 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
       preserveFirstPrompt: true,
     });
+    expect(testState.latestSidebarSelectedWorkspaceCwd).toBe('/workspace');
   });
 
   it('keeps standalone session context when receiving qwen:new-session', async () => {
@@ -113,6 +117,7 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
       preserveFirstPrompt: true,
     });
+    expect(testState.latestSidebarSelectedWorkspaceCwd).toBeUndefined();
   });
 
   it('keeps the default context when sessionContext is unset', async () => {
@@ -136,6 +141,7 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
       preserveFirstPrompt: true,
     });
+    expect(testState.latestSidebarSelectedWorkspaceCwd).toBeUndefined();
   });
 
   it('drops Live context when qwen:new-session falls back to standalone', async () => {
@@ -158,5 +164,6 @@ describe('App session callbacks', () => {
       dropSessionContext: true,
       preserveFirstPrompt: true,
     });
+    expect(testState.latestSidebarSelectedWorkspaceCwd).toBeUndefined();
   });
 });
