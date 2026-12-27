@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   FolderClosedIcon,
   FolderOpenIcon,
+  GitBranchIcon,
   GitPullRequestIcon,
   LibraryBigIcon,
   SquarePenIcon,
@@ -32,6 +33,15 @@ import type {
   ManagedAgentSessionSummary,
   ManagedAgentWorkspace,
 } from './managed-agent-provider';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from '../ui/dropdown-menu';
+import type { Locator } from './managed-workspace-git';
+
+export type ManagedGitTarget = Locator | { credentialsFor: string };
 
 interface WorkspaceNavigationGroup {
   workspace?: ManagedAgentWorkspace;
@@ -53,6 +63,7 @@ export function ManagedWorkspaceNavigation({
   onWorkspacesChange,
   onOpenArtifactLibrary,
   onOpenGitHubPrs,
+  onOpenGit,
   renderSessionActions,
 }: {
   provider: ManagedAgentProvider;
@@ -69,6 +80,10 @@ export function ManagedWorkspaceNavigation({
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onWorkspacesChange?: (workspaces: ManagedAgentWorkspace[]) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenGit?: (
+    target: ManagedGitTarget,
+    trigger: HTMLButtonElement | null,
+  ) => void;
   onOpenGitHubPrs?: (
     workspaceId: string,
     workspaceLabel: string,
@@ -243,6 +258,7 @@ export function ManagedWorkspaceNavigation({
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
             onOpenArtifactLibrary={onOpenArtifactLibrary}
+            onOpenGit={group.workspace ? onOpenGit : undefined}
             onOpenGitHubPrs={provider.githubPrs ? onOpenGitHubPrs : undefined}
             renderSessionActions={renderSessionActions}
           />
@@ -280,6 +296,7 @@ function ManagedWorkspaceGroup({
   onSelectSession,
   onOpenArtifactLibrary,
   onOpenGitHubPrs,
+  onOpenGit,
   renderSessionActions,
 }: {
   storageKey: string;
@@ -297,6 +314,10 @@ function ManagedWorkspaceGroup({
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenGit?: (
+    target: ManagedGitTarget,
+    trigger: HTMLButtonElement | null,
+  ) => void;
   onOpenGitHubPrs?: (
     workspaceId: string,
     workspaceLabel: string,
@@ -305,6 +326,7 @@ function ManagedWorkspaceGroup({
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
+  const gitTrigger = useRef<HTMLButtonElement>(null);
   const workerCopy = useWorkerWorkspaceMessages();
   const containsSelection = sessions.some(
     (item) => item.sessionId === sessionId,
@@ -370,12 +392,56 @@ function ManagedWorkspaceGroup({
       headerActions={
         workspaceId &&
         (onSelectWorkspace ||
+          onOpenGit ||
           onOpenGitHubPrs ||
           (onOpenArtifactLibrary && canOpenLibrary)) ? (
           <div
-            className={`${sidebarStyles.workspaceHeaderActions} invisible group-hover/managed-workspace:visible group-focus-within/managed-workspace:visible [@media(pointer:coarse)]:visible`}
+            className={`${sidebarStyles.workspaceHeaderActions} pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100`}
             data-workspace-actions=""
           >
+            {onOpenGit && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild ref={gitTrigger}>
+                  <button
+                    type="button"
+                    className={sidebarStyles.workspaceHeaderAction}
+                    aria-label={`${t('branchPicker.label')}: ${label}`}
+                    title={t('branchPicker.label')}
+                  >
+                    <GitBranchIcon
+                      size={16}
+                      strokeWidth={1.2}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      onOpenGit(
+                        {
+                          workspaceId,
+                          cwdRelative: cwdRelative ?? '.',
+                        },
+                        gitTrigger.current,
+                      )
+                    }
+                  >
+                    {t('branchPicker.label')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      onOpenGit(
+                        { credentialsFor: workspaceId },
+                        gitTrigger.current,
+                      )
+                    }
+                  >
+                    {t('managed.githubPrs.credential.title')}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
             {onOpenGitHubPrs && (
               <button
                 type="button"

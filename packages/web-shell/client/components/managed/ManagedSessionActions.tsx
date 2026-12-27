@@ -58,6 +58,7 @@ export function ManagedSessionActions({
   onConfirm,
   onRename,
   onHooks,
+  onGit,
   onBindPr,
   onRefreshPrs,
 }: {
@@ -74,6 +75,7 @@ export function ManagedSessionActions({
   onConfirm: (sessionId: string) => void;
   onRename?: () => void;
   onHooks?: () => void;
+  onGit?: (trigger: HTMLButtonElement | null) => void;
   onBindPr?: (trigger: HTMLButtonElement | null) => void;
   onRefreshPrs?: () => void;
 }) {
@@ -90,6 +92,7 @@ export function ManagedSessionActions({
     !state &&
     !onRename &&
     !onHooks &&
+    !onGit &&
     !onBindPr &&
     !onRefreshPrs
   )
@@ -121,6 +124,14 @@ export function ManagedSessionActions({
         label: t('workspaceHooks.title'),
         opensDialog: true,
         onSelect: onHooks,
+      });
+    if (onGit)
+      items.push({
+        id: 'git',
+        icon: null,
+        label: t('branchPicker.label'),
+        opensDialog: true,
+        onSelect: () => onGit(triggerRef.current),
       });
     if (onBindPr)
       items.push({
@@ -208,6 +219,11 @@ export function ManagedSessionActions({
         {onHooks && (
           <DropdownMenuItem onSelect={onHooks}>
             {t('workspaceHooks.title')}
+          </DropdownMenuItem>
+        )}
+        {onGit && (
+          <DropdownMenuItem onSelect={() => onGit(triggerRef.current)}>
+            {t('branchPicker.label')}
           </DropdownMenuItem>
         )}
         {onBindPr && (

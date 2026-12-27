@@ -106,6 +106,33 @@ describe('Managed workspace navigation', () => {
     )!;
   }
 
+  it('opens Git with the default directory and credentials with only the workspace id', async () => {
+    const onOpenGit = vi.fn();
+    list.mockResolvedValue({
+      data: [{ ...workspace, defaultCwdRelative: 'src' }],
+      supported: true,
+    });
+    await render({ onOpenGit });
+    const trigger = group('a').querySelector<HTMLButtonElement>(
+      '[aria-label="Git: Project"]',
+    )!;
+    for (const label of ['Git', 'Git HTTPS credentials']) {
+      await act(async () => {
+        trigger.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      const item = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent === label)!;
+      await act(async () => item.click());
+    }
+    expect(onOpenGit.mock.calls).toEqual([
+      [{ workspaceId: 'a', cwdRelative: 'src' }, trigger],
+      [{ credentialsFor: 'a' }, trigger],
+    ]);
+  });
+
   it('groups by server identity, including empty, default, unpaged and unbound workspaces', async () => {
     list.mockResolvedValue({
       data: [workspace, { ...workspace, workspaceId: 'b' }],
