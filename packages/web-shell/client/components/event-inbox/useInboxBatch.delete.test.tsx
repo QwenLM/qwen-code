@@ -23,10 +23,12 @@ import type { EventInboxItem } from './event-inbox-types';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const deleteSessionsData = vi.fn();
+const archiveSessionsData = vi.fn();
+let currentSessionId = 'other';
 
 const mockClient = {
   deleteSessionsData,
-  archiveSessionsData: vi.fn(),
+  archiveSessionsData,
   deleteStandaloneSessions: vi.fn(),
   archiveStandaloneSessions: vi.fn(),
   workspaceByCwd: vi.fn(),
@@ -36,7 +38,11 @@ const mockClient = {
 };
 
 const mockCapabilities: DaemonCapabilities = {
-  features: ['session_archive', 'session_delete_idle_guard'],
+  features: [
+    'session_archive',
+    'session_archive_idle_guard',
+    'session_delete_idle_guard',
+  ],
   workspaceCwd: '/w',
   workspaces: [{ id: 'w-p', cwd: '/w', primary: true, trusted: true }],
 };
@@ -44,7 +50,7 @@ const mockCapabilities: DaemonCapabilities = {
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({ client: mockClient }),
   useConnection: () => ({
-    sessionId: 'other',
+    sessionId: currentSessionId,
     workspaceCwd: '/w',
     capabilities: mockCapabilities,
   }),
@@ -77,9 +83,14 @@ const item: EventInboxItem = {
 
 function Harness({
   onSessionsDeleted,
+  onCurrentSessionRemoved,
   onReady,
 }: {
   onSessionsDeleted: (ids: readonly string[]) => void;
+  onCurrentSessionRemoved?: (session: {
+    sessionId: string;
+    workspaceCwd: string;
+  }) => void;
   onReady: (api: ReturnType<typeof useInboxBatch>) => void;
 }) {
   const api = useInboxBatch({
@@ -94,6 +105,7 @@ function Harness({
     acknowledge: vi.fn(),
     setError: vi.fn(),
     onOpenSession: vi.fn(),
+    onCurrentSessionRemoved,
     onSessionsDeleted,
   });
   onReady(api);
@@ -107,6 +119,8 @@ describe('useInboxBatch delete pruning', () => {
 
   beforeEach(() => {
     deleteSessionsData.mockReset();
+    archiveSessionsData.mockReset();
+    currentSessionId = 'other';
     container = document.createElement('div');
     portalRoot = document.createElement('div');
     document.body.append(container, portalRoot);
@@ -227,5 +241,145 @@ describe('useInboxBatch delete pruning', () => {
     expect(portalRoot!.textContent).toContain(
       'Scheduled task lifecycle update failed.',
     );
+  });
+
+  it('does not call onSessionsDeleted when archiving sessions', async () => {
+    archiveSessionsData.mockResolvedValue({
+      archived: ['s1'],
+      alreadyArchived: [],
+      notFound: [],
+      errors: [],
+    });
+    const onSessionsDeleted = vi.fn();
+    let latestApi: ReturnType<typeof useInboxBatch> | undefined;
+
+    act(() => {
+      root!.render(
+        <WebShellPortalRootContext.Provider value={portalRoot}>
+          <I18nProvider initialLanguage="en">
+            <Harness
+              onSessionsDeleted={onSessionsDeleted}
+              onReady={(api) => {
+                latestApi = api;
+              }}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+
+    act(() => {
+      latestApi!.request(item, 'archive');
+    });
+
+    const confirmBtn = portalRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid="event-inbox-confirm"]',
+    );
+    expect(confirmBtn).not.toBeNull();
+    await act(async () => {
+      confirmBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(archiveSessionsData).toHaveBeenCalledTimes(1);
+    expect(onSessionsDeleted).not.toHaveBeenCalled();
+  });
+
+  it('hands off the current session when deleted with a maintenance error', async () => {
+    currentSessionId = 's1';
+    deleteSessionsData.mockResolvedValue({
+      removed: ['s1'],
+      notFound: [],
+      errors: [
+        {
+          sessionId: 's1',
+          error: 'Scheduled task lifecycle update failed.',
+        },
+      ],
+    });
+    const onSessionsDeleted = vi.fn();
+    const onCurrentSessionRemoved = vi.fn();
+    let latestApi: ReturnType<typeof useInboxBatch> | undefined;
+
+    act(() => {
+      root!.render(
+        <WebShellPortalRootContext.Provider value={portalRoot}>
+          <I18nProvider initialLanguage="en">
+            <Harness
+              onSessionsDeleted={onSessionsDeleted}
+              onCurrentSessionRemoved={onCurrentSessionRemoved}
+              onReady={(api) => {
+                latestApi = api;
+              }}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+
+    act(() => {
+      latestApi!.request(item, 'delete');
+    });
+    const confirmBtn = portalRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid="event-inbox-confirm"]',
+    );
+    expect(confirmBtn).not.toBeNull();
+    await act(async () => {
+      confirmBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(onSessionsDeleted).toHaveBeenCalledWith(['s1']);
+    expect(onCurrentSessionRemoved).toHaveBeenCalledTimes(1);
+    expect(onCurrentSessionRemoved).toHaveBeenCalledWith({
+      sessionId: 's1',
+      workspaceCwd: '/w',
+    });
+  });
+
+  it('does not hand off or prune the current session when deletion fails without removing it', async () => {
+    currentSessionId = 's1';
+    deleteSessionsData.mockResolvedValue({
+      removed: [],
+      notFound: [],
+      errors: [{ sessionId: 's1', error: 'busy' }],
+    });
+    const onSessionsDeleted = vi.fn();
+    const onCurrentSessionRemoved = vi.fn();
+    let latestApi: ReturnType<typeof useInboxBatch> | undefined;
+
+    act(() => {
+      root!.render(
+        <WebShellPortalRootContext.Provider value={portalRoot}>
+          <I18nProvider initialLanguage="en">
+            <Harness
+              onSessionsDeleted={onSessionsDeleted}
+              onCurrentSessionRemoved={onCurrentSessionRemoved}
+              onReady={(api) => {
+                latestApi = api;
+              }}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+
+    act(() => {
+      latestApi!.request(item, 'delete');
+    });
+    const confirmBtn = portalRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid="event-inbox-confirm"]',
+    );
+    expect(confirmBtn).not.toBeNull();
+    await act(async () => {
+      confirmBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(onSessionsDeleted).not.toHaveBeenCalled();
+    expect(onCurrentSessionRemoved).not.toHaveBeenCalled();
   });
 });

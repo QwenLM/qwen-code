@@ -152,6 +152,7 @@ export function useInboxBatch(props: Props) {
     const unavailable = t('sessionsOverview.actionUnavailable');
     const owners = new Set<string>();
     const deletedIds: string[] = [];
+    const removedIdentities = new Set<string>();
     const removing = action === 'archive' || action === 'delete';
     const resolve = (snapshot: SessionCard) => {
       const now = latest.current;
@@ -246,11 +247,17 @@ export function useInboxBatch(props: Props) {
               action,
               unavailable,
               ui?.captureSessionDeletion.bind(ui),
-              action === 'delete'
-                ? (ids) => {
-                    deletedIds.push(...ids);
+              (ids) => {
+                const doneSet = new Set(ids);
+                for (const card of group) {
+                  if (doneSet.has(card.sessionId)) {
+                    removedIdentities.add(getSessionIdentity(card));
                   }
-                : undefined,
+                }
+                if (action === 'delete') {
+                  deletedIds.push(...ids);
+                }
+              },
             );
             for (const [key, message] of errors) failed.set(key, message);
           }
@@ -269,7 +276,8 @@ export function useInboxBatch(props: Props) {
       }
       if (!mounted.current || latest.current.client !== client) return;
       const removed =
-        removingCurrent && !failed.has(getSessionIdentity(removingCurrent))
+        removingCurrent &&
+        removedIdentities.has(getSessionIdentity(removingCurrent))
           ? removingCurrent
           : undefined;
       if (removed) {
