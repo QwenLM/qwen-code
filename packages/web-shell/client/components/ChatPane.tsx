@@ -201,7 +201,7 @@ import { startsWithShellBang } from './composer/shell-mode-input';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
-import { SessionRecoveryBanner } from './SessionRecoveryBanner';
+import { useSessionRecovery } from './SessionRecoveryBanner';
 import { buildRecoveryModels } from './recoveryModels';
 import { ComposerStatusStack } from './ComposerStatusStack';
 import {
@@ -2391,6 +2391,12 @@ export function ChatPane({
       workspace.client,
     ],
   );
+  const sessionRecovery = useSessionRecovery({
+    t,
+    recoveryModels,
+    recoveryLock,
+    blocked: readOnly || approvalActive || sessionHasActivePrompt,
+  });
   const handleSelectMode = useCallback(
     (modeId: string) => {
       if (
@@ -3189,15 +3195,7 @@ export function ChatPane({
                             !queuedPrompts.length &&
                             !connection.context?.recovery?.canContinue &&
                             renderTurnRecovery?.(recoveryModels, blocks)}
-                          <SessionRecoveryBanner
-                            recoveryModels={recoveryModels}
-                            recoveryLock={recoveryLock}
-                            blocked={
-                              readOnly ||
-                              approvalActive ||
-                              sessionHasActivePrompt
-                            }
-                          />
+                          {sessionRecovery?.banner}
                         </>
                       }
                       tableComposer={
@@ -3228,6 +3226,7 @@ export function ChatPane({
                       composerRef={editorRef}
                       onComposerSubmit={handleSubmit}
                       composerProps={{
+                        continueAction: sessionRecovery?.continueAction,
                         sessionId: connection.sessionId,
                         shellModeEnabled: shellCommandEnabled,
                         oneShotShellMode: true,
