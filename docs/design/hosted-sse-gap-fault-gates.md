@@ -96,7 +96,7 @@ the same FG6e SSE-gap scenario through real public Workspace Turn admission,
 transitions without any test-only event relay.
 
 `HostedWorkspaceToolTurnIT.publicWorkspaceTurnAdmissionResumesDisconnectedObserversOnMySql`
-(backed by `HostedPublicWorkspaceSseGapGate` and `HostedStreamGapSupport`) gates
+(backed by `HostedPublicWorkspaceSseGapGateSupport` and `HostedStreamGapSupport`) gates
 that end-to-end path alongside the preserved private-relay case:
 
 1. Boot Spring with real MySQL, `hosted-workspace-files/1`,

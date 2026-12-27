@@ -40,8 +40,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 // FG6e (#15750): the SSE-gap scenario driven through real public Workspace Turn
 // admission, HarnessCoordinator event projection/batching, and public Turn
-// status transitions without any test-only event relay.
-final class HostedPublicWorkspaceSseGapGate {
+// status transitions without any test-only event relay. The name ends in
+// GateSupport, like HostedChannelGateSupport, because
+// scripts/check-failsafe-reports.js requires every ^Hosted.*Gate$ source to
+// report a run and this body declares no test: HostedWorkspaceToolTurnIT drives it.
+final class HostedPublicWorkspaceSseGapGateSupport {
     private static final String PROFILE = "hosted-workspace-files/1";
     private static final String TOKEN = "fg6e-public-fixture-token";
     private static final String CAPABILITY = "sha256:" + "a".repeat(64);
@@ -76,7 +79,7 @@ final class HostedPublicWorkspaceSseGapGate {
     private ExecutorService modelExecutor;
     private Process harness;
 
-    HostedPublicWorkspaceSseGapGate(Path temporary) {
+    HostedPublicWorkspaceSseGapGateSupport(Path temporary) {
         this.temporary = temporary;
     }
 

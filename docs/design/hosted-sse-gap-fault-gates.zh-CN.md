@@ -79,7 +79,7 @@ Workspace Turn 准入、`HarnessCoordinator` 事件投影与批处理、以及�
 状态迁移驱动同一 FG6e 断流场景。
 
 `HostedWorkspaceToolTurnIT.publicWorkspaceTurnAdmissionResumesDisconnectedObserversOnMySql`
-（由 `HostedPublicWorkspaceSseGapGate` 与 `HostedStreamGapSupport` 支撑）在保留
+（由 `HostedPublicWorkspaceSseGapGateSupport` 与 `HostedStreamGapSupport` 支撑）在保留
 原私有中继用例的同时，门禁该端到端路径：
 
 1. 使用真实 MySQL、`hosted-workspace-files/1`、`workspace-files-enabled=true`、

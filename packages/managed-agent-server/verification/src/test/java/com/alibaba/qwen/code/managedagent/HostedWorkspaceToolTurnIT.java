@@ -171,7 +171,7 @@ class HostedWorkspaceToolTurnIT {
     @Test
     @Timeout(180)
     void publicWorkspaceTurnAdmissionResumesDisconnectedObserversOnMySql() throws Exception {
-        new HostedPublicWorkspaceSseGapGate(temporary).run();
+        new HostedPublicWorkspaceSseGapGateSupport(temporary).run();
     }
 
     @Test
