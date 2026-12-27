@@ -278,13 +278,14 @@ function readPathPreview(
  * Mixed categories              → "Read 2 files, ran 1 command"
  *
  * Uses past tense when all tools are done, present progressive when active.
- * Falls back to count format when description is missing, cleans to empty,
- * or parses as a JSON object or array (e.g. error args).
+ * Hidden details use localized counts even for a single call. Missing or
+ * unsafe descriptions (e.g. serialized error arguments) also use counts.
  */
 export function buildToolSummary(
   toolCalls: IndividualToolCallDisplay[],
   isActive: boolean,
   maxWidth = 0,
+  { hideDetails = false } = {},
 ): string {
   if (toolCalls.length === 0) return '';
 
@@ -304,21 +305,14 @@ export function buildToolSummary(
     if (!tools || tools.length === 0) continue;
 
     const template = CATEGORY_TEMPLATES[cat];
-    const verb = isActive ? template.activeVerb : template.pastVerb;
+    const description =
+      !hideDetails && toolCalls.length === 1
+        ? safeDescription(tools[0].description)
+        : undefined;
     let part: string;
-    if (toolCalls.length === 1) {
-      const safeDesc = safeDescription(tools[0].description);
-      if (safeDesc !== undefined) {
-        // Single tool with a concrete description: show it ("Read a.ts").
-        // Verb is English (see CategoryTemplate note) but the description is
-        // language-neutral, so the line reads correctly in every locale.
-        part = `${verb} ${safeDesc}`;
-      } else {
-        // No usable description → localized count phrase ("Read 1 file").
-        part = t(isActive ? template.active.one : template.past.one, {
-          count: '1',
-        });
-      }
+    if (description !== undefined) {
+      const verb = isActive ? template.activeVerb : template.pastVerb;
+      part = `${verb} ${description}`;
     } else {
       const forms = isActive ? template.active : template.past;
       part = t(tools.length === 1 ? forms.one : forms.many, {
@@ -336,7 +330,8 @@ export function buildToolSummary(
 
   const summary = parts.join(', ');
   const reads = toolsByCategory.get('read');
-  if (isActive || maxWidth <= 0 || !reads || reads.length < 2) return summary;
+  if (hideDetails || isActive || maxWidth <= 0 || !reads || reads.length < 2)
+    return summary;
 
   const prefix = `${summary} · `;
   const preview = readPathPreview(

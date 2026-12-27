@@ -98,14 +98,12 @@ export function ProcessSummary({
   const suffix = `${duration} · ${action}${details}`;
   const hideDetails =
     useContext(SettingsContext)?.merged.ui?.showToolCallDetails === false;
-  const summaryWidth = hideDetails
-    ? 0
-    : width - getCachedStringWidth(marker + suffix);
+  const summaryWidth = width - getCachedStringWidth(marker + suffix);
   return (
     <Box ref={ref} marginX={2} marginTop={1} width={width} height={1}>
       <Text color={theme.text.secondary} wrap="truncate-end">
         {marker}
-        {buildToolSummary(tools, false, summaryWidth)}
+        {buildToolSummary(tools, false, summaryWidth, { hideDetails })}
         <Text dimColor>{suffix}</Text>
       </Text>
     </Box>

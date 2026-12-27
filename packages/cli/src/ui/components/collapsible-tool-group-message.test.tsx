@@ -228,6 +228,37 @@ describe('<CollapsibleToolGroupMessage />', () => {
     },
   );
 
+  it.each([
+    { statuses: [ToolCallStatus.Success], summary: 'Read 1 file' },
+    {
+      statuses: [ToolCallStatus.Success, ToolCallStatus.Success],
+      summary: 'Read 2 files',
+    },
+    {
+      statuses: [ToolCallStatus.Success, ToolCallStatus.Executing],
+      summary: 'Reading 2 files…',
+    },
+  ])(
+    'keeps paths out of "$summary" beside a canceled command',
+    ({ statuses, summary }) => {
+      const reads = statuses.map((status, index) => ({
+        ...tool,
+        status,
+        callId: `read-${index}`,
+        name: 'ReadFile',
+        description: `src/private-${index}.ts`,
+      }));
+      const { lastFrame } = renderCollapsedTool(true, [
+        ...reads,
+        { ...tool, name: 'Shell', status: ToolCallStatus.Canceled },
+      ]);
+      const frame = lastFrame();
+      expect(frame).toContain('very long result');
+      expect(frame).toContain(summary);
+      expect(frame).not.toMatch(/src\/|private-/);
+    },
+  );
+
   it('renders the underlying hidden-details row', () => {
     const { lastFrame } = renderWithProviders(
       <ToolGroupMessage

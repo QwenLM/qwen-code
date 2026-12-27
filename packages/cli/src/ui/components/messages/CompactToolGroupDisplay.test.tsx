@@ -402,6 +402,7 @@ describe('buildToolSummary', () => {
     [['C:\\src\\a.ts', 'C:\\src\\b.ts'], 'C:\\src\\{a.ts, b.ts}'],
     [['a.ts (lines 2-5)', 'b.ts'], 'a.ts (lines 2-5), b.ts'],
     [['src/a\nA.ts', 'src/\u202eb\u009d.ts'], 'src/{a A.ts, b.ts}'],
+    [['src/a\x7fb.ts', 'src/c.ts'], 'src/{a b.ts, c.ts}'],
     [['\x1b[32m[id].tsx\x1b[0m', '{draft}.md'], '[id].tsx, {draft}.md'],
   ] as const)('shows whole read labels for %j', (paths, preview) => {
     const tools = paths.map((description) => make({ description }));
@@ -421,6 +422,25 @@ describe('buildToolSummary', () => {
     );
     expect(buildToolSummary(tools, false, 80)).toBe(
       'Read 5 files · src/{a, b, c, d, long-file-name}',
+    );
+  });
+
+  it('keeps the full path without braces when only one sibling fits', () => {
+    const tools = [
+      make({ description: 'src/a.ts' }),
+      make({ description: 'src/very-long-name.ts' }),
+    ];
+    const preview = 'Read 2 files · src/a.ts, +1 more';
+    expect(buildToolSummary(tools, false, preview.length)).toBe(preview);
+    expect(buildToolSummary(tools, false, preview.length - 1)).toBe(
+      'Read 2 files',
+    );
+  });
+
+  it('uses only counts for a mixed group with one read', () => {
+    const tools = [make({}), make({ name: 'Grep', description: 'q' })];
+    expect(buildToolSummary(tools, false, 80)).toBe(
+      'Searched 1 pattern, read 1 file',
     );
   });
 

@@ -2644,16 +2644,14 @@ describe('canonical compact group boundaries', () => {
       },
     ];
     const items = foldGroups(history);
-    const view = render(
-      <OpenTuiTranscriptView items={items} availableWidth={80} />,
+    const summary = 'Read 2 files · src/{a.ts, b.ts}';
+    const transcript = (width: number) => (
+      <OpenTuiTranscriptView items={items} availableWidth={width} />
     );
+    const view = render(transcript(summary.length + 2));
     try {
-      expect(view.container.textContent).toContain(
-        'Read 2 files · src/{a.ts, b.ts}',
-      );
-      view.rerender(
-        <OpenTuiTranscriptView items={items} availableWidth={20} />,
-      );
+      expect(view.container.textContent).toContain(summary);
+      view.rerender(transcript(summary.length + 1));
       expect(view.container.textContent).toContain('Read 2 files');
       expect(view.container.textContent).not.toContain('a.ts');
       expect(snapshotCanonicalHistory(items)).toEqual(history);

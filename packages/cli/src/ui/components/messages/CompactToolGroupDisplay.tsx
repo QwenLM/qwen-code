@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type React from 'react';
+import { useContext, type FC } from 'react';
+import { SettingsContext } from '../../contexts/SettingsContext.js';
 import {
   buildToolSummary,
   getActiveToolHint,
@@ -109,15 +110,18 @@ export function estimateCompactToolGroupHeight(
   return toolCalls.length === 0 ? 0 : 1;
 }
 
-export const CompactToolGroupDisplay: React.FC<
-  CompactToolGroupDisplayProps
-> = ({ toolCalls, contentWidth }) => {
+export const CompactToolGroupDisplay: FC<
+  CompactToolGroupDisplayProps & { explicitlyExpanded?: boolean }
+> = ({ toolCalls, contentWidth, explicitlyExpanded = false }) => {
+  const hideDetails =
+    useContext(SettingsContext)?.merged.ui?.showToolCallDetails === false &&
+    !explicitlyExpanded;
   if (toolCalls.length === 0) return null;
 
   const overallStatus = getOverallStatus(toolCalls);
   const activeTool = getActiveTool(toolCalls);
   const isActive = isToolGroupActive(overallStatus);
-  const hint = getActiveToolHint(toolCalls);
+  const hint = hideDetails ? undefined : getActiveToolHint(toolCalls);
   const timerWidth = Math.min(
     getElapsedTimeReservedWidth(activeTool, overallStatus),
     Math.max(0, contentWidth - STATUS_INDICATOR_WIDTH - 12),
@@ -135,6 +139,7 @@ export const CompactToolGroupDisplay: React.FC<
             toolCalls,
             isActive,
             contentWidth - STATUS_INDICATOR_WIDTH - timerWidth,
+            { hideDetails },
           )}
           {isActive && <Text key="ellipsis">…</Text>}
           {hint && (
@@ -163,7 +168,7 @@ export const CompactToolGroupDisplay: React.FC<
   );
 };
 
-export const CompactToolCallList: React.FC<CompactToolGroupDisplayProps> = ({
+export const CompactToolCallList: FC<CompactToolGroupDisplayProps> = ({
   toolCalls,
   contentWidth,
 }) => (
@@ -173,6 +178,7 @@ export const CompactToolCallList: React.FC<CompactToolGroupDisplayProps> = ({
         key={tool.callId}
         toolCalls={[tool]}
         contentWidth={contentWidth}
+        explicitlyExpanded
       />
     ))}
   </Box>

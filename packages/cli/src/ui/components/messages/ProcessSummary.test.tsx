@@ -130,6 +130,42 @@ describe('ProcessSummary', () => {
     expect(lastFrame()).not.toContain('README.md');
   });
 
+  it.each([
+    ['ReadFile', 'src/private/a.ts', 'Read 1 file'],
+    ['Shell', 'printf private', 'Ran 1 command'],
+  ])(
+    'respects the details setting for a single %s',
+    (name, description, count) => {
+      const single: ProcessHistoryItem = {
+        ...item,
+        members: item.members.map((member) =>
+          member.type === 'tool_group'
+            ? { ...member, tools: [{ ...member.tools[0], name, description }] }
+            : member,
+        ),
+      };
+      const summary = (showToolCallDetails: boolean) => (
+        <SettingsContext.Provider
+          value={{ merged: { ui: { showToolCallDetails } } } as LoadedSettings}
+        >
+          <ProcessSummary
+            item={single}
+            width={120}
+            expanded={false}
+            interactive
+            onToggle={vi.fn()}
+          />
+        </SettingsContext.Provider>
+      );
+      const { lastFrame, rerender } = render(summary(false));
+      expect(lastFrame()).toContain(count);
+      expect(lastFrame()).not.toContain(description);
+      expect(lastFrame()).toContain('Thought for 5s');
+      rerender(summary(true));
+      expect(lastFrame()).toContain(description);
+    },
+  );
+
   it('truncates a narrow summary without wrapping CJK text', () => {
     const { lastFrame } = render(
       <ProcessSummary

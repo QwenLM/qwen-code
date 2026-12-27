@@ -11,13 +11,17 @@ shows only a count, so even two short file names require opening details.
 Keep the count visible, as requested in
 [#6813](https://github.com/QwenLM/qwen-code/issues/6813). Add names only when
 the summary has room on its existing row. This is a terminal display change.
-Tool execution, history, hidden details, full detail and the rules that keep
-edits, writes and approvals visible individually stay unchanged.
+Tool execution, history, full detail and the rules that keep edits, writes
+and approvals visible individually stay unchanged.
 
 ## Presentation
 
-- Keep active groups on the existing count, current path and timer. Only
-  successful reads in completed groups can add a preview.
+- When `ui.showToolCallDetails` is false, compact and process summaries show
+  counts even for a single read or command. Omit the active path too. A
+  cancellation or image may still require its own output, but does not
+  reveal other calls. Explicit expansion and Ctrl+O still show details.
+- With details enabled, keep the current path and timer for active groups.
+  Only successful reads in completed groups can add a preview.
 - Keep the localized category counts in their current order. Append the read
   paths after a middle dot, using the same separator as the active hint.
   For example, `Read 3 files · src/{a.ts, b.ts, c.ts}` or
@@ -50,7 +54,9 @@ Exercise sibling and nested paths, unrelated directories, Windows separators,
 line ranges, wide characters, invalid descriptions, and exact width boundaries.
 Check that a terminal resize reveals or hides names without losing counts or
 the control hint. Compare Ink and OpenTUI, check active and expanded rows, and
-verify the underlying history still contains each call exactly once.
+verify the underlying history still contains each call exactly once. Reserve
+both status cells at the exact fit boundary. With details hidden, check a
+single call after a thought and a batch beside a canceled or image result.
 
 ## Open questions
 
