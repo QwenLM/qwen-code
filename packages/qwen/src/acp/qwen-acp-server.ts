@@ -77,7 +77,7 @@ import {
 import { handleSessionClose } from './ext/session-close.js';
 import {
   buildSessionConfigOptions,
-  buildSessionModelsWithActive,
+  buildSessionModelsData,
   createQwenAcpModelAdapter,
   handleSessionContext,
   normalizeModeConfigOptions,
@@ -877,13 +877,8 @@ export class QwenAcpServer extends AcpServer {
       },
     );
     const modes = buildSessionModesData(config);
-    const { models, activeModel } = await buildSessionModelsWithActive(config);
-    const configOptions = buildSessionConfigOptions(
-      config,
-      models,
-      modes,
-      activeModel,
-    );
+    const models = await buildSessionModelsData(config);
+    const configOptions = buildSessionConfigOptions(models, modes);
     await this.connection.sessionUpdate({
       sessionId: params.sessionId,
       update: {
@@ -912,15 +907,9 @@ export class QwenAcpServer extends AcpServer {
           modeId: params.value,
         });
         const modes = buildSessionModesData(config);
-        const { models, activeModel } =
-          await buildSessionModelsWithActive(config);
+        const models = await buildSessionModelsData(config);
         return {
-          configOptions: buildSessionConfigOptions(
-            config,
-            models,
-            modes,
-            activeModel,
-          ),
+          configOptions: buildSessionConfigOptions(models, modes),
         };
       }
     }

@@ -135,9 +135,9 @@ function findMatchingModel(
   );
 }
 
-export async function buildSessionModelsWithActive(
+export async function buildSessionModelsData(
   config: SessionContextConfig,
-): Promise<{ models: SessionModelsData; activeModel: Model | null }> {
+): Promise<SessionModelsData> {
   const rawCurrentModelId = (config.getModel?.() ?? '').trim();
   const providerManager = config.getModelProviderManager?.();
   const customProviderManager = config.getCustomProviderManager?.();
@@ -205,25 +205,24 @@ export async function buildSessionModelsWithActive(
 
   const availableModels: SessionModelEntry[] = [];
   const seenKeys = new Set<string>();
-  let activeModel: Model | null = null;
+  let hasCurrent = false;
 
   for (const model of enabledModels) {
     if (seenKeys.has(model.key)) continue;
     seenKeys.add(model.key);
     if (model.key === currentModelId) {
-      activeModel = model;
+      hasCurrent = true;
     }
     availableModels.push(
       toSessionModelEntry(model, { modelId: model.key, isRuntime: false }),
     );
   }
 
-  if (!activeModel && currentModelId) {
+  if (!hasCurrent && currentModelId) {
     const resolvedModel = providerManager?.getModel
       ? await providerManager.getModel(currentModelId).catch(() => undefined)
       : undefined;
     if (resolvedModel) {
-      activeModel = resolvedModel;
       availableModels.unshift(
         toSessionModelEntry(resolvedModel, {
           modelId: currentModelId,
@@ -245,18 +244,9 @@ export async function buildSessionModelsWithActive(
   }
 
   return {
-    models: {
-      currentModelId,
-      availableModels,
-    },
-    activeModel,
+    currentModelId,
+    availableModels,
   };
-}
-
-export async function buildSessionModelsData(
-  config: SessionContextConfig,
-): Promise<SessionModelsData> {
-  return (await buildSessionModelsWithActive(config)).models;
 }
 
 export async function buildSessionReasoningEffortOption(
@@ -291,10 +281,8 @@ export function createQwenAcpModelAdapter(): AcpModelAdapter {
 }
 
 export function buildSessionConfigOptions(
-  config: SessionContextConfig,
   models: SessionModelsData,
   modes: SessionModeState,
-  activeModel: Model | null,
 ): SessionConfigOption[] {
   const options: SessionConfigOption[] = [
     {
@@ -326,7 +314,7 @@ export function buildSessionConfigOptions(
     (model) => model.modelId === models.currentModelId,
   );
   const embeddedOptions = activeEntry?._meta?.['configOptions'];
-  const embeddedReasoning = Array.isArray(embeddedOptions)
+  const reasoningOption = Array.isArray(embeddedOptions)
     ? (embeddedOptions.find(
         (entry): entry is SessionConfigOption =>
           typeof entry === 'object' &&
@@ -334,15 +322,6 @@ export function buildSessionConfigOptions(
           (entry as { id?: unknown }).id === 'reasoning_effort',
       ) ?? null)
     : null;
-  const reasoningOption =
-    embeddedReasoning ??
-    (activeModel
-      ? buildReasoningOptionForModel(
-          activeModel,
-          config.getModelProviderManager?.()?.getModelConfig?.(activeModel)
-            ?.reasoning?.effort,
-        )
-      : null);
   if (reasoningOption) {
     options.push(reasoningOption);
   }
@@ -387,13 +366,8 @@ export async function handleSessionContext(
 
   const config = host.getConfig(sessionId);
   const modes = buildSessionModesData(config);
-  const { models, activeModel } = await buildSessionModelsWithActive(config);
-  const configOptions = buildSessionConfigOptions(
-    config,
-    models,
-    modes,
-    activeModel,
-  );
+  const models = await buildSessionModelsData(config);
+  const configOptions = buildSessionConfigOptions(models, modes);
   const activeEntry = models.availableModels.find(
     (model) => model.modelId === models.currentModelId,
   );
