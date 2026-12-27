@@ -72,4 +72,57 @@ describe('App Plugins sidebar navigation', () => {
       unregister();
     }
   });
+
+  it('guards Escape and sidebar Home exits while an unsaved guard is active', async () => {
+    const { container } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-plugins"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="inline-panel"]'),
+    ).not.toBeNull();
+    const guarded: Array<() => void> = [];
+    const unregister = registerUnsavedNavigationGuard((proceed) => {
+      guarded.push(proceed);
+    });
+    try {
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        await Promise.resolve();
+      });
+      expect(guarded).toHaveLength(1);
+      expect(
+        container.querySelector('[data-testid="inline-panel"]'),
+      ).not.toBeNull();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="open-home"]')
+          ?.click();
+        await Promise.resolve();
+      });
+      expect(guarded).toHaveLength(2);
+      expect(
+        container.querySelector('[data-testid="inline-panel"]'),
+      ).not.toBeNull();
+
+      unregister();
+      await act(async () => {
+        continueGuardedNavigation(guarded[1]!);
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-testid="inline-panel"]'),
+      ).toBeNull();
+    } finally {
+      unregister();
+    }
+  });
 });

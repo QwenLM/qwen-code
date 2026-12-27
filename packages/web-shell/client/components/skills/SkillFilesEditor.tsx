@@ -159,7 +159,6 @@ export interface SkillFilesEditorProps {
 
 type PendingUnsavedAction =
   | { type: 'select'; path: string }
-  | { type: 'new-file' }
   | { type: 'create-file' };
 
 export function SkillFilesEditor({
@@ -182,6 +181,7 @@ export function SkillFilesEditor({
   const [scope, setScope] = useState<DaemonSkillScope | undefined>(undefined);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
+  const [listRetryNonce, setListRetryNonce] = useState(0);
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [savedContent, setSavedContent] = useState('');
@@ -364,10 +364,6 @@ export function SkillFilesEditor({
       })
       .catch((error) => {
         if (seq !== listSeqRef.current) return;
-        setFiles([]);
-        setWritable(false);
-        setScope(undefined);
-        onSourceLoaded?.({ writable: false });
         setListError(
           extractErrorDetail(error) ??
             tRef.current('skills.files.error.loadList'),
@@ -384,6 +380,7 @@ export function SkillFilesEditor({
   }, [
     listFiles,
     loadFileContent,
+    listRetryNonce,
     onSourceLoaded,
     refreshNonce,
     skill.level,
@@ -399,32 +396,43 @@ export function SkillFilesEditor({
     (filePath: string) => {
       const entry = files.find((item) => item.path === filePath);
       if (!entry) return;
+      setDraftContent(savedContent);
+      setSaveError(null);
       void loadFileContent(entry);
     },
-    [files, loadFileContent],
+    [files, loadFileContent, savedContent],
   );
 
   const handleSelectPath = useCallback(
     (filePath: string) => {
-      if (filePath === selectedPath) return;
+      if (filePath === selectedPath) {
+        if (fileLoadError) {
+          const entry = files.find((item) => item.path === filePath);
+          if (entry) void loadFileContent(entry);
+        }
+        return;
+      }
       if (isDirty) {
         setPendingAction({ type: 'select', path: filePath });
         return;
       }
       performSelectPath(filePath);
     },
-    [isDirty, performSelectPath, selectedPath],
+    [
+      fileLoadError,
+      files,
+      isDirty,
+      loadFileContent,
+      performSelectPath,
+      selectedPath,
+    ],
   );
 
   const handleOpenNewFile = useCallback(() => {
-    if (isDirty) {
-      setPendingAction({ type: 'new-file' });
-      return;
-    }
     setCreatingFile(true);
     setNewFilePath('');
     setNewFileError(null);
-  }, [isDirty]);
+  }, []);
 
   const handleSave = useCallback(async () => {
     if (
@@ -484,6 +492,8 @@ export function SkillFilesEditor({
       const detail = extractErrorDetail(error);
       if (code === 'skill_read_only') {
         setSaveError(t('skills.files.error.readOnly'));
+      } else if (code === 'skill_file_too_large') {
+        setSaveError(t('skills.files.tooLargeNotice'));
       } else {
         setSaveError(detail ?? t('skills.files.error.save'));
       }
@@ -557,9 +567,14 @@ export function SkillFilesEditor({
       setDraftContent('');
       setSaveError(null);
     } catch (error) {
-      if (extractErrorCode(error) === 'skill_file_exists') {
+      const code = extractErrorCode(error);
+      if (code === 'skill_file_exists') {
         await refreshFileList();
         setNewFileError(t('skills.files.error.pathExists'));
+      } else if (code === 'invalid_skill_file_path') {
+        setNewFileError(t('skills.files.error.invalidPath'));
+      } else if (code === 'skill_file_too_large') {
+        setNewFileError(t('skills.files.tooLargeNotice'));
       } else {
         setNewFileError(
           extractErrorDetail(error) ?? t('skills.files.error.save'),
@@ -614,18 +629,13 @@ export function SkillFilesEditor({
     const action = pendingAction;
     setPendingAction(null);
     if (!action) return;
-    setDraftContent(savedContent);
     setSaveError(null);
     if (action.type === 'select') {
       performSelectPath(action.path);
-    } else if (action.type === 'new-file') {
-      setCreatingFile(true);
-      setNewFilePath('');
-      setNewFileError(null);
     } else if (action.type === 'create-file') {
       void performCreateFile();
     }
-  }, [pendingAction, performCreateFile, performSelectPath, savedContent]);
+  }, [pendingAction, performCreateFile, performSelectPath]);
 
   const handleConfirmDeleteFile = useCallback(async () => {
     if (
@@ -692,14 +702,14 @@ export function SkillFilesEditor({
       <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
         <div className="flex items-center gap-2">
           <CardTitle className="text-sm">{t('skills.files.title')}</CardTitle>
-          {!listLoading && !writable ? (
+          {!listLoading && !writable && !listError ? (
             <Badge variant="outline" className="gap-1 text-xs font-normal">
               <LockIcon className="size-3" />
               {t('skills.files.readOnly')}
             </Badge>
           ) : null}
         </div>
-        {writable ? (
+        {writable && !listError ? (
           <Button
             type="button"
             variant="outline"
@@ -716,7 +726,17 @@ export function SkillFilesEditor({
         {listError ? (
           <Alert variant="destructive">
             <AlertCircleIcon />
-            <AlertDescription>{listError}</AlertDescription>
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+              <span>{listError}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setListRetryNonce((value) => value + 1)}
+              >
+                {t('common.retry')}
+              </Button>
+            </AlertDescription>
           </Alert>
         ) : null}
 
@@ -725,7 +745,7 @@ export function SkillFilesEditor({
             <Spinner />
             <span>{t('skills.files.loading')}</span>
           </div>
-        ) : files.length === 0 ? (
+        ) : listError ? null : files.length === 0 ? (
           <p className="py-6 text-xs text-muted-foreground">
             {t('skills.files.empty')}
           </p>
@@ -886,7 +906,19 @@ export function SkillFilesEditor({
                   ) : fileLoadError ? (
                     <Alert variant="destructive">
                       <AlertCircleIcon />
-                      <AlertDescription>{fileLoadError}</AlertDescription>
+                      <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                        <span>{fileLoadError}</span>
+                        {selectedEntry ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void loadFileContent(selectedEntry)}
+                          >
+                            {t('common.retry')}
+                          </Button>
+                        ) : null}
+                      </AlertDescription>
                     </Alert>
                   ) : uneditableReason ? (
                     <div className="flex min-h-[200px] items-center justify-center rounded-lg border bg-muted/20 p-6 text-center text-xs text-muted-foreground">

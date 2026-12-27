@@ -12,6 +12,7 @@ import {
   DAEMON_APPROVAL_MODES,
   createSidebarMocks,
   installSidebarDomShims,
+  makeSidebarSession,
   sidebarSessionPage,
   staticSidebarSessionCatalogQuery,
 } from '../../test/sidebarHarness';
@@ -215,6 +216,73 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       expect(onNewSession).toHaveBeenCalledOnce();
     } finally {
       unregister();
+    }
+  });
+
+  it('intercepts current-session row activation while a guard is active', () => {
+    const onSelectCurrentSession = vi.fn();
+    const guarded: Array<() => void> = [];
+    const previousSessionId = mocks.connection.sessionId;
+    const previousSessions = mocks.active.sessions;
+    const previousData = mocks.active.data;
+    mocks.connection.sessionId = 'current-row';
+    mocks.active.sessions = [
+      makeSidebarSession('current-row', {
+        workspaceCwd: '/tmp/project',
+        displayName: 'Current session row',
+      }),
+    ];
+    mocks.active.data = mocks.active.sessions;
+    const unregister = registerUnsavedNavigationGuard((proceed) => {
+      guarded.push(proceed);
+    });
+    try {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellSidebar
+              collapsed={false}
+              onCollapsedChange={() => {}}
+              onOpenSettings={() => {}}
+              onOpenPlugins={() => {}}
+              onOpenDaemonStatus={() => {}}
+              onOpenScheduledTasks={() => {}}
+              onOpenWorkflows={() => {}}
+              onOpenGoals={() => {}}
+              onOpenSessions={() => {}}
+              onOpenSplitView={() => {}}
+              onNewSession={() => false}
+              onSelectCurrentSession={onSelectCurrentSession}
+              onLoadSession={vi.fn()}
+              onError={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      mounted.push({ root, container });
+
+      const title = Array.from(
+        container.querySelectorAll<HTMLElement>('*'),
+      ).find(
+        (element) =>
+          element.children.length === 0 &&
+          element.textContent?.trim() === 'Current session row',
+      );
+      expect(title).toBeDefined();
+      act(() => title!.click());
+      expect(onSelectCurrentSession).not.toHaveBeenCalled();
+      expect(guarded).toHaveLength(1);
+
+      act(() => continueGuardedNavigation(guarded[0]!));
+      expect(onSelectCurrentSession).toHaveBeenCalledOnce();
+    } finally {
+      unregister();
+      mocks.connection.sessionId = previousSessionId;
+      mocks.active.sessions = previousSessions;
+      mocks.active.data = previousData;
     }
   });
 });

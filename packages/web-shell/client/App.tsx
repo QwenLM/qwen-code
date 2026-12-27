@@ -11963,9 +11963,11 @@ export function App({
     }
   }, [activePanel]);
   const closePanel = useCallback(() => {
-    pendingCustomPanelRef.current = null;
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
+    runNavigationWithGuard(() => {
+      pendingCustomPanelRef.current = null;
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+    });
   }, []);
   useEffect(() => {
     setModelDialogMode((mode) => (mode === 'main' ? mode : null));
@@ -12219,13 +12221,18 @@ export function App({
     workspaceArtifactLibraryAvailable,
   ]);
   const returnToChat = useCallback(() => {
-    if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
-      if (pendingCustomPanelRef.current) closePanel();
-      navigationRef.current.returnToChat();
-    } else {
-      closePanel();
-      showChat();
-    }
+    runNavigationWithGuard(() => {
+      if (
+        navigationRef.current &&
+        navigationRef.current.route.page !== 'chat'
+      ) {
+        if (pendingCustomPanelRef.current) closePanel();
+        navigationRef.current.returnToChat();
+      } else {
+        closePanel();
+        showChat();
+      }
+    });
   }, [closePanel, showChat]);
   const sidebarRailEnabled =
     sidebarOptions.enabled &&
@@ -12511,11 +12518,13 @@ export function App({
   }, [navigation, visibleNavigationPage, workspaceCapabilitiesReady]);
   const openSessionDrawer = useCallback(() => {
     if (!sidebarOptions.enabled) return;
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    showChat();
-    setForceMobileDrawer(true);
-    setMobileDrawerOpen(true);
+    runNavigationWithGuard(() => {
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      showChat();
+      setForceMobileDrawer(true);
+      setMobileDrawerOpen(true);
+    });
   }, [showChat, sidebarOptions.enabled]);
   // Memoized per-id split classification. A merged re-open during a pending
   // window must not re-fetch ids already classified (in flight or settled);
@@ -22001,11 +22010,15 @@ export function App({
   const openCockpit = useCallback((): boolean => {
     if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
-    if (!cockpitViewRequested()) updateCockpitLocation(true);
-    setActivePanel(null);
-    closeTasksPanel();
-    setMainView('cockpit');
-    return true;
+    let opened = false;
+    runNavigationWithGuard(() => {
+      if (!cockpitViewRequested()) updateCockpitLocation(true);
+      setActivePanel(null);
+      closeTasksPanel();
+      setMainView('cockpit');
+      opened = true;
+    });
+    return opened;
   }, [
     approvalOverlayActive,
     closeTasksPanel,

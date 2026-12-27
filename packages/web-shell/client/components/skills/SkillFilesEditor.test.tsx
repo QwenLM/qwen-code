@@ -661,4 +661,326 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
     expect(document.body.textContent).toContain('~ SKILL.md');
     expect(document.body.textContent).toContain('- old.md');
   });
+
+  it('shows refresh failures and the up-to-date state', async () => {
+    const source = {
+      type: 'github' as const,
+      url: 'https://github.com/org/repo/blob/main/skills/remote/SKILL.md',
+      installedAt: '2026-12-20T00:00:00.000Z',
+    };
+    const onRefresh = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce({
+        skillName: 'remote-skill',
+        scope: 'workspace',
+        source,
+        changes: {
+          added: [],
+          updated: [],
+          removed: [],
+          unchanged: 3,
+        },
+      } satisfies DaemonSkillSourceRefreshResult);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillRefreshDialog
+            open
+            onOpenChange={vi.fn()}
+            skillName="remote-skill"
+            source={source}
+            hasUnsavedChanges={false}
+            onRefresh={onRefresh}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    await act(async () => {
+      findButton('Refresh now')!.click();
+    });
+    await flush();
+    expect(document.body.textContent).toContain('network down');
+
+    await act(async () => {
+      findButton('Refresh now')!.click();
+    });
+    await flush();
+    expect(document.body.textContent).toContain(
+      'Already up to date. No files changed.',
+    );
+  });
+
+  it('validates name/description bounds, clears errors on field changes, and maps server description errors', async () => {
+    const onCreate = vi.fn().mockRejectedValue({
+      body: { code: 'invalid_skill_description', error: 'invalid' },
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillCreateDialog open onOpenChange={vi.fn()} onCreate={onCreate} />
+        </I18nProvider>,
+      );
+    });
+
+    const inputs = document.body.querySelectorAll('input');
+    expect(inputs[0]!.getAttribute('maxlength')).toBe('256');
+    expect(inputs[1]!.getAttribute('maxlength')).toBe('1024');
+    const submit = findButton('Create skill')!;
+    await act(async () => {
+      submit.click();
+    });
+    expect(document.body.textContent).toContain('Enter the skill name.');
+
+    const body = document.body.querySelector('textarea')!;
+    await act(async () => {
+      setInputValue(body, 'Instructions');
+    });
+    expect(document.body.textContent).not.toContain('Enter the skill name.');
+
+    await act(async () => {
+      submit.click();
+    });
+    expect(document.body.textContent).toContain('Enter the skill name.');
+    const scopeTrigger =
+      document.body.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+    await act(async () => {
+      scopeTrigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const globalOption = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((option) => option.textContent?.trim() === 'Global');
+    expect(globalOption).toBeDefined();
+    await act(async () => {
+      globalOption!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(document.body.textContent).not.toContain('Enter the skill name.');
+
+    await act(async () => {
+      setInputValue(inputs[0]!, 'a'.repeat(300));
+      setInputValue(inputs[1]!, 'Valid description');
+      submit.click();
+    });
+    expect(document.body.textContent).toContain('at most 256');
+    expect(onCreate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      setInputValue(inputs[0]!, 'valid-name');
+      submit.click();
+    });
+    await flush();
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'valid-name', scope: 'global' }),
+    );
+    expect(document.body.textContent).toContain('1 to 1024');
+  });
+});
+
+describe('SkillFilesEditor review regressions', () => {
+  it('preserves the draft when opening a new file and when create fails after discard', async () => {
+    const listFiles = vi.fn().mockResolvedValue({
+      skillName: 'demo-skill',
+      level: 'project',
+      scope: 'workspace',
+      writable: true,
+      files: [{ path: 'SKILL.md', size: 20 }],
+    } satisfies DaemonSkillFilesResult);
+    const readFile = vi.fn().mockResolvedValue({
+      skillName: 'demo-skill',
+      path: 'SKILL.md',
+      content: 'original',
+      size: 8,
+      writable: true,
+    });
+    const writeFile = vi.fn().mockRejectedValue({
+      body: { code: 'skill_file_exists', error: 'exists' },
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillFilesEditor
+            skill={writableSkill}
+            refreshNonce={0}
+            listFiles={listFiles}
+            readFile={readFile}
+            writeFile={writeFile}
+            deleteFile={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="skill-file-editor-textarea"]',
+    )!;
+    await act(async () => {
+      setInputValue(textarea, 'my local draft');
+      findButton('New file', container)!.click();
+    });
+    expect(document.body.textContent).not.toContain('Discard unsaved changes?');
+    expect(textarea.value).toBe('my local draft');
+    await act(async () => {
+      setInputValue(
+        container.querySelector<HTMLInputElement>(
+          'input[aria-label="New file"]',
+        )!,
+        'notes.md',
+      );
+      findButton('Add', container)!.click();
+    });
+    expect(document.body.textContent).toContain('Discard unsaved changes?');
+    const discard = Array.from(document.body.querySelectorAll('button'))
+      .filter((button) => button.textContent?.trim() === 'Discard changes')
+      .at(-1)!;
+    await act(async () => {
+      discard.click();
+    });
+    await flush();
+    expect(writeFile).toHaveBeenCalledWith('demo-skill', {
+      scope: 'workspace',
+      path: 'notes.md',
+      content: '',
+      createOnly: true,
+    });
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="skill-file-editor-textarea"]',
+      )!.value,
+    ).toBe('my local draft');
+  });
+
+  it('shows list and file read errors with retry controls instead of an empty state', async () => {
+    const listFiles = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('list failed'))
+      .mockResolvedValueOnce({
+        skillName: 'demo-skill',
+        level: 'project',
+        scope: 'workspace',
+        writable: true,
+        files: [{ path: 'SKILL.md', size: 20 }],
+      } satisfies DaemonSkillFilesResult);
+    const readFile = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('read failed'))
+      .mockResolvedValueOnce({
+        skillName: 'demo-skill',
+        path: 'SKILL.md',
+        content: '# Recovered\n',
+        size: 12,
+        writable: true,
+      });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillFilesEditor
+            skill={writableSkill}
+            refreshNonce={0}
+            listFiles={listFiles}
+            readFile={readFile}
+            writeFile={vi.fn()}
+            deleteFile={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(container.textContent).toContain('list failed');
+    expect(container.textContent).not.toContain(
+      'No files found in this skill directory.',
+    );
+    await act(async () => {
+      findButton('Try again', container)!.click();
+    });
+    await flush();
+    expect(listFiles).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('read failed');
+    expect(container.querySelector('[role="tree"]')).not.toBeNull();
+    await act(async () => {
+      findButton('Try again', container)!.click();
+    });
+    await flush();
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="skill-file-editor-textarea"]',
+      )!.value,
+    ).toBe('# Recovered\n');
+  });
+
+  it('exposes an ARIA tree with keyboard navigation and touch-visible delete controls', async () => {
+    const listFiles = vi.fn().mockResolvedValue({
+      skillName: 'demo-skill',
+      level: 'project',
+      scope: 'workspace',
+      writable: true,
+      files: [
+        { path: 'SKILL.md', size: 20 },
+        { path: 'references/guide.md', size: 8 },
+      ],
+    } satisfies DaemonSkillFilesResult);
+    const readFile = vi
+      .fn()
+      .mockImplementation(async (_name: string, filePath: string) => ({
+        skillName: 'demo-skill',
+        path: filePath,
+        content: filePath === 'SKILL.md' ? 'manifest' : '# Guide\n',
+        size: 8,
+        writable: true,
+      }));
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillFilesEditor
+            skill={writableSkill}
+            refreshNonce={0}
+            listFiles={listFiles}
+            readFile={readFile}
+            writeFile={vi.fn()}
+            deleteFile={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    const tree = container.querySelector<HTMLElement>('[role="tree"]')!;
+    const items = Array.from(
+      tree.querySelectorAll<HTMLElement>('[role="treeitem"]'),
+    );
+    expect(items).toHaveLength(3);
+    expect(items[1]?.getAttribute('aria-expanded')).toBe('true');
+    expect(items[2]?.getAttribute('aria-level')).toBe('2');
+
+    const deleteButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Delete file: references/guide.md"]',
+    )!;
+    expect(deleteButton).not.toBeNull();
+    expect(deleteButton.className).toContain(
+      '[@media(hover:none),(pointer:coarse)]:opacity-100',
+    );
+    expect(deleteButton.className).toContain('max-md:size-9');
+
+    await act(async () => {
+      items[0]!.focus();
+      items[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+      );
+    });
+    expect(document.activeElement).toBe(items[1]);
+    await act(async () => {
+      items[1]!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+      );
+    });
+    const collapsedItems =
+      tree.querySelectorAll<HTMLElement>('[role="treeitem"]');
+    expect(collapsedItems).toHaveLength(2);
+    expect(collapsedItems[1]?.getAttribute('aria-expanded')).toBe('false');
+  });
 });

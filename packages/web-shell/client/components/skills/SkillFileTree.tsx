@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -90,6 +90,20 @@ function collectDirectoryPaths(nodes: readonly SkillTreeNode[]): string[] {
   return dirs;
 }
 
+function collectVisiblePaths(
+  nodes: readonly SkillTreeNode[],
+  collapsedDirs: ReadonlySet<string>,
+  paths: string[] = [],
+): string[] {
+  for (const node of nodes) {
+    paths.push(node.path);
+    if (node.type === 'dir' && !collapsedDirs.has(node.path)) {
+      collectVisiblePaths(node.children, collapsedDirs, paths);
+    }
+  }
+  return paths;
+}
+
 function pickFileIcon(fileName: string) {
   const lower = fileName.toLowerCase();
   if (lower.endsWith('.md') || lower.endsWith('.txt')) {
@@ -134,6 +148,8 @@ export function SkillFileTree({
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(
     () => new Set(),
   );
+  const [focusedPath, setFocusedPath] = useState<string | null>(null);
+  const treeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const validDirs = new Set(collectDirectoryPaths(tree));
@@ -146,6 +162,52 @@ export function SkillFileTree({
       return next.size === prev.size ? prev : next;
     });
   }, [tree]);
+
+  const visiblePaths = useMemo(
+    () => collectVisiblePaths(tree, collapsedDirs),
+    [tree, collapsedDirs],
+  );
+  const tabbablePath =
+    focusedPath && visiblePaths.includes(focusedPath)
+      ? focusedPath
+      : selectedPath && visiblePaths.includes(selectedPath)
+        ? selectedPath
+        : (visiblePaths[0] ?? null);
+
+  function handleTreeKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
+    const target = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+      '[role="treeitem"]',
+    );
+    if (!target) return;
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>('[role="treeitem"]'),
+    );
+    const index = items.indexOf(target);
+    if (index < 0) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[Math.min(index + 1, items.length - 1)]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[Math.max(index - 1, 0)]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (event.key === 'ArrowRight') {
+      if (target.getAttribute('aria-expanded') === 'false') {
+        event.preventDefault();
+        target.click();
+      }
+    } else if (event.key === 'ArrowLeft') {
+      if (target.getAttribute('aria-expanded') === 'true') {
+        event.preventDefault();
+        target.click();
+      }
+    }
+  }
 
   function toggleDir(dirPath: string): void {
     setCollapsedDirs((prev) => {
@@ -162,12 +224,17 @@ export function SkillFileTree({
     if (node.type === 'dir') {
       const collapsed = collapsedDirs.has(node.path);
       return (
-        <div key={`dir:${node.path}`}>
+        <div key={`dir:${node.path}`} role="none">
           <button
             type="button"
+            role="treeitem"
+            aria-level={depth + 1}
+            aria-expanded={!collapsed}
+            data-skill-tree-path={node.path}
+            tabIndex={tabbablePath === node.path ? 0 : -1}
             className="flex w-full items-center gap-1.5 rounded-md py-1.5 pr-2 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
             style={{ paddingLeft }}
-            aria-expanded={!collapsed}
+            onFocus={() => setFocusedPath(node.path)}
             onClick={() => toggleDir(node.path)}
           >
             {collapsed ? (
@@ -183,7 +250,7 @@ export function SkillFileTree({
             <span className="min-w-0 flex-1 truncate">{node.name}</span>
           </button>
           {!collapsed ? (
-            <div>
+            <div role="group">
               {node.children.map((child) => renderNode(child, depth + 1))}
             </div>
           ) : null}
@@ -200,6 +267,7 @@ export function SkillFileTree({
     return (
       <div
         key={`file:${node.path}`}
+        role="none"
         className={cn(
           'group flex items-center gap-1 rounded-md pr-1 transition-colors',
           isSelected
@@ -209,10 +277,16 @@ export function SkillFileTree({
       >
         <button
           type="button"
+          role="treeitem"
+          aria-level={depth + 1}
+          aria-selected={isSelected}
+          tabIndex={tabbablePath === node.path ? 0 : -1}
           className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left text-xs focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
           style={{ paddingLeft: paddingLeft + 14 }}
           aria-current={isSelected ? 'true' : undefined}
           data-skill-file-path={node.path}
+          data-skill-tree-path={node.path}
+          onFocus={() => setFocusedPath(node.path)}
           onClick={() => onSelect(node.path)}
         >
           <Icon className="size-3.5 shrink-0" />
@@ -236,7 +310,7 @@ export function SkillFileTree({
             type="button"
             aria-label={`${t('skills.files.deleteFile')}: ${node.path}`}
             title={t('skills.files.deleteFile')}
-            className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none group-hover:opacity-100"
+            className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none group-hover:opacity-100 [@media(hover:none),(pointer:coarse)]:opacity-100 max-md:size-9"
             onClick={(event) => {
               event.stopPropagation();
               onRequestDelete?.(node.path);
@@ -251,9 +325,11 @@ export function SkillFileTree({
 
   return (
     <div
+      ref={treeRef}
       className="flex flex-col gap-0.5"
       role="tree"
       aria-label={t('skills.files.title')}
+      onKeyDown={handleTreeKeyDown}
     >
       {tree.map((node) => renderNode(node, 0))}
     </div>

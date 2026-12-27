@@ -547,16 +547,20 @@ export function SessionSearchDialog({
 
   const select = useCallback(
     (entry: SearchEntry) => {
-      onClose();
-      runNavigationWithGuard(() => onSelect(entry));
+      runNavigationWithGuard(() => {
+        onClose();
+        onSelect(entry);
+      });
     },
     [onClose, onSelect],
   );
 
   const selectManaged = useCallback(
     (candidate: ManagedSidebarSearchCandidate) => {
-      onClose();
-      runNavigationWithGuard(() => candidate.onSelect());
+      runNavigationWithGuard(() => {
+        onClose();
+        candidate.onSelect();
+      });
     },
     [onClose],
   );
@@ -565,28 +569,30 @@ export function SessionSearchDialog({
     (item: LocalPaletteItem, forceExecute = false) => {
       if (item.kind === 'action') {
         if (item.disabled) return;
-        recordUsage(item.id);
-        onClose();
-        runNavigationWithGuard(item.run);
+        runNavigationWithGuard(() => {
+          recordUsage(item.id);
+          onClose();
+          item.run();
+        });
         return;
       }
       if (item.kind === 'setting') {
-        recordUsage(item.id);
-        if (commandPalette?.onOpenSettingTarget) {
-          suppressRestoreFocusRef.current = true;
-        }
-        onClose();
         runNavigationWithGuard(() => {
+          recordUsage(item.id);
+          if (commandPalette?.onOpenSettingTarget) {
+            suppressRestoreFocusRef.current = true;
+          }
+          onClose();
           commandPalette?.onOpenSettingTarget?.(item.target);
         });
         return;
       }
-      recordUsage(item.id);
-      if (commandPalette?.onRunCommand) {
-        suppressRestoreFocusRef.current = true;
-      }
-      onClose();
       runNavigationWithGuard(() => {
+        recordUsage(item.id);
+        if (commandPalette?.onRunCommand) {
+          suppressRestoreFocusRef.current = true;
+        }
+        onClose();
         commandPalette?.onRunCommand?.(
           item.command,
           forceExecute || item.autoExecute ? 'execute' : 'insert',

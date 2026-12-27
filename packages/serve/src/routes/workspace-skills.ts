@@ -540,19 +540,6 @@ export function registerWorkspaceSkillsRoutes(
       deps.invalidateSkillsConfigStatus(entry.workspaceCwd);
     }
   };
-  app.get(
-    '/workspace/config/skills/install-attempts/:attemptId',
-    async (req, res) => {
-      await sendArchiveAttempt(
-        req,
-        res,
-        'global',
-        deps,
-        deps.workspaceRegistry?.primaryEntry,
-        deps.workspaceRegistry ? undefined : deps.workspaceRuntime,
-      );
-    },
-  );
   registerWorkspaceSkillFilesRoutes(app, {
     mutate: deps.mutate,
     safeBody: deps.safeBody,
@@ -572,6 +559,19 @@ export function registerWorkspaceSkillsRoutes(
     invalidateGlobalConfigStatus,
     installSkillConfig: deps.installSkillConfig,
   });
+  app.get(
+    '/workspace/config/skills/install-attempts/:attemptId',
+    async (req, res) => {
+      await sendArchiveAttempt(
+        req,
+        res,
+        'global',
+        deps,
+        deps.workspaceRegistry?.primaryEntry,
+        deps.workspaceRegistry ? undefined : deps.workspaceRuntime,
+      );
+    },
+  );
   app.put(
     '/skills/activation',
     deps.mutate({ strict: true }),
@@ -989,18 +989,6 @@ export function registerWorkspaceQualifiedSkillsRoutes(
     | 'getWorkspaceTrustPolicySnapshot'
   > & { workspaceRegistry: WorkspaceRegistry },
 ): void {
-  app.get(
-    '/workspaces/:workspace/config/skills/install-attempts/:attemptId',
-    async (req, res) => {
-      const entry = resolveWorkspaceEntryFromParam(
-        deps.workspaceRegistry,
-        req,
-        res,
-      );
-      if (!entry) return;
-      await sendArchiveAttempt(req, res, 'workspace', deps, entry, undefined);
-    },
-  );
   registerWorkspaceQualifiedSkillFilesRoutes(app, {
     mutate: deps.mutate,
     safeBody: deps.safeBody,
@@ -1017,6 +1005,18 @@ export function registerWorkspaceQualifiedSkillsRoutes(
     workspaceRegistry: deps.workspaceRegistry,
     invalidateSkillsConfigStatus: deps.invalidateSkillsConfigStatus,
   });
+  app.get(
+    '/workspaces/:workspace/config/skills/install-attempts/:attemptId',
+    async (req, res) => {
+      const entry = resolveWorkspaceEntryFromParam(
+        deps.workspaceRegistry,
+        req,
+        res,
+      );
+      if (!entry) return;
+      await sendArchiveAttempt(req, res, 'workspace', deps, entry, undefined);
+    },
+  );
   const invalidateConfigStatus = (
     runtime: WorkspaceRuntime,
     scope: WorkspaceSkillScope = 'workspace',

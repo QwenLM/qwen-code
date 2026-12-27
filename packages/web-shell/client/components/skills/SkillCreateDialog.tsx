@@ -35,6 +35,8 @@ import { Spinner } from '../ui/spinner';
 import { Textarea } from '../ui/textarea';
 
 const VALID_SKILL_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const MAX_SKILL_NAME_LENGTH = 256;
+const MAX_SKILL_DESCRIPTION_LENGTH = 1024;
 
 function createErrorMessage(
   error: unknown,
@@ -54,6 +56,9 @@ function createErrorMessage(
   }
   if (code === 'invalid_skill_name') {
     return t('skills.install.error.invalidName');
+  }
+  if (code === 'invalid_skill_description') {
+    return t('skills.create.error.invalidDescription');
   }
   if (code === 'untrusted_workspace') {
     return t('skills.install.error.untrusted');
@@ -108,8 +113,16 @@ export function SkillCreateDialog({
       setError(t('skills.install.error.invalidName'));
       return;
     }
+    if (trimmedName.length > MAX_SKILL_NAME_LENGTH) {
+      setError(t('skills.create.error.nameTooLong'));
+      return;
+    }
     if (!trimmedDescription) {
       setError(t('skills.create.error.descriptionRequired'));
+      return;
+    }
+    if (trimmedDescription.length > MAX_SKILL_DESCRIPTION_LENGTH) {
+      setError(t('skills.create.error.invalidDescription'));
       return;
     }
 
@@ -152,7 +165,10 @@ export function SkillCreateDialog({
               <span className="font-medium">{t('skills.install.scope')}</span>
               <Select
                 value={scope}
-                onValueChange={(value) => setScope(value as DaemonSkillScope)}
+                onValueChange={(value) => {
+                  setScope(value as DaemonSkillScope);
+                  setError(null);
+                }}
                 disabled={submitting}
               >
                 <SelectTrigger>
@@ -173,6 +189,7 @@ export function SkillCreateDialog({
               <span className="font-medium">{t('skills.create.name')}</span>
               <Input
                 value={name}
+                maxLength={MAX_SKILL_NAME_LENGTH}
                 onChange={(event) => {
                   setName(event.target.value);
                   setError(null);
@@ -189,6 +206,7 @@ export function SkillCreateDialog({
               </span>
               <Input
                 value={description}
+                maxLength={MAX_SKILL_DESCRIPTION_LENGTH}
                 onChange={(event) => {
                   setDescription(event.target.value);
                   setError(null);
@@ -204,7 +222,10 @@ export function SkillCreateDialog({
               </span>
               <Textarea
                 value={body}
-                onChange={(event) => setBody(event.target.value)}
+                onChange={(event) => {
+                  setBody(event.target.value);
+                  setError(null);
+                }}
                 placeholder={t('skills.create.bodyPlaceholder')}
                 rows={4}
                 disabled={submitting}

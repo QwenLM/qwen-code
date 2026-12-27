@@ -207,8 +207,23 @@ describe('navigation ownership', () => {
     expect(push).not.toHaveBeenCalled();
     expect(target.sessionId).toBe('a');
   });
-  it('guards browser history popstate navigation while an unsaved guard is active', () => {
+  it('guards browser history popstate navigation while an unsaved guard is active', async () => {
+    const traverseBack = async () => {
+      const seen = new Promise<void>((resolve) => {
+        window.addEventListener('popstate', () => resolve(), { once: true });
+      });
+      window.history.back();
+      await seen;
+      await Promise.resolve();
+    };
+    window.history.pushState({ marker: 'before' }, '', '/agentic-code/goals');
+    window.history.pushState(
+      { marker: 'session' },
+      '',
+      '/agentic-code/session/p',
+    );
     render();
+    expect(window.location.pathname).toBe('/agentic-code/session/p');
     act(() => controller!.openPage('plugins'));
     expect(window.location.pathname).toBe('/agentic-code/plugins');
     expect(controller!.route.page).toBe('plugins');
@@ -217,15 +232,29 @@ describe('navigation ownership', () => {
       guarded.push(proceed);
     });
     try {
-      window.history.replaceState(null, '', '/agentic-code');
-      act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+      await act(async () => {
+        await traverseBack();
+      });
       expect(window.location.pathname).toBe('/agentic-code/plugins');
       expect(controller!.route.page).toBe('plugins');
       expect(guarded).toHaveLength(1);
 
-      act(() => continueGuardedNavigation(guarded[0]!));
-      expect(window.location.pathname).toBe('/agentic-code');
+      await act(async () => {
+        const replayed = new Promise<void>((resolve) => {
+          window.addEventListener('popstate', () => resolve(), { once: true });
+        });
+        continueGuardedNavigation(guarded[0]!);
+        await replayed;
+        await Promise.resolve();
+      });
+      expect(window.location.pathname).toBe('/agentic-code/session/p');
       expect(controller!.route.page).toBe('chat');
+
+      unregister();
+      await act(async () => {
+        await traverseBack();
+      });
+      expect(window.location.pathname).toBe('/agentic-code/goals');
     } finally {
       unregister();
     }

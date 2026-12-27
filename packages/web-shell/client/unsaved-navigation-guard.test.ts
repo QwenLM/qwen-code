@@ -57,4 +57,18 @@ describe('unsaved navigation guard', () => {
       unregister();
     }
   });
+
+  it('rejects with an AbortError and skips the action when the guard cancels', async () => {
+    const proceed = vi.fn();
+    const unregister = registerUnsavedNavigationGuard((_callback, cancel) => {
+      cancel();
+    });
+    try {
+      const pending = runNavigationWithGuardAsync(proceed);
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(proceed).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
 });

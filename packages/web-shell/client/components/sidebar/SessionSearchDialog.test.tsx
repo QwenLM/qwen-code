@@ -519,11 +519,14 @@ it('defers palette action activation while a navigation guard is active', async 
     await key('Enter');
     expect(guarded).toHaveLength(1);
     expect(onOpenScheduledTasks).not.toHaveBeenCalled();
+    expect(portal.querySelector('input')?.value).toBe('Scheduled');
+    expect(portal.querySelector('[role="option"]')).not.toBeNull();
 
     await act(async () => {
       continueGuardedNavigation(guarded[0]!);
     });
     expect(onOpenScheduledTasks).toHaveBeenCalledOnce();
+    expect(portal.querySelector('input')).toBeNull();
   } finally {
     unregister();
   }

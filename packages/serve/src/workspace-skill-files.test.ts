@@ -89,6 +89,9 @@ describe('workspace-skill-files', () => {
 
     const manifest = await fs.readFile(created.installedPath!, 'utf8');
     expect(manifest).toContain('name: "review-bot"');
+    expect(manifest).toContain(
+      'description: "Reviews PRs: handles \\"quotes\\" and #hashes"',
+    );
     expect(manifest).toContain('Follow the checklist carefully.');
 
     const numericName = await createWorkspaceSkill(workspace, {

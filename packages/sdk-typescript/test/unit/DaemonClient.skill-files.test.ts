@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AcpHttpTransport } from '../../src/daemon/AcpHttpTransport.js';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+import { createDaemonSkillFilesClient } from '../../src/daemon/skill-files.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -150,4 +151,33 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
       expect(restFetch.mock.calls[5]?.[1]?.method).toBe('POST');
     },
   );
+
+  it('uses a 130s timeout for source refresh and honors caller overrides', async () => {
+    const request = vi.fn().mockResolvedValue({});
+    const filesClient = createDaemonSkillFilesClient(
+      request,
+      '/workspace/config/skills',
+    );
+
+    await filesClient.refreshFromSource('my-skill', 'global');
+    expect(request).toHaveBeenLastCalledWith(
+      '/workspace/config/skills/my-skill/refresh-source',
+      'POST /workspace/config/skills/:name/refresh-source',
+      {
+        method: 'POST',
+        body: { scope: 'global' },
+        mode: 'rest',
+        timeoutMs: 130_000,
+      },
+    );
+
+    await filesClient.refreshFromSource('my-skill', 'global', {
+      timeoutMs: 5_000,
+    });
+    expect(request).toHaveBeenLastCalledWith(
+      '/workspace/config/skills/my-skill/refresh-source',
+      'POST /workspace/config/skills/:name/refresh-source',
+      expect.objectContaining({ timeoutMs: 5_000 }),
+    );
+  });
 });

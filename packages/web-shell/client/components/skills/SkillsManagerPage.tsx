@@ -115,7 +115,7 @@ type LeaveAction = 'list' | 'close' | 'embedded-back' | 'run';
 
 type PendingLeaveAction =
   | { type: 'internal'; action: LeaveAction }
-  | { type: 'external'; proceed: () => void };
+  | { type: 'external'; proceed: () => void; cancel: () => void };
 
 function skillLevelLabel(
   skill: DaemonWorkspaceSkillStatus,
@@ -255,6 +255,14 @@ export function SkillsManagerPage({
   } | null>(null);
   const [pendingLeaveAction, setPendingLeaveAction] =
     useState<PendingLeaveAction | null>(null);
+  const pendingLeaveActionRef = useRef<PendingLeaveAction | null>(null);
+  const updatePendingLeaveAction = useCallback(
+    (next: PendingLeaveAction | null) => {
+      pendingLeaveActionRef.current = next;
+      setPendingLeaveAction(next);
+    },
+    [],
+  );
   const pendingCreatedSkillRef = useRef<{
     name: string;
     level: 'project' | 'user';
@@ -471,7 +479,13 @@ export function SkillsManagerPage({
     setSkillSourceInfo((prev) =>
       prev ? { ...prev, source: result.source } : prev,
     );
-    setEditorRefreshNonce((value) => value + 1);
+    const changeCount =
+      result.changes.added.length +
+      result.changes.updated.length +
+      result.changes.removed.length;
+    if (changeCount > 0) {
+      setEditorRefreshNonce((value) => value + 1);
+    }
     void reloadConfig().catch(() => undefined);
     return result;
   }
@@ -528,9 +542,8 @@ export function SkillsManagerPage({
   }
 
   function requestNavigation(action: LeaveAction): void {
-    if (selectedSkill && editorBusy) return;
     if (selectedSkill && editorDirty) {
-      setPendingLeaveAction({ type: 'internal', action });
+      updatePendingLeaveAction({ type: 'internal', action });
       return;
     }
     executeNavigation(action);
@@ -538,27 +551,39 @@ export function SkillsManagerPage({
 
   function executeNavigation(action: LeaveAction): void {
     setEditorDirty(false);
-    if (action === 'list') {
-      returnToList();
-      embedded?.onDetailChange(false);
-    } else if (action === 'close') {
-      onClose();
-    } else if (action === 'embedded-back') {
-      embedded?.onBack?.();
-    } else if (action === 'run' && selectedSkill) {
-      onUseSkill(selectedSkill.name);
-    }
+    continueGuardedNavigation(() => {
+      if (action === 'list') {
+        returnToList();
+        embedded?.onDetailChange(false);
+      } else if (action === 'close') {
+        onClose();
+      } else if (action === 'embedded-back') {
+        embedded?.onBack?.();
+      } else if (action === 'run' && selectedSkill) {
+        onUseSkill(selectedSkill.name);
+      }
+    });
   }
 
   useLayoutEffect(() => {
-    if (!selectedSkill || (!editorDirty && !editorBusy)) return;
-    return registerUnsavedNavigationGuard((proceed) => {
-      if (editorBusy) return;
-      setPendingLeaveAction(
-        (current) => current ?? { type: 'external', proceed },
-      );
+    if (!selectedSkill || !editorDirty) return;
+    return registerUnsavedNavigationGuard((proceed, cancel) => {
+      if (pendingLeaveActionRef.current) {
+        cancel();
+        return;
+      }
+      updatePendingLeaveAction({ type: 'external', proceed, cancel });
     });
-  }, [selectedSkill, editorDirty, editorBusy]);
+  }, [selectedSkill, editorDirty, updatePendingLeaveAction]);
+
+  useEffect(
+    () => () => {
+      const pending = pendingLeaveActionRef.current;
+      pendingLeaveActionRef.current = null;
+      if (pending?.type === 'external') pending.cancel();
+    },
+    [],
+  );
 
   const toggleNotice =
     notice && (!selectedSkill || notice.skillName === selectedSkill.name) ? (
@@ -842,7 +867,10 @@ export function SkillsManagerPage({
           <AlertDialog
             open={pendingLeaveAction !== null}
             onOpenChange={(open) => {
-              if (!open) setPendingLeaveAction(null);
+              if (open) return;
+              const pending = pendingLeaveActionRef.current;
+              updatePendingLeaveAction(null);
+              if (pending?.type === 'external') pending.cancel();
             }}
           >
             <AlertDialogContent>
@@ -861,8 +889,8 @@ export function SkillsManagerPage({
                 <AlertDialogAction
                   variant="destructive"
                   onClick={() => {
-                    const pending = pendingLeaveAction;
-                    setPendingLeaveAction(null);
+                    const pending = pendingLeaveActionRef.current;
+                    updatePendingLeaveAction(null);
                     if (!pending) return;
                     if (pending.type === 'external') {
                       continueGuardedNavigation(pending.proceed);

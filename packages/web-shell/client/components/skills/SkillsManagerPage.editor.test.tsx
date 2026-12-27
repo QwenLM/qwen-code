@@ -11,7 +11,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonWorkspaceSkillStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonCapabilities } from '@qwen-code/sdk/daemon';
-import { runNavigationWithGuard } from '../../unsaved-navigation-guard';
+import {
+  runNavigationWithGuard,
+  runNavigationWithGuardAsync,
+} from '../../unsaved-navigation-guard';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -402,5 +405,192 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       findButton('Discard changes')!.click();
     });
     expect(proceed).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a pending async guarded action when the user keeps editing', async () => {
+    skillsState.current.listFiles.mockResolvedValue({
+      skillName: 'gh-skill',
+      level: 'project',
+      scope: 'workspace',
+      writable: true,
+      files: [{ path: 'SKILL.md', size: 30 }],
+    });
+    skillsState.current.readFile.mockResolvedValue({
+      skillName: 'gh-skill',
+      path: 'SKILL.md',
+      content: '---\nname: gh-skill\ndescription: From GitHub\n---\n',
+      size: 40,
+      writable: true,
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
+    });
+    await flush();
+    const editor = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="skill-file-editor-textarea"]',
+    )!;
+    await act(async () => {
+      setInputValue(editor, `${editor.value}\nunsaved async change`);
+    });
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = runNavigationWithGuardAsync(async () => 'continued').catch(
+        (error) => error,
+      );
+    });
+    expect(document.body.textContent).toContain('Discard unsaved changes?');
+    await act(async () => {
+      findButton('Keep editing')!.click();
+    });
+    const cancelled = await pending;
+    expect(cancelled).toMatchObject({ name: 'AbortError' });
+    expect(editor.value).toContain('unsaved async change');
+  });
+
+  it('does not intercept navigation while adding a file with a clean buffer', async () => {
+    skillsState.current.listFiles.mockResolvedValue({
+      skillName: 'gh-skill',
+      level: 'project',
+      scope: 'workspace',
+      writable: true,
+      files: [{ path: 'SKILL.md', size: 30 }],
+    });
+    skillsState.current.readFile.mockResolvedValue({
+      skillName: 'gh-skill',
+      path: 'SKILL.md',
+      content: '---\nname: gh-skill\ndescription: From GitHub\n---\n',
+      size: 40,
+      writable: true,
+    });
+    let resolveWrite!: (value: {
+      skillName: string;
+      scope: 'workspace';
+      path: string;
+      size: number;
+      created: boolean;
+    }) => void;
+    skillsState.current.writeFile.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveWrite = resolve;
+        }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
+    });
+    await flush();
+    await act(async () => {
+      findButton('New file', container)!.click();
+    });
+    await act(async () => {
+      setInputValue(
+        container.querySelector<HTMLInputElement>(
+          'input[aria-label="New file"]',
+        )!,
+        'notes.md',
+      );
+      findButton('Add', container)!.click();
+    });
+    expect(skillsState.current.writeFile).toHaveBeenCalled();
+    const proceed = vi.fn();
+    await act(async () => {
+      expect(runNavigationWithGuard(proceed)).toBe(false);
+    });
+    expect(proceed).toHaveBeenCalledOnce();
+    expect(document.body.textContent).not.toContain('Discard unsaved changes?');
+    await act(async () => {
+      resolveWrite({
+        skillName: 'gh-skill',
+        scope: 'workspace',
+        path: 'notes.md',
+        size: 0,
+        created: true,
+      });
+    });
+    await flush();
+  });
+
+  it('keeps the dirty draft when a source refresh makes no changes', async () => {
+    skillsState.current.listFiles.mockResolvedValue({
+      skillName: 'gh-skill',
+      level: 'project',
+      scope: 'workspace',
+      writable: true,
+      files: [{ path: 'SKILL.md', size: 30 }],
+      source: {
+        type: 'github',
+        url: 'https://raw.githubusercontent.com/o/r/main/SKILL.md',
+        installedAt: '2026-12-21T00:00:00.000Z',
+      },
+    });
+    skillsState.current.readFile.mockResolvedValue({
+      skillName: 'gh-skill',
+      path: 'SKILL.md',
+      content: '---\nname: gh-skill\ndescription: From GitHub\n---\n',
+      size: 40,
+      writable: true,
+    });
+    skillsState.current.refreshFromSource.mockResolvedValue({
+      skillName: 'gh-skill',
+      scope: 'workspace',
+      source: {
+        type: 'github',
+        url: 'https://raw.githubusercontent.com/o/r/main/SKILL.md',
+        installedAt: '2026-12-21T00:00:00.000Z',
+        refreshedAt: '2026-12-27T00:00:00.000Z',
+      },
+      changes: { added: [], updated: [], removed: [], unchanged: 1 },
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
+    });
+    await flush();
+    const editor = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="skill-file-editor-textarea"]',
+    )!;
+    await act(async () => {
+      setInputValue(editor, `${editor.value}\nlocal draft`);
+    });
+    await act(async () => {
+      findButton('Refresh from source', container)!.click();
+    });
+    await act(async () => {
+      findButton('Refresh now')!.click();
+    });
+    await flush();
+    expect(document.body.textContent).toContain(
+      'Already up to date. No files changed.',
+    );
+    await act(async () => {
+      findButton('Done')!.click();
+    });
+    await flush();
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="skill-file-editor-textarea"]',
+      )!.value,
+    ).toContain('local draft');
+    expect(skillsState.current.listFiles).toHaveBeenCalledTimes(1);
   });
 });

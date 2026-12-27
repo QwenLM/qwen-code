@@ -1184,12 +1184,14 @@ export function WebShellSidebar({
     open: (() => void) | undefined,
     restoresColumn = false,
   ) => {
-    if (railLayout) {
-      setMoreOpen(false);
-      setHomePreviewOpen(false);
-      if (restoresColumn && collapsed) onCollapsedChange(false);
-    }
-    if (open) runNavigationWithGuard(open);
+    runNavigationWithGuard(() => {
+      if (railLayout) {
+        setMoreOpen(false);
+        setHomePreviewOpen(false);
+        if (restoresColumn && collapsed) onCollapsedChange(false);
+      }
+      if (open) open();
+    });
   };
   const handleLoadStandaloneSession = useMemo(
     () =>
@@ -7326,7 +7328,7 @@ export function WebShellSidebar({
           recent: Boolean(recent),
         });
         if (isCurrent && !connection.error && standalone) {
-          onSelectCurrentSession?.();
+          runNavigationWithGuard(() => onSelectCurrentSession?.());
         } else if (standalone) standalone.onOpen();
         else
           handleLoadSession(
@@ -9428,7 +9430,7 @@ export function WebShellSidebar({
           session.artifactCount,
         );
       } else if (current && !connection.error) {
-        onSelectCurrentSession?.();
+        runNavigationWithGuard(() => onSelectCurrentSession?.());
       } else {
         try {
           await handleLoadStandaloneSession?.(

@@ -256,6 +256,7 @@ export function WebShellNavigationBoundary({
   >(undefined);
   const userSessionNavigation = useRef(false);
   const restoringHistory = useRef(false);
+  const replayingHistory = useRef(false);
   const externalKey = JSON.stringify(externalTarget);
   const previousExternalKey = useRef(externalKey);
 
@@ -347,10 +348,7 @@ export function WebShellNavigationBoundary({
 
   useEffect(() => {
     if (!enabled) return;
-    const applyPopState = (replayTarget?: { state: unknown; href: string }) => {
-      if (replayTarget) {
-        window.history.pushState(replayTarget.state, '', replayTarget.href);
-      }
+    const applyPopState = () => {
       const url = new URL(window.location.href);
       const savedRoute = readNavigationUrl(url, basePath);
       const route = resolveMovedRoute(url, savedRoute);
@@ -382,16 +380,26 @@ export function WebShellNavigationBoundary({
       };
     };
     const handlePopState = () => {
-      const targetHref = window.location.href;
-      const targetState = window.history.state as unknown;
+      if (replayingHistory.current) {
+        replayingHistory.current = false;
+        applyPopState();
+        return;
+      }
       const previous = lastLocationRef.current;
-      let replayTarget: { state: unknown; href: string } | undefined;
-      const proceed = () => applyPopState(replayTarget);
+      let replayByTraversal = false;
+      const proceed = () => {
+        if (!replayByTraversal) {
+          applyPopState();
+          return;
+        }
+        replayingHistory.current = true;
+        window.history.back();
+      };
       const intercepted = runNavigationWithGuard(proceed);
       if (intercepted && previous) {
+        replayByTraversal = true;
         window.history.pushState(previous.state, '', previous.href);
         lastLocationRef.current = previous;
-        replayTarget = { state: targetState, href: targetHref };
       }
     };
     window.addEventListener('popstate', handlePopState);
