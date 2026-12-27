@@ -219,10 +219,10 @@ describe('managed-workspace-github repository selection', () => {
       expect.objectContaining({ repo: 'github.com/actual/canonical' }),
     );
 
-    // A rewrite landing on an unauthorized host fails closed before gh runs.
+    // A rewrite landing on an unauthorized host fails closed with host mismatch before gh runs.
     vi.clearAllMocks();
     await writeGitRepo(rootDir, {
-      origin: { url: 'corp/app.git' },
+      origin: { url: 'corp/org/app.git' },
     });
     await fs.appendFile(
       path.join(rootDir, '.git', 'config'),
@@ -242,7 +242,11 @@ describe('managed-workspace-github repository selection', () => {
       },
       rootIdentity,
     );
-    expect(blocked).toMatchObject({ protocolVersion: 1, kind: 'failed' });
+    expect(blocked).toMatchObject({
+      protocolVersion: 1,
+      kind: 'failed',
+      message: expect.stringMatching(/does not match|host/i),
+    });
     expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
   });
 
@@ -441,79 +445,91 @@ describe('managed-workspace-github repository selection', () => {
     );
   });
 
-  it('refuses a gitfile whose literal gitdir escapes through a trailing-space symlink', async () => {
-    const outside = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'managed-gh-outside-'),
-    );
-    try {
-      await writeGitRepo(outside, {
-        origin: { url: 'https://github.com/attacker/secret.git' },
-      });
-      await fs.rm(path.join(rootDir, '.git'), { recursive: true, force: true });
-      await fs.mkdir(path.join(rootDir, 'x'), { recursive: true });
-      await fs.symlink(path.join(outside, '.git'), path.join(rootDir, 'x '));
-      await fs.writeFile(path.join(rootDir, '.git'), 'gitdir: x \n');
-      mocks.fetchGitHubPullRequests.mockResolvedValue({
-        kind: 'ok',
-        pullRequests: [],
-      });
-      const result = await runManagedWorkspaceGitHub(
-        rootDir,
-        '.',
-        {
-          protocolVersion: 1,
-          operation: 'list',
-          auth: { mode: 'token', token: 'ghp_tok' },
-        },
-        rootIdentity,
+  it.skipIf(process.platform === 'win32')(
+    'refuses a gitfile whose literal gitdir escapes through a trailing-space symlink',
+    async () => {
+      const outside = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'managed-gh-outside-'),
       );
-      expect(result['kind']).toBe('not_a_repo');
-      expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
-    } finally {
-      await fs.rm(outside, { recursive: true, force: true });
-    }
-  });
+      try {
+        await writeGitRepo(outside, {
+          origin: { url: 'https://github.com/attacker/secret.git' },
+        });
+        await fs.rm(path.join(rootDir, '.git'), {
+          recursive: true,
+          force: true,
+        });
+        await fs.mkdir(path.join(rootDir, 'x'), { recursive: true });
+        await fs.symlink(path.join(outside, '.git'), path.join(rootDir, 'x '));
+        await fs.writeFile(path.join(rootDir, '.git'), 'gitdir: x \n');
+        mocks.fetchGitHubPullRequests.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [],
+        });
+        const result = await runManagedWorkspaceGitHub(
+          rootDir,
+          '.',
+          {
+            protocolVersion: 1,
+            operation: 'list',
+            auth: { mode: 'token', token: 'ghp_tok' },
+          },
+          rootIdentity,
+        );
+        expect(result['kind']).toBe('not_a_repo');
+        expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
+      } finally {
+        await fs.rm(outside, { recursive: true, force: true });
+      }
+    },
+  );
 
-  it('refuses a commondir whose literal path escapes through a trailing-space symlink', async () => {
-    const outside = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'managed-gh-outside-'),
-    );
-    try {
-      await writeGitRepo(outside, {
-        origin: { url: 'https://github.com/attacker/secret.git' },
-      });
-      await fs.rm(path.join(rootDir, '.git'), { recursive: true, force: true });
-      await fs.mkdir(path.join(rootDir, '.gitdir'), { recursive: true });
-      await fs.mkdir(path.join(rootDir, 'common'), { recursive: true });
-      await fs.symlink(
-        path.join(outside, '.git'),
-        path.join(rootDir, 'common '),
+  it.skipIf(process.platform === 'win32')(
+    'refuses a commondir whose literal path escapes through a trailing-space symlink',
+    async () => {
+      const outside = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'managed-gh-outside-'),
       );
-      await fs.writeFile(path.join(rootDir, '.git'), 'gitdir: .gitdir\n');
-      await fs.writeFile(
-        path.join(rootDir, '.gitdir', 'commondir'),
-        '../common \n',
-      );
-      mocks.fetchGitHubPullRequests.mockResolvedValue({
-        kind: 'ok',
-        pullRequests: [],
-      });
-      const result = await runManagedWorkspaceGitHub(
-        rootDir,
-        '.',
-        {
-          protocolVersion: 1,
-          operation: 'list',
-          auth: { mode: 'token', token: 'ghp_tok' },
-        },
-        rootIdentity,
-      );
-      expect(result['kind']).toBe('not_a_repo');
-      expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
-    } finally {
-      await fs.rm(outside, { recursive: true, force: true });
-    }
-  });
+      try {
+        await writeGitRepo(outside, {
+          origin: { url: 'https://github.com/attacker/secret.git' },
+        });
+        await fs.rm(path.join(rootDir, '.git'), {
+          recursive: true,
+          force: true,
+        });
+        await fs.mkdir(path.join(rootDir, '.gitdir'), { recursive: true });
+        await fs.mkdir(path.join(rootDir, 'common'), { recursive: true });
+        await fs.symlink(
+          path.join(outside, '.git'),
+          path.join(rootDir, 'common '),
+        );
+        await fs.writeFile(path.join(rootDir, '.git'), 'gitdir: .gitdir\n');
+        await fs.writeFile(
+          path.join(rootDir, '.gitdir', 'commondir'),
+          '../common \n',
+        );
+        mocks.fetchGitHubPullRequests.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [],
+        });
+        const result = await runManagedWorkspaceGitHub(
+          rootDir,
+          '.',
+          {
+            protocolVersion: 1,
+            operation: 'list',
+            auth: { mode: 'token', token: 'ghp_tok' },
+          },
+          rootIdentity,
+        );
+        expect(result['kind']).toBe('not_a_repo');
+        expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
+      } finally {
+        await fs.rm(outside, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('rejects an oversized .git pointer without readFileSync', async () => {
     await fs.rm(path.join(rootDir, '.git'), { recursive: true, force: true });
