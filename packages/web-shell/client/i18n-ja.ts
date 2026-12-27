@@ -4810,6 +4810,7 @@ ${v.url}`
   'stats.toolTime': 'ツール時間',
   'stats.total': '合計',
   'stats.totalReviewed': 'レビュー済み提案の合計:',
+  'stats.unavailable': 'このセッションでは使用量を取得できません。',
   'contextUsage.refresh': '更新',
   'contextUsage.remaining': '残り',
   'contextUsage.advanced': '詳細 · カテゴリ別の使用量',

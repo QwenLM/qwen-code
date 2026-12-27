@@ -4572,6 +4572,7 @@ export const ZH: Messages = {
   'stats.toolTime': '工具耗时',
   'stats.total': '总计',
   'stats.totalReviewed': '已审核建议总数：',
+  'stats.unavailable': '当前会话无法读取用量。',
   'contextUsage.refresh': '刷新',
   'contextUsage.remaining': '剩余',
   'contextUsage.advanced': '高级 · 用量分类',

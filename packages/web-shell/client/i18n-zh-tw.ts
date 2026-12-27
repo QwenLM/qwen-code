@@ -4647,6 +4647,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'stats.toolTime': '工具耗時',
   'stats.total': '總計',
   'stats.totalReviewed': '已稽覈建議總數：',
+  'stats.unavailable': '當前會話無法讀取用量。',
   'contextUsage.refresh': '重新整理',
   'contextUsage.remaining': '剩餘',
   'contextUsage.advanced': '高階 · 用量分類',
