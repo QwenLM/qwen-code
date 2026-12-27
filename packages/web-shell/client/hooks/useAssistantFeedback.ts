@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   readAssistantFeedbackStore,
   saveAssistantFeedbackRating,
-  watchAssistantFeedbackStorage,
   type AssistantFeedbackRating,
   type AssistantFeedbackStore,
 } from '../utils/assistantFeedback';
@@ -32,19 +31,19 @@ export function useAssistantFeedback(
   const [store, setStore] = useState<AssistantFeedbackStore>(
     readAssistantFeedbackStore,
   );
-  useEffect(watchAssistantFeedbackStorage, []);
   const storeRef = useRef(store);
   storeRef.current = store;
 
   const rate = useCallback(
     (turnId: string, rating: AssistantFeedbackRating | null) => {
       if (!sessionId || !turnId) return;
-      // A pane can still display a mark after its session ages out. Use that
-      // one mark only to guard a clear if another pane later refills it.
-      const displayed = storeRef.current[sessionId]?.[turnId];
-      setStore(
-        saveAssistantFeedbackRating(sessionId, turnId, rating, displayed).store,
+      const next = saveAssistantFeedbackRating(
+        sessionId,
+        turnId,
+        rating,
+        storeRef.current,
       );
+      setStore(next.store);
     },
     [sessionId],
   );

@@ -93,27 +93,18 @@ view.
   Eviction is final. A mounted pane may still display an old mark, but its next
   edit starts with the current stored session or an empty one. Reconstructing
   missing marks would also bring back turns cleared in another tab.
-- Each click reads storage, merges pending edits shared across the page, then
-  applies the clicked turn last. A failed read leaves the existing payload
-  untouched. The retry queue holds individual edits for up to ten sessions,
-  with the oldest pending session dropped first.
-  - A storage event prompts a fresh read. Its queued payload may predate the
-    click. A different value on a present turn wins. A replacement session
-    that omits an existing turn supersedes a failed switch on that turn.
-  - While a session is absent, only explicitly edited turns can be retried.
-    Writing a payload that still omits the session cannot confirm a clear.
-    The pane supplies the mark it displayed so a later retry can remove that
-    mark without deleting a different rating. The comparison value is never
-    written back as a rating.
-  - Clearing storage or removing the feedback key in another tab discards
-    pending edits. Reloading the page also drops the queue.
+- Each click reads the current payload, changes the selected turn and writes
+  the result once. An unrelated click can never replay a failed edit. Local
+  storage cannot tell whether a rating is unchanged or was cleared and set
+  back to the same value in a different tab.
 - Clearing the last mark of a session removes that session's entry.
 
-Storage is best effort. A private or embedded context can refuse `localStorage`
-entirely, and a hand-edited or future payload may not parse: writing never
-throws, and reading degrades to "nothing marked" rather than guessing. In all
-failure modes the click still lands and the host is still notified; only the
-memory across a reload is lost.
+Storage is best effort. A click updates the visible mark and notifies the host
+even when storage is unavailable. If a read throws, the pane updates only its
+local state and skips the write. If a write fails, the pane can show the new
+choice until the next successful read or a reload. Saving that choice requires
+another explicit edit of that turn. A malformed or unknown version reads as
+an empty store.
 
 ### Turn identity
 
@@ -216,9 +207,9 @@ marks on answers that still show Copy.
 - The mark is keyed by session and turn, so it requires both. A transcript
   without a session id is not offered the marks rather than accepting clicks that
   could not be stored.
-- Panes and tabs do not synchronize live. The next click in any pane retries
-  pending edits against fresh storage. Simultaneous cross-tab reads and writes
-  can still race because local storage has no atomic read-modify-write.
+- Each pane refreshes its copy on its own next click. There is no live
+  synchronization, storage-event listener or retry queue. Simultaneous
+  cross-tab updates can still race because the read and write are separate.
 - Deleting, rewinding, or forking a session can leave marks in local storage
   or a page snapshot. They are never shown for a different session.
 
@@ -232,20 +223,20 @@ marks on answers that still show Copy.
 
 ## Files
 
-| File                                                                        | Change                                                                                                                             |
-| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/web-shell/client/adapters/messageTypes.ts`                        | Declares `promptId` on rendered messages.                                                                                          |
-| `packages/web-shell/client/adapters/transcriptToMessages.ts`                | Pass that copies the id from the contributing blocks onto the messages built from them.                                            |
-| `packages/web-shell/client/utils/assistantFeedback.ts`                      | Saves marks, shares retries, handles eviction and cross-tab updates, checks eligibility, summarizes prompts and notifies the host. |
-| `packages/web-shell/client/hooks/useAssistantFeedback.ts`                   | Shows session marks and submits edits to the shared store. A failed write leaves the local mark visible.                           |
-| `packages/web-shell/client/components/messages/AssistantMessage.tsx`        | Renders the two marks in the answer action row.                                                                                    |
-| `packages/web-shell/client/components/messages/AssistantMessage.module.css` | Direction colour for the marked icon, and the glyph sizing that matches its neighbours.                                            |
-| `packages/web-shell/client/components/MessageItem.tsx`                      | Binds a row to its turn and prompt id.                                                                                             |
-| `packages/web-shell/client/components/MessageList.tsx`                      | Hosts the state, resolves each turn's prompt id, and builds the host payload.                                                      |
-| `packages/web-shell/client/customization.tsx`                               | `assistantFeedback` option and its payload types.                                                                                  |
-| `packages/web-shell/client/i18n.tsx`                                        | `assistant.satisfied` and `assistant.dissatisfied`.                                                                                |
-| `packages/web-shell/client/index.tsx`                                       | Exports the payload types from the package entry.                                                                                  |
-| `packages/web-shell/client/App.tsx`                                         | Forwards the host's option into the customization context.                                                                         |
+| File                                                                        | Change                                                                                                                      |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `packages/web-shell/client/adapters/messageTypes.ts`                        | Declares `promptId` on rendered messages.                                                                                   |
+| `packages/web-shell/client/adapters/transcriptToMessages.ts`                | Pass that copies the id from the contributing blocks onto the messages built from them.                                     |
+| `packages/web-shell/client/utils/assistantFeedback.ts`                      | Reads the latest marks on each click, limits stored sessions, checks eligibility, summarizes prompts and notifies the host. |
+| `packages/web-shell/client/hooks/useAssistantFeedback.ts`                   | Shows session marks and submits edits to the shared store. A failed write leaves the local mark visible.                    |
+| `packages/web-shell/client/components/messages/AssistantMessage.tsx`        | Renders the two marks in the answer action row.                                                                             |
+| `packages/web-shell/client/components/messages/AssistantMessage.module.css` | Direction colour for the marked icon, and the glyph sizing that matches its neighbours.                                     |
+| `packages/web-shell/client/components/MessageItem.tsx`                      | Binds a row to its turn and prompt id.                                                                                      |
+| `packages/web-shell/client/components/MessageList.tsx`                      | Hosts the state, resolves each turn's prompt id, and builds the host payload.                                               |
+| `packages/web-shell/client/customization.tsx`                               | `assistantFeedback` option and its payload types.                                                                           |
+| `packages/web-shell/client/i18n.tsx`                                        | `assistant.satisfied` and `assistant.dissatisfied`.                                                                         |
+| `packages/web-shell/client/index.tsx`                                       | Exports the payload types from the package entry.                                                                           |
+| `packages/web-shell/client/App.tsx`                                         | Forwards the host's option into the customization context.                                                                  |
 
 ## Verification
 
@@ -256,22 +247,16 @@ Unit tests:
   that never throws, pruning and re-ordering, mark/switch/clear, the offer
   predicate's five cases, the prompt summary (tail length, trimming, the
   attachment and image placeholders, an unknown prompt), and the notification
-  helper's throw containment. The storage cases cover the session limit,
-  retry order, malformed metadata, read failures and listener cleanup.
-- `utils/assistantFeedback.delivery.test.ts` covers delayed events from older
-  writers, a sibling clearing an absent session, and a failed clear followed
-  by another clear and a refill with matching or conflicting marks.
+  helper's throw containment. The storage cases also cover a failed switch
+  followed by a clear and a repeated rating in another tab, consecutive
+  failures, delayed clear and removal events, and unreadable storage.
 - `adapters/transcriptToMessages.test.ts`: the prompt-id pass stamps the messages
   built from stamped blocks, and invents no id for a block that has none.
 - `hooks/useAssistantFeedback.test.tsx`: marks immediately without a host
   handler, notifies with `previousRating`, clears on a repeat click, restores the
-  mark after a remount, and keeps marks per session. Concurrency cases preserve
-  two panes and distinct turns, do not resurrect a clear, retry a failed write
-  without dropping another pane's edit, and discard untouched marks when
-  storage ages a session out. They also cover conflicting failed
-  updates, session replacement, eviction by another tab, and a cross-tab
-  clear followed by a refill. The storage listener stays active while a
-  second pane is mounted.
+  mark after a remount, and keeps marks per session. Mounted panes preserve
+  unrelated edits and deletions. The tests cover eviction, local feedback on
+  a failed write and adoption of the current store on the next click.
 - `build-artifact.test.ts` checks that the read-only transcript using
   `hooks/useAssistantFeedback.transcript-stub.ts` omits the storage key.
   The interactive bundle still includes feedback persistence.

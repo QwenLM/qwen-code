@@ -15,7 +15,6 @@ import {
   ASSISTANT_FEEDBACK_STORAGE_KEY,
   MAX_ASSISTANT_FEEDBACK_SESSIONS,
   readAssistantFeedbackStore,
-  resetAssistantFeedbackCacheForTests,
   writeAssistantFeedbackStore,
   type AssistantFeedbackStore,
 } from '../utils/assistantFeedback';
@@ -106,23 +105,14 @@ function mountPair(firstSession: string, secondSession: string): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  renderPairTurns('turn-a', 'turn-b', firstSession, secondSession);
-}
-
-function renderPairTurns(
-  firstTurn: string,
-  secondTurn: string,
-  firstSession = 'shared-session',
-  secondSession = 'shared-session',
-): void {
   act(() => {
     root.render(
       <I18nProvider language="en">
         <section data-pane="first">
-          <Transcript sessionId={firstSession} turnId={firstTurn} />
+          <Transcript sessionId={firstSession} turnId="turn-a" />
         </section>
         <section data-pane="second">
-          <Transcript sessionId={secondSession} turnId={secondTurn} />
+          <Transcript sessionId={secondSession} turnId="turn-b" />
         </section>
       </I18nProvider>,
     );
@@ -138,24 +128,10 @@ function rateInPane(pane: 'first' | 'second', label: string): void {
 }
 
 function failNextWrite() {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
   return vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
     throw new Error('quota exceeded');
   });
-}
-
-function writeFromAnotherTab(store: AssistantFeedbackStore | null) {
-  const key = ASSISTANT_FEEDBACK_STORAGE_KEY;
-  const oldValue = localStorage.getItem(key);
-  if (store === null) localStorage.clear();
-  else localStorage.setItem(key, JSON.stringify({ v: 1, ...store }));
-  window.dispatchEvent(
-    new StorageEvent('storage', {
-      storageArea: localStorage,
-      key: store === null ? null : key,
-      oldValue: store === null ? null : oldValue,
-      newValue: localStorage.getItem(key),
-    }),
-  );
 }
 
 const button = (title: string) =>
@@ -169,7 +145,6 @@ const isLitInPane = (pane: 'first' | 'second', title: string) =>
 
 beforeEach(() => {
   window.localStorage.clear();
-  resetAssistantFeedbackCacheForTests();
 });
 
 afterEach(() => {
@@ -178,30 +153,6 @@ afterEach(() => {
 });
 
 describe('useAssistantFeedback through the answer footer', () => {
-  it('removes its storage listener when the last transcript unmounts', () => {
-    function Pane() {
-      useAssistantFeedback('session');
-      return null;
-    }
-    const add = vi.spyOn(window, 'addEventListener');
-    const pane = createRoot(document.createElement('div'));
-    const sibling = createRoot(document.createElement('div'));
-    act(() => {
-      pane.render(<Pane />);
-      sibling.render(<Pane />);
-    });
-    const registration = add.mock.calls.find(([type]) => type === 'storage');
-    const remove = vi.spyOn(window, 'removeEventListener');
-    act(() => pane.unmount());
-    try {
-      expect(registration).toBeDefined();
-      expect(remove).not.toHaveBeenCalledWith('storage', registration?.[1]);
-    } finally {
-      act(() => sibling.unmount());
-    }
-    expect(remove).toHaveBeenCalledWith('storage', registration?.[1]);
-  });
-
   it('marks the answer immediately, without a host handler', () => {
     mount();
     act(() => button('Satisfied')?.click());
@@ -352,291 +303,53 @@ describe('useAssistantFeedback through the answer footer', () => {
     }
   });
 
-  it('does not overwrite a newer rating with a queued retry', () => {
+  it('only writes on a click and never retries a failed rating from another pane', () => {
+    const setItem = failNextWrite();
+    const add = vi.spyOn(window, 'addEventListener');
     mountPair('shared-session', 'shared-session');
     try {
-      failNextWrite();
+      expect(setItem).not.toHaveBeenCalled();
+      expect(add.mock.calls.some(([type]) => type === 'storage')).toBe(false);
       rateInPane('first', 'Satisfied');
       expect(isLitInPane('first', 'Satisfied')).toBe(true);
-      renderPairTurns('turn-a', 'turn-a');
+      expect(readAssistantFeedbackStore()).toEqual({});
       rateInPane('second', 'Not satisfied');
+      expect(setItem).toHaveBeenCalledTimes(2);
       expect(readAssistantFeedbackStore()).toEqual({
-        'shared-session': { 'turn-a': 'down' },
+        'shared-session': { 'turn-b': 'down' },
       });
+    } finally {
+      unmount();
+    }
+  });
 
-      renderPairTurns('turn-c', 'turn-b');
-      rateInPane('first', 'Satisfied');
+  it('notifies the host about a failed click without replaying it on another turn', () => {
+    const calls: HostCall[] = [];
+    writeAssistantFeedbackStore({ 'session-1': { 'turn-1': 'up' } });
+    mount('session-1', (call) => calls.push(call));
+    try {
+      failNextWrite();
+      act(() => button('Not satisfied')?.click());
+      expect(isLit('Not satisfied')).toBe(true);
+      expect(calls).toEqual([{ rating: 'down', previousRating: 'up' }]);
 
+      writeAssistantFeedbackStore({});
+      writeAssistantFeedbackStore({ 'session-1': { 'turn-1': 'up' } });
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <Transcript sessionId="session-1" turnId="turn-2" />
+          </I18nProvider>,
+        );
+      });
+      act(() => button('Satisfied')?.click());
       expect(readAssistantFeedbackStore()).toEqual({
-        'shared-session': { 'turn-a': 'down', 'turn-c': 'up' },
+        'session-1': { 'turn-1': 'up', 'turn-2': 'up' },
       });
     } finally {
       unmount();
     }
   });
-
-  it('does not restore a pruned rating when clearing it fails to write', () => {
-    const stored = atCapacity({
-      'shared-session': { 'turn-a': 'up' },
-    });
-    writeAssistantFeedbackStore(stored);
-    mountPair('shared-session', 'shared-session');
-    try {
-      writeAssistantFeedbackStore({
-        ...stored,
-        'session-10': { 'turn-1': 'up' },
-      });
-      const write = failNextWrite();
-      rateInPane('first', 'Satisfied');
-      expect(write).toHaveBeenCalledOnce();
-
-      rateInPane('second', 'Not satisfied');
-
-      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-        'turn-b': 'down',
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it('only retries a clear against the mark the pane displayed before eviction', () => {
-    writeAssistantFeedbackStore(
-      atCapacity({ 'shared-session': { 'turn-a': 'up', 'turn-b': 'up' } }),
-    );
-    mountPair('shared-session', 'shared-session');
-    try {
-      writeFromAnotherTab(atCapacity());
-      failNextWrite();
-      rateInPane('first', 'Satisfied');
-      rateInPane('second', 'Satisfied');
-      writeFromAnotherTab({
-        'shared-session': { 'turn-a': 'down', 'turn-b': 'up', other: 'up' },
-      });
-      renderPairTurns('turn-c', 'turn-b');
-      rateInPane('first', 'Satisfied');
-
-      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-        'turn-a': 'down',
-        other: 'up',
-        'turn-c': 'up',
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it('keeps a failed clear cleared when another pane restores the session', () => {
-    const stored = atCapacity({
-      'shared-session': { 'turn-a': 'up', 'turn-b': 'down' },
-    });
-    writeAssistantFeedbackStore(stored);
-    mountPair('shared-session', 'shared-session');
-    try {
-      writeAssistantFeedbackStore({
-        ...stored,
-        'session-10': { 'turn-1': 'up' },
-      });
-      expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
-      // Fail at the storage boundary so the retry path still runs.
-      const setItem = failNextWrite();
-      rateInPane('first', 'Satisfied');
-      expect(setItem).toHaveBeenCalledOnce();
-
-      renderPairTurns('turn-a', 'turn-c');
-      rateInPane('second', 'Satisfied');
-      renderPairTurns('turn-d', 'turn-c');
-      rateInPane('first', 'Not satisfied');
-
-      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-        'turn-c': 'up',
-        'turn-d': 'down',
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it.each([null, 'corrupt', '{"v":1}', '{"v":2}'])(
-    'retries a first mark over storage %s from a sibling pane',
-    (raw) => {
-      mountPair('shared-session', 'shared-session');
-      try {
-        failNextWrite();
-        rateInPane('first', 'Satisfied');
-        if (raw !== null)
-          window.localStorage.setItem(ASSISTANT_FEEDBACK_STORAGE_KEY, raw);
-        rateInPane('second', 'Not satisfied');
-        expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-          'turn-a': 'up',
-          'turn-b': 'down',
-        });
-      } finally {
-        unmount();
-      }
-    },
-  );
-
-  it.each([
-    [
-      { z: 'down', t: 'up' },
-      { z: 'down', t: 'up', 'turn-a': 'up' },
-    ],
-    [{ t: 'up' }, { t: 'up', 'turn-a': 'up' }],
-    [{ 'turn-a': 'down' }, { 'turn-a': 'down' }],
-  ])(
-    'merges a failed mark with later edits from another tab %j',
-    (latest, expected) => {
-      writeAssistantFeedbackStore({ 'shared-session': { z: 'up' } });
-      mountPair('shared-session', 'shared-session');
-      try {
-        failNextWrite();
-        rateInPane('first', 'Satisfied');
-        window.localStorage.setItem(
-          ASSISTANT_FEEDBACK_STORAGE_KEY,
-          JSON.stringify({ v: 1, 'shared-session': latest }),
-        );
-        rateInPane('second', 'Not satisfied');
-        expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-          ...expected,
-          'turn-b': 'down',
-        });
-      } finally {
-        unmount();
-      }
-    },
-  );
-
-  it('keeps the last choice when two panes both fail to save the same turn', () => {
-    mountPair('shared-session', 'shared-session');
-    try {
-      renderPairTurns('shared', 'shared');
-      rateInPane('first', 'Satisfied');
-      failNextWrite();
-      rateInPane('first', 'Not satisfied');
-      failNextWrite();
-      rateInPane('second', 'Satisfied');
-      renderPairTurns('turn-c', 'shared');
-      rateInPane('first', 'Satisfied');
-      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-        shared: 'up',
-        'turn-c': 'up',
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it.each([true, false])(
-    'honors a remote clear even after eviction and an unrelated refill (failed write: %s)',
-    (failed) => {
-      const store = atCapacity({ 'shared-session': { old: 'up' } });
-      writeAssistantFeedbackStore(store);
-      mountPair('shared-session', 'shared-session');
-      try {
-        if (failed) {
-          failNextWrite();
-          rateInPane('first', 'Not satisfied');
-        }
-        writeAssistantFeedbackStore({ ...store, extra: { turn: 'up' } });
-        expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
-        writeFromAnotherTab(null);
-        writeFromAnotherTab({ unrelated: { turn: 'down' } });
-        renderPairTurns('turn-c', 'turn-b');
-        rateInPane('first', 'Satisfied');
-        expect(readAssistantFeedbackStore()).toEqual({
-          unrelated: { turn: 'down' },
-          'shared-session': { 'turn-c': 'up' },
-        });
-      } finally {
-        unmount();
-      }
-    },
-  );
-
-  it.each(['clear', 'remove'])(
-    'does not replay a failed mark saved by a sibling after remote %s',
-    (action) => {
-      mountPair('shared-session', 'shared-session');
-      try {
-        failNextWrite();
-        rateInPane('first', 'Not satisfied');
-        rateInPane('second', 'Satisfied');
-        expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-          'turn-a': 'down',
-          'turn-b': 'up',
-        });
-        const remaining =
-          action === 'clear' ? null : { 'turn-b': 'up' as const };
-        writeFromAnotherTab(remaining && { 'shared-session': remaining });
-        renderPairTurns('turn-c', 'turn-b');
-        rateInPane('first', 'Satisfied');
-        expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-          ...remaining,
-          'turn-c': 'up',
-        });
-      } finally {
-        unmount();
-      }
-    },
-  );
-
-  it('does not reinsert marks evicted by another tab while the pane is mounted', () => {
-    writeAssistantFeedbackStore(atCapacity({ shared: { old: 'up' } }));
-    mountPair('shared', 'other');
-    try {
-      writeFromAnotherTab(atCapacity());
-      rateInPane('first', 'Not satisfied');
-      expect(readAssistantFeedbackStore()['shared']).toEqual({
-        'turn-a': 'down',
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it('does not resurrect a remote refill removed before the next click', () => {
-    writeAssistantFeedbackStore({
-      'shared-session': { old: 'up' },
-      ...atCapacity(),
-    });
-    mountPair('shared-session', 'shared-session');
-    try {
-      writeFromAnotherTab({ 'shared-session': { replacement: 'up' } });
-      writeFromAnotherTab({ other: { keep: 'down' } });
-      rateInPane('first', 'Satisfied');
-      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-        'turn-a': 'up',
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it.each(['first', 'second'] as const)(
-    'retires a failed mark after another tab clears and restores it before the %s pane writes',
-    (pane) => {
-      writeAssistantFeedbackStore({
-        'shared-session': { 'turn-a': 'up', keep: 'down' },
-      });
-      mountPair('shared-session', 'shared-session');
-      try {
-        failNextWrite();
-        rateInPane('first', 'Not satisfied');
-        writeFromAnotherTab({ 'shared-session': { keep: 'down' } });
-        writeFromAnotherTab({
-          'shared-session': { keep: 'down', 'turn-a': 'up' },
-        });
-        renderPairTurns('turn-c', 'turn-b');
-        rateInPane(pane, 'Satisfied');
-        expect(readAssistantFeedbackStore()['shared-session']?.['turn-a']).toBe(
-          'up',
-        );
-      } finally {
-        unmount();
-      }
-    },
-  );
 
   it('adopts the merged store on a failed write instead of the stale pane copy', () => {
     const calls: HostCall[] = [];
@@ -673,170 +386,6 @@ describe('useAssistantFeedback through the answer footer', () => {
       expect(calls[calls.length - 1]).toEqual({
         rating: 'up',
         previousRating: undefined,
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it('keeps a failed clear of an on-disk session cleared when a sibling writes', () => {
-    writeAssistantFeedbackStore({
-      'shared-session': { 'turn-a': 'up' },
-    });
-    mountPair('shared-session', 'shared-session');
-    try {
-      // No cap pressure: the session stays on disk through the failed clear.
-      const setItem = failNextWrite();
-      rateInPane('first', 'Satisfied');
-      expect(setItem).toHaveBeenCalledOnce();
-
-      rateInPane('second', 'Not satisfied');
-
-      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-        'turn-b': 'down',
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it('retires a failed edit when a sibling clears the last rating', () => {
-    writeAssistantFeedbackStore({ other: { turn: 'up' } });
-    mountPair('shared-session', 'shared-session');
-    try {
-      failNextWrite();
-      rateInPane('first', 'Not satisfied');
-      rateInPane('second', 'Not satisfied');
-      renderPairTurns('turn-a', 'turn-a');
-      rateInPane('second', 'Not satisfied');
-      renderPairTurns('turn-c', 'turn-b');
-      rateInPane('second', 'Not satisfied');
-      expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
-      rateInPane('first', 'Satisfied');
-      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-        'turn-c': 'up',
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it('keeps a failed clear when an unrelated write evicts the session', () => {
-    const stored = atCapacity({
-      'shared-session': { 'turn-a': 'up' },
-    });
-    writeAssistantFeedbackStore(stored);
-    mountPair('shared-session', 'shared-session');
-    try {
-      failNextWrite();
-      rateInPane('first', 'Satisfied');
-      writeAssistantFeedbackStore({
-        ...readAssistantFeedbackStore(),
-        other: { turn: 'up' },
-      });
-      expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
-      rateInPane('second', 'Satisfied');
-      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-        'turn-b': 'up',
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it('does not retire a queued edit when a sibling restores an evicted session', () => {
-    const stored = atCapacity({
-      'shared-session': { 'turn-a': 'up' },
-    });
-    writeAssistantFeedbackStore(stored);
-    mountPair('shared-session', 'shared-session');
-    try {
-      const setItem = failNextWrite();
-      rateInPane('first', 'Not satisfied');
-      expect(setItem).toHaveBeenCalledOnce();
-      writeAssistantFeedbackStore({
-        ...readAssistantFeedbackStore(),
-        'session-10': { 'turn-1': 'up' },
-      });
-      expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
-
-      rateInPane('second', 'Satisfied');
-      renderPairTurns('turn-c', 'turn-b');
-      rateInPane('first', 'Satisfied');
-
-      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-        'turn-a': 'down',
-        'turn-b': 'up',
-        'turn-c': 'up',
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it('retries a queued edit after its session ages out', () => {
-    writeAssistantFeedbackStore({
-      'shared-session': { 'turn-a': 'up' },
-    });
-    mountPair('shared-session', 'shared-session');
-    try {
-      const write = failNextWrite();
-      rateInPane('first', 'Not satisfied');
-      expect(write).toHaveBeenCalledOnce();
-      const evicting = { ...readAssistantFeedbackStore(), ...atCapacity() };
-      writeAssistantFeedbackStore(evicting);
-      renderPairTurns('turn-c', 'turn-b');
-
-      rateInPane('first', 'Satisfied');
-
-      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
-        'turn-a': 'down',
-        'turn-c': 'up',
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it('retires a queued edit superseded by a rating round trip', () => {
-    mountPair('shared-session', 'shared-session');
-    try {
-      const write = failNextWrite();
-      rateInPane('first', 'Satisfied');
-      expect(write).toHaveBeenCalledOnce();
-      renderPairTurns('turn-a', 'turn-a');
-      rateInPane('second', 'Satisfied');
-      rateInPane('second', 'Satisfied');
-      expect(readAssistantFeedbackStore()).toEqual({});
-      renderPairTurns('turn-c', 'turn-b');
-
-      rateInPane('first', 'Satisfied');
-
-      expect(readAssistantFeedbackStore()).toEqual({
-        'shared-session': { 'turn-c': 'up' },
-      });
-    } finally {
-      unmount();
-    }
-  });
-
-  it("retries local edits after storage becomes writable without losing another pane's changes", () => {
-    mountPair('session-a', 'session-a');
-    try {
-      const write = failNextWrite();
-      rateInPane('first', 'Satisfied');
-      expect(write).toHaveBeenCalledOnce();
-      rateInPane('second', 'Not satisfied');
-
-      renderPairTurns('turn-c', 'turn-b', 'session-a', 'session-a');
-      rateInPane('first', 'Not satisfied');
-
-      expect(readAssistantFeedbackStore()).toEqual({
-        'session-a': {
-          'turn-a': 'up',
-          'turn-b': 'down',
-          'turn-c': 'down',
-        },
       });
     } finally {
       unmount();
@@ -900,30 +449,6 @@ describe('useAssistantFeedback through the answer footer', () => {
       expect(Object.keys(persisted)).toHaveLength(
         MAX_ASSISTANT_FEEDBACK_SESSIONS,
       );
-    } finally {
-      unmount();
-    }
-  });
-
-  it('discards both the mount snapshot and subsequent evicted marks', () => {
-    const stored = atCapacity({
-      'session-0': { 'turn-1': 'up', 'turn-2': 'up' },
-    });
-    writeAssistantFeedbackStore(stored);
-    mount('session-0', undefined, 'turn-4');
-    try {
-      writeAssistantFeedbackStore({
-        ...stored,
-        'session-0': { 'turn-1': 'down', 'turn-3': 'up' },
-        'session-10': { 'turn-1': 'up' },
-      });
-      expect(readAssistantFeedbackStore()['session-0']).toBeUndefined();
-
-      act(() => button('Satisfied')?.click());
-
-      expect(readAssistantFeedbackStore()['session-0']).toEqual({
-        'turn-4': 'up',
-      });
     } finally {
       unmount();
     }

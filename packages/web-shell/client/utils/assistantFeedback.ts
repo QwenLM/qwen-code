@@ -12,7 +12,6 @@ import type {
   WebShellAssistantFeedbackOptions,
   WebShellAssistantFeedbackUserMessage,
 } from '../customization';
-import { setBoundedMapEntry } from './bounded-map.js';
 import type { TranscriptRenderMode } from '../transcriptRenderMode';
 
 /**
@@ -69,72 +68,6 @@ export const ASSISTANT_FEEDBACK_STORAGE_KEY =
 
 /** Sessions kept in storage; the rest age out oldest-first. */
 export const MAX_ASSISTANT_FEEDBACK_SESSIONS = 10;
-
-// Only explicit local edits can be retried. A missing session does not tell
-// us which marks another tab cleared, so never reconstruct it from old values.
-interface PendingEdit {
-  before: AssistantFeedbackRating | undefined;
-  rating: AssistantFeedbackRating | null;
-}
-
-const pending = new Map<string, Map<string, PendingEdit>>();
-let mountedPanes = 0;
-
-export function watchAssistantFeedbackStorage(): () => void {
-  mountedPanes++;
-  updateStorageListener();
-  return () => {
-    mountedPanes--;
-    updateStorageListener();
-  };
-}
-
-function updateStorageListener(): void {
-  if (typeof window === 'undefined') return;
-  if (mountedPanes || pending.size)
-    window.addEventListener('storage', onFeedbackStorage);
-  else window.removeEventListener('storage', onFeedbackStorage);
-}
-
-export function resetAssistantFeedbackCacheForTests(): void {
-  pending.clear();
-  updateStorageListener();
-}
-
-// A delayed event can predate our click. Only the live value can confirm a
-// write or show that another tab changed the same turn in the meantime.
-function retireSettledEdits(store: AssistantFeedbackStore): void {
-  for (const [id, edits] of pending) {
-    const session = store[id];
-    if (!session) continue;
-    for (const [turn, { before, rating }] of edits) {
-      const current = session[turn];
-      // The pane supplies the old mark for a clear while absent. A direct
-      // clear with no comparison value is an unconditional removal.
-      const guarded = before !== undefined || rating !== null;
-      if (
-        current === (rating ?? undefined) ||
-        (guarded && current !== before)
-      ) {
-        edits.delete(turn);
-      }
-    }
-    if (!edits.size) pending.delete(id);
-  }
-}
-
-function onFeedbackStorage(event: StorageEvent): void {
-  if (event.key !== ASSISTANT_FEEDBACK_STORAGE_KEY && event.key !== null)
-    return;
-  try {
-    if (event.storageArea && event.storageArea !== window.localStorage) return;
-  } catch {
-    return;
-  }
-  if (event.key === null || event.newValue === null) pending.clear();
-  else if (pending.size) retireSettledEdits(readAssistantFeedbackStore());
-  updateStorageListener();
-}
 
 /** Characters of the turn's prompt forwarded to the host. */
 export const FEEDBACK_USER_MESSAGE_MAX_CHARS = 100;
@@ -268,64 +201,23 @@ function parseFeedbackStore(
   return store;
 }
 
-// Start from storage on every click, including when another pane made the
-// last edit. Only explicit changes can cross the ten-session boundary.
+// Each click edits one turn in the current payload. A later click must never
+// replay an earlier failure over a rating saved in another pane or tab.
 export function saveAssistantFeedbackRating(
   sessionId: string,
   turnId: string,
   rating: AssistantFeedbackRating | null,
-  displayed?: AssistantFeedbackRating,
+  local: AssistantFeedbackStore = {},
 ): { store: AssistantFeedbackStore; persisted: boolean } {
   const latest = loadFeedback();
-  const previous = latest ?? {};
-  retireSettledEdits(previous);
-  const edits = pending.get(sessionId);
-  const prior = edits?.get(turnId);
-  edits?.delete(turnId);
-  if (!edits?.size) pending.delete(sessionId);
-
-  const merged = { ...previous };
-  for (const [id, changes] of pending) {
-    const session = { ...previous[id] };
-    for (const [turn, edit] of changes) {
-      if (edit.rating === null) delete session[turn];
-      else session[turn] = edit.rating;
-    }
-    delete merged[id];
-    if (Object.keys(session).length) merged[id] = session;
-  }
-  const store = setAssistantFeedbackRating(merged, sessionId, turnId, rating);
-  // A read error must not turn a partial view into a whole-store overwrite.
-  const persisted = latest !== undefined && writeAssistantFeedbackStore(store);
-  if (persisted) {
-    for (const id of pending.keys()) {
-      // Writing a payload without an already absent session cannot confirm
-      // any clears against it. Wait until that session is present again.
-      if (previous[id] || store[id]) pending.delete(id);
-    }
-  }
-
-  const current = previous[sessionId]?.[turnId];
-  const clearWhileAbsent =
-    rating === null && !previous[sessionId] && !store[sessionId];
-  if (
-    (!persisted && current !== (rating ?? undefined)) ||
-    (clearWhileAbsent && (!prior || prior.before !== undefined))
-  ) {
-    const changes = pending.get(sessionId) ?? new Map<string, PendingEdit>();
-    changes.set(turnId, {
-      before: current ?? prior?.before ?? displayed,
-      rating,
-    });
-    setBoundedMapEntry(
-      pending,
-      sessionId,
-      changes,
-      MAX_ASSISTANT_FEEDBACK_SESSIONS,
-    );
-  }
-  updateStorageListener();
-  return { store, persisted };
+  const store = keepMostRecentSessions(
+    setAssistantFeedbackRating(latest ?? local, sessionId, turnId, rating),
+  );
+  // If storage was unreadable, only update the pane. Its snapshot may be stale.
+  return {
+    store,
+    persisted: latest !== undefined && writeAssistantFeedbackStore(store),
+  };
 }
 
 export function writeAssistantFeedbackStore(

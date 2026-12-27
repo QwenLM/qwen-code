@@ -74,20 +74,13 @@
 - 本地存储保留最近编辑的 `MAX_ASSISTANT_FEEDBACK_SESSIONS`（10）个会话。
   被挤出的会话不会自动恢复。已挂载的窗格可能仍显示旧标记，但下次编辑时会使用
   当前存储的会话或空会话。重建缺失的标记可能使其他标签页已清除的标记重新出现。
-- 每次点击先读取存储，合并页面内各窗格共享的待重试修改，最后应用本次点击。
-  读取失败时保留原有存储内容。队列按轮次记录修改，最多保留 10 个会话，
-  超出上限时先丢弃最早待重试的会话。
-  - 收到存储事件后重新读取当前值。排队的事件可能早于本次点击。
-    已有轮次的不同标记优先。如果替换后的会话不再包含原有轮次，则取消该轮次的切换重试。
-  - 会话缺失期间只重试用户明确编辑过的轮次。如果写入后会话仍然缺失，就无法确认
-    清除是否生效。窗格提供点击时显示的原标记，以便重试时只清除相同的标记，
-    保留不同的新标记。用于比较的原值不会作为标记写回。
-  - 其他标签页清空存储或删除反馈键时会丢弃待重试的修改。刷新页面也会清空队列。
+- 每次点击先读取当前存储，只修改所选轮次并写入一次。其他点击不会重试失败的修改。
+  仅凭当前标记无法判断它一直未变，还是已在另一标签页被清除后重新设为相同的值。
 - 清掉某会话的最后一个标记时，该会话的条目一并删除。
 
-存储是尽力而为。隐私模式或嵌入环境可能完全拒绝 `localStorage`，手改过或未来版本的载荷
-也可能解析不出来：写入永不抛错，读取在解析不了时退化为"没有任何标记"，而不是猜。所有
-失败模式下，点击照常生效、宿主照常收到回调，丢掉的只是"刷新之后的记忆"。
+即使无法持久化，点击仍会更新当前标记并通知宿主。读取抛错时，只更新当前窗格，
+跳过写入。写入失败时，标记可以保留到下次成功读取或页面刷新。要保存该选择，
+读者需再次明确修改同一轮次。格式错误或版本未知的载荷按空存储处理。
 
 ### 轮次身份
 
@@ -166,8 +159,8 @@ customization.assistantFeedback?: {
 
 - 标记以会话 + 轮次为键，两者都必须有。没有会话 id 的 transcript 不提供标记，而不是接受
   一次存不下来的点击。
-- 窗格和标签页之间不实时同步。任一窗格的下一次点击都会根据最新存储重试待处理的修改。
-  本地存储不支持原子的读改写操作，因此多个标签页同时写入时仍可能发生竞争。
+- 窗格在下次点击时读取最新数据，不实时同步，也不监听存储事件或保留重试队列。
+  读取和写入是两个独立操作，多个标签页同时写入时仍可能发生竞争。
 - 会话被删除、回退或分叉后，它的标记可能仍保留在本地存储或页面快照中，但绝不会显示在
   别的会话里。
 
@@ -179,20 +172,20 @@ customization.assistantFeedback?: {
 
 ## 涉及文件
 
-| 文件                                                                        | 改动                                                                                |
-| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `packages/web-shell/client/adapters/messageTypes.ts`                        | 声明渲染用消息上的 `promptId` 字段。                                                |
-| `packages/web-shell/client/adapters/transcriptToMessages.ts`                | 一趟后处理：把贡献块的 id 复制到由它们构建出的消息上。                              |
-| `packages/web-shell/client/utils/assistantFeedback.ts`                      | 存储标记、跨窗格写入重试、会话淘汰、跨标签页同步、标记条件、prompt 摘要和宿主通知。 |
-| `packages/web-shell/client/hooks/useAssistantFeedback.ts`                   | 显示本会话的标记，提交编辑，写入失败时保留本地标记。                                |
-| `packages/web-shell/client/components/messages/AssistantMessage.tsx`        | 在回答操作行渲染两个标记。                                                          |
-| `packages/web-shell/client/components/messages/AssistantMessage.module.css` | 标记图标的按方向着色，以及与相邻图标对齐的字形尺寸。                                |
-| `packages/web-shell/client/components/MessageItem.tsx`                      | 把某一行绑定到它的轮次与 prompt id。                                                |
-| `packages/web-shell/client/components/MessageList.tsx`                      | 承载状态、解析每轮的 prompt id、组装宿主载荷。                                      |
-| `packages/web-shell/client/customization.tsx`                               | `assistantFeedback` 配置项及其载荷类型。                                            |
-| `packages/web-shell/client/i18n.tsx`                                        | `assistant.satisfied` 与 `assistant.dissatisfied`。                                 |
-| `packages/web-shell/client/index.tsx`                                       | 从包的入口导出载荷类型。                                                            |
-| `packages/web-shell/client/App.tsx`                                         | 把宿主的配置项转发进 customization 上下文。                                         |
+| 文件                                                                        | 改动                                                                           |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `packages/web-shell/client/adapters/messageTypes.ts`                        | 声明渲染用消息上的 `promptId` 字段。                                           |
+| `packages/web-shell/client/adapters/transcriptToMessages.ts`                | 一趟后处理：把贡献块的 id 复制到由它们构建出的消息上。                         |
+| `packages/web-shell/client/utils/assistantFeedback.ts`                      | 每次点击读取最新标记、限制会话数量、检查标记条件、生成 prompt 摘要并通知宿主。 |
+| `packages/web-shell/client/hooks/useAssistantFeedback.ts`                   | 显示本会话的标记，提交编辑，写入失败时保留本地标记。                           |
+| `packages/web-shell/client/components/messages/AssistantMessage.tsx`        | 在回答操作行渲染两个标记。                                                     |
+| `packages/web-shell/client/components/messages/AssistantMessage.module.css` | 标记图标的按方向着色，以及与相邻图标对齐的字形尺寸。                           |
+| `packages/web-shell/client/components/MessageItem.tsx`                      | 把某一行绑定到它的轮次与 prompt id。                                           |
+| `packages/web-shell/client/components/MessageList.tsx`                      | 承载状态、解析每轮的 prompt id、组装宿主载荷。                                 |
+| `packages/web-shell/client/customization.tsx`                               | `assistantFeedback` 配置项及其载荷类型。                                       |
+| `packages/web-shell/client/i18n.tsx`                                        | `assistant.satisfied` 与 `assistant.dissatisfied`。                            |
+| `packages/web-shell/client/index.tsx`                                       | 从包的入口导出载荷类型。                                                       |
+| `packages/web-shell/client/App.tsx`                                         | 把宿主的配置项转发进 customization 上下文。                                    |
 
 ## 验证
 
@@ -201,17 +194,14 @@ customization.assistantFeedback?: {
 - `utils/assistantFeedback.test.ts`：往返读写、容错读取（非 JSON、未知取值、版本不符、
   `localStorage` 抛错且带正向控制）、写入永不抛错、裁剪与重排、标记/切换/取消、判定函数的
   五个分支、prompt 摘要（尾部长度、trim、附件与图片占位符、未知 prompt）、通知封装的抛错隔离。
-  存储相关用例还覆盖会话数量上限、重试顺序、无效元数据、读取失败和监听器清理。
-- `utils/assistantFeedback.delivery.test.ts` 覆盖旧版本写入引起的延迟事件、其他标签页清除
-  缺失会话的标记，以及一次清除失败后再次清除并恢复相同或不同标记的情况。
+  存储相关用例还覆盖切换失败后另一标签页清除并重新选择相同标记、连续写入失败、
+  延迟到达的清空和删除事件，以及无法读取存储的情况。
 - `adapters/transcriptToMessages.test.ts`：prompt id 后处理会把带戳块上的值盖到消息上，
   且不会给没有戳的块编造一个。
-- `hooks/useAssistantFeedback.test.tsx`：验证一个窗格卸载后，另一个窗格仍在监听存储事件。
-  没有宿主回调时标记即刻生效、回调带
-  `previousRating`、重复点击取消、重新挂载后标记恢复、标记按会话隔离。并发用例覆盖两个
-  pane 与不同轮次的保留、取消标记不被复活、写入失败重试时不丢另一个 pane 的修改，以及
-  会话被挤出后不恢复未编辑的标记。还覆盖冲突的写入失败、会话被替换，
-  以及另一标签页淘汰会话或清空存储后重新写入数据的情况。
+- `hooks/useAssistantFeedback.test.tsx` 验证无宿主回调时标记即时生效、回调包含
+  `previousRating`、再次点击清除标记、重新挂载后恢复标记和按会话隔离。
+  同时挂载的窗格会保留其他轮次的修改和删除。还覆盖会话淘汰、写入失败时的本地反馈
+  以及下次点击采用当前存储内容的情况。
 - `build-artifact.test.ts` 检查只读转录使用
   `hooks/useAssistantFeedback.transcript-stub.ts` 时产物不包含存储键，交互版仍保留反馈持久化功能。
 - `components/messages/AssistantMessage.test.tsx`：未开启时不渲染、`aria-pressed` 投影、
