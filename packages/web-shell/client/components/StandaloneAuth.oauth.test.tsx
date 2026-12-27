@@ -307,6 +307,20 @@ describe('StandaloneAuth OAuth login integration', () => {
     );
     expect(container.textContent).toContain('使用 GitHub 登录');
     expect(container.textContent).toContain('改用 Bearer token 连接');
+    expect(container.querySelector('select')).toBeNull();
+
+    await act(async () => {
+      root.render(
+        <StandaloneAuth baseUrl={window.location.origin} language="en">
+          {() => <div>connected</div>}
+        </StandaloneAuth>,
+      );
+    });
+    expect(container.textContent).toContain(
+      'Your account is not in this daemon’s OAuth allowlist.',
+    );
+    expect(container.textContent).toContain('Sign in with GitHub');
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('renders DingTalk and future slug OAuth providers from /auth/oauth/config and starts DingTalk navigation on click', async () => {
