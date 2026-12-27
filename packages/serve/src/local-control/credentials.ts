@@ -30,6 +30,7 @@ export interface BrowserSessionAuthenticator {
     sessionId: string,
     onRevoke: OAuthSessionRevokeListener,
   ): (() => void) | undefined;
+  recordAuthRejection?(): void;
 }
 
 /** A paired Web Shell device, as listed to the operator. */
@@ -59,6 +60,7 @@ export interface ListenerScopedCredentials {
     onRevoke: OAuthSessionRevokeListener,
     listener: ListenerIdentity,
   ): (() => void) | undefined;
+  recordAuthRejection?(listener: ListenerIdentity): void;
   consumeDesktopRelayCredential?(
     credential: string,
     acpPath: string,
@@ -220,6 +222,11 @@ export class CredentialStore implements ListenerScopedCredentials {
       sessionId,
       onRevoke,
     );
+  }
+
+  recordAuthRejection(listener: ListenerIdentity): void {
+    if (listener.kind !== 'primary') return;
+    this.#browserSessionAuth?.recordAuthRejection?.();
   }
 
   /**

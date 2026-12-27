@@ -145,6 +145,22 @@ describe('InboxCaseProgress', () => {
       'Needs decision',
     );
     expect(screen.getByText('Not delivered')).toBeTruthy();
+    const failed = {
+      ...receipt,
+      state: 'awaiting_user' as const,
+      reason: 'dispatch_failed',
+      at: 9000,
+    };
+    rerender(
+      view({ revision: 9 }, [
+        { ...receipt, state: 'awaiting_user', reason: 'receipt_unknown' },
+        failed,
+      ]),
+    );
+    expect(container.querySelector('strong')?.textContent).toBe(
+      'Needs decision',
+    );
+    expect(screen.getByText('Dispatch failed')).toBeTruthy();
   });
 
   it.each(['intent', 'receipt_unknown'])(
@@ -245,7 +261,7 @@ describe('InboxCaseProgress', () => {
     expect(summary()).not.toMatch(/Delivery uncertain/);
     fireEvent.click(screen.getByText('History'));
     expect(container.querySelectorAll('details li')).toHaveLength(2);
-    expect(container.textContent).toContain('dispatch_failed');
+    expect(container.textContent).toContain('Dispatch failed');
 
     const cancelled = { ...item, state: 'cancelled' as const, revision: 7 };
     rerender(
@@ -260,7 +276,7 @@ describe('InboxCaseProgress', () => {
     expect(container.querySelectorAll('details li')).toHaveLength(3);
     expect(container.textContent).toContain('intent');
     expect(container.textContent).toContain('cancel');
-    expect(container.textContent).toContain('dispatch_failed');
+    expect(container.textContent).toContain('Dispatch failed');
   });
 
   it('ties past acceptance to the same decision and resets the disclosure on case change', () => {

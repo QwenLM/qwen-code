@@ -47,10 +47,13 @@ export interface SessionUsageFailures {
   readonly byKind: Record<string, number>;
   /** Most recent failures, oldest first. */
   readonly recent: Array<{
+    readonly executionId?: string;
     readonly at: number;
     readonly kind: string;
     readonly source?: string;
   }>;
+  /** True when `byKind` is a lower bound and may omit unmatched failures. */
+  readonly truncated?: boolean;
 }
 
 export interface SessionUsageModelMetrics {
@@ -135,7 +138,8 @@ export interface SessionUsageHistory {
     readonly startMs: number;
     readonly requests: number;
     readonly errors: number;
-    readonly tools: number;
+    /** Undefined when the backend does not collect tool spans (rendered as —). */
+    readonly tools?: number;
     readonly slowestMs: number;
   }>;
 }

@@ -101,7 +101,11 @@ import {
   type HostedSession,
 } from './session-state.js';
 import { answerRecoveredTurnCommittedCalls } from './turn-cancellation.js';
-import { ensureMemberPlanMode, hostedApprovalForTurn } from './turn.js';
+import {
+  ensureMemberPlanMode,
+  hostedApprovalForTurn,
+  waitAtStepBoundary,
+} from './turn.js';
 import {
   hasAcceptedInput,
   persistRecoveryUnobserved,
@@ -887,6 +891,8 @@ export function registerHostedTakeoverRoutes({
                 userInstructions: session.userInstructions,
                 skills: session.skills,
                 toolTurn,
+                stepBoundary: () =>
+                  waitAtStepBoundary(session, promptId, abort.signal),
                 resumeFromToolResults: resumeParts,
                 initialRound: consumedHostedModelRounds(projected, promptId),
                 ...(session.extensionAgentMaxTurns !== undefined

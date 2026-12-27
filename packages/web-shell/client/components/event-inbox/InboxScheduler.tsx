@@ -19,6 +19,7 @@ import type {
   DaemonInboxAgentPolicy,
   DaemonInboxAgentSettings,
   DaemonInboxAgentSettingsView,
+  DaemonInboxAgentState,
   DaemonInboxAgentStatus,
   DaemonInboxCase,
   DaemonInboxCasePage,
@@ -71,6 +72,25 @@ import {
   syncInboxDecisionCase,
   type InboxDecisionSnapshot,
 } from './use-inbox-decision-snapshot';
+
+const manualHistoryReasons = new Set([
+  'human_review',
+  'pr_ready_to_merge',
+  'pr_merged_cleanup',
+  'pr_merged_before_verification',
+  'pr_closed_before_verification',
+]);
+const manualResetReasons = new Set(['review_required', 'evidence']);
+function historyShowsManualAttention(
+  history: ReadonlyArray<{ reason: string }>,
+): boolean {
+  for (let index = history.length - 1; index >= 0; index--) {
+    const reason = history[index]?.reason;
+    if (reason && manualHistoryReasons.has(reason)) return true;
+    if (reason && manualResetReasons.has(reason)) return false;
+  }
+  return false;
+}
 
 const buckets = {
   decisions: ['awaiting_user'],
@@ -241,6 +261,7 @@ export function InboxViews({
 
 export function InboxScheduler({
   client,
+  models,
   open,
   onOpen,
   onEvents,
@@ -275,6 +296,7 @@ export function InboxScheduler({
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   client: DaemonClient;
+  models?: DaemonInboxAgentState['models'];
   open: boolean;
   onOpen: (open: boolean) => void;
   onEvents: () => void;
@@ -371,11 +393,7 @@ export function InboxScheduler({
     item?.state === 'awaiting_user' &&
     !!proposal &&
     (rejected || proposal.caseRevision === item.revision);
-  const manualNotice =
-    !proposal &&
-    (lastReason === 'human_review' ||
-      lastReason === 'pr_ready_to_merge' ||
-      lastReason === 'pr_merged_cleanup');
+  const manualNotice = historyShowsManualAttention(detail?.history ?? []);
   const diagnosisReady =
     item?.state === 'awaiting_user' &&
     !proposal &&
@@ -1258,9 +1276,11 @@ export function InboxScheduler({
             <div
               ref={settingsPanel}
               className="min-h-0 flex-1 space-y-2 overflow-y-auto"
+              data-testid="inbox-scheduler-settings-panel"
             >
               <InboxSchedulerSettings
                 view={view}
+                models={models}
                 busy={busy}
                 draftPolicy={pendingDraftPolicy}
                 refs={refs}

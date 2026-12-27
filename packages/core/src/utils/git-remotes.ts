@@ -13,6 +13,8 @@ export interface GitRemoteInfo {
   name: string;
   /** First configured `remote.<name>.url`; empty when the section has none. */
   fetchUrl: string;
+  /** URL after `url.*.insteadOf` rewrites when it differs from `fetchUrl`. */
+  effectiveFetchUrl?: string;
   /** First configured pushurl, falling back to `fetchUrl` when absent. */
   pushUrl: string;
   /** Configured fetch URLs beyond the first (multi-fetch remotes). */
@@ -308,8 +310,13 @@ export async function fetchGitRemotes(
   // same way — a local remote whose promisor key lives in the global
   // config still feeds a partial clone, and removing it still loses it.
   const promisorNames = new Set<string>();
+  let hasUrlRewrites = false;
   for (const record of iterConfigRecords(raw)) {
     const { scope, key, value } = record;
+    if (/^url\..*\.insteadof$/i.test(key)) {
+      hasUrlRewrites = true;
+      continue;
+    }
     if (!key.startsWith('remote.')) continue;
     const rest = key.slice('remote.'.length);
     const dot = rest.lastIndexOf('.');
@@ -340,9 +347,23 @@ export async function fetchGitRemotes(
   const remotes: GitRemoteInfo[] = [];
   for (const [name, section] of sections) {
     const fetchUrl = section.urls[0] ?? '';
+    let effectiveFetchUrl: string | undefined;
+    if (hasUrlRewrites && fetchUrl) {
+      try {
+        const resolved = (
+          await runGit(cwd, ['remote', 'get-url', '--', name], env)
+        ).trim();
+        if (resolved && resolved !== fetchUrl) {
+          effectiveFetchUrl = resolved;
+        }
+      } catch {
+        // Keep the raw configured URL when git cannot rewrite this remote.
+      }
+    }
     remotes.push({
       name,
       fetchUrl,
+      ...(effectiveFetchUrl ? { effectiveFetchUrl } : {}),
       pushUrl: section.pushUrls[0] ?? fetchUrl,
       extraFetchUrls: Math.max(0, section.urls.length - 1),
       // With no pushurl key git pushes to EVERY url, so the push fan-out

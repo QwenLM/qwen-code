@@ -620,6 +620,34 @@ export * from './agents/runtime/workflow-script-shape.js';
 export * from './services/toolUseSummary.js';
 export * from './services/usageHistoryService.js';
 export * from './services/usage-dashboard-service.js';
+export {
+  apiErrorEventToLedgerRecord,
+  getApiErrorLedgerFilePath,
+  loadApiErrorLedgerAcrossRoots,
+  loadApiErrorLedgerSince,
+  recordApiErrorFromEvent,
+  recordApiErrorFromEventBestEffort,
+  type ApiErrorLedgerRecord,
+} from './services/usage-error-ledger.js';
+export {
+  classifyQuotaUtilizationStatus,
+  extractQuotaWindowSignalsFromError,
+  extractQuotaWindowSignalsFromHeaders,
+  filterActiveQuotaWindows,
+  getQuotaWindowsFilePath,
+  isQuotaWindowActive,
+  loadActiveQuotaWindows,
+  loadActiveQuotaWindowsAcrossRoots,
+  recordQuotaWindowSignals,
+  recordQuotaWindowSignalsFromErrorBestEffort,
+  sortQuotaWindows,
+  type HeadersLike,
+  type QuotaErrorContext,
+  type QuotaHeaderContext,
+  type UsageQuotaWindow,
+  type UsageQuotaWindowSource,
+  type UsageQuotaWindowStatus,
+} from './services/quota-window-tracker.js';
 export * from './utils/bareMode.js';
 export * from './utils/safe-mode.js';
 export * from './utils/sanitize-child-env.js';
@@ -802,6 +830,7 @@ export * from './utils/gitIgnoreParser.js';
 export * from './utils/gitUtils.js';
 export * from './utils/github-prs.js';
 export * from './utils/github-pr-issues.js';
+export * from './utils/github-pr-discussion-summary.js';
 export * from './utils/ignorePatterns.js';
 export * from './utils/invocation-context.js';
 export * from './utils/conversations-runtime-marker.js';

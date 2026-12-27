@@ -777,6 +777,9 @@ describe('createServeApp', () => {
         expect(
           response.body.features.includes('workspace_generation_options'),
         ).toBe(trusted);
+        expect(
+          response.body.features.includes('workspace_github_pr_review_guide'),
+        ).toBe(trusted);
       },
     );
 
@@ -949,6 +952,7 @@ describe('createServeApp', () => {
           primary: true,
           trusted: true,
           codexDiagnostics: true,
+          generatedUiAvailable: false,
           workflowsEnabled: false,
         },
       ]);
@@ -1220,6 +1224,7 @@ describe('createServeApp', () => {
         displayName: 'Conversations',
         primary: false,
         trusted: true,
+        generatedUiAvailable: false,
         workflowsEnabled: false,
         kind: 'live',
       });

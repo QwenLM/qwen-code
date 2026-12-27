@@ -13,7 +13,7 @@ public final class ManagedExtensionPackages {
     public static final int MAX_MANIFEST_BYTES = 64 * 1024;
     public static final int MAX_SETTINGS_BYTES = 8 * 1024;
     public static final List<String> COMPONENTS =
-            List.of("skills", "commands", "agents", "context", "mcp", "hooks", "settings");
+            List.of("skills", "commands", "agents", "context", "mcp", "hooks", "settings", "workflows");
 
     private ManagedExtensionPackages() { }
 

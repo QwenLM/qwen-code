@@ -1,4 +1,9 @@
 import type {
+  DaemonGitHubPullRequest,
+  DaemonGitHubPullRequestFile,
+  DaemonSessionPrInfo,
+} from '@qwen-code/sdk/daemon';
+import type {
   ManagedExtensionManifest,
   ManagedExtensionPin,
   ManagedExtensionCatalog,
@@ -18,6 +23,7 @@ import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-type
 import type {
   ManagedWorkspaceFileQueryRequest,
   ManagedWorkspaceFileReadRequest,
+  ManagedWorkspaceFileSaveRequest,
   ManagedWorkspaceFileUploadRequest,
 } from './managed-agent-provider';
 import type {
@@ -73,10 +79,44 @@ export interface JavaAgentEnvironment {
 
 export type JavaAgentSession = Omit<
   Schemas['WebShellSession'],
-  'environment'
+  'environment' | 'prs'
 > & {
   environment?: JavaAgentEnvironment | null;
+  prs?: DaemonSessionPrInfo[] | null;
 };
+
+export interface ManagedSessionPrsResponse {
+  sessionId: string;
+  prs: DaemonSessionPrInfo[];
+}
+
+export interface ManagedWorkspaceGitHubCredentialStatus {
+  workspaceId: string;
+  configured: boolean;
+  source: 'workspace' | 'channel' | 'local_gh' | 'none';
+  host?: string | null;
+  localGhFallbackEnabled: boolean;
+}
+
+export interface ManagedWorkspaceGitHubPrListRaw {
+  protocolVersion?: number;
+  kind: string;
+  pullRequests?: DaemonGitHubPullRequest[];
+  truncated?: boolean;
+  limit?: number;
+  message?: string;
+}
+
+export interface ManagedWorkspaceGitHubPrFilesRaw {
+  protocolVersion?: number;
+  kind: string;
+  files?: DaemonGitHubPullRequestFile[];
+  hiddenCount?: number;
+  additions?: number;
+  deletions?: number;
+  headSha?: string;
+  message?: string;
+}
 
 export type JavaAgentWorkspace = Schemas['WebShellWorkspace'];
 export type ManagedModelHealthQueryRequest =
@@ -93,7 +133,26 @@ export type JavaAgentSessionPage = Omit<
   data: JavaAgentSession[];
 };
 
+export type JavaAgentSessionSearchHit = Omit<
+  Schemas['WebShellSessionSearchHit'],
+  'session'
+> & {
+  session: JavaAgentSession;
+};
+
+export type JavaAgentSessionSearchResponse = Omit<
+  Schemas['WebShellSessionSearchResponse'],
+  'data'
+> & {
+  data: JavaAgentSessionSearchHit[];
+};
+
 export type JavaAgentEvent = Schemas['WebShellEvent'];
+
+export type JavaAgentConfirmExternalReattachRequest =
+  Schemas['WebShellConfirmExternalReattachRequest'];
+
+export type JavaAgentExternalReattachResult = Schemas['ExternalReattachResult'];
 
 export type JavaAgentResyncRequired = Schemas['WebShellResyncRequired'];
 
@@ -188,7 +247,7 @@ export class JavaManagedAgentClient {
   searchSessions(
     request: Schemas['WebShellSessionSearchRequest'],
     signal?: AbortSignal,
-  ): Promise<Schemas['WebShellSessionSearchResponse']> {
+  ): Promise<JavaAgentSessionSearchResponse> {
     return this.post('/sessions/search', request, signal);
   }
 
@@ -242,6 +301,26 @@ export class JavaManagedAgentClient {
     );
   }
 
+  async confirmSessionReattach(
+    request: JavaAgentConfirmExternalReattachRequest,
+    signal?: AbortSignal,
+  ): Promise<JavaAgentExternalReattachResult> {
+    const response = await this.request(
+      '/session-recovery/confirm-reattach',
+      request,
+      signal,
+      false,
+    );
+    const result = (await response.json()) as JavaAgentExternalReattachResult;
+    if (
+      response.headers.get('x-qwen-idempotent-replay') === 'true' &&
+      !result.replayed
+    ) {
+      return { ...result, replayed: true };
+    }
+    return result;
+  }
+
   async renameSession(
     request: Schemas['WebShellRenameRequest'],
     signal?: AbortSignal,
@@ -275,6 +354,81 @@ export class JavaManagedAgentClient {
       { workspaceId },
       signal,
     );
+  }
+
+  bindSessionPr(
+    request: {
+      sessionId: string;
+      ref?: string;
+      number?: number;
+      url?: string;
+      state?: 'open' | 'merged' | 'closed';
+      headRefName?: string;
+      baseRefName?: string;
+      isDraft?: boolean;
+      role?: 'author' | 'review' | 'watch';
+    },
+    signal?: AbortSignal,
+  ): Promise<ManagedSessionPrsResponse> {
+    return this.post('/sessions/prs/bind', request, signal);
+  }
+
+  unbindSessionPr(
+    request: { sessionId: string; number: number; url?: string },
+    signal?: AbortSignal,
+  ): Promise<ManagedSessionPrsResponse> {
+    return this.post('/sessions/prs/unbind', request, signal);
+  }
+
+  refreshSessionPrs(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<ManagedSessionPrsResponse> {
+    return this.post('/sessions/prs/refresh', { sessionId }, signal);
+  }
+
+  listWorkspaceGitHubPrs(
+    request: {
+      workspaceId: string;
+      cwdRelative?: string;
+      state?: 'open' | 'closed' | 'merged' | 'all';
+      author?: string;
+      search?: string;
+      limit?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubPrListRaw> {
+    return this.post('/workspaces/github/prs/list', request, signal);
+  }
+
+  listWorkspaceGitHubPrFiles(
+    request: { workspaceId: string; cwdRelative?: string; number: number },
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubPrFilesRaw> {
+    return this.post('/workspaces/github/prs/files', request, signal);
+  }
+
+  getWorkspaceGitHubCredentialStatus(
+    workspaceId: string,
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubCredentialStatus> {
+    return this.post(
+      '/workspaces/github/credentials/status',
+      { workspaceId },
+      signal,
+    );
+  }
+
+  setWorkspaceGitHubCredential(
+    request: {
+      workspaceId: string;
+      token?: string;
+      host?: string;
+      clear?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<ManagedWorkspaceGitHubCredentialStatus> {
+    return this.post('/workspaces/github/credentials/set', request, signal);
   }
 
   listRuntimeNodes(signal?: AbortSignal) {
@@ -334,6 +488,13 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<Schemas['WebShellWorkspaceFileSnapshot']> {
     return this.post('/workspaces/files/read', request, signal);
+  }
+
+  saveWorkspaceFile(
+    request: ManagedWorkspaceFileSaveRequest,
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceFileUploadResult']> {
+    return this.post('/workspaces/files/save', request, signal);
   }
 
   async uploadWorkspaceFile(

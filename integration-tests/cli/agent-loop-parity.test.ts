@@ -40,7 +40,8 @@ interface Scenario {
   settings?: JsonObject;
   /**
    * Run in the default approval mode, which asks for every edit, and allow
-   * every stream-json `can_use_tool` request.
+   * every stream-json `can_use_tool` request; `false` runs in that mode
+   * without a host that answers.
    */
   approve?: boolean;
   /** The exit code the run must end with; defaults to 0. */
@@ -294,7 +295,9 @@ describe('headless agent loop', () => {
     const args = [
       rig.bundlePath,
       '--no-chat-recording',
-      ...(scenario.approve ? ['--approval-mode', 'default'] : ['--yolo']),
+      ...(scenario.approve === undefined
+        ? ['--yolo']
+        : ['--approval-mode', 'default']),
       ...(scenario.prompt !== undefined ? ['--prompt', scenario.prompt] : []),
       '--output-format',
       'stream-json',
@@ -758,6 +761,46 @@ describe('headless agent loop', () => {
     ]);
     expect(result.stderr).toContain('Reached max session turns');
   }, 240_000);
+
+  it('declines calls that need approval when no host sent initialize', async () => {
+    const declined: boolean[] = [];
+    const scenario: Scenario = {
+      name: 'stream-json without a host',
+      requests: 5,
+      messages: [message('Read the notes, then delegate it.')],
+      args: ['--input-format', 'stream-json'],
+      approve: false,
+      settings: { permissions: { allow: ['Agent'], ask: ['Read'] } },
+      prepare: (rig) => {
+        createSubagent(rig);
+        rig.createFile('notes.txt', 'secret notes\n');
+      },
+      reply: (messages, dir, subagentRequest) => {
+        const last = messages.at(-1)!;
+        if (last['role'] === 'tool' && last['tool_call_id'] !== 'call_agent') {
+          declined.push(
+            JSON.stringify(last['content']).includes('was not run: it needs'),
+          );
+        }
+        const done = toolResults(messages);
+        if (done === 0) {
+          const id = subagentRequest ? 'call_sub' : 'call_main';
+          return { toolCalls: [read(join(dir, 'notes.txt'), id)] };
+        }
+        return !subagentRequest && done === 1
+          ? { toolCalls: [runSubagent('call_agent')] }
+          : { content: 'Not read.' };
+      },
+    };
+
+    const result = await run(scenario);
+
+    expect(result.exitCode).toBe(0);
+    expect(declined).toEqual([true, true]);
+    expect(result.frames.filter(isResult)).toMatchObject([
+      { is_error: false, result: 'Not read.' },
+    ]);
+  }, 60_000);
 
   it('asks for approval of a whole batch before the tool budget stops it', async () => {
     const scenario: Scenario = {

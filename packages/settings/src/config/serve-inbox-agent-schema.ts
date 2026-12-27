@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import type { SettingDefinition } from './settingsSchema.js';
 
 export const INBOX_AGENT_MODES = [
@@ -36,6 +37,7 @@ export const INBOX_AGENT_PR_SIGNALS = [
 ] as const;
 export const INBOX_AGENT_PLAYBOOK_IDS = [
   'maintain_pr',
+  'diagnose_pr_readonly',
   'resolve_pr_conflict',
   'investigate_pr_ci',
   'address_pr_review',
@@ -121,7 +123,9 @@ export const inboxAgentSettingsSchema = z
     mode,
     workspaceIds: z.array(id),
     modelServiceId: id.optional(),
-    executionModelServiceId: id.optional(),
+    executionModelServiceId: id
+      .refine((value) => !isInboxHttpModelId(value))
+      .optional(),
     instructions: z.string(),
     session: z.strictObject({
       strategy: z.enum(INBOX_AGENT_SESSION_STRATEGIES),

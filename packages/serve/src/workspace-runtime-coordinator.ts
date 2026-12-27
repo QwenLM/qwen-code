@@ -485,15 +485,14 @@ export class WorkspaceRuntimeCoordinator {
     const userSettingsRequest = this.skillsUserSettingsRequested;
     const includeUserSettings =
       userSettingsRequest > this.skillsUserSettingsApplied;
-    const result =
-      await this.bridge.invokeWorkspaceCommand<ServeWorkspaceSkillsRefreshResult>(
-        SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-        {
-          cwd: this.runtime.workspaceCwd,
-          reason: 'all',
-          ...(includeUserSettings ? { includeUserSettings: true } : {}),
-        },
-      );
+    const result = (await this.bridge.invokeWorkspaceCommand(
+      SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
+      {
+        cwd: this.runtime.workspaceCwd,
+        reason: 'all',
+        ...(includeUserSettings ? { includeUserSettings: true } : {}),
+      },
+    )) as ServeWorkspaceSkillsRefreshResult;
     if (
       (result.configsFailed ?? 0) > 0 ||
       (includeUserSettings && (result.sessionsFailed ?? 0) > 0)

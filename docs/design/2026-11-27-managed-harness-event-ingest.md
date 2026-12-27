@@ -136,6 +136,10 @@ Java decodes each envelope with the rules of the SDK stream decoder, so the proj
      `reason: "end_marker_not_applicable"` when the state would accept it but
      the owner, lease or park guards did not. The Turn later recovers when its
      lease lapses.
+   - A `parked` marker whose park guards refuse a `RUNNING` Turn is no longer
+     reported this way: the control plane releases the lease as for
+     `handed_over`. See
+     [2026-12-25-hosted-step-handover](2026-12-25-hosted-step-handover.md) §3.8.
 7. **Reply.** Report the cursor reached. If the request recorded the Turn's terminal event, the reply also carries `terminal: true`.
 
 ### Reply

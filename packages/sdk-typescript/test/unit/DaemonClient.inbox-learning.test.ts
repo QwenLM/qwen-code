@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 import {
@@ -37,9 +36,7 @@ import {
   type DaemonInboxReplayReport,
   type DaemonInboxReplayRequest,
 } from '../../src/daemon/index.js';
-
 const baseUrl = 'http://daemon/prefix';
-
 const policy = {
   id: 'p1',
   name: 'CI triage',
@@ -52,7 +49,6 @@ const policy = {
   allowedActions: ['dispatch_playbook' as const],
   allowedPlaybooks: ['diagnose_pr_readonly'],
 };
-
 const learningSettings = {
   enabled: true,
   maxEpisodes: 2000,
@@ -60,7 +56,6 @@ const learningSettings = {
   minPatternSupport: 5,
   minAgreementRate: 0.8,
 };
-
 const settings = {
   mode: 'assist' as const,
   modelServiceId: 'm1',
@@ -85,14 +80,12 @@ const settings = {
   policies: [policy],
   learning: learningSettings,
 };
-
 const settingsView = {
   revision: 4,
   settings,
   workspaceIds: ['w1'],
   modelServiceIds: ['m1'],
 };
-
 const episode: DaemonInboxEpisode = {
   id: 'ep-1',
   source: 'live',
@@ -114,7 +107,6 @@ const episode: DaemonInboxEpisode = {
   summary: 'PR #42 CI diagnosis accepted',
   recordedAt: 1730000000000,
 };
-
 const experience: DaemonInboxExperienceEntry = {
   id: 'exp/a ?#',
   workspaceId: 'w1',
@@ -127,7 +119,6 @@ const experience: DaemonInboxExperienceEntry = {
   createdAt: 1730000001000,
   updatedAt: 1730000002000,
 };
-
 const replaySample = {
   episodeId: 'ep-1',
   eventKind: 'pr_attention',
@@ -139,7 +130,6 @@ const replaySample = {
   humanAction: 'accept' as const,
   verdict: 'agree' as const,
 };
-
 const replayReport: DaemonInboxReplayReport = {
   id: 'rep-1',
   corpusDigest: 'a'.repeat(64),
@@ -163,7 +153,6 @@ const replayReport: DaemonInboxReplayReport = {
   samples: [replaySample],
   computedAt: 1730000005000,
 };
-
 const proposal: DaemonInboxPolicyProposal = {
   id: 'prop/a ?#',
   kind: 'tighten_policy',
@@ -195,7 +184,6 @@ const proposal: DaemonInboxPolicyProposal = {
   createdAt: 1730000003000,
   updatedAt: 1730000004000,
 };
-
 const manageAnswer: DaemonInboxManageResponse = {
   kind: 'answer',
   answer: 'Policy p1 matched case-1 based on ep-1.',
@@ -205,7 +193,6 @@ const manageAnswer: DaemonInboxManageResponse = {
     policyIds: ['p1'],
   },
 };
-
 const manageProposalReply: DaemonInboxManageResponse = {
   kind: 'proposal',
   proposal: {
@@ -218,10 +205,8 @@ const manageProposalReply: DaemonInboxManageResponse = {
     expiresAt: 1730000900000,
   },
 };
-
 const encodedExperienceId = 'exp%2Fa%20%3F%23';
 const encodedProposalId = 'prop%2Fa%20%3F%23';
-
 const episodesQuery: DaemonInboxEpisodesQuery = {
   workspaceId: 'w1',
   eventKind: 'pr_attention',
@@ -254,6 +239,7 @@ const mineReq: DaemonInboxMineProposalsRequest = { workspaceIds: ['w1'] };
 const decideReq: DaemonInboxProposalDecideRequest = {
   settingsRevision: 4,
   choice: 'accept',
+  expectedReplayId: replayReport.id,
   editedPolicy: { ...policy, mode: 'observe' },
 };
 const rollbackReq: DaemonInboxProposalRollbackRequest = {
@@ -273,12 +259,10 @@ const applyReq: DaemonInboxManageApplyRequest = {
   proposalId: 'mprop-1',
   settingsRevision: 4,
 };
-
 type LearningCall = (
   learning: DaemonInboxLearningClient,
   signal: AbortSignal,
 ) => Promise<unknown>;
-
 const routes: Array<{
   name: string;
   method: string;
@@ -500,7 +484,6 @@ const routes: Array<{
     invalid: [{ applied: false }, { applied: true, extra: 1 }],
   },
 ];
-
 describe('DaemonClient inbox learning & management (Phase 2)', () => {
   it.each(routes)(
     '$name ($method $path) sends the request, honors AbortSignal, and strictly validates responses',
@@ -540,7 +523,6 @@ describe('DaemonClient inbox learning & management (Phase 2)', () => {
       }
     },
   );
-
   it('accepts replay reports for automatic and disabled candidates with toOff counted', async () => {
     const automatic: DaemonInboxReplayReport = {
       ...replayReport,
@@ -613,7 +595,6 @@ describe('DaemonClient inbox learning & management (Phase 2)', () => {
       client.dispose();
     }
   });
-
   it('surfaces 409 conflicts without replaying mutations', async () => {
     const cases: LearningCall[] = [
       (l, s) => l.decideInboxProposal(proposal.id, decideReq, s),
@@ -637,7 +618,6 @@ describe('DaemonClient inbox learning & management (Phase 2)', () => {
       }
     }
   });
-
   it('omits empty query strings and strips query params from error labels', async () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
@@ -673,7 +653,6 @@ describe('DaemonClient inbox learning & management (Phase 2)', () => {
       client.dispose();
     }
   });
-
   it('rejects invalid path IDs asynchronously without calling fetch', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>();
     const client = new DaemonClient({ baseUrl, fetch });
@@ -694,7 +673,6 @@ describe('DaemonClient inbox learning & management (Phase 2)', () => {
       client.dispose();
     }
   });
-
   it('validates optional Phase 2 learning settings on getInboxAgentSettings', async () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
@@ -726,7 +704,6 @@ describe('DaemonClient inbox learning & management (Phase 2)', () => {
       client.dispose();
     }
   });
-
   it('preserves public TypeScript signatures for all 13 inbox learning methods', () => {
     expectTypeOf<typeof createInboxLearningClient>().toBeFunction();
     expectTypeOf<

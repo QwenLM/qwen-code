@@ -47,6 +47,7 @@ it('ignores repository grants even in a trusted project', () => {
       settings: {
         serve: {
           inboxAgent: inboxAgentSettingsSchema.parse(valid),
+          inboxHttpModelBaseUrls: ['http://example.test/v1'],
           channels: ['test'],
         },
       },
@@ -56,9 +57,21 @@ it('ignores repository grants even in a trusted project', () => {
   );
   expect(loaded.merged.serve?.channels).toEqual(['test']);
   expect(loaded.merged.serve?.inboxAgent).toBeUndefined();
+  expect(loaded.merged.serve?.inboxHttpModelBaseUrls).toBeUndefined();
   expect(getSettingsSchema().serve.properties.inboxAgent.default).toEqual(
     defaults,
   );
+});
+
+it('allows Inbox HTTP IDs only for decisions, not session execution', () => {
+  const settings = { ...valid, modelServiceId: 'inbox-http:channel' };
+  expect(inboxAgentSettingsSchema.parse(settings)).toEqual(settings);
+  expect(
+    inboxAgentSettingsSchema.safeParse({
+      ...settings,
+      executionModelServiceId: settings.modelServiceId,
+    }).success,
+  ).toBe(false);
 });
 
 it('accepts a scoped policy and both knowledge forms', () => {
@@ -108,6 +121,25 @@ it('accepts optional learning settings, resolves defaults when omitted, and enfo
     minAgreementRate: 1.0,
   };
   expect(inboxAgentLearningSchema.parse(bounds)).toEqual(bounds);
+});
+
+it('accepts diagnose_pr_readonly in allowedPlaybooks and rejects unknown playbooks', () => {
+  const settings = {
+    ...valid,
+    policies: [
+      {
+        ...policy,
+        allowedPlaybooks: ['diagnose_pr_readonly', 'maintain_pr'],
+      },
+    ],
+  };
+  expect(inboxAgentSettingsSchema.parse(settings)).toEqual(settings);
+  expect(
+    inboxAgentSettingsSchema.safeParse({
+      ...valid,
+      policies: [{ ...policy, allowedPlaybooks: ['diagnose_pr_readwrite'] }],
+    }).success,
+  ).toBe(false);
 });
 
 it.each([

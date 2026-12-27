@@ -16,8 +16,9 @@ Check ownership and revision **before** inserting the transcript. A post-insert
 comparison against the original draft would reject the transcript itself. Use
 the CodeMirror document or textarea revision rather than comparing strings:
 typing and then undoing is still an edit. Include the selection, tags, restored
-annotations, attachments, input mode, workflow request/effective/available
-state, pending mode-change flags and whether the composer is collapsed. A mode
+annotations, attachments, reply quotes, input mode, workflow
+request/effective/available state, pending mode-change flags and whether the
+composer is collapsed. A mode
 change marks the composer busy before its response, so that transition
 invalidates a pending send immediately. Both Send controls share the same
 single-flight gate.

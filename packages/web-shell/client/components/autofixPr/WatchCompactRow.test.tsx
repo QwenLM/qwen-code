@@ -337,7 +337,7 @@ describe('WatchCompactRow', () => {
     expect(row()?.dataset['kind']).toBe('link-only');
     expect(row()?.dataset['prLink']).toBe('github.com/o/r#4');
     expect(row()?.textContent).toContain('github.com/o/r#4');
-    expect(row()?.textContent).toContain('CI failing');
+    expect(row()?.textContent).toContain('Checks failing');
     expect(row()?.textContent).toContain('Unresolved threads: 2+');
     expect(row()?.textContent).toContain('Merge status: Conflicting');
     expect(row()?.textContent).toContain('Recent Channels: bot · /w/linked');

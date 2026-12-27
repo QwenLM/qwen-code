@@ -2423,12 +2423,14 @@ export function EnhancedTable({
   const scope = useTableSelectionReset(() => {
     stopDragging();
     setSelection(null);
+    setActiveColumn(null);
     setResizingColumn(null);
     setOpenFilterMenu(null);
     setColumnContextMenu(null);
     cellDialogFocusReturnRef.current = null;
     setCellDialog(null);
     resetCopiedCellDialog();
+    resetCopiedVisible();
     setFullscreen(false);
   });
 

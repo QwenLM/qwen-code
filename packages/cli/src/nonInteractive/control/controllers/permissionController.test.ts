@@ -640,13 +640,9 @@ describe('PermissionController', () => {
     await vi.waitFor(() => {
       expect(onConfirm).toHaveBeenCalledWith(
         ToolConfirmationOutcome.ProceedOnce,
-        expect.objectContaining({ answers }),
+        { answers },
       );
     });
-
-    // The leader path overrides the tool's in-process args with the
-    // host's sanitized updatedInput before confirming.
-    expect(toolCall.request.args).toEqual({ questions: [], answers });
   });
 
   it('forwards host input for any interaction that opts out of bare auto-approval', async () => {
@@ -692,7 +688,7 @@ describe('PermissionController', () => {
         { updatedInput: { choice: 'safe' } },
       );
     });
-    expect(toolCall.request.args).toEqual({ choice: 'safe' });
+    expect(toolCall.request.args).toEqual({ choice: 'original' });
   });
 
   it('omits answers from the payload when updatedInput has none', async () => {
@@ -784,8 +780,73 @@ describe('PermissionController', () => {
   });
 
   it.each([
-    ['updatedInput is an array', ['ls'], undefined],
-    ['updatedInput is a string', 'ls', undefined],
+    ['the same input', { command: 'ls' }],
+    ['an empty object', {}],
+    ['null', null],
+  ])('confirms the call as it is for %s', async (_label, updatedInput) => {
+    const controller = new PermissionController(
+      createContext(),
+      createRegistry(),
+      'PermissionController',
+    );
+    vi.spyOn(controller, 'sendControlRequest').mockResolvedValue({
+      subtype: 'success',
+      request_id: 'request-unchanged',
+      response: { behavior: 'allow', updatedInput },
+    });
+    const onConfirm = vi.fn();
+
+    controller.getToolCallUpdateCallback()([
+      {
+        status: 'awaiting_approval',
+        request: {
+          callId: 'tool-call-unchanged',
+          name: 'run_shell_command',
+          args: { command: 'ls', directory: undefined },
+        },
+        confirmationDetails: { type: 'exec', title: 'Run command', onConfirm },
+      },
+    ]);
+
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
+    expect(onConfirm.mock.calls).toEqual([
+      [ToolConfirmationOutcome.ProceedOnce],
+    ]);
+  });
+
+  it.each([[['ls']], ['ls'], [false]])(
+    'declines the call when updatedInput is %j',
+    async (updatedInput) => {
+      const controller = new PermissionController(
+        createContext(),
+        createRegistry(),
+        'PermissionController',
+      );
+      vi.spyOn(controller, 'sendControlRequest').mockResolvedValue({
+        subtype: 'success',
+        request_id: 'request-invalid',
+        response: { behavior: 'allow', updatedInput },
+      });
+      const respond = vi.fn().mockResolvedValue(undefined);
+
+      await controller.handleTeammateApproval({
+        teammateName: 'worker',
+        toolName: 'run_shell_command',
+        toolInput: { command: 'ls' },
+        respond,
+        timestamp: 1,
+      });
+
+      expect(respond.mock.calls).toEqual([
+        [
+          ToolConfirmationOutcome.Cancel,
+          { cancelMessage: expect.stringContaining('updatedInput') },
+        ],
+      ]);
+    },
+  );
+
+  it.each([
     ['answers is an array', { questions: [], answers: ['x'] }, undefined],
     ['answers is null', { questions: [], answers: null }, undefined],
     ['answers is an empty object', { questions: [], answers: {} }, {}],
@@ -827,20 +888,7 @@ describe('PermissionController', () => {
 
       const [outcome, payload] = onConfirm.mock.calls[0];
       expect(outcome).toBe(ToolConfirmationOutcome.ProceedOnce);
-      const isPlainObject =
-        updatedInput !== null &&
-        typeof updatedInput === 'object' &&
-        !Array.isArray(updatedInput);
-      if (!isPlainObject) {
-        // A non-object updatedInput (array or primitive) is rejected
-        // wholesale — plain confirm, no payload.
-        expect(payload).toBeUndefined();
-      } else if (expectedAnswers === undefined) {
-        expect(payload).toEqual({ updatedInput });
-        expect(payload).not.toHaveProperty('answers');
-      } else {
-        expect(payload).toEqual({ updatedInput, answers: expectedAnswers });
-      }
+      expect(payload).toEqual(expectedAnswers && { answers: expectedAnswers });
     },
   );
 
@@ -1015,18 +1063,29 @@ describe('PermissionController', () => {
         );
         expect(event.respond).toHaveBeenCalledExactlyOnceWith(
           ToolConfirmationOutcome.ProceedOnce,
-          updatedInput ? { updatedInput } : undefined,
+          undefined,
         );
       },
     );
 
     it.each([
-      { updatedInput: { command: 'ls -a' } },
-      { updatedInput: null },
-      { updatedInput: [] },
+      {
+        updatedInput: { command: 'ls -a' },
+        answer: [
+          ToolConfirmationOutcome.ProceedOnce,
+          { updatedInput: { command: 'ls -a' } },
+        ],
+      },
+      {
+        updatedInput: [],
+        answer: [
+          ToolConfirmationOutcome.Cancel,
+          { cancelMessage: expect.stringContaining('no object') },
+        ],
+      },
     ])(
-      'cancels when the host returns an unusable replacement ($updatedInput)',
-      async ({ updatedInput }) => {
+      'passes on a replaced input and declines one that is no object ($updatedInput)',
+      async ({ updatedInput, answer }) => {
         const controller = new PermissionController(
           createContext(),
           createRegistry(),
@@ -1041,15 +1100,12 @@ describe('PermissionController', () => {
 
         await controller.handleSubagentApproval(event);
 
-        expect(event.respond).toHaveBeenCalledExactlyOnceWith(
-          ToolConfirmationOutcome.Cancel,
-          { cancelMessage: expect.stringContaining('changed the input') },
-        );
+        expect(event.respond).toHaveBeenCalledExactlyOnceWith(...answer);
       },
     );
 
     it.each([true, false])(
-      'accepts answers only for the original subagent questions (unchanged: %s)',
+      'takes only the answers to subagent questions (unchanged: %s)',
       async (unchanged) => {
         const controller = new PermissionController(
           createContext(),
@@ -1075,17 +1131,10 @@ describe('PermissionController', () => {
 
         await controller.handleSubagentApproval(event);
 
-        if (unchanged) {
-          expect(event.respond).toHaveBeenCalledExactlyOnceWith(
-            ToolConfirmationOutcome.ProceedOnce,
-            { updatedInput, answers },
-          );
-        } else {
-          expect(event.respond).toHaveBeenCalledExactlyOnceWith(
-            ToolConfirmationOutcome.Cancel,
-            { cancelMessage: expect.stringContaining('changed the input') },
-          );
-        }
+        expect(event.respond).toHaveBeenCalledExactlyOnceWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          { answers },
+        );
       },
     );
 

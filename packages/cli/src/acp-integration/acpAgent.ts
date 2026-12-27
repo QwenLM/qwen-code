@@ -451,6 +451,8 @@ import { HistoryReplayer } from './session/history-replayer.js';
 import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
 import { TurnSkillLeases } from './session/turn-skill-leases.js';
 import { ActiveWorkReporter } from './active-work-reporter.js';
+import { answerChannelPing } from './channel-ping.js';
+import { childResult } from './child-protocol.js';
 import {
   shouldProbeChildHeap,
   startChildHeapProbe,
@@ -461,6 +463,11 @@ import {
   hasGenericEffortMapping,
   resolveReasoningForModel,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
+import {
+  isQwenReasoningModel,
+  isTieredEffortWireModel,
+} from '@qwen-code/qwen-code-core/core/modalityDefaults.js';
+import { isDashScopeProvider } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/provider/dashscope-detection.js';
 import { getDeepSeekReasoningState } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
 import {
@@ -477,11 +484,14 @@ import {
   getGptReasoningOverrideState,
   getModelConfiguration,
   hasTieredManifestReasoning,
+  isReasoningOffBySavedPreference,
+  isSystemReasoningPolicyDisabled,
+  isSystemReasoningPolicyEnabled,
   isReasoningSelectionSupported,
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
   parseReasoningSelection,
   validateReasoningSelection,
-  REASONING_SELECTION_PERSISTED_META_KEY,
   SEED_REASONING_DEFAULT_META_KEY,
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NAMES,
@@ -491,6 +501,7 @@ import {
   type ModelReasoningConfiguration,
   type ReasoningSelection,
 } from './model-configuration.js';
+import { commitSessionReasoningPersistence } from './session/reasoning-preference-persistence.js';
 import {
   deleteManagedSkill,
   installManagedSkill,
@@ -3788,7 +3799,7 @@ function parsePoolDrainMs(envValue: string | undefined): number {
 /**
  * Construct the workspace-scoped MCP budget controller from env vars.
  * Returns `undefined` when budget is unset or `off` mode. The pool
- * invokes `tryReserve`/`release`; this helper produces the controller
+ * invokes `hold`/`drop`; this helper produces the controller
  * and wires the event callback.
  */
 export function createWorkspaceMcpBudget(
@@ -4067,6 +4078,90 @@ async function assertManagedConversationDirectoryIdentity(
   ) {
     throw managedConversationDirectoryError(false);
   }
+}
+
+function hasEffectiveDisablingRequestOverride(
+  generation: Pick<
+    ContentGeneratorConfig,
+    | 'samplingParams'
+    | 'extra_body'
+    | 'authType'
+    | 'model'
+    | 'baseUrl'
+    | 'reasoning'
+    | 'thinkingMandatory'
+  >,
+  options: {
+    modelReasoning?: ModelReasoningConfiguration;
+    mandatory?: boolean;
+  } = {},
+): boolean {
+  const responsesWire = generation.authType === AuthType.USE_OPENAI_RESPONSES;
+  // Provider buildRequest spreads extra_body over samplingParams, including
+  // whole nested objects, so only the merged top layer is effective. The
+  // Responses wire ignores samplingParams except sampling scalars and strips
+  // extra_body.enable_thinking / thinking_budget.
+  const override: Record<string, unknown> = {
+    ...(responsesWire ? {} : (generation.samplingParams ?? {})),
+    ...(generation.extra_body ?? {}),
+  };
+  if (responsesWire) {
+    delete override['enable_thinking'];
+    delete override['thinking_budget'];
+  }
+  const thinkingEnabledDisabled = (() => {
+    const thinking = override['thinking'];
+    return isObjectRecord(thinking) && thinking['enabled'] === false;
+  })();
+  if (options.mandatory && !responsesWire) {
+    // The Chat mandatory-thinking rewrite strips or restores every other
+    // disable shape, while GLM's raw thinking.enabled is forwarded untouched.
+    return thinkingEnabledDisabled;
+  }
+  if (override['enable_thinking'] === false) return true;
+  if (override['reasoning_effort'] === 'none') {
+    const legacyDashScopeQwen =
+      !responsesWire &&
+      isDashScopeProvider(generation) &&
+      override['thinking_budget'] !== undefined &&
+      (() => {
+        const model = getRequestModel(generation);
+        if (!isQwenReasoningModel(model)) return false;
+        if (options.modelReasoning?.profile) {
+          return options.modelReasoning.profile !== 'dashscope-effort';
+        }
+        return !isTieredEffortWireModel(model, options.modelReasoning);
+      })();
+    if (!legacyDashScopeQwen) return true;
+  }
+  const reasoning = override['reasoning'];
+  const responsesHasExplicitEffort =
+    responsesWire &&
+    isObjectRecord(generation.reasoning) &&
+    typeof generation.reasoning['effort'] === 'string';
+  if (
+    !responsesHasExplicitEffort &&
+    (reasoning === false ||
+      (isObjectRecord(reasoning) &&
+        (reasoning['enabled'] === false || reasoning['effort'] === 'none')))
+  ) {
+    return true;
+  }
+  const thinking = override['thinking'];
+  if (
+    isObjectRecord(thinking) &&
+    (thinking['type'] === 'disabled' || thinking['enabled'] === false)
+  ) {
+    return true;
+  }
+  const chatTemplateKwargs = override['chat_template_kwargs'];
+  if (
+    isObjectRecord(chatTemplateKwargs) &&
+    chatTemplateKwargs['enable_thinking'] === false
+  ) {
+    return true;
+  }
+  return false;
 }
 
 class QwenAgent implements Agent {
@@ -7738,6 +7833,8 @@ class QwenAgent implements Agent {
           if (
             params._meta?.[PERSIST_REASONING_SELECTION_META_KEY] !==
               undefined ||
+            params._meta?.[PERSIST_MODEL_REASONING_PREFERENCE_META_KEY] !==
+              undefined ||
             params._meta?.[SEED_REASONING_DEFAULT_META_KEY] !== undefined
           ) {
             throw RequestError.invalidParams(
@@ -7763,6 +7860,40 @@ class QwenAgent implements Agent {
           break;
         }
         case 'reasoning_effort': {
+          const reasoningPersistenceMeta = params._meta as
+            | Record<string, unknown>
+            | undefined;
+          const persistSelectionMeta =
+            reasoningPersistenceMeta?.[PERSIST_REASONING_SELECTION_META_KEY];
+          const seedDefaultMeta =
+            reasoningPersistenceMeta?.[SEED_REASONING_DEFAULT_META_KEY];
+          const persistModelPreferenceMeta =
+            reasoningPersistenceMeta?.[
+              PERSIST_MODEL_REASONING_PREFERENCE_META_KEY
+            ];
+          const truePersistenceFlags = [
+            persistSelectionMeta === true,
+            seedDefaultMeta === true,
+            persistModelPreferenceMeta === true,
+          ].filter(Boolean).length;
+          if (
+            (persistSelectionMeta !== undefined &&
+              typeof persistSelectionMeta !== 'boolean') ||
+            (seedDefaultMeta !== undefined &&
+              typeof seedDefaultMeta !== 'boolean') ||
+            (persistModelPreferenceMeta !== undefined &&
+              typeof persistModelPreferenceMeta !== 'boolean') ||
+            truePersistenceFlags > 1 ||
+            (seedDefaultMeta === true && persistSelectionMeta !== undefined) ||
+            (persistModelPreferenceMeta === true &&
+              (persistSelectionMeta !== undefined ||
+                seedDefaultMeta !== undefined))
+          ) {
+            throw RequestError.invalidParams(
+              undefined,
+              'Reasoning persistence flags must be mutually exclusive booleans',
+            );
+          }
           const config = session.getConfig();
           const generation = config.getContentGeneratorConfig();
           const defaultReasoning = session.getDefaultReasoningConfig();
@@ -7777,15 +7908,46 @@ class QwenAgent implements Agent {
             generation,
             resolveReasoningForModel(config, generation),
           );
-          const persist =
-            params._meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true;
           const tierSelected =
             selected !== REASONING_EFFORT_NONE &&
             selected !== REASONING_EFFORT_DEFAULT;
+          const reasoningSettings = session.getSettings?.();
+          const systemReasoningEnabled = isSystemReasoningPolicyEnabled(
+            config,
+            reasoningSettings,
+          );
+          const effectiveDefaultReasoning =
+            systemReasoningEnabled && defaultReasoning === false
+              ? {}
+              : defaultReasoning;
           if (
+            selected !== REASONING_EFFORT_NONE &&
+            isSystemReasoningPolicyDisabled(config, reasoningSettings)
+          ) {
+            throw RequestError.invalidParams(
+              undefined,
+              'Reasoning effort cannot be applied while thinking is disabled',
+            );
+          }
+          if (
+            selected === REASONING_EFFORT_NONE &&
+            isSystemReasoningPolicyEnabled(config, reasoningSettings)
+          ) {
+            throw RequestError.invalidParams(
+              undefined,
+              'Reasoning effort cannot be disabled while system policy keeps thinking enabled',
+            );
+          }
+          if (
+            selected !== REASONING_EFFORT_NONE &&
+            generation.reasoning === false &&
             !modelReasoning &&
             tierSelected &&
-            generation.reasoning === false
+            !isReasoningOffBySavedPreference(
+              config,
+              reasoningSettings,
+              defaultReasoning,
+            )
           ) {
             throw RequestError.invalidParams(
               undefined,
@@ -7817,30 +7979,58 @@ class QwenAgent implements Agent {
             applyReasoningSelection(
               config,
               fixed && tierSelected ? REASONING_EFFORT_DEFAULT : selected,
-              defaultReasoning,
+              effectiveDefaultReasoning,
+              { toggleOnly: modelReasoning?.toggleOnly === true },
             );
             if (!modelReasoning && selected !== REASONING_EFFORT_NONE) {
-              config.setReasoningEffort?.(
-                selected === REASONING_EFFORT_DEFAULT
-                  ? defaultReasoning
-                    ? defaultReasoning.effort
-                    : undefined
-                  : selected,
-              );
+              const keepExplicitEnabledDefault =
+                selected === REASONING_EFFORT_DEFAULT &&
+                systemReasoningEnabled &&
+                defaultReasoning === false;
+              if (!keepExplicitEnabledDefault) {
+                config.setReasoningEffort?.(
+                  selected === REASONING_EFFORT_DEFAULT
+                    ? effectiveDefaultReasoning
+                      ? effectiveDefaultReasoning.effort
+                      : undefined
+                    : selected,
+                );
+              }
             }
             const configOptions = this.buildConfigOptions(
               config,
-              defaultReasoning,
+              effectiveDefaultReasoning,
             );
-            const confirmedValue = configOptions.find(
+            const confirmedOption = configOptions.find(
               (candidate) => candidate.id === 'reasoning_effort',
-            )?.currentValue;
+            );
+            const confirmedValue = confirmedOption?.currentValue;
+            const confirmedReasoningMeta =
+              confirmedOption?._meta?.[META_KEYS.reasoning];
+            const canEnableReasoning = !(
+              confirmedReasoningMeta &&
+              typeof confirmedReasoningMeta === 'object' &&
+              'canEnable' in confirmedReasoningMeta &&
+              confirmedReasoningMeta.canEnable === false
+            );
             const confirmed =
               selected === REASONING_EFFORT_DEFAULT
-                ? confirmedValue !== undefined
+                ? modelReasoning?.toggleOnly === true && canEnableReasoning
+                  ? confirmedValue === REASONING_EFFORT_DEFAULT
+                  : confirmedValue !== undefined
                 : confirmedValue === selected;
+            const hasDisablingRequestOverride =
+              hasEffectiveDisablingRequestOverride(generation, {
+                modelReasoning,
+                mandatory:
+                  generation.thinkingMandatory === true ||
+                  modelReasoning?.canDisable === false,
+              });
             if (
               !confirmed ||
+              (systemReasoningEnabled &&
+                (confirmedValue === REASONING_EFFORT_NONE ||
+                  hasDisablingRequestOverride)) ||
               (tierSelected &&
                 getGptReasoningOverrideState(generation, modelReasoning, config)
                   ?.blocksTierChange)
@@ -7852,22 +8042,18 @@ class QwenAgent implements Agent {
                   : 'Reasoning effort cannot be applied while thinking is disabled',
               );
             }
-            if (persist) {
-              session.persistReasoningSelection(selected);
+            const { persisted, _meta } = commitSessionReasoningPersistence({
+              session,
+              selected,
+              meta: params._meta as Record<string, unknown> | undefined,
+              tierSelected,
+            });
+            if (persisted && config.usesWorkspaceModelPreferences?.()) {
+              this.reloadWorkspaceModelPreferences(sessionId);
             }
-            session.setSessionReasoningSelection(
-              persist ? undefined : selected,
-            );
-            const persisted =
-              persist ||
-              (tierSelected &&
-                params._meta?.[SEED_REASONING_DEFAULT_META_KEY] === true &&
-                session.seedReasoningDefault(selected));
             return {
               configOptions,
-              ...(persisted
-                ? { _meta: { [REASONING_SELECTION_PERSISTED_META_KEY]: true } }
-                : {}),
+              ...(_meta ? { _meta } : {}),
             };
           } catch (error) {
             Object.assign(generation, previous);
@@ -8189,7 +8375,7 @@ class QwenAgent implements Agent {
     return settings;
   }
 
-  private reloadWorkspaceModelPreferences(): {
+  private reloadWorkspaceModelPreferences(excludeSessionId?: string): {
     sessionsRefreshed: string[];
     sessionsSkipped: string[];
   } {
@@ -8201,6 +8387,7 @@ class QwenAgent implements Agent {
       LoadedSettings['merged']['model']
     >();
     for (const [id, session] of this.sessions) {
+      if (id === excludeSessionId) continue;
       const config = session.getConfig();
       if (!config.usesWorkspaceModelPreferences?.()) continue;
       const workspace = sessionWorkspaceRoot(config);
@@ -8257,9 +8444,7 @@ class QwenAgent implements Agent {
    * A session whose status changes gets fresh tool declarations, skills and
    * an MCP change notice.
    */
-  private async reloadGeneratedUiSetting(): Promise<{
-    restartRequired: boolean;
-  }> {
+  private async reloadGeneratedUiSetting() {
     this.generatedUiReloadRevision++;
     let restartRequired = false;
     for (const config of this.initializingConfigs) {
@@ -10956,21 +11141,8 @@ class QwenAgent implements Agent {
           );
         return {};
       }
-      case SERVE_STATUS_EXT_METHODS.channelPing: {
-        const nonce = params['nonce'];
-        if (
-          params['v'] !== CHANNEL_LIVENESS_VERSION ||
-          typeof nonce !== 'number' ||
-          !Number.isSafeInteger(nonce) ||
-          nonce < 0
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid channel liveness ping',
-          );
-        }
-        return { v: CHANNEL_LIVENESS_VERSION, nonce };
-      }
+      case SERVE_STATUS_EXT_METHODS.channelPing:
+        return answerChannelPing(params);
       case PROMPT_CANCEL_METHOD: {
         const sessionId = params['sessionId'];
         if (typeof sessionId !== 'string' || sessionId.length === 0) {
@@ -11261,11 +11433,11 @@ class QwenAgent implements Agent {
         // whose every V8 call throws (restricted container) omits heap the
         // same way instead of publishing a zeroed, coverage-complete report.
         const childHeap = this.childHeapProbe?.snapshot();
-        return {
+        return childResult(SERVE_STATUS_EXT_METHODS.workspaceResource, {
           rssBytes,
           cpuPercent,
           ...(childHeap ? { heap: childHeap } : {}),
-        };
+        });
       }
       case SERVE_STATUS_EXT_METHODS.sessionContext: {
         const sessionId = params['sessionId'];
@@ -11912,6 +12084,7 @@ class QwenAgent implements Agent {
             'Invalid workspace change',
           );
         }
+        const acknowledgement = { v: 1, revision, acknowledged: true } as const;
         const changeCwd =
           typeof params['cwd'] === 'string' ? params['cwd'] : cwd;
         this.workspaceChangeInFlight += 1;
@@ -12017,20 +12190,25 @@ class QwenAgent implements Agent {
                     : {}),
                 },
               );
-              return { ...result, v: 1, revision, acknowledged: true };
+              return childResult(SERVE_CONTROL_EXT_METHODS.workspaceChange, {
+                ...result,
+                ...acknowledgement,
+              });
             }
             default:
-              return await applyRuntimeChange(
-                params,
-                this.getActiveSessions(),
-                {
+              return childResult(
+                SERVE_CONTROL_EXT_METHODS.workspaceChange,
+                await applyRuntimeChange(params, this.getActiveSessions(), {
                   trustedParent: this.privateParentState === 'trusted',
                   getLiveMcpConfigs: this.getLiveMcpConfigs.bind(this),
                   workspaceConfig: this.config,
-                },
+                }),
               );
           }
-          return { v: 1, revision, acknowledged: true };
+          return childResult(
+            SERVE_CONTROL_EXT_METHODS.workspaceChange,
+            acknowledgement,
+          );
         } finally {
           this.workspaceChangeInFlight -= 1;
         }
@@ -13312,7 +13490,11 @@ class QwenAgent implements Agent {
           // that silently failed.
           ok = await recording.recordParentSession(parentSessionId);
         }
-        return { sessionId, parentSessionId, persisted: ok };
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionParent, {
+          sessionId,
+          parentSessionId,
+          persisted: ok,
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionSource: {
         const sessionId = params['sessionId'];
@@ -13369,7 +13551,7 @@ class QwenAgent implements Agent {
             source.sourceId,
           );
         }
-        return {
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionSource, {
           sessionId,
           sourceType: source.sourceType,
           ...(source.sourceId !== undefined
@@ -13379,11 +13561,11 @@ class QwenAgent implements Agent {
           ...(!ok
             ? {
                 reason: recording
-                  ? 'write_not_confirmed'
-                  : 'recording_unavailable',
+                  ? ('write_not_confirmed' as const)
+                  : ('recording_unavailable' as const),
               }
             : {}),
-        };
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionLiveConversation: {
         const sessionId = params['sessionId'];
@@ -13650,17 +13832,17 @@ class QwenAgent implements Agent {
         });
         // `holds` rides along only on a refusal, so the response every existing
         // caller already parses keeps its exact shape.
-        return {
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionClose, {
           sessionId,
           closed: outcome.closed,
           ...(outcome.closed ? {} : { holds: outcome.holds }),
           ...(outcome.retirementUnavailable
-            ? { retirementUnavailable: true }
+            ? { retirementUnavailable: true as const }
             : {}),
           ...(operationId === undefined
             ? {}
             : { retirementOperationId: operationId }),
-        };
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionCd: {
         const sessionId = params['sessionId'];
@@ -14016,11 +14198,11 @@ class QwenAgent implements Agent {
             conversationDirectoryExpectation === undefined
           ) {
             cwdRestored = true;
-            return {
+            return childResult(SERVE_CONTROL_EXT_METHODS.sessionCd, {
               previousCwd: settledPreviousCwd,
               newCwd: canonicalPath,
               warnings: [],
-            };
+            });
           }
           if (!trustValidated) {
             validateTrust();
@@ -14125,11 +14307,11 @@ class QwenAgent implements Agent {
           }
 
           cwdRestored = true;
-          return {
+          return childResult(SERVE_CONTROL_EXT_METHODS.sessionCd, {
             previousCwd: settledPreviousCwd,
             newCwd: canonicalPath,
             warnings,
-          };
+          });
         } finally {
           this.workflowAncestorTrustCwdEpochs.set(config, cwdEpoch + 2);
           releaseGate();
@@ -16820,10 +17002,16 @@ class QwenAgent implements Agent {
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceReload: {
         if (params['modelPreferencesOnly'] === true) {
-          return this.reloadWorkspaceModelPreferences();
+          return childResult(
+            SERVE_CONTROL_EXT_METHODS.workspaceReload,
+            this.reloadWorkspaceModelPreferences(),
+          );
         }
         if (params['generatedUiOnly'] === true) {
-          return this.reloadGeneratedUiSetting();
+          return childResult(
+            SERVE_CONTROL_EXT_METHODS.workspaceReload,
+            await this.reloadGeneratedUiSetting(),
+          );
         }
         const oldMerged = structuredClone(this.settings.merged);
 
@@ -17130,12 +17318,12 @@ class QwenAgent implements Agent {
 
         await this.reloadGeneratedUiSetting();
 
-        return {
+        return childResult(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
           env: envResult,
           changedKeys: [...changed],
           sessionsRefreshed: refreshed,
           sessionsSkipped: skipped,
-        };
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh: {
         const rawReason = params['reason'];
@@ -17513,14 +17701,14 @@ class QwenAgent implements Agent {
           warnings.push(...(await refreshWorkspaceRuntimeContext(config)));
         }
 
-        return {
+        return childResult(SERVE_CONTROL_EXT_METHODS.workspaceDirectories, {
           primaryDirectory: this.config.getTargetDir(),
           directories: await Promise.all(
             nextEntries.map(({ resolved }) => resolveDirectoryEntry(resolved)),
           ),
           changed: listChanged,
           warnings,
-        };
+        });
       }
       default:
         throw RequestError.methodNotFound(method);
@@ -18979,7 +19167,7 @@ class QwenAgent implements Agent {
               sessionId,
               configId: 'reasoning_effort',
               value: effort,
-              _meta: { [SEED_REASONING_DEFAULT_META_KEY]: true },
+              _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
             });
             await session.sendUpdate({
               sessionUpdate: 'config_option_update',

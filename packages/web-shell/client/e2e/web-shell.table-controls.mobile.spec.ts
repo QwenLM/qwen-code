@@ -84,7 +84,7 @@ test.describe('Web Shell enhanced table controls on touch devices', () => {
     );
   });
 
-  test('@smoke two active filters never starve the row summary at 360px', async ({
+  test('two active filters never starve the row summary at 360px', async ({
     page,
   }, testInfo) => {
     const baseURL = String(testInfo.project.use.baseURL);

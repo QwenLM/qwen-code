@@ -98,12 +98,11 @@ export function mountMemoryImportRoutes(
         propose: async (input, signal) => {
           signal.throwIfAborted();
           active(runtime);
-          const response =
-            await runtime.bridge.invokeWorkspaceCommand<MemoryImportBatchProposal>(
-              SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan,
-              { ...input },
-              { timeoutMs: 130_000 },
-            );
+          const response = (await runtime.bridge.invokeWorkspaceCommand(
+            SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan,
+            { ...input },
+            { timeoutMs: 130_000 },
+          )) as MemoryImportBatchProposal;
           signal.throwIfAborted();
           active(runtime);
           return response;

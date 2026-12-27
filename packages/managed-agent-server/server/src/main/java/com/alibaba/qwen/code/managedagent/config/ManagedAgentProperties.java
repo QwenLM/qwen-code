@@ -462,13 +462,6 @@ public class ManagedAgentProperties
             throw new IllegalStateException(
                     "qwen.managed-agent.events.delta-materialize-delay must be zero or positive");
         }
-        // Pull channels no longer forward this value to the SDK builder, so its
-        // refusal has to live here or a negative override would bind silently.
-        Duration harnessHeartbeat = harness.getHeartbeatInterval();
-        if (harnessHeartbeat == null || harnessHeartbeat.isNegative()) {
-            throw new IllegalStateException(
-                    "qwen.managed-agent.harness.heartbeat-interval must be zero or positive");
-        }
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
@@ -544,6 +537,13 @@ public class ManagedAgentProperties
                         || !runtimeBroker.isVerifiedWorkspaceRecoveryEnabled())) {
             throw new IllegalStateException("Workspace creation requires Workspace files, durable"
                     + " local-process execution and verified Workspace recovery");
+        }
+        if (runtimeBroker.isLocalGithubAuthEnabled()
+                && (!runtimeBroker.isEnabled()
+                        || !"local-process".equals(runtimeBroker.getProvisioner())
+                        || runtimeBroker.getSsh().isEnabled())) {
+            throw new IllegalStateException(
+                    "Local GitHub auth fallback requires an enabled local-process Runtime Broker without SSH provisioners");
         }
         // A definition Session publishes its instructions through the
         // Session Store at Harness create, so the Harness implies the
@@ -833,8 +833,6 @@ public class ManagedAgentProperties
         private Duration requestTimeout = Duration.ofSeconds(30);
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration loadTimeout = Duration.ofSeconds(120);
-        @DurationUnit(ChronoUnit.SECONDS)
-        private Duration heartbeatInterval = Duration.ZERO;
         /**
          * Turn-level deadline passed to the Harness at prompt admission. An
          * admitted Turn outliving it is settled by the Harness as a
@@ -1175,6 +1173,7 @@ public class ManagedAgentProperties
         private List<WorkspaceMount> workspaceMounts = List.of();
         private String workspaceCreationRoot = "";
         private boolean localDirectoryImportEnabled;
+        private boolean localGithubAuthEnabled;
         private String isolationClass = "session";
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;

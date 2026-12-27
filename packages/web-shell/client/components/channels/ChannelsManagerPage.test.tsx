@@ -116,6 +116,7 @@ const {
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: useConnectionMock,
+  useChannelEvents: () => ({}),
   useChannels: (options: unknown) => {
     useChannelsMock(options);
     return channelState.current;
@@ -815,9 +816,18 @@ describe('ChannelsManagerPage', () => {
   it('updates whether a Channel starts with serve', async () => {
     await renderPage();
 
-    const toggle =
-      container.querySelector<HTMLButtonElement>('[role="switch"]');
-    expect(toggle).not.toBeNull();
+    const more = container.querySelector(
+      '[aria-label="More actions for DingTalk Bot"]',
+    );
+    await act(async () => {
+      more?.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    const toggle = document.querySelector<HTMLElement>(
+      '[role="menuitemcheckbox"]',
+    );
+    expect(toggle?.getAttribute('aria-checked')).toBe('false');
     await act(async () => {
       toggle?.click();
     });

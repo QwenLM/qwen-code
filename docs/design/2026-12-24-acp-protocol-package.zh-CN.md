@@ -165,9 +165,9 @@ export type ChildRequestHandlers = {
   ): Promise<ResultOf<DaemonToChildRequests, M>>;
   ```
 
-  现有的 `requestSessionStatus`、`requestWorkspaceStatus`、`invokeWorkspaceCommand` 把 `method: string` 加调用方自填的 `<T>` 改成 `M extends ...`，返回类型由方法表推出。serve 里写了 `<T>` 的调用点删掉类型参数。之后协议里改一个字段，读这个字段的 bridge 或 serve 代码就编译不过。
+  现有的 `requestSessionStatus`、`requestWorkspaceStatus`、`invokeWorkspaceCommand` 把 `method: string` 加调用方自填的 `<T>` 改成 `M extends ...`，返回类型由方法表推出。serve 里写了 `<T>` 的调用点删掉类型参数。方法所在的家族还没有类型时，`invokeWorkspaceCommand` 对它返回 `unknown`，由调用点收窄。之后协议里改一个字段，读这个字段的 bridge 或 serve 代码就编译不过。
 
-- **旧子进程一端。** 只做两件事：私有方法返回处的 `as unknown as Record<string, unknown>` 换成带类型的小函数 `childResult(method, value)`，它要求 `value` 是 `ResultOf<...>`，返回 `Record<string, unknown>`，唯一一处转换在它里面（只写 `satisfies` 不行：接口类型没有索引签名，不能赋给 `Record<string, unknown>`，这也是现在到处要转换的原因）【核实，最小样例】；发通知和反向请求的地方改用带类型的小包装 `notifyDaemon(method, params)`、`requestDaemon(method, params)`。参数的手写校验（`acpAgent.ts` 里有 293 处 `RequestError.invalidParams`）不动，分发函数的签名不动。`acpAgent.ts` 超过 5000 行，按规定不能变长；这些改动不增加行数，新的包装放在新模块里。
+- **旧子进程一端。** 只做两件事：私有方法返回处的 `as unknown as Record<string, unknown>` 换成带类型的小函数 `childResult(method, value)`，它要求 `value` 是 `ResultOf<...>`，返回 `Record<string, unknown>`，唯一一处转换在它里面（只写 `satisfies` 不行：接口类型没有索引签名，不能赋给 `Record<string, unknown>`，这也是现在到处要转换的原因）【核实，最小样例】；发通知和反向请求的地方改用带类型的小包装 `notifyDaemon(connection, method, params)`、`requestDaemon(connection, method, params)`。参数的手写校验（`acpAgent.ts` 里有 293 处 `RequestError.invalidParams`）不动，分发函数的签名不动。`acpAgent.ts` 超过 5000 行，按规定不能变长；这些改动不增加行数，新的包装放在新模块里。
 - **新子进程一端。** 用 `Partial<ChildRequestHandlers>` 写处理表，参数和返回值都有类型；没写的键就是不支持。
 - **bridge 处理子进程发来的请求和通知。** 参数继续按不可信输入手写解析（现在就是这样），返回值加 `satisfies`。
 - **完整性。** 步骤 2 按附录 A 的三列分别记录预期名字。每张方法表的键必须与对应列完全一致，迁移期间分别跟踪各表还缺哪些键。类型测试依次从子进程发出的请求表、通知表中删去 `_qwencode/start_turn`，两次都必须能发现对应表少了一项。
@@ -297,7 +297,7 @@ conformance.childToDaemonNotification(
 
 **CI。** 对旧子进程的运行加一个根脚本 `test:acp-conformance`，放进 `ci.yml` 里 `Integration Tests (no-AK)` 任务的第二个分片：那里已有构建产物，用的也是假模型，不需要密钥。对新子进程的运行由负责新子进程的团队加进 `harness-ci.yml`。两个坏子进程的元测试不需要构建产物，随包自己的单测运行。
 
-**规模和时间。** 步骤 4 落地后，夹具约 1,100 行，是原先估计的两倍，头 7 个用例约 190 行；元测试和坏子进程算在前一个数里。【测量】三张方法表合计 146 项，每项一个 15–40 行的用例，还会增加约 3,000–4,500 行，随家族分批到位。【假设】这 7 个用例在 10 核 Mac 上对旧子进程跑 3 秒，元测试约 5 秒。【测量】全部用例的运行时间目标仍是 5 分钟以内。
+**规模和时间。** 步骤 4 落地后，夹具约 1,100 行，是原先估计的两倍，头 7 个用例约 190 行，补齐生命周期家族的 9 个用例约 300 行；元测试和坏子进程算在前一个数里。【测量】三张方法表合计 146 项，每项一个 15–40 行的用例，还会增加约 3,000–4,500 行，随家族分批到位。【假设】这 16 个用例在 10 核 Mac 上对旧子进程跑约 4 秒，对坏子进程跑一遍 2 到 5 秒。【测量】全部用例的运行时间目标仍是 5 分钟以内。
 
 ### 为客户端层留的位置
 

@@ -1567,56 +1567,6 @@ class HarnessCoordinatorTest {
                 anyString(), anyString(), anyString(), anyString());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"unavailable", "park-cas-lost", "holder-present"})
-    void aHarnessParkOnlyObservesTheOriginalExecution(String mode) {
-        AgentStateStore store = boundCancellingStore();
-        TurnRecord parked = new TurnRecord("tenant", "session", "turn", "prompt",
-                List.of(Map.of("type", "text", "text", "recover")),
-                "sha256:" + "a".repeat(64), "RUNNING", true, "epoch", 1L,
-                "previous-owner", Long.MAX_VALUE, 0, 0, 0, null,
-                AgentStateStore.HARNESS_RECOVERY_BLOCKED, "Awaiting journal", 1, 1, null, 1);
-        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"),
-                anyString(), any(Duration.class))).thenReturn(Optional.of(parked));
-        when(store.markTurnRecoveryBlocked(anyString(), anyString(), anyString(),
-                anyString(), anyString(), anyString())).thenReturn(!"park-cas-lost".equals(mode));
-        HarnessConnector harness = mock(HarnessConnector.class);
-        if (!"holder-present".equals(mode)) {
-            when(harness.pullHolderBoot("tenant", "session"))
-                    .thenThrow(new IllegalStateException("placement unavailable"));
-        } else {
-            when(harness.pullHolderBoot("tenant", "session")).thenReturn("boot");
-            when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"),
-                    anyString(), eq("epoch"), eq("harness:boot"), any(Duration.class)))
-                    .thenReturn(true);
-        }
-        HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
-                mock(RuntimeWarmer.class), directExecutor(),
-                Clock.systemUTC(), new ManagedAgentProperties());
-        try {
-            coordinator.dispatch("tenant", "session", "turn");
-        } finally {
-            coordinator.close();
-        }
-        verify(harness).pullHolderBoot("tenant", "session");
-        if ("holder-present".equals(mode)) {
-            verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot"), eq("turn"),
-                    eq("prompt"), eq("epoch"), eq(1L), anyLong());
-            verify(store, never()).markTurnRecoveryBlocked(anyString(), anyString(), anyString(),
-                    anyString(), anyString(), anyString());
-        } else {
-            verify(store).markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn"),
-                    anyString(), eq(AgentStateStore.HARNESS_RECOVERY_BLOCKED), anyString());
-            verify(store, times("park-cas-lost".equals(mode) ? 1 : 0))
-                    .releaseTurnLease(eq("tenant"), eq("session"), eq("turn"), anyString());
-        }
-        verifyNoMoreInteractions(harness);
-        verify(store, never()).failTurn(anyString(), anyString(), anyString(),
-                anyString(), anyString(), anyString());
-        verify(store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(),
-                anyString(), anyLong(), anyBoolean());
-    }
-
     // The writer conflict and boot lapse codes are the waits that end on
     // their own when the fenced predecessor's lease or boot lapses, so a bound
     // Session's recovery attach escapes the pre-admission budget on them.
@@ -4330,6 +4280,7 @@ class HarnessCoordinatorTest {
         when(recovery.isContinuationReady()).thenReturn(true);
         when(recovery.getCheckpointId()).thenReturn("checkpoint-1");
         when(recovery.getActivationId()).thenReturn("activation-1");
+        when(recovery.savedReplySequence()).thenReturn(null);
         when(runtimeWarmer.isEnabled()).thenReturn(false);
         when(store.claimTurn(eq(tenantId), eq(sessionId), eq(turnId),
                 anyString(), any(Duration.class)))
@@ -4382,7 +4333,7 @@ class HarnessCoordinatorTest {
         verify(store, never()).releaseTurnLease(eq(tenantId), eq(sessionId),
                 eq(turnId), anyString());
         verify(store).retractContinuationOutput(eq(tenantId), eq(sessionId),
-                eq(turnId), anyString(), eq("boot-old"), eq("epoch-old"));
+                eq(turnId), anyString(), eq("boot-old"), eq("epoch-old"), eq(0L));
     }
 
     @Test
@@ -4408,6 +4359,7 @@ class HarnessCoordinatorTest {
         when(recovery.isContinuationReady()).thenReturn(true);
         when(recovery.getCheckpointId()).thenReturn("checkpoint-1");
         when(recovery.getActivationId()).thenReturn("activation-1");
+        when(recovery.savedReplySequence()).thenReturn(12L);
         when(runtimeWarmer.isEnabled()).thenReturn(false);
         when(store.claimTurn(eq(tenantId), eq(sessionId), eq(turnId),
                 anyString(), any(Duration.class)))
@@ -4442,7 +4394,7 @@ class HarnessCoordinatorTest {
         InOrder recoveryOrder = inOrder(store, harness);
         recoveryOrder.verify(store).retractContinuationOutput(eq(tenantId),
                 eq(sessionId), eq(turnId), anyString(), eq("boot-old"),
-                eq("epoch-old"));
+                eq("epoch-old"), eq(13L));
         recoveryOrder.verify(harness).continueManagedRuntime(tenantId,
                 sessionId, promptId, "checkpoint-1", "activation-1");
     }

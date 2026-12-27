@@ -18,11 +18,15 @@ import {
   translateAndCheckAbsoluteWorkspacePath,
   MAX_WORKSPACE_PATH_LENGTH,
 } from '@qwen-code/acp-bridge/workspacePaths';
-import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { isWithinRoot } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+import {
+  canonicalizePathIfPresent as canonicalizeIfPresent,
+  isReservedConversationWorkspacePath,
+} from '../serve-option-validation.js';
 import { MAX_REGISTERED_WORKSPACES } from '../workspace-inputs.js';
 import {
   DesktopProjectProposalError,
@@ -403,42 +407,6 @@ export function registerWorkspaceManagementRoutes(
   };
   const pickWorkspaceDirectory =
     pickWorkspaceDirectoryOverride ?? pickNativeDirectory;
-  const canonicalizeIfPresent = (
-    candidate: string,
-    seen: ReadonlySet<string> = new Set(),
-  ): string => {
-    const resolved = resolve(candidate);
-    let current = resolved;
-    const missing: string[] = [];
-    for (;;) {
-      try {
-        const canonical = realpathSync.native(current);
-        return missing.length === 0
-          ? canonical
-          : join(canonical, ...missing.reverse());
-      } catch {
-        try {
-          if (!seen.has(current) && lstatSync(current).isSymbolicLink()) {
-            const link = readlinkSync(current);
-            const parent = dirname(current);
-            const destination = isAbsolute(link)
-              ? link
-              : join(canonicalizeIfPresent(parent, seen), link);
-            return canonicalizeIfPresent(
-              join(destination, ...missing.reverse()),
-              new Set([...seen, current]),
-            );
-          }
-        } catch {
-          // Not a symlink (or unreadable); walk to the parent below.
-        }
-        const parent = dirname(current);
-        if (parent === current) return resolved;
-        missing.push(basename(current));
-        current = parent;
-      }
-    }
-  };
   // Case-folded containment is deliberately conservative: on a
   // case-insensitive filesystem `Documents/qwen code` is the physical
   // ancestor of `Documents/Qwen Code/Conversations`, and a clone target there
@@ -448,20 +416,10 @@ export function registerWorkspaceManagementRoutes(
     isWithinRoot(child, parent) ||
     child.toLowerCase() === parent.toLowerCase() ||
     isWithinRoot(child.toLowerCase(), parent.toLowerCase());
-  const isReservedWorkspacePath = (candidate: string): boolean => {
-    const resolvedCandidate = resolve(candidate);
-    const canonicalCandidate = canonicalizeIfPresent(candidate);
-    return reservedWorkspaceRoots.some((configuredRoot) => {
-      const resolvedRoot = resolve(configuredRoot);
-      const canonicalRoot = canonicalizeIfPresent(configuredRoot);
-      return (
-        resolvedCandidate === resolvedRoot ||
-        isWithinRoot(resolvedCandidate, resolvedRoot) ||
-        canonicalCandidate === canonicalRoot ||
-        isWithinRoot(canonicalCandidate, canonicalRoot)
-      );
-    });
-  };
+  const isReservedWorkspacePath = (candidate: string): boolean =>
+    reservedWorkspaceRoots.some((configuredRoot) =>
+      isReservedConversationWorkspacePath(candidate, configuredRoot),
+    );
   // A clone target that contains a reserved root is just as unsafe: the
   // clone's cancel/failure cleanup deletes the target recursively, and a
   // reserved root created inside it while the job runs would go with it.

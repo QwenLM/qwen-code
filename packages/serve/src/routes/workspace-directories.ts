@@ -35,13 +35,6 @@ export interface WorkspaceDirectoriesRouteDeps {
   sendBridgeError?: SendBridgeError;
 }
 
-interface DirectoriesResult {
-  primaryDirectory: string;
-  directories: string[];
-  changed: boolean;
-  warnings: string[];
-}
-
 /** Resolve a persisted entry the way runtime configuration reads it. */
 function resolveWorkspaceDirectory(
   workspaceCwd: string,
@@ -262,11 +255,10 @@ export function registerWorkspaceDirectoriesRoutes(
         return;
       }
       try {
-        const result =
-          await runtime.bridge.invokeWorkspaceCommand<DirectoriesResult>(
-            SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
-            { action: 'add', path: target },
-          );
+        const result = await runtime.bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
+          { action: 'add', path: target },
+        );
         res.status(200).json({ v: 1, ...result });
       } catch (error) {
         sendDirectoriesError(
@@ -294,11 +286,10 @@ export function registerWorkspaceDirectoriesRoutes(
         return;
       }
       try {
-        const result =
-          await runtime.bridge.invokeWorkspaceCommand<DirectoriesResult>(
-            SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
-            { action: 'remove', path: target },
-          );
+        const result = await runtime.bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
+          { action: 'remove', path: target },
+        );
         res.status(200).json({ v: 1, ...result });
       } catch (error) {
         sendDirectoriesError(

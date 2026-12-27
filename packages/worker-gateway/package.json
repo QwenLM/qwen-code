@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/worker-gateway",
   "private": true,
-  "version": "0.31.1",
+  "version": "0.32.0",
   "description": "Standalone NAT Worker Gateway bridging Managed Agent Server external runtime contracts with Personal NAT Workers over WSS and HTTPS long-poll",
   "repository": {
     "type": "git",
