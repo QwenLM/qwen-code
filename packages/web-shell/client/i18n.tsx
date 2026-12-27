@@ -349,6 +349,8 @@ const EN: Messages = {
   'managed.conversation': 'Managed conversation',
   'managed.new': 'New managed task',
   'managed.refresh': 'Refresh',
+  'managed.settingsLoadFailed':
+    'Could not load settings. Reload the page to try again.',
   'managed.empty': 'No managed tasks yet.',
   'managed.loading': 'Loading…',
   'managed.toolDetails.inputTooLarge': 'Arguments are too large to show.',

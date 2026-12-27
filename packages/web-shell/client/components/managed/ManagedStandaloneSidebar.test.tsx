@@ -265,22 +265,30 @@ it('guards unsaved Managed defaults when closing Settings', async () => {
     dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
   ).not.toBeNull();
   await typeInto(searchInput, '');
-  const searchAlert = document.querySelector<HTMLElement>(
-    '[role="alertdialog"]',
-  )!;
-  expect(searchAlert.textContent).toContain('Unsaved model default changes');
-  await act(async () =>
-    Array.from(searchAlert.querySelectorAll('button'))
-      .find((button) => button.textContent === 'Continue editing')!
-      .click(),
-  );
-  expect(searchInput.value).toBe('model');
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(searchInput.value).toBe('');
   expect(
-    dialog.querySelector('[aria-label="New session model"]'),
+    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
   ).not.toBeNull();
+  expect(
+    dialog
+      .querySelector<HTMLElement>('[aria-label="New session model"]')
+      ?.closest('.hidden'),
+  ).not.toBeNull();
+  await typeInto(searchInput, 'model');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(
+    dialog
+      .querySelector<HTMLElement>('[aria-label="New session model"]')
+      ?.closest('.hidden'),
+  ).toBeNull();
   const uiCategory = Array.from(
     dialog.querySelectorAll<HTMLButtonElement>('nav button'),
-  ).find((button) => button.textContent?.includes('UI'))!;
+  ).find(
+    (button) =>
+      button.textContent?.includes('Interface') ||
+      button.textContent?.includes('UI'),
+  )!;
   await act(async () => uiCategory.click());
   expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
     'Unsaved model default changes',
@@ -331,6 +339,46 @@ it('guards unsaved Managed defaults when closing Settings', async () => {
   expect(
     dialog.querySelector('[aria-label="New session model"]')?.textContent,
   ).toContain('Managed Model');
+});
+
+it('keeps the unsaved Managed draft mounted while switching language hides search results', async () => {
+  const dialog = await openModelSettings();
+  const searchInput =
+    dialog.querySelector<HTMLInputElement>('[role="searchbox"]')!;
+  await typeInto(searchInput, 'a');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  await selectModelSetting(dialog, 'Other Model');
+  expect(
+    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
+  ).not.toBeNull();
+
+  const languageSelect = dialog.querySelector<HTMLButtonElement>(
+    '[role="combobox"][aria-label="Language: UI"]',
+  )!;
+  await act(async () =>
+    languageSelect.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+  const japanese = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ).find((option) => option.textContent?.includes('日本語'))!;
+  await act(async () =>
+    japanese.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(
+    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
+  ).not.toBeNull();
+  expect(
+    Array.from(dialog.querySelectorAll('[role="combobox"]')).some((combobox) =>
+      combobox.textContent?.includes('Other Model'),
+    ),
+  ).toBe(true);
 });
 
 async function openModelSettings() {

@@ -180,6 +180,123 @@ it('clears the draft when the selection returns to the effective value', async (
   expect(save().disabled).toBe(true);
 });
 
+it('clears an unsupported stored reasoning effort when the model is selected', async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const limited = [{ modelId: 'a', label: 'Alpha', reasoningEfforts: ['low'] }];
+  await mount(async (url, init) => {
+    if (String(url).endsWith('/workspaces/query'))
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: [],
+      });
+    if (String(url).endsWith('/model-preferences/update')) {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      bodies.push(body);
+      return Response.json({ models: limited, user: body.selection });
+    }
+    return Response.json({
+      models: limited,
+      user: { modelId: 'a', reasoningEffort: 'max' },
+    });
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(
+    container.querySelector('[aria-label="New session model"]')?.textContent,
+  ).toContain('Alpha');
+  expect(
+    container.querySelector('[aria-label="New session reasoning effort"]'),
+  ).not.toBeNull();
+  const save = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Save',
+  )!;
+  expect(save.disabled).toBe(false);
+  await act(async () => save.click());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(bodies).toEqual([{ selection: { modelId: 'a' } }]);
+});
+
+it('offers a server-default option to clear a draft when no layer exists', async () => {
+  await mount(async (url) => {
+    if (String(url).endsWith('/workspaces/query'))
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: [],
+      });
+    return Response.json({ models });
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(
+    container.querySelector('[aria-label="New session model"]')?.textContent,
+  ).toContain('Server default model');
+  const save = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Save',
+  )!;
+  await choose(0, 'Beta');
+  expect(save.disabled).toBe(false);
+  await choose(0, 'Server default model');
+  expect(save.disabled).toBe(true);
+  expect(
+    container.querySelector('[aria-label="New session model"]')?.textContent,
+  ).toContain('Server default model');
+});
+
+it('falls back to the user scope when a selected workspace disappears from the directory', async () => {
+  const queries: Array<Record<string, unknown>> = [];
+  let directoryGone = false;
+  await mount(async (url, init) => {
+    if (String(url).endsWith('/workspaces/query'))
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: directoryGone
+          ? []
+          : [
+              {
+                workspaceId: 'w',
+                displayName: 'Project',
+                canCreateSession: true,
+              },
+            ],
+      });
+    if (String(url).endsWith('/model-preferences/query')) {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      queries.push(body);
+      if (body.workspaceId === 'w')
+        return Response.json(
+          { error: { code: 'workspace_not_found' } },
+          { status: 404 },
+        );
+      return Response.json({ models, user });
+    }
+    return Response.json({ models, user });
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await choose(0, 'Workspace · Project');
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(queries).toEqual([{}, { workspaceId: 'w' }]);
+  const retry = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Retry',
+  )!;
+  directoryGone = true;
+  await act(async () => retry.click());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(queries.at(-1)).toEqual({});
+});
+
 it('ignores a late workspace response after switching back to personal settings', async () => {
   const pending = Promise.withResolvers<Response>();
   await mount(async (url, init) => {

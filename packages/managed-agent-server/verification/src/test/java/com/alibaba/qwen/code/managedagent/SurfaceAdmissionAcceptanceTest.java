@@ -1863,15 +1863,6 @@ public class SurfaceAdmissionAcceptanceTest {
         return result;
     }
 
-    /**
-     * The request the walk fires for a registry entry: path variables
-     * substituted from the fixture graph, the probe actor's principal (null
-     * for anonymous, FOREIGN for a principal of another tenant), the
-     * caller's own tenant header and the smallest body the route's argument
-     * binding accepts, so the refusal comes from the admission path rather
-     * than from argument validation. Actor == WRONG_TOKEN is the
-     * internal-arm probe: no principal, the value is the writer token.
-     */
     @Test
     public void modelPreferencesWithoutWorkspaceAdmitAnyTrustedActorOnThePersonalLayer()
             throws Exception {
@@ -1889,6 +1880,15 @@ public class SurfaceAdmissionAcceptanceTest {
         }
     }
 
+    /**
+     * The request the walk fires for a registry entry: path variables
+     * substituted from the fixture graph, the probe actor's principal (null
+     * for anonymous, FOREIGN for a principal of another tenant), the
+     * caller's own tenant header and the smallest body the route's argument
+     * binding accepts, so the refusal comes from the admission path rather
+     * than from argument validation. Actor == WRONG_TOKEN is the
+     * internal-arm probe: no principal, the value is the writer token.
+     */
     private MockHttpServletRequestBuilder requestFor(SurfaceRegistry entry,
             String actor, String headerTenant) {
         boolean artifactArm = entry.ruleClass() == RuleClass.READER_ACTOR

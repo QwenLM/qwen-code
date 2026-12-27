@@ -703,7 +703,7 @@ describe('Managed creation defaults', () => {
     });
     await act(async () => refresh());
     await flush();
-    expect(alertText()).toContain('Could not load available models.');
+    expect(alertText()).toContain('Channel unavailable — select another');
     await send();
     expect(create).not.toHaveBeenCalled();
     await act(async () => editor.onSelectModel!(keyA));
@@ -968,6 +968,43 @@ describe('Managed creation defaults', () => {
     expect(
       editor.availableModels?.find((item) => item.id === fallbackKey),
     ).toMatchObject({ hostModelId: 'qwen-code' });
+    await act(async () => editor.onSelectModel!(keyA));
+    expect(
+      editor.availableModels?.some((item) => item.id === fallbackKey),
+    ).toBe(true);
+    await act(async () => editor.onSelectModel!(fallbackKey));
+    expect(editor.currentModel).toBe(fallbackKey);
+    await send();
+    expect(create.mock.calls[0][0]).toMatchObject({
+      workspaceId: 'one',
+      agentId: 'qwen-code',
+    });
+    expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
+  });
+
+  it('deduplicates a handoff fallback key against a surviving agent-level preset', async () => {
+    const host = {
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        modelPresets: [
+          { agentId: 'qwen-code', modelId: 'hidden', label: 'Hidden' },
+          { agentId: 'qwen-code', label: 'Default' },
+        ],
+      },
+    };
+    await render('one', true, host, {
+      handoff: {
+        sourceSessionId: 'source',
+        agentId: 'qwen-code',
+        text: 'resume',
+        truncated: false,
+      },
+    });
+    await flush();
+    const keys = (editor.availableModels ?? []).map((item) => item.id);
+    expect(keys.filter((key) => key === fallbackKey)).toHaveLength(1);
+    expect(editor.currentModel).toBe(fallbackKey);
     await send();
     expect(create.mock.calls[0][0]).toMatchObject({
       workspaceId: 'one',

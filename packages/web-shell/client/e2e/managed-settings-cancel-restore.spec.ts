@@ -44,6 +44,16 @@ test('continuing to edit after Back out of a dirty Managed draft restores the Se
         },
       });
     }
+    if (path === '/session-options/query') {
+      return route.fulfill({
+        json: {
+          approvalMode: 'default',
+          availableApprovalModes: ['default'],
+          modelSelectionSupported: true,
+          reasoningEffortSupported: true,
+        },
+      });
+    }
     if (path === '/model-preferences/query') {
       const body = request.postDataJSON() as { workspaceId?: string };
       return route.fulfill({
@@ -68,7 +78,7 @@ test('continuing to edit after Back out of a dirty Managed draft restores the Se
         },
       });
     }
-    return route.fulfill({ json: { data: [], hasMore: false } });
+    return route.fulfill({ status: 404, json: { error: 'unexpected route' } });
   });
 
   await page.goto(

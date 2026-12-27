@@ -43,6 +43,7 @@ import {
   type ImageProxyConfig,
 } from './components/messages/image-proxy-auth';
 import { RootErrorFallback } from './components/RootErrorFallback';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { StandaloneContext } from './config/standalone';
 import { FontScaleProvider } from './typography/font-scale-context';
 import { useI18n, languageDirection, type WebShellLanguage } from './i18n';
@@ -56,6 +57,7 @@ import { Spinner } from './components/ui/spinner';
 import { isDesktopShell } from './utils/externalOpen';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
 import { hasManagedAppMarker } from './utils/managed-app-marker';
+import { LANGUAGE_STORAGE_KEY } from './utils/language-storage';
 
 export { hasManagedAppMarker };
 
@@ -516,6 +518,7 @@ function ManagedGatewaySurface({
   enableDeploymentUpgrade?: boolean;
   language: WebShellLanguage;
 }) {
+  const { t } = useI18n();
   const [sessionId, setSessionId] = useState(selectedGatewaySession);
   const provider = useMemo(
     () => createJavaManagedAgentProvider(options),
@@ -549,22 +552,36 @@ function ManagedGatewaySurface({
     <BrowserAppearanceContext.Provider value={browser}>
       <ManagedSettingsContext.Provider
         value={
-          <Suspense fallback={<Spinner className="m-4" />}>
-            <ManagedStandaloneSettings
-              provider={provider}
-              onLanguageChange={(next) => {
-                setChosenLanguage(next);
-                try {
-                  window.localStorage.setItem(
-                    'qwen-code-web-shell-language',
-                    next,
-                  );
-                } catch {
-                  // The active page still uses the chosen language without storage.
-                }
-              }}
-            />
-          </Suspense>
+          <ErrorBoundary
+            label="managed-settings"
+            fallback={
+              <div role="alert" className="space-y-2 p-4 text-sm">
+                <p>{t('managed.settingsLoadFailed')}</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => window.location.reload()}
+                >
+                  {t('managed.refresh')}
+                </Button>
+              </div>
+            }
+          >
+            <Suspense fallback={<Spinner className="m-4" />}>
+              <ManagedStandaloneSettings
+                provider={provider}
+                onLanguageChange={(next) => {
+                  setChosenLanguage(next);
+                  try {
+                    window.localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
+                  } catch {
+                    // The active page still uses the chosen language without storage.
+                  }
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
         }
       >
         <ManagedAgentWebShell

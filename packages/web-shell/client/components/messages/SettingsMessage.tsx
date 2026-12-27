@@ -358,6 +358,7 @@ export function SettingsMessage({
   const [managedDraftDirty, setManagedDraftDirty] = useState(false);
   const [managedDraftSaving, setManagedDraftSaving] = useState(false);
   const [managedDraftReset, setManagedDraftReset] = useState(0);
+  const [managedCardMounted, setManagedCardMounted] = useState(false);
   const discardManagedDraft = useCallback(() => {
     setManagedDraftDirty(false);
     setManagedDraftReset((value) => value + 1);
@@ -861,65 +862,18 @@ export function SettingsMessage({
     activeGroup && isFiltering && showFilterToolbar,
   );
 
-  const managedCardShown = useCallback(
-    (nextSearch: string, nextModifiedOnly: boolean) => {
-      if (!managedProvider?.modelPreferences) return false;
-      const query = nextSearch.trim().toLowerCase();
-      const filtered = Boolean(
-        activeGroup &&
-          (query.length > 0 || nextModifiedOnly) &&
-          showFilterToolbar,
-      );
-      if (!filtered) return showModelManagement;
-      return (
-        !nextModifiedOnly &&
-        Boolean(query) &&
-        categories.some((group) =>
-          group.items.some((item) => item.type === 'model-management'),
-        ) &&
-        matchesManagedDefaults(query, t)
-      );
-    },
-    [
-      activeGroup,
-      categories,
-      managedProvider,
-      showFilterToolbar,
-      showModelManagement,
-      t,
-    ],
-  );
-  const guardManagedCardChange = useCallback(
-    (nextSearch: string, nextModifiedOnly: boolean, apply: () => void) => {
-      if (
-        managedDraftDirty &&
-        !managedCardShown(nextSearch, nextModifiedOnly)
-      ) {
-        guardNavigation(apply);
-      } else {
-        apply();
-      }
-    },
-    [guardNavigation, managedCardShown, managedDraftDirty],
-  );
   const changeSearchQuery = useCallback(
-    (next: string) =>
-      guardManagedCardChange(next, modifiedOnly, () => setSearchQuery(next)),
-    [guardManagedCardChange, modifiedOnly],
+    (next: string) => setSearchQuery(next),
+    [],
   );
   const changeModifiedOnly = useCallback(
-    (next: boolean) =>
-      guardManagedCardChange(searchQuery, next, () => setModifiedOnly(next)),
-    [guardManagedCardChange, searchQuery],
+    (next: boolean) => setModifiedOnly(next),
+    [],
   );
-  const clearFilters = useCallback(
-    () =>
-      guardManagedCardChange('', false, () => {
-        setSearchQuery('');
-        setModifiedOnly(false);
-      }),
-    [guardManagedCardChange],
-  );
+  const clearFilters = useCallback(() => {
+    setSearchQuery('');
+    setModifiedOnly(false);
+  }, []);
 
   const handleScopeChange = useCallback(
     (nextScope: Scope) => {
@@ -1146,6 +1100,13 @@ export function SettingsMessage({
     matchesManagedDefaults(normalizedQuery, t);
   const searchResultCount =
     filteredTotalCount + Number(codexSearchMatch) + Number(managedSearchMatch);
+  const managedCardVisible = Boolean(
+    managedProvider?.modelPreferences &&
+      (showFilteredResults ? managedSearchMatch : showModelManagement),
+  );
+  useEffect(() => {
+    if (managedCardVisible) setManagedCardMounted(true);
+  }, [managedCardVisible]);
   const showCodexCard =
     Boolean(codexDiagnostics) &&
     (showFilteredResults ? codexSearchMatch : showCodex);
@@ -1330,21 +1291,25 @@ export function SettingsMessage({
                 </Card>
               </div>
             )}
-            {managedProvider &&
-              (showFilteredResults
-                ? managedSearchMatch
-                : showModelManagement) && (
-                <div className="mx-auto w-full max-w-5xl not-empty:mb-4">
-                  <ManagedSettingsDraftContext.Provider
-                    value={managedDraftContext}
-                  >
-                    <ManagedModelPreferences
-                      provider={managedProvider}
-                      query={normalizedQuery}
-                    />
-                  </ManagedSettingsDraftContext.Provider>
-                </div>
-              )}
+            {managedProvider && (managedCardVisible || managedCardMounted) && (
+              <div
+                className={
+                  managedCardVisible
+                    ? 'mx-auto w-full max-w-5xl not-empty:mb-4'
+                    : 'hidden'
+                }
+              >
+                <ManagedSettingsDraftContext.Provider
+                  value={managedDraftContext}
+                >
+                  <ManagedModelPreferences
+                    provider={managedProvider}
+                    query={normalizedQuery}
+                    hidden={!managedCardVisible}
+                  />
+                </ManagedSettingsDraftContext.Provider>
+              </div>
+            )}
             {showFilteredResults && (
               <div className="mx-auto w-full max-w-5xl space-y-4">
                 {searchResultCount === 0 ? (

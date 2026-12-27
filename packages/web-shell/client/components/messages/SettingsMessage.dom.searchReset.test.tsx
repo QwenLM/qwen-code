@@ -497,7 +497,10 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     // UI category shows browser-local badge on Chat width inside the content pane.
     const uiNav = Array.from(
       container.querySelectorAll<HTMLButtonElement>('nav button'),
-    ).find((b) => b.textContent?.includes('UI'));
+    ).find(
+      (b) =>
+        b.textContent?.includes('Interface') || b.textContent?.includes('UI'),
+    );
     act(() => uiNav?.click());
     expect(container.querySelector('section')?.textContent).toContain(
       'This browser',

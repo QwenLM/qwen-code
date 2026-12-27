@@ -188,7 +188,13 @@ export function useManagedCreationModel(
   const handoff =
     (handoffPreset &&
       models.find((item) => item.key === managedModelKey(handoffPreset))) ??
-    (handoffAgent === fallback.agentId ? fallbackOption : undefined);
+    (handoffAgent === fallback.agentId
+      ? (models.find((item) => item.key === fallbackOption.key) ??
+        fallbackOption)
+      : undefined);
+  if (handoff && !models.some((item) => item.key === handoff.key)) {
+    models.push(handoff);
+  }
   const manual = models.find((item) => item.key === explicit);
   const manualUnresolved = Boolean(explicit) && !manual;
   const inherited = manual || handoff ? undefined : preferred;
@@ -203,11 +209,8 @@ export function useManagedCreationModel(
       )) ??
     models.find((item) => item.agentId === fallback.agentId) ??
     models[0]!;
-  const availableModels = models.includes(selectedPreset)
-    ? models
-    : [...models, selectedPreset];
   return {
-    availableModels,
+    availableModels: models,
     selectedPreset,
     selectedModel: selectedPreset.key,
     setSelectedModel: (key: string) => {

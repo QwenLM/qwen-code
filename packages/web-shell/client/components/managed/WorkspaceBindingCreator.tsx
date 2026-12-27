@@ -834,23 +834,26 @@ export function WorkspaceBindingCreator({
         }),
       ])
     : undefined;
-  const modelPreferencesNotice =
-    modelPreferencesFailed || modelPreferencesRetryRequired ? (
-      <div
-        role="alert"
-        className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+  const modelPreferencesNotice = modelPreferencesFailed ? (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+    >
+      <span>{t('managed.model.optionsError')}</span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={retryModelPreferences}
       >
-        <span>{t('managed.model.optionsError')}</span>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={retryModelPreferences}
-        >
-          {t('managed.model.reload')}
-        </Button>
-      </div>
-    ) : null;
+        {t('managed.model.reload')}
+      </Button>
+    </div>
+  ) : modelPreferencesRetryRequired ? (
+    <p role="alert" className="text-sm text-muted-foreground">
+      {t('settings.option.serve.newSessionModel.unavailable')}
+    </p>
+  ) : null;
   // Background list/options/@-file fetches stay soft: hard-disabling the
   // editor during them would drop keystrokes (createOrRead does not gate on
   // these flags). Only the creation request itself is "processing" work for
@@ -1570,33 +1573,37 @@ export function WorkspaceBindingCreator({
         </p>
       )}
       {loading && <p role="status">{t('managed.loading')}</p>}
-      {loadSessionOptions && optionsLoading && (
-        <p role="status">
-          {t(
-            supportsApprovalModeSelection
-              ? 'managed.approvalOptionsLoading'
-              : 'managed.model.loading',
-          )}
-        </p>
-      )}
-      {loadSessionOptions && optionsError && (
-        <div className="flex items-center gap-2 text-sm">
-          <p role="alert" className="text-destructive">
-            {optionsError}
-          </p>
-          <Button
-            variant="outline"
-            disabled={!interactive || optionsLoading}
-            onClick={() => setOptionsRevision((value) => value + 1)}
-          >
+      {loadSessionOptions &&
+        (!pending || Boolean(provider.modelPreferences)) &&
+        optionsLoading && (
+          <p role="status">
             {t(
               supportsApprovalModeSelection
-                ? 'managed.refresh'
-                : 'managed.model.reload',
+                ? 'managed.approvalOptionsLoading'
+                : 'managed.model.loading',
             )}
-          </Button>
-        </div>
-      )}
+          </p>
+        )}
+      {loadSessionOptions &&
+        (!pending || Boolean(provider.modelPreferences)) &&
+        optionsError && (
+          <div className="flex items-center gap-2 text-sm">
+            <p role="alert" className="text-destructive">
+              {optionsError}
+            </p>
+            <Button
+              variant="outline"
+              disabled={!interactive || optionsLoading}
+              onClick={() => setOptionsRevision((value) => value + 1)}
+            >
+              {t(
+                supportsApprovalModeSelection
+                  ? 'managed.refresh'
+                  : 'managed.model.reload',
+              )}
+            </Button>
+          </div>
+        )}
       {!loading && !supported && !error && (
         <p role="status">{t('managed.workspaceUnsupported')}</p>
       )}

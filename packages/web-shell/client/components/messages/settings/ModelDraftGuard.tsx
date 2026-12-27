@@ -26,7 +26,7 @@ export function UnsavedIndicatorDot({ indicator }: { indicator: string }) {
         data-unsaved-indicator={indicator}
         aria-hidden="true"
         title={label}
-        className="size-1.5 shrink-0 rounded-full bg-amber-500"
+        className="size-1.5 shrink-0 rounded-full bg-[var(--warning-color)]"
       />
       <span className="sr-only">{label}</span>
     </>

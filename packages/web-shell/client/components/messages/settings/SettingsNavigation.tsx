@@ -170,6 +170,7 @@ export function SettingsSearch({
   onSearchQueryChange: (value: string) => void;
 }) {
   const { t } = useI18n();
+  const inputRef = useRef<HTMLInputElement>(null);
   return (
     <div className="relative min-w-[200px] max-w-sm flex-1">
       <SearchIcon
@@ -177,6 +178,7 @@ export function SettingsSearch({
         aria-hidden="true"
       />
       <Input
+        ref={inputRef}
         type="text"
         role="searchbox"
         value={searchQuery}
@@ -185,6 +187,12 @@ export function SettingsSearch({
         className="h-8 ps-8 pe-8 text-sm"
         onChange={(event) => onSearchQueryChange(event.target.value)}
         onKeyDown={(event) => {
+          if (
+            event.nativeEvent.isComposing ||
+            event.nativeEvent.keyCode === 229
+          ) {
+            return;
+          }
           if (event.key === 'Escape' && searchQuery) {
             event.preventDefault();
             event.stopPropagation();
@@ -198,7 +206,11 @@ export function SettingsSearch({
           type="button"
           aria-label={t('settings.search.clear')}
           className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
-          onClick={() => onSearchQueryChange('')}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            onSearchQueryChange('');
+            inputRef.current?.focus();
+          }}
         >
           <XIcon className="size-3.5" aria-hidden="true" />
         </button>

@@ -1,4 +1,4 @@
-import { useContext, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CareModeSettingsRow } from '../../care-mode';
 import { ChatNoiseModeSettingsRow } from '../../chat-noise-mode/ChatNoiseModeSettingsRow';
 import {
@@ -46,6 +46,7 @@ export default function ManagedStandaloneSettings({
   const draft = useContext(ManagedSettingsDraftContext);
   const [category, setCategory] = useState('UI');
   const [search, setSearch] = useState('');
+  const [managedCardMounted, setManagedCardMounted] = useState(false);
   const query = search.trim().toLowerCase();
   const refs = useRef(new Map<string, HTMLButtonElement>());
   const label = (id: string) => {
@@ -69,31 +70,27 @@ export default function ManagedStandaloneSettings({
           }
         : {}),
     });
-  const title =
-    language === 'en' ? 'Language: UI' : t('settings.label.general.language');
+  const title = t('settings.label.general.language');
   const languages = WEB_SHELL_LANGUAGES.map((value) => ({
     value,
     label: languageLabel(value),
   }));
   const matches = (key: LocalSettingKey) =>
     matchesLocalSettingQuery(key, query, t);
-  const showsManagedDefaults = (nextSearch: string) =>
-    Boolean(provider.modelPreferences) &&
-    (Boolean(nextSearch.trim()) || category === 'Model') &&
-    matchesManagedDefaults(nextSearch, t);
+  const managedCardVisible = Boolean(
+    provider.modelPreferences &&
+      (query || category === 'Model') &&
+      matchesManagedDefaults(query, t),
+  );
+  useEffect(() => {
+    if (managedCardVisible) setManagedCardMounted(true);
+  }, [managedCardVisible]);
   return (
     <>
       <div className="flex border-b px-4 pb-3">
         <SettingsSearch
           searchQuery={search}
-          onSearchQueryChange={(next) => {
-            const action = () => setSearch(next);
-            if (draft && !showsManagedDefaults(next)) {
-              draft.guardNavigation(action);
-            } else {
-              action();
-            }
-          }}
+          onSearchQueryChange={(next) => setSearch(next)}
         />
       </div>
       <div className="grid min-h-0 flex-1 grid-cols-[12rem_minmax(0,1fr)] max-md:grid-cols-1 max-md:grid-rows-[auto_minmax(0,1fr)]">
@@ -147,9 +144,16 @@ export default function ManagedStandaloneSettings({
                 {supported && matches('readAloud') && <ReadAloudSettingsRow />}
               </>
             )}
-            {provider.modelPreferences && (query || category === 'Model') && (
-              <ManagedModelPreferences provider={provider} query={query} />
-            )}
+            {provider.modelPreferences &&
+              (managedCardVisible || managedCardMounted) && (
+                <div className={managedCardVisible ? undefined : 'hidden'}>
+                  <ManagedModelPreferences
+                    provider={provider}
+                    query={query}
+                    hidden={!managedCardVisible}
+                  />
+                </div>
+              )}
           </FieldGroup>
           <p className="hidden p-4 text-muted-foreground peer-empty:block">
             {query ? t('settings.search.noResults') : t('model.none')}

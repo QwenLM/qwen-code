@@ -18,6 +18,9 @@ type SettingsMessage =
   | ((vars?: Record<string, string | number>) => string);
 
 export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
+  'settings.category.UI': 'UI',
+  'settings.category.Model': 'Model',
+  'settings.label.general.language': 'Language: UI',
   'appearance.title': 'Appearance',
   'appearance.shared': 'CLI color mode',
   'appearance.sharedHint':

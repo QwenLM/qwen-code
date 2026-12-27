@@ -12463,21 +12463,23 @@ export function App({
           (page === 'scheduled-tasks' &&
             projectFeaturesAvailable &&
             visibleNavigationPage === page));
-    if (navigationAppliedRef.current === navigation.revision && allowed) return;
-    navigationAppliedRef.current = navigation.revision;
+    const revision = navigation.revision;
+    if (navigationAppliedRef.current === revision && allowed) return;
+    navigationAppliedRef.current = revision;
     navigationSettledRef.current = false;
     const nextPage = allowed && page !== 'chat' ? page : undefined;
     const targetPanel = nextPage ? getPagePanelByUrlPage(nextPage) : undefined;
     const nextPanel = targetPanel?.mount === 'inline' ? targetPanel.id : null;
     navigationExpectedPageRef.current = nextPage;
     const apply = () => {
+      if (navigationRef.current?.revision !== revision) return;
       splitClassificationGenerationRef.current += 1;
       const pendingCustomPanel = pendingCustomPanelRef.current;
       pendingCustomPanelRef.current = null;
       setActivePanel((panel) => {
         if (
           page === 'chat' &&
-          pendingCustomPanel?.revision === navigation.revision &&
+          pendingCustomPanel?.revision === revision &&
           pendingCustomPanel.panel === panel
         ) {
           return panel;
@@ -12486,7 +12488,7 @@ export function App({
       });
       setMainView(targetPanel?.mount === 'main-view' ? targetPanel.id : 'chat');
       if (nextPage === 'settings') {
-        syncFromSettingsRoute(navigation.route, navigation.revision);
+        syncFromSettingsRoute(navigation.route, revision);
       }
       if (!allowed) navigation.reconcilePage(undefined);
     };
@@ -12768,12 +12770,12 @@ export function App({
   const requestSplitWithIds = useCallback(
     (ids: string[]) => {
       if (externalSplitControlled) {
-        guardLeave(() => onSplitSessionIdsChangeRef.current?.(ids));
+        onSplitSessionIdsChangeRef.current?.(ids);
       } else {
         openSplitView(ids);
       }
     },
-    [externalSplitControlled, guardLeave, openSplitView],
+    [externalSplitControlled, openSplitView],
   );
   const requestOpenSplitView = useCallback(() => {
     if (!projectFeaturesAvailable) return;
@@ -12784,10 +12786,9 @@ export function App({
     if (!workspaceContextActive && splitSessionIds.length === 0) return;
     const requested =
       splitSessionIds.length > 0 ? splitSessionIds : splitSeedIds();
-    guardLeave(() => onSplitSessionIdsChangeRef.current?.(requested));
+    onSplitSessionIdsChangeRef.current?.(requested);
   }, [
     externalSplitControlled,
-    guardLeave,
     openSplitView,
     splitSeedIds,
     splitSessionIds,
@@ -12841,20 +12842,26 @@ export function App({
         pushToast('info', t('session.splitAddFailed'));
       }
       const kept = result.kept;
-      setSplitSessionIds((previous) =>
-        areSessionIdsEqual(previous, kept) ? previous : kept,
-      );
-      if (!areSessionIdsEqual(requested, kept)) {
-        onSplitSessionIdsChangeRef.current?.(kept);
-      }
       if (kept.length > 0) {
         runPanelChange(null, () => {
+          setSplitSessionIds((previous) =>
+            areSessionIdsEqual(previous, kept) ? previous : kept,
+          );
+          if (!areSessionIdsEqual(requested, kept)) {
+            onSplitSessionIdsChangeRef.current?.(kept);
+          }
           setActivePanel((previous) => (previous === null ? previous : null));
           setMainView((previous) =>
             previous === 'split' ? previous : 'split',
           );
         });
       } else {
+        setSplitSessionIds((previous) =>
+          areSessionIdsEqual(previous, kept) ? previous : kept,
+        );
+        if (!areSessionIdsEqual(requested, kept)) {
+          onSplitSessionIdsChangeRef.current?.(kept);
+        }
         setMainView((previous) => (previous === 'split' ? 'chat' : previous));
       }
     });
@@ -13289,7 +13296,9 @@ export function App({
     // is also a security hole: the user could pick "yolo" and silently
     // auto-approve a tool call they never saw (handleSetMode auto-approves
     // pendingApprovalRef.current).
-    if (activePanel) setActivePanel(null);
+    if (activePanel) {
+      runPanelChange(null, () => setActivePanel(null));
+    }
     if (modelDialogMode) setModelDialogMode(null);
     if (showApprovalModeDialog) setShowApprovalModeDialog(false);
     // The fullscreen artifact panel hides the chat (display:none +
@@ -13319,6 +13328,7 @@ export function App({
   }, [
     approvalOverlayActive,
     activePanel,
+    runPanelChange,
     modelDialogMode,
     showApprovalModeDialog,
     mainView,
@@ -19074,10 +19084,12 @@ export function App({
   );
   const createNewSession = useCallback(
     (...args: Parameters<typeof createNewSessionDirect>) =>
-      runOrBlock<Promise<boolean>>(
-        () => createNewSessionDirect(...args),
-        Promise.resolve(false),
-      ),
+      args[1]?.keepPanel
+        ? createNewSessionDirect(...args)
+        : runOrBlock<Promise<boolean>>(
+            () => createNewSessionDirect(...args),
+            Promise.resolve(false),
+          ),
     [createNewSessionDirect, runOrBlock],
   );
   /**
@@ -19584,7 +19596,7 @@ export function App({
       const changesTarget = current.sessionId
         ? Boolean(targetCwd) && current.workspaceCwd !== targetCwd
         : !sameTarget || sessionIsStandalone;
-      if (!changesTarget) {
+      if (!current.sessionId || !changesTarget) {
         void switchWorkspace(cwd, acceptedWorkspaces);
         return;
       }
@@ -20358,6 +20370,22 @@ export function App({
 
   const handleSidebarBranchSession = useCallback(
     async (sessionId: string, workspaceCwd: string) => {
+      const currentConnection = connectionRef.current;
+      const isCurrentSessionBranch =
+        workspaceContextActive &&
+        currentConnection.sessionId === sessionId &&
+        currentConnection.workspaceCwd === workspaceCwd;
+      if (
+        !isCurrentSessionBranch &&
+        overloadPausedRef.current &&
+        !managedModeRef.current
+      ) {
+        pushToast(
+          'warning',
+          overloadDetailRef.current ?? t('sidebar.overloadPaused'),
+        );
+        return;
+      }
       const run = async () => {
         const current = connectionRef.current;
         if (
@@ -25611,13 +25639,18 @@ export function App({
   const handleSelectCustomSidebarItem = useCallback(
     (item: WebShellSidebarCustomItem) => {
       if (item.disabled) return;
-      closeMobileDrawer();
       if (item.renderContent) {
-        openCustomSidebarPanel(item.id);
+        guardLeave(() => {
+          closeMobileDrawer();
+          openCustomSidebarPanel(item.id);
+          item.onClick?.();
+        });
+      } else {
+        closeMobileDrawer();
+        item.onClick?.();
       }
-      item.onClick?.();
     },
-    [closeMobileDrawer, openCustomSidebarPanel],
+    [closeMobileDrawer, guardLeave, openCustomSidebarPanel],
   );
   const activeCustomPanelId = activeCustomPanel?.id ?? null;
   const prevControlledCustomItemIdRef = useRef<string | null | undefined>(
@@ -29778,15 +29811,17 @@ export function App({
                     );
                   }}
                   onNewSession={(workspaceCwd) => {
+                    if (
+                      managedMode &&
+                      typeof workspaceCwd !== 'string' &&
+                      managedSessionId &&
+                      managedAgentProvider?.workspaceBinding &&
+                      managedWorkspaceId === undefined
+                    ) {
+                      return false;
+                    }
                     const start = (): Promise<boolean> | boolean => {
                       if (managedMode && typeof workspaceCwd !== 'string') {
-                        if (
-                          managedSessionId &&
-                          managedAgentProvider?.workspaceBinding &&
-                          managedWorkspaceId === undefined
-                        ) {
-                          return false;
-                        }
                         setManagedSessionId(undefined);
                         closeMobileDrawer();
                         returnToChat();
@@ -29987,7 +30022,7 @@ export function App({
                   lockedWorkspace={sidebarOptions.lockedWorkspace}
                   workspaceOverview={sidebarOptions.workspaceOverview}
                   onOpenWorkspaceManagement={(target, workspaceCwd) => {
-                    guardLeave(() => {
+                    const open = () => {
                       closeMobileDrawer();
                       if (
                         target === 'mcp' ||
@@ -30019,7 +30054,29 @@ export function App({
                       if (target === 'hooks') {
                         setHooksDialogWorkspaceCwd(workspaceCwd);
                       }
-                    });
+                    };
+                    const leavesSettings =
+                      target === 'mcp' ||
+                      target === 'skills' ||
+                      target === 'extensions' ||
+                      target === 'channels';
+                    const switchesSettingsWorkspace =
+                      target === 'settings' &&
+                      workspaceCwd !== undefined &&
+                      workspaceCwd !==
+                        (secondarySettingsWorkspaceCwd ??
+                          uiLanguageWorkspaceCwd) &&
+                      (ordinaryWorkspaces.length > 0
+                        ? ordinaryWorkspaces.some(
+                            (entry) =>
+                              entry.cwd === workspaceCwd && entry.trusted,
+                          )
+                        : workspaceCwd === workspace.workspaceCwd);
+                    if (leavesSettings || switchesSettingsWorkspace) {
+                      guardLeave(open);
+                    } else {
+                      open();
+                    }
                   }}
                   onOpenWorkspacesOverview={() => {
                     closeMobileDrawer();

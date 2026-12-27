@@ -454,6 +454,23 @@ describe('useAppCommandPalette', () => {
     expect(result.current.onOpenSkills).toBeUndefined();
   });
 
+  it('defers skills opening side effects until the leave guard allows it', () => {
+    const guardLeave = vi.fn<(action: () => void) => void>();
+    const args = makeAppPaletteArgs({ guardLeave });
+    const { result } = renderHook(() => useAppCommandPalette(args));
+
+    act(() => result.current.onOpenSkills?.());
+    expect(guardLeave).toHaveBeenCalledOnce();
+    expect(args.setPluginInitialTab).not.toHaveBeenCalled();
+    expect(args.closeMobileDrawer).not.toHaveBeenCalled();
+    expect(args.openPanel).not.toHaveBeenCalled();
+
+    guardLeave.mock.calls[0]![0]();
+    expect(args.setPluginInitialTab).toHaveBeenCalledExactlyOnceWith('skills');
+    expect(args.closeMobileDrawer).toHaveBeenCalledOnce();
+    expect(args.openPanel).toHaveBeenCalledExactlyOnceWith('plugins');
+  });
+
   it('runs palette commands through the shared editor and closes panels', () => {
     vi.useFakeTimers();
     try {

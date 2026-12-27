@@ -65,6 +65,21 @@ describe('useSettingsLeaveGuard', () => {
     view.unmount();
   });
 
+  it('forwards the cancel action through runPanelChange', () => {
+    const view = mount('settings');
+    const guard = vi.fn<SettingsLeaveGuard>();
+    view.api.registerCloseGuard(guard);
+    const action = vi.fn();
+    const cancel = vi.fn();
+    view.api.runPanelChange('sessions', action, cancel);
+    expect(guard).toHaveBeenCalledOnce();
+    expect(guard.mock.calls[0][1]).toBe(cancel);
+    guard.mock.calls[0][1]!();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(action).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
   it('defers action results until the guard decision', async () => {
     const view = mount('settings');
     const guard = vi.fn<SettingsLeaveGuard>();

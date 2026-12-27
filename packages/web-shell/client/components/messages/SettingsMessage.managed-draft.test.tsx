@@ -251,25 +251,22 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(modelSelect(container)?.textContent).toContain('Beta');
 
     setSearchValue(container, 'zzz-missing');
-    dialog = alertDialog();
-    expect(dialog).not.toBeNull();
-    act(() => buttonIn(dialog!, 'Discard changes').click());
-    await flush();
     expect(alertDialog()).toBeNull();
     expect(
       container.querySelector<HTMLInputElement>('input[role="searchbox"]')
         ?.value,
     ).toBe('zzz-missing');
-    expect(indicator(container)).toBeNull();
-    expect(modelSelect(container)).toBeNull();
-    const cleanUnload = new Event('beforeunload', { cancelable: true });
-    window.dispatchEvent(cleanUnload);
-    expect(cleanUnload.defaultPrevented).toBe(false);
+    expect(indicator(container)).not.toBeNull();
+    expect(modelSelect(container)?.closest('.hidden')).not.toBeNull();
+    const hiddenUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(hiddenUnload);
+    expect(hiddenUnload.defaultPrevented).toBe(true);
 
     setSearchValue(container, '');
     await flush();
-    expect(modelSelect(container)?.textContent).toContain('Alpha');
-    expect(indicator(container)).toBeNull();
+    expect(modelSelect(container)?.textContent).toContain('Beta');
+    expect(modelSelect(container)?.closest('.hidden')).toBeNull();
+    expect(indicator(container)).not.toBeNull();
 
     await choose(container, 1, 'Beta');
     await choose(container, 0, 'Workspace · Project');
@@ -296,25 +293,22 @@ describe('SettingsMessage managed model default draft guard', () => {
     ).toBeGreaterThan(queriesBefore);
   });
 
-  it('guards the Modified only filter while a Managed draft is unsaved', async () => {
+  it('keeps the Managed draft mounted when Modified only hides the card', async () => {
     const { container } = await renderManagedSettings();
     await choose(container, 1, 'Beta');
     expect(indicator(container)).not.toBeNull();
 
     act(() => modifiedButton(container).click());
-    const dialog = alertDialog();
-    expect(dialog).not.toBeNull();
-    act(() => buttonIn(dialog!, 'Discard changes').click());
-    await flush();
     expect(alertDialog()).toBeNull();
     expect(modifiedButton(container).getAttribute('aria-pressed')).toBe('true');
-    expect(indicator(container)).toBeNull();
-    expect(modelSelect(container)).toBeNull();
+    expect(indicator(container)).not.toBeNull();
+    expect(modelSelect(container)?.closest('.hidden')).not.toBeNull();
 
     act(() => modifiedButton(container).click());
     await flush();
-    expect(modelSelect(container)?.textContent).toContain('Alpha');
-    expect(indicator(container)).toBeNull();
+    expect(modelSelect(container)?.textContent).toContain('Beta');
+    expect(modelSelect(container)?.closest('.hidden')).toBeNull();
+    expect(indicator(container)).not.toBeNull();
   });
 
   it('guards the secondary workspace selector while a Managed draft is unsaved', async () => {

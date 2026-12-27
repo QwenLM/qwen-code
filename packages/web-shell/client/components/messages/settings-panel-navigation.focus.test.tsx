@@ -67,6 +67,52 @@ describe('useSettingsPanelNavigation focus deep links', () => {
     });
   });
 
+  it('defers all four cross-link handlers through guardNavigation until confirmed', () => {
+    const openPanel = vi.fn();
+    const setDaemonStatusTabRequest = vi.fn();
+    const guardNavigation = vi.fn<(action: () => void) => void>();
+    const navigationRef: MutableRefObject<
+      SettingsNavigationSyncController | undefined
+    > = { current: undefined };
+    const { result } = renderHook(() =>
+      useSettingsPanelNavigation({
+        activePanel: 'settings',
+        initialConnectionsSettingsCategory: undefined,
+        navigation: undefined,
+        navigationRef,
+        openPanel,
+        closeMobileDrawer: vi.fn(),
+        guardNavigation,
+        setDaemonStatusTabRequest,
+      }),
+    );
+    const runGuarded = (invoke: () => void) => {
+      guardNavigation.mockClear();
+      openPanel.mockClear();
+      setDaemonStatusTabRequest.mockClear();
+      invoke();
+      expect(guardNavigation).toHaveBeenCalledOnce();
+      expect(openPanel).not.toHaveBeenCalled();
+      expect(setDaemonStatusTabRequest).not.toHaveBeenCalled();
+      guardNavigation.mock.calls[0]![0]();
+    };
+
+    runGuarded(() => result.current.handleOpenLocalControlSettings());
+    expect(openPanel).toHaveBeenCalledWith('settings', { category: 'Daemon' });
+    runGuarded(() =>
+      result.current.handleOpenSettingTarget({
+        category: 'Model',
+        targetId: 'setting:model.reasoningEffort',
+      }),
+    );
+    expect(openPanel).toHaveBeenCalledWith('settings', { category: 'Model' });
+    runGuarded(() => result.current.handleOpenModelSettings());
+    expect(openPanel).toHaveBeenCalledWith('settings', { category: 'Model' });
+    runGuarded(() => result.current.handleOpenDaemonStatus());
+    expect(setDaemonStatusTabRequest).toHaveBeenCalledOnce();
+    expect(openPanel).toHaveBeenCalledWith('status');
+  });
+
   it('tracks the last confirmed settings route across in-panel category changes', () => {
     const replaceSettingsParams = vi.fn();
     const navigation: SettingsNavigationSyncController = {

@@ -32,21 +32,27 @@ export function matchesManagedDefaults(
 export function ManagedModelPreferences({
   provider,
   query,
+  hidden = false,
 }: {
   provider: ManagedAgentProvider;
   query: string;
+  hidden?: boolean;
 }) {
   const { t } = useI18n();
-  if (!provider.modelPreferences || !matchesManagedDefaults(query, t))
-    return null;
+  if (!provider.modelPreferences) return null;
+  if (!hidden && !matchesManagedDefaults(query, t)) return null;
   return (
-    <Preferences
-      key={provider.storageKey}
-      provider={provider}
-      api={provider.modelPreferences}
-    />
+    <div className={hidden ? 'hidden' : undefined}>
+      <Preferences
+        key={provider.storageKey}
+        provider={provider}
+        api={provider.modelPreferences}
+      />
+    </div>
   );
 }
+
+const DEFAULT_MODEL_OPTION = '__server_default__';
 
 function sameSelection(
   a: ManagedModelDefault | undefined,
@@ -68,6 +74,7 @@ function Preferences({
   const { t } = useI18n();
   const [workspaceId, setWorkspaceId] = useState('');
   const [workspaces, setWorkspaces] = useState<ManagedAgentWorkspace[]>([]);
+  const [directoryLoaded, setDirectoryLoaded] = useState(false);
   const [directoryFailed, setDirectoryFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [snapshot, setSnapshot] = useState<ManagedModelPreferencesSnapshot>();
@@ -129,6 +136,7 @@ function Preferences({
         cursor = page.nextCursor;
       } while (cursor);
       setWorkspaces([...items.values()]);
+      setDirectoryLoaded(true);
     }
     setDirectoryFailed(false);
     void load().catch(() => {
@@ -136,6 +144,15 @@ function Preferences({
     });
     return () => controller.abort();
   }, [provider, retry]);
+  useEffect(() => {
+    if (!directoryLoaded) return;
+    if (
+      workspaceId &&
+      !workspaces.some((item) => item.workspaceId === workspaceId)
+    ) {
+      setWorkspaceId('');
+    }
+  }, [directoryLoaded, workspaceId, workspaces]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -161,6 +178,21 @@ function Preferences({
     );
     return () => controller.abort();
   }, [api, workspaceId, retry]);
+  useEffect(() => {
+    if (!snapshot || draft !== undefined) return;
+    const local = workspaceId ? snapshot.workspace : snapshot.user;
+    const effective = local ?? snapshot.user;
+    if (!effective?.reasoningEffort) return;
+    const targetModel = snapshot.models.find(
+      (item) => item.modelId === effective.modelId,
+    );
+    if (
+      targetModel &&
+      !targetModel.reasoningEfforts?.includes(effective.reasoningEffort)
+    ) {
+      setDraft({ modelId: effective.modelId });
+    }
+  }, [draft, snapshot, workspaceId]);
 
   if (status === 'unsupported') {
     return (
@@ -179,11 +211,13 @@ function Preferences({
   const effective = local ?? snapshot?.user;
   const selected = draft ?? effective;
   const model = snapshot?.models.find(
-    (item) =>
-      item.modelId === selected?.modelId &&
-      (!selected.reasoningEffort ||
-        item.reasoningEfforts?.includes(selected.reasoningEffort)),
+    (item) => item.modelId === selected?.modelId,
   );
+  const selectedEffort =
+    selected?.reasoningEffort &&
+    model?.reasoningEfforts?.includes(selected.reasoningEffort)
+      ? selected.reasoningEffort
+      : undefined;
   const saving = status === 'saving';
   async function save(selection?: ManagedModelDefault) {
     setSavingDraft?.(true);
@@ -274,22 +308,55 @@ function Preferences({
                   <SettingSelect
                     ariaLabel={t('settings.label.serve.newSessionModel')}
                     disabled={saving}
-                    value={model?.modelId ?? ''}
+                    value={
+                      model?.modelId ?? (effective ? '' : DEFAULT_MODEL_OPTION)
+                    }
                     placeholder={
                       selected
                         ? t('settings.option.serve.newSessionModel.unavailable')
                         : t('managed.modelDefault')
                     }
-                    options={snapshot.models.map(({ modelId, label }) => ({
-                      value: modelId,
-                      label,
-                    }))}
+                    options={[
+                      ...(effective
+                        ? []
+                        : [
+                            {
+                              value: DEFAULT_MODEL_OPTION,
+                              label: t('managed.modelDefault'),
+                            },
+                          ]),
+                      ...snapshot.models.map(({ modelId, label }) => ({
+                        value: modelId,
+                        label,
+                      })),
+                    ]}
                     onChange={(modelId) => {
-                      if (modelId === selected?.modelId) return;
+                      if (modelId === DEFAULT_MODEL_OPTION) {
+                        setDraft(undefined);
+                        setStatus('ready');
+                        return;
+                      }
+                      const targetModel = snapshot.models.find(
+                        (item) => item.modelId === modelId,
+                      );
                       const next =
                         effective?.modelId === modelId
-                          ? { ...effective }
+                          ? {
+                              modelId,
+                              ...(effective.reasoningEffort &&
+                              targetModel?.reasoningEfforts?.includes(
+                                effective.reasoningEffort,
+                              )
+                                ? {
+                                    reasoningEffort: effective.reasoningEffort,
+                                  }
+                                : {}),
+                            }
                           : { modelId };
+                      if (modelId === model?.modelId) {
+                        if (draft !== undefined) return;
+                        if (sameSelection(next, effective)) return;
+                      }
                       setDraft(
                         sameSelection(next, effective) ? undefined : next,
                       );
@@ -305,7 +372,7 @@ function Preferences({
                     <SettingSelect
                       ariaLabel={t('settings.label.serve.newSessionEffort')}
                       disabled={saving}
-                      value={selected?.reasoningEffort ?? 'default'}
+                      value={selectedEffort ?? 'default'}
                       options={[
                         {
                           value: 'default',
