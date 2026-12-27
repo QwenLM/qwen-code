@@ -78,7 +78,7 @@ vi.mock('./managed-local-models.js', () => ({
 // The gateway reaches managed-local-process-rss, which promisifies execFile at
 // module scope — unavailable under the child_process mock above.
 vi.mock('./managed-local-gateway.js', () => ({
-  startManagedLocalGateway: vi.fn(),
+  startManagedLocalGateway: mocks.startWeb,
 }));
 vi.mock('./run-qwen-serve.js', async () => {
   const { existsSync, realpathSync } = await import('node:fs');
@@ -413,6 +413,85 @@ describe('runManagedLocalServe front-door parity', () => {
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
+
+  it.each(['', 'synthetic-secret', 'enterprise', 'untrusted-saas'])(
+    'rejects unsupported profile %s before provisioning',
+    async (profile) => {
+      vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', profile);
+      await expect(runManagedLocalServe({ port: 0 })).rejects.toThrow(
+        profile === 'enterprise' || profile === 'untrusted-saas'
+          ? /^Shared Managed security profiles are not supported\.$/u
+          : /^Unknown Managed security profile\.$/u,
+      );
+      expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['localhost', '0.0.0.0', '::', '192.0.2.1'])(
+    'rejects unconfirmed front door %s',
+    async (hostname) => {
+      vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
+      await expect(runManagedLocalServe({ port: 0, hostname })).rejects.toThrow(
+        /literal loopback/u,
+      );
+      expect(mocks.openState).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    'checks launcher declaration and actual bind (managedOnly=%s)',
+    async (managedOnly) => {
+      vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
+      vi.stubEnv('QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION', 'ambient');
+      const directory = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), 'managed-admission-')),
+      );
+      try {
+        await mkdir(path.join(directory, 'logs'));
+        mocks.resolveRuntime.mockResolvedValue({
+          java: '/package/java',
+          serverJar: '/package/server.jar',
+          cliEntry: '/package/cli.js',
+        });
+        mocks.loadModels.mockReturnValue({ models: [] });
+        mocks.openState.mockResolvedValue({
+          state: sampleState(),
+          directory,
+          release: vi.fn(),
+        });
+        installServeSpawnMocks();
+        stubGatewayAwareFetch();
+        const close = vi.fn(async () => {});
+        mocks.startWeb.mockResolvedValue({
+          url: 'http://127.0.0.1:9001',
+          server: Object.assign(new EventEmitter(), {
+            address: () => ({
+              address: managedOnly ? '127.0.0.1' : '0.0.0.0',
+              port: 9001,
+            }),
+          }),
+          close,
+        });
+        const startup = runManagedLocalServe({
+          port: 0,
+          managedOnly,
+          dataDirectory: directory,
+        });
+        if (managedOnly) await (await startup).close();
+        else await expect(startup).rejects.toThrow(/bound loopback/u);
+        expect(close).toHaveBeenCalled();
+        expect(mocks.spawn.mock.calls[1]?.[2]?.env).toMatchObject({
+          QWEN_MANAGED_AGENT_SECURITY_PROFILE: 'trusted-local',
+          QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION: 'v1',
+          SPRING_CONFIG_IMPORT: 'classpath:managed-s1-admission.properties',
+          QWEN_MANAGED_AGENT_AUTH_MODE: 'signed',
+        });
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('fails fast on invalid front-door options before resolving runtime or opening state', async () => {
     await expect(
