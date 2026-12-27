@@ -10,7 +10,6 @@ import { Storage } from '../config/storage.js';
 import { managedSessionResourceRoot } from '../utils/sessionStorageUtils.js';
 import { FILE_HISTORY_DIR } from './fileHistoryService.js';
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
-import { sessionArchiveGenerationPath } from './session-archive-write-fence.js';
 import {
   removeSessionArtifactSummarySidecar,
   sessionArtifactSummarySidecarPath,
@@ -55,6 +54,7 @@ import {
 } from './worktree-snapshot-prune.js';
 
 export const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
+const ARCHIVE_GENERATION_SUFFIX = '.jsonl.archive-generation';
 
 export interface SessionDeleteBatchContext {
   getSnapshotIndex(): Promise<WorktreeSnapshotDirIndex>;
@@ -219,10 +219,14 @@ export async function cleanupRemovedSessionFiles({
   assertOwned?.();
   await rmDir(managedSessionResourceRoot(runtimeBaseDir, sessionId));
   if (harnessDir && SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
-    assertOwned?.();
-    await unlinkFile(
-      sessionArchiveGenerationPath(path.join(harnessDir, `${sessionId}.jsonl`)),
+    const harnessArchiveGenPath = path.join(
+      harnessDir,
+      `${sessionId}${ARCHIVE_GENERATION_SUFFIX}`,
     );
+    if (batch || fs.existsSync(harnessArchiveGenPath)) {
+      assertOwned?.();
+      await unlinkFile(harnessArchiveGenPath);
+    }
     const harnessSessionDir = path.join(harnessDir, sessionId);
     let hasHarnessSessionDir: boolean;
     if (batch) {
