@@ -8,6 +8,8 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
@@ -51,12 +53,6 @@ final class RuntimeBindingRegistry {
         }
         evidence = new DeploymentEvidence(deployment, clock);
         return evidence;
-    }
-
-    void checkAllocation(boolean forDrain) {
-        if (!forDrain) {
-            checkDeployment();
-        }
     }
 
     void checkDeployment() {
@@ -278,6 +274,21 @@ final class RuntimeBindingRegistry {
                             + "reconciliation in this Broker process");
         }
         return live;
+    }
+
+    BindingContext requireLiveBindingForUse(RuntimeBindingRecord record) {
+        checkDeployment();
+        return requireLiveBinding(record);
+    }
+
+    void requireExtensionAccess(boolean recovery, RuntimeProvisionRequest request,
+            RuntimeScope scope, String harnessId) {
+        if (recovery) {
+            bindingRepository.requireHarnessRecovery(request, scope, harnessId, null);
+        } else {
+            checkDeployment();
+            bindingRepository.requireHarnessAdmission(request, scope, harnessId, null);
+        }
     }
 
     CompletionStage<SessionContext> requireSession(

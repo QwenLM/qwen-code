@@ -285,10 +285,10 @@ final class RuntimeBindingProvisioning {
         }
         RuntimeBindingRecord admitted;
         try {
-            bindingRegistry.checkAllocation(forDrain);
+            bindingRegistry.checkDeployment();
             startup.reserveResource(claimed);
             // Reservation can outlive the evidence even before the claim is renewed.
-            bindingRegistry.checkAllocation(forDrain);
+            bindingRegistry.checkDeployment();
         } catch (RuntimeException failure) {
             // Pre-create admission has not committed a resource identity yet,
             // so any retryable failure leaves the binding PROVISIONING with its
@@ -297,8 +297,8 @@ final class RuntimeBindingProvisioning {
             // external provisioner's retryable reserveResource outcomes are
             // exactly capacity and shutdown.
             boolean busy = failure instanceof RuntimeBrokerException brokerFailure && brokerFailure.isRetryable()
-                    && (claimed.getResourceHandle() == null
-                            || RuntimeProvisionFailureHandler.externalRetryable(request, brokerFailure));
+                    && (claimed.getResourceHandle() == null || RuntimeProvisionFailureHandler
+                            .retainsRetryOnProvisionFailure(request, claimed, brokerFailure));
             if (!forDrain && !busy) {
                 blockRecoveryQuietly(claimed, failure);
             }
@@ -366,7 +366,7 @@ final class RuntimeBindingProvisioning {
         }
         Executor inParent = provisionTracing.tracer().inCurrentContext();
         mapFailure(safeStage(() -> {
-            bindingRegistry.checkAllocation(forDrain);
+            bindingRegistry.checkDeployment();
             return startup.ensureResource(request, seed, claimed.getResourceHandle());
         }), "runtime_provision_failed", "Runtime provisioning failed")
                 .whenComplete((handle, error) -> localCapacityRefused.set(
@@ -456,7 +456,7 @@ final class RuntimeBindingProvisioning {
         RuntimeProvisionSeed seed = record.getProvisionSeed();
         Executor inParent = provisionTracing.tracer().inCurrentContext();
         return safeStage(() -> {
-            bindingRegistry.checkAllocation(forDrain);
+            bindingRegistry.checkDeployment();
             return startup.provisionAttested(request, seed);
         })
                 // Attestation errors after this stage are not pre-start admission evidence.

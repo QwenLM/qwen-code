@@ -74,12 +74,12 @@ final class RuntimeProvisionFailureHandler {
                 && current.getResourceHandle() == null) {
             return new CompletionException(cause);
         }
-        boolean retainRetry = localCapacityRefused || deniedBeforeStart
-                && "local-process".equals(original.getRequest().getProvisionerKind());
+        boolean firstStart = isFirstStart(current);
+        boolean retainRetry = localCapacityRefused || deniedBeforeStart && firstStart;
         RuntimeBindingRecord claim = current != null || !localCapacityRefused
                 ? current : claimForRetainedRetry(original, cause);
         if (claim != null) {
-            if (retainRetry && retainLocalCapacityRetry(original, claim)) {
+            if (retainRetry && retainStartupRetry(original, claim)) {
                 return new CompletionException(cause);
             }
             if (claim.getRequest().isManagedContext() || !retryable) {
@@ -98,6 +98,17 @@ final class RuntimeProvisionFailureHandler {
                 : unavailable("runtime_provision_failed", "Runtime provisioning failed", cause);
     }
 
+    static boolean isFirstStart(RuntimeBindingRecord record) {
+        return record != null && record.getState() == RuntimeBindingRecord.State.PROVISIONING
+                && record.getLease() == null && record.getAttestationGeneration() == 0;
+    }
+
+    static boolean retainsRetryOnProvisionFailure(RuntimeProvisionRequest request,
+            RuntimeBindingRecord record, RuntimeBrokerException failure) {
+        return externalRetryable(request, failure) || isFirstStart(record)
+                && failure.getCause() instanceof DeploymentEvidence.AdmissionDenied;
+    }
+
     private RuntimeBindingRecord claimForRetainedRetry(RuntimeBindingRecord original, Throwable cause) {
         try {
             RuntimeBindingRecord latest = bindingRepository.findById(original.getBindingId());
@@ -112,7 +123,7 @@ final class RuntimeProvisionFailureHandler {
         }
     }
 
-    private boolean retainLocalCapacityRetry(RuntimeBindingRecord original, RuntimeBindingRecord current) {
+    private boolean retainStartupRetry(RuntimeBindingRecord original, RuntimeBindingRecord current) {
         if (!current.getRequest().isManagedContext()
                 || provisioner.supportsStartupRecovery(current.getResourceHandle())) {
             return true;

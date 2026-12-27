@@ -440,7 +440,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         || current.getState() != RuntimeBindingRecord.State.READY || current.isDrainRequested()) {
                     throw conflict("managed_mcp_owner_unavailable", "The selected MCP Runtime changed.");
                 }
-                bindingRegistry.requireLiveBinding(current);
+                bindingRegistry.requireLiveBindingForUse(current);
                 if (!provisioner.isUsable(current.getLease())) {
                     throw unavailable("managed_mcp_owner_unavailable", "The selected MCP Runtime is not alive.");
                 }
@@ -513,13 +513,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     || !recovery && original.isDrainRequested()) {
                 throw conflict("managed_extension_owner_unavailable", "The original extension Runtime changed.");
             }
-            if (recovery) {
-                bindingRepository.requireHarnessRecovery(original.getRequest(), scope, harnessId, null);
-            } else {
-                bindingRegistry.checkDeployment();
-                bindingRepository.requireHarnessAdmission(original.getRequest(), scope, harnessId, null);
-            }
+            bindingRegistry.requireExtensionAccess(recovery, original.getRequest(), scope, harnessId);
             return observeExtensionOwner(original).thenCompose(ignored -> {
+                if (!recovery) {
+                    bindingRegistry.checkDeployment();
+                }
                 requireExtensionOwner(original, recovery);
                 return transport.extensionControl(original, harnessId, immutable);
             }).thenApply(result -> {

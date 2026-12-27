@@ -1,14 +1,18 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
@@ -18,20 +22,26 @@ import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence.Scope;
 import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence.Snapshot;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
+import static java.util.concurrent.CompletableFuture.failedFuture;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -53,12 +63,19 @@ class DeploymentEvidenceTest {
         return completedFuture(new RuntimeLease("runtime", URI.create("http://127.0.0.1:4000"), "test", "lease", 1));
     };
 
+    private final RuntimeScope managedScope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+            WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+
     private RuntimeBrokerService service(RuntimeProvisioner provisioner) {
+        return service(provisioner, new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                "sha256:" + "a".repeat(64), "session"));
+    }
+
+    private RuntimeBrokerService service(RuntimeProvisioner provisioner, RuntimeScope scope) {
         when(clock.instant()).thenReturn(START);
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         ManagedSchema.initialize(source);
-        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace", "sha256:" + "a".repeat(64), "session");
         return new RuntimeBrokerService(id -> completedFuture(scope), provisioner, transport,
                 new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32])),
                 new JdbcRuntimeSessionRepository(source), new JdbcToolExecutionRepository(source), "broker",
@@ -214,11 +231,246 @@ class DeploymentEvidenceTest {
     }
 
     @Test
+    void drainOfUnstartedExternalBindingCreatesNothingWithoutEvidence() {
+        var external = new Provider("external-workspace");
+        external.revokeReserveAt = 1;
+        try (var broker = service(external, managedScope)) {
+            external.evidence = broker.requireDeploymentEvidence(TARGET);
+            external.evidence.replace(1, VALID);
+            denied(broker.warm("harness"));
+            var binding = broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join();
+            assertEquals(RuntimeBindingRecord.State.PROVISIONING, binding.getState());
+            assertNull(binding.getResourceHandle());
+            broker.requestHarnessDrain("tenant", "harness");
+            denied(broker.drainHarnessSession("tenant", "harness"));
+            assertEquals(0, external.ensures);
+            assertEquals(0, external.starts);
+        }
+    }
+
+    @Test
+    void withdrawalStillAllowsStoppingExistingExternalBinding() {
+        var external = new Provider("external-workspace");
+        try (var broker = service(external, managedScope)) {
+            external.evidence = broker.requireDeploymentEvidence(TARGET);
+            external.evidence.replace(1, VALID);
+            assertEquals(RuntimeBindingRecord.State.READY,
+                    broker.warm("harness").toCompletableFuture().join().getState());
+            external.evidence.replace(2, null);
+            broker.requestHarnessDrain("tenant", "harness");
+            broker.drainHarnessSession("tenant", "harness").toCompletableFuture().join();
+            assertEquals(1, external.stops);
+            assertEquals(1, external.ensures);
+            assertEquals(RuntimeBindingRecord.State.RELEASED,
+                    broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join().getState());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ssh-process", "external-workspace"})
+    void savedFirstHandleSurvivesWithdrawalForSameSeedRetry(String kind) {
+        var startup = new Provider(kind);
+        startup.revokeOnEnsure = true;
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            denied(broker.warm("harness"));
+            var pending = broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join();
+            assertEquals(RuntimeBindingRecord.State.PROVISIONING, pending.getState());
+            assertNotNull(pending.getResourceHandle());
+            assertNotNull(pending.getProvisionSeed());
+            assertNull(pending.getLease());
+            assertEquals(0, startup.starts);
+
+            startup.evidence.replace(3, VALID);
+            var ready = broker.warm("harness").toCompletableFuture().join();
+            assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+            assertEquals(1, startup.starts);
+            assertEquals(pending.getProvisionSeed().getProvisionRequestId(),
+                    startup.startedSeed.getProvisionRequestId());
+            assertEquals(pending.getResourceHandle(), ready.getResourceHandle());
+        }
+    }
+
+    @Test
+    void withdrawalDuringRetryReservationKeepsFirstHandleProvisioning() {
+        var startup = new Provider("external-workspace");
+        startup.revokeOnEnsure = true;
+        startup.revokeReserveAt = 2;
+        startup.reserveRevokeVersion = 4;
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            denied(broker.warm("harness"));
+            var pending = broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join();
+            assertNotNull(pending.getResourceHandle());
+
+            startup.evidence.replace(3, VALID);
+            denied(broker.warm("harness"));
+            var stillPending = broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join();
+            assertEquals(RuntimeBindingRecord.State.PROVISIONING, stillPending.getState());
+            assertEquals(pending.getResourceHandle(), stillPending.getResourceHandle());
+            assertEquals(2, startup.reserves);
+            assertEquals(0, startup.starts);
+
+            startup.evidence.replace(5, VALID);
+            assertEquals(RuntimeBindingRecord.State.READY,
+                    broker.warm("harness").toCompletableFuture().join().getState());
+            assertEquals(1, startup.starts);
+            assertEquals(pending.getProvisionSeed().getProvisionRequestId(),
+                    startup.startedSeed.getProvisionRequestId());
+        }
+    }
+
+    @Test
+    void ambiguousStartedOutcomeKeepsRecoveryRestrictionAndDoesNotRelaunch() {
+        var startup = new Provider("ssh-process");
+        startup.failStart = true;
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            var failure = assertThrows(CompletionException.class,
+                    () -> broker.warm("harness").toCompletableFuture().join());
+            assertEquals("runtime_broker_recovery_blocked",
+                    assertInstanceOf(RuntimeBrokerException.class, failure.getCause()).getCode());
+            var blocked = broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join();
+            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, blocked.getState());
+            assertEquals(1, startup.starts);
+
+            when(transport.attest(any(), any(), any())).thenAnswer(invocation -> {
+                var lease = invocation.getArgument(0, RuntimeLease.class);
+                var request = invocation.getArgument(1, RuntimeProvisionRequest.class);
+                var seed = invocation.getArgument(2, RuntimeProvisionSeed.class);
+                return completedFuture(new RuntimeAttestation(lease.getRuntimeInstanceId(),
+                        seed.getGatewayIncarnation(), lease.getLeaseId(), lease.getEpoch(),
+                        request.getScope(), seed.getProvisionRequestId(), request.getStorageId()));
+            });
+            startup.failStart = false;
+            startup.evidence.replace(3, VALID);
+            assertEquals(RuntimeBindingRecord.State.READY,
+                    broker.warm("harness").toCompletableFuture().join().getState());
+            assertEquals(1, startup.starts);
+            assertEquals(1, startup.reconciles);
+        }
+    }
+
+    @Test
     void defaultNeedsNoEvidence() {
         try (var broker = service(provider)) {
             broker.warm("harness").toCompletableFuture().join();
             broker.warm("harness").toCompletableFuture().join();
             assertEquals(1, creations.get());
+        }
+    }
+
+    private final class Provider implements RuntimeProvisioner {
+        private final String kind;
+        private DeploymentEvidence evidence;
+        private int revokeReserveAt;
+        private long reserveRevokeVersion = 2;
+        private boolean revokeOnEnsure;
+        private boolean failStart;
+        private int reserves;
+        private int ensures;
+        private int starts;
+        private int stops;
+        private int reconciles;
+        private String ensuredSeedId;
+        private RuntimeResourceHandle handle;
+        private RuntimeProvisionSeed startedSeed;
+
+        Provider(String kind) {
+            this.kind = kind;
+        }
+
+        @Override
+        public String kind() {
+            return kind;
+        }
+
+        @Override
+        public RuntimeProvisionRequest createRequest(RuntimeScope scope, String isolationKey) {
+            return new RuntimeProvisionRequest(scope, isolationKey, kind, scope.getWorkspaceId());
+        }
+
+        @Override
+        public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
+            throw new AssertionError("Durable provisioning must use provisionAttested");
+        }
+
+        @Override
+        public void reserveResource(RuntimeBindingRecord binding) {
+            reserves++;
+            if (reserves == revokeReserveAt) {
+                evidence.replace(reserveRevokeVersion, null);
+            }
+        }
+
+        @Override
+        public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+            return this;
+        }
+
+        @Override
+        public CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
+                RuntimeProvisionSeed seed, RuntimeResourceHandle knownHandle) {
+            ensures++;
+            if (ensuredSeedId == null) {
+                ensuredSeedId = seed.getProvisionRequestId();
+            }
+            assertEquals(ensuredSeedId, seed.getProvisionRequestId());
+            if (knownHandle != null) {
+                assertEquals(handle, knownHandle);
+                return completedFuture(handle);
+            }
+            handle = new RuntimeResourceHandle(kind, 1, Map.of("provider", kind));
+            if (revokeOnEnsure && ensures == 1) {
+                evidence.replace(2, null);
+            }
+            return completedFuture(handle);
+        }
+
+        @Override
+        public CompletionStage<ProvisionedRuntime> provisionAttested(RuntimeProvisionRequest request,
+                RuntimeProvisionSeed seed) {
+            starts++;
+            startedSeed = seed;
+            if (failStart) {
+                return failedFuture(new RuntimeBrokerException(503, "runtime_external_unavailable",
+                        "Startup outcome is unknown", true));
+            }
+            var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:4000"),
+                    seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+            var attestation = new RuntimeAttestation(lease.getRuntimeInstanceId(), seed.getGatewayIncarnation(),
+                    lease.getLeaseId(), lease.getEpoch(), request.getScope(), seed.getProvisionRequestId(),
+                    request.getStorageId());
+            return completedFuture(new ProvisionedRuntime(lease, attestation));
+        }
+
+        @Override
+        public boolean supportsStartupRecovery(RuntimeResourceHandle candidate) {
+            return candidate != null && kind.equals(candidate.getKind());
+        }
+
+        @Override
+        public CompletionStage<RuntimeObservation> reconcile(RuntimeProvisionRequest request,
+                RuntimeProvisionSeed seed, RuntimeResourceHandle resourceHandle, RuntimeLease lastLease) {
+            reconciles++;
+            return completedFuture(RuntimeObservation.ready(resourceHandle, URI.create("http://127.0.0.1:4000"),
+                    seed.getProvisionalRuntimeId(), seed.getLeaseId(), seed.getEpoch()));
+        }
+
+        @Override
+        public boolean supportsDrainedStop() {
+            return "external-workspace".equals(kind);
+        }
+
+        @Override
+        public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
+            stops++;
+            return completedFuture(new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
+                    binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(),
+                    clock.instant()));
         }
     }
 
