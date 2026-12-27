@@ -2199,6 +2199,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localFiles.browser.pathCopied': 'تم نسخ المسار',
   'localFiles.browser.pathCopyFailed': 'تعذر نسخ المسار',
   'localFiles.browser.reference': 'إدراج مرجع',
+  'localFiles.staleReference':
+    'لم يعد مرجع الملف المحلي صالحًا. أزل المرجع واختر الملف مرة أخرى.',
   'localFiles.browser.selectFile': 'اختر ملفًا لمعاينة محتواه.',
   'localFiles.browser.loading': 'جارٍ التحميل…',
   'localFiles.browser.empty': 'لم يتم العثور على ملفات.',

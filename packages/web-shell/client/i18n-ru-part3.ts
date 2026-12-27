@@ -713,6 +713,8 @@ export const RU_PART3: Record<
   'localFiles.browser.pathCopied': 'Путь скопирован',
   'localFiles.browser.pathCopyFailed': 'Не удалось скопировать путь',
   'localFiles.browser.reference': 'Цитировать',
+  'localFiles.staleReference':
+    'Ссылка на локальный файл больше не действует. Удалите её и выберите файл заново.',
   'localFiles.browser.selectFile':
     'Выберите файл для предварительного просмотра его содержимого.',
   'localFiles.browser.loading': 'Загрузка…',

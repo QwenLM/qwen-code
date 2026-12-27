@@ -236,6 +236,7 @@ import {
 import { SessionPreview } from './components/SessionPreview';
 import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
+import { hasStaleLocalFile } from './utils/composerTag';
 import {
   LocalFilesComposer,
   useLocalFilesComposer,
@@ -14602,6 +14603,16 @@ export function App({
       workspace.client,
     ],
   );
+  const localFilesGrantRef = useRef<string | undefined>(undefined);
+  const refuseStaleLocalFile = useCallback(
+    (annotations?: readonly DaemonInputAnnotation[]) => {
+      if (!hasStaleLocalFile(annotations, localFilesGrantRef.current))
+        return false;
+      pushToast('warning', t('localFiles.staleReference'));
+      return true;
+    },
+    [pushToast, t],
+  );
   const refuseModelSetup = useCallback(
     (text: string) => {
       if (
@@ -14845,6 +14856,10 @@ export function App({
       if (refuseModelSetup(preparedPrompt)) {
         restoreCancelledSubmitState();
         return;
+      }
+      if (refuseStaleLocalFile(preparedInputAnnotations)) {
+        restoreCancelledSubmitState();
+        return false;
       }
       opts?.onPreparedSubmit?.({
         prompt: preparedPrompt,
@@ -15361,6 +15376,7 @@ export function App({
       getComposerWorkspaceCwd,
       reportError,
       refuseModelSetup,
+      refuseStaleLocalFile,
       sessionCatalogController,
       sessionActions,
       sessionOwnerGuard,
@@ -15991,6 +16007,7 @@ export function App({
     editLastQueuedPrompt,
     clearQueuedPrompts,
   } = useQueuedPrompts({
+    localFilesGrantRef,
     getPromptDispatchError: (text) =>
       !modelManagementRef.current.allowAdd &&
       isModelSetupCommand(text, connectionRef.current.commands)
@@ -27081,6 +27098,7 @@ export function App({
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
       const [submittedText, , , , metadata] = args;
+      if (refuseStaleLocalFile(metadata?.inputAnnotations)) return false;
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
       if (
@@ -27098,6 +27116,7 @@ export function App({
     [
       collaborationAvailable,
       handleEditorSubmit,
+      refuseStaleLocalFile,
       sendCommandAvailable,
       submitAgentChat,
     ],
@@ -28080,6 +28099,7 @@ export function App({
   };
   const localFilesComposer = useLocalFilesComposer({
     enabled: chatActive && !dialogOpen && !showMissingSessionState,
+    grantRef: localFilesGrantRef,
     editorRef,
     closeMobileDrawer,
     revealComposer: revealPanelComposer,

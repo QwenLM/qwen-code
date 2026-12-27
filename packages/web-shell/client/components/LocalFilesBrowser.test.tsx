@@ -273,7 +273,8 @@ describe('LocalFilesBrowser', () => {
     expect(document.body.textContent).not.toContain('Unable to load');
   });
 
-  it('ignores stale file reads when a newer file is selected', async () => {
+  it.each(['success', 'failure'])('ignores stale %s', async (outcome) => {
+    let rejectFirst!: (error: Error) => void;
     let resolveFirst!: (value: {
       content: string;
       totalLines: number;
@@ -292,8 +293,9 @@ describe('LocalFilesBrowser', () => {
           content: string;
           totalLines: number;
           truncated: boolean;
-        }>((resolve) => {
+        }>((resolve, reject) => {
           resolveFirst = resolve;
+          rejectFirst = reject;
         });
       }
       return Promise.resolve({
@@ -315,15 +317,20 @@ describe('LocalFilesBrowser', () => {
     expect(document.body.textContent).toContain('fast content');
 
     await act(async () => {
-      resolveFirst({
-        content: 'stale slow content',
-        totalLines: 1,
-        truncated: false,
-      });
+      if (outcome === 'failure') {
+        rejectFirst(new Error('stale failure'));
+      } else {
+        resolveFirst({
+          content: 'stale slow content',
+          totalLines: 1,
+          truncated: false,
+        });
+      }
     });
     await flush();
     expect(document.body.textContent).toContain('fast content');
     expect(document.body.textContent).not.toContain('stale slow content');
+    expect(document.body.textContent).not.toContain('stale failure');
   });
 
   it('disables reference on preview errors and hides reference when omitted', async () => {

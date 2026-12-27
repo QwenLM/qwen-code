@@ -9,15 +9,21 @@ import {
   claimsLocalFilesTypedQuery,
   createLocalFileComposerTag,
   searchLocalFilesForAtMention,
-  type LocalFilesBridgeApi,
 } from './LocalFilesComposer';
+import type { LocalFilesBridgeApi } from '../local-files/useLocalFilesBridge';
 import type { LocalDirectoryEntry } from '../local-files/local-directory';
+import {
+  createInputAnnotationsFromComposerTags,
+  hasStaleLocalFile,
+} from '../utils/composerTag';
+
+const grant = { rootName: 'my-project', grantId: 'grant-a' };
 
 function createApi(
   tree: Record<string, LocalDirectoryEntry[]>,
 ): LocalFilesBridgeApi {
   return {
-    rootName: 'my-project',
+    ...grant,
     listDirectory: vi.fn(async (path: string) => {
       const entries = tree[path];
       if (!entries) throw new Error(`Not found: ${path}`);
@@ -29,11 +35,13 @@ function createApi(
 
 describe('claimsLocalFilesTypedQuery', () => {
   it('claims partial and complete local-files prefixes but not workspace names', () => {
-    expect(claimsLocalFilesTypedQuery('local-')).toBe(true);
-    expect(claimsLocalFilesTypedQuery('local-f')).toBe(true);
-    expect(claimsLocalFilesTypedQuery('local-files/')).toBe(true);
+    expect(claimsLocalFilesTypedQuery('')).toBe(false);
+    for (const prefix of ['local/', 'local-files/']) {
+      for (let length = 1; length <= prefix.length; length++) {
+        expect(claimsLocalFilesTypedQuery(prefix.slice(0, length))).toBe(true);
+      }
+    }
     expect(claimsLocalFilesTypedQuery('local-files/app')).toBe(true);
-    expect(claimsLocalFilesTypedQuery('local/')).toBe(true);
     expect(claimsLocalFilesTypedQuery('local/app')).toBe(true);
     expect(claimsLocalFilesTypedQuery('local-notes')).toBe(false);
     expect(claimsLocalFilesTypedQuery('local-n')).toBe(false);
@@ -44,12 +52,12 @@ describe('claimsLocalFilesTypedQuery', () => {
 describe('createLocalFileComposerTag', () => {
   it('builds a device-scoped tag and escapes whitespace in the serialized token', () => {
     const tag = createLocalFileComposerTag(
-      'my-project',
+      grant,
       'docs/my notes.md',
       'On device',
     );
     expect(tag).toEqual({
-      id: 'local-file:my-project:docs/my notes.md',
+      id: 'local-file:grant-a:docs/my notes.md',
       kind: 'file',
       label: 'my-project/docs/my notes.md · On device',
       value: 'my-project/docs/my notes.md · On device',
@@ -59,6 +67,7 @@ describe('createLocalFileComposerTag', () => {
         filePath: 'docs/my notes.md',
         localFile: {
           source: 'local-device',
+          grantId: 'grant-a',
           rootName: 'my-project',
           path: 'docs/my notes.md',
         },
@@ -67,22 +76,35 @@ describe('createLocalFileComposerTag', () => {
   });
 
   it('uses the shared reference escaping for unsafe filename characters', () => {
-    const tag = createLocalFileComposerTag(
-      'my-project',
-      'docs/a@b:c.md',
-      'On device',
-    );
+    const tag = createLocalFileComposerTag(grant, 'docs/a@b:c.md', 'On device');
     expect(tag.serialized).toBe('@local-files/docs/a\\@b\\:c.md');
   });
 
   it('strips bidi and control characters before serializing local references', () => {
     const tag = createLocalFileComposerTag(
-      'my-project',
+      grant,
       'docs/a\u202Eb\nc d.md',
       'On device',
     );
     expect(tag.serialized).toBe('@local-files/docs/abc\\ d.md');
   });
+});
+
+it('rejects stale grants even for identical directory names and paths', () => {
+  const tag = createLocalFileComposerTag(grant, 'README.md', 'On device');
+  const annotations = createInputAnnotationsFromComposerTags(tag.serialized!, [
+    tag,
+  ]);
+  expect(hasStaleLocalFile(annotations, grant.grantId)).toBe(false);
+  expect(hasStaleLocalFile(annotations, 'grant-b')).toBe(true);
+  expect(hasStaleLocalFile(annotations, undefined)).toBe(true);
+  const workspace = { ...tag, metadata: { fileKind: 'file' } };
+  expect(
+    hasStaleLocalFile(
+      createInputAnnotationsFromComposerTags(tag.serialized!, [workspace]),
+      undefined,
+    ),
+  ).toBe(false);
 });
 
 describe('searchLocalFilesForAtMention', () => {
@@ -121,6 +143,7 @@ describe('searchLocalFilesForAtMention', () => {
       filePath: 'src/App.tsx',
       localFile: {
         source: 'local-device',
+        grantId: 'grant-a',
         rootName: 'my-project',
         path: 'src/App.tsx',
       },

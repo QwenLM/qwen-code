@@ -2863,6 +2863,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'localFiles.browser.pathCopied': 'Path copied',
         'localFiles.browser.pathCopyFailed': 'Could not copy the path',
         'localFiles.browser.reference': 'Reference',
+        'localFiles.staleReference':
+          'A local file reference is no longer connected. Remove it and select the file again.',
         'localFiles.browser.selectFile':
           'Select a file to preview its contents.',
         'localFiles.browser.loading': 'Loading…',

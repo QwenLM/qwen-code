@@ -9,6 +9,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -282,6 +283,9 @@ export function LocalFilesControl({
   const [open, setOpen] = useState(false);
   const [chipOpen, setChipOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const chipRef = useRef<HTMLButtonElement>(null);
+  const browserOpener = useRef<HTMLButtonElement | null>(null);
   // Own the toast dispatch scope: ownership must not be inferred from focus,
   // which can sit in a co-mounted shell or nowhere at all.
   const toastScope = useWebShellPortalRoot();
@@ -327,14 +331,7 @@ export function LocalFilesControl({
     [actions, client, workspaceSelector],
   );
 
-  const {
-    status,
-    connect,
-    disconnect,
-    localDirectory,
-    listDirectory,
-    readFile,
-  } = useLocalFilesBridge({
+  const { status, connect, disconnect, localFilesApi } = useLocalFilesBridge({
     sessionId,
     baseUrl,
     token,
@@ -411,17 +408,6 @@ export function LocalFilesControl({
     dotClass ??
     (status.phase === 'needs-session' ? 'bg-muted-foreground' : null);
   const chipSlot = composer?.slot;
-  const localFilesApi = useMemo(
-    () =>
-      status.phase === 'connected' && localDirectory
-        ? {
-            rootName: localDirectory.name,
-            listDirectory,
-            readFile,
-          }
-        : null,
-    [listDirectory, localDirectory, readFile, status.phase],
-  );
   useEffect(() => {
     setChipOpen(false);
     setBrowserOpen(false);
@@ -430,7 +416,7 @@ export function LocalFilesControl({
     if (!localFilesApi) setBrowserOpen(false);
   }, [localFilesApi]);
   const registerLocalFilesApi = composer?.registerLocalFilesApi;
-  useEffect(() => {
+  useLayoutEffect(() => {
     registerLocalFilesApi?.(localFilesApi);
     return () => registerLocalFilesApi?.(null);
   }, [registerLocalFilesApi, localFilesApi]);
@@ -444,6 +430,7 @@ export function LocalFilesControl({
   const trigger = (
     <PopoverTrigger asChild>
       <button
+        ref={triggerRef}
         type="button"
         className={cn('relative', triggerClassName)}
         aria-label={t('localFiles.trigger')}
@@ -498,7 +485,7 @@ export function LocalFilesControl({
   const panel = (
     <LocalFilesPanel
       onInsertPrompt={
-        composer && sessionId
+        composer?.slot && sessionId
           ? (text) => {
               setOpen(false);
               setChipOpen(false);
@@ -509,6 +496,9 @@ export function LocalFilesControl({
       onOpenBrowser={
         localFilesApi
           ? () => {
+              browserOpener.current = chipOpen
+                ? chipRef.current
+                : triggerRef.current;
               setOpen(false);
               setChipOpen(false);
               setBrowserOpen(true);
@@ -559,23 +549,27 @@ export function LocalFilesControl({
   const browser =
     browserOpen && localFilesApi ? (
       <LocalFilesBrowser
-        key={localFilesApi.rootName}
+        key={localFilesApi.grantId}
         rootName={localFilesApi.rootName}
         listDirectory={localFilesApi.listDirectory}
         readFile={localFilesApi.readFile}
         onCopyPath={handleCopyPath}
         onReferenceFile={
-          composer && sessionId
+          composer?.slot && sessionId
             ? (path) => {
-                composer.referenceLocalFile({
-                  path,
-                  rootName: localFilesApi.rootName,
-                });
+                composer.referenceLocalFile(localFilesApi, path);
                 setBrowserOpen(false);
               }
             : undefined
         }
-        onClose={() => setBrowserOpen(false)}
+        onClose={() => {
+          setBrowserOpen(false);
+          const opener = browserOpener.current;
+          requestAnimationFrame(() => {
+            if (opener?.isConnected) opener.focus();
+            else composer?.focus();
+          });
+        }}
         title={t('localFiles.browser.title')}
         description={t('localFiles.browser.description')}
         formatLines={(count) => t('localFiles.browser.lines', { count })}
@@ -629,7 +623,7 @@ export function LocalFilesControl({
         : portalContainer
           ? createPortal(control, portalContainer)
           : null}
-      {composer &&
+      {composer?.slot &&
         status.rootName &&
         chipDotClass &&
         createPortal(
@@ -642,6 +636,7 @@ export function LocalFilesControl({
           >
             <PopoverTrigger asChild>
               <button
+                ref={chipRef}
                 type="button"
                 data-web-shell-local-files-chip
                 title={stateDescription}

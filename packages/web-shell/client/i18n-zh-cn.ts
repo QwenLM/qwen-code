@@ -2764,6 +2764,8 @@ export const ZH: Messages = {
   'localFiles.browser.pathCopied': '已复制路径',
   'localFiles.browser.pathCopyFailed': '无法复制路径',
   'localFiles.browser.reference': '引用',
+  'localFiles.staleReference':
+    '本机文件引用已失效，请移除该引用后重新选择文件。',
   'localFiles.browser.selectFile': '选择一个文件以预览其内容。',
   'localFiles.browser.loading': '加载中…',
   'localFiles.browser.empty': '未找到文件。',

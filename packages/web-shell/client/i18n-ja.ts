@@ -2866,6 +2866,8 @@ ${v.url}`
   'localFiles.browser.pathCopied': 'パスをコピーしました',
   'localFiles.browser.pathCopyFailed': 'パスをコピーできませんでした',
   'localFiles.browser.reference': '引用',
+  'localFiles.staleReference':
+    'ローカルファイルの参照が無効です。参照を削除し、ファイルを選択し直してください。',
   'localFiles.browser.selectFile':
     '内容をプレビューするファイルを選択してください。',
   'localFiles.browser.loading': '読み込み中…',

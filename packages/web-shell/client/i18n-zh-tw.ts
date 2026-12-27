@@ -2617,6 +2617,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localFiles.browser.pathCopied': '已複製路徑',
   'localFiles.browser.pathCopyFailed': '無法複製路徑',
   'localFiles.browser.reference': '引用',
+  'localFiles.staleReference':
+    '本機檔案引用已失效，請移除該引用後重新選取檔案。',
   'localFiles.browser.selectFile': '選取檔案以預覽其內容。',
   'localFiles.browser.loading': '載入中…',
   'localFiles.browser.empty': '找不到檔案。',

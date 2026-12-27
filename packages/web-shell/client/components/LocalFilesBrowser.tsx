@@ -461,7 +461,7 @@ export function LocalFilesBrowser({
           </DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-1 flex-col gap-3 md:flex-row">
-          <section className="flex min-h-0 min-w-0 flex-col gap-2 md:w-72 md:shrink-0">
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 md:w-72 md:flex-none">
             <label htmlFor="local-files-browser-search" className="sr-only">
               {text.search}
             </label>

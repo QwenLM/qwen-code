@@ -12,10 +12,8 @@ import {
   useState,
   type RefObject,
 } from 'react';
-import type {
-  LocalListResult,
-  LocalReadResult,
-} from '../local-files/local-directory';
+import type { LocalListResult } from '../local-files/local-directory';
+import type { LocalFilesBridgeApi } from '../local-files/useLocalFilesBridge';
 import type {
   WebShellAtItem,
   WebShellAtProvider,
@@ -26,21 +24,11 @@ import {
   sanitizeInsertText,
 } from '../hooks/useAtMentionSources';
 
-export interface LocalFilesBridgeApi {
-  rootName: string;
-  listDirectory: (path: string) => Promise<LocalListResult>;
-  readFile: (path: string) => Promise<LocalReadResult>;
-}
-
-export interface LocalFileReference {
-  path: string;
-  rootName: string;
-}
-
 export interface LocalFilesComposerContext {
-  slot: HTMLDivElement;
+  slot: HTMLDivElement | null;
+  focus: () => void;
   insert: (text: string) => void;
-  referenceLocalFile: (file: LocalFileReference) => void;
+  referenceLocalFile: (api: LocalFilesBridgeApi, path: string) => void;
   registerLocalFilesApi: (api: LocalFilesBridgeApi | null) => void;
 }
 
@@ -55,19 +43,19 @@ export function claimsLocalFilesTypedQuery(query: string): boolean {
   return (
     query.startsWith('local/') ||
     query.startsWith('local-files/') ||
-    (query.startsWith('local-') && 'local-files/'.startsWith(query))
+    (query.length > 0 && 'local-files/'.startsWith(query))
   );
 }
 
 export function createLocalFileComposerTag(
-  rootName: string,
+  { rootName, grantId }: Pick<LocalFilesBridgeApi, 'rootName' | 'grantId'>,
   path: string,
   deviceLabel: string,
 ): WebShellComposerTag {
   const display = `${rootName}/${path} · ${deviceLabel}`;
   const serialized = `@local-files/${escapeAtReferenceText(sanitizeInsertText(path))}`;
   return {
-    id: `local-file:${rootName}:${path}`,
+    id: `local-file:${grantId}:${path}`,
     kind: 'file',
     label: display,
     value: display,
@@ -77,6 +65,7 @@ export function createLocalFileComposerTag(
       filePath: path,
       localFile: {
         source: 'local-device',
+        grantId,
         rootName,
         path,
       },
@@ -137,11 +126,7 @@ export async function searchLocalFilesForAtMention(
         : entry.path;
       const matchTarget = relative.toLowerCase();
       if (needle && !matchTarget.includes(needle)) continue;
-      const tag = createLocalFileComposerTag(
-        api.rootName,
-        entry.path,
-        deviceLabel,
-      );
+      const tag = createLocalFileComposerTag(api, entry.path, deviceLabel);
       items.push({
         id: tag.id,
         label: entry.name,
@@ -166,6 +151,7 @@ export interface LocalFilesComposerEditorHandle {
 
 export function useLocalFilesComposer({
   enabled,
+  grantRef,
   editorRef,
   closeMobileDrawer,
   revealComposer,
@@ -175,6 +161,7 @@ export function useLocalFilesComposer({
   baseProviders,
 }: {
   enabled: boolean;
+  grantRef: { current: string | undefined };
   editorRef: RefObject<LocalFilesComposerEditorHandle | null>;
   closeMobileDrawer: () => void;
   revealComposer: () => void;
@@ -185,6 +172,13 @@ export function useLocalFilesComposer({
 }) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const [api, setApi] = useState<LocalFilesBridgeApi | null>(null);
+  const registerLocalFilesApi = useCallback(
+    (next: LocalFilesBridgeApi | null) => {
+      grantRef.current = next?.grantId;
+      setApi(next);
+    },
+    [grantRef],
+  );
   const revealRef = useRef(revealComposer);
   revealRef.current = revealComposer;
 
@@ -199,14 +193,10 @@ export function useLocalFilesComposer({
   );
 
   const referenceLocalFile = useCallback(
-    (file: LocalFileReference) => {
+    (source: LocalFilesBridgeApi, path: string) => {
       closeMobileDrawer();
       revealRef.current();
-      const tag = createLocalFileComposerTag(
-        file.rootName,
-        file.path,
-        deviceLabel,
-      );
+      const tag = createLocalFileComposerTag(source, path, deviceLabel);
       editorRef.current?.addTags([tag], { placement: 'top' });
       requestAnimationFrame(() => editorRef.current?.focus());
     },
@@ -214,7 +204,7 @@ export function useLocalFilesComposer({
   );
 
   const localProvider = useMemo<WebShellAtProvider | undefined>(() => {
-    if (!api) return undefined;
+    if (!enabled || !slot || !api) return undefined;
     return {
       id: 'local-files',
       label: titleLabel,
@@ -224,7 +214,7 @@ export function useLocalFilesComposer({
       search: ({ query, signal }) =>
         searchLocalFilesForAtMention(api, query, signal, deviceLabel),
     };
-  }, [api, descriptionLabel, deviceLabel, titleLabel]);
+  }, [api, descriptionLabel, deviceLabel, enabled, slot, titleLabel]);
 
   const atProviders = useMemo(
     () =>
@@ -232,17 +222,22 @@ export function useLocalFilesComposer({
     [baseProviders, localProvider],
   );
 
-  const contextValue = useMemo<LocalFilesComposerContext | null>(
-    () =>
-      enabled && slot
-        ? {
-            slot,
-            insert,
-            referenceLocalFile,
-            registerLocalFilesApi: setApi,
-          }
-        : null,
-    [enabled, insert, referenceLocalFile, slot],
+  const contextValue = useMemo<LocalFilesComposerContext>(
+    () => ({
+      slot: enabled ? slot : null,
+      focus: () => editorRef.current?.focus(),
+      insert,
+      referenceLocalFile,
+      registerLocalFilesApi,
+    }),
+    [
+      enabled,
+      editorRef,
+      insert,
+      referenceLocalFile,
+      registerLocalFilesApi,
+      slot,
+    ],
   );
 
   return { setSlot, atProviders, contextValue };

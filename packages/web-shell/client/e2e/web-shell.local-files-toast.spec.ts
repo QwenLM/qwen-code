@@ -4,22 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from './utils/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
 
-// Real-browser regression for the re-authorization notice: when a persisted
-// grant restores with permission=prompt, the bridge parks in needs-gesture and
-// a one-time warning toast must reach the real toast host WITHOUT the user
-// opening the popover. The grant store is intercepted at IndexedDB (a real
-// FileSystemDirectoryHandle cannot be created without the native picker), but
-// the whole requestToast -> ToastHost path is unmocked. This is the gap a
-// stubbed-status unit test cannot see: the toast never reaching a real host.
-test('local files needs-gesture grant raises a one-time toast on restore', async ({
-  page,
-}, testInfo) => {
+async function openLocalFiles(page: Page, testInfo: TestInfo, language = 'en') {
   const scenario = createWebShellDaemonScenario({
     workspaceCwd: '/tmp/qwen-local-files-toast-e2e',
     capabilities: {
@@ -43,6 +34,7 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
     baseURL: String(testInfo.project.use.baseURL),
   });
   let attachmentUploadCount = 0;
+  let registrations = 0;
   await page.route(/\/session\/[^/]+\/attachments(?:\?|$)/, async (route) => {
     attachmentUploadCount += 1;
     await route.abort();
@@ -55,6 +47,7 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
           JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: {} }),
         );
       } else if (frame.type === 'mcp_register') {
+        registrations++;
         socket.send(
           JSON.stringify({
             type: 'mcp_registered',
@@ -67,7 +60,7 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
   });
 
   // Restore a "persisted" grant whose permission has fallen back to prompt.
-  // Only the IDB get result is overridden; the transaction lifecycle is real.
+  // The mock handles cannot be structured-cloned. Keep real IDB transactions.
   await page.addInitScript(() => {
     const makeFileHandle = (name: string, content: string) => {
       const file = {
@@ -110,11 +103,16 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
     const fakeHandle = {
       kind: 'directory',
       name: 'persisted-dir',
+      async isSameEntry(other: unknown) {
+        return other === this;
+      },
       queryPermission: async () => 'prompt',
       requestPermission: async () => 'granted',
       async *values() {
         yield srcDirHandle;
         yield readmeHandle;
+        for (let i = 0; i < 40; i++)
+          yield makeFileHandle(`file${i}.txt`, 'text');
       },
       getFileHandle: async (name: string) => {
         if (name === 'README.md') return readmeHandle;
@@ -124,6 +122,29 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
         if (name === 'src') return srcDirHandle;
         throw Object.assign(new Error('not found'), { name: 'NotFoundError' });
       },
+    };
+    const otherReadme = makeFileHandle('README.md', 'Second directory');
+    Object.defineProperty(window, 'showDirectoryPicker', {
+      value: async () => ({
+        ...fakeHandle,
+        queryPermission: async () => 'granted',
+        getFileHandle: async () => otherReadme,
+        async *values() {
+          yield otherReadme;
+        },
+      }),
+    });
+    let stored = fakeHandle;
+    const origPut = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (this.name === 'handles' && key === 'directory') {
+        stored = value as typeof fakeHandle;
+        return origPut.call(this, stored.name, key);
+      }
+      return origPut.call(this, value, key);
     };
     const origGet = IDBObjectStore.prototype.get;
     IDBObjectStore.prototype.get = function (
@@ -136,7 +157,7 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
           String(args[0]).indexOf('directory') === 0
         ) {
           Object.defineProperty(req, 'result', {
-            get: () => fakeHandle,
+            get: () => stored,
             configurable: true,
           });
         }
@@ -148,11 +169,25 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
   });
 
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/?language=en');
+  await page.goto(`/?language=${language}`);
   await expect(
     page.locator('[data-web-shell-root]:not([data-web-shell-gate])'),
   ).toBeVisible();
+  return {
+    daemon,
+    attachmentUploads: () => attachmentUploadCount,
+    registrations: () => registrations,
+    chip: page.locator('[data-web-shell-local-files-chip]'),
+    panel: page.locator('[data-web-shell-local-files-panel]'),
+    editor: page.locator('[contenteditable=true]:visible').first(),
+  };
+}
 
+test('local files needs-gesture grant raises a one-time toast on restore', async ({
+  page,
+}, testInfo) => {
+  const { daemon, attachmentUploads, chip, panel, editor } =
+    await openLocalFiles(page, testInfo);
   // The toast must appear on its own (no popover interaction) and name the grant.
   const toast = page.locator('[data-web-shell-toast]', {
     hasText: 'persisted-dir',
@@ -162,7 +197,6 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
   await expect(toast).toHaveCount(1);
   await page.getByText('E2E Harness Session', { exact: true }).first().click();
 
-  const chip = page.locator('[data-web-shell-local-files-chip]');
   await expect(chip).toContainText('persisted-dir');
   await expect(chip).toContainText('Reconnect to continue');
   await chip.click();
@@ -189,7 +223,6 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
     trigger.locator('span[class*="var(--warning-color)"]'),
   ).toHaveCount(1);
   await trigger.click();
-  const panel = page.locator('[data-web-shell-local-files-panel]');
   await expect(panel.getByRole('button', { name: 'Reconnect' })).toBeVisible({
     timeout: 15_000,
   });
@@ -200,6 +233,7 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
   });
 
   await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.getByText('E2E Harness Session', { exact: true }).first().click();
   await chip.click();
@@ -221,7 +255,7 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
   // Local references must not create a duplicate folded-paste attachment card.
   await expect(page.getByText('Show inline')).toHaveCount(0);
 
-  const editor = page.locator('[contenteditable=true]:visible').first();
+  await expect(editor).toBeFocused();
   await editor.click();
   await page.keyboard.type('@local-files/app');
   const localOption = page.getByText('persisted-dir/src/app.ts · On device');
@@ -241,7 +275,7 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
     prompt?: Array<Record<string, unknown>>;
     _meta?: { inputAnnotations?: Array<Record<string, unknown>> };
   };
-  expect(attachmentUploadCount).toBe(0);
+  expect(attachmentUploads()).toBe(0);
   expect(JSON.stringify(request.prompt)).toContain('@local-files/README.md');
   expect(JSON.stringify(request.prompt)).toContain('@local-files/src/app.ts');
   expect(request._meta?.inputAnnotations).toEqual(
@@ -272,3 +306,92 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
   await panel.getByRole('button', { name: 'Disconnect' }).click();
   await expect(chip).toHaveCount(0);
 });
+
+test('long listings leave preview actions usable and changing grants invalidates the draft reference', async ({
+  page,
+}, testInfo) => {
+  const { daemon, chip, panel, editor, registrations } = await openLocalFiles(
+    page,
+    testInfo,
+  );
+  await page.getByText('E2E Harness Session', { exact: true }).first().click();
+  await chip.click();
+  await panel.getByRole('button', { name: 'Reconnect' }).click();
+  await expect(chip).toContainText('Connected');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const browser = page.getByRole('dialog', { name: 'Browse local files' });
+  const browse = async () => {
+    await chip.click();
+    await panel.getByRole('button', { name: 'Browse local files' }).click();
+    await browser.getByRole('button', { name: 'README.md' }).click();
+  };
+  await browse();
+  await expect(browser.locator('pre')).toBeInViewport();
+  await expect(
+    browser.getByRole('button', { name: 'Copy path' }),
+  ).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(chip).toBeFocused();
+  await browse();
+  await browser.getByRole('button', { name: 'Reference' }).click();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await editor.click();
+  await page.keyboard.insertText('Keep this draft');
+  await chip.click();
+  await panel.getByRole('button', { name: 'Change directory' }).click();
+  await expect.poll(registrations).toBe(2);
+  await expect(chip).toContainText('Connected');
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await browse();
+  await expect(browser.locator('pre')).toHaveText('Second directory');
+  await browser.getByRole('button', { name: 'Close file browser' }).click();
+  await expect(chip).toBeFocused();
+  const send = page.getByRole('button', { name: 'Send message', exact: true });
+  await send.click();
+  await expect(
+    page.getByText(/A local file reference is no longer connected/),
+  ).toBeVisible();
+  await expect(editor).toContainText('Keep this draft');
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await page.locator('[data-web-shell-composer-tag] button').click();
+  await browse();
+  await browser.getByRole('button', { name: 'Reference' }).click();
+  await send.click();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+});
+
+for (const [language, reconnect, connected] of [
+  ['zh-CN', '重新连接', '已连接'],
+  ['ja', '再接続', '接続済み'],
+] as const) {
+  test(`typed local file prefixes use the device in ${language}`, async ({
+    page,
+  }, testInfo) => {
+    const { chip, panel, editor } = await openLocalFiles(
+      page,
+      testInfo,
+      language,
+    );
+    await page
+      .getByText('E2E Harness Session', { exact: true })
+      .first()
+      .click();
+    await chip.click();
+    await panel.getByRole('button', { name: reconnect, exact: true }).click();
+    await expect(chip).toContainText(connected);
+    await page.keyboard.press('Escape');
+    await editor.click();
+    for (const prefix of ['@local/', '@local-files/']) {
+      await page.keyboard.type(`${prefix}app`);
+      await page
+        .getByRole('option')
+        .filter({ hasText: 'persisted-dir/src/app.ts' })
+        .click();
+    }
+    await expect(
+      editor.getByText(/persisted-dir\/src\/app\.ts · /),
+    ).toHaveCount(2);
+  });
+}
