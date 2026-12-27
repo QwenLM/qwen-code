@@ -1372,12 +1372,7 @@ export class BridgeClient implements Client {
         record,
         this.permissionTimeoutMs,
       );
-      const vote = this.planApprovals.finish(
-        entry,
-        plan,
-        resolution,
-        requestId,
-      );
+      const vote = this.planApprovals.finish(entry, plan, resolution);
       if (vote === 'cancel') {
         return { outcome: { outcome: 'cancelled' } };
       }

@@ -153,7 +153,6 @@ export class PlanSubSessionApprovals {
     entry: BridgeClientSessionEntry,
     plan: PlanSubSession | undefined,
     resolution: PermissionResolution,
-    requestId: string,
   ): 'skip' | 'cancel' | { planApprovalId: string } {
     if (
       resolution.kind !== 'option' ||
@@ -170,7 +169,7 @@ export class PlanSubSessionApprovals {
     }
     plan.approvedPlan.assertCurrent();
     this.#approved.set(entry, plan);
-    return { planApprovalId: requestId };
+    return { planApprovalId: plan.requestId };
   }
 
   consume(
