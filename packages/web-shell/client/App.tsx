@@ -364,6 +364,7 @@ import {
   type ComposerSubmitMetadata,
   type EditorHandle,
 } from './hooks/useComposerCore';
+import { resolveCodexShellInput } from './hooks/composer-codex-tags';
 import type { PromptFile, PromptImage } from './adapters/promptTypes';
 import {
   discardSubmittedPastedImages,
@@ -493,8 +494,14 @@ import {
   createRecordedMentionTextsKeySelector,
   useAgentChatEntry,
 } from './components/workspace-agents/useAgentChatEntry';
-import { createSessionAgentsHttpApi } from './components/workspace-agents/session-agents-api';
-import { useSessionAgentRuns } from './components/workspace-agents/use-session-agent-runs';
+import {
+  createSessionAgentsHttpApi,
+  sessionAgentErrorMessage,
+} from './components/workspace-agents/session-agents-api';
+import {
+  useSessionAgentRuns,
+  useSessionRunStream,
+} from './components/workspace-agents/use-session-agent-runs';
 import {
   StopAllAgentsButton,
   useSessionAgentSurfaces,
@@ -794,6 +801,7 @@ import {
 import {
   daemonWorkspacePresentation,
   isAgentCollaborationEnabledForWorkspace,
+  isLocalCodexEnabledForWorkspace,
   workspaceLabel,
   disambiguateWorkspaceLabels,
   workspaceLabelForCwd,
@@ -23155,13 +23163,16 @@ export function App({
         sessionHasActivePromptRef.current;
       if (metadata?.assetReference && sessionActive) return false;
       const commandBlocked = sessionActive || goalBlocked;
+      const shell = resolveCodexShellInput(submittedText, text, metadata);
       const hasCommandAttachments =
         (images?.length ?? 0) > 0 ||
         (files?.length ?? 0) > 0 ||
         (metadata?.inputAnnotations?.some(
-          ({ reference }) =>
-            !metadata?.continuationCommand ||
-            reference?.id !== metadata.continuationCommand.referenceId,
+          (annotation) =>
+            annotation !== shell.chip &&
+            (!metadata?.continuationCommand ||
+              annotation.reference?.id !==
+                metadata.continuationCommand.referenceId),
         ) ??
           false);
       const enqueueBlockedCommand = (commandText: string) => {
@@ -24667,7 +24678,7 @@ export function App({
         startsWithShellBang(text) &&
         (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
-        const cmd = text.slice(1).trim();
+        const cmd = shell.text.slice(1).trim();
         if (!cmd) return false;
         if (hasCommandAttachments) {
           pushToast('error', t('composerShell.attachmentsUnsupported'));
@@ -26883,7 +26894,7 @@ export function App({
   // the session's workspace.
   const sessionAgentsApi = useMemo(
     () =>
-      collaborationAvailable && legacyWorkspaceContextCwd
+      !managedMode && legacyWorkspaceContextCwd
         ? createSessionAgentsHttpApi(
             workspace.baseUrl,
             workspace.token,
@@ -26892,7 +26903,7 @@ export function App({
           )
         : undefined,
     [
-      collaborationAvailable,
+      managedMode,
       legacyWorkspaceContextCwd,
       workspace.baseUrl,
       workspace.token,
@@ -26941,10 +26952,21 @@ export function App({
     () => new Set(settledAgentRunsKey ? settledAgentRunsKey.split('\n') : []),
     [settledAgentRunsKey],
   );
+  const localCodexAvailable = isLocalCodexEnabledForWorkspace(
+    workspace.capabilities,
+    legacyWorkspaceContextCwd,
+  );
+  const { streamApi, activate } = useSessionRunStream(
+    sessionAgentsApi,
+    connection.sessionId,
+    collaborationAvailable,
+    localCodexAvailable,
+  );
   const sessionAgentRuns = useSessionAgentRuns({
-    api: sessionAgentsApi,
+    api: streamApi,
     sessionId: connection.sessionId,
     settledRunIds: settledAgentRunIds,
+    collaboration: collaborationAvailable,
   });
   const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
     const remoteRuns = getRemoteRunChipTasks(sessionAgentRuns.runs);
@@ -26998,9 +27020,9 @@ export function App({
     (error: unknown) =>
       pushToast(
         'error',
-        error instanceof Error ? error.message : String(error),
+        sessionAgentErrorMessage(error, t('collab.codex.unavailable')),
       ),
-    [pushToast],
+    [pushToast, t],
   );
   const cancelSessionAgentRun = useCallback(
     async (runId: string) => {
@@ -27062,7 +27084,7 @@ export function App({
   const recordedMentionTextsKey = useSyncExternalStore(
     subscribeStore,
     () =>
-      collaborationAvailable
+      sessionAgentsApi
         ? mentionTextsKeySelector(store.getSnapshot().blocks)
         : '[]',
     () => '[]',
@@ -27074,10 +27096,11 @@ export function App({
   const handleAgentMentionAccepted = useCallback(
     (sessionId: string) => {
       if (connectionRef.current.sessionId !== sessionId) return;
+      activate(sessionId);
       clearFollowup();
       dismissAutoRecap();
     },
-    [clearFollowup, dismissAutoRecap],
+    [clearFollowup, dismissAutoRecap, activate],
   );
   const agentChatEntry = useAgentChatEntry({
     enabled: collaborationAvailable,
@@ -27093,6 +27116,7 @@ export function App({
     onError: handleAgentCollaborationError,
     sessionId: connection.sessionId,
     recordedMentionTexts,
+    localCodexAvailable,
     onCreateAgent: () => {
       setAgentsNav((current) => ({
         view: 'new-agent',
@@ -27109,13 +27133,16 @@ export function App({
       const [submittedText, , , , metadata] = args;
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
-      if (
-        !collaborationAvailable ||
+      const shellSubmission =
         metadata?.shellMode === true ||
-        (command ? startsWithShellBang(command.text) : false) ||
-        (/^\/send(?:\s|$)/i.test(text) &&
-          (sendCommandAvailable ||
-            getSendWorkspace(text.slice('/send'.length)) === null))
+        (command ? startsWithShellBang(command.text) : false);
+      if (
+        shellSubmission ||
+        (!metadata?.codexTags &&
+          (!collaborationAvailable ||
+            (/^\/send(?:\s|$)/i.test(text) &&
+              (sendCommandAvailable ||
+                getSendWorkspace(text.slice('/send'.length)) === null))))
       ) {
         return handleEditorSubmit(...args);
       }
@@ -27149,7 +27176,7 @@ export function App({
     isDisabled ||
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
-    (collaborationAvailable && agentChatEntry.pending);
+    agentChatEntry.pending;
   const tailDisabled =
     composerSubmitBlocked || interactionBlocked || composerUnavailable;
   const recoveryModels = buildRecoveryModels(
@@ -27306,7 +27333,7 @@ export function App({
   });
   visibleReminderRef.current = longSession?.dismiss;
   const composerDisabled =
-    (collaborationAvailable && agentChatEntry.pending) ||
+    agentChatEntry.pending ||
     composerInputDisabled ||
     isStartingNewSessionSuggestion ||
     interactionBlocked ||
@@ -27371,10 +27398,10 @@ export function App({
       : undefined;
   const composerAtProviders = useMemo(
     () =>
-      collaborationAvailable
+      agentChatEntry.providers.length
         ? [...(atProviders ?? []), ...agentChatEntry.providers]
         : atProviders,
-    [atProviders, collaborationAvailable, agentChatEntry.providers],
+    [atProviders, agentChatEntry.providers],
   );
   const visibleComposerToolbarActions = useMemo<
     readonly ComposerToolbarAction[]
