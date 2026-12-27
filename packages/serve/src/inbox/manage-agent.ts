@@ -425,10 +425,17 @@ function assertEnableReady(
   authSet: ReadonlySet<string>,
 ): void {
   const { settings: cur } = view;
+  const models = new Set(view.modelServiceIds);
   deny(!view.unavailableModels, 'Repair unavailable models before enabling');
   deny(
-    cur.modelServiceId && view.modelServiceIds.includes(cur.modelServiceId),
+    cur.modelServiceId && models.has(cur.modelServiceId),
     'Registered modelServiceId is required to enable Inbox Agent',
+  );
+  deny(
+    (cur.modelPools ?? []).every((pool) =>
+      pool.members.every((member) => models.has(member.modelServiceId)),
+    ),
+    'Repair unavailable models before enabling',
   );
   deny(
     cur.workspaceIds.length > 0 &&
@@ -1364,6 +1371,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     const authSet = new Set(authWs);
     deny(reqWs === undefined || authSet.has(reqWs), 'Workspace not authorized');
     const cur = configuredInboxAgentSettings(commitView);
+    const replayBase = commitView.settings;
     const episodeCache = new Map<string, InboxEpisode[]>();
     let plan: StoredPlan;
     let diffPreview: string;
@@ -1395,7 +1403,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           'Proposed mode violates settings constraints',
         );
         replayReport = runReplay(
-          cur,
+          replayBase,
           candidate,
           authWs,
           reqWs !== undefined ? [reqWs] : authWs,
@@ -1454,7 +1462,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           'Proposed policy violates settings constraints',
         );
         replayReport = runReplay(
-          cur,
+          replayBase,
           candidate,
           authWs,
           nextPolicy.workspaceIds,
@@ -1490,7 +1498,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           assertDisableNoEscalation(target, cur, ws);
         const disabled: InboxAgentPolicy = { ...target, enabled: false };
         replayReport = runReplay(
-          cur,
+          replayBase,
           replacePolicies(cur, disabled, target.id),
           authWs,
           target.workspaceIds,
@@ -1528,7 +1536,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
             };
         const targetWs = [targetProp.workspaceId];
         replayReport = runReplay(
-          cur,
+          replayBase,
           candidate,
           authWs,
           targetWs,
@@ -1751,7 +1759,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
             : targetProp.targetPolicyId,
         );
         replayReport = runReplay(
-          cur,
+          replayBase,
           candidate,
           authWs,
           [targetProp.workspaceId],
@@ -2109,6 +2117,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
       const authWs = authorizedWorkspacesFor(liveView);
       const authSet = new Set(authWs);
       const cur = configuredInboxAgentSettings(liveView);
+      const replayBase = liveView.settings;
       const { plan } = record;
       const episodeCache = new Map<string, InboxEpisode[]>();
 
@@ -2159,7 +2168,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
       ): InboxReplayReport | undefined => {
         if (!record.replay) return undefined;
         const fresh = runReplay(
-          cur,
+          replayBase,
           candidate,
           authWs,
           record.replay.workspaceIds,

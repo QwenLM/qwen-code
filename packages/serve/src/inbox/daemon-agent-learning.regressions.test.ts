@@ -912,4 +912,37 @@ describe('daemon inbox learning regressions', () => {
       { proposedMode: 'off' },
     ]);
   });
+
+  it('caps captured proposedMode at the current effective mode', async () => {
+    const settings = makeSettings({ mode: 'assist' });
+    const feedback: Array<{ decisionId: string; feedback: string }> = [];
+    const h = makeLearning(
+      settings,
+      {
+        list: () => ({ items: [] }),
+        journal: () => ({ proposedMode: 'automatic', intents: [], feedback }),
+      } as unknown as DaemonInboxLearningDeps['caseStore'],
+      () => settings,
+    );
+    h.handle.recordDecision(
+      makeCase(),
+      { revision: 3, decisionId: 'dec-1', choice: 'accept' },
+      makeCase(),
+      ['failingCi'],
+    );
+    h.handle.recordOutcome({
+      inboxCase: makeCase({ id: 'case-2' }),
+      outcome: 'completed',
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      proposedAction: 'complete_case',
+      proposedMode: 'automatic',
+      policyIds: ['p-ci'],
+      decisionId: 'dec-2',
+    });
+    expect(readEpisodes()).toMatchObject([
+      { proposedMode: 'assist' },
+      { proposedMode: 'assist' },
+    ]);
+  });
 });

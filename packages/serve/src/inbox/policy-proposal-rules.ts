@@ -1384,6 +1384,7 @@ export function replayForCandidate(
   >,
   episodes: readonly InboxEpisode[],
   nowMs: number,
+  baselineSettings: InboxAgentSettings = settings,
 ): InboxReplayReport {
   const candidateSettings =
     c.kind === 'experience_candidate' || !c.draftPolicy
@@ -1397,7 +1398,7 @@ export function replayForCandidate(
             ),
           };
   return replayInboxPolicies({
-    baselineSettings: settings,
+    baselineSettings,
     candidateSettings,
     episodes,
     authorizedWorkspaceIds: [c.workspaceId],

@@ -176,7 +176,13 @@ function capturedProposedMode(
   proposedMode?: InboxAgentMode,
 ): InboxAgentMode {
   const effective = effectiveMode(cfg, workspaceId, policyIds);
-  return effective === 'off' ? 'off' : (proposedMode ?? effective);
+  const mode = proposedMode ?? effective;
+  return INBOX_AGENT_MODES[
+    Math.min(
+      INBOX_AGENT_MODES.indexOf(mode),
+      INBOX_AGENT_MODES.indexOf(effective),
+    )
+  ];
 }
 
 const isAgentPrivate = (

@@ -22,6 +22,7 @@ import { z } from 'zod';
 import {
   configuredInboxAgentSettings,
   InboxAgentSettingsError,
+  resolveInboxAgentSettings,
   type InboxAgentSettingsService,
   type SettingsView,
 } from './agent-settings.js';
@@ -1149,6 +1150,10 @@ export function createInboxPolicyProposalService(
           if (attempt < 2) continue;
           return { created: [], skippedExisting: 0 };
         }
+        const replayBaseline = resolveInboxAgentSettings(
+          view.settings,
+          view.modelServiceIds,
+        ).settings;
         const candidates = drafts.map((draft) => ({
           draft,
           replayReport: replayForCandidate(
@@ -1156,6 +1161,7 @@ export function createInboxPolicyProposalService(
             draft,
             episodesFor(draft.workspaceId),
             attemptNowMs,
+            replayBaseline,
           ),
         }));
         const rationales = await Promise.all(
@@ -1672,7 +1678,10 @@ export function createInboxPolicyProposalService(
         throw new InboxProposalError(409, 'Inbox Agent settings changed');
       }
       const freshReplaySummary = replayInboxPolicies({
-        baselineSettings: cfg,
+        baselineSettings: resolveInboxAgentSettings(
+          cfg,
+          activeView.modelServiceIds,
+        ).settings,
         candidateSettings: nextSettings,
         episodes: validationEpisodes,
         authorizedWorkspaceIds: [existing.workspaceId],

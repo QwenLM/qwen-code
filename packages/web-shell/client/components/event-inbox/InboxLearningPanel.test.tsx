@@ -1527,6 +1527,55 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
   });
+  it('replays against saved settings and blocks confirmation during a temporary stop', async () => {
+    const { client, inboxLearning } = createMockClient();
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      revision: 4,
+      settings: {
+        ...baseView.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+      unavailableModels: { mode: 'assist', modelServiceId: 'model1' },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    expect(
+      (
+        within(card).getByRole('button', {
+          name: 'Accept',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Run S11 replay' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledTimes(1);
+    });
+    expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          mode: 'assist',
+          modelServiceId: 'model1',
+        }),
+        workspaceIds: ['alpha'],
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(inboxLearning.decideInboxProposal).not.toHaveBeenCalled();
+  });
   it('preserves an edited draft after replay conflict while the proposal stays pending', async () => {
     const { client, inboxLearning } = createMockClient();
     vi.mocked(inboxLearning.replayInboxPolicy).mockResolvedValue({

@@ -216,6 +216,12 @@ export function InboxLearningPanel({
   const label = (key: string) => t(`eventInbox.learning.${key}`);
   const learning = useMemo(() => createInboxLearningClient(client), [client]);
   const authorizedWorkspaces = view.settings.workspaceIds;
+  const savedSettings = view.unavailableModels
+    ? { ...view.settings, ...view.unavailableModels }
+    : view.settings;
+  const confirmationBlocked = Boolean(
+    view.unavailableModels && view.unavailableModels.mode !== 'off',
+  );
 
   const [workspaceFilter, setWorkspaceFilter] = useState('');
   const [proposalStatus, setProposalStatus] = useState<
@@ -860,6 +866,7 @@ export function InboxLearningPanel({
                       size="sm"
                       disabled={
                         busy ||
+                        confirmationBlocked ||
                         !editedPolicy.name.trim() ||
                         (editedPolicy.enabled &&
                           editedPolicy.allowedActions.length === 0)
@@ -876,7 +883,7 @@ export function InboxLearningPanel({
                             const report = await learning.replayInboxPolicy(
                               {
                                 settings: buildCandidateSettings(
-                                  view.settings,
+                                  savedSettings,
                                   proposal,
                                   submittedPolicy,
                                 ),
@@ -985,7 +992,7 @@ export function InboxLearningPanel({
                         const report = await learning.replayInboxPolicy(
                           {
                             settings: buildCandidateSettings(
-                              view.settings,
+                              savedSettings,
                               proposal,
                               activePolicy,
                             ),
@@ -1013,6 +1020,7 @@ export function InboxLearningPanel({
                       size="sm"
                       disabled={
                         busy ||
+                        confirmationBlocked ||
                         (!detailedReplay?.id && !proposal.replaySummary.id)
                       }
                       onClick={() =>

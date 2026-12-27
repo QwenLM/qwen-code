@@ -321,6 +321,44 @@ describe('createInboxManageAgent - manage phase', () => {
     expect(prompt).toContain('"executionModelServiceId":"removed"');
   });
 
+  it('blocks enabling while a saved pool member is unavailable', async () => {
+    const h = createHarness({
+      settings: {
+        mode: 'off',
+        workspaceIds: ['ws-a'],
+        modelPools: [
+          {
+            id: 'pool-a',
+            name: 'Pool A',
+            purpose: 'maintenance',
+            costTier: 'flash',
+            members: [
+              {
+                modelServiceId: 'model-1',
+                reasoningEffort: 'high',
+                enabled: true,
+              },
+              {
+                modelServiceId: 'removed',
+                reasoningEffort: 'low',
+                enabled: false,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    h.setReply({
+      kind: 'proposal',
+      operation: 'patch_mode',
+      summary: 'Enable',
+      payload: { mode: 'assist' },
+    });
+    await expect(h.agent.manage({ message: 'Enable' })).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+
   it('uses completeInboxDecision by default when completeModel is not injected', async () => {
     const spy = vi
       .spyOn(conversationModel, 'completeInboxDecision')
