@@ -49,6 +49,7 @@ export function useModelDraftLeaveGuard(
 } {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [discardDeferred, setDiscardDeferred] = useState(false);
+  const discardDeferredRef = useRef(false);
   const pendingActionsRef = useRef<Array<() => void>>([]);
   const pendingCancelsRef = useRef<Array<() => void>>([]);
   const pendingDisposesRef = useRef<Array<() => void>>([]);
@@ -63,6 +64,7 @@ export function useModelDraftLeaveGuard(
       pendingActionsRef.current = [];
       pendingCancelsRef.current = [];
       pendingDisposesRef.current = [];
+      discardDeferredRef.current = false;
       for (const dispose of disposes) dispose();
     },
     [],
@@ -76,6 +78,7 @@ export function useModelDraftLeaveGuard(
       pendingActionsRef.current = [];
       pendingCancelsRef.current = [];
       pendingDisposesRef.current = [];
+      discardDeferredRef.current = false;
       setDialogOpen(false);
       for (const action of actions) action();
       return;
@@ -90,6 +93,7 @@ export function useModelDraftLeaveGuard(
 
   useEffect(() => {
     if (saving || !discardDeferred) return;
+    discardDeferredRef.current = false;
     setDiscardDeferred(false);
     if (!hasDirtyRef.current) return;
     discardAll();
@@ -104,7 +108,7 @@ export function useModelDraftLeaveGuard(
       pendingActionsRef.current.push(action);
       if (onCancel) pendingCancelsRef.current.push(onCancel);
       if (onDispose) pendingDisposesRef.current.push(onDispose);
-      setDialogOpen(true);
+      if (!discardDeferredRef.current) setDialogOpen(true);
     },
     [],
   );
@@ -114,6 +118,7 @@ export function useModelDraftLeaveGuard(
     pendingActionsRef.current = [];
     pendingCancelsRef.current = [];
     pendingDisposesRef.current = [];
+    discardDeferredRef.current = false;
     setDialogOpen(false);
     setDiscardDeferred(false);
     for (const cancel of cancels) cancel();
@@ -123,6 +128,7 @@ export function useModelDraftLeaveGuard(
     if (pendingActionsRef.current.length === 0) return;
     setDialogOpen(false);
     if (savingRef.current) {
+      discardDeferredRef.current = true;
       setDiscardDeferred(true);
       return;
     }
@@ -130,6 +136,7 @@ export function useModelDraftLeaveGuard(
     pendingActionsRef.current = [];
     pendingCancelsRef.current = [];
     pendingDisposesRef.current = [];
+    discardDeferredRef.current = false;
     hasDirtyRef.current = false;
     discardAll();
     for (const action of actions) action();

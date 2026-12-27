@@ -248,6 +248,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.conversation': 'محادثة مُدارة',
   'managed.new': 'مهمة مُدارة جديدة',
   'managed.refresh': 'تحديث',
+  'managed.settingsLoadFailed':
+    'تعذر تحميل الإعدادات. أعد تحميل الصفحة للمحاولة مرة أخرى.',
   'managed.empty': 'لا توجد مهام مُدارة بعد.',
   'managed.listLoadFailed': 'تعذر تحميل الجلسات المُدارة.',
   'managed.listRetry': 'إعادة محاولة تحميل الجلسات',
@@ -1039,6 +1041,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'approval.goal.hint':
     'تعيين هذا الهدف يواصل التنفيذ ويتحقق من التقدم بعد كل دور. سيتم الإبلاغ عن أي معوّقات.',
   'approval.goal.pending': 'جارٍ الإرسال…',
+  'approval.closeSettingsToRespond':
+    'هناك موافقة قيد الانتظار. أغلق الإعدادات للرد.',
   'approval.goal.failed': 'تعذر إرسال اختيارك. يُرجى المحاولة مرة أخرى.',
   'approval.execQuestion': (v) => `السماح بتنفيذ: '${v?.['tool'] ?? ''}'؟`,
   'approval.changeQuestion': 'تطبيق هذا التغيير؟',

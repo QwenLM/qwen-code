@@ -1295,6 +1295,8 @@ ${v.url}`
   'approval.goal.hint':
     'この目標を設定すると実行が継続され、各ターン後に進捗を確認します。ブロッカーは報告されます。',
   'approval.goal.pending': '送信中…',
+  'approval.closeSettingsToRespond':
+    '承認が待機しています。設定を閉じて応答してください。',
   'approval.goal.failed':
     '選択を送信できませんでした。もう一度お試しください。',
   'approval.execQuestion': (v) => `次の実行を許可: '${v?.tool ?? ''}'?`,
