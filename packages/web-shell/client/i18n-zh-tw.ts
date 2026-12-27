@@ -7639,10 +7639,13 @@ export const ZH_TW: Record<string, MessageValue> = {
     '機器尚未確認此登記。機器給出結果後，它會自動完成或釋放該目錄；若一直保持阻塞，則需要管理員檢查。可以清除此瀏覽器草稿並登記其他目錄。',
   'managed.remoteWorkspaceUnconfirmed':
     '登記結果尚未確認，請繼續確認已儲存的請求。',
+  'managed.githubPrs.credential.title': 'Git HTTPS 憑證',
+  'managed.githubPrs.credential.description':
+    '此工作區的 GitHub HTTPS Token 也用於 GitHub PR。清除僅移除工作區 Token，不影響回退憑證。',
   'managed.githubPrs.credential.checking': '正在檢查憑證狀態…',
   'managed.githubPrs.credential.sourceWorkspace': '工作區 GitHub Token',
-  'managed.githubPrs.credential.sourceChannel': 'GitHub Channel Token',
-  'managed.githubPrs.credential.sourceLocalGh': '本機 gh 登入狀態',
+  'managed.githubPrs.credential.sourceChannel': '回退：GitHub Channel Token',
+  'managed.githubPrs.credential.sourceLocalGh': '回退：本機 gh 登入狀態',
   'managed.githubPrs.credential.sourceNone': '尚未設定 GitHub Token',
   'managed.githubPrs.credential.loadFailed': '載入 GitHub 憑證狀態失敗',
   'managed.githubPrs.credential.saveFailed': '儲存 GitHub Token 失敗',
