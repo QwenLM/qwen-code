@@ -192,9 +192,15 @@ export class DaemonMcpAuthorization {
     request: { readonly redirectUri: string },
   ): Promise<McpAuthorizationStart> {
     const target = this.resolveOAuthServer(serverId);
-    const id = mcpServerKeyId(target.key);
+    const id = flowKeyOf(target);
     const existing = this.flows.get(id);
-    if (existing && !existing.revoked) return this.awaitStart(existing, target);
+    if (existing && !existing.revoked) {
+      if (mcpServerKeyId(existing.key) === mcpServerKeyId(target.key)) {
+        return this.awaitStart(existing, target);
+      }
+      existing.revoked = true;
+      this.abort(existing, 'MCP server changed');
+    }
     // An ended flow may still be exchanging its code (bounded by the token
     // request timeout); a new one starts after its cleanup, never alongside.
     if (existing) await existing.completion.catch(() => {});
@@ -218,7 +224,15 @@ export class DaemonMcpAuthorization {
     callbackUrl: string,
   ): Promise<McpServerSummary> {
     const target = resolveServer(this.context, serverId);
-    const flow = this.flows.get(mcpServerKeyId(target.key));
+    const flow = this.flows.get(flowKeyOf(target));
+    if (flow && mcpServerKeyId(flow.key) !== mcpServerKeyId(target.key)) {
+      flow.revoked = true;
+      this.abort(flow, 'MCP server changed');
+      throw new DaemonMcpError(
+        'AUTH_FAILED',
+        `Authorization for "${target.name}" failed: server configuration changed.`,
+      );
+    }
     if (!flow || !flow.claimed) {
       throw new DaemonMcpError(
         'NOT_IN_PROGRESS',
@@ -247,8 +261,9 @@ export class DaemonMcpAuthorization {
   cancel(serverId: string): McpCancelAuthorizationResult {
     const target = resolveServer(this.context, serverId, {
       allowDisabled: true,
+      allowShadowed: true,
     });
-    const flow = this.flows.get(mcpServerKeyId(target.key));
+    const flow = this.flows.get(flowKeyOf(target));
     if (!flow) return { cancelled: false, reason: 'not_in_progress' };
     if (!this.abort(flow, 'Authorization cancelled')) {
       return { cancelled: false, reason: 'completing' };
@@ -264,7 +279,7 @@ export class DaemonMcpAuthorization {
     // A disabled server can still have local credentials to clear; it is
     // just not reconnected afterwards.
     const target = this.resolveOAuthServer(serverId, { allowDisabled: true });
-    await this.settle(target.key, 'Authorization cleared');
+    await this.settleByFlowKey(flowKeyOf(target), 'Authorization cleared');
     const credentialsDeleted = await this.context.deleteCredentials(
       target.name,
       target.config,
@@ -281,12 +296,24 @@ export class DaemonMcpAuthorization {
     return this.settle(userMcpServerKey(configKey), 'MCP server deleted');
   }
 
+  settleProjectServer(serverId: string): Promise<void> {
+    return this.settleByFlowKey(serverId, 'MCP server deleted');
+  }
+
   /** Ends every flow; used when the daemon shuts down. */
   invalidate(key: McpServerKey): void {
-    const flow = this.flows.get(mcpServerKeyId(key));
-    if (!flow) return;
-    flow.revoked = true;
-    this.abort(flow, 'MCP server changed');
+    const targetId = mcpServerKeyId(key);
+    const direct = this.flows.get(targetId);
+    if (direct) {
+      direct.revoked = true;
+      this.abort(direct, 'MCP server changed');
+    }
+    for (const flow of this.flows.values()) {
+      if (flow !== direct && mcpServerKeyId(flow.key) === targetId) {
+        flow.revoked = true;
+        this.abort(flow, 'MCP server changed');
+      }
+    }
   }
 
   dispose(): void {
@@ -304,8 +331,12 @@ export class DaemonMcpAuthorization {
    * the user ends now; one already exchanging the code is waited for
    * (bounded), and if it finishes later it takes back the token it saved.
    */
-  private async settle(key: McpServerKey, reason: string): Promise<void> {
-    const flow = this.flows.get(mcpServerKeyId(key));
+  private settle(key: McpServerKey, reason: string): Promise<void> {
+    return this.settleByFlowKey(mcpServerKeyId(key), reason);
+  }
+
+  private async settleByFlowKey(flowKey: string, reason: string): Promise<void> {
+    const flow = this.flows.get(flowKey);
     if (!flow) return;
     flow.revoked = true;
     this.abort(flow, reason);
@@ -348,7 +379,7 @@ export class DaemonMcpAuthorization {
     oauthConfig: MCPOAuthConfig,
     serverUrl: string | undefined,
   ): AuthorizationFlow {
-    const id = mcpServerKeyId(target.key);
+    const id = flowKeyOf(target);
     const flow = new AuthorizationFlow(
       target.key,
       target.name,
@@ -373,7 +404,7 @@ export class DaemonMcpAuthorization {
         beforeTokenCommit: () => {
           if (flow.revoked || this.flows.get(id) !== flow)
             throw new Error('Authorization ended');
-          if (target.source === 'enterprise') target.assertCurrent?.();
+          target.assertCurrent?.();
         },
         // The host receives the redirect and submits it as the callback URL.
         hostDeliversCallback: true,
@@ -381,10 +412,10 @@ export class DaemonMcpAuthorization {
       .then(async (token) => {
         // Cleared or deleted while the code was being exchanged: take back
         // what was just saved, unless a newer sign-in already replaced it.
-        if (
-          flow.revoked ||
-          (target.source === 'user' && !this.userEntryExists(target.name))
-        ) {
+        const stillExists = target.stillExists
+          ? target.stillExists()
+          : target.source !== 'user' || this.userEntryExists(target.name);
+        if (flow.revoked || !stillExists) {
           await this.context.deleteCredentialsIfToken(
             target.name,
             token,
@@ -485,6 +516,16 @@ export class DaemonMcpAuthorization {
     } catch {
       return;
     }
+    if (target.reconnect) {
+      try {
+        await target.reconnect();
+      } catch (error) {
+        runLogger.warn(
+          `[daemon-mcp-auth] credentials saved but reconnect failed server=${target.name}: ${getErrorMessage(error)}`,
+        );
+      }
+      return;
+    }
     const manager = this.context.getMcpManager();
     if (!manager?.getClient(target.key)) return;
     try {
@@ -495,4 +536,10 @@ export class DaemonMcpAuthorization {
       );
     }
   }
+}
+
+function flowKeyOf(
+  target: Pick<ResolvedMcpServer, 'key' | 'flowKey'>,
+): string {
+  return target.flowKey ?? mcpServerKeyId(target.key);
 }

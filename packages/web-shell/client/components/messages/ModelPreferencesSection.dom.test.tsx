@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   DaemonHttpError,
@@ -11,9 +11,10 @@ import type { DaemonWorkspaceProviderStatus } from '@qwen-code/web-shell/daemon-
 import { I18nProvider } from '../../i18n';
 import {
   ModelManagementSection,
-  WorkspaceModelSettings,
+  useSettingsModelDefaults,
   type ModelManagementProps,
 } from './ModelManagementSection';
+import { SettingsWorkspaceSelector } from './SettingsWorkspaceSelector';
 
 const preferencesApi = vi.hoisted(() => ({
   modelPreferences: vi.fn(),
@@ -209,9 +210,75 @@ function input(target: HTMLInputElement, value: string) {
   });
 }
 
-describe('WorkspaceModelSettings', () => {
+/** The live wiring SettingsMessage uses: bridge-loaded defaults plus guard. */
+function SettingsModelDefaultsHost({
+  props,
+  workspaceCwd,
+  workspaceControl,
+}: {
+  props: ModelManagementProps;
+  workspaceCwd: string;
+  workspaceControl?: ReactNode;
+}) {
+  const defaults = useSettingsModelDefaults({
+    enabled: true,
+    props,
+    workspaceCwd,
+    workspaceControl,
+    scope: 'workspace',
+    isFiltering: false,
+    normalizedQuery: '',
+    modifiedOnly: false,
+  });
+  return (
+    <>
+      {defaults.overlays}
+      {defaults.guardedWorkspaceControl}
+      <ModelManagementSection
+        {...props}
+        defaults={defaults.defaultsState}
+        defaultsController={defaults.controller}
+      />
+    </>
+  );
+}
+
+async function renderBridge(
+  options: {
+    providers?: DaemonWorkspaceProviderStatus[];
+    workspaceCwd?: string;
+    catalogVersion?: number;
+    workspaceControl?: ReactNode;
+  } = {},
+) {
+  const { container, root } = mount();
+  const providers = options.providers ?? providersFor([chat]);
+  const workspaceCwd = options.workspaceCwd ?? '/test/workspace';
+  const draw = async (
+    catalogVersion?: number,
+    nextProviders?: DaemonWorkspaceProviderStatus[],
+  ) => {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <SettingsModelDefaultsHost
+            props={{
+              ...baseProps(nextProviders ?? providers),
+              catalogVersion,
+            }}
+            workspaceCwd={workspaceCwd}
+            workspaceControl={options.workspaceControl}
+          />
+        </I18nProvider>,
+      ),
+    );
+  };
+  await draw(options.catalogVersion);
+  return { container, draw };
+}
+
+describe('WorkspaceModelDefaultsBridge', () => {
   it('displays the saved snapshot even when a follow-up read would fail', async () => {
-    const { container, root } = mount();
     preferencesApi.modelPreferences
       .mockReset()
       .mockResolvedValueOnce({ workspaceWritable: true, models: [chat] })
@@ -229,17 +296,7 @@ describe('WorkspaceModelSettings', () => {
         },
       ],
     });
-    await act(async () =>
-      root.render(
-        <I18nProvider language="en">
-          <WorkspaceModelSettings
-            {...baseProps(providersFor([chat]))}
-            workspaceCwd="/test/workspace"
-            scope="workspace"
-          />
-        </I18nProvider>,
-      ),
-    );
+    const { container } = await renderBridge();
 
     const editor = container.querySelector<HTMLInputElement>(
       '[aria-label="Chat · Context window"]',
@@ -257,6 +314,89 @@ describe('WorkspaceModelSettings', () => {
     );
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(preferencesApi.modelPreferences).toHaveBeenCalledOnce();
+  });
+
+  it('reloads modelPreferences when catalogVersion increments so deleted secondary models do not linger as ghost rows', async () => {
+    const removedRow = {
+      ...chat,
+      key: 'openai/removed',
+      modelId: 'removed',
+      name: 'Removed Model',
+    };
+    preferencesApi.modelPreferences
+      .mockReset()
+      .mockResolvedValueOnce({
+        workspaceWritable: true,
+        models: [chat, removedRow],
+      })
+      .mockResolvedValueOnce({ workspaceWritable: true, models: [chat] });
+
+    const { container, draw } = await renderBridge({
+      providers: providersFor([chat, removedRow]),
+      catalogVersion: 0,
+    });
+    expect(preferencesApi.modelPreferences).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Removed Model');
+
+    await draw(1, providersFor([chat]));
+    expect(preferencesApi.modelPreferences).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('Removed Model');
+  });
+
+  it('runs a queued workspace switch once an external reload clears the dirty draft', async () => {
+    const onWorkspaceChange = vi.fn();
+    preferencesApi.modelPreferences
+      .mockReset()
+      .mockResolvedValueOnce({ workspaceWritable: true, models: [chat] })
+      .mockResolvedValueOnce({
+        workspaceWritable: true,
+        models: [
+          {
+            ...chat,
+            values: {
+              ...chat.values,
+              workspace: { contextWindow: 160_000 },
+              effective: { ...chat.values.effective, contextWindow: 160_000 },
+            },
+          },
+        ],
+      });
+    const { container, draw } = await renderBridge({
+      workspaceCwd: '/repo/a',
+      catalogVersion: 0,
+      workspaceControl: (
+        <SettingsWorkspaceSelector
+          value="/repo/a"
+          onValueChange={onWorkspaceChange}
+          ariaLabel="Workspace selector"
+          workspaces={[
+            { id: 'ws-a', cwd: '/repo/a', trusted: true },
+            { id: 'ws-b', cwd: '/repo/b', trusted: true },
+          ]}
+          getLabel={(entry) => entry.cwd}
+        />
+      ),
+    });
+
+    input(
+      container.querySelector<HTMLInputElement>(
+        '[aria-label="Chat · Context window"]',
+      )!,
+      '160000',
+    );
+    await choose(
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Workspace selector"]',
+      )!,
+      '/repo/b',
+    );
+    expect(onWorkspaceChange).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    // The reload saves exactly the drafted value, so nothing is left to discard.
+    await draw(1);
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(onWorkspaceChange).toHaveBeenCalledExactlyOnceWith('/repo/b');
   });
 });
 
@@ -431,7 +571,7 @@ describe('model defaults in the settings model list', () => {
       [...view.container.querySelectorAll('[role="columnheader"]')].map(
         (header) => header.textContent,
       ),
-    ).toEqual(['Model name', 'Thinking', 'Context window', 'Default']);
+    ).toEqual(['Model name', 'Thinking', 'Context window', 'Current']);
     expect(view.container.querySelector('[role="switch"]')).toBeNull();
     expect(view.container.textContent).toContain('Always on');
     expect(

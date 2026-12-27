@@ -1,0 +1,538 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Badge } from '../../ui/badge';
+import { Button } from '../../ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '../../ui/dialog';
+import { Input } from '../../ui/input';
+import { Label } from '../../ui/label';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentWorkspace,
+} from '../managed-agent-provider';
+import { readPersonalWorkspace } from './personal-worker-binding';
+import { WorkerRegistrationSteps } from './WorkerRegistrationSteps';
+import {
+  formatWorkerGatewayError,
+  useComputeNodesMessages,
+} from './compute-nodes-messages';
+import type {
+  DirectoryProbeResult,
+  PersonalWorkspaceRecord,
+  WorkerGatewayClient,
+  WorkerGatewayNode,
+  WorkspaceIsolationClass,
+} from './worker-gateway-client';
+import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
+
+export function isUsableFocusTarget(
+  el: HTMLElement | null | undefined,
+): el is HTMLElement {
+  if (
+    !el ||
+    !el.isConnected ||
+    el.hasAttribute('disabled') ||
+    el.getAttribute('aria-disabled') === 'true' ||
+    el.closest('[hidden], [inert], [aria-hidden="true"]')
+  ) {
+    return false;
+  }
+  if (typeof window !== 'undefined' && window.getComputedStyle) {
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none') {
+      return false;
+    }
+  }
+  return true;
+}
+
+function firstUsableFromSelector(selector: string): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  for (const el of document.querySelectorAll<HTMLElement>(selector)) {
+    if (isUsableFocusTarget(el)) return el;
+  }
+  return null;
+}
+
+export interface WorkerWorkspaceBindDialogProps {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly node: WorkerGatewayNode | null;
+  readonly fromWizard?: boolean;
+  readonly client: WorkerGatewayClient;
+  readonly managedBinding?: {
+    binding: NonNullable<ManagedAgentProvider['workspaceBinding']>;
+    clientId: string;
+  };
+  readonly onWorkspaceCreated?: (
+    workspace: PersonalWorkspaceRecord,
+    verified?: ManagedAgentWorkspace,
+  ) => void;
+  readonly returnFocusRef?: React.RefObject<HTMLElement | null>;
+}
+
+export const WorkerWorkspaceBindDialog = React.forwardRef<
+  HTMLDivElement,
+  WorkerWorkspaceBindDialogProps
+>(function WorkerWorkspaceBindDialog(
+  {
+    open,
+    onOpenChange,
+    node,
+    client,
+    managedBinding,
+    onWorkspaceCreated,
+    fromWizard,
+    returnFocusRef,
+  },
+  ref,
+) {
+  const copy = useComputeNodesMessages();
+  const workerCopy = useWorkerWorkspaceMessages();
+  const [targetPath, setTargetPath] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [isolationClass, setIsolationClass] =
+    useState<WorkspaceIsolationClass>('session');
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeState, setProbeState] = useState<{
+    readonly nodeId: string;
+    readonly path: string;
+    readonly result: DirectoryProbeResult;
+  } | null>(null);
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createdWorkspace, setCreatedWorkspace] =
+    useState<PersonalWorkspaceRecord | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const nodeId = node?.nodeId;
+  const defaultRoot = node?.allowedRoots[0] ?? '';
+  const cleanTargetPath = targetPath.trim();
+  const currentPathRef = useRef(cleanTargetPath);
+  currentPathRef.current = cleanTargetPath;
+  const currentNodeIdRef = useRef(nodeId);
+  currentNodeIdRef.current = nodeId;
+  const probeSeqRef = useRef(0);
+  const probeAbortRef = useRef<AbortController | null>(null);
+  const createAbortRef = useRef<AbortController | null>(null);
+
+  const cancelInFlightProbe = useCallback(() => {
+    probeSeqRef.current += 1;
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    setProbeBusy(false);
+    setProbeState(null);
+  }, []);
+
+  useEffect(() => {
+    probeSeqRef.current += 1;
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    createAbortRef.current?.abort();
+    createAbortRef.current = null;
+    setCreateBusy(false);
+    setProbeBusy(false);
+    setProbeState(null);
+    if (!open || !nodeId) return;
+    setTargetPath(defaultRoot);
+    setDisplayName('');
+    setIsolationClass('session');
+    setCreatedWorkspace(null);
+    setError(null);
+  }, [open, nodeId, defaultRoot]);
+
+  useEffect(
+    () => () => {
+      probeSeqRef.current += 1;
+      probeAbortRef.current?.abort();
+      createAbortRef.current?.abort();
+    },
+    [],
+  );
+
+  const handlePathChange = (nextPath: string) => {
+    setTargetPath(nextPath);
+    setError(null);
+    setCreatedWorkspace(null);
+    cancelInFlightProbe();
+  };
+
+  const handleProbe = async () => {
+    if (!node || !cleanTargetPath) return;
+    const requestNodeId = node.nodeId;
+    const requestPath = cleanTargetPath;
+    const seq = (probeSeqRef.current += 1);
+    probeAbortRef.current?.abort();
+    const controller = new AbortController();
+    probeAbortRef.current = controller;
+    setProbeBusy(true);
+    setError(null);
+    setProbeState(null);
+    try {
+      const result = await client.probeDirectory(
+        requestNodeId,
+        requestPath,
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        seq !== probeSeqRef.current ||
+        currentPathRef.current !== requestPath
+      ) {
+        return;
+      }
+      setProbeState({ nodeId: requestNodeId, path: requestPath, result });
+    } catch (failure) {
+      if (
+        controller.signal.aborted ||
+        seq !== probeSeqRef.current ||
+        currentPathRef.current !== requestPath
+      ) {
+        return;
+      }
+      setError(formatWorkerGatewayError(failure, copy));
+    } finally {
+      if (seq === probeSeqRef.current) {
+        setProbeBusy(false);
+        if (probeAbortRef.current === controller) {
+          probeAbortRef.current = null;
+        }
+      }
+    }
+  };
+
+  const activeProbe =
+    probeState !== null &&
+    probeState.nodeId === nodeId &&
+    probeState.path === cleanTargetPath
+      ? probeState.result
+      : null;
+
+  const handleCreate = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (
+      !node ||
+      !cleanTargetPath ||
+      createBusy ||
+      (fromWizard && (!probeAllowed || createdWorkspace))
+    )
+      return;
+    const requestNodeId = node.nodeId;
+    const inputPathAtSubmit = cleanTargetPath;
+    const requestPath = activeProbe?.canonicalPath ?? inputPathAtSubmit;
+    setCreateBusy(true);
+    setError(null);
+    createAbortRef.current?.abort();
+    const controller = new AbortController();
+    createAbortRef.current = controller;
+    const timeoutId = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      createAbortRef.current = null;
+      setCreateBusy(false);
+      setError(workerCopy.bindingTimeout);
+    }, 30_000);
+    try {
+      const workspace = await client.createWorkspace(
+        {
+          nodeId: requestNodeId,
+          path: requestPath,
+          ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
+          isolationClass,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      if (workspace.isolationClass !== isolationClass) {
+        setError(
+          copy.existingWorkspaceDifferentIsolation(
+            workspace.isolationClass === 'workspace'
+              ? copy.workspaceIsolationWorkspace
+              : copy.workspaceIsolationSession,
+          ),
+        );
+        return;
+      }
+      const verified =
+        managedBinding &&
+        (await readPersonalWorkspace(
+          managedBinding.binding,
+          workspace.workspaceId,
+          managedBinding.clientId,
+          controller.signal,
+          copy,
+        ));
+      if (controller.signal.aborted) return;
+      if (
+        currentNodeIdRef.current === requestNodeId &&
+        currentPathRef.current === inputPathAtSubmit
+      ) {
+        setCreatedWorkspace(workspace);
+        if (verified) onWorkspaceCreated?.(workspace, verified);
+        else onWorkspaceCreated?.(workspace);
+      }
+    } catch (failure) {
+      if (
+        !controller.signal.aborted &&
+        currentNodeIdRef.current === requestNodeId &&
+        currentPathRef.current === inputPathAtSubmit
+      ) {
+        setError(formatWorkerGatewayError(failure, copy));
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (createAbortRef.current === controller) {
+        setCreateBusy(false);
+        createAbortRef.current = null;
+      }
+    }
+  };
+
+  const probeAllowed =
+    activeProbe !== null &&
+    activeProbe.exists &&
+    activeProbe.isDirectory &&
+    activeProbe.allowed;
+
+  const probeReason =
+    activeProbe?.reason ||
+    (activeProbe && !activeProbe.exists
+      ? 'not_found'
+      : activeProbe && !activeProbe.isDirectory
+        ? 'not_a_directory'
+        : 'local_policy_denied');
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next && createBusy) return;
+    onOpenChange(next);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent
+        ref={ref}
+        data-testid="worker-workspace-bind-dialog"
+        className="sm:max-w-lg"
+        onCloseAutoFocus={(event) => {
+          if (!returnFocusRef) return;
+          const preferred = returnFocusRef.current;
+          let chosen: HTMLElement | null = isUsableFocusTarget(preferred)
+            ? preferred
+            : null;
+          if (!chosen && preferred?.parentElement) {
+            for (const btn of preferred.parentElement.querySelectorAll<HTMLElement>(
+              'button',
+            )) {
+              if (isUsableFocusTarget(btn)) {
+                chosen = btn;
+                break;
+              }
+            }
+          }
+          if (!chosen) {
+            chosen = firstUsableFromSelector(
+              'button[data-add-workspace-trigger="true"], button[aria-label="Add workspace"], button[title="Add workspace"]',
+            );
+          }
+          if (!chosen) {
+            chosen = firstUsableFromSelector(
+              'main button:not([disabled]), main textarea:not([disabled]), [role="main"] button:not([disabled]), textarea:not([disabled])',
+            );
+          }
+          if (chosen) {
+            event.preventDefault();
+            chosen.focus();
+          }
+        }}
+      >
+        <form
+          className="min-w-0"
+          onSubmit={(event) => void handleCreate(event)}
+        >
+          <DialogHeader>
+            <DialogTitle className="break-all pr-6">
+              {copy.workspaceBindTitle(node?.displayName ?? node?.nodeId ?? '')}
+            </DialogTitle>
+            <DialogDescription>
+              {copy.workspaceBindDescription}
+            </DialogDescription>
+          </DialogHeader>
+
+          <fieldset disabled={createBusy} className="my-3 min-w-0 space-y-3">
+            {fromWizard && <WorkerRegistrationSteps step={3} />}
+            {node && node.allowedRoots.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">
+                  {copy.workspaceAllowedRootsHint}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {node.allowedRoots.map((root) => (
+                    <Button
+                      key={root}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-6 max-w-full px-2 font-mono text-xs"
+                      onClick={() => handlePathChange(root)}
+                    >
+                      <span className="truncate">{root}</span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <Label htmlFor="worker-workspace-path">
+                {copy.workspacePathLabel}
+              </Label>
+              <div className="flex flex-col gap-1.5 sm:flex-row">
+                <Input
+                  id="worker-workspace-path"
+                  required
+                  value={targetPath}
+                  onChange={(event) => handlePathChange(event.target.value)}
+                  placeholder={copy.workspacePathPlaceholder}
+                  className="min-w-0 flex-1 font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="worker-directory-probe"
+                  disabled={probeBusy || !node || !targetPath.trim()}
+                  onClick={() => void handleProbe()}
+                >
+                  {probeBusy ? copy.workspaceProbing : copy.workspaceProbe}
+                </Button>
+              </div>
+            </div>
+
+            {activeProbe && (
+              <div
+                role="status"
+                data-testid="directory-probe-result"
+                className={
+                  probeAllowed
+                    ? 'rounded border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground'
+                    : 'rounded border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive'
+                }
+              >
+                {probeAllowed
+                  ? copy.workspaceProbeAllowed(activeProbe.canonicalPath)
+                  : copy.workspaceProbeBlocked(probeReason)}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="worker-workspace-name">
+                  {copy.workspaceDisplayNameLabel}
+                </Label>
+                <Input
+                  id="worker-workspace-name"
+                  value={displayName}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                  placeholder={copy.workspaceDisplayNamePlaceholder}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <span className="block text-xs font-medium text-foreground">
+                  {copy.workspaceIsolationLabel}
+                </span>
+                <div
+                  role="group"
+                  aria-label={copy.workspaceIsolationLabel}
+                  className="flex flex-wrap gap-1.5 pt-0.5"
+                >
+                  {(['session', 'workspace'] as const).map((option) => (
+                    <Button
+                      key={option}
+                      type="button"
+                      size="sm"
+                      variant={
+                        isolationClass === option ? 'default' : 'outline'
+                      }
+                      data-isolation={option}
+                      aria-pressed={isolationClass === option}
+                      onClick={() => {
+                        setIsolationClass(option);
+                        setError(null);
+                      }}
+                    >
+                      {option === 'session'
+                        ? copy.workspaceIsolationSession
+                        : copy.workspaceIsolationWorkspace}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {error && (
+              <p
+                role="alert"
+                className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+              >
+                {error}
+              </p>
+            )}
+
+            {createdWorkspace && (
+              <div
+                role="status"
+                data-testid="workspace-created-result"
+                className="flex flex-wrap items-center gap-1.5 rounded border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground"
+              >
+                <Badge variant="default">
+                  {createdWorkspace.isolationClass}
+                </Badge>
+                <span className="break-all">
+                  {copy.workspaceCreatedFeedback(
+                    createdWorkspace.workspaceId,
+                    createdWorkspace.virtualMountRoot,
+                  )}
+                </span>
+              </div>
+            )}
+          </fieldset>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="worker-bind-close"
+              disabled={createBusy}
+              onClick={() => handleOpenChange(false)}
+            >
+              {copy.close}
+            </Button>
+            <Button
+              type="submit"
+              disabled={
+                createBusy ||
+                !node ||
+                !targetPath.trim() ||
+                (fromWizard && (!probeAllowed || !!createdWorkspace))
+              }
+            >
+              {createBusy ? copy.workspaceCreating : copy.workspaceCreate}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+});

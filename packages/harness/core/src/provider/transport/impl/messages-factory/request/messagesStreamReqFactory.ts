@@ -31,20 +31,21 @@ import type {
   ModelThinkingConfig,
   ReasoningEffortLevel,
 } from '../../../../model/model.js';
+import { resolveModelOutputTokens } from '../../../../model/modelConfig.js';
 import { ModelImageUtils } from '../../../../utils/modelImageUtils.js';
 import { ModelThinkingUtils } from '../../../../utils/modelThinkingUtils.js';
 import { ModelWireUtils } from '../../../../utils/modelWireUtils.js';
 import { parseToolInput } from '../../../../../protocol/provider/tool-input.js';
+import { isSyntheticBinaryContentPlaceholder } from '../../../../../utils/generateContentResponseUtilities.js';
 
 /**
  * buildMessagesStreamReq 的字段映射台账：
  *
  * - model：resolution.model.key 直传；stream：恒 true。
- * - max_tokens：Anthropic wire 必填。取 config.maxOutputTokens ??
- *   model.limits.maxOutputTokens；两者均缺省时落 8192 兜底。
- * - system：prompt.system 字符串直传，块数组投成文本块并保留 cache_control；
- *   历史开头的 system 消息并入 system，对话中途的 system 消息跳过（wire 只
- *   接受 user/assistant，旧栈在此处抛错，本处降级为跳过）。
+ * - max_tokens：Anthropic wire 必填，使用统一输出额度。
+ * - system：开头的 system 消息并入顶层 system，保留文本块的 cache_control；
+ *   中途的 system 在原位置投成 user 的 system-reminder 文本块，兼容只接受
+ *   user/assistant 的端点，避免静默丢失上下文或将后续规则提前到历史开头。
  * - messages：
  *   - user：文本 / 图片块，图片经 ModelImageUtils 判定，base64 → base64 源，
  *     URL → url 源，降级结果落文本块。
@@ -63,9 +64,6 @@ import { parseToolInput } from '../../../../../protocol/provider/tool-input.js';
  *   reasoning.effort（非 none）→ output_config.effort，不由预算推导档位。
  */
 
-/** Anthropic wire 必填 max_tokens 的兜底值；待 Model 契约扩展后移除。 */
-const DEFAULT_MAX_TOKENS = 8192;
-
 /** SDK 的 effort 尚未收录 xhigh，档位按中立值域原样透传给服务端校验。 */
 type MessagesStreamParams = Omit<MessageCreateParamsStreaming, 'output_config'> & {
   output_config?: { effort?: Exclude<ReasoningEffortLevel, 'none'> };
@@ -83,10 +81,10 @@ export function buildMessagesStreamReq(
   const { system, messages } = buildMessagesParamList(request);
   const req: MessagesStreamParams = {
     model: ModelWireUtils.modelId(model),
-    max_tokens:
-      config.context?.maxOutputTokens ??
-      model.limits.maxOutputTokens ??
-      DEFAULT_MAX_TOKENS,
+    max_tokens: resolveModelOutputTokens(
+      model,
+      config.context?.maxOutputTokens,
+    ),
     messages,
     stream: true,
   };
@@ -175,6 +173,14 @@ function buildMessagesParamList(request: ModelStreamRequest): {
       case 'system':
         if (messages.length === 0) {
           leadingSystem.push(message.content);
+        } else {
+          pushMerged(
+            'user',
+            projectSystemBlocks(message.content).map((block) => ({
+              ...block,
+              text: `<system-reminder>\n${block.text}\n</system-reminder>`,
+            })),
+          );
         }
         break;
       case 'user':
@@ -309,6 +315,27 @@ function projectAssistantBlocks(
   return blocks;
 }
 
+/**
+ * 兼容老版本持久化的历史 transcript（--resume）：早期 Gemini 兼容转换会在纯二进制
+ * 结果里写入合成占位文本 (`Binary content provided (N item(s)).`)；Anthropic
+ * Messages 的 tool_result 允许直接返回 image 块，存在真实 image 块时省略该冗余占位。
+ */
+function stripSyntheticBinaryPlaceholder(
+  blocks: Array<TextBlockParam | ImageBlockParam>,
+): Array<TextBlockParam | ImageBlockParam> {
+  if (!blocks.some((block) => block.type === 'image')) {
+    return blocks;
+  }
+  return blocks.filter(
+    (block) =>
+      !(
+        block.type === 'text' &&
+        !block.cache_control &&
+        isSyntheticBinaryContentPlaceholder(block.text)
+      ),
+  );
+}
+
 /** 工具正文保留字符串／数组形态，结果整体的缓存断点放在外层 tool_result。 */
 function projectToolResult(
   message: ModelStreamToolResultMessage,
@@ -317,7 +344,9 @@ function projectToolResult(
   const content =
     typeof message.content === 'string'
       ? message.content
-      : projectInputBlocks(message.content, supportsVision);
+      : stripSyntheticBinaryPlaceholder(
+          projectInputBlocks(message.content, supportsVision),
+        );
   const cacheControl = projectCacheControl(message.cacheControl);
   return {
     type: 'tool_result',

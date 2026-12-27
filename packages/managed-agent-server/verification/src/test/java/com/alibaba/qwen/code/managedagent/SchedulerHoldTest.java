@@ -7,12 +7,14 @@ package com.alibaba.qwen.code.managedagent;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -100,6 +102,42 @@ class SchedulerHoldTest {
         } finally {
             busy.countDown();
             scheduler.shutdownNow();
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void aHeldPoolHasFinishedItsEarlierWork() throws Exception {
+        ExecutorService scheduler = Executors.newSingleThreadExecutor();
+        ThreadPoolTaskExecutor pool = new ThreadPoolTaskExecutor();
+        pool.setCorePoolSize(2);
+        pool.setMaxPoolSize(2);
+        pool.afterPropertiesSet();
+        CountDownLatch busy = new CountDownLatch(1);
+        AtomicBoolean finished = new AtomicBoolean();
+        try {
+            pool.execute(() -> {
+                try {
+                    busy.await();
+                    finished.set(true);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertThatThrownBy(() -> SchedulerHold.hold(scheduler, pool, Duration.ofMillis(200)))
+                    .isInstanceOf(AssertionError.class);
+            busy.countDown();
+            CountDownLatch release = SchedulerHold.hold(scheduler, pool, Duration.ofSeconds(5));
+            assertThat(finished).isTrue();
+            CountDownLatch probe = new CountDownLatch(1);
+            pool.execute(probe::countDown);
+            assertThat(probe.await(200, TimeUnit.MILLISECONDS)).isFalse();
+            release.countDown();
+            assertThat(probe.await(5, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            busy.countDown();
+            scheduler.shutdownNow();
+            pool.shutdown();
         }
     }
 }

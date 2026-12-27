@@ -47,10 +47,13 @@ export interface SessionUsageFailures {
   readonly byKind: Record<string, number>;
   /** Most recent failures, oldest first. */
   readonly recent: Array<{
+    readonly executionId?: string;
     readonly at: number;
     readonly kind: string;
     readonly source?: string;
   }>;
+  /** True when `byKind` is a lower bound and may omit unmatched failures. */
+  readonly truncated?: boolean;
 }
 
 export interface SessionUsageModelMetrics {
@@ -97,6 +100,8 @@ export interface SessionUsageToolMetrics {
   readonly success: number;
   readonly fail: number;
   readonly durationMs: number;
+  /** Display name; the record key is shown when absent (daemon behavior). */
+  readonly label?: string;
   /** Measured parts of the raw duration, in milliseconds. */
   readonly timing?: {
     readonly attributedMs: number;
@@ -133,7 +138,8 @@ export interface SessionUsageHistory {
     readonly startMs: number;
     readonly requests: number;
     readonly errors: number;
-    readonly tools: number;
+    /** Undefined when the backend does not collect tool spans (rendered as —). */
+    readonly tools?: number;
     readonly slowestMs: number;
   }>;
 }
@@ -162,6 +168,18 @@ export interface SessionUsagePanelSnapshot extends SessionUsageStatsSnapshot {
     readonly totalDurationMs: number;
     readonly byName?: Readonly<Record<string, SessionUsageToolMetrics>>;
   };
+  /**
+   * Scope of reported tool durations. Omitted for Daemon (whose durations
+   * include approval waits). `'execution_only'` marks backends that measure
+   * tool execution segments without approval wait time.
+   */
+  readonly toolTimingScope?: 'execution_only';
+  /**
+   * True when reported tool durations cover only part of the session's tool
+   * executions (unmeasured calls, partial collection, omitted children, or
+   * truncated subtree rollup).
+   */
+  readonly toolTimingPartial?: boolean;
   readonly sources?: ReadonlyArray<SessionUsageSource>;
   readonly usageHistory?: SessionUsageHistory;
   readonly executionSpans?: ReadonlyArray<SessionUsageExecutionSpan>;

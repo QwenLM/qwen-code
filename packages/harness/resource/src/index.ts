@@ -19,12 +19,16 @@ export type {
   PluginMarketplaceMetadata,
   McpMarketplaceMetadata,
   HookMarketplaceMetadata,
-} from './resource/marketplaceMetadata.js';
+} from './resource/kinds/general/marketplaceMetadata.js';
+export {
+  marketplaceMetadataLocator,
+  type MarketplaceMetadataLocator,
+} from './resource/kinds/general/marketplaceMetadataLocator.js';
 export {
   normalizePluginMarketplaceMetadata,
   normalizeMcpMarketplaceMetadata,
   toMcpHookMarketplaceMetadata,
-} from './resource/marketplaceMetadata.js';
+} from './resource/kinds/general/marketplaceMetadata.js';
 
 // Resource lifecycle
 export { ProjectResource } from './resource/core/projectResource.js';
@@ -70,6 +74,16 @@ export type {
   WatchRequest,
 } from './file-watcher/fileWatcher.js';
 export { markInternalWrite } from './file-watcher/internalWrites.js';
+export {
+  getResourceWatchDiagnosticsSnapshot,
+  resetResourceWatchDiagnosticsForTesting,
+  watchPathKind,
+  type ChokidarPoolDiagnostics,
+  type FileWatcherDiagnostics,
+  type ResourceServiceDiagnostics,
+  type ResourceWatchDiagnosticsSnapshot,
+  type WatchPathKind,
+} from './file-watcher/watchDiagnostics.js';
 
 // Skill file I/O
 export { loadStaticSkillCandidates } from './resource/kinds/skills/skillResource.js';
@@ -148,7 +162,11 @@ export {
   invalidateUserSettingsSources,
 } from './settings/settingsFileSource.js';
 export type { SettingsFileChangeEvent } from './settings/settingsFileSource.js';
-export { mutateSettingsFile } from './settings/settingsPersistence.js';
+export {
+  canWriteScopedSettingsFile,
+  mutateSettingsFile,
+  writeScopedSettingsFile,
+} from './settings/settingsPersistence.js';
 export type {
   SettingsFileMutation,
   SettingsMutationOptions,
@@ -156,7 +174,10 @@ export type {
 } from './settings/settingsPersistence.js';
 
 // Scoped settings for independently migrated command and session consumers.
-export { SettingsService } from './settings/settingsService.js';
+export {
+  parseSettingsText,
+  SettingsService,
+} from './settings/settingsService.js';
 export type {
   SettingsValues,
   SettingsSource,

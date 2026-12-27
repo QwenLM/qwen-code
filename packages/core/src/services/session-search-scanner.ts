@@ -40,6 +40,8 @@ import {
 import { tryOpenWorkerBackedChild } from './session-scanner-worker-ops.js';
 
 export interface SessionContentSearchOptions {
+  /** Check the actual source file before a hit counts towards maxResults. */
+  includeSession?: (sessionId: string, fileName: string) => Promise<boolean>;
   /**
    * Hard cap on session files considered. When omitted, the raw-scan budget
    * stays at 200 (the legacy default) while cached sessions are all considered,
@@ -649,6 +651,7 @@ interface SessionSearchTextCache {
 }
 
 interface SearchSessionsWithRustOptions {
+  includeSession?: SessionContentSearchOptions['includeSession'];
   chatsDir: string;
   lowerQuery: string;
   maxFiles: number;
@@ -940,7 +943,11 @@ async function runSearchSessionsAttempt(
           belongsToProject,
           signal,
         );
-        if (hit) {
+        if (
+          hit &&
+          (!options.includeSession ||
+            (await options.includeSession(hit.sessionId, event.name)))
+        ) {
           hits.push(hit);
           onHit?.(hit);
           if (hits.length >= maxResults) {
@@ -975,7 +982,11 @@ async function runSearchSessionsAttempt(
               belongsToProject,
               signal,
             );
-      if (confirmed) {
+      if (
+        confirmed &&
+        (!options.includeSession ||
+          (await options.includeSession(confirmed.sessionId, event.name)))
+      ) {
         hits.push(confirmed);
         onHit?.(confirmed);
         if (hits.length >= maxResults) {
@@ -1447,6 +1458,7 @@ export async function searchSessionContentInDir(options: {
     // progress/hit callbacks, so the projection-cache path keeps the same
     // streaming contract as the raw path.
     const nativeOptions = {
+      includeSession: searchOptions.includeSession,
       chatsDir,
       lowerQuery,
       maxResults,
@@ -1577,7 +1589,11 @@ export async function searchSessionContentInDir(options: {
       belongsToProject,
       signal,
     );
-    if (hit) {
+    if (
+      hit &&
+      (!searchOptions.includeSession ||
+        (await searchOptions.includeSession(hit.sessionId, file.name)))
+    ) {
       hits.push(hit);
       onHit?.(hit);
     }

@@ -89,6 +89,7 @@ describe('ChatRecordingService - recordCustomTitle', () => {
       getProjectRoot: vi.fn().mockReturnValue('/test/project/root'),
       getCliVersion: vi.fn().mockReturnValue('1.0.0'),
       storage: {
+        getRuntimeBaseDir: () => '/test/project/root/.qwen',
         getProjectTempDir: vi
           .fn()
           .mockReturnValue('/test/project/root/.qwen/tmp/hash'),
@@ -313,6 +314,37 @@ describe('ChatRecordingService - recordCustomTitle', () => {
       ['second-title', 'manual', 'test-session-id'],
     ]);
     expect(chatRecordingService.getCurrentCustomTitle()).toBe('second-title');
+  });
+
+  it('marks an explicit auto rename on the title observer', async () => {
+    const callback = vi.fn();
+    chatRecordingService.setTitleRecordedCallback(callback);
+
+    await expect(
+      chatRecordingService.recordCustomTitle('Explicit auto', 'auto'),
+    ).resolves.toBe(true);
+    expect(callback).toHaveBeenCalledWith(
+      'Explicit auto',
+      'auto',
+      'test-session-id',
+      true,
+    );
+  });
+
+  it('does not mark a background agent auto title as an explicit rename', async () => {
+    const callback = vi.fn();
+    chatRecordingService.setTitleRecordedCallback(callback);
+
+    await expect(
+      chatRecordingService.recordCustomTitle('Agent title', 'auto', {
+        explicitRename: false,
+      }),
+    ).resolves.toBe(true);
+    expect(callback).toHaveBeenCalledWith(
+      'Agent title',
+      'auto',
+      'test-session-id',
+    );
   });
 
   it('keeps durable success when the title observer throws', async () => {

@@ -148,6 +148,7 @@ const stableOwnerGuard = {
 };
 const stableFollowup = {
   followupState: null,
+  followupSuggestions: [],
   clear: vi.fn(),
   onAcceptFollowup: vi.fn(),
   onDismissFollowup: vi.fn(),
@@ -390,6 +391,8 @@ function renderRoutedApp(sidebar: ComponentProps<typeof App>['sidebar']) {
 
 beforeEach(() => {
   setProjectFeatures(true);
+  testState.settings.length = 0;
+  stableConnection.loadingTranscript = false;
   window.history.replaceState(null, '', '/');
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -427,6 +430,35 @@ describe('App embedded footer normalization', () => {
       `[data-web-shell-sidebar-footer] button[aria-label="${label}"]`,
     );
   }
+
+  it('offers the language picker only when the host allows changes and the session is writable', async () => {
+    testState.settings.push({
+      key: 'general.language',
+      category: 'General',
+      type: 'enum',
+      label: 'Language',
+      values: { effective: 'en' },
+    });
+    const picker = () =>
+      container.querySelector('[data-web-shell-language-switcher] select');
+    const onLanguageChange = vi.fn();
+    renderApp({ onLanguageChange });
+    await flushSidebar();
+    expect(picker()).not.toBeNull();
+
+    renderApp({
+      onLanguageChange,
+      settings: { excludeItems: ['setting:language'] },
+    });
+    expect(picker()).toBeNull();
+
+    renderApp({ language: 'en' });
+    expect(picker()).toBeNull();
+
+    stableConnection.loadingTranscript = true;
+    renderApp({ onLanguageChange });
+    expect(picker()).toBeNull();
+  });
 
   it.each([
     ['a phone', IPHONE],

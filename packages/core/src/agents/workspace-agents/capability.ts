@@ -48,6 +48,7 @@ export const AGENT_TOOL_CLASSIFICATION = {
   [ToolNames.WEB_FETCH]: 'deny',
   [ToolNames.WEB_SEARCH]: 'deny',
   [ToolNames.IMAGE_GEN]: 'deny',
+  [ToolNames.VIDEO_GEN]: 'deny',
   [ToolNames.LS]: 'allow',
   [ToolNames.LSP]: 'deny',
   [ToolNames.ASK_USER_QUESTION]: 'deny',
@@ -111,6 +112,9 @@ export const AGENT_TOOL_CLASSIFICATION = {
   // The deferred-tool bridge can invoke any registered tool, so it is denied
   // for the same reason as exec.
   [ToolNames.TOOL_CALL]: 'deny',
+  // Event subscriptions belong to the interactive session's main agent.
+  [ToolNames.MCP_EVENTS]: 'deny',
+  [ToolNames.SUBSCRIBE_MCP_EVENT]: 'deny',
 } as const satisfies Record<CoreToolName, AgentToolClassification>;
 
 export function classifyAgentTool(name: string): AgentToolClassification {

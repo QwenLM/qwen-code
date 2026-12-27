@@ -618,6 +618,23 @@ describe('oauth-flow', () => {
       ).rejects.toThrow('Token refresh failed');
     });
 
+    it.each([
+      ['application/json', '{"error":"invalid_grant","error_description":"private-detail"}'],
+      ['application/x-www-form-urlencoded', 'error=invalid_grant&error_description=private-detail'],
+    ])('omits the HTTP 200 error body from %s refresh failures', async (contentType, body) => {
+      mockFetch.mockResolvedValueOnce(createMockResponse(body, { contentType }));
+      const error = await refreshAccessToken(
+        refreshConfig,
+        'refresh-token',
+        'https://auth.example.com/token',
+      ).catch((reason: unknown) => reason);
+
+      expect(error).toBeInstanceOf(OAuthTokenEndpointError);
+      expect(error).toMatchObject({ status: 200, code: 'invalid_grant' });
+      expect(String(error)).not.toContain('private-detail');
+      expect(isInvalidCredentialsError(error)).toBe(false);
+    });
+
     it.each([undefined, null, 401, { code: 'invalid_grant' }])(
       'does not reinterpret JSON with a non-string error as form data: %j',
       async (errorCode) => {

@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Content } from '@google/genai';
+import { formatAutoModeMessage } from './auto-mode-messages.js';
 import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
 import { ApprovalMode, type Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
@@ -66,6 +67,14 @@ const PROTECTED_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ToolNames.EDIT,
   ToolNames.WRITE_FILE,
   ToolNames.NOTEBOOK_EDIT,
+]);
+
+const EXTERNAL_READ_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+  ToolNames.READ_FILE,
+  ToolNames.ZOOM_IMAGE,
+  ToolNames.GREP,
+  ToolNames.GLOB,
+  ToolNames.LS,
 ]);
 
 const SHELL_LIKE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
@@ -462,6 +471,7 @@ export type FallbackToAskReason =
   | 'org_ask_ceiling'
   | 'classifier_unavailable'
   | 'external_write'
+  | 'external_read'
   | 'external_directory'
   | DenialFallbackReason;
 
@@ -477,6 +487,7 @@ export type AutoModeOutcome =
       kind: 'fallback';
       reason: FallbackToAskReason;
       message?: string;
+      detail?: string;
       /**
        * Set when a deterministic security floor escalated rather than the
        * classifier. The confirmation must be given by a human, so a
@@ -537,10 +548,8 @@ export function applyAutoModeDecision(
         return {
           kind: 'fallback',
           reason: fallback.reason,
-          message: formatDenialFallbackMessage(
-            fallback.reason,
-            sanitizedReason,
-          ),
+          detail: sanitizedReason,
+          message: formatAutoModeMessage(fallback.reason, sanitizedReason),
           requiresHumanDecision: true,
         };
       }
@@ -558,6 +567,7 @@ export function applyAutoModeDecision(
           return {
             kind: 'fallback',
             reason: 'classifier_unavailable',
+            detail: decision.reason,
             message: formatClassifierUnavailableFallbackMessage(decision),
           };
         }
@@ -570,10 +580,8 @@ export function applyAutoModeDecision(
           return {
             kind: 'fallback',
             reason: fallback.reason,
-            message: formatDenialFallbackMessage(
-              fallback.reason,
-              decision.reason,
-            ),
+            detail: decision.reason,
+            message: formatAutoModeMessage(fallback.reason, decision.reason),
           };
         }
         config.setAutoModeDenialState(blockedState);
@@ -594,26 +602,21 @@ export function applyAutoModeDecision(
       ) {
         config.setAutoModeDenialState(consumePendingManualRetry(denialState));
       }
-      if (decision.reason === 'external_write') {
+      if (
+        decision.reason === 'external_write' ||
+        decision.reason === 'external_read' ||
+        decision.reason === 'external_directory'
+      ) {
         return {
           kind: 'fallback',
-          reason: 'external_write',
-          message:
-            'Writes outside the workspace require manual approval in AUTO mode.',
-        };
-      }
-      if (decision.reason === 'external_directory') {
-        return {
-          kind: 'fallback',
-          reason: 'external_directory',
-          message:
-            'Commands outside the workspace require manual approval in AUTO mode.',
+          reason: decision.reason,
+          message: formatAutoModeMessage(decision.reason),
         };
       }
       const message =
         decision.message ??
         (isDenialFallbackReason(decision.reason)
-          ? formatDenialFallbackMessage(decision.reason)
+          ? formatAutoModeMessage(decision.reason)
           : undefined);
       return {
         kind: 'fallback',
@@ -669,37 +672,17 @@ export const AUTO_MODE_DENIAL_GUIDANCE =
 const AUTO_MODE_DESTRUCTIVE_DENIAL_GUIDANCE =
   'Do not try to complete the denied action through another tool, shell indirection, generated script, alias, symlink, config change, hook, command file, MCP configuration, encoded payload, or equivalent path. If this action is required, stop and ask the user for explicit approval. You may continue with unrelated safe work or a genuinely safer alternative that does not accomplish the denied action.';
 
-function formatDenialFallbackMessage(
-  reason: DenialFallbackReason,
-  classifierReason?: string,
-): string {
-  switch (reason) {
-    case 'classifier_blocked_retry':
-      return 'Auto mode previously blocked this exact action. Review it manually.';
-    case 'consecutive_block':
-      return `Auto mode reached its consecutive denial limit on this action${classifierReason ? ` (${classifierReason})` : ''}. Review it manually.`;
-    case 'consecutive_unavailable':
-      return 'Auto mode could not classify consecutive actions. Review this action manually.';
-    case 'total_denial':
-      return `Auto mode reached its session denial limit${classifierReason ? ` (${classifierReason})` : ''}. Review it manually.`;
-    default: {
-      const _exhaustive: never = reason;
-      return _exhaustive;
-    }
-  }
-}
-
 export function formatClassifierUnavailableFallbackMessage(
   decision: Extract<AutoModeDecision, { via: 'classifier' }>,
 ): string {
-  const detail = decision.reason ? ` (${decision.reason})` : '';
-  return `Auto Mode couldn't classify this action${detail}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.`;
+  return formatAutoModeMessage('classifier_unavailable', decision.reason);
 }
 
 export function decorateAutoModeFallbackConfirmation(
   confirmation: ToolCallConfirmationDetails,
   reason: AutoModeFallbackConfirmation['reason'],
   message: string,
+  detail?: string,
 ): ToolCallConfirmationDetails {
   return {
     ...confirmation,
@@ -709,6 +692,7 @@ export function decorateAutoModeFallbackConfirmation(
     autoModeFallback: {
       reason,
       message,
+      ...(detail && { detail }),
     },
   } as ToolCallConfirmationDetails;
 }
@@ -834,6 +818,15 @@ export async function evaluateAutoMode(
     ) {
       return { via: 'fallback', reason: 'external_write' };
     }
+    const readFilePath = EXTERNAL_READ_TOOL_NAMES.has(input.ctx.toolName)
+      ? input.ctx.filePath
+      : undefined;
+    if (
+      readFilePath &&
+      !input.config.getWorkspaceContext().isPathWithinWorkspace(readFilePath)
+    ) {
+      return { via: 'fallback', reason: 'external_read' };
+    }
     if (
       !input.forceReview &&
       !isMcpToolCall(input.ctx) &&
@@ -864,7 +857,7 @@ export async function evaluateAutoMode(
         via: 'fallback',
         reason: 'safety_check',
         requiresHumanDecision: true,
-        message: 'Rewriting a commit requires manual approval in AUTO mode.',
+        message: formatAutoModeMessage('safety_check'),
       };
     }
     if (input.pmForcedAsk) {

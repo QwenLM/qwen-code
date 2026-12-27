@@ -126,7 +126,7 @@ final class SharedDispatchWait {
         // occupant must not build a recursive chain. The wait is bounded like
         // the v3 result poll: backoff between attempts and a deadline, so an
         // occupant that never settles answers a conflict instead of retrying
-        // forever on the shared coordination thread.
+        // forever on the coordination scheduler.
         CompletableFuture<Void> queued = new CompletableFuture<>();
         Awaiting wait = new Awaiting(queued, prepared);
         awaiting.put(prepared.getExecutionCallId(), wait);
@@ -355,10 +355,9 @@ final class SharedDispatchWait {
         }
         ScheduledFuture<?> watchdog = armDeadlineWatchdog(prepared, deadline, queued);
         // Run the reconcile and its completion callback on a separate executor,
-        // never the single-threaded coordination scheduler that runs this tick
-        // and the deadline watchdog: a repository read that blocks the
-        // coordination thread would otherwise prevent the watchdog from ever
-        // settling the PREPARED row at the result window.
+        // isolated from the coordination scheduler that runs this tick and the
+        // deadline watchdog so a blocking repository read cannot delay the
+        // watchdog even if a caller injects a single-threaded scheduler.
         CompletableFuture
                 .supplyAsync(() -> safeStage(() -> reconciler.reconcile(blocker)),
                         reconcileExecutor)
@@ -426,8 +425,8 @@ final class SharedDispatchWait {
      * the result window, so this watchdog settles it dispatch_timeout exactly
      * like the tick's deadline branch. It runs on the coordination scheduler
      * while the reconcile is offloaded to a separate executor, so a blocking
-     * repository read cannot occupy the coordination thread and skip this
-     * timer. The returned handle lets the completion path cancel it once the
+     * repository read cannot stall the coordination timer and skip this
+     * watchdog. The returned handle lets the completion path cancel it once the
      * reconcile settles.
      */
     private ScheduledFuture<?> armDeadlineWatchdog(ToolExecutionRecord prepared,

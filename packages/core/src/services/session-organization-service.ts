@@ -260,6 +260,11 @@ export class SessionOrganizationService {
     return path.join(this.storage.getProjectDir(), STORE_FILE);
   }
 
+  /** True when the most recent store read failed for a reason other than ENOENT. */
+  get storeReadFailed(): boolean {
+    return this.readFailed;
+  }
+
   async listGroups(): Promise<SessionGroupCatalog> {
     const store = await this.readStore();
     return {

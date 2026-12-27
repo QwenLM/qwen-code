@@ -83,6 +83,29 @@ describe('isDaemonPrAutomationReport', () => {
     ).toBe(true);
   });
 
+  it('accepts a boolean sandboxedVerification declaration and rejects other types', () => {
+    expect(
+      isDaemonPrAutomationReport({
+        ...VALID_REPORT,
+        sandboxedVerification: true,
+      }),
+    ).toBe(true);
+    expect(
+      isDaemonPrAutomationReport({
+        ...VALID_REPORT,
+        sandboxedVerification: false,
+      }),
+    ).toBe(true);
+    for (const invalid of ['true', 1, null, {}]) {
+      expect(
+        isDaemonPrAutomationReport({
+          ...VALID_REPORT,
+          sandboxedVerification: invalid,
+        }),
+      ).toBe(false);
+    }
+  });
+
   it('rejects non-objects and missing or malformed required fields', () => {
     for (const invalid of [
       null,

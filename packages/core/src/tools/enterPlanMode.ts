@@ -119,7 +119,8 @@ class EnterPlanModeToolInvocation extends BaseToolInvocation<
     // exit paths require user interaction that cannot be fulfilled.
     const isAcpMode =
       this.config.getExperimentalZedIntegration?.() ||
-      this.config.getInputFormat?.() === InputFormat.STREAM_JSON;
+      (this.config.getInputFormat?.() === InputFormat.STREAM_JSON &&
+        this.config.getSdkMode());
 
     if (!this.config.isInteractive() && !isAcpMode) {
       return {

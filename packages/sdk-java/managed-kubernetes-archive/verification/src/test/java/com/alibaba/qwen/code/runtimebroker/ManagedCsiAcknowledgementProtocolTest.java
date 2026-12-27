@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class ManagedCsiAcknowledgementProtocolTest {
     public static Map<String, Object> fixtures() throws Exception {
         return ManagedCsiProtocol.parseAcknowledgement(Files.readAllBytes(
-                VerificationFixtures.moduleRoot().resolve("../cli/src/serve/contracts/managed-csi-worker-ack-v1.fixtures.json")));
+                VerificationFixtures.moduleRoot().resolve("../serve/src/contracts/managed-csi-worker-ack-v1.fixtures.json")));
     }
 
     @SuppressWarnings("unchecked")

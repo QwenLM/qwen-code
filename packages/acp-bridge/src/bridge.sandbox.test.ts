@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel } from './internal/testUtils.js';
-import { _setSandboxMountExistsForTest } from './workspacePaths.js';
+import { _setSandboxMountExistsForTest } from './utils/workspacePaths.js';
 
 // #7139 wiring for the bridge ingestion site: `resolveWorkspaceKey` guards
 // with `path.isAbsolute` before canonicalizing, so a Windows-shaped

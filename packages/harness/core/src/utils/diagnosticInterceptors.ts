@@ -42,77 +42,6 @@ function formatErrorForLog(error: unknown): string | undefined {
   return String(error);
 }
 
-function readErrorRecord(error: unknown): Record<string, unknown> | undefined {
-  return error !== null && typeof error === 'object'
-    ? (error as Record<string, unknown>)
-    : undefined;
-}
-
-function readErrorMessage(error: unknown): string | undefined {
-  if (error === undefined || error === null) return undefined;
-  if (error instanceof Error) return error.message;
-  const record = readErrorRecord(error);
-  if (typeof record?.['message'] === 'string') return record['message'];
-  return String(error);
-}
-
-function readErrorName(error: unknown): string | undefined {
-  if (error instanceof Error) return error.name || error.constructor.name;
-  const record = readErrorRecord(error);
-  return typeof record?.['name'] === 'string' ? record['name'] : undefined;
-}
-
-function readErrorCode(error: unknown): string | undefined {
-  const record = readErrorRecord(error);
-  return typeof record?.['code'] === 'string' ? record['code'] : undefined;
-}
-
-function readErrorStatus(error: unknown): number | undefined {
-  const record = readErrorRecord(error);
-  const status = record?.['status'] ?? record?.['httpStatus'];
-  return typeof status === 'number' ? status : undefined;
-}
-
-function collectErrorCauseChain(error: unknown): Array<{
-  name?: string;
-  message?: string;
-  code?: string;
-  status?: number;
-}> {
-  const chain: Array<{
-    name?: string;
-    message?: string;
-    code?: string;
-    status?: number;
-  }> = [];
-  const seen = new Set<unknown>();
-  let current: unknown = error;
-
-  while (
-    current !== undefined &&
-    current !== null &&
-    !seen.has(current) &&
-    chain.length < 6
-  ) {
-    seen.add(current);
-    chain.push({
-      name: readErrorName(current),
-      message: readErrorMessage(current),
-      code: readErrorCode(current),
-      status: readErrorStatus(current),
-    });
-
-    const record = readErrorRecord(current);
-    current = record?.['cause'];
-  }
-
-  if (current !== undefined && current !== null) {
-    chain.push({ message: '[Truncated or circular error cause]' });
-  }
-
-  return chain;
-}
-
 // ---------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------
@@ -679,36 +608,6 @@ export function emitModelRequestPrefix(params: {
   }
 }
 
-export function emitModelRequestStarted(params: {
-  sessionId: string;
-  turnId: string;
-  loopId: string | undefined;
-  requestId: string;
-  requestIndex: number | undefined;
-  model: string;
-  requestMessageCount: number;
-  toolSchemaCount: number;
-}): void {
-  sessionLogger.event({
-    level: 'info',
-    kind: 'model',
-    type: 'model.request.started',
-    ids: {
-      session_id: params.sessionId,
-      turn_id: params.turnId,
-      loop_id: params.loopId,
-      request_id: params.requestId,
-    },
-    data: {
-      request_index: params.requestIndex,
-      request_id: params.requestId,
-      model: params.model,
-      request_message_count: params.requestMessageCount,
-      tool_schema_count: params.toolSchemaCount,
-    },
-  });
-}
-
 export function emitModelRequestPreparation(params: {
   sessionId: string;
   turnId: string;
@@ -770,81 +669,6 @@ export function emitModelRequestFailed(params: {
       status: params.status,
       body_length: params.bodyLength,
       body_preview: params.bodyPreview,
-    },
-  });
-}
-
-export function emitModelRequestAttemptFailed(params: {
-  sessionId: string;
-  turnId: string;
-  loopId: string | undefined;
-  requestId: string;
-  requestIndex: number | undefined;
-  serverRequestId: string | undefined;
-  attempt: number;
-  maxAttempts: number;
-  status: number | undefined;
-  error: unknown;
-  retryable: boolean;
-  willRetry: boolean;
-  retryFetchErrors: boolean;
-  attemptHadPayload: boolean;
-  attemptHadReplayUnsafePayload: boolean;
-  streamEventCount: number;
-  pendingEventCount: number;
-  streamReadCompleted: boolean;
-  isEmptyResponseBody: boolean;
-  emptyAssistantCompletion?: {
-    reason: string;
-    contentBlockCount: number;
-    reasoningBlockCount: number;
-    textCharacterCount: number;
-    replayCount: number;
-  };
-  aborted: boolean;
-}): void {
-  sessionLogger.event({
-    level: params.willRetry ? 'warn' : 'error',
-    kind: params.willRetry ? 'model' : 'error',
-    type: 'model.request.attempt_failed',
-    ids: {
-      session_id: params.sessionId,
-      turn_id: params.turnId,
-      loop_id: params.loopId,
-      request_id: params.requestId,
-    },
-    data: {
-      request_index: params.requestIndex,
-      request_id: params.requestId,
-      server_request_id: params.serverRequestId,
-      attempt: params.attempt,
-      max_attempts: params.maxAttempts,
-      status: params.status,
-      error_message: readErrorMessage(params.error),
-      error_name: readErrorName(params.error),
-      error_code: readErrorCode(params.error),
-      error_status: readErrorStatus(params.error),
-      error_cause_chain: collectErrorCauseChain(params.error),
-      retryable: params.retryable,
-      will_retry: params.willRetry,
-      retry_fetch_errors: params.retryFetchErrors,
-      attempt_had_payload: params.attemptHadPayload,
-      attempt_had_replay_unsafe_payload: params.attemptHadReplayUnsafePayload,
-      stream_event_count: params.streamEventCount,
-      pending_event_count: params.pendingEventCount,
-      stream_read_completed: params.streamReadCompleted,
-      is_empty_response_body: params.isEmptyResponseBody,
-      empty_assistant_completion_reason:
-        params.emptyAssistantCompletion?.reason,
-      empty_assistant_completion_content_block_count:
-        params.emptyAssistantCompletion?.contentBlockCount,
-      empty_assistant_completion_reasoning_block_count:
-        params.emptyAssistantCompletion?.reasoningBlockCount,
-      empty_assistant_completion_text_character_count:
-        params.emptyAssistantCompletion?.textCharacterCount,
-      empty_assistant_completion_replay_count:
-        params.emptyAssistantCompletion?.replayCount,
-      aborted: params.aborted,
     },
   });
 }
