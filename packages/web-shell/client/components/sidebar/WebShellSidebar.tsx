@@ -10667,6 +10667,7 @@ export function WebShellSidebar({
                           className={styles.projectsHeaderAction}
                           type="button"
                           title={t('sidebar.addWorkspace')}
+                          data-add-workspace-trigger="true"
                           aria-label={t('sidebar.addWorkspace')}
                           onClick={onOpenAddWorkspace}
                         >
