@@ -121,6 +121,7 @@ async function chooseWorkspace() {
 
 async function retryRuntime() {
   if (!invoke) return;
+  const eventRevision = runtimeEventRevision;
   snapshotOverrideStatus = 'starting';
   currentErrorKind = null;
   setStatus(
@@ -131,6 +132,7 @@ async function retryRuntime() {
   try {
     await invoke('restart_runtime');
   } catch (failure) {
+    if (runtimeEventRevision !== eventRevision) return;
     currentErrorKind = null;
     setStatus(
       'error',

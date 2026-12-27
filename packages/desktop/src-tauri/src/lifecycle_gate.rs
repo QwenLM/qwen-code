@@ -326,6 +326,7 @@ fn build_probe_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(PROBE_TIMEOUT))
         .http_status_as_error(false)
+        .max_redirects(0)
         .build()
         .into()
 }
@@ -333,6 +334,7 @@ fn build_probe_agent() -> ureq::Agent {
 fn build_catalog_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        .max_redirects(0)
         .build()
         .into()
 }
@@ -1023,7 +1025,7 @@ mod tests {
     use std::io::{ErrorKind, Read, Write};
     use std::net::TcpListener;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -1035,6 +1037,7 @@ mod tests {
         status: u16,
         body: &'static str,
         delay: Duration,
+        location: Option<String>,
     }
 
     impl MockReply {
@@ -1043,6 +1046,7 @@ mod tests {
                 status: 200,
                 body,
                 delay: Duration::ZERO,
+                location: None,
             }
         }
 
@@ -1051,6 +1055,7 @@ mod tests {
                 status,
                 body,
                 delay: Duration::ZERO,
+                location: None,
             }
         }
 
@@ -1059,6 +1064,16 @@ mod tests {
                 status: 200,
                 body,
                 delay,
+                location: None,
+            }
+        }
+
+        fn redirect(location: String) -> Self {
+            Self {
+                status: 302,
+                body: "",
+                delay: Duration::ZERO,
+                location: Some(location),
             }
         }
     }
@@ -1066,6 +1081,7 @@ mod tests {
     fn status_line(status: u16) -> &'static str {
         match status {
             200 => "200 OK",
+            302 => "302 Found",
             401 => "401 Unauthorized",
             404 => "404 Not Found",
             503 => "503 Service Unavailable",
@@ -1189,8 +1205,13 @@ mod tests {
                 if !reply.delay.is_zero() {
                     thread::sleep(reply.delay);
                 }
+                let location = reply
+                    .location
+                    .as_deref()
+                    .map(|location| format!("Location: {location}\r\n"))
+                    .unwrap_or_default();
                 let response = format!(
-                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {}\r\n{location}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     status_line(reply.status),
                     reply.body.len(),
                     reply.body
@@ -1666,6 +1687,80 @@ mod tests {
         server.join().expect("server finishes");
         assert!(work.probe_incomplete);
         assert!(work.needs_warning());
+    }
+
+    #[test]
+    fn catalog_top_level_error_marks_probe_unknown() {
+        let health =
+            r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let (url, server) = spawn_mock_daemon_with(
+            MockReply::ok(health),
+            MockReply::ok(r#"{"error":"catalog unavailable"}"#),
+            "tok",
+            2,
+        );
+        let work = probe_active_work(&url, "tok", None);
+        server.join().expect("server finishes");
+        assert!(work.probe_incomplete);
+        assert!(work.needs_warning());
+    }
+
+    #[test]
+    fn probe_and_catalog_agents_do_not_follow_redirects() {
+        let steal_listener = TcpListener::bind("127.0.0.1:0").expect("bind steal listener");
+        steal_listener
+            .set_nonblocking(true)
+            .expect("nonblocking steal listener");
+        let steal_url = format!(
+            "http://127.0.0.1:{}/steal",
+            steal_listener.local_addr().expect("steal addr").port()
+        );
+        let steal_hits = Arc::new(AtomicUsize::new(0));
+        let steal_stop = Arc::new(AtomicBool::new(false));
+        let steal_hits_thread = Arc::clone(&steal_hits);
+        let steal_stop_thread = Arc::clone(&steal_stop);
+        let steal_handle = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while !steal_stop_thread.load(Ordering::SeqCst) && Instant::now() < deadline {
+                match steal_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        steal_hits_thread.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        );
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let (url, stop, requests, server) = spawn_recording_mock_daemon(
+            MockReply::redirect(steal_url.clone()),
+            vec![MockReply::redirect(steal_url)],
+            "secret-token",
+            2,
+        );
+        assert!(probe_daemon_health(&url, "secret-token").is_err());
+        assert!(
+            fetch_session_catalog_with_timeout(&url, "secret-token", Duration::from_secs(2))
+                .is_err()
+        );
+        stop.store(true, Ordering::SeqCst);
+        steal_stop.store(true, Ordering::SeqCst);
+        server.join().expect("redirect server finishes");
+        steal_handle.join().expect("steal server finishes");
+        assert_eq!(
+            requests.lock().expect("requests").len(),
+            2,
+            "each probe makes one request to the daemon"
+        );
+        assert_eq!(
+            steal_hits.load(Ordering::SeqCst),
+            0,
+            "redirect targets must not be contacted with the bearer token"
+        );
     }
 
     #[test]

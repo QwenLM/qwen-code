@@ -229,6 +229,25 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(stopped.element('#retry').hidden, false);
   assert.equal(stopped.element('#pulse').className, 'pulse stopped');
 
+  const retryRace = await createBootstrapHarness({ deferRestart: true });
+  retryRace.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const retrying = retryRace.element('#retry').listeners.click();
+  retryRace.listeners['runtime-starting']({
+    payload: '/Users/example/Documents/Qwen',
+  });
+  retryRace.rejectRestart(
+    'Another update or local daemon action is already in progress.',
+  );
+  await retrying;
+  assert.equal(retryRace.body.dataset.state, 'starting');
+  assert.equal(retryRace.element('#title').textContent, 'Starting Qwen Code');
+  assert.equal(retryRace.element('#error').style.display, 'none');
+
   for (const rejectPicker of [false, true]) {
     for (const event of ['runtime-starting', 'runtime-failed']) {
       const picker = await createBootstrapHarness({ rejectPicker });
@@ -527,6 +546,7 @@ async function testBootstrapWorkspaceVisibility() {
 async function createBootstrapHarness({
   rejectDownload = false,
   rejectPicker = false,
+  deferRestart = false,
 } = {}) {
   const elements = {};
   const element = (selector) => {
@@ -543,6 +563,7 @@ async function createBootstrapHarness({
   const commands = [];
   const body = { dataset: {} };
   let resolveBootstrapState;
+  let rejectRestartCommand;
   const tauri = {
     core: {
       invoke: async (command) => {
@@ -565,7 +586,14 @@ async function createBootstrapHarness({
           if (rejectPicker) throw new Error('picker failed');
           return null;
         }
-        if (command === 'restart_runtime') return new Promise(() => {});
+        if (command === 'restart_runtime') {
+          if (deferRestart) {
+            return new Promise((_, reject) => {
+              rejectRestartCommand = reject;
+            });
+          }
+          return new Promise(() => {});
+        }
         throw new Error(`Unexpected desktop command: ${command}`);
       },
     },
@@ -590,6 +618,7 @@ async function createBootstrapHarness({
     element,
     listeners,
     resolveBootstrapState: (state) => resolveBootstrapState(state),
+    rejectRestart: (message) => rejectRestartCommand?.(new Error(message)),
   };
 }
 
