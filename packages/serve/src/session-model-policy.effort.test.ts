@@ -17,6 +17,7 @@ import {
   isSessionModelPolicy,
   isSessionPolicyKey,
   policyOptions,
+  prepareSubSessionPolicy,
   readsInheritedSubSessionPolicy,
   resolveEffortForModel,
   resolveSessionModelPolicy,
@@ -448,6 +449,42 @@ describe('sub-session effort policy and cross-model P0 clamping', () => {
     } finally {
       launcher.stop();
     }
+  });
+
+  it('keeps the caller model for a local effort-only launch', async () => {
+    const { fake, launcher } = makeSubLauncher({
+      callerModel: 'claude-opus(anthropic)',
+      defaultModel: 'gpt-5.4',
+    });
+    try {
+      await launcher.launch({ ...launchInfo, reasoningEffort: 'low' });
+      expect(fake.spawns[0]?.startupConfig).toEqual({
+        modelServiceId: 'claude-opus(anthropic)',
+        reasoningEffort: 'low',
+      });
+    } finally {
+      launcher.stop();
+    }
+  });
+
+  it('returns only the pinned model when the launcher will supply effort', async () => {
+    seedSettings({
+      workspaceServe: {
+        subSessionModel: gpt54Channel,
+        subSessionEffort: 'lowest',
+      },
+    });
+    const policy = await prepareSubSessionPolicy(
+      '/target',
+      {},
+      async () => undefined,
+    );
+    expect(
+      await policy?.finalize({
+        modelOnly: true,
+        callerStartupConfig: { modelServiceId: 'claude-opus(anthropic)' },
+      }),
+    ).toEqual({ modelServiceId: 'gpt-5.4(openai)' });
   });
 
   it('applies explicit effort to the pinned model without policy clamping', async () => {
