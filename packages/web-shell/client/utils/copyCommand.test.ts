@@ -519,4 +519,89 @@ describe('copyFromLastAssistantMessage', () => {
       message: 'Code block 1 copied to the clipboard',
     });
   });
+
+  it('preserves Answer JSON for subagent and workspace-agent replies', async () => {
+    const leaked = [
+      'Summary only.',
+      '',
+      '```json',
+      JSON.stringify({
+        verified: true,
+        verification: 'ok',
+        commits: [],
+        items: [],
+      }),
+      '```',
+    ].join('\n');
+    const gate: Message = {
+      id: 'u1',
+      role: 'user',
+      content: '/autofix-pr 42',
+    };
+    for (const override of [
+      { parentToolCallId: 'call-agent-1' },
+      { agentMessage: { kind: 'agent_message', status: 'completed' } },
+    ]) {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      await copyFromLastAssistantMessage(
+        [gate, { ...assistant(leaked), ...override } as Message],
+        '',
+        writeText,
+      );
+      expect(writeText).toHaveBeenCalledWith(leaked);
+    }
+  });
+
+  it('selects numbered code blocks from the stripped reply', async () => {
+    const firstCode = 'const first = 1;';
+    const secondCode = 'const second = 2;';
+    const leaked = [
+      'Prose intro.',
+      '',
+      '```js',
+      firstCode,
+      '```',
+      '',
+      '```js',
+      secondCode,
+      '```',
+      '',
+      '```json',
+      JSON.stringify({
+        verified: true,
+        verification: 'ok',
+        commits: [],
+        items: [],
+      }),
+      '```',
+    ].join('\n');
+    const messages: Message[] = [
+      { id: 'u1', role: 'user', content: '/autofix-pr 42' },
+      assistant(leaked),
+    ];
+
+    const writeCode = vi.fn().mockResolvedValue(undefined);
+    const codeResult = await copyFromLastAssistantMessage(
+      messages,
+      'code',
+      writeCode,
+    );
+    expect(writeCode).toHaveBeenCalledWith(secondCode);
+    expect(codeResult).toEqual({
+      status: 'info',
+      message: 'Code block 2 copied to the clipboard',
+    });
+
+    const writeSecond = vi.fn().mockResolvedValue(undefined);
+    const secondResult = await copyFromLastAssistantMessage(
+      messages,
+      'code 2',
+      writeSecond,
+    );
+    expect(writeSecond).toHaveBeenCalledWith(secondCode);
+    expect(secondResult).toEqual({
+      status: 'info',
+      message: 'Code block 2 copied to the clipboard',
+    });
+  });
 });

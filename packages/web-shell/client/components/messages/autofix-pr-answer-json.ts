@@ -4,10 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { unified } from 'unified';
+import remarkParse from 'remark-parse';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { getMessageProjectionDelta } from '../../utils/modelSwitchMessages';
+import { isStreamingSettled } from './streaming-settlement';
 
-const AUTOFIX_PR_USER_CMD_RE = /^\s*(?:Run[^\S\n]+)?\/autofix-pr(?:\s|$)/i;
+// Mirrors core's canonical AUTOFIX_PR_PROMPT_TRIGGER so background-fix
+// follow-up prompts and mid-sentence mentions gate the same way in the client.
+const AUTOFIX_PR_USER_CMD_RE =
+  /(?:^|[\s"'`([])\/autofix-pr(?=$|[\s"'`)\],.:;!?])/i;
 
 const SHELL_TOOL_NAMES = new Set([
   'run_shell_command',
@@ -47,11 +56,70 @@ const QWEN_BASENAMES = new Set([
 const NODE_BASENAMES = new Set(['node', 'node.exe']);
 
 const NODE_SCRIPT_BASENAMES = new Set([
+  'index.js',
+  'index.mjs',
+  'index.cjs',
   'cli.js',
   'cli-entry.js',
   'qwen.js',
   'qwen-code',
   'qwen',
+]);
+
+const SHELL_INTERPRETER_BASENAMES = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'ash',
+]);
+
+const SHELL_COMMAND_PREFIX_KEYWORDS = new Set([
+  '!',
+  '{',
+  '}',
+  'if',
+  'then',
+  'elif',
+  'else',
+  'do',
+  'while',
+  'until',
+]);
+
+const ENV_OPTIONS_WITH_VALUE = new Set([
+  '-u',
+  '--unset',
+  '-C',
+  '--chdir',
+  '-S',
+  '--split-string',
+]);
+
+const SUDO_OPTIONS_WITH_VALUE = new Set([
+  '-u',
+  '-g',
+  '-h',
+  '-p',
+  '-C',
+  '-T',
+  '-U',
+  '-r',
+  '-t',
+  '-D',
+  '-R',
+  '-a',
+  '-c',
+]);
+
+const NODE_OPTIONS_WITH_VALUE = new Set([
+  '-r',
+  '--require',
+  '--import',
+  '--loader',
+  '--experimental-loader',
+  '--env-file',
 ]);
 
 const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -73,10 +141,6 @@ const VALID_ITEM_OUTCOMES = new Set([
   'needs_human',
   'rerun',
 ]);
-
-const OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const CLOSE_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-const LEADING_OPEN_BRACE_RE = /^ {0,3}\{/u;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -123,98 +187,402 @@ export function isAutofixPrAnswerPayload(value: unknown): boolean {
   return true;
 }
 
-function stripSurroundingQuotes(token: string): string {
-  if (
-    token.length >= 2 &&
-    ((token.startsWith('"') && token.endsWith('"')) ||
-      (token.startsWith("'") && token.endsWith("'")))
-  ) {
-    return token.slice(1, -1);
-  }
-  return token;
+function pathBasenameLower(token: string): string {
+  const slash = Math.max(token.lastIndexOf('/'), token.lastIndexOf('\\'));
+  return (slash >= 0 ? token.slice(slash + 1) : token).toLowerCase();
 }
 
-function pathBasenameLower(rawToken: string): string {
-  const unquoted = stripSurroundingQuotes(rawToken);
-  const slash = Math.max(unquoted.lastIndexOf('/'), unquoted.lastIndexOf('\\'));
-  return (slash >= 0 ? unquoted.slice(slash + 1) : unquoted).toLowerCase();
-}
+type ShellHeredocMode = 'plain' | 'stripTabs';
 
-function tokenizeCommandHead(segment: string, maxTokens = 12): string[] {
-  const tokens: string[] = [];
-  let i = 0;
-  const len = segment.length;
-  while (i < len && tokens.length < maxTokens) {
-    while (i < len && (segment[i] === ' ' || segment[i] === '\t')) i++;
-    if (i >= len) break;
-    let token = '';
-    let quote: '"' | "'" | null = null;
-    while (i < len) {
-      const ch = segment[i]!;
-      if (quote) {
-        token += ch;
-        if (ch === '\\' && quote === '"' && i + 1 < len) {
-          token += segment[i + 1]!;
-          i += 2;
-          continue;
-        }
-        if (ch === quote) quote = null;
-        i++;
-      } else if (ch === ' ' || ch === '\t') {
-        break;
-      } else if (ch === '"' || ch === "'") {
-        quote = ch;
-        token += ch;
-        i++;
-      } else {
-        token += ch;
-        i++;
-      }
-    }
-    if (token) tokens.push(token);
-  }
-  return tokens;
-}
-
-interface PendingShellHeredoc {
+interface ShellHeredoc {
   delimiter: string;
   stripTabs: boolean;
 }
 
-function parseHeredocDelimiter(
-  command: string,
-  start: number,
-): { delimiter: string; end: number } | null {
-  let delimiter = '';
-  let i = start;
-  let quote: '"' | "'" | null = null;
-  while (i < command.length) {
-    const ch = command[i]!;
-    if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < command.length) {
-        delimiter += command[i + 1];
-        i += 2;
+type ShellToken =
+  | { type: 'word'; value: string }
+  | {
+      type: 'op';
+      value: string;
+      redir: boolean;
+      heredoc?: ShellHeredocMode;
+    }
+  | { type: 'newline' };
+
+interface ShellLexerState {
+  depth: number;
+  matched: boolean;
+  malformed: boolean;
+}
+
+function normalizeShellInput(command: string): string {
+  const normalized = command.replace(/\r\n/g, '\n');
+  let result = '';
+  let quote: 'single' | 'double' | 'ansi' | null = null;
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i]!;
+    if (quote === 'single') {
+      result += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === 'ansi') {
+      result += ch;
+      if (ch === '\\' && i + 1 < normalized.length) {
+        result += normalized[++i]!;
         continue;
       }
-      if (ch === quote) {
-        quote = null;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '\\') {
+      const next = normalized[i + 1];
+      if (next === '\n') {
         i++;
         continue;
       }
-      delimiter += ch;
-      i++;
+      result += ch;
+      if (next !== undefined) {
+        result += next;
+        i++;
+      }
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      i++;
+    if (quote === 'double') {
+      result += ch;
+      if (ch === '"') quote = null;
       continue;
     }
-    if (ch === '\\' && i + 1 < command.length) {
-      delimiter += command[i + 1];
+    if (ch === '$' && normalized[i + 1] === "'") {
+      result += "$'";
+      i++;
+      quote = 'ansi';
+      continue;
+    }
+    if (ch === "'") {
+      result += ch;
+      quote = 'single';
+      continue;
+    }
+    if (ch === '"') {
+      result += ch;
+      quote = 'double';
+      continue;
+    }
+    result += ch;
+  }
+  return result;
+}
+
+function skipSingleQuoted(
+  input: string,
+  start: number,
+): { end: number; value: string; closed: boolean } {
+  const close = input.indexOf("'", start);
+  if (close === -1) {
+    return { end: input.length, value: input.slice(start), closed: false };
+  }
+  return {
+    end: close + 1,
+    value: input.slice(start, close),
+    closed: true,
+  };
+}
+
+function skipAnsiCQuoted(
+  input: string,
+  start: number,
+): { end: number; value: string; closed: boolean } {
+  let value = '';
+  let i = start;
+  const escapes: Record<string, string> = {
+    n: '\n',
+    t: '\t',
+    r: '\r',
+    '\\': '\\',
+    "'": "'",
+    '"': '"',
+  };
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (ch === "'") {
+      return { end: i + 1, value, closed: true };
+    }
+    if (ch === '\\' && i + 1 < input.length) {
+      const next = input[i + 1]!;
+      value += escapes[next] ?? next;
       i += 2;
       continue;
     }
+    value += ch;
+    i++;
+  }
+  return { end: input.length, value, closed: false };
+}
+
+function skipDoubleParenExpression(input: string, startParen: number): number {
+  let depth = 2;
+  let i = startParen + 2;
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (ch === '\\' && i + 1 < input.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      const close = input.indexOf("'", i + 1);
+      if (close === -1) return input.length;
+      i = close + 1;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < input.length) {
+        if (input[i] === '\\' && i + 1 < input.length) {
+          i += 2;
+          continue;
+        }
+        if (input[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+    i++;
+  }
+  return input.length;
+}
+
+function readCommandSubstitution(
+  input: string,
+  start: number,
+  depth: number,
+): { end: number; matched: boolean; raw: string } {
+  let i = start + 2;
+  let parens = 1;
+  let quote: 'single' | 'double' | 'ansi' | null = null;
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (quote === 'single') {
+      if (ch === "'") quote = null;
+      i++;
+      continue;
+    }
+    if (quote === 'ansi') {
+      if (ch === '\\' && i + 1 < input.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === "'") quote = null;
+      i++;
+      continue;
+    }
+    if (quote === 'double') {
+      if (ch === '\\' && i + 1 < input.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === '"') quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < input.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === '$' && input[i + 1] === "'") {
+      quote = 'ansi';
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch === "'" ? 'single' : 'double';
+      i++;
+      continue;
+    }
+    if (ch === '(') {
+      parens++;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      parens--;
+      i++;
+      if (parens === 0) {
+        const inner = input.slice(start + 2, i - 1);
+        return {
+          end: i,
+          matched: isAutofixPrCliCommandInternal(inner, depth + 1),
+          raw: input.slice(start, i),
+        };
+      }
+      continue;
+    }
+    i++;
+  }
+  return { end: input.length, matched: false, raw: input.slice(start) };
+}
+
+function readBacktickSubstitution(
+  input: string,
+  start: number,
+  depth: number,
+): { end: number; matched: boolean; raw: string } {
+  let i = start + 1;
+  let inner = '';
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (ch === '\\' && i + 1 < input.length) {
+      const next = input[i + 1]!;
+      inner +=
+        next === '`' || next === '$' || next === '\\' ? next : '\\' + next;
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      i++;
+      return {
+        end: i,
+        matched: isAutofixPrCliCommandInternal(inner, depth + 1),
+        raw: input.slice(start, i),
+      };
+    }
+    inner += ch;
+    i++;
+  }
+  return { end: input.length, matched: false, raw: input.slice(start) };
+}
+
+function skipParameterExpansion(
+  input: string,
+  start: number,
+  depth: number,
+): { end: number; matched: boolean; raw: string } {
+  let depthBraces = 1;
+  let i = start + 2;
+  let matched = false;
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (ch === '\\' && i + 1 < input.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      const close = input.indexOf("'", i + 1);
+      i = close === -1 ? input.length : close + 1;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < input.length) {
+        const c = input[i]!;
+        if (c === '\\' && i + 1 < input.length) {
+          i += 2;
+          continue;
+        }
+        if (c === '"') {
+          i++;
+          break;
+        }
+        if (c === '$' && input[i + 1] === '(' && input[i + 2] !== '(') {
+          const sub = readCommandSubstitution(input, i, depth);
+          matched ||= sub.matched;
+          i = sub.end;
+          continue;
+        }
+        if (c === '`') {
+          const bt = readBacktickSubstitution(input, i, depth);
+          matched ||= bt.matched;
+          i = bt.end;
+          continue;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '$' && input[i + 1] === '(' && input[i + 2] !== '(') {
+      const sub = readCommandSubstitution(input, i, depth);
+      matched ||= sub.matched;
+      i = sub.end;
+      continue;
+    }
+    if (ch === '$' && input[i + 1] === '(' && input[i + 2] === '(') {
+      i = skipDoubleParenExpression(input, i + 1);
+      continue;
+    }
+    if (ch === '`') {
+      const bt = readBacktickSubstitution(input, i, depth);
+      matched ||= bt.matched;
+      i = bt.end;
+      continue;
+    }
+    if (ch === '$' && input[i + 1] === '{') {
+      depthBraces++;
+      i += 2;
+      continue;
+    }
+    if (ch === '}') {
+      depthBraces--;
+      i++;
+      if (depthBraces === 0) {
+        return { end: i, matched, raw: input.slice(start, i) };
+      }
+      continue;
+    }
+    i++;
+  }
+  return { end: input.length, matched, raw: input.slice(start) };
+}
+
+function readRedirection(
+  input: string,
+  start: number,
+): { end: number; op: string } | null {
+  let i = start;
+  while (i < input.length && input[i]! >= '0' && input[i]! <= '9') i++;
+  const ch = input[i];
+  if (ch !== '<' && ch !== '>') return null;
+  const rest = input.slice(i);
+  let op = ch;
+  if (rest.startsWith('<<<')) op = '<<<';
+  else if (rest.startsWith('<<-')) op = '<<-';
+  else if (rest.startsWith('<<')) op = '<<';
+  else if (rest.startsWith('>>')) op = '>>';
+  else if (rest.startsWith('>&')) op = '>&';
+  else if (rest.startsWith('<&')) op = '<&';
+  else if (rest.startsWith('<>')) op = '<>';
+  else if (rest.startsWith('>|')) op = '>|';
+  return { end: i + op.length, op };
+}
+
+function readControlOperator(
+  input: string,
+  start: number,
+): { end: number; op: string } | null {
+  const rest = input.slice(start);
+  for (const op of [';;&', ';;', ';&', '&&', '||', ';', '&', '|', '(', ')']) {
+    if (rest.startsWith(op)) return { end: start + op.length, op };
+  }
+  return null;
+}
+
+function readShellWord(
+  input: string,
+  start: number,
+  state: ShellLexerState,
+): { end: number; value: string } {
+  let i = start;
+  let value = '';
+  while (i < input.length) {
+    const ch = input[i]!;
     if (
       ch === ' ' ||
       ch === '\t' ||
@@ -223,30 +591,147 @@ function parseHeredocDelimiter(
       ch === ';' ||
       ch === '&' ||
       ch === '|' ||
-      ch === '<' ||
-      ch === '>' ||
       ch === '(' ||
-      ch === ')'
+      ch === ')' ||
+      ch === '<' ||
+      ch === '>'
     ) {
       break;
     }
-    delimiter += ch;
+    if (ch === '\\') {
+      if (i + 1 < input.length) {
+        value += input[i + 1]!;
+        i += 2;
+      } else {
+        value += '\\';
+        i++;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      const quoted = skipSingleQuoted(input, i + 1);
+      value += quoted.value;
+      if (!quoted.closed) state.malformed = true;
+      i = quoted.end;
+      continue;
+    }
+    if (ch === '$' && input[i + 1] === "'") {
+      const quoted = skipAnsiCQuoted(input, i + 2);
+      value += quoted.value;
+      if (!quoted.closed) state.malformed = true;
+      i = quoted.end;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      let closed = false;
+      while (i < input.length) {
+        const c = input[i]!;
+        if (c === '\\' && i + 1 < input.length) {
+          const next = input[i + 1]!;
+          if (next === '"' || next === '\\' || next === '$' || next === '`') {
+            value += next;
+            i += 2;
+            continue;
+          }
+          if (next === '\n') {
+            i += 2;
+            continue;
+          }
+          value += '\\' + next;
+          i += 2;
+          continue;
+        }
+        if (c === '"') {
+          i++;
+          closed = true;
+          break;
+        }
+        if (c === '$' && input[i + 1] === '(' && input[i + 2] === '(') {
+          const end = skipDoubleParenExpression(input, i + 1);
+          value += input.slice(i, end);
+          i = end;
+          continue;
+        }
+        if (c === '$' && input[i + 1] === '(') {
+          const sub = readCommandSubstitution(input, i, state.depth);
+          if (sub.matched) state.matched = true;
+          value += sub.raw;
+          i = sub.end;
+          continue;
+        }
+        if (c === '$' && input[i + 1] === '{') {
+          const param = skipParameterExpansion(input, i, state.depth);
+          if (param.matched) state.matched = true;
+          value += param.raw;
+          i = param.end;
+          continue;
+        }
+        if (c === '`') {
+          const bt = readBacktickSubstitution(input, i, state.depth);
+          if (bt.matched) state.matched = true;
+          value += bt.raw;
+          i = bt.end;
+          continue;
+        }
+        value += c;
+        i++;
+      }
+      if (!closed) state.malformed = true;
+      continue;
+    }
+    if (ch === '`') {
+      const bt = readBacktickSubstitution(input, i, state.depth);
+      if (bt.matched) state.matched = true;
+      value += bt.raw;
+      i = bt.end;
+      continue;
+    }
+    if (ch === '$') {
+      if (input[i + 1] === '(' && input[i + 2] === '(') {
+        const end = skipDoubleParenExpression(input, i + 1);
+        value += input.slice(i, end);
+        i = end;
+        continue;
+      }
+      if (input[i + 1] === '(') {
+        const sub = readCommandSubstitution(input, i, state.depth);
+        if (sub.matched) state.matched = true;
+        value += sub.raw;
+        i = sub.end;
+        continue;
+      }
+      if (input[i + 1] === '{') {
+        const param = skipParameterExpansion(input, i, state.depth);
+        if (param.matched) state.matched = true;
+        value += param.raw;
+        i = param.end;
+        continue;
+      }
+      let j = i + 1;
+      while (j < input.length && /[A-Za-z0-9_@*#?$!-]/.test(input[j]!)) {
+        j++;
+      }
+      value += input.slice(i, j);
+      i = j;
+      continue;
+    }
+    value += ch;
     i++;
   }
-  return delimiter ? { delimiter, end: i } : null;
+  return { end: i, value };
 }
 
 function skipHeredocBody(
   command: string,
   start: number,
-  heredoc: PendingShellHeredoc,
+  heredoc: ShellHeredoc,
 ): number | null {
   let lineStart = start;
   while (lineStart <= command.length) {
     const newlineIndex = command.indexOf('\n', lineStart);
     const lineEnd = newlineIndex === -1 ? command.length : newlineIndex;
     let line = command.slice(lineStart, lineEnd);
-    if (line.endsWith('\r')) line = line.slice(0, -1);
     if (heredoc.stripTabs) line = line.replace(/^\t+/, '');
     if (line === heredoc.delimiter) {
       return newlineIndex === -1 ? command.length : newlineIndex + 1;
@@ -257,149 +742,332 @@ function skipHeredocBody(
   return null;
 }
 
-function isShellCommentStart(command: string, index: number): boolean {
-  if (index === 0) return true;
-  const prev = command[index - 1];
-  return (
-    prev === ' ' ||
-    prev === '\t' ||
-    prev === '\n' ||
-    prev === ';' ||
-    prev === '&' ||
-    prev === '|' ||
-    prev === '(' ||
-    prev === ')'
-  );
-}
-
-function splitShellSegments(command: string): string[] | null {
-  const segments: string[] = [];
-  let start = 0;
-  let quote: '"' | "'" | null = null;
-  let pendingHeredocs: PendingShellHeredoc[] = [];
+function tokenizeShellInput(
+  input: string,
+  state: ShellLexerState,
+): ShellToken[] {
+  const tokens: ShellToken[] = [];
+  const pendingHeredocs: ShellHeredoc[] = [];
+  let heredocWait: ShellHeredocMode | null = null;
   let i = 0;
-  while (i < command.length) {
-    const ch = command[i]!;
-    if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < command.length) {
-        i += 2;
-        continue;
-      }
-      if (ch === quote) quote = null;
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
       i++;
-      continue;
-    }
-    if (ch === '\\' && i + 1 < command.length) {
-      i += 2;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      i++;
-      continue;
-    }
-    if (ch === '#' && isShellCommentStart(command, i)) {
-      while (i < command.length && command[i] !== '\n') i++;
-      continue;
-    }
-    if (ch === '<' && command[i + 1] === '<') {
-      if (command[i + 2] === '<') {
-        i += 3;
-        continue;
-      }
-      let j = i + 2;
-      let stripTabs = false;
-      if (command[j] === '-') {
-        stripTabs = true;
-        j++;
-      }
-      while (command[j] === ' ' || command[j] === '\t') j++;
-      const parsed = parseHeredocDelimiter(command, j);
-      if (!parsed) return null;
-      pendingHeredocs.push({ delimiter: parsed.delimiter, stripTabs });
-      i = parsed.end;
       continue;
     }
     if (ch === '\n') {
-      if (i > start) segments.push(command.slice(start, i));
-      start = i + 1;
+      tokens.push({ type: 'newline' });
       i++;
+      if (heredocWait !== null) {
+        state.malformed = true;
+        break;
+      }
       if (pendingHeredocs.length > 0) {
-        let cursor = start;
+        let cursor = i;
+        let complete = true;
         for (const heredoc of pendingHeredocs) {
-          const nextCursor = skipHeredocBody(command, cursor, heredoc);
-          if (nextCursor === null) return segments;
-          cursor = nextCursor;
+          const next = skipHeredocBody(input, cursor, heredoc);
+          if (next === null) {
+            complete = false;
+            break;
+          }
+          cursor = next;
         }
-        pendingHeredocs = [];
-        start = cursor;
+        pendingHeredocs.length = 0;
+        if (!complete) {
+          state.malformed = true;
+          i = input.length;
+          break;
+        }
         i = cursor;
       }
       continue;
     }
-    if (ch === ';' || ch === '&' || ch === '|') {
-      if (i > start) segments.push(command.slice(start, i));
-      start = i + 1;
+    if (ch === '#') {
+      while (i < input.length && input[i] !== '\n') i++;
+      continue;
+    }
+    if (heredocWait !== null) {
+      if (
+        ch === ';' ||
+        ch === '&' ||
+        ch === '|' ||
+        ch === '(' ||
+        ch === ')' ||
+        ch === '<' ||
+        ch === '>'
+      ) {
+        state.malformed = true;
+        break;
+      }
+    }
+    if (input.startsWith('((', i)) {
+      const end = skipDoubleParenExpression(input, i);
+      tokens.push({ type: 'word', value: input.slice(i, end) });
+      i = end;
+      continue;
+    }
+    const redirection = readRedirection(input, i);
+    if (redirection) {
+      const heredoc: ShellHeredocMode | undefined =
+        redirection.op === '<<'
+          ? 'plain'
+          : redirection.op === '<<-'
+            ? 'stripTabs'
+            : undefined;
+      tokens.push({
+        type: 'op',
+        value: redirection.op,
+        redir: true,
+        ...(heredoc ? { heredoc } : {}),
+      });
+      if (heredoc) heredocWait = heredoc;
+      i = redirection.end;
+      continue;
+    }
+    const control = readControlOperator(input, i);
+    if (control) {
+      if (heredocWait !== null) {
+        state.malformed = true;
+        break;
+      }
+      tokens.push({ type: 'op', value: control.op, redir: false });
+      i = control.end;
+      continue;
+    }
+    const word = readShellWord(input, i, state);
+    if (word.end === i) {
       i++;
       continue;
     }
-    i++;
+    i = word.end;
+    tokens.push({ type: 'word', value: word.value });
+    if (heredocWait !== null) {
+      pendingHeredocs.push({
+        delimiter: word.value,
+        stripTabs: heredocWait === 'stripTabs',
+      });
+      heredocWait = null;
+    }
+    if (state.malformed) break;
   }
-  if (start < command.length) segments.push(command.slice(start));
-  return segments;
+  if (heredocWait !== null || pendingHeredocs.length > 0) {
+    state.malformed = true;
+  }
+  return tokens;
 }
 
-function isAutofixPrCliCommand(command: string): boolean {
-  if (!command.includes('autofix-pr')) return false;
-  const segments = splitShellSegments(command);
-  if (segments === null) return false;
-  for (const rawSegment of segments) {
-    const trimmed = rawSegment.trim().replace(/^\(+\s*/, '');
-    if (!trimmed || !trimmed.includes('autofix-pr')) continue;
-    const tokens = tokenizeCommandHead(trimmed);
-    let idx = 0;
-    while (idx < tokens.length) {
-      const tok = tokens[idx]!;
-      if (tok === 'env' || ENV_ASSIGNMENT_RE.test(tok)) {
-        idx++;
-        continue;
-      }
-      break;
+function commandWordsInvokeAutofixPr(
+  words: readonly string[],
+  depth: number,
+): boolean {
+  let idx = 0;
+  while (idx < words.length) {
+    const current = words[idx]!;
+    if (SHELL_COMMAND_PREFIX_KEYWORDS.has(current)) {
+      idx++;
+      continue;
     }
-    const exeRaw = tokens[idx];
-    if (!exeRaw) continue;
-    const exeUnquoted = stripSurroundingQuotes(exeRaw);
-    const exeBase = pathBasenameLower(exeRaw);
-    if (
-      QWEN_BASENAMES.has(exeBase) ||
-      exeUnquoted.startsWith('${QWEN_CODE_CLI') ||
-      exeUnquoted === '$QWEN_CODE_CLI'
-    ) {
-      if (
-        tokens[idx + 1] === 'autofix-pr' &&
-        AUTOFIX_PR_SUBCOMMANDS.has(tokens[idx + 2] ?? '')
-      ) {
-        return true;
+    if (ENV_ASSIGNMENT_RE.test(current)) {
+      idx++;
+      continue;
+    }
+    const exeBase = pathBasenameLower(current);
+    if (exeBase === 'env') {
+      idx++;
+      while (idx < words.length) {
+        const word = words[idx]!;
+        if (word === '--') {
+          idx++;
+          break;
+        }
+        if (ENV_ASSIGNMENT_RE.test(word)) {
+          idx++;
+          continue;
+        }
+        if (word.startsWith('-')) {
+          idx++;
+          if (ENV_OPTIONS_WITH_VALUE.has(word) && idx < words.length) idx++;
+          continue;
+        }
+        break;
       }
       continue;
     }
+    if (exeBase === 'sudo') {
+      idx++;
+      while (idx < words.length) {
+        const word = words[idx]!;
+        if (word === '--') {
+          idx++;
+          break;
+        }
+        if (ENV_ASSIGNMENT_RE.test(word)) {
+          idx++;
+          continue;
+        }
+        if (word.startsWith('-')) {
+          idx++;
+          if (SUDO_OPTIONS_WITH_VALUE.has(word) && idx < words.length) idx++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (
+      exeBase === 'command' ||
+      exeBase === 'builtin' ||
+      exeBase === 'exec' ||
+      exeBase === 'nohup' ||
+      exeBase === 'time'
+    ) {
+      if (
+        exeBase === 'command' &&
+        (words[idx + 1] === '-v' || words[idx + 1] === '-V')
+      ) {
+        return false;
+      }
+      idx++;
+      while (idx < words.length && words[idx]!.startsWith('-')) idx++;
+      continue;
+    }
+    if (exeBase === 'nice') {
+      idx++;
+      while (idx < words.length && words[idx]!.startsWith('-')) {
+        if (
+          (words[idx] === '-n' || words[idx] === '--adjustment') &&
+          idx + 1 < words.length
+        ) {
+          idx += 2;
+          continue;
+        }
+        idx++;
+      }
+      continue;
+    }
+    if (exeBase === 'xargs') {
+      idx++;
+      while (idx < words.length && words[idx]!.startsWith('-')) {
+        if (
+          (words[idx] === '-I' ||
+            words[idx] === '-L' ||
+            words[idx] === '-n' ||
+            words[idx] === '-P') &&
+          idx + 1 < words.length
+        ) {
+          idx += 2;
+          continue;
+        }
+        idx++;
+      }
+      continue;
+    }
+    if (exeBase === 'eval') {
+      const rest = words.slice(idx + 1).join(' ');
+      return rest.length > 0 && isAutofixPrCliCommandInternal(rest, depth + 1);
+    }
+    if (SHELL_INTERPRETER_BASENAMES.has(exeBase)) {
+      for (let j = idx + 1; j < words.length; j++) {
+        const word = words[j]!;
+        if (word === '--') break;
+        if (!word.startsWith('-')) continue;
+        if (/^-[A-Za-z]*c[A-Za-z]*$/.test(word)) {
+          const script = words[j + 1];
+          return (
+            typeof script === 'string' &&
+            isAutofixPrCliCommandInternal(script, depth + 1)
+          );
+        }
+      }
+      return false;
+    }
+    if (
+      QWEN_BASENAMES.has(exeBase) ||
+      current.startsWith('${QWEN_CODE_CLI') ||
+      current === '$QWEN_CODE_CLI'
+    ) {
+      return (
+        words[idx + 1] === 'autofix-pr' &&
+        AUTOFIX_PR_SUBCOMMANDS.has(words[idx + 2] ?? '')
+      );
+    }
     if (NODE_BASENAMES.has(exeBase)) {
       let scriptIdx = idx + 1;
-      while (scriptIdx < tokens.length && tokens[scriptIdx]!.startsWith('-')) {
+      while (scriptIdx < words.length && words[scriptIdx]!.startsWith('-')) {
+        const flag = words[scriptIdx]!;
         scriptIdx++;
+        if (NODE_OPTIONS_WITH_VALUE.has(flag) && scriptIdx < words.length) {
+          scriptIdx++;
+        }
       }
-      const scriptToken = tokens[scriptIdx];
-      if (
-        scriptToken &&
-        NODE_SCRIPT_BASENAMES.has(pathBasenameLower(scriptToken)) &&
-        tokens[scriptIdx + 1] === 'autofix-pr' &&
-        AUTOFIX_PR_SUBCOMMANDS.has(tokens[scriptIdx + 2] ?? '')
-      ) {
-        return true;
-      }
+      const script = words[scriptIdx];
+      return Boolean(
+        script &&
+          NODE_SCRIPT_BASENAMES.has(pathBasenameLower(script)) &&
+          words[scriptIdx + 1] === 'autofix-pr' &&
+          AUTOFIX_PR_SUBCOMMANDS.has(words[scriptIdx + 2] ?? ''),
+      );
     }
+    return false;
   }
   return false;
+}
+
+function analyzeShellTokens(
+  tokens: readonly ShellToken[],
+  depth: number,
+): boolean {
+  let words: string[] = [];
+  let skipNextWord = false;
+  const flush = (): boolean => {
+    const matched =
+      words.length > 0 && commandWordsInvokeAutofixPr(words, depth);
+    words = [];
+    return matched;
+  };
+  for (const token of tokens) {
+    if (token.type === 'op') {
+      if (token.redir) {
+        skipNextWord = true;
+        continue;
+      }
+      if (flush()) return true;
+      skipNextWord = false;
+      continue;
+    }
+    if (token.type === 'newline') {
+      if (flush()) return true;
+      skipNextWord = false;
+      continue;
+    }
+    if (skipNextWord) {
+      skipNextWord = false;
+      continue;
+    }
+    words.push(token.value);
+  }
+  return flush();
+}
+
+function isAutofixPrCliCommandInternal(
+  command: string,
+  depth: number,
+): boolean {
+  if (depth > 16 || !command.includes('autofix-pr')) return false;
+  const normalized = normalizeShellInput(command);
+  const state: ShellLexerState = {
+    depth,
+    matched: false,
+    malformed: false,
+  };
+  const tokens = tokenizeShellInput(normalized, state);
+  return state.matched || analyzeShellTokens(tokens, depth);
+}
+
+function isAutofixPrCliCommand(command: string): boolean {
+  return isAutofixPrCliCommandInternal(command, 0);
 }
 
 function unwrapTool(tool: ACPToolCall): {
@@ -424,8 +1092,27 @@ function unwrapTool(tool: ACPToolCall): {
   };
 }
 
+function toolReachedExecution(tool: ACPToolCall): boolean {
+  if (tool.wasCancelled) return false;
+  const status = tool.status as string | undefined;
+  // Legacy persisted records may omit status; older projections only stored
+  // the call itself.
+  if (status === undefined) return true;
+  if (status === 'completed') return true;
+  if (status === 'failed') {
+    // Rejections and cancelled permission prompts never produce a result;
+    // a command that actually ran and exited non-zero carries output.
+    return (
+      tool.rawOutput !== undefined ||
+      tool.toolResult !== undefined ||
+      (tool.content?.length ?? 0) > 0
+    );
+  }
+  return false;
+}
+
 function toolInvokesAutofixPr(tool: ACPToolCall): boolean {
-  if (tool.status !== 'completed' || tool.wasCancelled) return false;
+  if (!toolReachedExecution(tool)) return false;
   const { toolName, args } = unwrapTool(tool);
   const name = toolName.toLowerCase();
   if (name === 'autofix_pr') return true;
@@ -440,7 +1127,7 @@ function toolInvokesAutofixPr(tool: ACPToolCall): boolean {
   }
   if (SHELL_TOOL_NAMES.has(name) || tool.kind === 'execute') {
     const cmd = args?.['command'] ?? args?.['cmd'];
-    if (typeof cmd === 'string') return isAutofixPrCliCommand(cmd);
+    if (typeof cmd === 'string' && isAutofixPrCliCommand(cmd)) return true;
     if (typeof tool.title === 'string' && isAutofixPrCliCommand(tool.title)) {
       return true;
     }
@@ -448,18 +1135,42 @@ function toolInvokesAutofixPr(tool: ACPToolCall): boolean {
   return false;
 }
 
-function messageUsesAutofixPr(message: Message): boolean {
+function userShellReachedExecution(message: Message): boolean {
+  if (message.role !== 'user_shell') return false;
+  const status = message.status as string | undefined;
+  // Legacy persisted shell blocks predate the status field; terminal
+  // execution statuses (including failure/timed-out) still ran the command.
+  return (
+    status === undefined ||
+    status === 'completed' ||
+    status === 'failed' ||
+    status === 'timed_out'
+  );
+}
+
+function computeMessageUsesAutofixPr(message: Message): boolean {
   if (message.role === 'user') {
     return AUTOFIX_PR_USER_CMD_RE.test(message.content);
   }
   if (message.role === 'user_shell') {
     return (
-      message.status === 'completed' && isAutofixPrCliCommand(message.command)
+      userShellReachedExecution(message) &&
+      isAutofixPrCliCommand(message.command)
     );
   }
   return (
     message.role === 'tool_group' && message.tools.some(toolInvokesAutofixPr)
   );
+}
+
+const messageGates = new WeakMap<Message, boolean>();
+
+function messageUsesAutofixPr(message: Message): boolean {
+  const cached = messageGates.get(message);
+  if (cached !== undefined) return cached;
+  const result = computeMessageUsesAutofixPr(message);
+  messageGates.set(message, result);
+  return result;
 }
 
 const sessionGates = new WeakMap<readonly Message[], boolean>();
@@ -484,61 +1195,63 @@ export function sessionUsesAutofixPr(messages: readonly Message[]): boolean {
   return result;
 }
 
-interface LineSpan {
-  start: number;
-  end: number;
-  text: string;
+interface MarkdownPoint {
+  offset?: number | null;
 }
 
-function splitLineSpans(content: string): LineSpan[] {
-  const spans: LineSpan[] = [];
-  let start = 0;
-  for (let i = 0; i < content.length; i++) {
-    if (content[i] === '\n') {
-      const end = i > start && content[i - 1] === '\r' ? i - 1 : i;
-      spans.push({ start, end, text: content.slice(start, end) });
-      start = i + 1;
-    }
-  }
-  spans.push({
-    start,
-    end: content.length,
-    text: content.slice(start),
-  });
-  return spans;
+interface MarkdownPosition {
+  start?: MarkdownPoint;
+  end?: MarkdownPoint;
 }
 
-/**
- * Counts `{` and `}` outside JSON strings on a single line. Valid JSON strings
- * cannot span lines (RFC 8259 forbids raw newlines inside strings), so an
- * unclosed quote on a line means this line cannot belong to a valid JSON block.
- */
-function jsonLineBraceCounts(
-  line: string,
-): { opens: number; closes: number } | null {
-  let opens = 0;
-  let closes = 0;
-  let inString = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
-    if (inString) {
-      if (ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      opens++;
-    } else if (ch === '}') {
-      closes++;
-    }
+interface MarkdownNode {
+  type: string;
+  lang?: string | null;
+  value?: string;
+  position?: MarkdownPosition;
+  children?: MarkdownNode[];
+}
+
+// Parse with the same remark syntax extensions the transcript renderer uses so
+// code fences, lists, math blocks, and raw HTML blocks line up with what is
+// actually displayed.
+const markdownParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(remarkMath)
+  .use(remarkCjkFriendly);
+
+function parseMarkdownTree(content: string): MarkdownNode | undefined {
+  try {
+    return markdownParser.parse(content) as unknown as MarkdownNode;
+  } catch {
+    return undefined;
   }
-  if (inString) return null;
-  return { opens, closes };
+}
+
+function findTrailingCodeNode(
+  container: MarkdownNode,
+): { code: MarkdownNode; cutOffset: number } | null {
+  const children = container.children;
+  if (!children?.length) return null;
+  const last = children[children.length - 1]!;
+  if (last.type === 'code') {
+    const codeStart = last.position?.start?.offset;
+    if (codeStart == null) return null;
+    if (container.type === 'listItem' && children.length === 1) {
+      const itemStart = container.position?.start?.offset;
+      return { code: last, cutOffset: itemStart ?? codeStart };
+    }
+    return { code: last, cutOffset: codeStart };
+  }
+  if (
+    last.type === 'list' ||
+    last.type === 'listItem' ||
+    last.type === 'blockquote'
+  ) {
+    return findTrailingCodeNode(last);
+  }
+  return null;
 }
 
 function parseAutofixAnswerJson(raw: string): boolean {
@@ -553,8 +1266,8 @@ function parseAutofixAnswerJson(raw: string): boolean {
 /**
  * Strips an accidentally leaked trailing `autofix-pr` subagent `## Answer` JSON
  * block from a main-session assistant reply while preserving preceding prose.
- * Never strips a pure-JSON reply with no preceding prose, mid-message examples,
- * or blocks inside unclosed/outer code fences.
+ * Uses the renderer's Markdown AST so fences nested in lists match what is
+ * displayed and raw HTML blocks are never truncated.
  */
 export function stripLeakedAutofixPrAnswerJson(content: string): string {
   const trimmedEnd = content.trimEnd();
@@ -563,113 +1276,60 @@ export function stripLeakedAutofixPrAnswerJson(content: string): string {
   if (lastChar !== '`' && lastChar !== '~' && lastChar !== '}') {
     return content;
   }
+  const tree = parseMarkdownTree(content);
+  if (!tree?.children?.length) return content;
+  const lastNode = tree.children[tree.children.length - 1]!;
 
-  const lines = splitLineSpans(content);
-  let openFence: {
-    char: '`' | '~';
-    len: number;
-    startOffset: number;
-    bodyStartOffset: number;
-    info: string;
-  } | null = null;
-  let lastClosedFence: {
-    startOffset: number;
-    bodyStartOffset: number;
-    bodyEndOffset: number;
-    endOffset: number;
-    info: string;
-  } | null = null;
-  let trailingTextAfterFence = false;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (openFence) {
-      const closeMatch = CLOSE_FENCE_RE.exec(line.text);
-      if (
-        closeMatch &&
-        closeMatch[1]![0] === openFence.char &&
-        closeMatch[1]!.length >= openFence.len
-      ) {
-        lastClosedFence = {
-          startOffset: openFence.startOffset,
-          bodyStartOffset: openFence.bodyStartOffset,
-          bodyEndOffset: line.start,
-          endOffset: line.end,
-          info: openFence.info,
-        };
-        openFence = null;
-        trailingTextAfterFence = false;
-      }
-      continue;
-    }
-    const openMatch = OPEN_FENCE_RE.exec(line.text);
-    if (openMatch) {
-      const fenceSeq = openMatch[1]!;
-      const infoRaw = openMatch[2] ?? '';
-      if (fenceSeq[0] === '~' || !infoRaw.includes('`')) {
-        const nextStart =
-          i + 1 < lines.length ? lines[i + 1]!.start : content.length;
-        openFence = {
-          char: fenceSeq[0] as '`' | '~',
-          len: fenceSeq.length,
-          startOffset: line.start,
-          bodyStartOffset: nextStart,
-          info: infoRaw.trim(),
-        };
-        continue;
-      }
-    }
-    if (line.text.trim().length > 0) {
-      trailingTextAfterFence = true;
-    }
+  const codeCandidate = findTrailingCodeNode(tree);
+  if (codeCandidate) {
+    const { code, cutOffset } = codeCandidate;
+    const lang = (code.lang ?? '').toLowerCase();
+    if (lang !== '' && lang !== 'json') return content;
+    const codeStart = code.position?.start?.offset ?? cutOffset;
+    const codeEnd = code.position?.end?.offset ?? content.length;
+    if (content.slice(codeEnd).trim().length > 0) return content;
+    const rawValue = (code.value ?? content.slice(codeStart, codeEnd)).trim();
+    if (!parseAutofixAnswerJson(rawValue)) return content;
+    const prefix = content.slice(0, cutOffset).trimEnd();
+    return prefix.length > 0 ? prefix : content;
   }
 
-  if (openFence !== null) return content;
-
-  // Case A: trailing closed fenced block (```json ... ``` / ``` ... ``` / ~~~json).
-  if (lastClosedFence !== null && !trailingTextAfterFence) {
-    const lang = lastClosedFence.info.split(/\s+/)[0]?.toLowerCase() ?? '';
-    if (lang === '' || lang === 'json') {
-      const body = content
-        .slice(lastClosedFence.bodyStartOffset, lastClosedFence.bodyEndOffset)
-        .trim();
-      if (parseAutofixAnswerJson(body)) {
-        const prefix = content.slice(0, lastClosedFence.startOffset).trimEnd();
-        if (prefix.length > 0) return prefix;
-      }
-    }
-    return content;
-  }
-
-  // Case B: trailing standalone bare JSON object paragraph after prose.
-  if (lastChar === '}') {
-    const minStartOffset = lastClosedFence ? lastClosedFence.endOffset : 0;
-    let lastNonEmptyIdx = lines.length - 1;
-    while (
-      lastNonEmptyIdx >= 0 &&
-      lines[lastNonEmptyIdx]!.text.trim().length === 0
-    ) {
-      lastNonEmptyIdx--;
-    }
-    let balance = 0;
-    for (let i = lastNonEmptyIdx; i >= 0; i--) {
-      const line = lines[i]!;
-      if (line.start < minStartOffset) break;
-      const counts = jsonLineBraceCounts(line.text);
-      if (counts === null) break;
-      balance += counts.closes - counts.opens;
-      if (balance < 0) break;
-      if (balance === 0) {
-        if (i === 0 || !LEADING_OPEN_BRACE_RE.test(line.text)) break;
-        const candidate = trimmedEnd.slice(line.start).trim();
-        if (parseAutofixAnswerJson(candidate)) {
-          const prefix = content.slice(0, line.start).trimEnd();
-          if (prefix.length > 0) return prefix;
-        }
-        break;
-      }
+  if (lastNode.type === 'paragraph') {
+    const start = lastNode.position?.start?.offset;
+    const end = lastNode.position?.end?.offset;
+    if (start == null || end == null) return content;
+    if (content.slice(end).trim().length > 0) return content;
+    const raw = content.slice(start, end).trim();
+    if (parseAutofixAnswerJson(raw)) {
+      const prefix = content.slice(0, start).trimEnd();
+      if (prefix.length > 0) return prefix;
     }
   }
-
   return content;
+}
+
+export interface AutofixAssistantDisplayMessage {
+  readonly content: string;
+  readonly isStreaming?: boolean;
+  readonly parentToolCallId?: string;
+  readonly agentMessage?: unknown;
+}
+
+/**
+ * Single display decision for assistant reply text across transcript bubbles,
+ * conversation search snippets, timeline snippets, and turn footers.
+ */
+export function displayAssistantContent(
+  message: AutofixAssistantDisplayMessage,
+  options: { stripAutofix: boolean; isResponding?: boolean },
+): string {
+  if (
+    !options.stripAutofix ||
+    message.parentToolCallId !== undefined ||
+    message.agentMessage !== undefined ||
+    !isStreamingSettled(message, options.isResponding ?? true)
+  ) {
+    return message.content;
+  }
+  return stripLeakedAutofixPrAnswerJson(message.content);
 }

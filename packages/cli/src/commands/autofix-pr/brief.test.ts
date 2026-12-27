@@ -342,4 +342,50 @@ describe('autofix-pr brief generator', () => {
       rmSync(linkRoot, { recursive: true, force: true });
     }
   });
+
+  it('clears in-place briefs under the checkout and refuses a symlinked .qwen directory', () => {
+    const input = makeInput(root);
+    const rootBrief = join(root, '.qwen', 'tmp', 'autofix-pr-12-brief.md');
+    mkdirSync(join(root, '.qwen', 'tmp'), { recursive: true });
+    writeFileSync(rootBrief, 'root brief');
+
+    const checkout = mkdtempSync(join(tmpdir(), 'autofix-brief-inplace-'));
+    try {
+      mkdirSync(join(checkout, '.qwen', 'tmp'), { recursive: true });
+      const checkoutBrief = join(
+        checkout,
+        '.qwen',
+        'tmp',
+        'autofix-pr-12-brief.md',
+      );
+      writeFileSync(checkoutBrief, 'checkout brief');
+      clearRoundBrief(root, {
+        ...input.state,
+        inPlace: true,
+        worktreePath: checkout,
+      });
+      expect(existsSync(checkoutBrief)).toBe(false);
+      expect(readFileSync(rootBrief, 'utf8')).toBe('root brief');
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+    }
+
+    const linkRoot = mkdtempSync(
+      join(tmpdir(), 'autofix-brief-clear-qwen-sym-'),
+    );
+    try {
+      const realQwen = join(linkRoot, 'real-qwen');
+      mkdirSync(join(realQwen, 'tmp'), { recursive: true });
+      const realBrief = join(realQwen, 'tmp', 'autofix-pr-12-brief.md');
+      writeFileSync(realBrief, 'keep through .qwen symlink');
+      symlinkSync(realQwen, join(linkRoot, '.qwen'));
+      clearRoundBrief(linkRoot, makeInput(linkRoot).state);
+      expect(readFileSync(realBrief, 'utf8')).toBe(
+        'keep through .qwen symlink',
+      );
+      expect(lstatSync(join(linkRoot, '.qwen')).isSymbolicLink()).toBe(true);
+    } finally {
+      rmSync(linkRoot, { recursive: true, force: true });
+    }
+  });
 });

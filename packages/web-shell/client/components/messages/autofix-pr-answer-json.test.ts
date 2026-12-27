@@ -39,6 +39,16 @@ describe('isAutofixPrAnswerPayload', () => {
         items: [],
       }),
     ).toBe(true);
+    const allOutcomes = ['fixed', 'declined', 'needs_human', 'rerun'].map(
+      (outcome, index) => ({
+        ref: `item-${index}`,
+        outcome,
+        note: `outcome ${outcome}`,
+      }),
+    );
+    expect(
+      isAutofixPrAnswerPayload({ ...VALID_ANSWER, items: allOutcomes }),
+    ).toBe(true);
   });
 
   it('rejects extra keys, invalid item outcomes, or wrong field types', () => {
@@ -63,6 +73,18 @@ describe('isAutofixPrAnswerPayload', () => {
     expect(
       isAutofixPrAnswerPayload({ ...VALID_ANSWER, verified: 'true' }),
     ).toBe(false);
+    expect(isAutofixPrAnswerPayload({ ...VALID_ANSWER, audit: 123 })).toBe(
+      false,
+    );
+    expect(isAutofixPrAnswerPayload({ ...VALID_ANSWER, realEnv: [] })).toBe(
+      false,
+    );
+    expect(isAutofixPrAnswerPayload({ ...VALID_ANSWER, commits: 'abc' })).toBe(
+      false,
+    );
+    expect(isAutofixPrAnswerPayload({ ...VALID_ANSWER, items: {} })).toBe(
+      false,
+    );
     expect(isAutofixPrAnswerPayload(null)).toBe(false);
     expect(isAutofixPrAnswerPayload([])).toBe(false);
   });
@@ -101,15 +123,72 @@ describe('stripLeakedAutofixPrAnswerJson', () => {
     expect(stripLeakedAutofixPrAnswerJson(pureBare)).toBe(pureBare);
   });
 
-  it('preserves mid-message JSON examples, non-json fences, outer fences, and arbitrary JSON', () => {
+  it('strips a trailing list-indented json fence inside a list item', () => {
+    const prose = 'Summary\n\n- item';
+    const content = `Summary\n\n- item\n    \`\`\`json\n    ${JSON.stringify(VALID_ANSWER)}\n    \`\`\``;
+    expect(stripLeakedAutofixPrAnswerJson(content)).toBe(prose);
+
+    const codeOnlyItem = 'Summary';
+    const onlyCode = `Summary\n\n- \`\`\`json\n  ${JSON.stringify(VALID_ANSWER)}\n  \`\`\``;
+    expect(stripLeakedAutofixPrAnswerJson(onlyCode)).toBe(codeOnlyItem);
+  });
+
+  it('treats an unclosed trailing json fence like the rendered code block', () => {
+    const unclosedFence = `In progress:\n\n\`\`\`json\n${JSON.stringify(VALID_ANSWER)}`;
+    expect(stripLeakedAutofixPrAnswerJson(unclosedFence)).toBe('In progress:');
+  });
+
+  it('strips bare JSON whose strings contain braces, escapes, and quotes', () => {
+    const answer = {
+      ...VALID_ANSWER,
+      items: [
+        {
+          ref: '1',
+          outcome: 'fixed',
+          note: 'Keeps {braces}, } closers, and "quotes" with \\ slashes',
+        },
+      ],
+    };
+    const content = `Summary\n\n${JSON.stringify(answer)}`;
+    expect(stripLeakedAutofixPrAnswerJson(content)).toBe('Summary');
+  });
+
+  it('preserves a trailing json block when payload guards fail', () => {
+    const invalidPayloads = [
+      { ...VALID_ANSWER, audit: 123 },
+      { ...VALID_ANSWER, realEnv: [] },
+      { ...VALID_ANSWER, commits: '95adfe12' },
+      {
+        ...VALID_ANSWER,
+        items: [{ ref: '1', outcome: 'fixed', note: 'x', extra: true }],
+      },
+      { ...VALID_ANSWER, verified: 'true' },
+    ];
+    for (const payload of invalidPayloads) {
+      const content = `Summary\n\n\`\`\`json\n${JSON.stringify(payload)}\n\`\`\``;
+      expect(stripLeakedAutofixPrAnswerJson(content)).toBe(content);
+    }
+  });
+
+  it('preserves mid-message JSON examples, non-json fences, outer fences, HTML blocks, and arbitrary JSON', () => {
     const midMessage = `Schema example:\n\n\`\`\`json\n${JSON.stringify(VALID_ANSWER)}\n\`\`\`\n\nNext section explains why.`;
     expect(stripLeakedAutofixPrAnswerJson(midMessage)).toBe(midMessage);
 
     const outerFence = `Doc snippet:\n\n\`\`\`\`markdown\n\`\`\`json\n${JSON.stringify(VALID_ANSWER)}\n\`\`\`\n\`\`\`\``;
     expect(stripLeakedAutofixPrAnswerJson(outerFence)).toBe(outerFence);
 
-    const unclosedFence = `In progress:\n\n\`\`\`json\n${JSON.stringify(VALID_ANSWER)}`;
-    expect(stripLeakedAutofixPrAnswerJson(unclosedFence)).toBe(unclosedFence);
+    // Discriminating outer-fence fixture: opener and closer differ, so a
+    // length-agnostic fence matcher closes too early and strips visible text.
+    const discriminatingOuterFence = `Doc snippet:\n\n\`\`\`\`markdown\n\`\`\`json\n${JSON.stringify(VALID_ANSWER)}\n\`\`\`\n`;
+    expect(stripLeakedAutofixPrAnswerJson(discriminatingOuterFence)).toBe(
+      discriminatingOuterFence,
+    );
+
+    const unclosedPre = `Prose\n\n<pre>\n\`\`\`json\n${JSON.stringify(VALID_ANSWER)}\n\`\`\``;
+    expect(stripLeakedAutofixPrAnswerJson(unclosedPre)).toBe(unclosedPre);
+
+    const trailingText = `Leaked.\n\n\`\`\`json\n${JSON.stringify(VALID_ANSWER)}\n\`\`\`\n\nSee \`qwen\``;
+    expect(stripLeakedAutofixPrAnswerJson(trailingText)).toBe(trailingText);
 
     const unrelatedJson = `Config:\n\n\`\`\`json\n{"status": "ok", "count": 3}\n\`\`\``;
     expect(stripLeakedAutofixPrAnswerJson(unrelatedJson)).toBe(unrelatedJson);
@@ -127,7 +206,7 @@ describe('sessionUsesAutofixPr', () => {
       role: 'user',
       get content() {
         reads++;
-        return 'Run\n/autofix-pr 42';
+        return 'Run\n/autofix-prx 42';
       },
     };
     const reply = { id: 'a', role: 'assistant' as const, content: 'Partial' };
@@ -152,6 +231,74 @@ describe('sessionUsesAutofixPr', () => {
       index: 0,
     });
     expect(sessionUsesAutofixPr(changed)).toBe(true);
+  });
+
+  it('re-scans when an append-tail delta adds an autofix-pr prompt', () => {
+    const previous: Message[] = [
+      { id: 'u', role: 'user', content: 'hello' },
+      { id: 'a', role: 'assistant', content: 'hi' },
+    ];
+    expect(sessionUsesAutofixPr(previous)).toBe(false);
+    const next: Message[] = [
+      ...previous,
+      { id: 'u2', role: 'user', content: '/autofix-pr 42' },
+    ];
+    recordMessageProjectionDelta(next, {
+      kind: 'append-tail',
+      previous,
+      appendedStartIndex: 2,
+    });
+    expect(sessionUsesAutofixPr(next)).toBe(true);
+  });
+
+  it("matches core's canonical /autofix-pr prompt trigger forms", () => {
+    const prompts = [
+      'Please execute `/autofix-pr status` now.',
+      'Written by Qwen Code, not by the agent: this agent was the background fix of `/autofix-pr` for o/r#7. Go on with its round now:\nafter-fix o/r#7 --task abc',
+      'Run\n/autofix-pr 42',
+    ];
+    for (const content of prompts) {
+      expect(sessionUsesAutofixPr([{ id: 'u', role: 'user', content }])).toBe(
+        true,
+      );
+    }
+  });
+
+  it('detects autofix-pr invocations across shell wrappers, quoting, and redirections', () => {
+    const commands = [
+      'qwen autofix-pr status 42',
+      'qwen \\\n autofix-pr status 42',
+      'qwen autofix-pr "status" 42',
+      "sh -c 'qwen autofix-pr round-begin 42'",
+      "bash -c 'qwen autofix-pr status 42'",
+      '/usr/bin/env qwen autofix-pr status 42',
+      'env -i qwen autofix-pr status 42',
+      'sudo qwen autofix-pr status 42',
+      '$(qwen autofix-pr status 42)',
+      '(qwen autofix-pr status)',
+      'echo $((1<<2))\nqwen autofix-pr status 42',
+      '2>&1 qwen autofix-pr status 42',
+      "echo $'it\\'s done' && qwen autofix-pr status 42",
+      'qwen autofix-pr status 42\necho <<',
+    ];
+    for (const command of commands) {
+      const messages: Message[] = [
+        {
+          id: '1',
+          role: 'tool_group',
+          timestamp: 0,
+          tools: [
+            {
+              callId: 'c1',
+              toolName: 'run_shell_command',
+              status: 'completed',
+              args: { command },
+            },
+          ],
+        },
+      ];
+      expect(sessionUsesAutofixPr(messages)).toBe(true);
+    }
   });
 
   it('detects /autofix-pr prompts, autofix_pr tool, skill call, and CLI invocations', () => {
@@ -266,6 +413,87 @@ describe('sessionUsesAutofixPr', () => {
       [
         {
           id: '1',
+          role: 'tool_group',
+          timestamp: 0,
+          tools: [
+            {
+              callId: 'c1',
+              toolName: 'run_shell_command',
+              status: 'completed',
+              args: {
+                command:
+                  'node packages/cli/dist/index.js autofix-pr snapshot 21372',
+              },
+            },
+          ],
+        },
+      ],
+      [
+        {
+          id: '1',
+          role: 'tool_group',
+          timestamp: 0,
+          tools: [
+            {
+              callId: 'c1',
+              toolName: 'run_shell_command',
+              status: 'completed',
+              args: {
+                command:
+                  'node --no-warnings dist/cli.js autofix-pr snapshot 21372',
+              },
+            },
+          ],
+        },
+      ],
+      [
+        {
+          id: '1',
+          role: 'tool_group',
+          timestamp: 0,
+          tools: [
+            {
+              callId: 'c1',
+              toolName: 'run_shell_command',
+              status: 'completed',
+              args: { command: 'FOO=1 qwen autofix-pr status 42' },
+            },
+          ],
+        },
+      ],
+      [
+        {
+          id: '1',
+          role: 'tool_group',
+          timestamp: 0,
+          tools: [
+            {
+              callId: 'c1',
+              toolName: 'run_shell_command',
+              status: 'completed',
+              args: { command: 'env BAR=2 qwen autofix-pr round-begin 42' },
+            },
+          ],
+        },
+      ],
+      [
+        {
+          id: '1',
+          role: 'tool_group',
+          timestamp: 0,
+          tools: [
+            {
+              callId: 'c1',
+              toolName: 'run_shell_command',
+              status: 'completed',
+              args: { command: '$QWEN_CODE_CLI autofix-pr status 42' },
+            },
+          ],
+        },
+      ],
+      [
+        {
+          id: '1',
           role: 'user_shell',
           command: 'qwen autofix-pr status 21372',
           output: '',
@@ -299,7 +527,7 @@ describe('sessionUsesAutofixPr', () => {
           tools: [
             {
               callId: 'c1',
-              toolName: 'execute_command',
+              toolName: 'execute',
               kind: 'execute',
               status: 'completed',
               title: 'qwen autofix-pr round-begin 21372 --task 47a2f24b2746',
@@ -381,6 +609,54 @@ describe('sessionUsesAutofixPr', () => {
       },
     ];
     expect(sessionUsesAutofixPr(messages)).toBe(false);
+  });
+
+  it('accepts legacy status-less and failed executed shell calls, but not rejected tools', () => {
+    const legacyShell: Message = {
+      id: 's1',
+      role: 'user_shell',
+      command: 'qwen autofix-pr status 42',
+      output: '',
+    };
+    expect(sessionUsesAutofixPr([legacyShell])).toBe(true);
+
+    const failedShell: Message = {
+      id: 's2',
+      role: 'user_shell',
+      command: 'qwen autofix-pr status 42',
+      output: 'fatal',
+      status: 'failed',
+    };
+    expect(sessionUsesAutofixPr([failedShell])).toBe(true);
+
+    const failedExecutedTool: Message = {
+      id: 't1',
+      role: 'tool_group',
+      tools: [
+        {
+          callId: 'c1',
+          toolName: 'run_shell_command',
+          status: 'failed',
+          rawOutput: { stdout: 'command failed' },
+          args: { command: 'qwen autofix-pr status 42' },
+        },
+      ],
+    };
+    expect(sessionUsesAutofixPr([failedExecutedTool])).toBe(true);
+
+    const rejectedPermissionTool: Message = {
+      id: 't2',
+      role: 'tool_group',
+      tools: [
+        {
+          callId: 'c2',
+          toolName: 'run_shell_command',
+          status: 'failed',
+          args: { command: 'qwen autofix-pr status 42' },
+        },
+      ],
+    };
+    expect(sessionUsesAutofixPr([rejectedPermissionTool])).toBe(false);
   });
 
   it('ignores heredoc bodies that only print an example autofix-pr command', () => {

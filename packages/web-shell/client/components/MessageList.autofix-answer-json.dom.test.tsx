@@ -49,7 +49,9 @@ vi.mock('../hooks/useMessageDeletion', () => ({
   useMessageDeletion: () => undefined,
 }));
 
-const { MessageList } = await import('./MessageList');
+const { MessageList, getSessionTimelineEntries } = await import(
+  './MessageList'
+);
 const { DaemonTranscriptViewport } = await import('./DaemonTranscriptViewport');
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -341,6 +343,87 @@ describe('MessageList autofix-pr Answer JSON settlement', () => {
     expect(container.textContent).not.toContain('"verified"');
   });
 
+  it('strips Answer JSON from session timeline details', () => {
+    const entries = getSessionTimelineEntries(
+      autofixSessionMessages({ isStreaming: false }),
+    );
+    const details = entries.map((entry) => entry.detail).join('\n');
+    expect(details).toContain('Summary');
+    expect(details).not.toContain('verified');
+  });
+
+  it('reads the viewport session gate from a history slice when live messages lack autofix-pr', () => {
+    page.history = [
+      { id: 'u-history', role: 'user', content: '/autofix-pr 42' },
+      { id: 'a-history', role: 'assistant', content: LEAKED_CONTENT },
+    ];
+    const liveOrdinary: Message[] = [
+      { id: 'u-live', role: 'user', content: 'Show report.' },
+      { id: 'a-live', role: 'assistant', content: 'Ordinary reply.' },
+    ];
+    const { container } = mountMessageList(liveOrdinary, {
+      viewport: true,
+      isResponding: false,
+      sessionKey: 's1',
+    });
+    expect(container.textContent).toContain('Summary');
+    expect(container.textContent).not.toContain('"verified"');
+  });
+
+  it('uses the live responsiveness fallback for history copy without a latched row', async () => {
+    page.history = [
+      { id: 'older', role: 'assistant', content: 'Earlier prose.' },
+    ];
+    const live = autofixSessionMessages({ isStreaming: false });
+    const ref = createRef<MessageListHandle>();
+    mountMessageList(live, {
+      viewport: true,
+      isResponding: false,
+      sessionKey: 's1',
+      ref,
+    });
+    expect(ref.current?.isMessageSettled?.('a1')).toBe(true);
+    const write = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage(live, '', write, {
+      isResponding: false,
+      isMessageSettled: (message) =>
+        ref.current?.isMessageSettled?.(message.id),
+    });
+    expect(write).toHaveBeenCalledWith('Summary');
+  });
+
+  it('caches per-message gates across fresh message array copies', () => {
+    let commandReads = 0;
+    const countedArgs = {
+      get command() {
+        commandReads++;
+        return 'git grep "qwen autofix-pr round-begin" packages/';
+      },
+    };
+    const messages: Message[] = [
+      { id: 'u', role: 'user', content: 'hello' },
+      {
+        id: 't1',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'c1',
+            toolName: 'run_shell_command',
+            status: 'completed',
+            args: countedArgs,
+          },
+        ],
+      },
+      { id: 'a', role: 'assistant', content: 'Reply' },
+    ];
+    const { render } = mountMessageList(messages);
+    expect(commandReads).toBeGreaterThan(0);
+    const readsAfterFirstRender = commandReads;
+    render([...messages]);
+    render([...messages]);
+    expect(commandReads).toBe(readsAfterFirstRender);
+  });
+
   it('keeps the live reply settled across history navigation without settling new streams', async () => {
     const ref = createRef<MessageListHandle>();
     const messages = autofixSessionMessages({ isStreaming: true });
@@ -353,7 +436,12 @@ describe('MessageList autofix-pr Answer JSON settlement', () => {
     expect(ref.current?.isMessageSettled?.('a1')).toBe(true);
 
     page.history = [
-      { id: 'older', role: 'assistant', content: 'Earlier ' + LEAKED_CONTENT },
+      {
+        id: 'older',
+        role: 'assistant',
+        content: 'Earlier ' + LEAKED_CONTENT,
+        isStreaming: true,
+      },
     ];
     render(live, responding);
     expect(container.textContent).toContain('Earlier Summary');
@@ -371,7 +459,9 @@ describe('MessageList autofix-pr Answer JSON settlement', () => {
     expect(container.textContent).not.toContain('"verified"');
     expect(ref.current?.isMessageSettled?.('a1')).toBe(true);
 
-    page.history = [{ id: 'a1', role: 'assistant', content: 'Unrelated' }];
+    page.history = [
+      { id: 'a1', role: 'assistant', content: 'Unrelated', isStreaming: true },
+    ];
     render(
       autofixSessionMessages({ isStreaming: true, content: 'New reply' }),
       responding,

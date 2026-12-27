@@ -35,7 +35,7 @@ import {
   type SessionContentGenerator,
 } from './messages/AssistantMessage';
 import { AssistantMessageRow } from './messages/AssistantMessageRow';
-import { stripLeakedAutofixPrAnswerJson } from './messages/autofix-pr-answer-json';
+import { displayAssistantContent } from './messages/autofix-pr-answer-json';
 import { SystemMessage } from './messages/SystemMessage';
 import { ToolGroup } from './messages/ToolGroup';
 import type { TurnOutputOpenRequest } from './artifacts/TurnOutputs';
@@ -277,13 +277,10 @@ export const MessageItem = memo(function MessageItem({
           />
         );
       case 'assistant': {
-        const assistantContent =
-          stripAutofixAnswerJson &&
-          !message.isStreaming &&
-          message.parentToolCallId === undefined &&
-          message.agentMessage === undefined
-            ? stripLeakedAutofixPrAnswerJson(message.content)
-            : message.content;
+        const assistantContent = displayAssistantContent(message, {
+          stripAutofix: stripAutofixAnswerJson,
+          isResponding: true,
+        });
         return (
           <AssistantMessageRow
             messageId={message.id}

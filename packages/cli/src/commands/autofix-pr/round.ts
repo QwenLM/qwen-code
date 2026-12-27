@@ -702,12 +702,16 @@ export async function runRoundBegin(
             ciLogs,
           }) ?? undefined;
       }
-      if (briefPath === undefined) {
-        clearRoundBrief(root, latestState);
-      }
     } catch {
       // The snapshot and CI logs are already persisted; an unwritable or
       // missing brief target leaves `briefPath` unset instead of failing the round.
+    }
+    if (briefPath === undefined) {
+      try {
+        clearRoundBrief(root, latestState);
+      } catch {
+        // Best-effort stale cleanup must not fail the round.
+      }
     }
   }
 
