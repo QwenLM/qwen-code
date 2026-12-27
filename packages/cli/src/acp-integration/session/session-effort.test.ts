@@ -607,10 +607,13 @@ describe('daemon session effort', () => {
       efforts = ['low'];
       return true;
     });
+    const setModelPreferences = vi.fn();
     Object.assign(mockConfig, {
       getContentGeneratorConfig: () => live,
       getModelsConfig: () => ({ getGenerationConfig: () => live }),
       usesWorkspaceModelPreferences: vi.fn().mockReturnValue(true),
+      hasWorkspaceModelReasoningPreference: vi.fn().mockReturnValue(true),
+      setModelPreferences,
       getModelPreferenceKey: vi.fn(() => 'openai/model-a'),
       applyReasoningOverrides,
       getResolvedModelConfig: vi.fn(() => ({
@@ -625,7 +628,11 @@ describe('daemon session effort', () => {
         },
       })),
     });
-    mockSettings.merged.model = {};
+    mockSettings.merged.model = {
+      preferences: {
+        'openai/model-a': { reasoning: { effort: 'low' } },
+      },
+    };
     await session.setSessionReasoningSelection('max');
     mockChatRecordingService.recordSessionModel.mockClear();
 
@@ -633,6 +640,10 @@ describe('daemon session effort', () => {
 
     expect(applyReasoningOverrides).toHaveBeenCalledOnce();
     expect(session.getSessionReasoningSelection()).toBeUndefined();
+    expect(setModelPreferences).toHaveBeenCalledWith(
+      { 'openai/model-a': { reasoning: { effort: 'low' } } },
+      'reasoning',
+    );
     expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith(
       expect.not.objectContaining({ reasoningEffort: 'max' }),
     );

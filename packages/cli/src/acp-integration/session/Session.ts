@@ -13104,7 +13104,10 @@ export class Session implements SessionContext {
       !policy.keepOff;
     if (hasSessionSelection && !supported && !appliesSessionDefault) {
       this.effortPersistence.selected = undefined;
-      if (hasWorkspacePreference) return;
+      if (hasWorkspacePreference) {
+        this.effortPersistence.applyWorkspacePreferences();
+        return;
+      }
       hasSessionSelection = false;
       selection = parseReasoningSelection(rawSelection);
       supported = policy.supports(selection);

@@ -165,22 +165,23 @@ export class SessionEffortPersistence {
     this.selection = undefined;
     this.restoreRequestFields();
     if (this.config.hasWorkspaceModelReasoningPreference?.()) {
-      const settingsPreferences = copyModelPreferences(
-        this.settings.merged.model?.preferences,
-      );
-      const preferences =
-        this.workspaceModelPreferences !== undefined &&
-        this.workspaceSettingsPreferences !== undefined &&
-        isDeepStrictEqual(
-          settingsPreferences,
-          this.workspaceSettingsPreferences,
-        )
-          ? this.workspaceModelPreferences
-          : settingsPreferences;
-      this.config.setModelPreferences(preferences, 'reasoning');
+      this.applyWorkspacePreferences();
     } else {
       this.reconcile(this.config.getModel(), { persist: false });
     }
+  }
+
+  applyWorkspacePreferences(): void {
+    const settingsPreferences = copyModelPreferences(
+      this.settings.merged.model?.preferences,
+    );
+    const preferences =
+      this.workspaceModelPreferences !== undefined &&
+      this.workspaceSettingsPreferences !== undefined &&
+      isDeepStrictEqual(settingsPreferences, this.workspaceSettingsPreferences)
+        ? this.workspaceModelPreferences
+        : settingsPreferences;
+    this.config.setModelPreferences(preferences, 'reasoning');
   }
 
   restore(value: unknown): void {
