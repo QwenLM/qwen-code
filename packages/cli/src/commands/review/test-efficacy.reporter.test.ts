@@ -8,7 +8,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
   mkdtempSync,
-  mkdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -29,6 +28,18 @@ const cases = [
     name: 'failed assertion',
     file: 'assertion.test.js',
     body: "import { it, expect } from 'vitest'; it('fails', () => expect(1).toBe(2));",
+    verdict: 'gated',
+  },
+  {
+    name: 'snapshot mismatch',
+    file: 'snapshot.test.js',
+    body: "import { it, expect } from 'vitest'; it('changed', () => expect(2).toMatchInlineSnapshot('1'));",
+    verdict: 'gated',
+  },
+  {
+    name: 'missing element',
+    file: 'missing-element.test.js',
+    body: "// @vitest-environment jsdom\nimport { it } from 'vitest'; import { screen } from '@testing-library/react'; it('missing', () => screen.getByText('missing text'));",
     verdict: 'gated',
   },
   {
@@ -108,12 +119,6 @@ describe('classifyProbeRun with real Vitest reporter output', () => {
     exitCode = run.status ?? -1;
     const parsed = JSON.parse(stdout) as { testResults: unknown[] };
     expect(parsed.testResults).toHaveLength(cases.length);
-    const evidenceDir = process.env['QWEN_PROBE_REPORT_DIR'];
-    if (evidenceDir) {
-      mkdirSync(evidenceDir, { recursive: true });
-      writeFileSync(join(evidenceDir, 'real-vitest.json'), stdout);
-      writeFileSync(join(evidenceDir, 'fixture-run.stderr'), run.stderr);
-    }
   }, 40_000);
 
   afterAll(() => {
@@ -136,6 +141,8 @@ describe('classifyProbeRun', () => {
   it.each([
     { failureMessages: undefined },
     { failureMessages: [] },
+    { failureMessages: ['Error: Snapshot store unavailable'] },
+    { failureMessages: ['Error: TestingLibraryElementError: missing'] },
     { failureMessages: ['Error: fixture setup failed'] },
     {
       failureMessages: ['Error: AssertionError: reported by a dependency'],
@@ -161,6 +168,36 @@ describe('classifyProbeRun', () => {
       expect(reasonOf(got)).toBe('non-assertion-failure');
     },
   );
+
+  it('bounds the first diagnostic line and reports the exit code', () => {
+    const got = only(
+      classifyProbeRun(
+        2,
+        json({
+          testResults: [
+            {
+              name: 'a.test.ts',
+              assertionResults: [
+                {
+                  status: 'failed',
+                  failureMessages: [
+                    `TypeError: setup ${'x'.repeat(320)}\nprivate stack`,
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+        ['a.test.ts'],
+      ),
+    );
+    expect(got.detail).toContain('test failed');
+    expect(got.detail).toContain('exit 2');
+    expect(got.detail).toContain('TypeError: setup');
+    expect(got.detail).not.toContain('x'.repeat(300));
+    expect(got.detail).not.toContain('private stack');
+    expect(got.detail).not.toContain('reverted');
+  });
 
   it('recognizes a Node assertion failure without counting a runtime error', () => {
     const got = only(
@@ -200,6 +237,7 @@ describe('classifyProbeRun', () => {
             {
               name: '/w/a.test.ts',
               status: 'failed',
+              message: 'Error: teardown failed\n    at afterAll',
               assertionResults: [{ status: 'passed' }],
             },
           ],
@@ -209,5 +247,8 @@ describe('classifyProbeRun', () => {
     );
     expect(got.verdict).toBe('inconclusive');
     expect(reasonOf(got)).toBe('non-assertion-failure');
+    expect(got.detail).toContain('suite failed');
+    expect(got.detail).toContain('Error: teardown failed');
+    expect(got.detail).not.toContain('at afterAll');
   });
 });

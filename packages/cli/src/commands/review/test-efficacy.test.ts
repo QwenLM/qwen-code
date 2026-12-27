@@ -2220,6 +2220,7 @@ describe('collocatedNotGreenDetail', () => {
       );
       expect(detail).toContain(phrase);
       expect(detail).toContain(alsoPhrase);
+      expect(detail).not.toContain('did not classify');
       // The runner falling over is not a compile error, and the message that
       // says so is the whole point of carrying the reason.
       if (reason === 'no-output') {

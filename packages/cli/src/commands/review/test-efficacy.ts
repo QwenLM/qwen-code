@@ -1161,6 +1161,12 @@ export function fitsAnotherMutantRun(
   return remainingMs >= estimatedRunMs;
 }
 
+function inconclusiveDetail(subject: string, perFile: ProbeResult[]): string {
+  const probe = perFile.find((entry) => entry.verdict === 'inconclusive');
+  const cause = probe ? ` — ${REASON_PHRASE[probe.reason]}` : '';
+  return `${subject} produced no clean verdict${cause}`;
+}
+
 interface VitestAssertion {
   status?: string;
   failureMessages?: string[];
@@ -1169,6 +1175,7 @@ interface VitestFileResult {
   /** Absolute path of the test file this result belongs to. */
   name?: string;
   status?: string;
+  message?: string;
   assertionResults?: VitestAssertion[];
 }
 interface VitestJson {
@@ -1259,8 +1266,13 @@ export function classifyProbeRun(
     const assertions = result?.assertionResults ?? [];
     const failed = assertions.filter((a) => a.status === 'failed');
     const assertionFailures = failed.filter((a) =>
-      a.failureMessages?.some((message) =>
-        /^AssertionError(?::| \[)/.test(message),
+      a.failureMessages?.some(
+        (message) =>
+          /^AssertionError(?::| \[)/.test(message) ||
+          /^Error: Snapshot `.+` mismatched(?:\r?\n|$)/.test(message) ||
+          /^TestingLibraryElementError: (?:Unable to find|Found multiple) /.test(
+            message,
+          ),
       ),
     ).length;
     const passed = assertions.filter((a) => a.status === 'passed').length;
@@ -1293,12 +1305,16 @@ export function classifyProbeRun(
       };
     }
     if (failed.length > 0 || result.status === 'failed') {
+      const message = failed[0]?.failureMessages?.[0] || result.message;
+      const why =
+        typeof message === 'string'
+          ? message.slice(0, 300).split(/[\r\n]/, 1)[0]
+          : '';
       return {
         file,
         verdict: 'inconclusive' as const,
         reason: 'non-assertion-failure' as const,
-        detail:
-          'suite or test failed without a confirmed assertion failure with the source reverted — not evidence either way',
+        detail: `${failed.length ? 'test' : 'suite'} failed without a confirmed assertion failure (exit ${exitCode})${why ? `: ${why}` : ''}`,
       };
     }
     if (passed === 0) {
@@ -2453,7 +2469,7 @@ export function runOneHunkProbe(
           ? 'the suite went red with this hunk reverted — a test covers this change'
           : verdict === 'survived'
             ? 'every affected test still PASSED with this hunk reverted — no test in this diff fails when the change is undone'
-            : 'the tree with this hunk reverted produced no clean verdict (likely a compile or import error) — not evidence either way';
+            : inconclusiveDetail('the tree with this hunk reverted', perFile);
       return { ...meta, verdict, detail };
     } finally {
       // Re-validate immediately before the restore WRITE: the suite the
@@ -2673,7 +2689,7 @@ export function runOneMutant(
                   ? 'when it is removed'
                   : 'when it changes'
               }`
-            : 'the mutated tree produced no clean verdict (likely a compile or import error) — not evidence either way';
+            : inconclusiveDetail('the mutated tree', perFile);
       return { ...mutant, verdict, detail };
     } finally {
       // Same re-validation as every other restore write: the suite just ran
@@ -3168,7 +3184,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
           // this branch, and "the mutants used the window" would be a false note.
           hunksSkippedForBaseline = hunkCandidates.length;
           noteMutants(
-            'mutants not run: no probe file was green in the unmutated baseline (every file was red or collected nothing), so a red mutant run would prove nothing',
+            'mutants not run: no probe file was green in the unmutated baseline, so a red mutant run would prove nothing',
           );
         } else {
           const estimatedRunMs = baseline.ms + RUN_ESTIMATE_MARGIN_MS;

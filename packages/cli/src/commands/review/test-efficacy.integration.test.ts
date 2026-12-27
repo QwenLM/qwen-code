@@ -132,7 +132,7 @@ function vitestScript(): string {
  * Swap the fake runner for one that reports every test file as FAILED. Used to
  * drive the unmutated baseline red, so the mutant phase must skip wholesale.
  */
-function installFailingVitest(): void {
+function installFailingVitest(message: string): void {
   writeFileSync(
     vitestScript(),
     `#!/usr/bin/env node
@@ -143,7 +143,7 @@ process.stdout.write(JSON.stringify({
   numFailedTests: files.length,
   testResults: files.map((f) => ({
     name: path.resolve(f),
-    assertionResults: [{ status: 'failed', failureMessages: ['AssertionError: expected probe to pass'] }],
+    assertionResults: [{ status: 'failed', failureMessages: [${JSON.stringify(message)}] }],
   })),
 }));
 `,
@@ -921,7 +921,11 @@ process.stdout.write(JSON.stringify({
     expect(existsSync(join(repo, 'wt-probe'))).toBe(false);
   });
 
-  it('skips the mutants wholesale when the unmutated baseline is not green', async () => {
+  const failures = [
+    'AssertionError: expected probe to pass',
+    'TypeError: setup failed',
+  ];
+  it.each(failures)('skips mutants on a failing baseline: %s', async (msg) => {
     // A mutant is only evidence against a suite that is green WITHOUT it: against
     // a baseline that already fails, every mutant would be "killed" by failures
     // it did not cause. So when no probe file is green in the unmutated run, the whole
@@ -960,7 +964,7 @@ process.stdout.write(JSON.stringify({
       }),
     );
     // The unmutated suite is NOT green: the fake runner reports a failure.
-    installFailingVitest();
+    installFailingVitest(msg);
 
     const stdoutChunks: string[] = [];
     const stdoutSpy = vi
@@ -984,6 +988,7 @@ process.stdout.write(JSON.stringify({
     expect(out.mutants.probed).toEqual([]);
     expect(out.mutants.skippedForBaseline).toBe(1);
     expect(out.mutants.note).toContain('no probe file was green');
+    expect(out.mutants.note).not.toContain('red or collected nothing');
     expect(
       (out.findings as Array<{ kind: string }>).some(
         (f) => f.kind === 'mutant-survived',
@@ -2544,6 +2549,33 @@ describe('per-hunk probes against real git', () => {
     expect(readFileSync(join(repo, 'src/newdir/added.ts'), 'utf8')).toBe(
       'export const fresh = 1;\n',
     );
+  });
+
+  it('keeps test errors distinct from collection failures for hunks and mutants', () => {
+    installFailingVitest('TypeError: setup failed');
+    const [first] = hunkPatches();
+    const probes = ['src/x.test.ts'];
+    const hunk = runOneHunkProbe(
+      repo,
+      {
+        file: FILE,
+        index: 0,
+        header: first.header,
+        startLine: first.startLine,
+        patch: first.patch,
+      },
+      probes,
+    );
+    const mutant = runOneMutant(
+      repo,
+      { file: FILE, line: 2, statement: 'line2_CHANGED;' },
+      probes,
+    );
+    for (const result of [hunk, mutant]) {
+      expect(result.verdict).toBe('inconclusive');
+      expect(result.detail).toContain('without a confirmed assertion failure');
+      expect(result.detail).not.toContain('compile or import error');
+    }
   });
 
   it('restores the file after the run, verdict notwithstanding', () => {
