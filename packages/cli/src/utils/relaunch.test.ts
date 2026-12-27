@@ -15,6 +15,7 @@ import {
   type MockInstance,
 } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { FatalSandboxError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   RELAUNCH_EXIT_CODE,
   UPDATE_COMPLETE_EXIT_CODE,
@@ -136,18 +137,33 @@ describe('relaunchOnExitCode', () => {
     expect(runner).toHaveBeenCalledTimes(1);
   });
 
-  it('should handle runner errors', async () => {
-    const error = new Error('Runner failed');
-    const runner = vi.fn().mockRejectedValue(error);
+  it.each([
+    [
+      new Error('Runner failed'),
+      'Fatal error: Failed to relaunch the CLI process.\nRunner failed\n',
+    ],
+    [
+      new FatalSandboxError('Sandbox image is missing'),
+      'Sandbox image is missing\n',
+    ],
+  ] as const)(
+    'reports %s and exits without retrying',
+    async (error, expected) => {
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      onTestFinished(() => {
+        stderr.mockRestore();
+      });
+      const runner = vi.fn().mockRejectedValue(error);
+      await expect(relaunchOnExitCode(runner)).rejects.toThrow(
+        'PROCESS_EXIT_CALLED',
+      );
 
-    await expect(relaunchOnExitCode(runner)).rejects.toThrow(
-      'PROCESS_EXIT_CALLED',
-    );
-
-    expect(runner).toHaveBeenCalledTimes(1);
-    expect(stdinResumeSpy).toHaveBeenCalled();
-    expect(processExitSpy).toHaveBeenCalledWith(1);
-  });
+      expect(stderr.mock.calls.map(([text]) => text).join('')).toBe(expected);
+      expect(runner).toHaveBeenCalledTimes(1);
+      expect(stdinResumeSpy).toHaveBeenCalled();
+      expect(processExitSpy).toHaveBeenCalledWith(1);
+    },
+  );
 });
 
 describe('relaunchAppInChildProcess', () => {

@@ -479,6 +479,85 @@ describe('start_sandbox', () => {
     },
   );
 
+  describe('missing sandbox images', () => {
+    const repository = 'ghcr.io/qwenlm/qwen-code';
+    const release = `${repository}:0.22.0`;
+
+    function pull(
+      image: string,
+      stderr: readonly string[],
+      code: number | null = 1,
+    ) {
+      vi.stubEnv('BUILD_SANDBOX', '');
+      vi.spyOn(fs, 'realpathSync').mockImplementation((p) => String(p));
+      const inspect = () => {
+        const child = new EventEmitter();
+        queueMicrotask(() => child.emit('close', 1));
+        return child;
+      };
+      spawnMock.mockImplementationOnce(inspect).mockImplementationOnce(() => {
+        const child = Object.assign(new EventEmitter(), {
+          stderr: new EventEmitter(),
+        });
+        queueMicrotask(() => {
+          for (const chunk of stderr)
+            child.stderr.emit('data', Buffer.from(chunk));
+          child.emit('close', code);
+        });
+        return child;
+      });
+      if (code === 0) spawnMock.mockImplementationOnce(inspect);
+      return start_sandbox({ command: 'docker', image }, []);
+    }
+
+    it.each([
+      ['0.22.0', ['Error response from daemon: manifest unk', 'nown\n']],
+      ['0.22.0-rc.1', ['reading manifest 0.22.0-rc.1: MANIFEST_UNKNOWN']],
+      ['0.32.0', ['\x1b[31mmanifest unknown: manifest unknown\x1b[0m\r\n']],
+    ] as const)(
+      'points maintainers to the release workflow for %s',
+      async (version, chunks) => {
+        const image = `${repository}:${version}`;
+        const result = pull(image, chunks);
+        await expect(result).rejects.toBeInstanceOf(FatalSandboxError);
+        for (const detail of [
+          image,
+          'build-and-publish-image.yml',
+          `v${version}`,
+          `version=${version}`,
+          'publish=true',
+        ]) {
+          await expect(result).rejects.toThrow(detail);
+        }
+        expect(spawnMock).toHaveBeenLastCalledWith('docker', ['pull', image], {
+          stdio: 'pipe',
+        });
+      },
+    );
+
+    it.each([
+      ['registry.example.com/qwenlm/qwen-code:0.22.0', 'manifest unknown', 1],
+      [`${repository}:latest`, 'manifest unknown', 1],
+      [`${release}@sha256:${'a'.repeat(64)}`, 'manifest unknown', 1],
+      [release, 'unauthorized: authentication required', 1],
+      [release, 'denied: access forbidden\nmanifest unknown', 1],
+      [release, 'dial tcp: i/o timeout', 1],
+      [release, 'manifest unknown\nconnection reset by peer', 1],
+      [release, 'manifest unknown\nfailed to fetch anonymous token', 1],
+      [release, 'no matching manifest for linux/arm64', 1],
+      [release, 'HTTP 403: manifest unknown', 1],
+      [release, 'manifest unknown', null],
+      [release, 'manifest unknown', 0],
+    ] as const)(
+      'keeps general advice for %s (%s, exit %s)',
+      async (image, message, code) => {
+        const result = pull(image, [message], code);
+        await expect(result).rejects.toThrow('network connection');
+        await expect(result).rejects.not.toThrow('publish=true');
+      },
+    );
+  });
+
   it('checks image presence with an offline inspect that sees digest references', async () => {
     vi.stubEnv('SANDBOX_SET_UID_GID', 'false');
     vi.spyOn(fs, 'existsSync').mockReturnValue(true);

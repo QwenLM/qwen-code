@@ -13,7 +13,8 @@ import {
   getUserSettingsDir,
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/settings.js';
-import { promisify } from 'node:util';
+import { promisify, stripVTControlCharacters } from 'node:util';
+import { valid } from 'semver';
 import type {
   Config,
   SandboxConfig,
@@ -1139,9 +1140,36 @@ async function imageExists(sandbox: string, image: string): Promise<boolean> {
   });
 }
 
+function missingReleaseImageError(
+  image: string,
+  stderr: string,
+): FatalSandboxError | undefined {
+  const prefix = 'ghcr.io/qwenlm/qwen-code:';
+  if (!image.startsWith(prefix)) return undefined;
+  const version = image.slice(prefix.length);
+  if (valid(version) !== version) return undefined;
+
+  // A missing platform, an inaccessible registry, or a failed local inspect
+  // says nothing about whether the release was published.
+  const diagnostic = stripVTControlCharacters(stderr).trim();
+  if (
+    !/\bmanifest[ _]unknown\.?$/i.test(diagnostic) ||
+    /\b(?:unauthorized|forbidden|denied|authentication|timeout|timed out|connection|tls|proxy|401|403|429)\b/i.test(
+      diagnostic,
+    )
+  ) {
+    return undefined;
+  }
+  return new FatalSandboxError(
+    `GHCR reports no manifest for sandbox image '${image}'. ` +
+      `Maintainers can rerun build-and-publish-image.yml for v${version} ` +
+      `or dispatch it from that tag with version=${version} and publish=true.`,
+  );
+}
+
 async function pullImage(sandbox: string, image: string): Promise<boolean> {
   writeStderrLine(`Attempting to pull image ${image} using ${sandbox}...`);
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const args = ['pull', image];
     const pullProcess = spawn(sandbox, args, { stdio: 'pipe' });
 
@@ -1173,11 +1201,16 @@ async function pullImage(sandbox: string, image: string): Promise<boolean> {
         writeStderrLine(
           `Failed to pull image ${image}. '${sandbox} pull ${image}' exited with code ${code}.`,
         );
-        if (stderrData.trim()) {
-          // Details already printed by the stderr listener above
-        }
         cleanup();
-        resolve(false);
+        const error =
+          code === null
+            ? undefined
+            : missingReleaseImageError(image, stderrData);
+        if (error) {
+          reject(error);
+        } else {
+          resolve(false);
+        }
       }
     };
 

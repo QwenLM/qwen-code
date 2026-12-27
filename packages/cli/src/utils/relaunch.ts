@@ -6,6 +6,7 @@
 
 import { spawn } from 'node:child_process';
 import { isatty } from 'node:tty';
+import { FatalSandboxError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   cliInvocationArgs,
@@ -64,7 +65,9 @@ export async function relaunchOnExitCode(
       }
     } catch (error) {
       process.stdin.resume();
-      writeStderrLine('Fatal error: Failed to relaunch the CLI process.');
+      if (!(error instanceof FatalSandboxError)) {
+        writeStderrLine('Fatal error: Failed to relaunch the CLI process.');
+      }
       writeStderrLine(error instanceof Error ? error.message : String(error));
       process.exit(1);
     }
