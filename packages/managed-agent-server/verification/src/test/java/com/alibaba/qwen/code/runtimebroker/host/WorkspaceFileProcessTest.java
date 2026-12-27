@@ -244,6 +244,78 @@ class WorkspaceFileProcessTest {
         }
     }
 
+    @Test
+    void listIdentityNeedsDedicatedCapabilityAndOnlyDispatchesTheCredentialFreeProbe() throws Exception {
+        String node = nodePath();
+        Path entry = temp.resolve("cli.js");
+        Path worker = temp.resolve("managed-workspace-github-identity.mjs");
+        var request = Map.<String, Object>of("protocolVersion", 1, "operation", "probe", "nodeId", "local-files",
+                "stateDirectory", "/state", "root", "/workspace", "allowedRoots", List.of("/workspace"),
+                "localRootIdentity", Map.of("device", "1", "inode", "2"), "cwdRelative", ".",
+                "github", Map.of("protocolVersion", 1, "operation", "listIdentity"));
+        String help = "console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceGitHub:1}}))";
+        Files.writeString(entry, help);
+        Files.writeString(worker, """
+                import fs from 'node:fs';
+                const input=JSON.parse(fs.readFileSync(0,'utf8'));
+                fs.appendFileSync(new URL('./called',import.meta.url),input.github.operation);
+                if (process.env.GITHUB_TOKEN || process.env.GH_TOKEN) process.exit(1);
+                console.log(JSON.stringify({protocolVersion:1,ok:true,result:{github:{protocolVersion:1,kind:'ok',key:'a'.repeat(64)}}}));
+                """);
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
+                .isInstanceOf(RuntimeBrokerException.class);
+        Files.writeString(entry, help.replace("workspaceGitHub", "workspaceGitHubListIdentity"));
+        var invalid = new java.util.HashMap<>(request);
+        invalid.put("github", Map.of("protocolVersion", 1, "operation", "listIdentity", "auth", Map.of()));
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), invalid))
+                .isInstanceOf(RuntimeBrokerException.class);
+        assertThat(temp.resolve("called")).doesNotExist();
+        assertThat(WorkspaceFileProcess.github(node, entry.toString(), request).get("github"))
+                .isEqualTo(Map.of("protocolVersion", 1, "kind", "ok", "key", "a".repeat(64)));
+        assertThat(Files.readString(temp.resolve("called"))).isEqualTo("listIdentity");
+        Files.writeString(worker, "console.log(JSON.stringify({protocolVersion:1,ok:true,result:{github:{}}}))");
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
+                .isInstanceOf(RuntimeBrokerException.class);
+        Files.delete(worker);
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
+                .isInstanceOf(RuntimeBrokerException.class);
+    }
+
+    @Test
+    void gitIdentityUsesTheSameGitHomeAndPathAsLiveRequests() {
+        var command = List.of(nodePath(), "-p", "JSON.stringify([process.env.HOME, process.env.PATH])");
+        byte[] input = {'\n'};
+        var live = HostCommandRunner.run(command, input, Duration.ofSeconds(5));
+        var identity = HostCommandRunner.runGitIdentity(command, input);
+        assertThat(live.exitCode()).isZero();
+        assertThat(identity.exitCode()).isZero();
+        assertThat(identity.stdout()).isEqualTo(live.stdout());
+    }
+
+    @Test
+    void gitIdentityTimeoutStopsWorkerAndBothGitProcesses() throws Exception {
+        Path git = Files.writeString(temp.resolve("git.cjs"), "setTimeout(() => {}, 30000)");
+        Path worker = Files.writeString(temp.resolve("worker.cjs"), """
+                const {spawn} = require('node:child_process');
+                const git = () => spawn(process.execPath, [process.argv[2]]).pid;
+                require('node:fs').writeFileSync(process.argv[3], [process.pid, git(), git()].join('\\n'));
+                """);
+        Path pids = temp.resolve("pids");
+        var command = List.of(nodePath(), worker.toString(), git.toString(), pids.toString());
+        assertThatThrownBy(() -> HostCommandRunner.runGitIdentity(command, new byte[0]))
+                .isInstanceOf(RuntimeBrokerException.class);
+        var processes = Files.readAllLines(pids).stream().map(Long::parseLong)
+                .flatMap(pid -> ProcessHandle.of(pid).stream()).toList();
+        try {
+            for (int i = 0; i < 50 && processes.stream().anyMatch(ProcessHandle::isAlive); i++) {
+                Thread.sleep(20);
+            }
+            assertThat(processes).filteredOn(ProcessHandle::isAlive).isEmpty();
+        } finally {
+            processes.forEach(ProcessHandle::destroyForcibly);
+        }
+    }
+
     private static String nodePath() {
         var result = HostCommandRunner.run(List.of(System.getProperty("node.executable", "node"),
                 "-p", "process.execPath"), new byte[]{'\n'}, Duration.ofSeconds(5));

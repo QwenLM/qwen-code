@@ -47,6 +47,15 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
         if (input.length > 65536) {
             throw unsupported();
         }
+        if (request.get("github") instanceof Map<?, ?> github && "listIdentity".equals(github.get("operation"))) {
+            if (request.size() != 9 || !request.keySet().equals(java.util.Set.of("protocolVersion", "nodeId", "operation",
+                    "root", "allowedRoots", "cwdRelative", "localRootIdentity", "stateDirectory", "github"))
+                    || github.size() != 2 || !Long.valueOf(1).equals(BrokerValues.exactLong(github.get("protocolVersion")))) {
+                throw unsupported();
+            }
+            requireLocalCapability(node, entry, "workspaceGitHubListIdentity");
+            return listIdentity(node, entry, input);
+        }
         requireLocalGitHubCapability(node, entry);
         var exchange = HostCommandRunner.run(
                 List.of(node, entry, "managed-runtime-bootstrap"),
@@ -69,6 +78,31 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
         }
         throw new RuntimeBrokerException(409, "workspace_github_unavailable",
                 "Workspace GitHub operation is unavailable.", false);
+    }
+
+    private static Map<String, Object> listIdentity(String node, String entry, byte[] input) {
+        try {
+            Path worker = Path.of(entry).toRealPath().resolveSibling("managed-workspace-github-identity.mjs");
+            if (!Files.isRegularFile(worker, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw unsupported();
+            }
+            var exchange = HostCommandRunner.runGitIdentity(List.of(node, worker.toString()), input);
+            if (exchange.exitCode() == 0 && exchange.stdout().length <= 65536) {
+                var envelope = JsonCodec.parseObject(exchange.stdout(), "Workspace GitHub identity");
+                if (envelope.size() == 3 && Boolean.TRUE.equals(envelope.get("ok"))
+                        && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
+                        && envelope.get("result") instanceof Map<?, ?> result && result.size() == 1
+                        && result.get("github") instanceof Map<?, ?> github && github.size() == 3
+                        && Long.valueOf(1).equals(BrokerValues.exactLong(github.get("protocolVersion")))
+                        && "ok".equals(github.get("kind")) && github.get("key") instanceof String key
+                        && key.matches("[0-9a-f]{64}")) {
+                    return Map.of("github", github);
+                }
+            }
+        } catch (IOException | IllegalArgumentException failure) {
+            throw unsupported();
+        }
+        throw unsupported();
     }
 
     public static void requireGitHubCapability(HostCommandRunner.Result help) {

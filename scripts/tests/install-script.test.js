@@ -791,6 +791,7 @@ describe('standalone release packaging', () => {
     );
     expect(requiredBlock).not.toBeNull();
     for (const asset of [
+      'managed-workspace-github-identity.mjs',
       'sandboxBwrapRelay.js',
       'sandboxLandlockRelay.js',
       'sandboxFileWorker.js',
@@ -5731,6 +5732,10 @@ function ensureMinimalDist({
   writeFileSync(path.join(distPath, 'cli.js'), 'console.log("qwen");\n');
   writeFileSync(path.join(distPath, 'codeModeHost.js'), 'export {};\n');
   writeFileSync(path.join(distPath, 'mod-worker.js'), 'export {};\n');
+  writeFileSync(
+    path.join(distPath, 'managed-workspace-github-identity.mjs'),
+    'export {};\n',
+  );
   writeFileSync(path.join(distPath, 'sandboxBwrapRelay.js'), 'export {};\n');
   writeFileSync(path.join(distPath, 'sandboxLandlockRelay.js'), 'export {};\n');
   writeFileSync(path.join(distPath, 'sandboxFileWorker.js'), 'export {};\n');
