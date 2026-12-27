@@ -635,75 +635,167 @@ fn show_start_daemon_item(status: &TrayDaemonStatus) -> bool {
     matches!(status, TrayDaemonStatus::Stopped { .. })
 }
 
-fn build_tray_menu(
-    app: &AppHandle,
-    snapshot: &TraySnapshot,
-) -> Result<(Menu<Wry>, HashMap<String, TraySessionTarget>), String> {
-    let mut targets = HashMap::new();
-    let mut builder = MenuBuilder::new(app);
+#[derive(Debug, PartialEq, Eq)]
+struct TraySessionMenuEntry {
+    id: String,
+    label: String,
+    target: TraySessionTarget,
+}
 
-    let status_item = MenuItemBuilder::with_id(
-        "tray:status",
-        escape_menu_label(&format_status_header(&snapshot.status)),
-    )
-    .enabled(false)
-    .build(app)
-    .map_err(|error| format!("Failed to build status menu item: {error}"))?;
-    builder = builder.item(&status_item);
+#[derive(Debug, PartialEq, Eq)]
+struct TrayActiveMenuPlan {
+    header: String,
+    sessions: Vec<TraySessionMenuEntry>,
+    overflow: Option<String>,
+}
 
-    if let TrayDaemonStatus::Stopped { error: Some(err) } = &snapshot.status {
-        let error_item = MenuItemBuilder::with_id(
-            "tray:status-error",
-            escape_menu_label(&truncate_chars(err, MAX_ERROR_LABEL_CHARS)),
-        )
-        .enabled(false)
-        .build(app)
-        .map_err(|error| format!("Failed to build error menu item: {error}"))?;
-        builder = builder.item(&error_item);
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayDaemonMenuAction {
+    Start,
+    RestartAndStop,
+}
 
-    if show_active_section(snapshot) {
+#[derive(Debug, PartialEq, Eq)]
+enum TrayUpdateMenuPlan {
+    Checking,
+    Install(String),
+    Check,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TrayMenuPlan {
+    status_label: String,
+    error_label: Option<String>,
+    active: Option<TrayActiveMenuPlan>,
+    recent: Vec<TraySessionMenuEntry>,
+    new_session_enabled: bool,
+    daemon_action: TrayDaemonMenuAction,
+    update: TrayUpdateMenuPlan,
+}
+
+fn tray_menu_plan(snapshot: &TraySnapshot) -> TrayMenuPlan {
+    let error_label = match &snapshot.status {
+        TrayDaemonStatus::Stopped { error: Some(err) } => Some(escape_menu_label(&truncate_chars(
+            err,
+            MAX_ERROR_LABEL_CHARS,
+        ))),
+        _ => None,
+    };
+    let active = if show_active_section(snapshot) {
         let active_total = match snapshot.status {
             TrayDaemonStatus::RunningActive { active_count }
             | TrayDaemonStatus::RunningUnknown { active_count } => active_count,
             _ => snapshot.active_sessions.len(),
         };
+        let sessions = snapshot
+            .active_sessions
+            .iter()
+            .map(|item| {
+                let (id, target) = session_menu_target(MENU_SESSION_ACTIVE_PREFIX, item);
+                TraySessionMenuEntry {
+                    id,
+                    label: escape_menu_label(&format_session_menu_label(item)),
+                    target,
+                }
+            })
+            .collect();
+        let overflow = (snapshot.overflow_active_count > 0)
+            .then(|| format!("… and {} more active", snapshot.overflow_active_count));
+        Some(TrayActiveMenuPlan {
+            header: format!("Active Tasks ({active_total})"),
+            sessions,
+            overflow,
+        })
+    } else {
+        None
+    };
+    let recent = snapshot
+        .recent_sessions
+        .iter()
+        .map(|item| {
+            let (id, target) = session_menu_target(MENU_SESSION_RECENT_PREFIX, item);
+            TraySessionMenuEntry {
+                id,
+                label: escape_menu_label(&format_session_menu_label(item)),
+                target,
+            }
+        })
+        .collect();
+    let update = if snapshot.update_checking {
+        TrayUpdateMenuPlan::Checking
+    } else if let Some(version) = snapshot.available_update.as_deref() {
+        TrayUpdateMenuPlan::Install(escape_menu_label(&format!(
+            "Restart and Update to v{version}…"
+        )))
+    } else {
+        TrayUpdateMenuPlan::Check
+    };
+    TrayMenuPlan {
+        status_label: escape_menu_label(&format_status_header(&snapshot.status)),
+        error_label,
+        active,
+        recent,
+        new_session_enabled: show_new_session_item(&snapshot.status),
+        daemon_action: if show_start_daemon_item(&snapshot.status) {
+            TrayDaemonMenuAction::Start
+        } else {
+            TrayDaemonMenuAction::RestartAndStop
+        },
+        update,
+    }
+}
+
+fn build_tray_menu(
+    app: &AppHandle,
+    snapshot: &TraySnapshot,
+) -> Result<(Menu<Wry>, HashMap<String, TraySessionTarget>), String> {
+    let plan = tray_menu_plan(snapshot);
+    let mut targets = HashMap::new();
+    let mut builder = MenuBuilder::new(app);
+
+    let status_item = MenuItemBuilder::with_id("tray:status", plan.status_label)
+        .enabled(false)
+        .build(app)
+        .map_err(|error| format!("Failed to build status menu item: {error}"))?;
+    builder = builder.item(&status_item);
+
+    if let Some(error_label) = plan.error_label {
+        let error_item = MenuItemBuilder::with_id("tray:status-error", error_label)
+            .enabled(false)
+            .build(app)
+            .map_err(|error| format!("Failed to build error menu item: {error}"))?;
+        builder = builder.item(&error_item);
+    }
+
+    if let Some(active) = plan.active {
         builder = builder.item(
             &PredefinedMenuItem::separator(app)
                 .map_err(|error| format!("Failed to build separator: {error}"))?,
         );
-        let section = MenuItemBuilder::with_id(
-            "tray:section:active",
-            format!("Active Tasks ({active_total})"),
-        )
-        .enabled(false)
-        .build(app)
-        .map_err(|error| format!("Failed to build active header: {error}"))?;
+        let section = MenuItemBuilder::with_id("tray:section:active", active.header)
+            .enabled(false)
+            .build(app)
+            .map_err(|error| format!("Failed to build active header: {error}"))?;
         builder = builder.item(&section);
 
-        for item in &snapshot.active_sessions {
-            let (id, target) = session_menu_target(MENU_SESSION_ACTIVE_PREFIX, item);
-            targets.insert(id.clone(), target);
-            let menu_item =
-                MenuItemBuilder::with_id(&id, escape_menu_label(&format_session_menu_label(item)))
-                    .build(app)
-                    .map_err(|error| format!("Failed to build active session item: {error}"))?;
+        for entry in active.sessions {
+            targets.insert(entry.id.clone(), entry.target);
+            let menu_item = MenuItemBuilder::with_id(&entry.id, entry.label)
+                .build(app)
+                .map_err(|error| format!("Failed to build active session item: {error}"))?;
             builder = builder.item(&menu_item);
         }
 
-        if snapshot.overflow_active_count > 0 {
-            let more = MenuItemBuilder::with_id(
-                "tray:active-overflow",
-                format!("… and {} more active", snapshot.overflow_active_count),
-            )
-            .enabled(false)
-            .build(app)
-            .map_err(|error| format!("Failed to build overflow item: {error}"))?;
+        if let Some(overflow) = active.overflow {
+            let more = MenuItemBuilder::with_id("tray:active-overflow", overflow)
+                .enabled(false)
+                .build(app)
+                .map_err(|error| format!("Failed to build overflow item: {error}"))?;
             builder = builder.item(&more);
         }
     }
 
-    if !snapshot.recent_sessions.is_empty() {
+    if !plan.recent.is_empty() {
         builder = builder.item(
             &PredefinedMenuItem::separator(app)
                 .map_err(|error| format!("Failed to build separator: {error}"))?,
@@ -714,19 +806,14 @@ fn build_tray_menu(
             .map_err(|error| format!("Failed to build recent header: {error}"))?;
         builder = builder.item(&section);
 
-        for item in &snapshot.recent_sessions {
-            let (id, target) = session_menu_target(MENU_SESSION_RECENT_PREFIX, item);
-            targets.insert(id.clone(), target);
-            let menu_item =
-                MenuItemBuilder::with_id(&id, escape_menu_label(&format_session_menu_label(item)))
-                    .build(app)
-                    .map_err(|error| format!("Failed to build recent session item: {error}"))?;
+        for entry in plan.recent {
+            targets.insert(entry.id.clone(), entry.target);
+            let menu_item = MenuItemBuilder::with_id(&entry.id, entry.label)
+                .build(app)
+                .map_err(|error| format!("Failed to build recent session item: {error}"))?;
             builder = builder.item(&menu_item);
         }
     }
-
-    let daemon_running = show_new_session_item(&snapshot.status);
-    let daemon_stopped = show_start_daemon_item(&snapshot.status);
 
     builder = builder.item(
         &PredefinedMenuItem::separator(app)
@@ -736,7 +823,7 @@ fn build_tray_menu(
         .build(app)
         .map_err(|error| format!("Failed to build open item: {error}"))?;
     let new_session_item = MenuItemBuilder::with_id(MENU_NEW_SESSION, "New Session")
-        .enabled(daemon_running)
+        .enabled(plan.new_session_enabled)
         .build(app)
         .map_err(|error| format!("Failed to build new session item: {error}"))?;
     builder = builder.item(&open_item).item(&new_session_item);
@@ -745,41 +832,46 @@ fn build_tray_menu(
         &PredefinedMenuItem::separator(app)
             .map_err(|error| format!("Failed to build separator: {error}"))?,
     );
-    if daemon_stopped {
-        let start_item = MenuItemBuilder::with_id(MENU_START_DAEMON, "Start Local Daemon")
-            .build(app)
-            .map_err(|error| format!("Failed to build start daemon item: {error}"))?;
-        builder = builder.item(&start_item);
-    } else {
-        let restart_item = MenuItemBuilder::with_id(MENU_RESTART_DAEMON, "Restart Local Daemon")
-            .build(app)
-            .map_err(|error| format!("Failed to build restart daemon item: {error}"))?;
-        let stop_item = MenuItemBuilder::with_id(MENU_STOP_DAEMON, "Stop Local Daemon")
-            .build(app)
-            .map_err(|error| format!("Failed to build stop daemon item: {error}"))?;
-        builder = builder.item(&restart_item).item(&stop_item);
+    match plan.daemon_action {
+        TrayDaemonMenuAction::Start => {
+            let start_item = MenuItemBuilder::with_id(MENU_START_DAEMON, "Start Local Daemon")
+                .build(app)
+                .map_err(|error| format!("Failed to build start daemon item: {error}"))?;
+            builder = builder.item(&start_item);
+        }
+        TrayDaemonMenuAction::RestartAndStop => {
+            let restart_item =
+                MenuItemBuilder::with_id(MENU_RESTART_DAEMON, "Restart Local Daemon")
+                    .build(app)
+                    .map_err(|error| format!("Failed to build restart daemon item: {error}"))?;
+            let stop_item = MenuItemBuilder::with_id(MENU_STOP_DAEMON, "Stop Local Daemon")
+                .build(app)
+                .map_err(|error| format!("Failed to build stop daemon item: {error}"))?;
+            builder = builder.item(&restart_item).item(&stop_item);
+        }
     }
 
-    if snapshot.update_checking {
-        let checking_item =
-            MenuItemBuilder::with_id("tray:checking-updates", "Checking for Updates…")
-                .enabled(false)
+    match plan.update {
+        TrayUpdateMenuPlan::Checking => {
+            let checking_item =
+                MenuItemBuilder::with_id("tray:checking-updates", "Checking for Updates…")
+                    .enabled(false)
+                    .build(app)
+                    .map_err(|error| format!("Failed to build checking updates item: {error}"))?;
+            builder = builder.item(&checking_item);
+        }
+        TrayUpdateMenuPlan::Install(label) => {
+            let update_item = MenuItemBuilder::with_id(MENU_INSTALL_UPDATE, label)
                 .build(app)
-                .map_err(|error| format!("Failed to build checking updates item: {error}"))?;
-        builder = builder.item(&checking_item);
-    } else if let Some(version) = snapshot.available_update.as_deref() {
-        let update_item = MenuItemBuilder::with_id(
-            MENU_INSTALL_UPDATE,
-            escape_menu_label(&format!("Restart and Update to v{version}…")),
-        )
-        .build(app)
-        .map_err(|error| format!("Failed to build install update item: {error}"))?;
-        builder = builder.item(&update_item);
-    } else {
-        let check_item = MenuItemBuilder::with_id(MENU_CHECK_UPDATES, "Check for Updates…")
-            .build(app)
-            .map_err(|error| format!("Failed to build check updates item: {error}"))?;
-        builder = builder.item(&check_item);
+                .map_err(|error| format!("Failed to build install update item: {error}"))?;
+            builder = builder.item(&update_item);
+        }
+        TrayUpdateMenuPlan::Check => {
+            let check_item = MenuItemBuilder::with_id(MENU_CHECK_UPDATES, "Check for Updates…")
+                .build(app)
+                .map_err(|error| format!("Failed to build check updates item: {error}"))?;
+            builder = builder.item(&check_item);
+        }
     }
 
     builder = builder.item(
@@ -1225,10 +1317,10 @@ mod tests {
         build_new_session_script, build_open_session_script, build_tray_snapshot,
         escape_menu_label, format_macos_title, format_session_menu_label, format_status_header,
         format_tooltip, is_cached_active_fresh, running_unknown_snapshot, session_menu_target,
-        show_active_section, show_new_session_item, show_start_daemon_item, to_tray_session_item,
-        TrayDaemonStatus, TraySessionItem, TraySessionKind, TraySnapshot, CACHE_FRESHNESS,
-        MAX_ACTIVE_SESSIONS, MAX_MENU_TITLE_CHARS, MAX_RECENT_SESSIONS, MENU_SESSION_ACTIVE_PREFIX,
-        MENU_SESSION_RECENT_PREFIX,
+        to_tray_session_item, tray_menu_plan, TrayActiveMenuPlan, TrayDaemonMenuAction,
+        TrayDaemonStatus, TrayMenuPlan, TraySessionItem, TraySessionKind, TraySnapshot,
+        TrayUpdateMenuPlan, CACHE_FRESHNESS, MAX_ACTIVE_SESSIONS, MAX_MENU_TITLE_CHARS,
+        MAX_RECENT_SESSIONS, MENU_SESSION_ACTIVE_PREFIX, MENU_SESSION_RECENT_PREFIX,
     };
     use crate::lifecycle_gate::{CatalogSessionEntry, DaemonHealthSnapshot};
     use std::time::Duration;
@@ -1745,61 +1837,125 @@ mod tests {
     }
 
     #[test]
-    fn tray_menu_decisions_cover_overflow_new_session_and_start_split() {
-        let snapshot = |status, active_sessions, overflow_active_count| TraySnapshot {
+    fn tray_menu_plan_pins_sections_actions_and_update_rows() {
+        let base = |status| TraySnapshot {
             status,
-            active_sessions,
-            overflow_active_count,
+            active_sessions: Vec::new(),
+            overflow_active_count: 0,
             recent_sessions: Vec::new(),
             available_update: None,
             update_checking: false,
         };
-        let idle = snapshot(TrayDaemonStatus::RunningIdle, Vec::new(), 0);
-        assert!(!show_active_section(&idle));
-        assert!(show_new_session_item(&idle.status));
-        assert!(!show_start_daemon_item(&idle.status));
-
-        let overflow_only = snapshot(
-            TrayDaemonStatus::RunningActive { active_count: 2 },
-            Vec::new(),
-            2,
+        assert_eq!(
+            tray_menu_plan(&base(TrayDaemonStatus::RunningIdle)),
+            TrayMenuPlan {
+                status_label: "Daemon: Idle".to_string(),
+                error_label: None,
+                active: None,
+                recent: Vec::new(),
+                new_session_enabled: true,
+                daemon_action: TrayDaemonMenuAction::RestartAndStop,
+                update: TrayUpdateMenuPlan::Check,
+            }
         );
-        assert!(show_active_section(&overflow_only));
-        assert!(show_new_session_item(&overflow_only.status));
-        assert!(!show_start_daemon_item(&overflow_only.status));
 
-        let active_item = TraySessionItem {
+        let mut overflow_snapshot = base(TrayDaemonStatus::RunningActive { active_count: 3 });
+        overflow_snapshot.overflow_active_count = 3;
+        let overflow_plan = tray_menu_plan(&overflow_snapshot);
+        assert_eq!(
+            overflow_plan.status_label,
+            "Daemon: Running · 3 active tasks"
+        );
+        assert_eq!(
+            overflow_plan.active,
+            Some(TrayActiveMenuPlan {
+                header: "Active Tasks (3)".to_string(),
+                sessions: Vec::new(),
+                overflow: Some("… and 3 more active".to_string()),
+            })
+        );
+        assert!(overflow_plan.new_session_enabled);
+        assert_eq!(
+            overflow_plan.daemon_action,
+            TrayDaemonMenuAction::RestartAndStop
+        );
+
+        let item = TraySessionItem {
             session_id: "s-1".to_string(),
-            workspace_id: None,
-            workspace_cwd: None,
-            title: "Active".to_string(),
-            workspace_label: None,
+            workspace_id: Some("ws-1".to_string()),
+            workspace_cwd: Some("/repo-a".to_string()),
+            title: "Review R&D".to_string(),
+            workspace_label: Some("repo-a".to_string()),
             kind: TraySessionKind::ActivePrompt,
         };
-        assert!(show_active_section(&snapshot(
-            TrayDaemonStatus::RunningIdle,
-            vec![active_item],
-            0
-        )));
-        assert!(show_new_session_item(&TrayDaemonStatus::RunningUnknown {
-            active_count: 1
+        let mut active_snapshot = base(TrayDaemonStatus::RunningIdle);
+        active_snapshot.active_sessions = vec![item.clone()];
+        let active_plan = tray_menu_plan(&active_snapshot);
+        let active = active_plan.active.expect("active section");
+        assert_eq!(active.header, "Active Tasks (1)");
+        assert_eq!(active.overflow, None);
+        assert_eq!(active.sessions.len(), 1);
+        assert!(active.sessions[0]
+            .id
+            .starts_with(MENU_SESSION_ACTIVE_PREFIX));
+        assert_eq!(active.sessions[0].label, "● Review R&&D [repo-a]");
+        assert_eq!(active.sessions[0].target.session_id, "s-1");
+        assert_eq!(
+            active.sessions[0].target.workspace_id.as_deref(),
+            Some("ws-1")
+        );
+
+        let mut recent_snapshot = base(TrayDaemonStatus::Stopped { error: None });
+        recent_snapshot.recent_sessions = vec![TraySessionItem {
+            kind: TraySessionKind::RecentCompleted,
+            ..item
+        }];
+        let recent_plan = tray_menu_plan(&recent_snapshot);
+        assert_eq!(recent_plan.status_label, "Daemon: Stopped");
+        assert_eq!(recent_plan.error_label, None);
+        assert_eq!(recent_plan.recent.len(), 1);
+        assert!(recent_plan.recent[0]
+            .id
+            .starts_with(MENU_SESSION_RECENT_PREFIX));
+        assert_eq!(recent_plan.recent[0].label, "✓ Review R&&D [repo-a]");
+        assert!(!recent_plan.new_session_enabled);
+        assert_eq!(recent_plan.daemon_action, TrayDaemonMenuAction::Start);
+
+        let stopped_with_error = tray_menu_plan(&base(TrayDaemonStatus::Stopped {
+            error: Some("port bind failed".to_string()),
         }));
-        for status in [
-            TrayDaemonStatus::Starting,
-            TrayDaemonStatus::Stopped { error: None },
-            TrayDaemonStatus::Stopped {
-                error: Some("port bind failed".to_string()),
-            },
-        ] {
-            assert!(!show_new_session_item(&status), "{status:?}");
-        }
-        assert!(show_start_daemon_item(&TrayDaemonStatus::Stopped {
-            error: None
-        }));
-        assert!(show_start_daemon_item(&TrayDaemonStatus::Stopped {
-            error: Some("port bind failed".to_string())
-        }));
-        assert!(!show_start_daemon_item(&TrayDaemonStatus::Starting));
+        assert_eq!(
+            stopped_with_error.error_label.as_deref(),
+            Some("port bind failed")
+        );
+        assert_eq!(
+            stopped_with_error.daemon_action,
+            TrayDaemonMenuAction::Start
+        );
+
+        let mut checking_snapshot = base(TrayDaemonStatus::Starting);
+        checking_snapshot.update_checking = true;
+        checking_snapshot.available_update = Some("0.32.0".to_string());
+        let checking_plan = tray_menu_plan(&checking_snapshot);
+        assert_eq!(checking_plan.update, TrayUpdateMenuPlan::Checking);
+        assert!(!checking_plan.new_session_enabled);
+        assert_eq!(
+            checking_plan.daemon_action,
+            TrayDaemonMenuAction::RestartAndStop
+        );
+
+        let mut install_snapshot = base(TrayDaemonStatus::RunningUnknown { active_count: 1 });
+        install_snapshot.available_update = Some("0.32.0".to_string());
+        let install_plan = tray_menu_plan(&install_snapshot);
+        assert_eq!(
+            install_plan.status_label,
+            "Daemon: Running · activity unknown"
+        );
+        assert_eq!(
+            install_plan.update,
+            TrayUpdateMenuPlan::Install("Restart and Update to v0.32.0…".to_string())
+        );
+        assert!(install_plan.new_session_enabled);
     }
 
     #[test]

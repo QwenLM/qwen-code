@@ -226,6 +226,29 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(stopped.element('#retry').hidden, false);
   assert.equal(stopped.element('#pulse').className, 'pulse stopped');
 
+  const stoppedDuringPicker = await createBootstrapHarness();
+  stoppedDuringPicker.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const choosing = stoppedDuringPicker.element('#choose').listeners.click();
+  stoppedDuringPicker.listeners['runtime-failed']({
+    payload: 'runtime failed while choosing',
+  });
+  await choosing;
+  assert.equal(stoppedDuringPicker.body.dataset.state, 'error');
+  assert.equal(
+    stoppedDuringPicker.element('#title').textContent,
+    'Qwen Code could not start',
+  );
+  assert.equal(stoppedDuringPicker.element('#retry').hidden, false);
+  assert.equal(
+    stoppedDuringPicker.element('#error').textContent,
+    'runtime failed while choosing',
+  );
+
   // When an Intel (x64) build runs under Rosetta 2 on Apple Silicon and the
   // bundled runtime fails to start, the bootstrap screen guides the user to
   // download the native Apple Silicon build — both when failure arrives via an

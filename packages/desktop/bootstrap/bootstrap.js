@@ -22,6 +22,7 @@ let currentError = '';
 let currentErrorKind = null;
 let snapshotOverrideStatus;
 let updateVersion;
+let runtimeEventRevision = 0;
 
 function setWorkspace(path) {
   workspace.hidden = !path;
@@ -77,7 +78,14 @@ function showFailure(message, kind = 'generic') {
 
 async function chooseWorkspace() {
   if (!invoke) return;
-  const wasStopped = document.body.dataset.state === 'stopped';
+  const previousStopped =
+    document.body.dataset.state === 'stopped'
+      ? {
+          heading: title.textContent,
+          message: detail.textContent,
+        }
+      : null;
+  const eventRevision = runtimeEventRevision;
   snapshotOverrideStatus = 'starting';
   currentError = '';
   currentErrorKind = null;
@@ -89,13 +97,11 @@ async function chooseWorkspace() {
   try {
     const path = await invoke('choose_workspace');
     if (path) currentWorkspace = path;
-    else if (wasStopped)
-      setStatus(
-        'stopped',
-        'Local daemon stopped',
-        'Start the local daemon again from the system tray or click Retry below.',
-      );
-    else
+    else if (runtimeEventRevision !== eventRevision) {
+      return;
+    } else if (previousStopped) {
+      setStatus('stopped', previousStopped.heading, previousStopped.message);
+    } else
       setStatus('idle', 'Choose another workspace', 'No folder was selected.');
   } catch (failure) {
     currentErrorKind = null;
@@ -201,6 +207,7 @@ async function initialize() {
 
   await Promise.all([
     listen('runtime-starting', ({ payload }) => {
+      runtimeEventRevision += 1;
       snapshotOverrideStatus = 'starting';
       currentError = '';
       currentErrorKind = null;
@@ -212,6 +219,7 @@ async function initialize() {
       );
     }),
     listen('runtime-failed', ({ payload }) => {
+      runtimeEventRevision += 1;
       snapshotOverrideStatus = 'failed';
       if (payload && typeof payload === 'object') {
         showFailure(String(payload.message ?? ''), payload.kind || 'generic');
