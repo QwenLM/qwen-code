@@ -344,6 +344,16 @@ describe('managed GitHub preview v1', () => {
     gh.mockResolvedValueOnce(list([row(counts)]));
     expect(await run()).toEqual(unavailable);
   });
+  it('keeps a null statusCheckRollup unconfirmed in summary and incomplete on repeated detail reads', async () => {
+    gh.mockResolvedValue(list([row(null)]));
+    expect(await run()).toMatchObject({
+      rows: [{ ci: { state: 'unconfirmed' } }],
+    });
+    gh.mockResolvedValue(response({ pullRequest: row(null) }));
+    expect(await run(checks)).toEqual(incomplete);
+    expect(await run(checks)).toEqual(incomplete);
+    expect(gh).toHaveBeenCalledTimes(3);
+  });
   it('accepts valid zero counts in both histograms', async () => {
     const counts = {
       totalCount: 0,

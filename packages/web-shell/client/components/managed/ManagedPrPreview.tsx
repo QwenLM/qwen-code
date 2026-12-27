@@ -158,9 +158,15 @@ function PreviewBody({
       busy = false;
     let timer: ReturnType<typeof setTimeout>;
     let nextDeadline: number;
+    let detailToken = 0,
+      nextRow: number | undefined,
+      detailController: AbortController | undefined;
     const elapsed = () =>
       Math.max(performance.now() - start, Date.now() - wall);
     const clear = (expired = false) => {
+      detailToken += 1;
+      detailController?.abort();
+      detailController = undefined;
       if (body.current?.matches(':focus-within')) refresh.current?.focus();
       abort.abort();
       clearTimeout(timer);
@@ -171,12 +177,45 @@ function PreviewBody({
       setRetry([]);
       load.current = () => {};
     };
+    const schedule = (end: number, rowNumber?: number) => {
+      nextRow = rowNumber;
+      nextDeadline = Math.min(deadline, end);
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => {
+          if (nextDeadline >= deadline || nextRow === undefined) {
+            clear(nextDeadline === deadline);
+          } else {
+            detailTimeout(nextRow);
+          }
+        },
+        Math.ceil(nextDeadline - elapsed()),
+      );
+    };
+    const rowRetry = (number: number) => {
+      setRetry((old) => (old.includes(number) ? old : [...old, number]));
+      schedule(deadline);
+    };
+    const detailTimeout = (number: number) => {
+      detailToken += 1;
+      detailController?.abort();
+      detailController = undefined;
+      busy = false;
+      setLoading(undefined);
+      rowRetry(number);
+    };
     const checkTime = () => {
       if (abort.signal.aborted) return false;
       const now = elapsed();
       const expired = now >= deadline || Date.now() < wall;
-      if (expired || now >= nextDeadline) {
-        clear(expired);
+      if (expired) {
+        clear(true);
+        return false;
+      }
+      if (now >= nextDeadline) {
+        if (nextDeadline < deadline && nextRow !== undefined)
+          detailTimeout(nextRow);
+        else clear(false);
         return false;
       }
       return true;
@@ -191,14 +230,6 @@ function PreviewBody({
       }
       checkTime();
       setHidden(document.hidden);
-    };
-    const schedule = (end: number) => {
-      nextDeadline = Math.min(deadline, end);
-      clearTimeout(timer);
-      timer = setTimeout(
-        () => clear(nextDeadline === deadline),
-        Math.ceil(nextDeadline - elapsed()),
-      );
     };
     const remaining = (ms: number, sent: number) => {
       if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 60000)
@@ -235,14 +266,20 @@ function PreviewBody({
         load.current = async ({ number, headSha }) => {
           if (busy || !checkTime() || document.hidden) return;
           busy = true;
+          const token = ++detailToken;
+          const controller = new AbortController();
+          detailController = controller;
+          const onAbort = () => controller.abort();
+          abort.signal.addEventListener('abort', onAbort, { once: true });
           setLoading(number);
           const sent = elapsed();
-          schedule(sent + 30_000);
+          schedule(sent + 30_000, number);
           try {
             const result = await api.checks(
               { ...request, previewId: page.previewId, number, headSha },
-              abort.signal,
+              controller.signal,
             );
+            if (token !== detailToken || abort.signal.aborted) return;
             if (!checkTime()) return;
             if (
               result.version !== 1 ||
@@ -251,11 +288,18 @@ function PreviewBody({
               result.headSha !== headSha
             )
               return clear();
+            if (
+              !Number.isSafeInteger(result.remainingMs) ||
+              result.remainingMs <= 0 ||
+              result.remainingMs > 60000
+            )
+              return clear();
             if (!remaining(result.remainingMs, sent)) return;
             if (
               result.kind === 'previewUnavailable' &&
               result.reason === 'incomplete'
             ) {
+              schedule(deadline);
               setRetry((old) =>
                 old.includes(number) ? old : [...old, number],
               );
@@ -280,10 +324,15 @@ function PreviewBody({
             );
             setTimes((old) => ({ ...old, [number]: result.observedAt }));
           } catch {
-            fail();
+            if (token === detailToken && !abort.signal.aborted && checkTime())
+              rowRetry(number);
           } finally {
-            busy = false;
-            if (!abort.signal.aborted) setLoading(undefined);
+            abort.signal.removeEventListener('abort', onAbort);
+            if (token === detailToken) {
+              busy = false;
+              detailController = undefined;
+              if (!abort.signal.aborted) setLoading(undefined);
+            }
           }
         };
       })

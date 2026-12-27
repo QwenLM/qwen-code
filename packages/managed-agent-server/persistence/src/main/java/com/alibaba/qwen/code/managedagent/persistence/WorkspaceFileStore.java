@@ -375,36 +375,38 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         if (!"LOCAL".equals(before.kind())) {
             throw LocalWorkspaceFiles.unsupported();
         }
+        var root = guard.fileRoot(before.binding());
+        String key = previewIdentity(root, before);
+        WorkspaceToken credential = credentials.get();
+        if (credential == null || credential.generation() == null || credential.generation().isBlank()) {
+            throw changed();
+        }
+        var scope = new PreviewScope(before.revision(), key, credential.generation());
+        if (expected != null && !scope.equals(expected)) {
+            throw changed();
+        }
+        requirePreviewScope(tenant, actor, locator, before, root);
+        var github = new LinkedHashMap<>(request);
+        github.put("auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com"));
+        Map<String, Object> result;
+        // Hold the shared GitHub permit only around the remote child, not offline identity probes.
         acquireGitHubRead();
         try {
-            var root = guard.fileRoot(before.binding());
-            String key = previewIdentity(root, before);
-            WorkspaceToken credential = credentials.get();
-            if (credential == null || credential.generation() == null || credential.generation().isBlank()) {
-                throw changed();
-            }
-            var scope = new PreviewScope(before.revision(), key, credential.generation());
-            if (expected != null && !scope.equals(expected)) {
-                throw changed();
-            }
-            requirePreviewScope(tenant, actor, locator, before, root);
-            var github = new LinkedHashMap<>(request);
-            github.put("auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com"));
-            var result = localGitHub(root, before.binding(), null, github);
-            if ((result.size() != 1 && !(result.size() == 2 && result.get("qwenVersion") instanceof String))
-                    || !(result.get("github") instanceof Map<?, ?> contents)
-                    || !key.equals(contents.get("gitIdentity")) || !key.equals(previewIdentity(root, before))
-                    || !credential.equals(credentials.get())) {
-                throw changed();
-            }
-            requirePreviewScope(tenant, actor, locator, before, root);
-            Map<String, Object> payload = mapper.convertValue(contents,
-                    mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
-            payload.remove("gitIdentity");
-            return new PreviewResult(scope, payload);
+            result = localGitHub(root, before.binding(), null, github);
         } finally {
             githubReads.release();
         }
+        if ((result.size() != 1 && !(result.size() == 2 && result.get("qwenVersion") instanceof String))
+                || !(result.get("github") instanceof Map<?, ?> contents)
+                || !key.equals(contents.get("gitIdentity")) || !key.equals(previewIdentity(root, before))
+                || !credential.equals(credentials.get())) {
+            throw changed();
+        }
+        requirePreviewScope(tenant, actor, locator, before, root);
+        Map<String, Object> payload = mapper.convertValue(contents,
+                mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
+        payload.remove("gitIdentity");
+        return new PreviewResult(scope, payload);
     }
 
     private void requirePreviewScope(String tenant, String actor, Locator locator, Scope before, Map<String, String> root) {
