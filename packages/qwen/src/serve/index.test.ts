@@ -233,6 +233,30 @@ describe('qwen serve', () => {
     expect(mocks.serveHandler).toHaveBeenCalledTimes(3);
   });
 
+  it('still fails fast with exit 52 for plain --managed (dual-track) on 0.28 tool settings', async () => {
+    const qwenDir = path.join(isolatedHome, '.qwen');
+    mkdirSync(qwenDir, { recursive: true });
+    writeFileSync(
+      path.join(qwenDir, 'settings.json'),
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'run_shell_command',
+              hooks: [{ type: 'command', command: 'true' }],
+            },
+          ],
+        },
+      }),
+    );
+    mocks.tryRunServeFastPath.mockResolvedValue(false);
+
+    await expect(serve('--managed')).rejects.toMatchObject({ code: 52 });
+    expect(mocks.serveHandler).not.toHaveBeenCalled();
+    expect(stderr).toContain('Settings name 0.28 tools:');
+    expect(stderr).toContain('hooks.PreToolUse[0].matcher');
+  });
+
   it.each([
     'read EIO',
     'write EIO',

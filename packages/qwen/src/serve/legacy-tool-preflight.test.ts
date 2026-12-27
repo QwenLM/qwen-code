@@ -406,6 +406,124 @@ describe('assertNoLegacyToolNamesForServe', () => {
       assertNoLegacyToolNamesForServe(workspace),
     ).resolves.toBeUndefined();
     expect(process.env['QWEN_CONFIG_DIR']).toBeUndefined();
+
+    // Workspace `.env` fallback (when `.qwen/.env` is absent) is honored when trusted
+    // and ignored when the workspace is explicitly DO_NOT_TRUST.
+    rmSync(path.join(workspace, '.qwen', '.env'));
+    rmSync(path.join(home, '.env'));
+    writeFileSync(
+      path.join(workspace, '.env'),
+      `QWEN_CONFIG_DIR='${legacyConfigDir}'\n`,
+    );
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace),
+    ).rejects.toMatchObject({
+      exitCode: 52,
+      message: expect.stringContaining(
+        `user settings (${legacyConfigSettings})`,
+      ),
+    });
+
+    writeFileSync(
+      path.join(customQwenHome, 'settings.json'),
+      JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+    );
+    writeFileSync(
+      path.join(customQwenHome, 'trustedFolders.json'),
+      JSON.stringify({ [workspace]: 'DO_NOT_TRUST' }),
+    );
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace),
+    ).resolves.toBeUndefined();
+
+    // An explicitly exported process.env value beats `.env` fallbacks.
+    writeFileSync(
+      path.join(home, '.qwen', '.env'),
+      `QWEN_CONFIG_DIR='${legacyConfigDir}'\n`,
+    );
+    vi.stubEnv('QWEN_CONFIG_DIR', cleanConfigDir);
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace),
+    ).resolves.toBeUndefined();
+  });
+
+  it('matches daemon env resolution for ancestor .env, settings.env, .env system trust path, and symlinked .qwen', async () => {
+    // 1. Ancestor `.env` walk: parent directory `.env` sets QWEN_CONFIG_DIR.
+    const parentDir = path.join(root, 'parent');
+    const childWorkspace = path.join(parentDir, 'child');
+    const legacyConfigDir = path.join(root, 'ancestor-legacy-config');
+    mkdirSync(childWorkspace, { recursive: true });
+    mkdirSync(legacyConfigDir, { recursive: true });
+    const legacyConfigSettings = path.join(legacyConfigDir, 'settings.json');
+    writeFileSync(legacyConfigSettings, JSON.stringify(LEGACY_HOOK_SETTINGS));
+    writeFileSync(
+      path.join(parentDir, '.env'),
+      `QWEN_CONFIG_DIR='${legacyConfigDir}'\n`,
+    );
+    await expect(
+      assertNoLegacyToolNamesForServe(childWorkspace),
+    ).rejects.toMatchObject({
+      exitCode: 52,
+      message: expect.stringContaining(
+        `user settings (${legacyConfigSettings})`,
+      ),
+    });
+    expect(process.env['QWEN_CONFIG_DIR']).toBeUndefined();
+
+    // 2. `settings.env` block sets QWEN_CONFIG_DIR to a clean dir.
+    rmSync(path.join(parentDir, '.env'));
+    const cleanConfigDir = path.join(root, 'settings-env-clean');
+    mkdirSync(cleanConfigDir, { recursive: true });
+    writeFileSync(path.join(cleanConfigDir, 'settings.json'), '{}');
+    writeFileSync(
+      path.join(home, '.qwen', 'settings.json'),
+      JSON.stringify({
+        ...LEGACY_HOOK_SETTINGS,
+        env: { QWEN_CONFIG_DIR: cleanConfigDir },
+      }),
+    );
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace),
+    ).resolves.toBeUndefined();
+    expect(process.env['QWEN_CONFIG_DIR']).toBeUndefined();
+
+    // 3. Home `.env` sets QWEN_CODE_SYSTEM_SETTINGS_PATH enabling folder trust.
+    writeFileSync(path.join(home, '.qwen', 'settings.json'), '{}');
+    const systemSettingsPath = path.join(root, 'system-settings.json');
+    writeFileSync(
+      systemSettingsPath,
+      JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+    );
+    writeFileSync(
+      path.join(home, '.qwen', '.env'),
+      `QWEN_CODE_SYSTEM_SETTINGS_PATH='${systemSettingsPath}'\n`,
+    );
+    writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify(LEGACY_HOOK_SETTINGS),
+    );
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace),
+    ).resolves.toBeUndefined();
+
+    // 4. Symlinked `<ws>/.qwen` -> `~/.qwen` does not skip `<ws>/.qwen/settings.local.json`
+    // because SettingsService.resolve() compares user/project settings paths by string.
+    rmSync(path.join(home, '.qwen', '.env'));
+    const symlinkWorkspace = path.join(root, 'symlink-workspace');
+    mkdirSync(symlinkWorkspace, { recursive: true });
+    symlinkSync(path.join(home, '.qwen'), path.join(symlinkWorkspace, '.qwen'));
+    writeFileSync(
+      path.join(home, '.qwen', 'settings.local.json'),
+      JSON.stringify(LEGACY_HOOK_SETTINGS),
+    );
+    await expect(
+      assertNoLegacyToolNamesForServe(symlinkWorkspace),
+    ).rejects.toMatchObject({
+      exitCode: 52,
+      message: expect.stringContaining(
+        `local settings (${path.join(symlinkWorkspace, '.qwen', 'settings.local.json')})`,
+      ),
+    });
   });
 });
 

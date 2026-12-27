@@ -230,4 +230,41 @@ describe('qwen serve 0.28 tool names preflight', () => {
     );
     expect(output).not.toContain('ACP preheat failed');
   });
+
+  it('fails fast with exit 52 when an ancestor .env redirects QWEN_CONFIG_DIR to settings with 0.28 matchers', async () => {
+    const sandbox = await newSandbox();
+    await sandbox.writeUserSettings(
+      fakeProviderSettings('http://127.0.0.1:9/v1'),
+    );
+    const parentDir = path.join(sandbox.root, 'ancestor-parent');
+    const childWorkspace = path.join(parentDir, 'child-ws');
+    const redirectedConfig = path.join(sandbox.root, 'redirected-config');
+    await fs.mkdir(childWorkspace, { recursive: true });
+    await fs.mkdir(redirectedConfig, { recursive: true });
+    await fs.writeFile(
+      path.join(redirectedConfig, 'settings.json'),
+      JSON.stringify({
+        ...fakeProviderSettings('http://127.0.0.1:9/v1'),
+        hooks: { PreToolUse: LEGACY_HOOKS.PreToolUse },
+      }),
+    );
+    await fs.writeFile(
+      path.join(parentDir, '.env'),
+      `QWEN_CONFIG_DIR='${redirectedConfig}'\n`,
+    );
+
+    const r = await runQwen({
+      args: ['serve', '--port=0', '--workspace', childWorkspace],
+      sandbox,
+      keepSettings: true,
+    });
+
+    expect(r.timedOut).toBe(false);
+    expect(r.exitCode).toBe(52);
+    expect(r.stderr).toContain('Settings name 0.28 tools:');
+    expect(r.stderr).toContain(path.join(redirectedConfig, 'settings.json'));
+    expect(r.stderr).toContain('hooks.PreToolUse[0].matcher');
+    expect(r.stderr).not.toContain('ACP preheat failed');
+    expect(r.stdout).not.toContain('listening on');
+  });
 });

@@ -7,10 +7,23 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, normalize, resolve } from 'node:path';
-import { preResolveServeFastPathHomeEnvOverrides } from '@qwen-code/serve/fast-path-settings.js';
+import {
+  loadServeFastPathSettings,
+  preResolveServeFastPathHomeEnvOverrides,
+  type ServeFastPathSettings,
+} from '@qwen-code/serve/fast-path-settings.js';
+import {
+  DEFAULT_EXCLUDED_ENV_VARS,
+  isHardcodedProjectEnvExclusion,
+  isLoaderEnvKey,
+  isPrivateProvenanceEnvKey,
+} from '@qwen-code/settings/config/shared-env-keys.js';
 import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { parse as parseEnvFile } from 'dotenv';
-import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
+import {
+  isLegacyFolderTrusted,
+  resolveLegacyFolderTrust,
+} from '../legacy-folder-trust.js';
 import { isRecord } from '../legacy-settings-keys.js';
 import { stripJsonc } from '../legacy-settings-migration.js';
 import { findLegacyToolNamesInSettingsWithBuiltins } from '../legacy-tool-names.js';
@@ -58,6 +71,13 @@ function canonicalPathKey(filePath: string): string {
     : real;
 }
 
+// Mirrors `pathKey()` in `packages/harness/resource/src/settings/settingsService.ts`
+// (string comparison without resolving symlinks, lowercased on Windows).
+function settingsPathKey(filePath: string): string {
+  const resolved = resolve(filePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 function sanitizeConfigDirName(raw: string | undefined): string | undefined {
   if (
     !raw ||
@@ -97,65 +117,130 @@ function resolveWorkspaces(
   return [process.cwd()];
 }
 
-const HARNESS_ENV_FALLBACK_KEYS = [
-  'QWEN_CONFIG_DIR',
-  'QWEN_CLI_HOME',
-  'QWEN_CONFIG_DIR_NAME',
-] as const;
-
-// Mirrors `findEnvFilesFastPath` in `packages/serve/src/fast-path-settings.ts`
-// (trusted primary workspace `.qwen/.env` / `.env`, then home candidates
-// `<globalQwenDir>/.env`, `~/.qwen/.env`, and `~/.env`) without mutating
-// `process.env`. First-seen value wins for keys absent from `process.env`.
-function readDaemonEnvFallbacks(
+function readFastPathSettingsBestEffort(
   primaryWorkspace: string,
-): Record<string, string> {
-  const candidates: string[] = [];
+): ServeFastPathSettings {
+  try {
+    return loadServeFastPathSettings(primaryWorkspace, {
+      onWorkspaceSettingsError: () => {},
+    });
+  } catch {
+    return {};
+  }
+}
+
+// Builds the effective environment the daemon's `bootstrapServeFastPathEnvironment`
+// produces for its ACP child (ancestor + home `.env` files, then `settings.env`),
+// without mutating `process.env` or triggering loader-rejection side effects.
+function readDaemonEffectiveEnv(primaryWorkspace: string): NodeJS.ProcessEnv {
+  const effectiveEnv: NodeJS.ProcessEnv = { ...process.env };
+  const fastPathSettings = readFastPathSettingsBestEffort(primaryWorkspace);
+  const osHome = homedir();
+  const globalQwenDir = getGlobalQwenDirLite(effectiveEnv);
+  const legacyQwenDir = normalize(join(osHome, '.qwen'));
+  const hasCustomConfigDir = normalize(globalQwenDir) !== legacyQwenDir;
+  const userLevelPaths = new Set([
+    normalize(join(osHome, '.env')),
+    normalize(join(globalQwenDir, '.env')),
+    normalize(join(osHome, '.qwen', '.env')),
+  ]);
+
+  let realStartDir = resolve(primaryWorkspace);
+  try {
+    realStartDir = realpathSync(realStartDir);
+  } catch {
+    // Match findEnvFilesFastPath: fall back to resolved path when unavailable.
+  }
+  const workspaceIsTrusted = isLegacyFolderTrusted(realStartDir, effectiveEnv);
+
+  const envFilePaths: string[] = [];
   const seen = new Set<string>();
+  const canUseEnvFile = (filePath: string): boolean => {
+    const normalized = normalize(filePath);
+    if (userLevelPaths.has(normalized)) return true;
+    if (!workspaceIsTrusted) return false;
+    const dirPath = dirname(normalized);
+    const dirWorkspace =
+      basename(dirPath) === '.qwen' ? dirname(dirPath) : dirPath;
+    if (dirWorkspace === realStartDir) return true;
+    return resolveLegacyFolderTrust(dirWorkspace, effectiveEnv) !== false;
+  };
   const push = (filePath: string): boolean => {
     const normalized = normalize(filePath);
-    if (seen.has(normalized) || !existsSync(filePath)) return false;
-    seen.add(normalized);
-    candidates.push(filePath);
-    return true;
+    if (
+      !seen.has(normalized) &&
+      existsSync(filePath) &&
+      canUseEnvFile(filePath)
+    ) {
+      seen.add(normalized);
+      envFilePaths.push(filePath);
+      return true;
+    }
+    return false;
+  };
+  const pushHomeCandidates = (): void => {
+    push(join(globalQwenDir, '.env'));
+    if (hasCustomConfigDir) {
+      push(join(legacyQwenDir, '.env'));
+    }
+    push(join(osHome, '.env'));
   };
 
-  const osHome = homedir();
-  if (
-    canonicalPathKey(primaryWorkspace) !== canonicalPathKey(osHome) &&
-    isLegacyFolderTrusted(primaryWorkspace)
-  ) {
-    if (!push(join(primaryWorkspace, '.qwen', '.env'))) {
-      push(join(primaryWorkspace, '.env'));
+  let currentDir = realStartDir;
+  let visitedHomeDir = false;
+  for (;;) {
+    if (currentDir === osHome) {
+      visitedHomeDir = true;
+      pushHomeCandidates();
+      break;
     }
+    if (
+      push(join(currentDir, '.qwen', '.env')) ||
+      push(join(currentDir, '.env'))
+    ) {
+      pushHomeCandidates();
+      break;
+    }
+    const parentDir = dirname(currentDir);
+    if (parentDir === currentDir || !parentDir) {
+      if (!visitedHomeDir) pushHomeCandidates();
+      break;
+    }
+    currentDir = parentDir;
   }
 
-  const globalQwenDir = getGlobalQwenDirLite();
-  const legacyQwenDir = join(osHome, '.qwen');
-  push(join(globalQwenDir, '.env'));
-  if (normalize(globalQwenDir) !== normalize(legacyQwenDir)) {
-    push(join(legacyQwenDir, '.env'));
-  }
-  push(join(osHome, '.env'));
-
-  const result: Record<string, string> = {};
-  for (const candidate of candidates) {
+  const excludedVars =
+    fastPathSettings.advanced?.excludedEnvVars ?? DEFAULT_EXCLUDED_ENV_VARS;
+  for (const envFilePath of envFilePaths) {
     try {
-      const parsed = parseEnvFile(readFileSync(candidate, 'utf8'));
-      for (const key of HARNESS_ENV_FALLBACK_KEYS) {
-        if (
-          Object.hasOwn(parsed, key) &&
-          process.env[key] === undefined &&
-          result[key] === undefined
-        ) {
-          result[key] = parsed[key]!;
+      const parsed = parseEnvFile(readFileSync(envFilePath, 'utf8'));
+      const normalized = normalize(envFilePath);
+      const isHomeScoped = userLevelPaths.has(normalized);
+      const isQwenScoped =
+        isHomeScoped || basename(dirname(normalized)) === '.qwen';
+      for (const [key, value] of Object.entries(parsed)) {
+        if (isLoaderEnvKey(key) || isPrivateProvenanceEnvKey(key)) continue;
+        if (!isHomeScoped && isHardcodedProjectEnvExclusion(key)) continue;
+        if (!isQwenScoped && excludedVars.includes(key)) continue;
+        if (effectiveEnv[key] === undefined) {
+          effectiveEnv[key] = value;
         }
       }
     } catch {
       // Match daemon dotenv quiet-mode behavior on unreadable .env files.
     }
   }
-  return result;
+
+  if (fastPathSettings.env) {
+    for (const [key, value] of Object.entries(fastPathSettings.env)) {
+      if (isHardcodedProjectEnvExclusion(key) || isLoaderEnvKey(key)) continue;
+      if (effectiveEnv[key] === undefined && typeof value === 'string') {
+        effectiveEnv[key] = value;
+      }
+    }
+  }
+
+  return effectiveEnv;
 }
 
 /**
@@ -170,12 +255,7 @@ export async function assertNoLegacyToolNamesForServe(
 ): Promise<void> {
   preResolveServeFastPathHomeEnvOverrides();
   const workspaces = resolveWorkspaces(workspace);
-  // Build a cloned env that mirrors the daemon's `.env` fallback precedence
-  // (such as QWEN_CONFIG_DIR) without mutating process.env for the daemon.
-  const effectiveEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...readDaemonEnvFallbacks(workspaces[0]!),
-  };
+  const effectiveEnv = readDaemonEffectiveEnv(workspaces[0]!);
   const sanitizedDirName = sanitizeConfigDirName(
     effectiveEnv['QWEN_CONFIG_DIR_NAME'],
   );
@@ -189,11 +269,12 @@ export async function assertNoLegacyToolNamesForServe(
   const projectConfigDirName = sanitizedDirName ?? '.qwen';
   // Match SettingsService.resolve() (`skipProject`): HOME is not a project
   // (following QWEN_CLI_HOME as core's homedir() does), and a workspace whose
-  // project settings path aliases the user settings path skips project/local.
+  // project settings path string-matches the user settings path skips both
+  // project and local layers.
   const effectiveHomeDir = effectiveEnv['QWEN_CLI_HOME']?.trim() || homedir();
   const homeKey = canonicalPathKey(effectiveHomeDir);
   const userSettingsPath = join(harnessConfigHomeDir, 'settings.json');
-  const userSettingsKey = canonicalPathKey(userSettingsPath);
+  const userSettingsPathKey = settingsPathKey(userSettingsPath);
 
   const seen = new Set<string>();
   const layers: CandidateLayer[] = [];
@@ -209,12 +290,12 @@ export async function assertNoLegacyToolNamesForServe(
 
   collect('user', userSettingsPath);
   for (const workspaceDir of workspaces) {
-    if (!isLegacyFolderTrusted(workspaceDir)) continue;
+    if (!isLegacyFolderTrusted(workspaceDir, effectiveEnv)) continue;
     const projectConfigDir = join(workspaceDir, projectConfigDirName);
     const projectSettingsPath = join(projectConfigDir, 'settings.json');
     if (
       canonicalPathKey(workspaceDir) === homeKey ||
-      canonicalPathKey(projectSettingsPath) === userSettingsKey
+      settingsPathKey(projectSettingsPath) === userSettingsPathKey
     ) {
       continue;
     }
