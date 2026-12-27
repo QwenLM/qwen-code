@@ -5,6 +5,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { promises as fsPromises } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -195,6 +196,32 @@ describe.skipIf(process.platform === 'win32')(
         error: { code: 'workspace_git_unavailable' },
       });
       expect(read).not.toHaveBeenCalled();
+    });
+    it('stops at the metadata entry limit before dispatch', async () => {
+      const target = path.join(root, '.git/refs/tags');
+      const realOpendir = fsPromises.opendir.bind(fsPromises);
+      const spy = vi
+        .spyOn(fsPromises, 'opendir')
+        .mockImplementation(async (dirPath, options) => {
+          if (String(dirPath) !== target) {
+            return realOpendir(dirPath, options);
+          }
+          return {
+            async *[Symbol.asyncIterator]() {
+              for (let i = 0; i < 20_001; i++) {
+                yield { name: `tag-${i}` };
+              }
+            },
+          } as unknown as Awaited<ReturnType<typeof fsPromises.opendir>>;
+        });
+      try {
+        expect(await run()).toMatchObject({
+          error: { code: 'workspace_git_unavailable' },
+        });
+        expect(read).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
     });
     it('rejects redirected metadata and object stores', async () => {
       const marker = path.join(root, '.git');
@@ -515,6 +542,205 @@ describe.skipIf(process.platform === 'win32')(
 
         await fs.unlink(indexPath);
         expect(await run()).toEqual({ protocolVersion: 1, ...result });
+      } finally {
+        await fs.rm(victim, { recursive: true, force: true });
+      }
+    });
+    it('discards reads when .git/index content changes in place during read', async () => {
+      await fs.writeFile(path.join(root, 'tracked.txt'), 'v1\n');
+      git('add', 'tracked.txt');
+      git('-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-qm', 'base');
+      const indexPath = path.join(root, '.git/index');
+      const gitDirBefore = await fs.lstat(path.join(root, '.git'), {
+        bigint: true,
+      });
+      const origBytes = await fs.readFile(indexPath);
+      const swapped = Buffer.concat([origBytes, Buffer.from([0])]);
+      const out = await runManagedWorkspaceGit(
+        root,
+        'src',
+        request,
+        await identity(root),
+        undefined,
+        async () => {
+          await fs.writeFile(indexPath, swapped);
+          return result;
+        },
+      );
+      const gitDirAfter = await fs.lstat(path.join(root, '.git'), {
+        bigint: true,
+      });
+      expect(gitDirAfter.mtimeNs).toBe(gitDirBefore.mtimeNs);
+      expect(out).toEqual({
+        protocolVersion: 1,
+        error: { code: 'workspace_git_scope_invalid' },
+      });
+    });
+    it('refuses symlinked split-index companions while keeping legitimate split indexes readable', async () => {
+      const victim = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'managed-git-split-victim-')),
+      );
+      try {
+        await fs.writeFile(path.join(root, 'safe.txt'), 's\n');
+        git('add', 'safe.txt');
+        git(
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@e',
+          'commit',
+          '-qm',
+          'base',
+        );
+        git('update-index', '--split-index');
+
+        const realStatusReader = vi.fn(async (repoRoot: string) => {
+          execFileSync(
+            'git',
+            ['--no-optional-locks', 'status', '--porcelain=v1'],
+            {
+              cwd: repoRoot,
+              env: {
+                PATH: process.env['PATH'],
+                HOME: root,
+                GIT_CONFIG_NOSYSTEM: '1',
+                GIT_CONFIG_GLOBAL: '/dev/null',
+              },
+            },
+          );
+          return {
+            operation: 'status' as const,
+            data: {
+              v: 2 as const,
+              branch: 'main',
+              detached: false,
+              hasHead: true,
+              staged: 0,
+              unstaged: 0,
+              untracked: 0,
+              conflicted: 0,
+            },
+          };
+        });
+        expect(
+          await runManagedWorkspaceGit(
+            root,
+            'src',
+            { protocolVersion: 1, operation: 'status' },
+            await identity(root),
+            undefined,
+            realStatusReader,
+          ),
+        ).toMatchObject({ protocolVersion: 1, operation: 'status' });
+        expect(realStatusReader).toHaveBeenCalledTimes(1);
+
+        execFileSync('git', ['init', '-q', '-b', 'main', victim]);
+        await fs.writeFile(path.join(victim, 'victim-split-entry.txt'), 'v\n');
+        execFileSync('git', ['-C', victim, 'add', 'victim-split-entry.txt']);
+        execFileSync('git', [
+          '-C',
+          victim,
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@e',
+          'commit',
+          '-qm',
+          'victim',
+        ]);
+        execFileSync('git', ['-C', victim, 'update-index', '--split-index']);
+        const victimShared = (await fs.readdir(path.join(victim, '.git'))).find(
+          (name) => /^sharedindex\./i.test(name),
+        );
+        expect(victimShared).toBeDefined();
+
+        for (const name of await fs.readdir(path.join(root, '.git'))) {
+          if (/^sharedindex\./i.test(name)) {
+            await fs.rm(path.join(root, '.git', name));
+          }
+        }
+        await fs.copyFile(
+          path.join(victim, '.git/index'),
+          path.join(root, '.git/index'),
+        );
+        await fs.symlink(
+          path.join(victim, '.git', victimShared!),
+          path.join(root, '.git', victimShared!),
+        );
+
+        const lsFilesReader = vi.fn(async (repoRoot: string) => {
+          const tracked = execFileSync('git', ['ls-files'], {
+            cwd: repoRoot,
+            encoding: 'utf8',
+            env: {
+              PATH: process.env['PATH'],
+              HOME: root,
+              GIT_CONFIG_NOSYSTEM: '1',
+              GIT_CONFIG_GLOBAL: '/dev/null',
+            },
+          });
+          return {
+            operation: 'log' as const,
+            data: {
+              v: 1 as const,
+              available: true,
+              entries: [],
+              hasMore: false,
+              leaked: tracked.trim(),
+            },
+          };
+        });
+        expect(
+          await runManagedWorkspaceGit(
+            root,
+            'src',
+            request,
+            await identity(root),
+            undefined,
+            lsFilesReader,
+          ),
+        ).toEqual({
+          protocolVersion: 1,
+          error: { code: 'workspace_git_scope_invalid' },
+        });
+        expect(lsFilesReader).not.toHaveBeenCalled();
+
+        await fs.unlink(path.join(root, '.git', victimShared!));
+        git('read-tree', 'HEAD');
+        const cwdRelative = '.qwen-managed-worktrees/wt-split';
+        const wtTarget = path.join(root, cwdRelative);
+        git('worktree', 'add', '-b', 'wt-split-branch', wtTarget);
+        const wtGitDir = path.join(root, '.git/worktrees/wt-split');
+        await fs.copyFile(
+          path.join(victim, '.git/index'),
+          path.join(wtGitDir, 'index'),
+        );
+        await fs.symlink(
+          path.join(victim, '.git', victimShared!),
+          path.join(wtGitDir, victimShared!),
+        );
+        const scope = {
+          sessionId: 's-split',
+          contextDigest: `sha256:${'b'.repeat(64)}`,
+          worktreeId: 'wt-split',
+          worktreeRevision: 1,
+          cwdRelative,
+          worktreeRootIdentity: await identity(wtTarget),
+        };
+        expect(
+          await runManagedWorkspaceGit(
+            root,
+            cwdRelative,
+            request,
+            await identity(root),
+            scope,
+            lsFilesReader,
+          ),
+        ).toEqual({
+          protocolVersion: 1,
+          error: { code: 'workspace_git_scope_invalid' },
+        });
+        expect(lsFilesReader).not.toHaveBeenCalled();
       } finally {
         await fs.rm(victim, { recursive: true, force: true });
       }

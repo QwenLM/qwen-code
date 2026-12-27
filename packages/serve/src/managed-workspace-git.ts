@@ -218,6 +218,15 @@ async function checkout(
     requireScope(indexInfo.isFile());
     identity.push(signature(indexInfo));
   }
+  let topEntries = 0;
+  for (const dir of new Set([git, common])) {
+    for await (const entry of await fs.opendir(dir)) {
+      if (++topEntries > MAX_METADATA_ENTRIES) throw new MetadataLimitError();
+      if (!/^sharedindex\./i.test(entry.name)) continue;
+      requireScope(!entry.name.includes('\uFFFD'));
+      requireScope((await stat(path.join(dir, entry.name)))?.isFile());
+    }
+  }
   const head = await stat(path.join(git, 'HEAD'));
   if (!head?.isFile()) throw new Error('Invalid checkout');
   identity.push(signature(head));
