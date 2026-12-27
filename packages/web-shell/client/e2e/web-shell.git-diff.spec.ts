@@ -12,7 +12,9 @@ test('wraps long lines inside the Changes panel @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createGitWorkspaceScenario();
-  const longLine = '    ' + 'x'.repeat(240);
+  const removed = '  https://example.com/' + 'a'.repeat(180);
+  const added = '    ' + 'x'.repeat(240);
+  const context = '  return result;';
   await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
@@ -26,10 +28,10 @@ test('wraps long lines inside the Changes panel @smoke', async ({
         hunks: [
           {
             oldStart: 1,
-            oldLines: 1,
+            oldLines: 2,
             newStart: 1,
-            newLines: 1,
-            lines: ['-short', '+' + longLine],
+            newLines: 2,
+            lines: ['-' + removed, '+' + added, ' ' + context],
           },
         ],
       },
@@ -46,13 +48,32 @@ test('wraps long lines inside the Changes panel @smoke', async ({
     .click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: /src\/foo\.ts/ }).click();
-  const content = dialog.locator('code').filter({ hasText: longLine.trim() });
-  await expect(content).toBeVisible();
   await page.setViewportSize({ width: 560, height: 760 });
-  expect(await content.innerText()).toBe(longLine);
-  const layout = await content.evaluate((line) => ({
-    fits: line.scrollWidth <= line.clientWidth,
-    wraps: line.clientHeight > parseFloat(getComputedStyle(line).lineHeight),
-  }));
-  expect(layout).toEqual({ fits: true, wraps: true });
+
+  for (const [text, gutter, wraps] of [
+    [removed, ['1', '', '-'], true],
+    [added, ['', '1', '+'], true],
+    [context, ['2', '2', ''], false],
+  ] as const) {
+    const content = dialog.locator('code').filter({ hasText: text.trim() });
+    await expect(content).toBeVisible();
+    expect(await content.innerText()).toBe(text);
+    const layout = await content.evaluate((line) => {
+      const row = line.parentElement!;
+      const labels = Array.from(row.children).filter((cell) => cell !== line);
+      return {
+        fits: line.scrollWidth <= line.clientWidth,
+        wraps:
+          line.clientHeight >
+          Math.ceil(parseFloat(getComputedStyle(line).lineHeight)),
+        gutter: labels.map((cell) => cell.textContent?.trim()),
+        aligned: labels.every(
+          (cell) =>
+            cell.getBoundingClientRect().top ===
+            line.getBoundingClientRect().top,
+        ),
+      };
+    });
+    expect(layout).toEqual({ fits: true, wraps, gutter, aligned: true });
+  }
 });
