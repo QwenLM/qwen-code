@@ -18,7 +18,6 @@ export {
   getCurrentToolCallSource,
   runWithCodeModeFields,
   runWithToolCallSource,
-  wantsCodeModeFields,
 } from '../utils/tool-call-source.js';
 
 export class CodeModeTurnTerminated extends Error {}
