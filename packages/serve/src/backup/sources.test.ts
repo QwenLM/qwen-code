@@ -5,7 +5,6 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import type { BigIntStats } from 'node:fs';
 import { DirectoryBackupStorage } from './directory.js';
 import { BackupService } from './engine.js';
 import {
@@ -525,12 +524,20 @@ it('validates records split inside a UTF-8 character and ignores the partial tai
 });
 
 it.each(['', '\n'])(
-  'rejects an oversized record after a valid prefix with terminator %j',
+  'enforces the 8 MiB record limit with terminator %j',
   async (ending) => {
-    const oversized = line
-      .trimEnd()
-      .replace('你好', 'x'.repeat(8 * 1024 * 1024));
-    await put(runtimeRoot, transcript, line + oversized + ending);
+    const emptyRecord = line.trimEnd().replace('你好', '');
+    const padding = 'x'.repeat(
+      8 * 1024 * 1024 - Buffer.byteLength(emptyRecord),
+    );
+    const exact = line.trimEnd().replace('你好', padding);
+    const input = line + exact + ending;
+    const path = await put(runtimeRoot, transcript, input);
+    const [file] = await withSessions();
+    expect(file.data.equals(Buffer.from(input))).toBe(true);
+
+    const oversized = line.trimEnd().replace('你好', padding + 'x');
+    await writeFile(path, line + oversized + ending);
     await expect(withSessions()).rejects.toThrow('Oversized session record');
   },
 );
@@ -697,7 +704,7 @@ it('collects every indexer-linked memory body including imports and imported pro
   }
 });
 
-it('excludes Managed transcripts from active and archive chats while keeping ordinary sessions', async () => {
+async function managedTranscript() {
   const fixture = JSON.parse(
     await readFile(
       new URL(
@@ -707,25 +714,30 @@ it('excludes Managed transcripts from active and archive chats while keeping ord
       'utf8',
     ),
   ) as { genesisTransaction: { records: Array<Record<string, unknown>> } };
-  const activeManagedId = fixture.genesisTransaction.records[0][
-    'sessionId'
-  ] as string;
+  const records = fixture.genesisTransaction.records;
+  return {
+    sessionId: records[0]['sessionId'] as string,
+    records,
+    jsonl: records.map((record) => JSON.stringify(record)).join('\n') + '\n',
+  };
+}
+
+it('excludes Managed transcripts from active and archive chats while keeping ordinary sessions', async () => {
+  const managed = await managedTranscript();
   const archivedManagedId = 'c'.repeat(32);
-  const archivedManaged = fixture.genesisTransaction.records.map((record) =>
+  const archivedManaged = managed.records.map((record) =>
     JSON.stringify({ ...record, sessionId: archivedManagedId }),
   );
-  const managedPaths = [
-    `projects/demo/chats/${activeManagedId}.jsonl`,
-    `projects/demo/chats/archive/${archivedManagedId}.jsonl`,
-  ];
   await put(
     runtimeRoot,
-    managedPaths[0],
-    fixture.genesisTransaction.records
-      .map((record) => JSON.stringify(record))
-      .join('\n') + '\n',
+    `projects/demo/chats/${managed.sessionId}.jsonl`,
+    managed.jsonl,
   );
-  await put(runtimeRoot, managedPaths[1], archivedManaged.join('\n') + '\n');
+  await put(
+    runtimeRoot,
+    `projects/demo/chats/archive/${archivedManagedId}.jsonl`,
+    archivedManaged.join('\n') + '\n',
+  );
 
   const ordinaryId = 'd'.repeat(32);
   const markerLine = `${JSON.stringify({
@@ -849,18 +861,8 @@ it.each(['directory', 'file'])(
     ).lstat;
     vi.mocked(lstat).mockImplementation(async (file) => {
       const st = await realLstat(file, { bigint: true });
-      return {
-        dev: st.dev,
-        ino: String(file) === target ? 0n : st.ino,
-        mode: st.mode,
-        nlink: st.nlink,
-        size: st.size,
-        mtimeNs: st.mtimeNs,
-        ctimeNs: st.ctimeNs,
-        isDirectory: () => st.isDirectory(),
-        isFile: () => st.isFile(),
-        isSymbolicLink: () => st.isSymbolicLink(),
-      } as BigIntStats;
+      if (String(file) === target) st.ino = 0n;
+      return st;
     });
     await expect(collect()).rejects.toThrow('Backup source changed');
   },
@@ -890,25 +892,9 @@ it('does not let excluded Managed transcripts consume the file-count budget', as
       writeFile(join(runtimeRoot, 'memories', `t${i}.md`), 'x'),
     ),
   );
-  const fixture = JSON.parse(
-    await readFile(
-      new URL(
-        '../../../core/src/managed-runtime/contracts/managed-session-store-v1.fixtures.json',
-        import.meta.url,
-      ),
-      'utf8',
-    ),
-  ) as { genesisTransaction: { records: Array<Record<string, unknown>> } };
-  const managedId = fixture.genesisTransaction.records[0][
-    'sessionId'
-  ] as string;
-  await put(
-    runtimeRoot,
-    `projects/-demo/chats/${managedId}.jsonl`,
-    fixture.genesisTransaction.records
-      .map((record) => JSON.stringify(record))
-      .join('\n') + '\n',
-  );
+  const managed = await managedTranscript();
+  const managedPath = `projects/-demo/chats/${managed.sessionId}.jsonl`;
+  await put(runtimeRoot, managedPath, managed.jsonl);
   const paths: string[] = [];
   for await (const file of streamBackupFiles({
     qwenHome,
@@ -919,7 +905,7 @@ it('does not let excluded Managed transcripts consume the file-count budget', as
     paths.push(file.path);
   }
   expect(paths).toHaveLength(count);
-  expect(paths).not.toContain(`projects/-demo/chats/${managedId}.jsonl`);
+  expect(paths).not.toContain(managedPath);
 }, 60000);
 
 it('excludes the whole Managed transcript regardless of the final newline', async () => {
