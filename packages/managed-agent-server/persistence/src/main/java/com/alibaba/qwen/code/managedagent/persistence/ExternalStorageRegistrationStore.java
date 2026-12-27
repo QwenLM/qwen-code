@@ -159,6 +159,8 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
             }
             if (Boolean.valueOf(foregroundShellSupported).equals(current.foregroundShellSupported())) {
                 long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+                // Touch gmt_modified so changed-rows is 1 even under JDBC useAffectedRows=true,
+                // where a value-preserving SET reports 0 changed rows and would look like a CAS miss.
                 int matched = jdbc.update(
                         "UPDATE ma_storage SET gmt_modified = ?"
                                 + " WHERE tenant_id = ? AND storage_id = ?"
@@ -210,6 +212,10 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
         return rows.get(0);
     }
 
+    // Intentional deltas from find()'s inner-join checklist: LEFT JOIN turns a missing owner
+    // row into 409 corruption rather than a 404 the gateway would treat as backfill-eligible;
+    // ephemeral rows are refused outright (foregroundShellSupported breaks their record
+    // invariant); text() normalizes driver-specific byte[]/String columns.
     private static RegisteredExternalStorage requireConsistentCapabilityRegistration(
             String storageId, Map<String, Object> row) {
         RegisteredExternalStorage registration;

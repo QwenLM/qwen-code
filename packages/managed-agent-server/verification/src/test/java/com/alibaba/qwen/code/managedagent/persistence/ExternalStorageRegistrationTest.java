@@ -546,6 +546,7 @@ public class ExternalStorageRegistrationTest {
                 .map(StoreLockTrace.Event::sql).toList();
         assertThat(noopSql).isNotEmpty()
                 .noneMatch(sql -> sql.contains("ma_tenant_guard"))
+                .anyMatch(sql -> sql.startsWith("update ma_storage set gmt_modified = ?"))
                 .noneMatch(sql -> sql.startsWith("update ma_storage set registration_json"));
         assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
 
@@ -624,11 +625,51 @@ public class ExternalStorageRegistrationTest {
     private void assertRowDriftRejected(String expectedJson) {
         assertThatThrownBy(() -> store.updateExternalStorageCapabilities(
                 "tenant", "provider", "workspace", true))
-                .isInstanceOfSatisfying(RuntimeBrokerException.class,
-                        error -> assertThat(error.getStatusCode()).isEqualTo(409));
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("external_storage_registration_mismatch");
+                    assertThat(error.isRetryable()).isFalse();
+                });
         assertThat(jdbc.queryForObject(
                 "SELECT registration_json FROM ma_storage WHERE storage_id = ?", String.class, "workspace"))
                 .isEqualTo(expectedJson);
+    }
+
+    @Test
+    public void updateExternalStorageCapabilitiesCasExhaustionReturnsRetryableConflict() {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        String before = jdbc.queryForObject(
+                "SELECT registration_json FROM ma_storage WHERE storage_id = ?", String.class, "workspace");
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var alwaysConflictJdbc = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public List<java.util.Map<String, Object>> queryForList(String sql, Object... args) {
+                List<java.util.Map<String, Object>> rows = super.queryForList(sql, args);
+                if (sql.contains("FROM ma_storage s")) {
+                    int round = attempts.incrementAndGet();
+                    if (round <= 4) {
+                        // Commit a real competing write on the normal store before every CAS.
+                        store.updateExternalStorageCapabilities("tenant", "provider", "workspace",
+                                round % 2 == 1);
+                    }
+                }
+                return rows;
+            }
+        };
+        var conflictingStore = new ExternalStorageRegistrationStore(alwaysConflictJdbc, manager);
+
+        assertThatThrownBy(() -> conflictingStore.updateExternalStorageCapabilities(
+                "tenant", "provider", "workspace", false))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("external_storage_conflict");
+                    assertThat(error.isRetryable()).isTrue();
+                });
+        assertThat(attempts.get()).isEqualTo(4);
+        assertThat(jdbc.queryForObject(
+                "SELECT registration_json FROM ma_storage WHERE storage_id = ?", String.class, "workspace"))
+                .isNotNull();
     }
 
     private MockHttpServletRequestBuilder operator() {
