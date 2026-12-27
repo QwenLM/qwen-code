@@ -28,12 +28,13 @@ import {
   formatWorkerGatewayError,
   useComputeNodesMessages,
 } from './compute-nodes-messages';
-import type {
-  DirectoryProbeResult,
-  PersonalWorkspaceRecord,
-  WorkerGatewayClient,
-  WorkerGatewayNode,
-  WorkspaceIsolationClass,
+import {
+  resolveEffectiveNodeWorkspaceMode,
+  type DirectoryProbeResult,
+  type PersonalWorkspaceRecord,
+  type WorkerGatewayClient,
+  type WorkerGatewayNode,
+  type WorkspaceIsolationClass,
 } from './worker-gateway-client';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 
@@ -71,6 +72,7 @@ export interface WorkerWorkspaceBindDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly node: WorkerGatewayNode | null;
   readonly fromWizard?: boolean;
+  readonly externalShellEnabled?: boolean | null;
   readonly client: WorkerGatewayClient;
   readonly managedBinding?: {
     binding: NonNullable<ManagedAgentProvider['workspaceBinding']>;
@@ -95,6 +97,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     managedBinding,
     onWorkspaceCreated,
     fromWizard,
+    externalShellEnabled,
     returnFocusRef,
   },
   ref,
@@ -117,6 +120,29 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   const [error, setError] = useState<string | null>(null);
 
   const nodeId = node?.nodeId;
+  const [loadedShellEnabled, setLoadedShellEnabled] = useState<boolean | null>(
+    null,
+  );
+  const needsPolicy =
+    open &&
+    externalShellEnabled === undefined &&
+    node?.capabilities.includes('fg-shell/1');
+  useEffect(() => {
+    if (!needsPolicy) return;
+    let active = true;
+    setLoadedShellEnabled(null);
+    void client.getOpsPolicy?.().then(
+      (policy) => {
+        if (active) setLoadedShellEnabled(policy?.externalShellEnabled ?? null);
+      },
+      (error) =>
+        console.warn('Failed to load worker gateway ops policy', error),
+    );
+    return () => {
+      active = false;
+    };
+  }, [client, needsPolicy]);
+
   const defaultRoot = node?.allowedRoots[0] ?? '';
   const cleanTargetPath = targetPath.trim();
   const currentPathRef = useRef(cleanTargetPath);
@@ -278,6 +304,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
         currentNodeIdRef.current === requestNodeId &&
         currentPathRef.current === inputPathAtSubmit
       ) {
+        setIsolationClass(workspace.isolationClass);
         setCreatedWorkspace(workspace);
         if (verified) onWorkspaceCreated?.(workspace, verified);
         else onWorkspaceCreated?.(workspace);
@@ -371,6 +398,47 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
 
           <fieldset disabled={createBusy} className="my-3 min-w-0 space-y-3">
             {fromWizard && <WorkerRegistrationSteps step={3} />}
+            {node &&
+              (() => {
+                const effectiveMode = resolveEffectiveNodeWorkspaceMode(
+                  node.capabilities,
+                  externalShellEnabled === undefined
+                    ? loadedShellEnabled
+                    : externalShellEnabled,
+                  isolationClass,
+                );
+                if (effectiveMode === 'unknown') {
+                  return null;
+                }
+                const isShellEnabled = effectiveMode === 'files-and-shell';
+                const modeLabel = isShellEnabled
+                  ? copy.effectiveModeFilesAndShell
+                  : copy.effectiveModeFilesOnly;
+                const modeHint =
+                  effectiveMode === 'files-and-shell'
+                    ? copy.effectiveModeFilesAndShellHint
+                    : effectiveMode === 'files-only-workspace-isolation'
+                      ? copy.effectiveModeWorkspaceIsolationHint
+                      : effectiveMode === 'files-only-server-disabled'
+                        ? copy.effectiveModeServerDisabledHint
+                        : copy.effectiveModeNodeDisabledHint;
+                return (
+                  <div
+                    data-testid="bind-workspace-execution-mode"
+                    data-bind-workspace-execution-mode={effectiveMode}
+                    className="space-y-1 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={isShellEnabled ? 'secondary' : 'outline'}>
+                        {modeLabel}
+                      </Badge>
+                    </div>
+                    <p className="text-muted-foreground [overflow-wrap:anywhere]">
+                      {modeHint}
+                    </p>
+                  </div>
+                );
+              })()}
             {node && node.allowedRoots.length > 0 && (
               <div className="space-y-1">
                 <p className="text-xs text-muted-foreground">
@@ -467,8 +535,12 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                       }
                       data-isolation={option}
                       aria-pressed={isolationClass === option}
+                      disabled={createBusy}
                       onClick={() => {
-                        setIsolationClass(option);
+                        if (isolationClass !== option) {
+                          setCreatedWorkspace(null);
+                          setIsolationClass(option);
+                        }
                         setError(null);
                       }}
                     >

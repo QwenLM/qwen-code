@@ -981,16 +981,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // and macOS (Node 24.12.0), with component CSS unchanged at 2,062,472,
 // third-party inputs unchanged, and the forbidden-input guard passing.
 // Re-track with the same 713 / 1,713 margins.
-// Main fc17f9f007e1 measures 2,163,496 injected JS bytes on Linux CI (Node
-// 22.23.4), 1,672 above the figure pinned here and leaving 41 bytes of the
-// 1,713-byte margin. Merging it with the daemon-first Swarm panel measures
-// 2,163,733 on the same lane and Node version, component CSS unchanged at
-// 2,066,858 and every third-party input group byte-identical to main
-// (first-party pre-minify inputs 2,364,950 to 2,368,885). The panel, its tabs
-// and all swarm locale copy stay transcript-stubbed, so the residue is the
-// transcript-reachable message-list wiring that resolves a swarm activation id
-// and renders nothing in document mode. Re-track with the same 713 / 1,713
-// margins.
+// Main 51496322574c measures 2,163,524 injected JS bytes on macOS (Node
+// 24.12.0, component CSS 2,068,155), leaving 13 bytes below the previous
+// 2,163,537 ceiling. Moving StatsMessage's unavailable notice off
+// transcript-stubbed tokenUsage.unavailable onto stats.unavailable adds 209
+// injected JS bytes across the transcript-inlined EN/ZH-CN/AR catalogs,
+// measuring 2,163,733 bytes with component CSS unchanged at 2,068,155,
+// third-party inputs unchanged, and the forbidden-input guard passing.
+// Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_163_733;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
