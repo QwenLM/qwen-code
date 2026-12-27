@@ -118,6 +118,7 @@ export function AnalysisReport({
       <Button
         type="button"
         variant="outline"
+        className="h-9"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >

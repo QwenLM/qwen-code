@@ -149,6 +149,13 @@ it('distinguishes missing result values from literal NULL in the table and plott
   const labels = doc.querySelector('svg')!.textContent;
   expect(labels).toContain('#7 · 1 · ∅ NULL');
   expect(labels).toContain('#6 · -2 · NULL');
+  expect(
+    doc
+      .querySelector('meta[http-equiv="Content-Security-Policy"]')
+      ?.getAttribute('content'),
+  ).toBe(
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+  );
 });
 it('does not export an unpaired scatter coordinate or unrelated column', async () => {
   await h.render(
