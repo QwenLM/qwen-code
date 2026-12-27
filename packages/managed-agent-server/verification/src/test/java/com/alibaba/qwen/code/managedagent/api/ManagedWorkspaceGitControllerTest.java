@@ -17,6 +17,22 @@ import static org.mockito.Mockito.when;
 
 class ManagedWorkspaceGitControllerTest {
     @Test
+    void inspectRequiresBodyAndDoesNotCacheSessionData() {
+        var files = mock(WorkspaceFileStore.class);
+        var controller = new ManagedWorkspaceGitController(files);
+        var tenant = new TenantContext("tenant", "actor");
+        assertThatThrownBy(() -> controller.inspect(tenant, null)).isInstanceOfSatisfying(ManagedAgentException.class,
+                e -> assertThat(e.getStatus()).isEqualTo(400));
+        verifyNoInteractions(files);
+        Map<String, Object> request = Map.of("sessionId", "s", "operation", "changes");
+        Map<String, Object> result = Map.of("operation", "changes", "data", Map.of());
+        when(files.inspect("tenant", "actor", request)).thenReturn(result);
+        var response = controller.inspect(tenant, request);
+        assertThat(response.getBody()).isEqualTo(result);
+        assertThat(response.getHeaders().getCacheControl()).contains("no-store");
+    }
+
+    @Test
     void mapsNullAndInvalidCwdBodiesToInvalidRequestWithoutDispatch() {
         var files = mock(WorkspaceFileStore.class);
         var controller = new ManagedWorkspaceGitController(files);

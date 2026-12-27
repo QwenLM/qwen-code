@@ -20,6 +20,15 @@ public class ManagedWorkspaceGitController {
         this.files = files;
     }
 
+    @PostMapping("/api/agent/web-shell/v1/workspaces/git/inspect")
+    public ResponseEntity<Map<String, Object>> inspect(TenantContext tenant, @RequestBody Map<String, Object> request) {
+        String actor = tenant.requireActorId();
+        if (request == null) {
+            throw new ManagedAgentException(400, "invalid_request", "Invalid Git request.");
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(files.inspect(tenant.tenantId(), actor, request));
+    }
+
     @PostMapping("/api/agent/web-shell/v1/workspaces/git/read")
     public ResponseEntity<Map<String, Object>> read(TenantContext tenant, @RequestBody Map<String, Object> request) {
         String actor = tenant.requireActorId();

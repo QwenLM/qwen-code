@@ -27,6 +27,39 @@ class WorkspaceFileProcessTest {
     Path temp;
 
     @Test
+    void inspectRequiresItsOwnCapability() throws Exception {
+        Path entry = temp.resolve("inspect.mjs");
+        var process = new WorkspaceFileProcess();
+        Map<String, Object> request = Map.of("inspect", Map.of("protocolVersion", 1, "operation", "changes",
+                "baseCommit", "a".repeat(40), "scopeVersion", "b".repeat(64)));
+        String worker = """
+                if (process.argv.includes('--help')) console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceGit:1}}));
+                else {
+                  let input = ''; for await (const bytes of process.stdin) input += bytes;
+                  console.log(JSON.stringify({protocolVersion:1,ok:true,result:{qwenVersion:'test',inspect:JSON.parse(input).inspect}}));
+                }
+                """;
+        Files.writeString(entry, worker);
+        assertThatThrownBy(() -> process.readGit("node", entry.toString(), request)).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+        Files.writeString(entry, worker.replace("workspaceGit", "workspaceGitInspect"));
+        assertThat(process.readGit("node", entry.toString(), request)).containsEntry("inspect", request.get("inspect"));
+    }
+
+    @Test
+    void inspectLimitIncludesUtf8EnvelopeAndLineFeed() {
+        String prefix = "{\"protocolVersion\":1,\"ok\":true,\"result\":{\"qwenVersion\":\"test\",\"inspect\":{"
+                + "\"protocolVersion\":1,\"operation\":\"patch\",\"data\":{\"v\":1,\"patch\":\"文";
+        String suffix = "\"}}}}";
+        int padding = 2097152 - (prefix + suffix + "\n").getBytes(StandardCharsets.UTF_8).length;
+        String body = prefix + "x".repeat(padding);
+        var exact = new HostCommandRunner.Result(0, (body + suffix + "\n").getBytes(StandardCharsets.UTF_8));
+        assertThat(WorkspaceFileProcess.gitResult(exact)).containsKey("inspect");
+        var over = new HostCommandRunner.Result(0, (body + "x" + suffix + "\n").getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> WorkspaceFileProcess.gitResult(over)).isInstanceOf(RuntimeBrokerException.class);
+    }
+
+    @Test
     void boundsLocalGitAndRejectsLegacyWorkers() throws Exception {
         Path entry = temp.resolve("git.mjs");
         var process = new WorkspaceFileProcess();

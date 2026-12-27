@@ -59,7 +59,11 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
         if (input.length > 65536) {
             throw new RuntimeBrokerException(400, "invalid_request", "Git request too large.", false);
         }
-        requireLocalCapability(node, entry, "workspaceGit");
+        boolean inspect = request.containsKey("inspect");
+        if (inspect == request.containsKey("git")) {
+            throw unsupported();
+        }
+        requireLocalCapability(node, entry, inspect ? "workspaceGitInspect" : "workspaceGit");
         return gitResult(HostCommandRunner.run(List.of(node, entry, "managed-runtime-bootstrap"),
                 input, Duration.ofSeconds(30), MAX_GITHUB_RESPONSE_BYTES));
     }
@@ -316,7 +320,8 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
             if (help.exitCode() != 0 || help.stdout().length > 65536) {
                 throw unsupported();
             }
-            var document = "workspaceGit".equals(capability) ? gitDocument(help.stdout())
+            var document = "workspaceGit".equals(capability) || "workspaceGitInspect".equals(capability)
+                    ? gitDocument(help.stdout())
                     : JsonCodec.parseObject(help.stdout(), "Workspace file capability");
             if (document == null || !Long.valueOf(1).equals(BrokerValues.exactLong(document.get("protocolVersion")))
                     || !(document.get("capabilities") instanceof Map<?, ?> capabilities)

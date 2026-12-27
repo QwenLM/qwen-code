@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExe
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -395,6 +396,72 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         } finally {
             githubReads.release();
         }
+    }
+
+    public Map<String, Object> inspect(String tenant, String actor, Map<String, Object> query) {
+        var inspect = WorkspaceGitInspect.parse(query);
+        var locator = new Locator(inspect.sessionId(), null, null);
+        if (!reads.tryAcquire()) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
+        }
+        try {
+            var before = inspectTarget(tenant, actor, locator);
+            var request = localProbe(before.root(), before.scope().binding(), before.scope().sessionFileScope());
+            request.put("inspect", inspect.probe(before.baseCommit(), before.scopeVersion()));
+            var broker = properties.getRuntimeBroker();
+            var result = localFiles.readGit(broker.getNodeExecutable(), broker.getWorkerEntry(), request);
+            if (!before.equals(inspectTarget(tenant, actor, locator))) {
+                throw WorkspaceGitProtocol.invalidScope();
+            }
+            return inspect.result(before.baseCommit(), result);
+        } catch (RuntimeBrokerException failure) {
+            if (failure.getStatusCode() == 400 && "invalid_request".equals(failure.getCode())) {
+                throw WorkspaceGitProtocol.invalid();
+            }
+            throw "workspace_files_unsupported".equals(failure.getCode())
+                    ? WorkspaceGitProtocol.unsupported() : WorkspaceGitInspect.unavailable();
+        } catch (ManagedAgentException failure) {
+            throw gitScopeFailure(failure);
+        } finally {
+            reads.release();
+        }
+    }
+
+    private record InspectTarget(Scope scope, Map<String, String> root, String baseCommit, String identity) {
+        private static final RequestDigests DIGESTS = new RequestDigests();
+
+        String scopeVersion() {
+            // sessionFileScope includes the tenant-bound context digest, Session and verified worktree proof.
+            return DIGESTS.digest(List.of("workspace-git-inspect-v1", scope.sessionFileScope(), root, identity))
+                    .substring("sha256:".length());
+        }
+    }
+
+    private InspectTarget inspectTarget(String tenant, String actor, Locator locator) {
+        WorkspaceStorageKindGuard.requireFreshTransaction();
+        return Objects.requireNonNull(readTransaction.execute(status -> {
+            var scope = resolveScope(tenant, actor, locator, false, true);
+            if (!"LOCAL".equals(scope.kind()) || scope.sessionFileScope() == null) {
+                throw WorkspaceGitProtocol.unsupported();
+            }
+            var binding = scope.binding();
+            var row = JdbcSessionWorktreeStore.find(jdbc, tenant, locator.sessionId());
+            if (row == null || !"READY".equals(row.state()) || row.identityJson() == null
+                    || !binding.getWorkspaceId().equals(row.workspaceId())
+                    || !row.worktreeId().equals(scope.sessionFileScope().get("worktreeId"))
+                    || !Long.valueOf(row.revision()).equals(scope.sessionFileScope().get("worktreeRevision"))) {
+                throw WorkspaceGitProtocol.invalidScope();
+            }
+            var plan = row.plan();
+            var root = guard.fileRootForRead(binding);
+            if (plan.isSsh() || !tenant.equals(plan.tenantId()) || !row.workspaceId().equals(plan.workspaceId())
+                    || !binding.getStorageId().equals(plan.storageId()) || binding.getWorkspaceGeneration() != plan.workspaceGeneration()
+                    || !row.worktreeId().equals(plan.worktreeId()) || !root.get("root").equals(plan.root())
+                    || !(".qwen-managed-worktrees/" + row.worktreeId()).equals(plan.worktreeRoot())) {
+                throw WorkspaceGitProtocol.invalidScope();
+            }
+            return new InspectTarget(scope, root, plan.baseCommit(), row.identityJson());
+        }));
     }
 
     public Map<String, Object> git(String tenant, String actor, Locator locator, Map<String, Object> query) {

@@ -887,6 +887,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/workspaces/git/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Inspect cumulative Session worktree changes or download a snapshot patch
+         * @description Requires a visible READY local Session worktree, Workspace create access and workspaceGitInspect v1. The server supplies the original base commit. SSH is not enabled.
+         */
+        post: operations["webShellWorkspaceGitInspect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/git/read": {
         parameters: {
             query?: never;
@@ -3681,6 +3701,41 @@ export interface components {
             sessionId: string;
             prs: components["schemas"]["WebShellSessionPr"][];
         };
+        WebShellWorkspaceGitInspectRequest: {
+            sessionId: string;
+            /** @enum {string} */
+            operation: "changes";
+        } | {
+            sessionId: string;
+            /** @enum {string} */
+            operation: "patch";
+            snapshot: string;
+        };
+        WebShellWorkspaceGitInspectResponse: {
+            /** @enum {string} */
+            operation: "changes";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                baseCommit: string;
+                head: string;
+                snapshot: string;
+                files: {
+                    path: string;
+                    oldPath?: string;
+                    /** @enum {string} */
+                    status: "A" | "M" | "D" | "R" | "binary";
+                }[];
+            };
+        } | {
+            /** @enum {string} */
+            operation: "patch";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                patch: string;
+            };
+        };
         WebShellWorkspaceGitReadRequest: ({
             sessionId: string;
         } | {
@@ -5908,6 +5963,15 @@ export interface components {
         };
     };
     responses: {
+        /** @description The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity. */
+        McpOperationUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
         /** @description The authenticated actor belongs to another tenant than X-Qwen-Tenant-Id or has an invalid ID (actor_scope_mismatch, which the tenant filter answers on every /v1/agents/ and WebShell route), or the resource is readable but the actor lacks this operation or the original Action responder permission. Artifact content reads may also return artifact_content_forbidden when the actor cannot read the original bytes. */
         Forbidden: {
             headers: {
@@ -6967,15 +7031,7 @@ export interface operations {
                     "application/json": components["schemas"]["ToolResultResponse"];
                 };
             };
-            /** @description Invalid request. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            400: components["responses"]["BadRequest"];
             /** @description Trusted actor required. */
             401: {
                 headers: {
@@ -7030,15 +7086,7 @@ export interface operations {
                     "application/json": components["schemas"]["ArtifactResponse"];
                 };
             };
-            /** @description Invalid request. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            400: components["responses"]["BadRequest"];
             /** @description Trusted actor required. */
             401: {
                 headers: {
@@ -7093,15 +7141,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebShellArtifactPage"];
                 };
             };
-            /** @description Invalid request. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            400: components["responses"]["BadRequest"];
             /** @description Trusted actor required. */
             401: {
                 headers: {
@@ -7274,15 +7314,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebShellArtifactPage"];
                 };
             };
-            /** @description Invalid request. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            400: components["responses"]["BadRequest"];
             /** @description Trusted actor required. */
             401: {
                 headers: {
@@ -7743,6 +7775,36 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
         };
     };
+    webShellWorkspaceGitInspect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitInspectRequest"];
+            };
+        };
+        responses: {
+            /** @description Complete result for the requested operation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitInspectResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     webShellWorkspaceGitRead: {
         parameters: {
             query?: never;
@@ -8063,15 +8125,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebShellToolDetails"];
                 };
             };
-            /** @description Invalid request. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            400: components["responses"]["BadRequest"];
             /** @description Trusted actor required. */
             401: {
                 headers: {
@@ -8162,15 +8216,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["McpOperationUnavailable"];
         };
     };
     submitWebShellSessionMcpManagement: {
@@ -8201,15 +8247,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["McpOperationUnavailable"];
         };
     };
     queryWebShellSessionMcpManagementOperation: {
@@ -8240,15 +8278,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["McpOperationUnavailable"];
         };
     };
     queryWebShellSessionRecovery: {
@@ -8621,15 +8651,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["McpOperationUnavailable"];
         };
     };
     webShellSessionExtensionsSubmit: {
@@ -8660,15 +8682,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["McpOperationUnavailable"];
         };
     };
     webShellSessionExtensionsContinue: {
@@ -8699,15 +8713,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["McpOperationUnavailable"];
         };
     };
     webShellSessionExtensionsRecoverPrevious: {
@@ -8738,15 +8744,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["McpOperationUnavailable"];
         };
     };
     webShellWorkspaceFilesUpload: {

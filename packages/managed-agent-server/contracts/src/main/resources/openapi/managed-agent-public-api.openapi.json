@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.175.0",
+    "version": "1.176.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -959,16 +959,7 @@
               }
             }
           },
-          "400": {
-            "description": "Invalid request.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "description": "Trusted actor required.",
             "content": {
@@ -1111,16 +1102,7 @@
               }
             }
           },
-          "400": {
-            "description": "Invalid request.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "description": "Trusted actor required.",
             "content": {
@@ -4435,16 +4417,7 @@
               }
             }
           },
-          "400": {
-            "description": "Invalid request.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "description": "Trusted actor required.",
             "content": {
@@ -4518,16 +4491,7 @@
               }
             }
           },
-          "400": {
-            "description": "Invalid request.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "description": "Trusted actor required.",
             "content": {
@@ -4601,16 +4565,7 @@
               }
             }
           },
-          "400": {
-            "description": "Invalid request.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "description": "Trusted actor required.",
             "content": {
@@ -4893,16 +4848,7 @@
               }
             }
           },
-          "400": {
-            "description": "Invalid request.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "description": "Trusted actor required.",
             "content": {
@@ -4991,16 +4937,7 @@
               }
             }
           },
-          "400": {
-            "description": "Invalid request.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "description": "Trusted actor required.",
             "content": {
@@ -5069,16 +5006,7 @@
               }
             }
           },
-          "400": {
-            "description": "Invalid request.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "description": "Trusted actor required.",
             "content": {
@@ -5871,6 +5799,55 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/workspaces/git/inspect": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceGitInspect",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Inspect cumulative Session worktree changes or download a snapshot patch",
+        "description": "Requires a visible READY local Session worktree, Workspace create access and workspaceGitInspect v1. The server supplies the original base commit. SSH is not enabled.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceGitInspectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Complete result for the requested operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceGitInspectResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/workspaces/git/read": {
       "post": {
         "tags": ["WebShell"],
@@ -6292,16 +6269,7 @@
               }
             }
           },
-          "400": {
-            "description": "Invalid request.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "description": "Trusted actor required.",
             "content": {
@@ -6500,16 +6468,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         }
       }
     },
@@ -6556,16 +6515,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -6628,16 +6578,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         }
       }
     },
@@ -6676,16 +6617,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -6734,16 +6666,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -6792,16 +6715,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -8239,16 +8153,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         }
       },
       "post": {
@@ -8285,16 +8190,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -8362,16 +8258,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         }
       }
     },
@@ -8424,16 +8311,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         }
       }
     },
@@ -8486,16 +8364,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         }
       }
     },
@@ -8534,16 +8403,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -8592,16 +8452,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -8650,16 +8501,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -8708,16 +8550,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/McpOperationUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -13242,6 +13075,16 @@
       }
     },
     "responses": {
+      "McpOperationUnavailable": {
+        "description": "The original MCP Runtime or management operation cannot be confirmed. Retry the same operation identity.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
       "Forbidden": {
         "description": "The authenticated actor belongs to another tenant than X-Qwen-Tenant-Id or has an invalid ID (actor_scope_mismatch, which the tenant filter answers on every /v1/agents/ and WebShell route), or the resource is readable but the actor lacks this operation or the original Action responder permission. Artifact content reads may also return artifact_content_forbidden when the actor cannot read the original bytes.",
         "content": {
@@ -22049,6 +21892,130 @@
             }
           }
         }
+      },
+      "WebShellWorkspaceGitInspectRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sessionId", "operation"],
+            "properties": {
+              "sessionId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              },
+              "operation": {
+                "type": "string",
+                "enum": ["changes"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sessionId", "operation", "snapshot"],
+            "properties": {
+              "sessionId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              },
+              "operation": {
+                "type": "string",
+                "enum": ["patch"]
+              },
+              "snapshot": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            }
+          }
+        ]
+      },
+      "WebShellWorkspaceGitInspectResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["changes"]
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["v", "baseCommit", "head", "snapshot", "files"],
+                "properties": {
+                  "v": {
+                    "type": "integer",
+                    "enum": [1]
+                  },
+                  "baseCommit": {
+                    "type": "string",
+                    "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                  },
+                  "head": {
+                    "type": "string",
+                    "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                  },
+                  "snapshot": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["path", "status"],
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "oldPath": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": ["A", "M", "D", "R", "binary"]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["patch"]
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["v", "patch"],
+                "properties": {
+                  "v": {
+                    "type": "integer",
+                    "enum": [1]
+                  },
+                  "patch": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        ]
       },
       "WebShellWorkspaceGitReadRequest": {
         "type": "object",
