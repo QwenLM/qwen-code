@@ -1778,21 +1778,18 @@ describe('ChatPane', () => {
     expect(
       container?.querySelector('button[aria-label="Pause goal"]'),
     ).toBeNull();
-    connectionState = {
-      ...connectionState,
-      goalState: activeGoalSnapshot,
-      goalReadOnly: false,
-    };
+    connectionState = { ...connectionState, goalReadOnly: false };
     getGoal.mockResolvedValueOnce({
       snapshot: activeGoalSnapshot,
       readOnly: true,
     });
-    render();
+    rerender();
     await act(async () => {
-      container
-        ?.querySelector<HTMLButtonElement>('button[aria-label="Pause goal"]')
-        ?.click();
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-label="Pause goal"]')!
+        .click();
     });
+    expect(getGoal).toHaveBeenCalledTimes(1);
     expect(controlGoal).not.toHaveBeenCalled();
   });
 
