@@ -7591,7 +7591,7 @@ export class HostedWorkspaceToolTurn {
       });
     if (createdPrs && createdPrs.length > 0) {
       await this.deliverablesClient
-        ?.recordSessionPrs?.({ prs: createdPrs, signal })
+        ?.recordSessionPrs?.({ prs: createdPrs })
         .catch(() => undefined);
     }
     const outcomeRef =
