@@ -33,6 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -384,6 +385,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     @Override
     public Map<String, Object> list(String tenant, String actor, WorkspaceSelection selection, ListOptions options,
             boolean defaultQuery, int limit, Supplier<WorkspaceToken> credentials, Supplier<Map<String, Object>> live) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS);
         return lists.request(() -> {
             if (!defaultQuery) {
                 return GitHubListResult.live(live.get(), limit);
@@ -414,7 +416,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             return lists.read(owner, options, before.revision(), credential.generation(),
                     () -> listIdentityKey(root, before), verify,
                     () -> localGitHub(root, before.binding(), null, Map.of("protocolVersion", 1, "operation", "listVerified",
-                            "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com"))),
+                            "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com")), WorkspaceGitHubListCache.listChildTimeout(deadline)),
                     () -> GitHubListResult.live(live.get(), limit));
         });
     }
@@ -451,7 +453,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         // Hold the shared GitHub permit only around the remote child, not offline identity probes.
         acquireGitHubRead();
         try {
-            result = localGitHub(root, before.binding(), null, github);
+            result = localGitHub(root, before.binding(), null, github, null);
         } finally {
             githubReads.release();
         }
@@ -502,7 +504,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
 
     private Map<String, Object> probeGitHubIdentity(Map<String, String> root, Scope scope) {
         try {
-            return localGitHub(root, scope.binding(), null, Map.of("protocolVersion", 1, "operation", "listIdentity"));
+            return localGitHub(root, scope.binding(), null, Map.of("protocolVersion", 1, "operation", "listIdentity"), null);
         } catch (RuntimeBrokerException failure) {
             // listIdentity reserves the retryable 503 for two different keys in a single probe.
             if (failure.getStatusCode() == 503 && failure.isRetryable() && "workspace_github_unavailable".equals(failure.getCode())) {
@@ -545,7 +547,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
                 result = ssh.github(before.binding(), before.sessionFileScope(), github);
             } else if ("LOCAL".equals(before.kind())) {
                 var root = guard.fileRoot(before.binding());
-                result = localGitHub(root, before.binding(), before.sessionFileScope(), github);
+                result = localGitHub(root, before.binding(), before.sessionFileScope(), github, null);
                 if (!root.equals(guard.fileRoot(before.binding()))) {
                     throw changed();
                 }
@@ -568,8 +570,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         }
     }
 
-    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding,
-            Map<String, Object> sessionFileScope, Map<String, Object> github) {
+    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> github, Duration timeout) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("protocolVersion", 1);
         request.put("operation", "probe");
@@ -583,8 +584,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             request.put("sessionFileScope", sessionFileScope);
         }
         request.put("github", github);
-        return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(),
-                properties.getRuntimeBroker().getWorkerEntry(), request);
+        return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request, timeout);
     }
 
     private Map<String, Object> local(Map<String, String> root, ContextBinding binding,

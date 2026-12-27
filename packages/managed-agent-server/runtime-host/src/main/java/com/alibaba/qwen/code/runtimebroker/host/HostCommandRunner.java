@@ -43,8 +43,8 @@ public final class HostCommandRunner {
                 Mode.GITHUB_PREVIEW);
     }
 
-    static Result runGitHubList(List<String> command, byte[] input) {
-        return run(command, input, GITHUB_LIST_TIMEOUT, true, WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES,
+    static Result runGitHubList(List<String> command, byte[] input, Duration timeout) {
+        return run(command, input, timeout, true, WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES,
                 Mode.GITHUB_PREVIEW);
     }
 

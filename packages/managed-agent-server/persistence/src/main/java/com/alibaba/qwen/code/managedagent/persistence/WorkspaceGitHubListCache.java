@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -27,6 +28,8 @@ import java.util.function.Supplier;
 import static com.alibaba.qwen.code.managedagent.persistence.GitHubListResult.unavailable;
 
 final class WorkspaceGitHubListCache implements AutoCloseable {
+    static final long REQUEST_BUDGET_MS = 29_750;
+    private static final long POST_FETCH_RESERVE_MS = 5_500;
     record Owner(String tenant, String actor, WorkspaceSelection workspace) { }
     private record Key(Owner owner, PreviewScope scope) { }
     private record Entry(String id, GitHubListResult result, long start, int bytes, long generation) { }
@@ -59,10 +62,15 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
         this.clock = clock;
     }
 
+    static Duration listChildTimeout(long deadlineNanos) {
+        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+        return Duration.ofMillis(Math.max(1_000, Math.min(26_000, remainingMs - POST_FETCH_RESERVE_MS)));
+    }
+
     Map<String, Object> request(Supplier<Map<String, Object>> read) {
         Future<Map<String, Object>> task = tasks.submit(read::get);
         try {
-            return task.get(29750, TimeUnit.MILLISECONDS);
+            return task.get(REQUEST_BUDGET_MS, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw busy();

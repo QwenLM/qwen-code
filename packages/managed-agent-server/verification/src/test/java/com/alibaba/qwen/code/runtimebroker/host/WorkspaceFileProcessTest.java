@@ -27,10 +27,14 @@ class WorkspaceFileProcessTest {
     Path temp;
 
     @Test
-    void githubListTimeoutCoversWorkerEnvelopeBelowRequestDeadline() {
-        assertThat(HostCommandRunner.GITHUB_LIST_TIMEOUT.toMillis())
-                .isGreaterThanOrEqualTo(22_000L)
-                .isLessThan(29_750L);
+    void githubListChildUsesCallerProvidedTimeout() {
+        var quick = HostCommandRunner.runGitHubList(List.of(nodePath(), "-e", "process.stdout.write('{}')"),
+                new byte[0], Duration.ofSeconds(5));
+        assertThat(quick.exitCode()).isZero();
+        long start = System.nanoTime();
+        assertThatThrownBy(() -> HostCommandRunner.runGitHubList(List.of(nodePath(), "-e", "setTimeout(() => {}, 5000)"),
+                new byte[0], Duration.ofMillis(300))).isInstanceOf(RuntimeBrokerException.class);
+        assertThat(Duration.ofNanos(System.nanoTime() - start).toMillis()).isLessThan(3_000L);
     }
 
     @Test

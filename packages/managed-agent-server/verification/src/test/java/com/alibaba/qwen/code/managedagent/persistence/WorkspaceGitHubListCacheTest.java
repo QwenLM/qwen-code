@@ -534,7 +534,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         files.configureLocalFiles(local);
         var credential = new AtomicReference<>(new WorkspaceToken("test", "one"));
         when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
-        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+        when(local.readGitHub(any(), any(), any(), any())).thenAnswer(call -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             Map<String, Object> request = call.getArgument(2);
             var github = (Map<?, ?>) request.get("github");
@@ -572,7 +572,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         files.configureLocalFiles(local);
         when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
         var probes = new AtomicInteger();
-        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+        when(local.readGitHub(any(), any(), any(), any())).thenAnswer(call -> {
             Map<String, Object> request = call.getArgument(2);
             Map<?, ?> github = (Map<?, ?>) request.get("github");
             if ("listIdentity".equals(github.get("operation"))) {
@@ -598,7 +598,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         var local = mock(LocalWorkspaceFiles.class);
         files.configureLocalFiles(local);
         when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
-        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+        when(local.readGitHub(any(), any(), any(), any())).thenAnswer(call -> {
             Map<String, Object> request = call.getArgument(2);
             assertThat(((Map<?, ?>) request.get("github")).get("operation")).isEqualTo("listIdentity");
             throw new RuntimeBrokerException(503, "workspace_github_unavailable", "Identity changed.", true);
@@ -618,7 +618,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         var local = mock(LocalWorkspaceFiles.class);
         files.configureLocalFiles(local);
         when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
-        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+        when(local.readGitHub(any(), any(), any(), any())).thenAnswer(call -> {
             Map<String, Object> request = call.getArgument(2);
             Map<?, ?> github = (Map<?, ?>) request.get("github");
             if ("listIdentity".equals(github.get("operation"))) {
@@ -814,7 +814,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         var storeLiveCalls = new AtomicInteger();
         var firstProbeStarted = new CountDownLatch(1);
         var releaseProbe = new CountDownLatch(1);
-        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+        when(local.readGitHub(any(), any(), any(), any())).thenAnswer(call -> {
             Map<String, Object> request = call.getArgument(2);
             Map<?, ?> github = (Map<?, ?>) request.get("github");
             if ("listIdentity".equals(github.get("operation"))) {
@@ -877,7 +877,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         var local = mock(LocalWorkspaceFiles.class);
         files.configureLocalFiles(local);
         when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
-        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+        when(local.readGitHub(any(), any(), any(), any())).thenAnswer(call -> {
             Thread.currentThread().interrupt();
             return Map.of("github", Map.of("protocolVersion", 1, "kind", "error"));
         });
@@ -900,7 +900,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
         var gitKey = new AtomicReference<>(GIT);
         var verifiedCalls = new AtomicInteger();
-        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+        when(local.readGitHub(any(), any(), any(), any())).thenAnswer(call -> {
             Map<String, Object> request = call.getArgument(2);
             Map<?, ?> github = (Map<?, ?>) request.get("github");
             if ("listIdentity".equals(github.get("operation"))) {
@@ -941,7 +941,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         var verifiedCalls = new AtomicInteger();
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+        when(local.readGitHub(any(), any(), any(), any())).thenAnswer(call -> {
             Map<String, Object> request = call.getArgument(2);
             Map<?, ?> github = (Map<?, ?>) request.get("github");
             if ("listIdentity".equals(github.get("operation"))) {
