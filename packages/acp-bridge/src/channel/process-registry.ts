@@ -48,6 +48,12 @@ export interface ProcessAttachmentOptions {
    * callers must spawn the child as an isolated process-group leader.
    */
   ownsProcessTree?: boolean;
+  /**
+   * Report an unverified Windows tree when the root exited before disposal.
+   * External adapters surface this warning. Ordinary channel and worker
+   * teardown stays idempotent after a spontaneous exit.
+   */
+  reportUnverifiedWindowsTree?: boolean;
 }
 
 export interface TrackedChildProcess {
@@ -101,13 +107,9 @@ export class ProcessRegistry {
           throw new Error('ACP process reservation is no longer active');
         }
         settled = true;
-        const tracked = new TrackedChild(
-          child,
-          options?.ownsProcessTree === true,
-          () => {
-            this.children.delete(tracked);
-          },
-        );
+        const tracked = new TrackedChild(child, options, () => {
+          this.children.delete(tracked);
+        });
         this.children.add(tracked);
         if (this.draining) void tracked.terminate().catch(() => {});
         return tracked;
@@ -184,6 +186,9 @@ class TrackedChild implements TrackedChildProcess {
   private exitInfo: AcpChannelExitInfo | undefined;
   private exitedSettled = false;
   private forceKillRequested = false;
+  private windowsTreeKilled = false;
+  private readonly ownsProcessTree: boolean;
+  private readonly reportUnverifiedWindowsTree: boolean;
   private released = false;
   private releasePollTimer: NodeJS.Timeout | undefined;
   private releaseStateCheckInFlight = false;
@@ -194,9 +199,12 @@ class TrackedChild implements TrackedChildProcess {
 
   constructor(
     private readonly child: ChildProcess,
-    private readonly ownsProcessTree: boolean,
+    options: ProcessAttachmentOptions | undefined,
     private readonly onRelease: () => void,
   ) {
+    this.ownsProcessTree = options?.ownsProcessTree === true;
+    this.reportUnverifiedWindowsTree =
+      options?.reportUnverifiedWindowsTree === true;
     this.rememberRoot();
     this.exited = new Promise((resolve) => {
       const finish = (info?: AcpChannelExitInfo) => {
@@ -262,7 +270,8 @@ class TrackedChild implements TrackedChildProcess {
     }
     if (process.platform === 'win32') {
       if (!firstForceKill) return;
-      if (!taskkillSync(rootPid)) this.killDirectChildSync();
+      this.windowsTreeKilled = taskkillSync(rootPid);
+      if (!this.windowsTreeKilled) this.killDirectChildSync();
       return;
     }
     if (firstForceKill && !this.rootHasExited) {
@@ -382,14 +391,17 @@ class TrackedChild implements TrackedChildProcess {
   private async terminateTree(): Promise<void> {
     if (
       process.platform === 'win32' &&
+      this.reportUnverifiedWindowsTree &&
       this.exitInfo &&
-      !this.forceKillRequested
+      !this.windowsTreeKilled
     ) {
-      // The PID can already have been reused. A failed spawn has no exit
-      // info and owned no tree. An exit during taskkill is handled by the
-      // original terminate() promise.
+      // Never reuse an exited PID. A direct fallback after a failed
+      // synchronous tree kill only accounts for the root.
+      const reason = this.forceKillRequested
+        ? 'exited after Windows process-tree cleanup failed'
+        : 'exited before Windows process-tree cleanup started';
       throw new ProcessTreeUnverifiedError(
-        `ACP child pid=${this.rootPid ?? 'unknown'} exited before Windows process-tree cleanup started`,
+        `ACP child pid=${this.rootPid ?? 'unknown'} ${reason}`,
       );
     }
     if (this.exitedSettled && (process.platform === 'win32' || this.released)) {

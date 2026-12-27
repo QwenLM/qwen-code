@@ -30,6 +30,44 @@ export function npmLauncher(entry: string): string {
   ].join('\r\n');
 }
 
+// Older cmd-shim starts the local environment inside the fallback branch.
+export function legacyNpmLauncher(entry: string): string {
+  return [
+    '@IF EXIST "%~dp0\\node.exe" (',
+    '  "%~dp0\\node.exe"  "%~dp0\\' + entry + '" %*',
+    ') ELSE (',
+    '  @SETLOCAL',
+    '  @SET PATHEXT=%PATHEXT:;.JS;=;%',
+    '  node  "%~dp0\\' + entry + '" %*',
+    ')',
+    '',
+  ].join('\r\n');
+}
+
+// npm 6.14.18 uses cmd-shim 3.0.3. It calls :find_dp0 below the entry.
+export function npm6Launcher(entry: string): string {
+  return [
+    '@ECHO off',
+    'SETLOCAL',
+    'CALL :find_dp0',
+    '',
+    'IF EXIST "%dp0%\\node.exe" (',
+    '  SET "_prog=%dp0%\\node.exe"',
+    ') ELSE (',
+    '  SET "_prog=node"',
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+    ')',
+    '',
+    '"%_prog%"  "%dp0%\\' + entry + '" %*',
+    'ENDLOCAL',
+    'EXIT /b %errorlevel%',
+    ':find_dp0',
+    'SET dp0=%~dp0',
+    'EXIT /b',
+    '',
+  ].join('\r\n');
+}
+
 export function pnpmLauncher(entry: string): string {
   return [
     '@SETLOCAL',

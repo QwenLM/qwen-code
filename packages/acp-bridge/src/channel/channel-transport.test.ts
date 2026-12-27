@@ -4,9 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { AcpChannel } from './channel.js';
-import { raceChannelUnavailable } from './channel-transport.js';
+import {
+  raceChannelUnavailable,
+  terminateChannel,
+} from './channel-transport.js';
+import { ProcessRegistry } from './process-registry.js';
 import {
   collectedAfterGc,
   makeBridge,
@@ -38,6 +44,34 @@ async function finishOperations(channel: AcpChannel): Promise<WeakRef<object>> {
 }
 
 describe('channel transport', () => {
+  it('finishes teardown of a Windows channel that exited before termination', async () => {
+    const handle = makeChannel();
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const child = new EventEmitter() as ChildProcess;
+      const tracked = new ProcessRegistry().reserve().attach(child, {
+        ownsProcessTree: true,
+      });
+      const channel = {
+        ...handle.channel,
+        kill: () => tracked.terminate(),
+        killSync: vi.fn(),
+      };
+      child.emit('spawn');
+      child.emit('exit', 0, null);
+
+      await expect(
+        terminateChannel(channel, 1000, 'test'),
+      ).resolves.toBeUndefined();
+      await tracked.registryReleased;
+      expect(channel.killSync).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      await handle.channel.kill();
+    }
+  });
+
   it('races every operation against a single reaction on channel.exited', async () => {
     const handle = makeChannel();
     const exited: AcpChannel['exited'] = new Promise(() => {});

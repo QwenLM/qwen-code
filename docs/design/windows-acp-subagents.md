@@ -20,8 +20,10 @@ POSIX, including WSL, keeps its existing launch path.
 Resolve an explicit path against the target workspace. For a bare name, search
 absolute directories on the sanitized child `PATH` in order. Never implicitly
 search the workspace. Honor the order of supported extensions in `PATHEXT`
-and skip extensionless shell scripts. Use the first matching file so a broken
-launcher cannot silently select another installation.
+and skip extensionless shell scripts. Skip inaccessible directories during a
+PATH search. Report errors for explicit paths and the first matching
+launcher, including its target, so a broken launcher cannot silently select
+another installation.
 
 Spawn a native `.exe` or `.com` directly. For a standard npm or pnpm Node
 launcher, resolve the quoted JavaScript entry point relative to the launcher
@@ -30,18 +32,24 @@ compiled CLI cannot run arbitrary scripts. Append the original arguments
 unchanged to preserve empty arguments, quotes, spaces and shell
 metacharacters without starting a command interpreter. Reject unsupported
 batch launchers with guidance to configure `node.exe` and an explicit script.
-Check the full npm or pnpm wrapper. Extra commands, environment assignments
-and flags cannot be silently discarded. A recognized Node launcher may
-target an extensionless script. Report a missing target by path.
+Check the full npm or pnpm wrapper before resolving its target. A launcher
+larger than 64 KiB is rejected before reading it. Older cmd-shim wrappers can
+start their local environment in the fallback branch. Extra commands,
+environment assignments and flags cannot be silently discarded. A recognized
+Node launcher may target an extensionless script. Report a missing target by
+path.
 
 ## Lifetime and verification
 
 The adapter owns the stdio pipes directly. The existing process registry
 tracks the live root and uses Windows `taskkill /T /F` to terminate its tree
-during disposal. A failed tree kill remains visible. If the root exits before
-disposal, the registry reports an unverified tree without reusing the PID.
-The executor surfaces this as an error event. A failed spawn owns no tree. A detached
-descendant can outlive that root. Keep the adapter alive while it owns children.
+during disposal. The external ACP executor opts into reporting an unverified
+tree if the root exits first. A direct kill after a failed synchronous tree
+kill leaves the tree unverified too. The executor surfaces this as an error
+event. Ordinary channels and managed workers can still release their resources
+after an unexpected exit. No path retries a tree kill against the exited PID.
+A failed spawn owns no tree. A detached descendant can outlive its root.
+Keep the adapter alive while it owns children.
 
 Check the Windows spawn arguments on every test platform. On Windows, run an
 ACP handshake and a prompt with a native command and npm and pnpm

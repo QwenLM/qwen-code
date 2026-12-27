@@ -23,6 +23,7 @@ import {
   ProcessRegistry,
   ProcessExitError,
   ProcessTreeExitTimeoutError,
+  ProcessTreeUnverifiedError,
 } from './process-registry.js';
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -978,12 +979,57 @@ describe('ProcessRegistry', () => {
     expect(killSpy).toHaveBeenCalledWith(-1234, 'SIGKILL');
   });
 
-  it('reports an owned Windows tree whose root already exited without reusing its PID', async () => {
+  it('keeps post-exit cleanup idempotent for ordinary Windows tree owners', async () => {
     setPlatform('win32');
     const child = fakeChild(1234);
     const tracked = new ProcessRegistry()
       .reserve()
       .attach(child, { ownsProcessTree: true });
+    child.emit('spawn');
+    child.emit('exit', 0, null);
+
+    await expect(tracked.terminate()).resolves.toBeUndefined();
+    await tracked.registryReleased;
+    expect(mockExecFile).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'reports Windows cleanup according to taskkillSync success (%s), even after a direct fallback',
+    async (success) => {
+      setPlatform('win32');
+      mockSpawnSync.mockReturnValue({ status: success ? 0 : 1 });
+      const child = fakeChild(1234);
+      const tracked = new ProcessRegistry().reserve().attach(child, {
+        ownsProcessTree: true,
+        reportUnverifiedWindowsTree: true,
+      });
+      child.emit('spawn');
+      tracked.killSync();
+      child.emit('exit', null, 'SIGKILL');
+
+      if (success) {
+        expect(child.kill).not.toHaveBeenCalled();
+        await expect(tracked.terminate()).resolves.toBeUndefined();
+      } else {
+        expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+        await expect(tracked.terminate()).rejects.toBeInstanceOf(
+          ProcessTreeUnverifiedError,
+        );
+      }
+      await tracked.registryReleased;
+      expect(mockSpawnSync).toHaveBeenCalledTimes(1);
+      expect(mockExecFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reports an owned Windows tree whose root already exited without reusing its PID', async () => {
+    setPlatform('win32');
+    const child = fakeChild(1234);
+    const tracked = new ProcessRegistry().reserve().attach(child, {
+      ownsProcessTree: true,
+      reportUnverifiedWindowsTree: true,
+    });
     child.emit('spawn');
     child.emit('exit', 0, null);
     // No microtask gap: the registry knows this synchronously.
@@ -998,9 +1044,10 @@ describe('ProcessRegistry', () => {
   it('does not report a Windows tree for a failed spawn', async () => {
     setPlatform('win32');
     const child = fakeChild(undefined);
-    const tracked = new ProcessRegistry()
-      .reserve()
-      .attach(child, { ownsProcessTree: true });
+    const tracked = new ProcessRegistry().reserve().attach(child, {
+      ownsProcessTree: true,
+      reportUnverifiedWindowsTree: true,
+    });
     child.emit(
       'error',
       Object.assign(new Error('missing'), { code: 'ENOENT' }),

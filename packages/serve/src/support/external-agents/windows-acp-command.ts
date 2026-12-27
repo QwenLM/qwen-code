@@ -18,26 +18,28 @@ const LAUNCHER = /\.(cmd|bat)$/i;
 
 const JAVASCRIPT = /\.[cm]?js$/i;
 
-async function fileInfo(path: string) {
+async function fileInfo(path: string, searchingPath = false) {
   try {
     const info = await stat(path);
     return info.isFile() ? info : undefined;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-    return undefined;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    // Only skip inaccessible PATH candidates. An explicit path or a target
+    // of the first matching launcher must report its actual error.
+    if (
+      searchingPath &&
+      (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP')
+    ) {
+      return undefined;
+    }
+    throw error;
   }
 }
 
 // The entire scaffold must match. Dropping an environment assignment,
 // a flag or an early exit would change the launcher's behavior.
-const NPM_SETUP = String.raw`@ECHO off
-GOTO start
-:find_dp0
-SET dp0=%~dp0
-EXIT /b
-:start
-SETLOCAL
+const NPM_NODE = String.raw`SETLOCAL
 CALL :find_dp0
 IF EXIST "%dp0%\node.exe" (
 SET "_prog=%dp0%\node.exe"
@@ -45,6 +47,23 @@ SET "_prog=%dp0%\node.exe"
 SET "_prog=node"
 SET PATHEXT=%PATHEXT:;.JS;=;%
 )`;
+
+const NPM_SETUP = `@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+${NPM_NODE}`;
+
+// cmd-shim 3.0.3 (npm 6) puts its subroutine below the invocation.
+const NPM6_SETUP = `@ECHO off
+${NPM_NODE}`;
+const NPM6_END = `ENDLOCAL
+EXIT /b %errorlevel%
+:find_dp0
+SET dp0=%~dp0
+EXIT /b`;
 
 function nodeEntryPoint(source: string): string | undefined {
   const lines = source
@@ -57,8 +76,19 @@ function nodeEntryPoint(source: string): string | undefined {
     )?.[1];
   }
 
-  // pnpm emits both branches, with optional SETLOCAL and PATHEXT lines.
+  const end = lines.indexOf('ENDLOCAL');
+  if (
+    end > 0 &&
+    lines.slice(0, end - 1).join('\n') === NPM6_SETUP &&
+    lines.slice(end).join('\n') === NPM6_END
+  ) {
+    return /^"%_prog%"\s+"%dp0%\\([^"%]+)" %\*$/i.exec(lines[end - 1])?.[1];
+  }
+
+  // pnpm puts SETLOCAL first. Older cmd-shim starts it in the fallback
+  // branch instead. Allow one exact directive in either position.
   if (lines[0] === '@SETLOCAL') lines.shift();
+  else if (lines[3] === '@SETLOCAL') lines.splice(3, 1);
   if (lines[3] === '@SET PATHEXT=%PATHEXT:;.JS;=;%') lines.splice(3, 1);
   if (
     lines.length !== 5 ||
@@ -108,7 +138,7 @@ export async function resolveWindowsAcpCommand(
   for (const path of paths) {
     for (const ext of extensions) {
       const file = path + ext;
-      const info = await fileInfo(file);
+      const info = await fileInfo(file, !explicit);
       if (!info) continue;
       if (EXECUTABLE.test(file)) return { command: file, args };
 

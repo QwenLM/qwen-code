@@ -366,9 +366,10 @@ class AcpSubagentExecutor implements SubagentExecutor {
       windowsHide: true,
       env,
     });
-    const tracked = new ProcessRegistry()
-      .reserve()
-      .attach(child, { ownsProcessTree: true });
+    const tracked = new ProcessRegistry().reserve().attach(child, {
+      ownsProcessTree: true,
+      reportUnverifiedWindowsTree: true,
+    });
     const executor = new AcpSubagentExecutor(
       params,
       tracked,

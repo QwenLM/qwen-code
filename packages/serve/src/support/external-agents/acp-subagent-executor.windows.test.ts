@@ -5,22 +5,29 @@
  */
 
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import { npmLauncher, pnpmLauncher } from './__tests__/windows-launchers.js';
+import {
+  legacyNpmLauncher,
+  npm6Launcher,
+  npmLauncher,
+  pnpmLauncher,
+} from './__tests__/windows-launchers.js';
 import { acpExternalAgentExecutor } from './acp-subagent-executor.js';
 
-const files = vi.hoisted(() => new Map<string, string>());
+const files = vi.hoisted(() => new Map<string, string | Error>());
 vi.mock('node:fs/promises', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs/promises')>()),
   stat: async (path: string) => {
     const content = files.get(path.toLowerCase());
+    if (content instanceof Error) throw content;
     if (content === undefined) {
       throw Object.assign(new Error('missing'), { code: 'ENOENT' });
     }
     return { isFile: () => true, size: content.length };
   },
-  readFile: async (path: string) => files.get(path.toLowerCase()),
+  readFile: vi.fn(async (path: string) => files.get(path.toLowerCase())),
 }));
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
@@ -85,6 +92,7 @@ describe('Windows ACP spawn', () => {
     Object.defineProperty(process, 'platform', platform);
     vi.unstubAllEnvs();
     vi.mocked(spawn).mockReset();
+    vi.mocked(readFile).mockClear();
     files.clear();
   });
 
@@ -130,6 +138,84 @@ describe('Windows ACP spawn', () => {
     });
   });
 
+  it('accepts cmd-shim launchers with SETLOCAL inside the fallback branch', async () => {
+    files.set(
+      'c:\\agent bin\\agent.cmd',
+      legacyNpmLauncher('node_modules\\adapter\\cli.js'),
+    );
+    files.set('c:\\agent bin\\node_modules\\adapter\\cli.js', '');
+    expect(await windowsSpawn('agent')).toEqual({
+      file: 'C:\\Qwen Code\\node.exe',
+      argv: [bin + '\\node_modules\\adapter\\cli.js', ...args],
+    });
+  });
+
+  it.each(['EACCES', 'EPERM', 'ELOOP'])(
+    'continues a PATH search when a directory is inaccessible (%s)',
+    async (code) => {
+      vi.stubEnv('PATHEXT', '.EXE;.CMD');
+      const denied = Object.assign(new Error('denied'), { code });
+      files.set('c:\\agent bin\\agent.exe', denied);
+      files.set('c:\\agent bin\\agent.cmd', denied);
+      files.set('c:\\other\\agent.exe', '');
+
+      expect(await windowsSpawn('agent')).toEqual({
+        file: 'C:\\other\\agent.EXE',
+        argv: args,
+      });
+    },
+  );
+
+  it('preserves errors for explicit paths and a matched launcher target', async () => {
+    const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+    files.set('c:\\agent bin\\agent.cmd', npmLauncher('cli.js'));
+    files.set('c:\\agent bin\\cli.js', denied);
+    files.set('c:\\other\\agent.exe', '');
+
+    await expect(create(bin + '\\cli.js')).rejects.toBe(denied);
+    await expect(create('agent')).rejects.toBe(denied);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('skips unsupported PATHEXT entries before a valid launcher', async () => {
+    vi.stubEnv('PATHEXT', '.JS;.CMD');
+    files.set('c:\\agent bin\\agent.js', '');
+    files.set('c:\\agent bin\\agent.cmd', npmLauncher('cli.js'));
+    files.set('c:\\agent bin\\cli.js', '');
+    expect(await windowsSpawn('agent')).toEqual({
+      file: 'C:\\Qwen Code\\node.exe',
+      argv: [bin + '\\cli.js', ...args],
+    });
+  });
+
+  it('rejects a launcher beyond 64 KiB before reading it', async () => {
+    files.set(
+      'c:\\agent bin\\agent.cmd',
+      npmLauncher('cli.js') + '\r\n'.repeat(32 * 1024),
+    );
+    files.set('c:\\agent bin\\cli.js', '');
+    await expect(create('agent')).rejects.toThrow(
+      'Unsupported Windows ACP launcher',
+    );
+    expect(readFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['SETLOCAL', /^@SETLOCAL\r\n/],
+    ['PATHEXT', /^ +@SET PATHEXT=.*\r\n/m],
+  ] as const)('accepts a pnpm launcher without %s', async (_line, pattern) => {
+    const original = pnpmLauncher('..\\adapter\\cli.mjs');
+    const shortened = original.replace(pattern, '');
+    expect(shortened).not.toBe(original);
+    files.set('c:\\agent bin\\agent.cmd', shortened);
+    files.set('c:\\adapter\\cli.mjs', '');
+    expect(await windowsSpawn('agent')).toEqual({
+      file: 'C:\\Qwen Code\\node.exe',
+      argv: ['C:\\adapter\\cli.mjs', ...args],
+    });
+  });
+
   it('resolves an explicit pnpm Node launcher with parent segments', async () => {
     files.set('c:\\agent bin\\agent.cmd', pnpmLauncher('..\\adapter\\cli.mjs'));
     files.set('c:\\adapter\\cli.mjs', '');
@@ -141,6 +227,7 @@ describe('Windows ACP spawn', () => {
 
   it.each([
     ['npm', npmLauncher],
+    ['npm 6', npm6Launcher],
     ['pnpm', pnpmLauncher],
   ] as const)(
     'runs an extensionless Node entry from %s',
@@ -163,12 +250,19 @@ describe('Windows ACP spawn', () => {
   });
 
   it.each([
+    npm6Launcher('script.js').replace('ENDLOCAL', 'echo X\r\nENDLOCAL'),
+    npm6Launcher('script.js').replace('"%_prog%"', '"%_prog%" --inspect'),
     npmLauncher('script.js').replace(
       'CALL :find_dp0',
       'CALL :find_dp0\r\n@SET FOO=bar',
     ),
     npmLauncher('script.js').replace('endLocal', 'exit /b 0\r\nendLocal'),
     pnpmLauncher('script.js').replace(') ELSE (', ') ELSE (\r\nset X=Y'),
+    legacyNpmLauncher('script.js').replace('@SETLOCAL', '@SETLOCAL & set X=Y'),
+    legacyNpmLauncher('script.js').replace(
+      '@SETLOCAL',
+      '@SETLOCAL\r\n@SETLOCAL',
+    ),
     pnpmLauncher('script.js').replace('node  "', 'node --inspect "'),
     npmLauncher('D:\\script.js'),
     npmLauncher('script.cmd'),
