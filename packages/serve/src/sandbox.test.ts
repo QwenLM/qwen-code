@@ -510,8 +510,28 @@ describe('start_sandbox', () => {
       return start_sandbox({ command: 'docker', image }, []);
     }
 
+    it('recognizes the release repository shipped by the CLI', async () => {
+      const { config } = JSON.parse(
+        fs.readFileSync(
+          new URL('../../cli/package.json', import.meta.url),
+          'utf8',
+        ),
+      ) as { config: { sandboxImageUri: string } };
+      const image = config.sandboxImageUri;
+      expect(image.slice(0, image.lastIndexOf(':'))).toBe(repository);
+      await expect(pull(image, ['manifest unknown'])).rejects.toThrow(
+        'publish=true',
+      );
+    });
+
     it.each([
       ['0.22.0', ['Error response from daemon: manifest unk', 'nown\n']],
+      [
+        '0.22.0',
+        [
+          `Error response from daemon: manifest for ${release} not found: manifest unknown: manifest unknown`,
+        ],
+      ],
       ['0.22.0-rc.1', ['reading manifest 0.22.0-rc.1: MANIFEST_UNKNOWN']],
       ['0.32.0', ['\x1b[31mmanifest unknown: manifest unknown\x1b[0m\r\n']],
       ['0.32.0', ['\x1b[31mmanifest unknown\x07\x1b[0m']],
@@ -550,6 +570,30 @@ describe('start_sandbox', () => {
       ['registry.example.com/qwenlm/qwen-code:0.22.0', 'manifest unknown', 1],
       [`${repository}:latest`, 'manifest unknown', 1],
       [`${release}@sha256:${'a'.repeat(64)}`, 'manifest unknown', 1],
+      [release, '', 1],
+      [release, 'Error response from daemon: unexpected failure', 1],
+      [
+        release,
+        'Error response from daemon: manifest unknown\nError response from daemon: failed to register layer: unexpected EOF',
+        1,
+      ],
+      [release, 'failed to register layer: manifest unknown', 1],
+      [
+        release,
+        'WARNING: Error loading config file: permission denied\nError response from daemon: manifest unknown',
+        1,
+      ],
+      [
+        release,
+        'manifest unknown\nSee docker pull --help for usage.\nunexpected EOF',
+        1,
+      ],
+      [release, 'reading manifest 0.22.1: MANIFEST_UNKNOWN', 1],
+      [
+        release,
+        'Error response from daemon: Head "https://ghcr.io/v2/other/image/manifests/0.22.0": unknown: manifest unknown',
+        1,
+      ],
       [release, 'unauthorized: authentication required', 1],
       [release, 'denied: access forbidden\nmanifest unknown', 1],
       [release, 'dial tcp: i/o timeout', 1],

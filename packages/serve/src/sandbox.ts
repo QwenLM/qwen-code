@@ -1147,28 +1147,36 @@ function missingReleaseImageError(
   image: string,
   stderr: string,
 ): FatalSandboxError | undefined {
-  const prefix = 'ghcr.io/qwenlm/qwen-code:';
+  const repository = 'qwenlm/qwen-code';
+  const prefix = `ghcr.io/${repository}:`;
   if (!image.startsWith(prefix)) return undefined;
   const version = image.slice(prefix.length);
   if (valid(version) !== version) return undefined;
 
-  // A missing platform, an inaccessible registry, or a failed local inspect
-  // says nothing about whether the release was published.
-  // Match whole diagnostic lines, including when the runtime appends help.
-  // An echoed tag can itself contain a status code or a word like "denied".
-  const diagnostic = stderr
+  // A second diagnostic can change the remedy, even when the first
+  // reports a missing manifest. Only the standard help line may follow.
+  const [message, help, extra] = stderr
     .split(/\r\n?|\n/)
     .map((line) => stripAnsiAndControl(line).trim())
-    .join('\n')
-    .replaceAll(version, '<tag>');
+    .filter(Boolean);
   if (
-    !/\bmanifest[ _]unknown\.?$/im.test(diagnostic) ||
-    /\b(?:no matching manifest|no match for platform|unauthorized|forbidden|denied|authentication|token|timeout|timed out|connection|network|tls|proxy|too many requests)\b/i.test(
-      diagnostic,
-    ) ||
-    /\b(?:HTTP(?:\/[\d.]+)?|status(?: code)?)[ :=]+(?:401|403|429)\b/i.test(
-      diagnostic,
-    )
+    !message ||
+    extra ||
+    (help && help !== 'See docker pull --help for usage.')
+  ) {
+    return undefined;
+  }
+
+  // Match the entire reason. Only unwrap references to the requested image.
+  const diagnostic = message.replace(/^Error response from daemon: /i, '');
+  const context = [
+    `reading manifest ${version}: `,
+    `manifest for ${image} not found: `,
+    `Head "https://ghcr.io/v2/${repository}/manifests/${version}": `,
+  ].find((start) => diagnostic.startsWith(start));
+  const reason = diagnostic.slice(context?.length ?? 0);
+  if (
+    !/^(?:(?:manifest unknown|unknown): )?manifest[ _]unknown\.?$/i.test(reason)
   ) {
     return undefined;
   }
