@@ -112,20 +112,23 @@ function Editor({
   }
   const keys = rowKeysRef.current;
   const newRowKey = () => `row-${++nextRowKey.current}`;
-  const moveFocus = useRef<{
-    memberKey: string;
-    direction: 'up' | 'down';
-  } | null>(null);
-  const moveButtons = useRef(new Map<string, HTMLButtonElement>());
+  const pendingFocus = useRef<string[] | null>(null);
+  const focusTargets = useRef(new Map<string, HTMLElement>());
+  const registerFocus = (key: string) => (element: HTMLElement | null) => {
+    if (element) focusTargets.current.set(key, element);
+    else focusTargets.current.delete(key);
+  };
   useEffect(() => {
-    const pending = moveFocus.current;
+    const pending = pendingFocus.current;
     if (!pending) return;
-    const button = moveButtons.current.get(
-      `${pending.memberKey}:${pending.direction}`,
-    );
-    if (!button) return;
-    if (!button.disabled) button.focus();
-    moveFocus.current = null;
+    pendingFocus.current = null;
+    for (const key of pending) {
+      const target = focusTargets.current.get(key);
+      if (!target) continue;
+      if (target instanceof HTMLButtonElement && target.disabled) continue;
+      target.focus();
+      break;
+    }
   }, [draft.modelPools]);
   const { workspaceIds, session, limits, knowledge, policies, learning } =
     draft;
@@ -221,16 +224,25 @@ function Editor({
     value: string,
     set: (s: string) => void,
     multiline = false,
+    inputRef?: (element: HTMLInputElement | null) => void,
   ) {
-    const Control = multiline ? Textarea : Input;
     return (
       <label className="grid min-w-0 gap-1">
         {label(key)}
-        <Control
-          className={multiline ? 'min-h-12' : 'h-8'}
-          value={value}
-          onChange={(e) => set(e.target.value)}
-        />
+        {multiline ? (
+          <Textarea
+            className="min-h-12"
+            value={value}
+            onChange={(e) => set(e.target.value)}
+          />
+        ) : (
+          <Input
+            ref={inputRef}
+            className="h-8"
+            value={value}
+            onChange={(e) => set(e.target.value)}
+          />
+        )}
       </label>
     );
   }
@@ -390,15 +402,22 @@ function Editor({
           {pools.map((pool, i) => {
             const { members } = pool;
             const memberKeys = keys.members[i] ?? [];
+            const poolKey = keys.pools[i] ?? String(i);
             const change = (patch: Partial<typeof pool>) =>
               edit({ modelPools: replace(pools, i, { ...pool, ...patch }) });
             return (
-              <fieldset className={panel} key={keys.pools[i] ?? i}>
+              <fieldset className={panel} key={poolKey}>
                 <legend>
                   {label('pool')} {i + 1}
                 </legend>
                 <div className={grid}>
-                  {text('poolId', pool.id, (id) => change({ id }))}
+                  {text(
+                    'poolId',
+                    pool.id,
+                    (id) => change({ id }),
+                    false,
+                    registerFocus(`pool:${poolKey}`),
+                  )}
                   {text('poolName', pool.name, (name) => change({ name }))}
                   {select(
                     'purpose',
@@ -430,17 +449,15 @@ function Editor({
                     const [movedKey] = nextKeys.splice(j, 1);
                     if (movedKey) nextKeys.splice(to, 0, movedKey);
                     keys.members[i] = nextKeys;
-                    moveFocus.current = {
-                      memberKey,
-                      direction:
-                        to === 0
-                          ? 'down'
-                          : to === members.length - 1
-                            ? 'up'
-                            : j < to
-                              ? 'down'
-                              : 'up',
-                    };
+                    const direction =
+                      to === 0
+                        ? 'down'
+                        : to === members.length - 1
+                          ? 'up'
+                          : j < to
+                            ? 'down'
+                            : 'up';
+                    pendingFocus.current = [`${memberKey}:${direction}`];
                     change({ members: next });
                   }
                   return (
@@ -481,11 +498,7 @@ function Editor({
                           type="button"
                           size="sm"
                           variant="outline"
-                          ref={(element) => {
-                            const key = `${memberKey}:up`;
-                            if (element) moveButtons.current.set(key, element);
-                            else moveButtons.current.delete(key);
-                          }}
+                          ref={registerFocus(`${memberKey}:up`)}
                           disabled={j === 0}
                           onClick={() => move(j - 1)}
                         >
@@ -495,11 +508,7 @@ function Editor({
                           type="button"
                           size="sm"
                           variant="outline"
-                          ref={(element) => {
-                            const key = `${memberKey}:down`;
-                            if (element) moveButtons.current.set(key, element);
-                            else moveButtons.current.delete(key);
-                          }}
+                          ref={registerFocus(`${memberKey}:down`)}
                           disabled={j === members.length - 1}
                           onClick={() => move(j + 1)}
                         >
@@ -510,12 +519,41 @@ function Editor({
                           size="sm"
                           variant="outline"
                           onClick={() => {
+                            const nextMembers = members.filter(
+                              (_, k) => k !== j,
+                            );
                             const nextKeys = [...memberKeys];
                             nextKeys.splice(j, 1);
                             keys.members[i] = nextKeys;
-                            change({
-                              members: members.filter((_, k) => k !== j),
-                            });
+                            const fallback = [
+                              `addMember:${poolKey}`,
+                              `pool:${poolKey}`,
+                            ];
+                            if (nextMembers.length) {
+                              const neighborIndex = Math.min(
+                                j,
+                                nextMembers.length - 1,
+                              );
+                              const neighborKey = nextKeys[neighborIndex];
+                              const direction =
+                                neighborIndex > 0
+                                  ? 'up'
+                                  : nextMembers.length > 1
+                                    ? 'down'
+                                    : undefined;
+                              pendingFocus.current = [
+                                ...(neighborKey && direction
+                                  ? [`${neighborKey}:${direction}`]
+                                  : []),
+                                ...fallback,
+                                ...(neighborKey
+                                  ? [`${neighborKey}:up`, `${neighborKey}:down`]
+                                  : []),
+                              ];
+                            } else {
+                              pendingFocus.current = fallback;
+                            }
+                            change({ members: nextMembers });
                           }}
                         >
                           {label('remove')}
@@ -529,6 +567,7 @@ function Editor({
                     type="button"
                     size="sm"
                     variant="outline"
+                    ref={registerFocus(`addMember:${poolKey}`)}
                     disabled={!sessionModels.length}
                     onClick={() => {
                       keys.members[i] = [...memberKeys, newRowKey()];
@@ -549,7 +588,16 @@ function Editor({
                     onClick={() => {
                       keys.pools.splice(i, 1);
                       keys.members.splice(i, 1);
-                      edit({ modelPools: pools.filter((_, k) => k !== i) });
+                      const nextPools = pools.filter((_, k) => k !== i);
+                      pendingFocus.current = nextPools.length
+                        ? [
+                            `pool:${
+                              keys.pools[Math.min(i, nextPools.length - 1)]
+                            }`,
+                            'addPool',
+                          ]
+                        : ['addPool'];
+                      edit({ modelPools: nextPools });
                     }}
                   >
                     {label('removePool')}
@@ -562,6 +610,7 @@ function Editor({
             type="button"
             size="sm"
             variant="outline"
+            ref={registerFocus('addPool')}
             disabled={!sessionModels.length}
             onClick={() => {
               keys.pools.push(newRowKey());

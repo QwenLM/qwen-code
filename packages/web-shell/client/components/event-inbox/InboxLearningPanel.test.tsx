@@ -1559,6 +1559,18 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       ).disabled,
     ).toBe(true);
     fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    expect(
+      (
+        within(editor).getByRole('button', {
+          name: 'Confirm edited policy',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    fireEvent.click(within(editor).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(
       within(card).getByRole('button', { name: 'Run S11 replay' }),
     );
     await waitFor(() => {
@@ -1711,6 +1723,59 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(true);
+  });
+  it('allows paused policy confirmation and replays the saved execution model', async () => {
+    const { client, inboxLearning } = createMockClient();
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      revision: 4,
+      settings: {
+        ...baseView.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+      unavailableModels: {
+        mode: 'off',
+        executionModelServiceId: 'removed',
+      },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    const accept = within(card).getByRole('button', {
+      name: 'Accept',
+    }) as HTMLButtonElement;
+    expect(accept.disabled).toBe(false);
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    fireEvent.click(
+      within(editor).getByRole('button', {
+        name: 'Confirm edited policy',
+      }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            mode: 'off',
+            executionModelServiceId: 'removed',
+          }),
+          workspaceIds: ['alpha'],
+        }),
+        expect.any(AbortSignal),
+      );
+    });
   });
   it('preserves an edited draft after replay conflict while the proposal stays pending', async () => {
     const { client, inboxLearning } = createMockClient();

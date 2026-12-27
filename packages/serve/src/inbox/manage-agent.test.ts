@@ -359,6 +359,47 @@ describe('createInboxManageAgent - manage phase', () => {
     });
   });
 
+  it('proposes enabling when every saved pool member is available', async () => {
+    const h = createHarness({
+      settings: {
+        mode: 'off',
+        workspaceIds: ['ws-a'],
+        policies: [makePolicy()],
+        modelPools: [
+          {
+            id: 'pool-a',
+            name: 'Pool A',
+            purpose: 'maintenance',
+            costTier: 'flash',
+            members: [
+              {
+                modelServiceId: 'model-1',
+                reasoningEffort: 'high',
+                enabled: true,
+              },
+              {
+                modelServiceId: 'model-1',
+                reasoningEffort: 'low',
+                enabled: false,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    h.setReply({
+      kind: 'proposal',
+      operation: 'patch_mode',
+      summary: 'Enable',
+      payload: { mode: 'assist' },
+    });
+    const result = await h.agent.manage({ message: 'Enable' });
+    expect(result.kind).toBe('proposal');
+    if (result.kind === 'proposal') {
+      expect(result.proposal.operation).toBe('patch_mode');
+    }
+  });
+
   it('uses completeInboxDecision by default when completeModel is not injected', async () => {
     const spy = vi
       .spyOn(conversationModel, 'completeInboxDecision')

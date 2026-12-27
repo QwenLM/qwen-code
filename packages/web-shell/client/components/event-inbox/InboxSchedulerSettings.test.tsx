@@ -388,6 +388,91 @@ describe('InboxSchedulerSettings', () => {
     ).toStrictEqual(['medium', 'low', 'high']);
   });
 
+  it('restores keyboard focus after removing a member', () => {
+    const pool = {
+      id: 'p',
+      name: 'Pool',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'low' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'medium' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'high' as const,
+          enabled: true,
+        },
+      ],
+    };
+    setup({
+      view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
+    });
+    fireEvent.click(screen.getByText(/Model pools/));
+    const first = within(screen.getByRole('group', { name: 'Member 1' }));
+    const remove = first.getByRole('button', { name: 'Remove' });
+    remove.focus();
+    fireEvent.click(remove);
+    const nextFirst = within(screen.getByRole('group', { name: 'Member 1' }));
+    expect(
+      (nextFirst.getByLabelText('Requested effort') as HTMLSelectElement).value,
+    ).toBe('medium');
+    expect(document.activeElement).toBe(
+      nextFirst.getByRole('button', { name: 'Move down' }),
+    );
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Member 2' })).getByRole(
+        'button',
+        { name: 'Remove' },
+      ),
+    );
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Add member' }),
+    );
+  });
+
+  it('restores keyboard focus after removing a pool', () => {
+    const pool = {
+      id: 'one',
+      name: 'One',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [{ modelServiceId: 'model1', enabled: true }],
+    };
+    setup({
+      view: {
+        ...view,
+        settings: {
+          ...view.settings,
+          modelPools: [pool, { ...pool, id: 'two', name: 'Two' }],
+        },
+      },
+    });
+    fireEvent.click(screen.getByText(/Model pools/));
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Pool 1' })).getByRole(
+        'button',
+        { name: 'Remove pool' },
+      ),
+    );
+    const remaining = within(screen.getByRole('group', { name: 'Pool 1' }));
+    expect(
+      (remaining.getByLabelText('Pool ID') as HTMLInputElement).value,
+    ).toBe('two');
+    expect(document.activeElement).toBe(remaining.getByLabelText('Pool ID'));
+    fireEvent.click(remaining.getByRole('button', { name: 'Remove pool' }));
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Add pool' }),
+    );
+  });
+
   it('preserves custom purposes and blocks duplicate IDs and stale models even when disabled', () => {
     const pool = {
       id: 'one',

@@ -79,6 +79,7 @@ function createHarness() {
     nowMs: Date.parse('2026-12-22T12:00:00.000Z'),
     revision: 10,
     settings: makeSettings(),
+    modelServiceIds: ['model-1'],
     visible: new Set(['ws-a']),
   };
   const isVisible = (ws: string) => state.visible.has(ws);
@@ -101,7 +102,7 @@ function createHarness() {
           revision: state.revision,
           settings: state.settings,
           workspaceIds: [...state.visible],
-          modelServiceIds: ['model-1'],
+          modelServiceIds: [...state.modelServiceIds],
         });
       },
       update(input: unknown): SettingsView {
@@ -115,13 +116,27 @@ function createHarness() {
             'Inbox Agent settings changed',
           );
         }
-        state.settings = structuredClone(parsed.data);
+        const settings = parsed.data;
+        const models = new Set(state.modelServiceIds);
+        if (
+          settings.mode !== 'off' &&
+          [
+            settings.modelServiceId,
+            settings.executionModelServiceId,
+            ...(settings.modelPools ?? []).flatMap((pool) =>
+              pool.members.map((member) => member.modelServiceId),
+            ),
+          ].some((id) => id !== undefined && !models.has(id))
+        ) {
+          throw new InboxAgentSettingsError(400, 'Model service unavailable');
+        }
+        state.settings = structuredClone(settings);
         state.revision++;
         return structuredClone({
           revision: state.revision,
           settings: state.settings,
           workspaceIds: [...state.visible],
-          modelServiceIds: ['model-1'],
+          modelServiceIds: [...state.modelServiceIds],
         });
       },
     };
@@ -155,6 +170,7 @@ describe('Policy proposal model revocation boundaries', () => {
     expect(proposal).toBeDefined();
     const before = readFileSync(h.file, 'utf8');
     const saved = h.settingsService.current();
+    const savedModels = [...h.state.modelServiceIds];
     const stop = vi.spyOn(h.settingsService, 'current').mockReturnValue({
       ...saved,
       settings: {
@@ -168,6 +184,7 @@ describe('Policy proposal model revocation boundaries', () => {
         modelServiceId: 'model-1',
       },
     });
+    h.state.modelServiceIds = ['other-model'];
     expect(
       h.service.list().items.find((p) => p.id === proposal!.id)?.status,
     ).toBe('pending');
@@ -178,6 +195,7 @@ describe('Policy proposal model revocation boundaries', () => {
     expect(h.service.get(proposal!.id).status).toBe('pending');
     expect(readFileSync(h.file, 'utf8')).toBe(before);
     stop.mockRestore();
+    h.state.modelServiceIds = savedModels;
     const decided = h.service.decide(proposal!.id, {
       settingsRevision: saved.revision,
       choice: 'accept',
@@ -217,6 +235,10 @@ describe('Policy proposal model revocation boundaries', () => {
       now: h.state.nowMs,
     });
     expect(report.id).not.toBe(proposal!.replaySummary.id);
+    const beforeProposals = readFileSync(h.file, 'utf8');
+    const beforeSettings = structuredClone(h.state.settings);
+    const beforeRevision = h.state.revision;
+    const savedModels = [...h.state.modelServiceIds];
     const stop = vi.spyOn(h.settingsService, 'current').mockReturnValue({
       ...savedView,
       settings: {
@@ -227,12 +249,86 @@ describe('Policy proposal model revocation boundaries', () => {
       modelServiceIds: ['other-model'],
       unavailableModels: { mode: 'assist', modelServiceId: 'model-1' },
     });
-    const decided = h.service.decide(proposal!.id, {
-      settingsRevision: savedView.revision,
-      choice: 'accept',
-      expectedReplayId: report.id,
-    });
-    expect(decided.proposal.status).toBe('accepted');
+    h.state.modelServiceIds = ['other-model'];
+    let failure: { status?: number; message?: string } | undefined;
+    try {
+      h.service.decide(proposal!.id, {
+        settingsRevision: savedView.revision,
+        choice: 'accept',
+        expectedReplayId: report.id,
+      });
+    } catch (error) {
+      failure = error as { status?: number; message?: string };
+    }
+    expect(failure?.status).toBe(400);
+    expect(failure?.message).toContain('Model service unavailable');
+    expect(h.service.get(proposal!.id).status).toBe('pending');
+    expect(readFileSync(h.file, 'utf8')).toBe(beforeProposals);
+    expect(h.state.settings).toEqual(beforeSettings);
+    expect(h.state.revision).toBe(beforeRevision);
     stop.mockRestore();
+    h.state.modelServiceIds = savedModels;
+  });
+
+  it('scores proposal mining against the effective replay baseline', async () => {
+    const h = createHarness();
+    h.addEpisodes(3);
+    const savedView = h.settingsService.current();
+    const effective = resolveInboxAgentSettings(savedView.settings, [
+      'other-model',
+    ]).settings;
+    const savedModels = [...h.state.modelServiceIds];
+    const stop = vi.spyOn(h.settingsService, 'current').mockReturnValue({
+      ...savedView,
+      settings: {
+        ...savedView.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+      modelServiceIds: ['other-model'],
+      unavailableModels: { mode: 'assist', modelServiceId: 'model-1' },
+    });
+    h.state.modelServiceIds = ['other-model'];
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal).toBeDefined();
+    const draft = proposal!.draftPolicy!;
+    const candidate = {
+      ...savedView.settings,
+      policies:
+        proposal!.kind === 'create_policy'
+          ? [...savedView.settings.policies, structuredClone(draft)]
+          : savedView.settings.policies.map((p) =>
+              p.id === proposal!.targetPolicyId ? structuredClone(draft) : p,
+            ),
+    };
+    const report = replayInboxPolicies({
+      baselineSettings: effective,
+      candidateSettings: candidate,
+      episodes: h.episodeStore.list({
+        workspaceId: proposal!.workspaceId,
+        limit: 'all',
+      }).items,
+      authorizedWorkspaceIds: [proposal!.workspaceId],
+      workspaceIds: [proposal!.workspaceId],
+      now: h.state.nowMs,
+    });
+    expect(proposal!.replaySummary.id).toBe(report.id);
+    const savedBaselineReport = replayInboxPolicies({
+      baselineSettings: resolveInboxAgentSettings(
+        savedView.settings,
+        savedModels,
+      ).settings,
+      candidateSettings: candidate,
+      episodes: h.episodeStore.list({
+        workspaceId: proposal!.workspaceId,
+        limit: 'all',
+      }).items,
+      authorizedWorkspaceIds: [proposal!.workspaceId],
+      workspaceIds: [proposal!.workspaceId],
+      now: h.state.nowMs,
+    });
+    expect(proposal!.replaySummary.id).not.toBe(savedBaselineReport.id);
+    stop.mockRestore();
+    h.state.modelServiceIds = savedModels;
   });
 });
