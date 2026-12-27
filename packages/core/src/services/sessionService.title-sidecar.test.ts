@@ -518,6 +518,8 @@ describe('SessionService - title sidecar fallback', () => {
       for (const code of [
         'EACCES',
         'EPERM',
+        'ELOOP',
+        'EISDIR',
         'EIO',
         'ERR_FS_FILE_TOO_LARGE',
         undefined,
@@ -530,10 +532,10 @@ describe('SessionService - title sidecar fallback', () => {
             rethrowTransientError: true,
           }),
         ).toBeUndefined();
-        // Incremental reads have a previously cached row to preserve.
-        expect(
-          await service.readCatalogSessionItem(SESSION_ID, 'active'),
-        ).toBeUndefined();
+        // Move and worktree lookups also read a single item, without a cache.
+        const single = await service.readCatalogSessionItem(SESSION_ID);
+        expect(single?.prompt).toBe('First Prompt Fallback');
+        expect(single?.customTitle).toBeUndefined();
         const degraded = await service.listSessions({
           forCatalog: true,
           size: 10,

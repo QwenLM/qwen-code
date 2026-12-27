@@ -62,8 +62,9 @@ function createCatalog() {
   return { workspaceCwd, runtimeBaseDir, service, scope, makeTranscript };
 }
 
-it('keeps the cached manual title and retries a sidecar that fails during incremental refresh', async () => {
-  const { workspaceCwd, runtimeBaseDir, makeTranscript } = createCatalog();
+it('only retries transient title failures and preserves cached titles without hiding new sessions', async () => {
+  const { workspaceCwd, runtimeBaseDir, service, makeTranscript } =
+    createCatalog();
   const title = makeTranscript(0);
   const lookup = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
   const initial = await listWorkspaceSessionsForResponse(
@@ -77,17 +78,83 @@ it('keeps the cached manual title and retries a sidecar that fails during increm
   // Drive the real refresh callback without waiting for a filesystem watcher.
   const refresh = lookup.mock.calls[0]?.[2]?.refreshFiles;
   const cached = await (await lookup.mock.results[0]!.value).promise;
+  const cachedId = initial.sessions[0]!.sessionId;
+  const transcript = service.getSessionTranscriptPath(cachedId);
+  const updated = new Date('2026-06-02T00:00:00.000Z');
+  fs.utimesSync(transcript, updated, updated);
+  const added = makeTranscript(1);
+  const addedId = path.basename(added, '.title.json');
   const open = fs.promises.open.bind(fs.promises);
-  vi.spyOn(fs.promises, 'open').mockImplementation(async (file, ...args) => {
-    if (String(file) === title)
-      throw Object.assign(new Error('I/O error'), { code: 'EIO' });
-    return open(file, ...args);
-  });
-  const dirty = new Set([path.basename(title)]);
-  const result = await refresh!(dirty, cached, new AbortController().signal);
-  expect(result).toMatchObject({
-    snapshot: { sessions: [{ displayName: 'Title 0' }] },
-    retryFilenames: dirty,
+  let failure: NodeJS.ErrnoException;
+  const spy = vi
+    .spyOn(fs.promises, 'open')
+    .mockImplementation(async (file, ...args) => {
+      if (String(file) === title || String(file) === added) throw failure;
+      return open(file, ...args);
+    });
+  const dirty = new Set([
+    path.basename(transcript),
+    path.basename(title),
+    `${addedId}.jsonl`,
+  ]);
+  const reload = () => refresh!(dirty, cached, new AbortController().signal);
+  for (const code of [
+    'EIO',
+    'ERR_FS_FILE_TOO_LARGE',
+    'EACCES',
+    'EPERM',
+    'ELOOP',
+    'EISDIR',
+    undefined,
+  ]) {
+    failure = code
+      ? Object.assign(new Error(code), { code })
+      : new Error('title unavailable');
+    const result = await reload();
+    expect(result).not.toHaveProperty('retryFilenames');
+    expect(result).toMatchObject({
+      sessions: expect.arrayContaining([
+        expect.objectContaining({
+          sessionId: cachedId,
+          updatedAt: updated.toISOString(),
+          displayName: 'Title 0',
+          titleSource: 'manual',
+        }),
+        expect.objectContaining({
+          sessionId: addedId,
+          displayName: 'Fallback',
+        }),
+      ]),
+    });
+  }
+  for (const code of [
+    'EMFILE',
+    'ENFILE',
+    'EAGAIN',
+    'EWOULDBLOCK',
+    'EBUSY',
+    'EINTR',
+  ]) {
+    failure = Object.assign(new Error(code), { code });
+    expect(await reload()).toMatchObject({
+      snapshot: { sessions: [{ displayName: 'Title 0' }] },
+      retryFilenames: dirty,
+    });
+  }
+  // Removing a title must clear its cached value, even after a failed read.
+  for (const code of ['ENOENT', 'ENOTDIR']) {
+    failure = Object.assign(new Error(code), { code });
+    expect(await reload()).toMatchObject({
+      sessions: [{ displayName: 'Fallback' }, { displayName: 'Fallback' }],
+    });
+  }
+  spy.mockRestore();
+  expect(writeSessionTitleSidecar(title, 'Renamed', 'manual')).toBe(true);
+  expect(await reload()).toMatchObject({
+    sessions: expect.arrayContaining([
+      expect.objectContaining({ sessionId: cachedId, displayName: 'Renamed' }),
+      expect.objectContaining({ sessionId: addedId, displayName: 'Title 1' }),
+    ]),
   });
 });
 

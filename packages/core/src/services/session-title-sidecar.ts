@@ -184,7 +184,7 @@ export function readSessionTitleSidecar(
   return parseSessionTitleSidecar(raw);
 }
 
-// A retry during a bulk scan hides the session until the title can be read.
+// A retry can hide a new session until the title can be read.
 const TRANSIENT_TITLE_SIDECAR_ERRNOS = new Set([
   'EMFILE',
   'ENFILE',
@@ -199,8 +199,8 @@ export async function readSessionTitleSidecarAsync(
   options: {
     signal?: AbortSignal;
     rethrowTransientError?: boolean;
-    /** Incremental refresh keeps the cached row until the title can be read. */
-    rethrowNonMissingError?: boolean;
+    /** A missing sidecar means the title was cleared, not a failed read. */
+    onReadError?: () => void;
   } = {},
 ): Promise<SessionTitleSidecar | undefined> {
   options.signal?.throwIfAborted();
@@ -218,15 +218,13 @@ export async function readSessionTitleSidecarAsync(
     options.signal?.throwIfAborted();
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (
-      (options.rethrowNonMissingError &&
-        code !== 'ENOENT' &&
-        code !== 'ENOTDIR') ||
-      (options.rethrowTransientError &&
-        code !== undefined &&
-        TRANSIENT_TITLE_SIDECAR_ERRNOS.has(code))
+      options.rethrowTransientError &&
+      code !== undefined &&
+      TRANSIENT_TITLE_SIDECAR_ERRNOS.has(code)
     ) {
       throw error;
     }
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') options.onReadError?.();
     return undefined;
   } finally {
     await handle?.close().catch(() => undefined);

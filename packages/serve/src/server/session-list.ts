@@ -2276,6 +2276,7 @@ async function refreshPersistedCatalogFiles(
       while (nextIdx < fileIds.length) {
         signal.throwIfAborted();
         const fileId = fileIds[nextIdx++]!;
+        let titleReadFailed = false;
         const item = await sessionService.readCatalogSessionItem(
           fileId,
           archiveState,
@@ -2283,21 +2284,33 @@ async function refreshPersistedCatalogFiles(
             excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
             signal,
             scratchBuffer,
+            onTitleSidecarError: () => {
+              titleReadFailed = true;
+            },
             ...(archiveMetadata !== undefined ? { archiveMetadata } : {}),
           },
         );
         signal.throwIfAborted();
         if (item === undefined) {
-          // Transiently unreadable (e.g. EMFILE/EACCES/EIO): preserve any
-          // existing row and re-queue the dirty filename(s) for retry.
+          // Retry unreadable transcripts and transient title errors.
           for (const rawName of filenamesByFileId.get(fileId) ?? []) {
             retryFilenames.add(rawName);
           }
         } else if (item === null) {
           updates.set(fileId, null);
         } else {
+          const summary = toSummary(item, workspaceCwd);
+          // Keep only the cached title. The transcript and its metadata may
+          // have changed, and a new session still needs its first-prompt label.
+          if (titleReadFailed && !item.customTitle) {
+            const prior = current.summaryById?.get(item.sessionId);
+            if (prior?.titleSource && prior.displayName) {
+              summary.displayName = prior.displayName;
+              summary.titleSource = prior.titleSource;
+            }
+          }
           updates.set(fileId, {
-            summary: toSummary(item, workspaceCwd),
+            summary,
             meta: {
               mtimeMs: item.mtime,
               fileName: path.basename(item.filePath),

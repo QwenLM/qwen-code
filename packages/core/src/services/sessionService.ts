@@ -3386,7 +3386,7 @@ export class SessionService {
     signal: AbortSignal | undefined,
     catalog?: CatalogTranscriptMetadata,
     tailSource?: CatalogTranscriptMetadata['source'],
-    titleRead: 'scan' | 'refresh' = 'scan',
+    onTitleSidecarError?: () => void,
   ): Promise<SessionListItem | null> {
     if (records.length === 0) return null;
     const firstRecord = records[0];
@@ -3432,9 +3432,8 @@ export class SessionService {
         : forCatalog
           ? await readSessionTitleSidecarAsync(sidecarPath, {
               ...(signal ? { signal } : {}),
-              ...(titleRead === 'refresh'
-                ? { rethrowNonMissingError: true }
-                : { rethrowTransientError: true }),
+              rethrowTransientError: true,
+              onReadError: onTitleSidecarError,
             })
           : readSessionTitleSidecar(sidecarPath);
     const fallbackPrompt =
@@ -3484,6 +3483,8 @@ export class SessionService {
       signal?: AbortSignal;
       scratchBuffer?: Buffer;
       archiveMetadata?: ReadonlyMap<string, string>;
+      /** Allows incremental refresh to keep a cached title on a failed read. */
+      onTitleSidecarError?: () => void;
     } = {},
   ): Promise<SessionListItem | null | undefined> {
     const { excludeSourceTypes, signal, scratchBuffer } = options;
@@ -3560,7 +3561,7 @@ export class SessionService {
         signal,
         catalog ?? undefined,
         fallback?.tailSource,
-        'refresh',
+        options.onTitleSidecarError,
       );
       return await this.archiveMeta.one(
         item,
