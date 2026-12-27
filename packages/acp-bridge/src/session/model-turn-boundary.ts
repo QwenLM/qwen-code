@@ -97,7 +97,10 @@ export class ModelTurnBoundary {
   private readonly timedOutSwitchTargets = new Map<string, number>();
 
   constructor(initializeTimeoutMs = 10_000) {
-    this.goalTurnFenceTimeoutMs = Math.max(11_000, initializeTimeoutMs + 1_000);
+    this.goalTurnFenceTimeoutMs = Math.min(
+      2_147_483_647,
+      Math.max(11_000, initializeTimeoutMs + 1_000),
+    );
   }
 
   snapshot() {

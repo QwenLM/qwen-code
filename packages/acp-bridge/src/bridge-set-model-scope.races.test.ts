@@ -1296,6 +1296,9 @@ describe('bridge session/set_model turn-boundary races', () => {
     it('derives the Goal fence timeout from the configured model timeout', () => {
       expect(new ModelTurnBoundary().goalTurnFenceTimeoutMs).toBe(11_000);
       expect(new ModelTurnBoundary(30_000).goalTurnFenceTimeoutMs).toBe(31_000);
+      expect(new ModelTurnBoundary(2_147_484_647).goalTurnFenceTimeoutMs).toBe(
+        2_147_483_647,
+      );
     });
 
     it('refuses Goal admission when a prompt becomes active during the fence', async () => {
