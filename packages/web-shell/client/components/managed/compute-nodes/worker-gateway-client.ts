@@ -649,38 +649,52 @@ export function createWorkerGatewayClient(
   const encodeNodePath = (nodeId: string, suffix = ''): string =>
     `${API_BASE_PATH}/nodes/${encodeURIComponent(nodeId)}${suffix}`;
 
+  let opsPolicyCache: Promise<WorkerGatewayOpsPolicy | null> | undefined;
+
   return {
     baseUrl,
 
-    async getOpsPolicy(signal) {
+    getOpsPolicy() {
       if (!options.request || baseUrl) {
-        return null;
+        return Promise.resolve(null);
       }
-      let status: {
-        workerGateway?: {
-          enabled?: boolean;
-          externalShellEnabled?: boolean;
-        };
-      } | null = null;
-      try {
-        status = await requestJson<{
+      if (opsPolicyCache) {
+        return opsPolicyCache;
+      }
+      const load = (async (): Promise<WorkerGatewayOpsPolicy | null> => {
+        let status: {
           workerGateway?: {
             enabled?: boolean;
             externalShellEnabled?: boolean;
           };
-        }>('/managed/local/ops/status', { method: 'GET', signal });
-      } catch {
-        return null;
-      }
-      const gateway = status?.workerGateway;
-      if (!gateway?.enabled) {
-        return null;
-      }
-      const externalShellEnabled =
-        typeof gateway.externalShellEnabled === 'boolean'
-          ? gateway.externalShellEnabled
-          : null;
-      return { externalShellEnabled };
+        } | null = null;
+        try {
+          status = await requestJson<{
+            workerGateway?: {
+              enabled?: boolean;
+              externalShellEnabled?: boolean;
+            };
+          }>('/managed/local/ops/status', { method: 'GET' });
+        } catch {
+          return null;
+        }
+        const gateway = status?.workerGateway;
+        if (!gateway?.enabled) {
+          return null;
+        }
+        const externalShellEnabled =
+          typeof gateway.externalShellEnabled === 'boolean'
+            ? gateway.externalShellEnabled
+            : null;
+        return { externalShellEnabled };
+      })();
+      opsPolicyCache = load;
+      void load.then((value) => {
+        if (value === null && opsPolicyCache === load) {
+          opsPolicyCache = undefined;
+        }
+      });
+      return load;
     },
 
     async approveDeviceCode(request, signal) {

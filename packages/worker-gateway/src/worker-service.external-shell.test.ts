@@ -635,4 +635,116 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
       expect(updateCalls).toBe(callsAfterFirst);
     }
   });
+
+  it('does not re-run node A capability sync when another node binds during its pass', async () => {
+    const store = new SqliteGatewayStore(':memory:');
+    cleanups.push(() => store.close());
+    const relay = {
+      send: async (
+        _tenantId: string,
+        _nodeId: string,
+        req: { body: string },
+      ) => ({
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          allowed: true,
+          canonicalRoot: String(JSON.parse(req.body)['path']),
+          markerId: 'm-cross-node',
+        }),
+      }),
+    } as unknown as RelayCoordinator;
+
+    const holdRef: { workspaceId?: string } = {};
+    let markHeld!: () => void;
+    const held = new Promise<void>((resolve) => {
+      markHeld = resolve;
+    });
+    let releaseHeld!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
+    const updatesByWorkspace = new Map<string, boolean[]>();
+    const javaClient: JavaWorkspaceRegistrationClient = {
+      registerExternalStorage: async () => ({}),
+      materializeExternalWorkspace: async () => ({}),
+      updateExternalStorageCapabilities: async (input) => {
+        const list = updatesByWorkspace.get(input.tenantWorkspaceId) ?? [];
+        list.push(input.foregroundShellSupported);
+        updatesByWorkspace.set(input.tenantWorkspaceId, list);
+        if (
+          input.tenantWorkspaceId === holdRef.workspaceId &&
+          list.length === 2
+        ) {
+          markHeld();
+          await gate;
+        }
+        return { updated: true };
+      },
+    };
+
+    const service = new WorkerService({
+      store,
+      relay,
+      hasActiveStream: () => true,
+      javaClient,
+      providerId: 'worker-gateway',
+    });
+    const enrollNode = (name: string) => {
+      const token = service.createEnrollmentToken(
+        'tenant-1',
+        'actor-alice',
+        name,
+      );
+      const enrolled = service.enrollWithToken({
+        enrollmentToken: token.enrollmentToken,
+        platform: 'darwin',
+      });
+      const auth = service.authenticateBearerToken(enrolled.deviceToken)!;
+      service.recordHeartbeat(auth, {
+        connectionId: `conn-${name}`,
+        capabilities: ['files/1'],
+        allowedRoots: ['/Users/alice/projects'],
+      });
+      return { nodeId: enrolled.nodeId, auth };
+    };
+    const nodeA = enrollNode('node-a');
+    const nodeB = enrollNode('node-b');
+
+    const paramsA = {
+      tenantId: 'tenant-1',
+      actorId: 'actor-alice',
+      nodeId: nodeA.nodeId,
+      path: '/Users/alice/projects/a-1',
+      displayName: 'A1',
+      isolationClass: 'session' as const,
+    };
+    const firstA = await service.registerWorkspace(paramsA);
+    expect(updatesByWorkspace.get(firstA.workspaceId)).toEqual([false]);
+
+    holdRef.workspaceId = firstA.workspaceId;
+    try {
+      service.recordHeartbeat(nodeA.auth, {
+        connectionId: 'conn-node-a-shell',
+        capabilities: ['files/1', 'fg-shell/1'],
+        allowedRoots: ['/Users/alice/projects'],
+      });
+      await held;
+
+      const workspaceB = await service.registerWorkspace({
+        tenantId: 'tenant-1',
+        actorId: 'actor-alice',
+        nodeId: nodeB.nodeId,
+        path: '/Users/alice/projects/b-1',
+        displayName: 'B1',
+        isolationClass: 'session',
+      });
+      expect(updatesByWorkspace.get(workspaceB.workspaceId)).toEqual([false]);
+    } finally {
+      releaseHeld();
+    }
+
+    await service.syncNodeShellCapabilities('tenant-1', nodeA.nodeId);
+    expect(updatesByWorkspace.get(firstA.workspaceId)).toEqual([false, true]);
+  });
 });

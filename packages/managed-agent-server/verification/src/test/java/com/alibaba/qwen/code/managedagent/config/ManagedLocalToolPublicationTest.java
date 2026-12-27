@@ -71,6 +71,17 @@ class ManagedLocalToolPublicationTest {
             assertThat(range.readAllBytes()).isEqualTo("world".getBytes(StandardCharsets.UTF_8));
         }
 
+        RuntimeException expired = new IllegalStateException("lease expired");
+        assertThatThrownBy(() -> store.open(key, () -> { throw expired; }))
+                .isSameAs(expired);
+        assertThatThrownBy(() -> store.openRange(key, 0, 5, () -> { throw expired; }))
+                .isSameAs(expired);
+        String missingKey = "sessions/s-1/pub-1/stdout/missing";
+        assertThatThrownBy(() -> store.open(missingKey, () -> { throw expired; }))
+                .isSameAs(expired);
+        assertThatThrownBy(() -> store.openRange(missingKey, 0, 5, () -> { throw expired; }))
+                .isSameAs(expired);
+
         assertThatThrownBy(() -> store.openRange(key, 100, 1, () -> {}))
                 .isInstanceOf(ToolPublicationStorageException.class);
         assertThatThrownBy(() -> store.putIfAbsent("", first))

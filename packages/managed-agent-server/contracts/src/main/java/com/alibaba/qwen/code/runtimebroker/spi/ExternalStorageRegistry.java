@@ -47,14 +47,13 @@ public interface ExternalStorageRegistry {
                     (String) root.get("mountRoot"), (String) root.get("tenantId"));
         }
         Set<String> aliasRequiredKeys = Set.of("tenantWorkspaceId", "aliasPath", "mountRoot");
-        Set<String> aliasAllowedKeys = Set.of("tenantWorkspaceId", "aliasPath", "mountRoot",
-                "isolationClass", "privateOwnerActorId", "ownerSelfRecovery", "foregroundShellSupported");
+        // Optional alias keys written by newer builds must not invalidate the row
+        // for older replicas or a rolled-back binary sharing the same catalog.
         if (!root.keySet().equals(Set.of("identity", "alias"))
                 || !(root.get("identity") instanceof Map<?, ?> identity)
                 || !(root.get("alias") instanceof Map<?, ?> alias)
                 || !identity.keySet().equals(Set.of("providerId", "physicalKey", "registrationRevision"))
                 || !alias.keySet().containsAll(aliasRequiredKeys)
-                || !aliasAllowedKeys.containsAll(alias.keySet())
                 || (alias.containsKey("isolationClass") && !(alias.get("isolationClass") instanceof String))
                 || (alias.containsKey("privateOwnerActorId") && !(alias.get("privateOwnerActorId") instanceof String))
                 || (alias.containsKey("ownerSelfRecovery") && !(alias.get("ownerSelfRecovery") instanceof Boolean))

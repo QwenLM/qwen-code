@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +17,7 @@ import {
   MANAGED_LOCAL_EXTERNAL_SHELL_TOOL_PUBLICATION_DEFAULTS,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
   resolveManagedLocalWorkerGatewayConfig,
+  startManagedLocalWorkerGateway,
   type ManagedLocalWorkerGatewayHandle,
 } from './managed-local-worker-gateway.js';
 import { managedLocalJavaEnvironment } from './managed-local-serve.js';
@@ -241,7 +244,7 @@ describe('managed-local external-workspace Shell opt-in', () => {
     ).toBe('session');
   });
 
-  it('rejects externalWorkspaceShellEnabled in managedLocalJavaEnvironment without companion or with yolo', () => {
+  it('rejects externalWorkspaceShellEnabled in managedLocalJavaEnvironment without companion and leaves yolo to the front-door parser', () => {
     const runtime = {
       java: '/package/jre/bin/java',
       serverJar: '/package/server.jar',
@@ -274,7 +277,7 @@ describe('managed-local external-workspace Shell opt-in', () => {
           externalWorkspaceShellEnabled: true,
         },
       ),
-    ).toThrow(/yolo/);
+    ).toThrow(/Hosted Workspace Shell requires a deployment default/u);
   });
 
   it('forwards externalShell env key in daemon-managed child env and surfaces externalShell=on in ops detail', async () => {
@@ -442,6 +445,60 @@ describe('managed-local external-workspace Shell opt-in', () => {
     expect(enabledByInput.mode).toBe('spawn');
     if (enabledByInput.mode === 'spawn') {
       expect(enabledByInput.externalShell).toBe(true);
+    }
+  });
+
+  it('reports externalShellEnabled from real handle.getStatus() in external and spawn modes', async () => {
+    const externalCfg = resolveManagedLocalWorkerGatewayConfig(
+      {},
+      {
+        [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url]: 'http://127.0.0.1:8780',
+        [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerUrl]:
+          'http://127.0.0.1:8781',
+        [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken]:
+          'provider-secret-token-1234',
+        [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell]: 'true',
+      },
+    );
+    const externalHandle = await startManagedLocalWorkerGateway(externalCfg, {
+      waitForReady: false,
+    });
+    expect(externalHandle.getStatus().mode).toBe('external');
+    expect(externalHandle.getStatus().externalShellEnabled).toBe(true);
+    await externalHandle.stop();
+
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-local-gw-status-'),
+    );
+    const fakeChild = Object.assign(new EventEmitter(), {
+      pid: 123_456,
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: () => {
+        fakeChild.emit('exit', 0, 'SIGTERM');
+        return true;
+      },
+    });
+    const spawnHandle = await startManagedLocalWorkerGateway(
+      resolveManagedLocalWorkerGatewayConfig({
+        dataDirectory: directory,
+        enabled: true,
+        entryPath: process.execPath,
+        externalShell: true,
+        dbPath: ':memory:',
+      }),
+      {
+        waitForReady: false,
+        spawnImpl: (() =>
+          fakeChild) as unknown as typeof import('node:child_process').spawn,
+      },
+    );
+    try {
+      expect(spawnHandle.getStatus().mode).toBe('spawn');
+      expect(spawnHandle.getStatus().externalShellEnabled).toBe(true);
+    } finally {
+      await spawnHandle.stop();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

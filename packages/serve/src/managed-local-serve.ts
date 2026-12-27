@@ -58,10 +58,7 @@ import {
 import { startManagedLocalGateway } from './managed-local-gateway.js';
 import { removeDaemonToken } from './daemon-discovery.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
-import {
-  assertExternalWorkspaceShellApprovalMode,
-  buildManagedLocalExternalShellSpringProperties,
-} from './managed-local-external-shell.js';
+import { buildManagedLocalExternalShellSpringProperties } from './managed-local-external-shell.js';
 import {
   assertWorkerGatewaySpawnPortsAvailable,
   buildManagedLocalWorkerGatewayJavaEnv,
@@ -249,7 +246,6 @@ export function managedLocalJavaEnvironment(
         'External workspace Shell requires external workspace companion to be enabled.',
       );
     }
-    assertExternalWorkspaceShellApprovalMode(resolvedApprovalMode);
   }
   const sessionStoreBaseUrl =
     internalPort !== undefined
@@ -908,12 +904,6 @@ export async function runManagedLocalServe(
       { dataDirectory: directory },
       process.env,
     );
-    if (
-      workerGatewayConfig.mode !== 'disabled' &&
-      workerGatewayConfig.externalShell
-    ) {
-      assertExternalWorkspaceShellApprovalMode(approvalMode);
-    }
     if (workerGatewayConfig.mode === 'spawn') {
       const reservedPorts = new Map<number, string>([
         [options.port, 'Managed local public port'],

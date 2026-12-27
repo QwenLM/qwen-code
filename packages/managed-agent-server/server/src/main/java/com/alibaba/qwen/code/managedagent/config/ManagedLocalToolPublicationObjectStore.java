@@ -8,6 +8,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
@@ -52,6 +53,9 @@ final class ManagedLocalToolPublicationObjectStore implements ToolPublicationObj
                 throw existing;
             } catch (UnsupportedOperationException | FileSystemException unsupported) {
                 writeTargetDirectly(target, bytes);
+            }
+            try (FileChannel directory = FileChannel.open(root, StandardOpenOption.READ)) {
+                directory.force(true);
             }
         } catch (FileAlreadyExistsException ignored) {
             // Immutable create: preserve the original committed bytes on retry.
@@ -171,15 +175,17 @@ final class ManagedLocalToolPublicationObjectStore implements ToolPublicationObj
     }
 
     private void writePrivateFile(Path file, byte[] bytes) throws IOException {
-        try (SeekableByteChannel channel = Files.newByteChannel(
+        try (FileChannel channel = FileChannel.open(
                 file,
                 Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))) {
             writeAll(channel, bytes);
+            channel.force(true);
         } catch (UnsupportedOperationException unsupported) {
-            try (SeekableByteChannel channel = Files.newByteChannel(
+            try (FileChannel channel = FileChannel.open(
                     file, Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))) {
                 writeAll(channel, bytes);
+                channel.force(true);
             }
         }
     }

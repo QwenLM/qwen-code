@@ -22,7 +22,6 @@ export interface RegisterExternalStorageInput {
   readonly isolationClass: WorkspaceIsolationClass;
   readonly privateOwnerActorId: string;
   readonly ownerSelfRecovery: boolean;
-  readonly foregroundShellSupported?: boolean;
   readonly idempotencyKey: string;
   readonly requestId: string;
 }
@@ -114,9 +113,6 @@ export class HttpJavaWorkspaceClient
         isolationClass: input.isolationClass,
         privateOwnerActorId: input.privateOwnerActorId,
         ownerSelfRecovery: input.ownerSelfRecovery,
-        ...(input.foregroundShellSupported === false
-          ? { foregroundShellSupported: false }
-          : {}),
       },
       idempotencyKey: input.idempotencyKey,
       requestId: input.requestId,

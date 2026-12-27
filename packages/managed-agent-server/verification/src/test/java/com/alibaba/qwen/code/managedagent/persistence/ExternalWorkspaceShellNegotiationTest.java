@@ -321,8 +321,10 @@ class ExternalWorkspaceShellNegotiationTest {
         store.registerExternalStorage(tenant, "idem-cap-1", initial);
 
         Map<String, Object> beforeRow = jdbc.queryForMap(
-                "SELECT physical_id, alias_path_hash, registration_revision FROM ma_storage"
-                        + " WHERE tenant_id = ? AND storage_id = ?",
+                "SELECT s.physical_id, s.alias_path_hash, s.registration_revision, s.mount_revision,"
+                        + " o.mount_root FROM ma_storage s JOIN ma_storage_owner o"
+                        + " ON o.physical_id = s.physical_id"
+                        + " WHERE s.tenant_id = ? AND s.storage_id = ?",
                 tenant, "pw_ws_sync");
 
         var properties = new ManagedAgentProperties();
@@ -360,6 +362,8 @@ class ExternalWorkspaceShellNegotiationTest {
                 mockJdbc, store, properties, binding, WorkspaceToolProfiles.EXTERNAL_SHELL, false)).isFalse();
         assertThat(ExternalWorkspaceEligibility.externalBindingCurrent(
                 mockJdbc, store, properties, binding, WorkspaceToolProfiles.EXTERNAL_FILES, false)).isTrue();
+        assertThat(store.states(tenant, List.of("pw_ws_sync")).get("pw_ws_sync").allowsForegroundShell())
+                .isFalse();
 
         // Idempotent repeat returns updated=false.
         var repeatDisabled = store.updateExternalStorageCapabilities(tenant, "worker-gateway", "pw_ws_sync", false);
@@ -371,11 +375,15 @@ class ExternalWorkspaceShellNegotiationTest {
         assertThat(toEnabled.foregroundShellSupported()).isTrue();
         assertThat(ExternalWorkspaceEligibility.externalBindingCurrent(
                 mockJdbc, store, properties, binding, WorkspaceToolProfiles.EXTERNAL_SHELL, false)).isTrue();
+        assertThat(store.states(tenant, List.of("pw_ws_sync")).get("pw_ws_sync").allowsForegroundShell())
+                .isTrue();
 
         // Immutable columns must remain completely unchanged.
         Map<String, Object> afterRow = jdbc.queryForMap(
-                "SELECT physical_id, alias_path_hash, registration_revision FROM ma_storage"
-                        + " WHERE tenant_id = ? AND storage_id = ?",
+                "SELECT s.physical_id, s.alias_path_hash, s.registration_revision, s.mount_revision,"
+                        + " o.mount_root FROM ma_storage s JOIN ma_storage_owner o"
+                        + " ON o.physical_id = s.physical_id"
+                        + " WHERE s.tenant_id = ? AND s.storage_id = ?",
                 tenant, "pw_ws_sync");
         assertThat(afterRow).isEqualTo(beforeRow);
 

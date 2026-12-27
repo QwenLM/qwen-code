@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -334,6 +335,133 @@ it('reconciles changed standalone capabilities, retries failures and stops at sh
     const calls = upstream.mock.calls.length;
     await vi.advanceTimersByTimeAsync(20_000);
     expect(upstream).toHaveBeenCalledTimes(calls);
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
+});
+
+it('never overlaps reconciliation ticks and waits 10s after completion', async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  let releasePost = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releasePost = resolve;
+  });
+  const list = `${options.publicUrl}v1/personal-workers/workspaces`;
+  let listCalls = 0;
+  let postCalls = 0;
+  upstream.mockImplementation(async (url) => {
+    if (url === list) {
+      listCalls += 1;
+      return Response.json({
+        workspaces: [{ ...workspace, foregroundShellSupported: false }],
+      });
+    }
+    if (url === updateUrl) {
+      postCalls += 1;
+      if (postCalls === 1) await gate;
+      return Response.json({ updated: true });
+    }
+    return Response.json({ data: [workspace], hasMore: false });
+  });
+  try {
+    mountManagedLocalWorkerManagement(express(), {
+      ...options,
+      capabilitySyncSignal: shutdown.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect({ listCalls, postCalls }).toEqual({ listCalls: 1, postCalls: 1 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect({ listCalls, postCalls }).toEqual({ listCalls: 1, postCalls: 1 });
+    releasePost();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(listCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect({ listCalls, postCalls }).toEqual({ listCalls: 2, postCalls: 1 });
+    shutdown.abort();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect({ listCalls, postCalls }).toEqual({ listCalls: 2, postCalls: 1 });
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
+});
+
+it('scopes capability reconciliation to our tenant and Java-visible workspaces', async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  const secondRoot = '/project-two';
+  const physicalKey = `pwk_${createHash('sha256')
+    .update(
+      `personal-worker-storage/1\0${options.tenantId}\0${options.actorId}\0pwn_2\0${secondRoot}`,
+    )
+    .digest('hex')
+    .slice(0, 48)}`;
+  const workspaceId = `pw_${createHash('sha256')
+    .update(`personal-worker-workspace/1\0${physicalKey}`)
+    .digest('hex')
+    .slice(0, 16)}`;
+  const second = {
+    ...workspace,
+    workspaceId,
+    physicalKey,
+    nodeId: 'pwn_2',
+    canonicalRoot: secondRoot,
+    virtualMountRoot: `/personal/${workspaceId}`,
+    aliasPath: `/personal/${workspaceId}`,
+  };
+  const list = `${options.publicUrl}v1/personal-workers/workspaces`;
+  let gatewayRows = [
+    { ...workspace, foregroundShellSupported: false, tenantId: 'other-tenant' },
+  ];
+  let javaIds = [workspace.workspaceId];
+  const updates: Array<{
+    headers: Record<string, string>;
+    body: { tenantWorkspaceId: string; foregroundShellSupported: boolean };
+  }> = [];
+  upstream.mockImplementation(async (url, init) => {
+    if (url === list) return Response.json({ workspaces: gatewayRows });
+    if (url === updateUrl) {
+      updates.push({
+        headers: init?.headers as Record<string, string>,
+        body: JSON.parse(String(init?.body)),
+      });
+      return Response.json({ updated: true });
+    }
+    return Response.json({
+      data: javaIds.map((id) => ({ workspaceId: id })),
+      hasMore: false,
+    });
+  });
+  try {
+    mountManagedLocalWorkerManagement(express(), {
+      ...options,
+      capabilitySyncSignal: shutdown.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updates).toEqual([]);
+
+    javaIds = [workspaceId];
+    gatewayRows = [
+      { ...workspace, foregroundShellSupported: false },
+      { ...second, foregroundShellSupported: true },
+    ];
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([
+      {
+        headers: expect.objectContaining({
+          'X-Qwen-Tenant-Id': options.tenantId,
+          Authorization: `Bearer ${options.java.operatorToken}`,
+        }),
+        body: expect.objectContaining({
+          providerId: second.providerId,
+          tenantWorkspaceId: workspaceId,
+          foregroundShellSupported: true,
+        }),
+      },
+    ]);
   } finally {
     shutdown.abort();
     vi.useRealTimers();

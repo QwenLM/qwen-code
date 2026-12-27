@@ -106,7 +106,7 @@ async function connectWorkerWithCapabilities(params: {
 }
 
 describe('worker-gateway foregroundShellSupported storage registration', () => {
-  it('omits foregroundShellSupported when true/omitted and sends false when disabled', async () => {
+  it('omits foregroundShellSupported from registration alias bodies', async () => {
     const javaServer = await startMockJavaWorkspaceServer(
       'X-Qwen-Operator-Token',
       'java-op-secret',
@@ -131,7 +131,6 @@ describe('worker-gateway foregroundShellSupported storage registration', () => {
       isolationClass: 'session',
       privateOwnerActorId: 'actor-alice',
       ownerSelfRecovery: true,
-      foregroundShellSupported: true,
       idempotencyKey: 'idem-shell',
       requestId: 'req-shell',
     });
@@ -139,28 +138,27 @@ describe('worker-gateway foregroundShellSupported storage registration', () => {
     await client.registerExternalStorage({
       tenantId: 'tenant-1',
       providerId: 'worker-gateway',
-      physicalKey: 'phys-noshell',
+      physicalKey: 'phys-second',
       registrationRevision: 1,
-      tenantWorkspaceId: 'pw_ws_noshell',
+      tenantWorkspaceId: 'pw_ws_second',
       aliasPath: '/workspace',
       mountRoot: '/workspace',
       isolationClass: 'session',
       privateOwnerActorId: 'actor-alice',
       ownerSelfRecovery: true,
-      foregroundShellSupported: false,
-      idempotencyKey: 'idem-noshell',
-      requestId: 'req-noshell',
+      idempotencyKey: 'idem-second',
+      requestId: 'req-second',
     });
 
     expect(javaServer.requests).toHaveLength(2);
     const shellAlias = (
       javaServer.requests[0]!.body as { alias: Record<string, unknown> }
     ).alias;
-    const noShellAlias = (
+    const secondAlias = (
       javaServer.requests[1]!.body as { alias: Record<string, unknown> }
     ).alias;
     expect('foregroundShellSupported' in shellAlias).toBe(false);
-    expect(noShellAlias['foregroundShellSupported']).toBe(false);
+    expect('foregroundShellSupported' in secondAlias).toBe(false);
   });
 
   it('sets initial foregroundShellSupported via update-capabilities and keeps registration bodies stable', async () => {
@@ -369,7 +367,11 @@ describe('worker-gateway foregroundShellSupported storage registration', () => {
     });
 
     // 3. Defense-in-depth: /provision with EXTERNAL_SHELL_CAPABILITY_DIGEST must fail closed with 409.
-    const externalShellDigest = `sha256:${sha256Hex('managed-workspace-execution/1;external-shell/1')}`;
+    const externalShellDigest =
+      'sha256:3c5d6034815a24441f8ba119e7f6f81baa09686d4bbfd7bbf3ce75837be2f840';
+    expect(
+      `sha256:${sha256Hex('managed-workspace-execution/1;external-shell/1')}`,
+    ).toBe(externalShellDigest);
     const provBody = buildJavaProvisionBody({
       tenantId: 'tenant-1',
       workspaceId,
