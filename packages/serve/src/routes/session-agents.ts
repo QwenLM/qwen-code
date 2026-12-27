@@ -514,7 +514,7 @@ export function registerSessionAgentRoutes(
     app.locals['stopSessionAgentOrchestrators'] = () => {
       clearInterval(teardownTimer);
       owners.clear();
-      void disposeAllSessionAgentOrchestrators().catch(() => {});
+      return disposeAllSessionAgentOrchestrators().catch(() => {});
     };
   };
   startTeardown();

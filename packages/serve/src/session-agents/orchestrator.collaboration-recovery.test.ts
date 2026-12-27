@@ -1936,6 +1936,84 @@ it('drains two parked wakes in one session without closing the second squad', as
   });
 });
 
+it('keeps parked wakes recoverable when a flush roster read fails', async () => {
+  const bridge = new FakeBridge();
+  let failWrites = true;
+  let collaboration = true;
+  let failFlushReads = false;
+  let allowFirstRead = 0;
+  const { orchestrator, turns } = harness(
+    {
+      ...crewOptions,
+      recordWatchMs: 10,
+      collaborationEnabled: () => collaboration,
+      readAgents: async () => {
+        if (failFlushReads) {
+          if (allowFirstRead > 0) {
+            allowFirstRead -= 1;
+            return [lead, alice];
+          }
+          throw new Error('roster busy');
+        }
+        return [lead, alice];
+      },
+    },
+    bridge,
+  );
+  const original = bridge.appendExternalRecord.getMockImplementation()!;
+  bridge.appendExternalRecord.mockImplementation(async (sessionId, request) => {
+    if (
+      failWrites &&
+      request.kind === 'agent_message' &&
+      request.payload.author.agentId === alice.id
+    ) {
+      throw new Error('disk full');
+    }
+    return original(sessionId, request);
+  });
+  const turnFor = async (agentId: string) => {
+    await vi.waitFor(() =>
+      expect(turns.some((turn) => turn.context.agentId === agentId)).toBe(true),
+    );
+    return turns.filter((turn) => turn.context.agentId === agentId).at(-1)!;
+  };
+  await orchestrator.ready();
+  await orchestrator.mention(SESSION, {
+    text: '@crew fix it',
+    clientMessageId: 'm-flush-roster',
+  });
+  (await turnFor(lead.id)).finish({ outputText: '@alice fix it' });
+  (await turnFor(alice.id)).finish({ outputText: 'Fixed.' });
+  const aliceRunId = (await readSessionAgents(projectRoot, SESSION)).runs.find(
+    (run) => run.agentId === alice.id,
+  )!.id;
+  await vi.waitFor(async () => {
+    const file = await readSessionAgents(projectRoot, SESSION);
+    expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toEqual([aliceRunId]);
+  });
+  collaboration = false;
+  failWrites = false;
+  await vi.waitFor(() => expect(orchestrator.hasPausedWakes()).toBe(true));
+  failFlushReads = true;
+  allowFirstRead = 1;
+  collaboration = true;
+  await expect(orchestrator.ready()).resolves.toBeUndefined();
+  expect(orchestrator.hasPausedWakes()).toBe(true);
+  expect(orchestrator.hasPendingCollaborationRecovery()).toBe(true);
+  expect(turns.filter((turn) => turn.context.agentId === lead.id)).toHaveLength(
+    1,
+  );
+  failFlushReads = false;
+  await expect(orchestrator.ready()).resolves.toBeUndefined();
+  await vi.waitFor(() =>
+    expect(
+      turns.filter((turn) => turn.context.agentId === lead.id),
+    ).toHaveLength(2),
+  );
+  expect(orchestrator.hasPausedWakes()).toBe(false);
+  expect(orchestrator.hasPendingCollaborationRecovery()).toBe(false);
+});
+
 it('does not start a mentioned agent after stopAll during its record write', async () => {
   const { orchestrator, bridge, turns } = harness({
     ...crewOptions,

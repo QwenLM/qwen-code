@@ -5483,8 +5483,10 @@ export function createServeApp(
     }
   });
   serveAppLifecycle.addAppDrain(async () => {
-    (
-      app.locals as { stopSessionAgentOrchestrators?: () => void }
+    await (
+      app.locals as {
+        stopSessionAgentOrchestrators?: () => void | Promise<void>;
+      }
     ).stopSessionAgentOrchestrators?.();
   });
   if (!deps.serveAppLifecycle)

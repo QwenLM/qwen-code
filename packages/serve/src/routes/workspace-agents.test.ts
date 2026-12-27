@@ -35,6 +35,7 @@ const liveRuns = vi.hoisted(() => ({
   ready: vi.fn(async () => {}),
   endRunsForRemovedHost: vi.fn(async () => 0),
   hasPendingCollaborationRecovery: vi.fn(() => false),
+  hasGlobalCollaborationRecovery: vi.fn(() => false),
   hasActiveCollaborationRecovery: vi.fn(() => false),
 }));
 
@@ -51,6 +52,8 @@ vi.mock('../session-agents/orchestrator.js', () => ({
           endRunsForRemovedHost: liveRuns.endRunsForRemovedHost,
           hasPendingCollaborationRecovery:
             liveRuns.hasPendingCollaborationRecovery,
+          hasGlobalCollaborationRecovery:
+            liveRuns.hasGlobalCollaborationRecovery,
           hasActiveCollaborationRecovery:
             liveRuns.hasActiveCollaborationRecovery,
         },
@@ -115,6 +118,7 @@ beforeEach(async () => {
   Storage.setRuntimeBaseDir(runtimeDir);
   liveRuns.value = undefined;
   liveRuns.hasPendingCollaborationRecovery.mockReturnValue(false);
+  liveRuns.hasGlobalCollaborationRecovery.mockReturnValue(false);
   liveRuns.hasActiveCollaborationRecovery.mockReturnValue(false);
   ensuring.orchestrator = undefined;
 });
@@ -544,6 +548,7 @@ it('refuses roster changes while collaboration recovery is incomplete', async ()
   ]);
   liveRuns.value = [];
   liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  liveRuns.hasGlobalCollaborationRecovery.mockReturnValue(true);
   const response = await request(await appFor(runtimeAt(workspaceCwd))).delete(
     '/workspaces/workspace/agent/agents/ag_alice',
   );
@@ -562,14 +567,33 @@ it('waits for recovery before refusing a roster change', async () => {
   ]);
   liveRuns.value = [];
   liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  liveRuns.hasGlobalCollaborationRecovery.mockReturnValue(true);
   liveRuns.ready.mockImplementationOnce(async () => {
     liveRuns.hasPendingCollaborationRecovery.mockReturnValue(false);
+    liveRuns.hasGlobalCollaborationRecovery.mockReturnValue(false);
   });
   const response = await request(await appFor(runtimeAt(workspaceCwd))).delete(
     '/workspaces/workspace/agent/agents/ag_alice',
   );
   expect(response.status).toBe(200);
   expect(liveRuns.ready).toHaveBeenCalled();
+  expect((await readWorkspaceAgents(workspaceCwd))[0]?.retiredAt).toBeTypeOf(
+    'number',
+  );
+});
+
+it('allows roster changes when only another session is still unrecovered', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'roster-session-unrecovered');
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    { id: 'ag_alice', name: 'alice', createdAt: 1 },
+  ]);
+  liveRuns.value = [];
+  liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  liveRuns.hasGlobalCollaborationRecovery.mockReturnValue(false);
+  const response = await request(await appFor(runtimeAt(workspaceCwd))).delete(
+    '/workspaces/workspace/agent/agents/ag_alice',
+  );
+  expect(response.status).toBe(200);
   expect((await readWorkspaceAgents(workspaceCwd))[0]?.retiredAt).toBeTypeOf(
     'number',
   );
