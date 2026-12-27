@@ -562,6 +562,8 @@ test.describe('phone folder browser', () => {
     expect((await options.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
     await page.setViewportSize({ width: 852, height: 393 });
+    await expect(path).toBeInViewport({ ratio: 1 });
+    await expect(options).toBeInViewport({ ratio: 1 });
     await expect(add).toBeInViewport({ ratio: 1 });
     await expect(cancel).toBeInViewport({ ratio: 1 });
     expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(112);

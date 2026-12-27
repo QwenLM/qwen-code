@@ -1018,6 +1018,28 @@ export function AddWorkspaceDialog({
     !showRemoteWorkerChoice || executionTarget === 'local';
   const folderBrowser =
     showWorkspaceForm && browseDirectories && source === 'directory';
+  // After rotation the source selectors can fill the whole scroll area.
+  // Align once on entry, leaving subsequent scrolling to the user.
+  useEffect(() => {
+    if (!folderBrowser || !coarsePointer) return;
+    const landscape = window.matchMedia(
+      '(orientation: landscape) and (max-height: 32rem)',
+    );
+    const revealPath = () => {
+      const input = inputRef.current;
+      if (!landscape.matches || !input) return;
+      const active = getShadowAwareActiveElement(input);
+      if (active instanceof HTMLInputElement && active !== input) return;
+      input.scrollIntoView({ block: 'start' });
+    };
+    const frame = window.requestAnimationFrame(revealPath);
+    landscape.addEventListener('change', revealPath);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      landscape.removeEventListener('change', revealPath);
+    };
+  }, [coarsePointer, folderBrowser]);
+
   const listHeight = coarsePointer ? 'min-h-28' : 'max-sm:min-h-28';
   const showList =
     !browsing && (browseDirectories || listOpen) && suggestions.length > 0;
@@ -1271,7 +1293,10 @@ export function AddWorkspaceDialog({
                             ref={inputRef}
                             id="add-workspace-path"
                             type="text"
-                            className={touchInputClass}
+                            className={cn(
+                              touchInputClass,
+                              folderBrowser && 'scroll-mt-1',
+                            )}
                             placeholder={pathPlaceholder}
                             value={path}
                             onChange={(e) => {
@@ -1380,7 +1405,7 @@ export function AddWorkspaceDialog({
                             id={LISTBOX_ID}
                             role="listbox"
                             aria-label={t('sidebar.addWorkspaceSuggestions')}
-                            className={`${browseDirectories ? cn('relative', listHeight) : 'absolute inset-x-0 top-full z-50'} mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md`}
+                            className={`${browseDirectories ? cn('relative max-sm:max-h-48', listHeight) : 'absolute inset-x-0 top-full z-50'} mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md`}
                           >
                             {suggestions.map((suggestion, index) => (
                               <li
