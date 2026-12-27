@@ -34,6 +34,10 @@ describe('xml utils', () => {
     ['a&b', 6, '&amp;b', true],
     ['x🙂', 2, '🙂', true],
     ['x🙂', 3, 'x🙂', false],
+    // A lone surrogate is one unit, as it is for the string iterator the
+    // start counterpart uses.
+    ['\uD800a', 1, 'a', true],
+    ['a\uD800', 1, '\uD800', true],
     ['ok', 0, '', true],
     ['ok', -1, '', true],
     ['', 0, '', false],

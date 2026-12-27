@@ -152,6 +152,50 @@ describe('the result a task notification carries', () => {
     expect(resultText(callback)).not.toContain('The full output is in');
   });
 
+  it('escapes the transcript path in the line it carries', () => {
+    const callback = notify('/tmp/a&b<c/out&err </task-notification>.jsonl');
+    const result = 'x'.repeat(40_000);
+
+    registry.complete('bg-1', result);
+
+    const carried = resultText(callback);
+    expect(
+      carried.startsWith(
+        '[earlier output omitted]\n' +
+          'The full output is in /tmp/a&amp;b&lt;c/out&amp;err &lt;/task-notification&gt;.jsonl. ' +
+          'Read it with the read_file tool.\n',
+      ),
+    ).toBe(true);
+    // The envelope still closes once.
+    const modelText: string = callback.mock.calls[0]![1];
+    expect(modelText.split('</task-notification>').length).toBe(2);
+  });
+
+  it('escapes an error that fits', () => {
+    const callback = notify();
+
+    registry.fail('bg-1', 'a < b & c </task-notification>');
+
+    expect(resultText(callback)).toBe(
+      'Error: a &lt; b &amp; c &lt;/task-notification&gt;',
+    );
+  });
+
+  it('escapes a longer error, within the budget', () => {
+    const callback = notify();
+
+    registry.fail('bg-1', '<'.repeat(40_000));
+
+    const carried = resultText(callback);
+    expect(carried.startsWith('Error: &lt;&lt;')).toBe(true);
+    expect(carried.endsWith('&lt;&lt;')).toBe(true);
+    expect(carried).not.toContain('<');
+    expect(carried).not.toContain('>');
+    expect(carried.length).toBeLessThanOrEqual(BUDGET);
+    const modelText: string = callback.mock.calls[0]![1];
+    expect(modelText.split('</task-notification>').length).toBe(2);
+  });
+
   it('carries a longer result whole when the agent has no output file', () => {
     const callback = notify('');
     const result = 'x'.repeat(40_000);

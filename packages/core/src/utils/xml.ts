@@ -55,10 +55,14 @@ export function escapeXmlTailWithinBudget(
   let text = '';
   let start = value.length;
   while (start > 0) {
-    // The last point is two units long when the unit before it is a high
-    // surrogate.
+    // The last point is two units long when it is a surrogate pair. A lone
+    // surrogate is one, as it is for the string iterator the start
+    // counterpart uses.
+    const last = value.charCodeAt(start - 1);
     const before = value.charCodeAt(start - 2);
-    const point = start - (before >= 0xd800 && before <= 0xdbff ? 2 : 1);
+    const paired =
+      last >= 0xdc00 && last <= 0xdfff && before >= 0xd800 && before <= 0xdbff;
+    const point = start - (paired ? 2 : 1);
     const escaped = escapeXml(value.slice(point, start));
     if (text.length + escaped.length > budget) break;
     text = escaped + text;
