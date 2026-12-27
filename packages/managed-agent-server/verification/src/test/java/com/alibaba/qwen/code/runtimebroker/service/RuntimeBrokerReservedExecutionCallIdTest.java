@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
@@ -24,6 +25,9 @@ class RuntimeBrokerReservedExecutionCallIdTest {
                 new Class<?>[] {iface}, (proxy, method, args) -> {
                     if ("close".equals(method.getName())) {
                         return null;
+                    }
+                    if (iface == RuntimeSessionRepository.class && "mountOperations".equals(method.getName())) {
+                        return stub(RuntimeMountOperation.Store.class);
                     }
                     throw new UnsupportedOperationException(method.getName());
                 }));

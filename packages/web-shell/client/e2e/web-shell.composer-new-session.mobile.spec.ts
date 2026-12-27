@@ -88,7 +88,7 @@ test('workspace sheet leaves focus in the dialog its own row opened @smoke', asy
     .toBe(true);
 });
 
-test('narrow mobile new-session header context, bottom sheets, draft handoff, and clean session header @smoke', async ({
+test('narrow mobile new-session header context, bottom sheets, draft handoff, and clean session header', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });

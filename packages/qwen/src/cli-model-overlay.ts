@@ -4,12 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  extractConfiguredModelName,
-  isRecord,
-  providerHasModel,
-  stripJsonc,
-} from './legacy-settings-migration.js';
+import { isRecord, providerHasModel } from './legacy-settings-keys.js';
+import { extractConfiguredModelName } from './legacy-providers.js';
+import { stripJsonc } from './legacy-settings-migration.js';
 
 /**
  * Whether this process runs headless, decided like the kernel's

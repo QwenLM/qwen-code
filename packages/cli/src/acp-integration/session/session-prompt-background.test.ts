@@ -228,7 +228,7 @@ describe('Session', () => {
         vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
           if (method === '_qwencode/start_turn')
             return new Promise(() => undefined);
-          return { messages: [], hasQueuedPrompt: false };
+          return { messages: [] };
         });
         vi.useFakeTimers();
         try {
@@ -293,7 +293,7 @@ describe('Session', () => {
           vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
             if (method === '_qwencode/start_turn')
               throw new Error('unavailable');
-            return { messages: [], hasQueuedPrompt: false };
+            return { messages: [] };
           });
           vi.useFakeTimers();
           try {
@@ -436,7 +436,7 @@ describe('Session', () => {
         vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
           if (method === '_qwencode/start_turn')
             throw { code: -32601, message: 'Method not found' };
-          return { messages: [], hasQueuedPrompt: false };
+          return { messages: [] };
         });
         notification()('worker complete', 'LEGACY_RESULT', {
           agentId: 'legacy-worker',

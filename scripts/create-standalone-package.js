@@ -101,6 +101,7 @@ const TARGET_OPENTUI_PACKAGES = new Map([
 const DIST_REQUIRED_PATHS = [
   'mem0/main.js',
   'mem0/write-confirmation.js',
+  'worker-gateway/cli.js',
   'generated-ui/main.js',
   'generated-ui/app.html',
   'generated-ui/skills/generated-ui/SKILL.md',
@@ -119,6 +120,7 @@ const DIST_REQUIRED_PATHS = [
 ];
 const DIST_ALLOWED_ENTRIES = new Set([
   'mem0',
+  'worker-gateway',
   'generated-ui',
   'cli.js',
   'execution-worker.js',
@@ -1094,7 +1096,7 @@ function pruneAotCliOnlyChunks(libDir) {
       workerRoots.push(entry.name);
     }
   }
-  for (const subdir of ['mem0', 'generated-ui']) {
+  for (const subdir of ['mem0', 'generated-ui', 'worker-gateway']) {
     const dirPath = path.join(libDir, subdir);
     if (!fs.existsSync(dirPath)) {
       continue;

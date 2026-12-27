@@ -17,7 +17,7 @@ import {
 const longBranch =
   'feature/session-details-with-a-very-long-branch-name-for-constrained-viewports';
 
-test('persists collapsed session groups across reload @smoke', async ({
+test('persists collapsed session groups across reload', async ({
   page,
 }, testInfo) => {
   const scenario = createOrganizedScenario();
@@ -69,7 +69,7 @@ test('persists collapsed session groups across reload @smoke', async ({
   );
 });
 
-test('keeps long session details inside a constrained WebShell @smoke', async ({
+test('keeps long session details inside a constrained WebShell', async ({
   page,
 }, testInfo) => {
   const longTitle = 'longunbrokensessiontitle'.repeat(24);

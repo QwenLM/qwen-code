@@ -366,6 +366,7 @@ describe('POST /daemon-link/sub-sessions', () => {
   it('streams a first-turn launch and settles only after its result', async () => {
     const { launch, launchForRemoteCaller } = setup({
       launch: async (_info, caller) => {
+        caller.report!.dispatched!();
         caller.report!.started({
           id: 'child-1',
           sessionId: 'child-1',
@@ -391,6 +392,7 @@ describe('POST /daemon-link/sub-sessions', () => {
           workspaceGeneration: 'gen-id-a',
         },
       },
+      { event: 'dispatched', data: {} },
       { event: 'waiting', data: { waitingForInput: true } },
       { event: 'first_turn', data: { result: 'done', stopReason: 'end_turn' } },
       { event: 'settled', data: { status: 'completed' } },

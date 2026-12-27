@@ -1248,12 +1248,27 @@ export function registerHostedInteractionRoutes(
             delivery: summary(await channels.cancel(deliveryId as string)),
           };
           break;
-        case 'resend_delivery':
+        case 'resend_delivery': {
+          const resendKey = body?.['resendKey'];
+          if (
+            resendKey !== undefined &&
+            (typeof resendKey !== 'string' ||
+              resendKey.length < 1 ||
+              resendKey.length > 512)
+          ) {
+            return error(res, 400, 'invalid_channel_operation');
+          }
           result = {
-            delivery: summary(await channels.resend(deliveryId as string)),
+            delivery: summary(
+              await channels.resend(
+                deliveryId as string,
+                resendKey as string | undefined,
+              ),
+            ),
             possibleDuplicate: true,
           };
           break;
+        }
         default:
           return error(res, 400, 'invalid_channel_operation');
       }

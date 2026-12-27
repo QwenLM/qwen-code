@@ -19,6 +19,11 @@ import {
   AcpChildCapacityExceededError,
   WorkspaceDrainingError,
 } from './acp-session-bridge.js';
+import {
+  acpMethodNotFoundPayload,
+  errorMessage,
+  isAcpMethodNotFoundError,
+} from './server/acp-method-not-found.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 
 const DEFAULT_ENSURE_TIMEOUT_MS = 60_000;
@@ -485,15 +490,14 @@ export class WorkspaceRuntimeCoordinator {
     const userSettingsRequest = this.skillsUserSettingsRequested;
     const includeUserSettings =
       userSettingsRequest > this.skillsUserSettingsApplied;
-    const result =
-      await this.bridge.invokeWorkspaceCommand<ServeWorkspaceSkillsRefreshResult>(
-        SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-        {
-          cwd: this.runtime.workspaceCwd,
-          reason: 'all',
-          ...(includeUserSettings ? { includeUserSettings: true } : {}),
-        },
-      );
+    const result = (await this.bridge.invokeWorkspaceCommand(
+      SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
+      {
+        cwd: this.runtime.workspaceCwd,
+        reason: 'all',
+        ...(includeUserSettings ? { includeUserSettings: true } : {}),
+      },
+    )) as ServeWorkspaceSkillsRefreshResult;
     if (
       (result.configsFailed ?? 0) > 0 ||
       (includeUserSettings && (result.sessionsFailed ?? 0) > 0)
@@ -779,10 +783,15 @@ export class WorkspaceRuntimeCoordinator {
       state: 'error',
       revision,
       runtimeEpoch,
-      error: {
-        code: 'skills_prepare_failed',
-        message: error instanceof Error ? error.message : String(error),
-      },
+      error: isAcpMethodNotFoundError(error)
+        ? {
+            code: 'not_implemented',
+            message: acpMethodNotFoundPayload(error).error,
+          }
+        : {
+            code: 'skills_prepare_failed',
+            message: errorMessage(error),
+          },
     };
   }
 
@@ -805,13 +814,18 @@ export class WorkspaceRuntimeCoordinator {
       state: 'error',
       revision,
       runtimeEpoch,
-      error: {
-        code:
-          error instanceof WorkspaceRuntimeStillStartingError
-            ? 'mcp_prepare_timed_out'
-            : 'mcp_prepare_failed',
-        message: error instanceof Error ? error.message : String(error),
-      },
+      error: isAcpMethodNotFoundError(error)
+        ? {
+            code: 'not_implemented',
+            message: acpMethodNotFoundPayload(error).error,
+          }
+        : {
+            code:
+              error instanceof WorkspaceRuntimeStillStartingError
+                ? 'mcp_prepare_timed_out'
+                : 'mcp_prepare_failed',
+            message: errorMessage(error),
+          },
     };
   }
 

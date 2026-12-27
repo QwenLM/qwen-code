@@ -1084,9 +1084,14 @@ vi.mock('../runtimeOutputDirContext.js', () => ({
 vi.mock('../service/filesystem.js', () => ({
   AcpFileSystemService: vi.fn(),
 }));
-vi.mock('@qwen-code/settings/config/settings.js', () => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   const loadSettings = vi.fn();
   return {
+    LoadedSettings: actual.LoadedSettings,
     getOperatorTrustSettings: (settings: LoadedSettings) => {
       let enabled: boolean | undefined;
       for (const scope of ['SystemDefaults', 'User', 'System']) {

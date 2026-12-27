@@ -10,9 +10,11 @@ import { rm, writeFile } from 'node:fs/promises';
 import express from 'express';
 import request from 'supertest';
 import { startDaemonInboxAgent } from './daemon-agent.js';
+import { createInboxKnowledgePreferenceStore } from './knowledge-preference-store.js';
 import { join } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import {
+  DEFAULT_INBOX_AGENT_LEARNING,
   DEFAULT_INBOX_AGENT_SETTINGS,
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
@@ -29,6 +31,7 @@ import {
   createInboxActionExecutor,
   type InboxArchiveAdmissionPhase,
 } from './executor.js';
+import { RestrictedNotDeliveredError } from './restricted-delivery.js';
 import { gh, mkColdChats, mkSum, sig } from './inbox-fixtures.test-helper.js';
 
 const dispatch = { action: 'dispatch_playbook', playbookId: 'maintain_pr' };
@@ -458,6 +461,55 @@ async function daemonFixture(create = false) {
   return { f, start, route, refresh, events, notify: () => notify() };
 }
 
+it('wires persisted maintenance advice through daemon case execution', async () => {
+  const { f, start, route, events, notify } = await daemonFixture();
+  const workspaceId = f.rt.workspaceId;
+  const store = createInboxKnowledgePreferenceStore({
+    file: join(f.base, 'agent.knowledge.json'),
+    canAccess: (id) => id === workspaceId,
+  });
+  const scope = {
+    workspaceId,
+    eventKind: 'pr_attention',
+    prSignal: 'conflict',
+  } as const;
+  expect(
+    store.save(
+      workspaceId,
+      [
+        { ...scope, routine: 'development', preference: 'high_capability' },
+        { ...scope, routine: 'maintenance', preference: 'flash' },
+      ],
+      'empty',
+    ),
+  ).toBe(true);
+  const inboxAgent = {
+    ...f.settings,
+    mode: 'assist',
+    modelServiceId: route.id,
+    learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true },
+  };
+  await writeFile(
+    join(f.base, 'settings.json'),
+    JSON.stringify({ serve: { inboxAgent } }),
+  );
+  const agent = start();
+  try {
+    events.push(f.facts[0]!.event);
+    notify();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+    notify();
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalled());
+    const [selected, prompt] = f.run.mock.calls[0]!;
+    expect(selected.id).toBe(route.id);
+    expect(prompt).toContain('"preference":"flash"');
+    expect(prompt).not.toContain('high_capability');
+    expect(f.admit).not.toHaveBeenCalled();
+  } finally {
+    await agent.stop();
+  }
+});
+
 it.each([false, true])(
   'charges creation only with current approval and fresh evidence (restart: %s)',
   async (restart) => {
@@ -690,6 +742,108 @@ it('admits a single approved maintenance turn covering four signals', async () =
   });
   expect((await f.execute()).state).toBe('running');
   expect(f.admit).toHaveBeenCalledTimes(1);
+});
+
+it('checks capacity before marking a lost last-slot admission as not delivered', async () => {
+  const f = await fixture();
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  await f.decide({ action: 'create_session' });
+  const supportsCalls: Array<{ reserved?: boolean } | undefined> = [];
+  const supports = f.supports as unknown as {
+    mockImplementation(
+      fn: (
+        workspaceId: string,
+        action: string,
+        sessionId?: string,
+        options?: { reserved?: boolean },
+      ) => boolean,
+    ): void;
+  };
+  supports.mockImplementation((_workspaceId, _action, _sessionId, options) => {
+    supportsCalls.push(options);
+    if (options?.reserved === true) return true;
+    return supportsCalls.length <= 2;
+  });
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.admit).not.toHaveBeenCalled();
+  expect(f.store.journal(f.id).intents).toEqual([]);
+  expect(f.store.journal(f.id).feedback.at(-1)).toMatchObject({
+    outcome: 'not_delivered',
+  });
+  expect([...f.store.scheduling()].map((c) => c.id)).not.toContain(f.id);
+  expect(supportsCalls.at(-1)).toEqual({ reserved: false });
+  const reopened = f.open();
+  expect([...reopened.scheduling()].map((c) => c.id)).not.toContain(f.id);
+  expect(() =>
+    reopened.retry(f.id, reopened.get(f.id).case.revision),
+  ).not.toThrow();
+});
+
+it('releases the intent when restricted admission reports definite non-delivery', async () => {
+  const f = await fixture();
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  await f.decide({ action: 'create_session' });
+  f.admit.mockRejectedValueOnce(
+    new RestrictedNotDeliveredError(new Error('TotalSessionLimitExceeded')),
+  );
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.store.journal(f.id).intents).toEqual([]);
+  expect(f.store.journal(f.id).feedback.at(-1)).toMatchObject({
+    outcome: 'not_delivered',
+  });
+  expect([...f.store.scheduling()].map((c) => c.id)).not.toContain(f.id);
+  const reopened = f.open();
+  expect(() =>
+    reopened.retry(f.id, reopened.get(f.id).case.revision),
+  ).not.toThrow();
+});
+
+it('releases a confirmed non-delivered creation intent after workspace revocation', async () => {
+  const f = await fixture();
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  let visible = true;
+  const store = createInboxCaseStore({
+    file: join(f.base, 'cases.json'),
+    settingsRevision: () => f.view.revision,
+    visible: () => visible,
+    canRedirect: () => false,
+  });
+  f.deps.store = store;
+  await f.decide({ action: 'create_session' });
+  f.admit.mockImplementationOnce(async () => {
+    visible = false;
+    f.view.workspaceIds = [];
+    f.settings.workspaceIds = [];
+    throw new RestrictedNotDeliveredError(new Error('workspace revoked'));
+  });
+  const row = f.hooks().work()[0]!;
+  await f.hooks().execute(row, 1, sig(), () => true);
+  expect(visible).toBe(false);
+  expect(() => store.get(f.id)).toThrow();
+  visible = true;
+  f.view.workspaceIds = [f.rt.workspaceId, 'visible'];
+  f.settings.workspaceIds = [f.rt.workspaceId];
+  expect(store.get(f.id).case.state).toBe('awaiting_user');
+  expect(store.journal(f.id).intents).toEqual([]);
+  expect(store.journal(f.id).feedback.at(-1)).toMatchObject({
+    outcome: 'not_delivered',
+  });
+  expect([...f.open().scheduling()].map((c) => c.id)).not.toContain(f.id);
 });
 
 it('serializes concurrent duplicates and recovers an uncertain admission by exact key after restart', async () => {

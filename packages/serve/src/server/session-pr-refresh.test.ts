@@ -10332,6 +10332,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
           title: 'Recovered PR',
           state: 'open' as const,
           headSha: 'f'.repeat(40),
+          mergeable: 'mergeable' as const,
           checks: 'passing' as const,
           failingChecks: [],
         },
@@ -10360,6 +10361,11 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // Next periodic tick 1 minute later is suppressed by the 15-minute backoff.
       nowMs += 60_000;
       await vi.advanceTimersByTimeAsync(60_000);
+      await handle.whenIdle();
+      expect(view).toHaveBeenCalledTimes(1);
+
+      handle.scheduleBindRefresh?.(trustedRuntime, SESSION_A, 42);
+      await vi.advanceTimersByTimeAsync(6_000);
       await handle.whenIdle();
       expect(view).toHaveBeenCalledTimes(1);
 
@@ -10691,6 +10697,149 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       expect(capturedSignal?.aborted).toBe(true);
     } finally {
       handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('periodic tick waits for an in-flight manual refresh instead of skipping the sweep', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    await seedPendingBinding(trustedRuntime, SESSION_B, 43);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-tick-waits-manual-'),
+    );
+    let releaseManual!: () => void;
+    const manualGate = new Promise<void>((resolve) => {
+      releaseManual = resolve;
+    });
+    let manualStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      manualStarted = resolve;
+    });
+    const view = vi.fn(async (url: string) => {
+      if (url.endsWith('/42')) {
+        manualStarted();
+        await manualGate;
+      }
+      const is43 = url.endsWith('/43');
+      return {
+        kind: 'ok' as const,
+        view: {
+          url,
+          title: is43 ? 'PR 43' : 'PR 42',
+          state: 'open' as const,
+          headSha: (is43 ? 'b' : 'a').repeat(40),
+          checks: 'passing' as const,
+          failingChecks: [],
+        },
+      };
+    });
+    let clockMs = Date.parse('2026-12-10T11:00:00.000Z');
+    const now = () => ++clockMs;
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      now,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+        now,
+      }),
+    });
+    try {
+      const manual = handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      await started;
+      expect(view).toHaveBeenCalledTimes(1);
+      const timerAdvance = vi.advanceTimersByTimeAsync(60_000);
+      releaseManual();
+      await manual;
+      await timerAdvance;
+      await handle!.whenIdle();
+      expect(view.mock.calls.some(([url]) => String(url).endsWith('/43'))).toBe(
+        true,
+      );
+    } finally {
+      releaseManual();
+      vi.useRealTimers();
+      handle?.dispose();
+      await handle?.stopWatch();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('does not coalesce an explicit refresh onto an in-flight automatic fast refresh', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-manual-vs-auto-'),
+    );
+    let releaseAuto!: () => void;
+    const autoGate = new Promise<void>((resolve) => {
+      releaseAuto = resolve;
+    });
+    let autoStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      autoStarted = resolve;
+    });
+    let callNumber = 0;
+    const view = vi.fn(async (url: string) => {
+      callNumber += 1;
+      if (callNumber === 1) {
+        autoStarted();
+        await autoGate;
+      }
+      return {
+        kind: 'ok' as const,
+        view: {
+          url,
+          title: 'PR 42',
+          state: 'open' as const,
+          headSha: 'b'.repeat(40),
+          checks: 'passing' as const,
+          failingChecks: [],
+        },
+      };
+    });
+    let clockMs = Date.parse('2026-12-10T12:00:00.000Z');
+    const now = () => ++clockMs;
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      now,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+        now,
+      }),
+    });
+    try {
+      expect(handle?.scheduleBindRefresh).toBeDefined();
+      handle?.scheduleBindRefresh?.(trustedRuntime, SESSION_A, 42);
+      const advance = vi.advanceTimersByTimeAsync(6_000);
+      await started;
+      expect(view).toHaveBeenCalledTimes(1);
+      const manual = handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      releaseAuto();
+      const manualResult = await manual;
+      await advance;
+      await handle!.whenIdle();
+      expect(manualResult.kind).toBe('ok');
+      expect(view).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseAuto();
+      vi.useRealTimers();
+      handle?.dispose();
+      await handle?.stopWatch();
       await removeTempTree(watchDir);
     }
   });

@@ -75,10 +75,23 @@ export interface ComputeNodesMessages {
   pairingDeniedFeedback: string;
   pairingExpiresIn: (countdown: string) => string;
   pairingExpired: string;
+  pairingInvalid: string;
   enrollmentTokenDescription: string;
+  registrationSteps: readonly [string, string, string];
+  gatewayAddress: string;
+  gatewayHint: string;
+  loopbackTunnelTitle: string;
+  loopbackTunnelDescription: (port: number) => string;
+  loopbackTunnelCopyCommand: string;
+  invalidEnrollmentToken: string;
+  invalidSettings: string;
+  waitingForWorker: string;
+  waitingForConnection: string;
+  checkFailed: string;
+  editSettings: string;
+  retry: string;
   enrollmentGenerate: string;
   enrollmentGenerating: string;
-  enrollmentTokenLabel: string;
   enrollmentCommandLabel: string;
   enrollmentCopyToken: string;
   enrollmentCopyCommand: string;
@@ -98,6 +111,25 @@ export interface ComputeNodesMessages {
   workspaceProbeAllowed: (canonicalPath?: string) => string;
   workspaceProbeBlocked: (reason: string) => string;
   workspaceCreatedFeedback: (workspaceId: string, mountRoot: string) => string;
+  // Main workspace creation dialog personal-worker browser
+  locationLabel: string;
+  locationManagedHost: string;
+  locationNodeLabel: (
+    displayName: string,
+    platform: string,
+    status: string,
+  ) => string;
+  remoteDirectoryBrowseLoading: string;
+  remoteDirectoryBrowseEmpty: string;
+  remoteDirectoryBrowseTruncated: string;
+  remoteDirectoryBrowseUnsupported: string;
+  remoteDirectoryUp: string;
+  remoteDirectoryCurrent: string;
+  remoteDirectoryNodeOffline: string;
+  remoteDirectoryNoRoots: string;
+  remoteDirectoryWorkspaceUnavailable: string;
+  personalWorkerNodesRetryLabel: string;
+  existingWorkspaceDifferentIsolation: (existingLabel: string) => string;
   // Friendly error messages
   errDevicePairingDisabled: string;
   errInvalidPairingCode: string;
@@ -167,9 +199,9 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   placementScore: (score) => `score ${score.toFixed(3)}`,
   placementIneligible: (reason) => `ineligible: ${reason}`,
   placementEmptyCandidates: 'No candidate nodes returned.',
-  pairingTitle: 'Pair remote worker device',
+  pairingTitle: 'Add compute node',
   pairingDescription:
-    'Approve or deny a device code shown by the worker CLI, or generate a one-time enrollment token for a new device.',
+    'Run a command on the worker, then bind a workspace when it comes online.',
   pairingTabDeviceCode: 'Device code',
   pairingTabEnrollmentToken: 'Enrollment token',
   pairingDeviceCodeHint:
@@ -188,11 +220,30 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   pairingDeniedFeedback: 'Pairing request denied.',
   pairingExpiresIn: (countdown) => `Expires in ${countdown}`,
   pairingExpired: 'Expired',
+  pairingInvalid:
+    'This pairing is no longer valid. Go back to setup to pair again.',
+  registrationSteps: ['Set up', 'Run command', 'Bind workspace'],
+  gatewayAddress: 'Worker gateway URL',
+  gatewayHint:
+    'Use an HTTPS gateway reachable from the worker, or bridge a loopback gateway via an SSH reverse tunnel.',
+  loopbackTunnelTitle: 'Connecting a remote machine?',
+  loopbackTunnelDescription: (port) =>
+    `This gateway uses a loopback address (port ${port}). Replace user@remote-host with the worker’s SSH login and run this command on the gateway host. Keep the tunnel open.`,
+  loopbackTunnelCopyCommand: 'Copy SSH command',
+  invalidEnrollmentToken:
+    'The gateway returned an invalid enrollment token. Generate a new token and try again.',
+  invalidSettings:
+    'Enter a gateway URL (HTTPS or loopback HTTP) and an absolute project directory. Windows enrollment arguments (path or URL) cannot contain quotes, $, % or backticks.',
+  waitingForWorker: 'Waiting for registration…',
+  waitingForConnection: 'Registered. Waiting for the worker to connect…',
+  checkFailed:
+    'Cannot check registration. Retry or close and refresh the node list to bind manually.',
+  editSettings: 'Back to setup',
+  retry: 'Retry',
   enrollmentTokenDescription:
-    'Issue a short-lived one-time token and run the command on your remote host.',
+    'Run this command on the worker with Qwen Code installed. It contains a one-time token. Do not share it.',
   enrollmentGenerate: 'Generate enrollment token',
   enrollmentGenerating: 'Generating…',
-  enrollmentTokenLabel: 'One-time enrollment token',
   enrollmentCommandLabel: 'Quick-start command',
   enrollmentCopyToken: 'Copy token',
   enrollmentCopyCommand: 'Copy command',
@@ -216,6 +267,28 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   workspaceProbeBlocked: (reason) => `Directory unavailable: ${reason}`,
   workspaceCreatedFeedback: (workspaceId, mountRoot) =>
     `Workspace created: ${workspaceId} (${mountRoot})`,
+  locationLabel: 'Location',
+  locationManagedHost: 'Managed host (this computer)',
+  locationNodeLabel: (displayName, platform, status) =>
+    platform
+      ? `${displayName} (${platform} · ${status})`
+      : `${displayName} (${status})`,
+  remoteDirectoryBrowseLoading: 'Loading remote directories…',
+  remoteDirectoryBrowseEmpty: 'No subdirectories in this folder.',
+  remoteDirectoryBrowseTruncated:
+    'Only part of the subdirectories are shown. Enter a path manually and probe to select it.',
+  remoteDirectoryBrowseUnsupported:
+    'Directory browsing is not supported by this worker or gateway. Enter a path and probe it instead.',
+  remoteDirectoryUp: 'Up',
+  remoteDirectoryCurrent: 'Current directory',
+  remoteDirectoryNodeOffline:
+    'This device is offline. Reconnect it before browsing or creating a workspace.',
+  remoteDirectoryNoRoots: 'This device has no allowed roots configured.',
+  remoteDirectoryWorkspaceUnavailable:
+    'Workspace was registered, but it is not yet ready for sessions.',
+  personalWorkerNodesRetryLabel: 'Retry',
+  existingWorkspaceDifferentIsolation: (existingLabel) =>
+    `This directory is already bound to a workspace using isolation "${existingLabel}". Select "${existingLabel}" to reuse it or choose another directory.`,
   errDevicePairingDisabled:
     'Device code pairing is disabled on this gateway. Use an enrollment token instead.',
   errInvalidPairingCode: 'Pairing code must contain 8 valid characters.',
@@ -285,9 +358,8 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   placementScore: (score) => `评分 ${score.toFixed(3)}`,
   placementIneligible: (reason) => `不可调度：${reason}`,
   placementEmptyCandidates: '网关未返回候选节点。',
-  pairingTitle: '配对远端 Worker 设备',
-  pairingDescription:
-    '批准或拒绝 Worker CLI 展示的设备配对码，或生成一次性注册令牌接入新设备。',
+  pairingTitle: '添加计算节点',
+  pairingDescription: '在目标机器上运行命令，设备上线后即可绑定工作区。',
   pairingTabDeviceCode: '设备码配对',
   pairingTabEnrollmentToken: '注册令牌',
   pairingDeviceCodeHint:
@@ -306,11 +378,27 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   pairingDeniedFeedback: '已拒绝该设备配对请求。',
   pairingExpiresIn: (countdown) => `${countdown} 后过期`,
   pairingExpired: '已过期',
+  pairingInvalid: '配对已失效，请返回设置重新配对。',
+  registrationSteps: ['设置节点', '执行命令', '绑定工作区'],
+  gatewayAddress: 'Worker 网关地址',
+  gatewayHint:
+    '请使用远端可访问的 HTTPS 网关地址，或通过 SSH 反向隧道转发本机回环地址。',
+  loopbackTunnelTitle: '需要连接远端机器？',
+  loopbackTunnelDescription: (port) =>
+    `网关使用回环地址（端口 ${port}）。请将 user@remote-host 替换为远端 Worker 的 SSH 用户名和主机地址，在网关所在机器上执行命令，并保持隧道连接。`,
+  loopbackTunnelCopyCommand: '复制 SSH 命令',
+  invalidEnrollmentToken: '网关返回的注册令牌无效，请重新生成后再试。',
+  invalidSettings:
+    '请填写 HTTPS 或本机回环 HTTP 网关地址，以及项目目录的绝对路径。Windows 注册参数（路径或 URL）不能包含引号、$、% 或反引号。',
+  waitingForWorker: '等待设备注册…',
+  waitingForConnection: '设备已注册，等待上线…',
+  checkFailed: '无法查询注册状态。请重试，或关闭后刷新节点列表并手动绑定。',
+  editSettings: '返回设置',
+  retry: '重试',
   enrollmentTokenDescription:
-    '生成短时效一次性令牌，并在目标主机上执行以下命令完成注册。',
+    '在已安装 Qwen Code 的目标机器上执行以下命令。命令含一次性令牌，请勿分享。',
   enrollmentGenerate: '生成一次性令牌',
   enrollmentGenerating: '生成中…',
-  enrollmentTokenLabel: '一次性注册令牌',
   enrollmentCommandLabel: '一键启动命令',
   enrollmentCopyToken: '复制令牌',
   enrollmentCopyCommand: '复制命令',
@@ -334,6 +422,27 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   workspaceProbeBlocked: (reason) => `目录不可用：${reason}`,
   workspaceCreatedFeedback: (workspaceId, mountRoot) =>
     `外部工作区已创建：${workspaceId}（${mountRoot}）`,
+  locationLabel: '执行位置',
+  locationManagedHost: '本机托管主机（当前电脑）',
+  locationNodeLabel: (displayName, platform, status) =>
+    platform
+      ? `${displayName}（${platform} · ${status}）`
+      : `${displayName}（${status}）`,
+  remoteDirectoryBrowseLoading: '正在加载远端目录…',
+  remoteDirectoryBrowseEmpty: '该目录下没有子目录。',
+  remoteDirectoryBrowseTruncated:
+    '仅显示部分子目录，可手动输入路径并探测以选中目录。',
+  remoteDirectoryBrowseUnsupported:
+    '当前 Worker 或网关暂不支持目录浏览，可手动输入路径并探测。',
+  remoteDirectoryUp: '上一级',
+  remoteDirectoryCurrent: '当前目录',
+  remoteDirectoryNodeOffline:
+    '该设备当前离线，请重新连接后再浏览目录或创建工作区。',
+  remoteDirectoryNoRoots: '该设备未配置允许访问的根目录。',
+  remoteDirectoryWorkspaceUnavailable: '工作区已注册，但尚未就绪以创建会话。',
+  personalWorkerNodesRetryLabel: '重试',
+  existingWorkspaceDifferentIsolation: (existingLabel) =>
+    `此目录已有工作区。请选择“${existingLabel}”复用该工作区，或选择其他目录。`,
   errDevicePairingDisabled: '当前网关已关闭设备码配对，请改用一次性注册令牌。',
   errInvalidPairingCode: '配对码必须包含 8 位有效字符。',
   errPairingNotFound: '未找到该配对码或已过期。',

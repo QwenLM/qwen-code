@@ -7,6 +7,24 @@
 // Korean translations for Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    '자동 모드에서 작업 공간 외부의 파일을 읽으려면 수동 승인이 필요합니다.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    '자동 모드에서 작업 공간 외부에 파일을 쓰려면 수동 승인이 필요합니다.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    '자동 모드에서 작업 공간 외부에서 명령을 실행하려면 수동 승인이 필요합니다.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    '자동 모드에서 커밋을 수정하려면 수동 승인이 필요합니다.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    '자동 모드에서 이전에 동일한 작업을 차단했습니다. 직접 검토하세요.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    '자동 모드에서 이 작업의 연속 거부 횟수가 한도에 도달했습니다{{detail}}. 직접 검토하세요.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    '자동 모드에서 세션 거부 횟수가 한도에 도달했습니다{{detail}}. 직접 검토하세요.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    '자동 모드에서 여러 작업을 연속으로 분류하지 못했습니다. 이 작업을 직접 검토하세요.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    '자동 모드에서 이 작업을 분류하지 못했습니다{{detail}}. 직접 검토하세요. 분류기 없이 계속하려면 기본 모드로 전환하는 것이 좋습니다.',
   'Media upload failed. No video generation request was sent.':
     '미디어 업로드에 실패했습니다. 동영상 생성 요청을 보내지 않았습니다.',
   'Video submission timed out.': '동영상 제출 시간이 초과되었습니다.',
@@ -188,6 +206,8 @@ export default {
     '확장에서 제공하는 MCP 서버는 즐겨찾기에 추가할 수 없습니다.',
   'User level': '사용자 수준',
   'Project level': '프로젝트 수준',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    '클립보드 텍스트가 {{limit}} MiB 제한을 초과합니다. 더 적은 양의 텍스트를 붙여넣어 보세요.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     '네이티브 클립보드 모듈을 불러오지 못해 클립보드 이미지 붙여넣기를 사용할 수 없습니다. Qwen Code를 다시 설치하거나 npm 설치 방법을 사용하세요.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

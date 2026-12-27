@@ -32,9 +32,20 @@ export interface QueuedNotification {
   interim?: boolean;
   monitor?: { id: string; status: string };
   todoWorkChainId?: string;
+  cancelSignal?: AbortSignal;
   onDelivered?: () => void;
   onDeliveryFailed?: () => void;
   displayed?: boolean;
+}
+
+export function pruneCancelledCronNotifications(
+  queue: QueuedNotification[],
+): void {
+  for (let i = queue.length - 1; i >= 0; i--) {
+    if (queue[i]!.cancelSignal?.aborted) {
+      queue.splice(i, 1);
+    }
+  }
 }
 
 export function isProtectedNotification(item: QueuedNotification): boolean {

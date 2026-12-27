@@ -850,5 +850,45 @@ describe('applyChatNoiseMode', () => {
         'tc:u1(h=0,live=true,tools=0)',
       ]);
     });
+
+    it('preserves mid-turn chart assistant rows in zen mode and excludes them from hiddenCount in hide-all mode', () => {
+      const chartContent =
+        '```markdown-chart\n{"version":1,"renderer":"echarts","spec":{}}\n```';
+      const source: DisplayItem[] = [
+        itemOf(userMsg('u1', 'plot sales', 1_000)),
+        itemOf(assistantMsg('plain', 'Querying database...')),
+        itemOf(assistantMsg('chart', chartContent)),
+        itemOf(toolGroupMsg('tg-1', [toolCall('c1', { status: 'completed' })])),
+        itemOf(assistantMsg('final', 'See the chart above.')),
+      ];
+
+      const collapsed = applyTurnCollapse(source, {
+        overrides: new Map(),
+        isResponding: false,
+        enabled: true,
+      });
+      const hideAllOut = applyChatNoiseMode(collapsed, {
+        mode: 'hide-all',
+        sourceItems: source,
+        isResponding: false,
+      });
+      expect(itemSummary(hideAllOut)).toEqual([
+        'user:u1',
+        'tc:u1(h=1,live=false,tools=1)',
+        'assistant:chart',
+        'assistant:final',
+      ]);
+
+      const zenOut = applyChatNoiseMode(source, {
+        mode: 'zen',
+        sourceItems: source,
+        isResponding: false,
+      });
+      expect(itemSummary(zenOut)).toEqual([
+        'user:u1',
+        'assistant:chart',
+        'assistant:final',
+      ]);
+    });
   });
 });

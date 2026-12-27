@@ -13,11 +13,15 @@ import {
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import { HTTP_MANAGED_SESSION_STORE_CONTRACT } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
-import type { ToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
+import type {
+  ManagedToolCreatedPr,
+  ToolResultEnvelope,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import type { ToolArtifact } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { HostedDeliverablePublishContext } from './hosted-deliverable-publisher.js';
 import {
+  BROKER_CLAIM_WAIT_MS,
   HostedWorkspaceBrokerRejection,
   type HostedWorkspaceBroker,
 } from './hosted-workspace-broker.js';
@@ -251,6 +255,7 @@ export interface HostedFormattedBrokerToolResult {
   readonly converted: Part[];
   readonly outcome: Buffer;
   readonly artifacts?: readonly ToolArtifact[];
+  readonly createdPrs?: readonly ManagedToolCreatedPr[];
 }
 
 export function formatHostedBrokerToolResult(params: {
@@ -376,6 +381,7 @@ export function formatHostedBrokerToolResult(params: {
     ];
     outcome = Buffer.from(JSON.stringify({ executionCallId, ...converted[0] }));
   }
+  const rawCreatedPrs = shellResult?.createdPrs ?? result.createdPrs;
   return {
     converted,
     outcome,
@@ -384,6 +390,12 @@ export function formatHostedBrokerToolResult(params: {
       Array.isArray(result.artifacts) &&
       result.artifacts.length > 0
         ? result.artifacts
+        : undefined,
+    createdPrs:
+      result.executionStatus === 'success' &&
+      Array.isArray(rawCreatedPrs) &&
+      rawCreatedPrs.length > 0
+        ? rawCreatedPrs
         : undefined,
   };
 }
@@ -503,6 +515,7 @@ export async function prepareHostedReadOnlyRun<
     bytes: Buffer,
   ) => Promise<ManagedSessionDurableRef>;
   readonly broker: Pick<HostedWorkspaceBroker, 'prepare'>;
+  readonly signal: AbortSignal;
   readonly concurrency?: number;
 }): Promise<Map<number, HostedPreparedReadOnlyArtifacts>> {
   const {
@@ -515,6 +528,7 @@ export async function prepareHostedReadOnlyRun<
     promptId,
     publishResource,
     broker,
+    signal,
     concurrency = HOSTED_READONLY_TOOL_CONCURRENCY,
   } = params;
 
@@ -545,6 +559,7 @@ export async function prepareHostedReadOnlyRun<
           request.digest,
           confined ? undefined : request.inputDigest,
           promptId,
+          signal,
         );
         return { executionCallId };
       } catch (cause) {
@@ -707,6 +722,8 @@ export async function executeHostedReadOnlyRun<
             effectiveSignal,
             hasMcp ? 630_000 : undefined,
             hasMcp,
+            false,
+            BROKER_CLAIM_WAIT_MS,
           );
           formatted = formatResult(request, executionCallId, result);
         },

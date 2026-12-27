@@ -91,6 +91,12 @@ public interface ToolExecutionRepository {
     public ToolExecutionRecord resolveUnsettled(ToolExecutionRecord expected,
             Map<String, Object> resolutionResult, Instant resolutionTime);
 
+    /**
+     * Marks an unchanged UNKNOWN record ABANDONED on the evidence of a Runtime
+     * fence; returns null when the record changed or is no longer UNKNOWN.
+     */
+    public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected, String evidenceId, Instant time);
+
     /** At most 100 potentially dispatched executions belonging to this exact
      * Session and binding generation, ordered by execution ID hash. The
      * exclusive cursor is an execution ID, including one already settled. */

@@ -257,6 +257,9 @@
   .row [data-appearance-picker] {
     min-height: 46px;
   }
+  .row [data-slot='switch']::after {
+    inset-block: -14px;
+  }
   .advanced summary {
     min-height: 44px;
   }

@@ -163,6 +163,23 @@ describe('daemon discovery records', () => {
     },
   );
 
+  it('rejects malformed Managed-only replay lists', () => {
+    for (const managedOnlyWorkspaces of [
+      'bad',
+      ['relative'],
+      ['/a\0b'],
+      [42],
+    ]) {
+      fs.writeFileSync(
+        path.join(dir, 'daemon-4170.json'),
+        JSON.stringify({ ...record(), managedOnlyWorkspaces }),
+      );
+      const { entries, invalid } = readDaemonDiscoveries(dir);
+      expect(entries).toEqual([]);
+      expect(invalid[0]?.reason).toBe('invalid record');
+    }
+  });
+
   it('removes a record only for the expected process', () => {
     const written = writeDaemonDiscovery(record(), dir);
     expect(
@@ -346,6 +363,23 @@ describe('daemon discovery records', () => {
     expect(tracker.syncWorkspaces(['/tmp/primary'], '/tmp/removed')).toBe(true);
     expect(fs.existsSync(daemonDiscoveryFilePath(4170, dir))).toBe(false);
     expect(readDaemonDiscoveries(dir).entries).toEqual([]);
+  });
+
+  it('preserves the persisted token sidecar on request and removes it on normal tracker removal', () => {
+    const tracker = createDaemonDiscoveryTracker({
+      getPort: () => 4170,
+      dir,
+    });
+    tracker.publish(record());
+    writeDaemonToken(4170, process.pid, 'secret', dir);
+
+    tracker.remove({ preserveToken: true });
+    expect(fs.existsSync(daemonDiscoveryFilePath(4170, dir))).toBe(false);
+    expect(readDaemonToken(4170, process.pid, dir)).toBe('secret');
+
+    tracker.publish(record());
+    tracker.remove();
+    expect(readDaemonToken(4170, process.pid, dir)).toBeUndefined();
   });
 
   it('round-trips managedLocal metadata and rejects secret or malformed managedLocal fields', () => {
@@ -619,5 +653,35 @@ describe('daemon discovery records', () => {
         databaseTarget: displayTarget,
       });
     }
+  });
+
+  it('persists a valid serviceStartedAt and rejects malformed serviceStartedAt records', () => {
+    const withServiceStart = record({
+      port: 4210,
+      startedAt: '2026-12-23T01:00:00.000Z',
+      serviceStartedAt: '2026-12-23T01:25:00.000Z',
+    });
+    writeDaemonDiscovery(withServiceStart, dir);
+    expect(
+      readDaemonDiscoveries(dir).entries.map((entry) => entry.record),
+    ).toEqual([withServiceStart]);
+
+    fs.writeFileSync(
+      path.join(dir, 'daemon-4211.json'),
+      JSON.stringify({
+        ...record({ port: 4211 }),
+        serviceStartedAt: 'not-a-timestamp',
+      }),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'daemon-4212.json'),
+      JSON.stringify({
+        ...record({ port: 4212 }),
+        serviceStartedAt: 12345,
+      }),
+    );
+    expect(
+      readDaemonDiscoveries(dir).entries.map((entry) => entry.record.port),
+    ).toEqual([4210]);
   });
 });

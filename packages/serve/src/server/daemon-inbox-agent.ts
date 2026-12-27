@@ -22,7 +22,12 @@ type BootLayers = {
     serve?: { inboxAgent?: unknown };
   };
   user: {
-    originalSettings?: { serve?: { inboxAgent?: unknown } };
+    settings?: {
+      serve?: { inboxHttpModelBaseUrls?: string[] };
+    };
+    originalSettings?: {
+      serve?: { inboxAgent?: unknown };
+    };
   };
 };
 
@@ -41,6 +46,8 @@ export function mountDaemonInboxAgent(args: {
   executor: AgentDeps['executor'];
   adapters?: InboxAgentAdapters;
   isClosing(): boolean;
+  requestedSessionIdAdmission?: AgentDeps['requestedSessionIdAdmission'];
+  userSettings?: AgentDeps['userSettings'];
   bootLayers?: BootLayers;
   env: NodeJS.ProcessEnv;
 }): void {
@@ -53,6 +60,8 @@ export function mountDaemonInboxAgent(args: {
     executor,
     adapters,
     isClosing,
+    requestedSessionIdAdmission,
+    userSettings,
     bootLayers,
     env,
   } = args;
@@ -67,6 +76,8 @@ export function mountDaemonInboxAgent(args: {
       return {
         settings,
         routes: inboxRoutes({
+          inboxHttpModelBaseUrls:
+            bootLayers.user.settings?.serve?.inboxHttpModelBaseUrls,
           modelProviders: bootLayers.merged.modelProviders,
           providerProtocol: bootLayers.merged.providerProtocol,
           ...(typeof bootLayers.merged.fastModel === 'string'
@@ -89,6 +100,8 @@ export function mountDaemonInboxAgent(args: {
         auditFilePath,
         executor,
         adapters,
+        requestedSessionIdAdmission,
+        userSettings,
         boot,
         isClosing,
       }),

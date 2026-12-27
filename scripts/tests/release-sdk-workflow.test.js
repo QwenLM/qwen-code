@@ -97,7 +97,7 @@ describe('TypeScript SDK release workflow', () => {
       [
         '.github/workflows/dsw-swe-verified-release.yml',
         'release_gate',
-        "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || !startsWith(github.event.release.tag_name, 'sdk-typescript-')) }}",
+        "${{ github.repository == 'QwenLM/qwen-code' && (github.event_name == 'workflow_dispatch' || (!startsWith(github.event.release.tag_name, 'sdk-typescript-') && !startsWith(github.event.release.tag_name, 'desktop-'))) }}",
       ],
     ];
     for (const [path, job, expected] of guards) {

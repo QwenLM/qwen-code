@@ -139,22 +139,30 @@ function useOpenHostedWorkspaceFlow(): (
 export function OtherHostProjects({
   onOpenHostSession,
   rankOf,
+  foldWorking = false,
 }: {
   onOpenHostSession?: OpenHostSessionHandler;
   rankOf?: (origin: string) => number;
+  foldWorking?: boolean;
 }) {
   const enabled = useContext(WorkspaceHostsEnabled);
   return enabled ? (
-    <OtherHosts onOpenHostSession={onOpenHostSession} rankOf={rankOf} />
+    <OtherHosts
+      onOpenHostSession={onOpenHostSession}
+      rankOf={rankOf}
+      foldWorking={foldWorking}
+    />
   ) : null;
 }
 
 function OtherHosts({
   onOpenHostSession,
   rankOf,
+  foldWorking = false,
 }: {
   onOpenHostSession?: OpenHostSessionHandler;
   rankOf?: (origin: string) => number;
+  foldWorking?: boolean;
 }) {
   const origin = useCurrentHostOrigin();
   const origins = useOtherOrigins(origin);
@@ -175,6 +183,7 @@ function OtherHosts({
           }
           onOpenHostSession={onOpenHostSession}
           order={rankOf?.(hostOrigin)}
+          foldWorking={foldWorking}
         />
       ))}
     </div>
@@ -188,12 +197,14 @@ function FanoutHostGroup({
   saved,
   onOpenHostSession,
   order,
+  foldWorking = false,
 }: {
   origin: string;
   saved: WorkspaceHost['workspaces'];
   onOpenHostSession?: OpenHostSessionHandler;
   /** Flex paint order inside the ranked host list (#13727). */
   order?: number;
+  foldWorking?: boolean;
 }) {
   const { t } = useI18n();
   const { workspaces, features, status, generation, refresh } =
@@ -269,6 +280,7 @@ function FanoutHostGroup({
               workspace={workspace}
               generation={generation}
               sortBy={sortBy}
+              foldWorking={foldWorking}
               onOpenHostSession={onOpenHostSession}
               onRemoveWorkspace={removal.request}
             />
@@ -302,6 +314,7 @@ function LiveHostWorkspace({
   workspace,
   generation,
   sortBy,
+  foldWorking = false,
   onOpenHostSession,
   onRemoveWorkspace,
 }: {
@@ -309,6 +322,7 @@ function LiveHostWorkspace({
   workspace: DaemonWorkspaceCapability;
   generation: number;
   sortBy?: SessionSort;
+  foldWorking?: boolean;
   onOpenHostSession?: OpenHostSessionHandler;
   onRemoveWorkspace?: (workspace: DaemonWorkspaceCapability) => void;
 }) {
@@ -337,6 +351,7 @@ function LiveHostWorkspace({
       loadErrorLabel={t('sidebar.loadFailed')}
       untitledSessionLabel={t('sidebar.untitledSession')}
       sortBy={sortBy}
+      foldWorking={foldWorking}
       organizationEnabled={false}
       channelGroupingEnabled={false}
       ungroupedLabel={t('sidebar.groupUngrouped')}

@@ -5,6 +5,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ChartLanguageRegistry } from '../components/messages/MarkdownChartRenderer';
 import type { DisplayItem } from '../components/MessageList';
 import { DEFAULT_CHAT_NOISE_MODE, type ChatNoiseMode } from './chat-noise-mode';
 import { useChatNoiseMode } from './use-chat-noise-mode';
@@ -22,6 +23,7 @@ export interface UseChatNoiseModeFilterOptions {
   isResponding: boolean;
   activeTurnStartedAt?: number;
   pendingApprovalCallId?: string | null;
+  chartRegistry?: ChartLanguageRegistry | null;
 }
 
 export interface ChatNoiseModeFilterHandle {
@@ -48,6 +50,7 @@ export function useChatNoiseModeFilter({
   isResponding,
   activeTurnStartedAt,
   pendingApprovalCallId,
+  chartRegistry,
 }: UseChatNoiseModeFilterOptions): ChatNoiseModeFilterHandle {
   const { mode: storedMode } = useChatNoiseMode();
   const mode: ChatNoiseMode = disabled ? DEFAULT_CHAT_NOISE_MODE : storedMode;
@@ -90,6 +93,7 @@ export function useChatNoiseModeFilter({
         fallbackLiveStartedAt,
         pendingApprovalCallId,
         revealedTargets: revealed,
+        chartRegistry,
       }),
     [
       mode,
@@ -98,6 +102,7 @@ export function useChatNoiseModeFilter({
       activeTurnStartedAt,
       fallbackLiveStartedAt,
       pendingApprovalCallId,
+      chartRegistry,
     ],
   );
 

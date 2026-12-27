@@ -181,7 +181,6 @@ describe('cross-workspace background workflow notification isolation (#21886)', 
       }),
       extMethod: vi.fn().mockResolvedValue({
         messages: [],
-        hasQueuedPrompt: false,
       }),
       extNotification: vi.fn(
         async (method: string, params?: Record<string, unknown>) => {
@@ -366,7 +365,6 @@ describe('cross-workspace background workflow notification isolation (#21886)', 
       }),
       extMethod: vi.fn().mockResolvedValue({
         messages: [],
-        hasQueuedPrompt: false,
       }),
       extNotification: vi.fn(
         async (method: string, params?: Record<string, unknown>) => {

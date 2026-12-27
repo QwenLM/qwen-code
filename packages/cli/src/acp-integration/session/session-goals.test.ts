@@ -813,10 +813,9 @@ describe('Session', () => {
         if (method === 'craft/drainMidTurnQueue' && pending) {
           return {
             messages: ['Do not start yet; first change the objective.'],
-            hasQueuedPrompt: false,
           };
         }
-        return { messages: [], hasQueuedPrompt: false };
+        return { messages: [] };
       });
 
       await prompt();

@@ -7634,6 +7634,31 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     expect(bridge.closedSessions).toContain('sess-1');
   });
 
+  it('session/close forwards requireIdle to the bridge', async () => {
+    const connId = await initialize();
+    const connStream = await openStream(connId);
+    const got = takeFrames(connStream, 2);
+    await new Promise((r) => setTimeout(r, 50));
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'session/new',
+      params: {},
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 22,
+      method: 'session/close',
+      params: { sessionId: 'sess-1', requireIdle: true },
+    });
+    await got;
+    expect(bridge.closeSessionCalls.at(-1)).toEqual({
+      sessionId: 'sess-1',
+      closeOpts: { cancelReason: 'user', requireIdle: true },
+    });
+  });
+
   it('initialize clamps protocolVersion to [1, 1]', async () => {
     for (const [requested, expected] of [
       [0, 1],

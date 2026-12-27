@@ -261,6 +261,50 @@ describe('Hosted Harness model boundary (atomic final output)', () => {
     ]);
   });
 
+  it('asks at the step boundary only before a request that carries tool results', async () => {
+    const call = [{ functionCall: { name: 'read_file', args: {} } }];
+    config([call, call, [{ text: 'last' }]]);
+    const order: string[] = [];
+    const tools = toolTurn();
+    tools.execute.mockImplementation(async () => {
+      order.push('tools');
+      return [];
+    });
+    const stream = (
+      state.config['getLlmClient'] as () => {
+        sendMessageStream: () => AsyncGenerator<unknown>;
+      }
+    )();
+    const send = stream.sendMessageStream;
+    state.config['getLlmClient'] = () => ({
+      ...stream,
+      sendMessageStream: () => {
+        order.push('model');
+        return send();
+      },
+    });
+    const aborted = new AbortController();
+    await expect(
+      runHostedHarnessTextTurn({
+        ...input,
+        signal: aborted.signal,
+        toolTurn: tools,
+        stepBoundary: async () => {
+          order.push('boundary');
+          if (order.length > 4) aborted.abort(new Error('stopped here'));
+        },
+      }),
+    ).rejects.toThrow('stopped here');
+    expect(order).toEqual([
+      'model',
+      'tools',
+      'boundary',
+      'model',
+      'tools',
+      'boundary',
+    ]);
+  });
+
   it('reports only the returned round as committed', async () => {
     config([
       [{ text: 'first' }],

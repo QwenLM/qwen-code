@@ -21,6 +21,7 @@ import type { ChatRecord } from '@qwen-code/qwen-code-core';
 import { summarizeReplay } from '@qwen-code/acp-bridge';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import { replayTranscriptRecordPage } from './support/acp-integration/session/history-replay-page.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export class SessionToolCallsLimitError extends Error {
   constructor(
@@ -161,7 +162,7 @@ export async function readSessionToolCalls({
     const update = event.data as Record<string, unknown>;
     const meta = update['_meta'] as Record<string, unknown> | undefined;
     const timing = meta?.['timing'] as Record<string, unknown> | undefined;
-    const transcript = meta?.['qwenTranscript'] as
+    const transcript = meta?.[META_KEYS.transcript] as
       | { sourceRecordIds?: string[] }
       | undefined;
     const callId = update['toolCallId'];

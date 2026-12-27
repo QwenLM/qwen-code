@@ -561,6 +561,11 @@ public final class JdbcToolExecutionRepository
         return JdbcToolExecutionObservations.resolve(dataSource, expected, resolutionResult, resolutionTime, false);
     }
 
+    @Override
+    public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected, String evidenceId, Instant time) {
+        return JdbcToolExecutionObservations.abandonFenced(dataSource, expected, evidenceId, time);
+    }
+
     private static String scanCursor(RuntimeSessionRecord session, String afterExecutionCallId, int limit) {
         if (session == null || limit < 1 || limit > 100) {
             throw new IllegalArgumentException("session and limit in [1, 100] are required");

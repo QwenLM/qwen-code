@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonLogger } from '../daemon-logger.js';
 import { CredentialStore } from '../local-control/credentials.js';
 import { resolveRemoteOAuthConfig } from './config.js';
 import { createRemoteOAuthRuntime } from './routes.js';
@@ -50,6 +51,7 @@ export interface OAuthTestFixture {
 export function createOAuthTestFixture(
   origin: string,
   bearerToken: string,
+  daemonLog?: DaemonLogger,
 ): OAuthTestFixture {
   const config = resolveRemoteOAuthConfig({
     enabled: true,
@@ -66,7 +68,7 @@ export function createOAuthTestFixture(
       },
     ],
   })!;
-  const runtime = createRemoteOAuthRuntime({ config });
+  const runtime = createRemoteOAuthRuntime({ config, daemonLog });
   const credentials = new CredentialStore(bearerToken, runtime.authenticator);
   const createSession = () =>
     runtime.sessionStore.createSession({

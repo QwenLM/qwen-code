@@ -5,6 +5,10 @@
  */
 
 import { isTurnStartMessage } from '../components/artifacts/attach-turn-outputs';
+import {
+  hasAssistantChartBlock,
+  type ChartLanguageRegistry,
+} from '../components/messages/MarkdownChartRenderer';
 import { isCompletedAskUserQuestion } from '../components/messages/toolFormatting';
 import type { DisplayItem } from '../components/MessageList';
 import type { ChatNoiseMode } from './chat-noise-mode';
@@ -42,7 +46,10 @@ function itemIdentityKey(item: DisplayItem): string | null {
   return null;
 }
 
-function isFoldableStepCandidate(item: DisplayItem): boolean {
+function isFoldableStepCandidate(
+  item: DisplayItem,
+  chartRegistry?: ChartLanguageRegistry | null,
+): boolean {
   if (item.type === 'parallel_agents') return true;
   if (item.type !== 'message') return false;
   switch (item.message.role) {
@@ -52,7 +59,10 @@ function isFoldableStepCandidate(item: DisplayItem): boolean {
     case 'thinking':
       return true;
     case 'assistant':
-      return !isAgentDirectReply(item);
+      return (
+        !isAgentDirectReply(item) &&
+        !hasAssistantChartBlock(item.message.content, chartRegistry)
+      );
     case 'system':
       if (item.message.source === 'background_notification') return true;
       if (isCrossSessionReplyStart(item)) return false;
@@ -188,6 +198,7 @@ function applyToolFilterMode(
     fallbackLiveStartedAt,
     pendingApprovalCallId,
     revealedTargets,
+    chartRegistry,
   } = options;
 
   const sourceByTurnId = new Map<string, DisplayItem[]>();
@@ -241,7 +252,8 @@ function applyToolFilterMode(
 
       for (let i = 0; i < turnBody.length; i++) {
         const src = turnBody[i]!;
-        if (!isFoldableStepCandidate(src) || isFinalAt(i)) continue;
+        if (!isFoldableStepCandidate(src, chartRegistry) || isFinalAt(i))
+          continue;
         const filtered = filterToolLikeItems(
           src,
           mode,

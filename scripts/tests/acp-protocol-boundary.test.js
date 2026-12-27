@@ -66,9 +66,9 @@ it('is bundled from source behind the bridge', () => {
     format: 'esm',
     logLevel: 'silent',
   });
-  expect(
-    Object.keys(result.metafile.inputs)
-      .map((input) => input.replace(/\\/g, '/'))
-      .filter((input) => input.includes('packages/acp-protocol/')),
-  ).toEqual(['packages/acp-protocol/src/child/methods.ts']);
+  const inputs = Object.keys(result.metafile.inputs)
+    .map((input) => input.replace(/\\/g, '/'))
+    .filter((input) => input.includes('packages/acp-protocol/'));
+  expect(inputs).toContain('packages/acp-protocol/src/child/methods.ts');
+  expect(inputs.filter((input) => input.includes('/dist/'))).toEqual([]);
 });

@@ -10,7 +10,7 @@
 
 pull 模式下，Java 把 Session 的交换作为请求项放进 Harness 的 work poll 交给它，Harness 收到一项就立即执行一项：
 
-- `HarnessWorkPoll.deliver` 按从旧到新取出该 boot 的 `PENDING` 请求项，每次应答最多 100 项（测得下文数据时为 32 项）、16 MiB 请求体，不区分种类。poll 上报 `freeSlots`（供认领使用的冷打开名额）和 `preparationSlots`，不上报任何与 Turn 有关的数量。
+- `HarnessWorkPoll.deliver` 按从旧到新取出该 boot 的 `PENDING` 请求项，每次应答最多 32 项、16 MiB 请求体，不区分种类。poll 上报 `freeSlots`（供认领使用的冷打开名额）和 `preparationSlots`，不上报任何与 Turn 有关的数量。
 - Harness 的 poll 循环对每个下发的请求项立即调用 `execute`。`POST /session/:id/prompt` 接纳一个 Turn、应答 202，然后在同一个事件循环上运行这个 Turn。没有任何东西限制同时运行的 Turn 数。
 
 因此，当输入持续高于容量时，积压堆在 Harness 的事件循环上，而不是 Java 的队列里。C1 合入后的基准测试（#19232，评论 7454910779；单个 4 vCPU Harness，2,000 个常驻 Session，约 30 s 的模拟模型流）：
@@ -48,7 +48,7 @@ pull 模式下，Java 把 Session 的交换作为请求项放进 Harness 的 wor
 | 扣住什么          | 只有 `POST /session/{id}/prompt`                                                         | 它是 Java 发起新工作的唯一交换。取消与决定不能等待，其余交换要么很短，要么是在继续已接纳的工作。                                                                |
 | 标记              | 新列 `ma_harness_request.is_turn_start`，入队时根据交换的方法与路径写入                  | 下发的 SQL 谓词与索引需要区分它。在 SQL 中匹配路径会很脆弱。                                                                                                    |
 | 下发顺序          | 先下发非 Turn 启动的请求项，从旧到新；再下发 Turn 启动，从旧到新，至多为上报的槽位数     | 按 #19232 的要求让取消与决定优先。Turn 启动之间保持到达顺序。                                                                                                   |
-| 上报              | 可选的 poll 字段 `turnSlots`（0–100），只在设置了上限且 Harness 接受新工作时发送         | 字段是否存在就是开关，因此不需要 feature 字符串：旧 Harness 从不发送，旧 Java 会忽略。100 与其他槽位字段以及一次应答最多携带的项数一致。                        |
+| 上报              | 可选的 poll 字段 `turnSlots`（0–100），只在设置了上限且 Harness 接受新工作时发送         | 字段是否存在就是开关，因此不需要 feature 字符串：旧 Harness 从不发送，旧 Java 会忽略。100 与其他槽位字段一致；一次应答本来最多只带 32 项。                      |
 | poll 期间槽位空出 | 上报 `turnSlots: 0` 期间，Harness 以 250 ms 而非 20 s 的等待时间 poll                    | Java 只能从下一次 poll 得知槽位空出。用新 poll 取代旧 poll 需要同时有两个 poll 在途；单独的通知需要到达持有该 poll 的 Java 实例，而多副本 Java 无法保证这一点。 |
 | 唤醒              | 50 ms 的 tick 只在等待者的 poll 上报了空闲槽位或未设上限时，才因待下发的 Turn 启动唤醒它 | 否则每个 tick 都会唤醒已满 Harness 的 poll，却什么也下发不了。                                                                                                  |
 | 子等待            | 等待前台子任务结果的 Turn 不计入占用                                                     | 否则等待子任务的父 Turn 可能占满所有槽位，而子任务的 prompt 在 Java 中等待槽位：形成死锁（§4.5）。                                                              |

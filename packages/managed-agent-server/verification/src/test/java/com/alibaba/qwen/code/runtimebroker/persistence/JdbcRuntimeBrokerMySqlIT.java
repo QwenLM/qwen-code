@@ -71,6 +71,22 @@ class JdbcRuntimeBrokerMySqlIT {
     }
 
     @Test
+    void aHookRefusedDuringAnotherRecoveryNeverReachesTheWorker() throws Exception {
+        for (boolean warmUp : List.of(false, true)) {
+            inIsolatedSchema("broker_hook_recovery_", source ->
+                    RuntimeBrokerHttpControllerTest.verifyHooksDuringRecoveryAcrossBrokerReplicas(source, warmUp));
+        }
+    }
+
+    @Test
+    void aHookRunsAtOnceAfterTheRecoveringBrokerCloses() throws Exception {
+        for (boolean warmUp : List.of(false, true)) {
+            inIsolatedSchema("broker_close_recovery_", source ->
+                    RuntimeBrokerHttpControllerTest.verifyHookAfterTheRecoveringBrokerCloses(source, warmUp));
+        }
+    }
+
+    @Test
     void physicalAliasesReleaseOnlyTheirMatchingHolder() throws Exception {
         inIsolatedSchema("broker_physical_", JdbcPhysicalStorageReleaseTest::verify);
     }

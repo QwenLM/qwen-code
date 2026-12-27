@@ -82,7 +82,6 @@ interface CreateServeFeaturesDeps {
   localTerminalOpenAvailable?: boolean;
   workspaceTrustHotReloadAvailable?: boolean;
   isPrimaryWorkspaceTrusted?: () => boolean;
-  turnSkillFileSnapshotAvailable?: () => boolean;
   turnExtensionStoreLeaseAvailable?: () => boolean;
   sessionRetireIfIdleAvailable?: () => boolean;
   executionSandboxEnabled?: boolean;
@@ -167,7 +166,6 @@ export function createServeFeatures(
         sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
         hostedHarness: opts.profile === 'hosted-harness',
         requireAuth: opts.requireAuth === true,
-        turnSkillFileSnapshotAvailable: deps.turnSkillFileSnapshotAvailable?.(),
         turnExtensionStoreLeaseAvailable:
           deps.turnExtensionStoreLeaseAvailable?.(),
         mcpPoolActive: opts.mcpPoolActive !== false,

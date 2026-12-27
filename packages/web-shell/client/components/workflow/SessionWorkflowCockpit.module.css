@@ -169,6 +169,9 @@
   min-height: 0;
   overflow: hidden;
   padding: 18px 24px 24px;
+}
+
+.canvas[data-goal-stages='true'] {
   background-color: color-mix(in srgb, var(--background) 85%, var(--card));
   background-image: radial-gradient(
     color-mix(in srgb, var(--foreground) 11%, transparent) 1px,

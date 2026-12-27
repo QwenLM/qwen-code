@@ -2636,7 +2636,8 @@ public final class HostedHarnessClient implements AutoCloseable {
                     progressCursor, outcome, status));
         }
         return new HarnessRuntimeRecovery(phase, checkpointId, activationId,
-                executions);
+                executions, JsonSupport.optionalPositiveLong(recovery,
+                        "savedReplySequence", context));
     }
 
     private static String boundedRecoveryText(Map<String, Object> value,

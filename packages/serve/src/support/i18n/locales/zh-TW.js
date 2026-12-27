@@ -9,6 +9,24 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    '在自動模式下，讀取工作區外的檔案需要手動核准。',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    '在自動模式下，寫入工作區外的檔案需要手動核准。',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    '在自動模式下，在工作區外執行命令需要手動核准。',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    '在自動模式下，改寫提交需要手動核准。',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    '自動模式先前已攔截過此操作。請手動審核。',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    '自動模式連續拒絕此操作的次數已達上限{{detail}}。請手動審核。',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    '自動模式在本次工作階段中的拒絕次數已達上限{{detail}}。請手動審核。',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    '自動模式連續多次無法判斷操作是否安全。請手動審核本次操作。',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    '自動模式無法判斷此操作是否安全{{detail}}。請手動審核。如需在不使用分類器的情況下繼續，建議切換到預設模式。',
   'Media upload failed. No video generation request was sent.':
     '媒體上傳失敗，未傳送影片生成請求。',
   'Video submission timed out.': '影片提交逾時。',
@@ -182,6 +200,8 @@ export default {
 
   'User level': '使用者層級',
   'Project level': '專案層級',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    '剪貼簿文字超過 {{limit}} MiB 的限制。請嘗試貼上較少的文字。',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     '剪貼簿圖片貼上功能無法使用，因為原生剪貼簿模組載入失敗。請重新安裝 Qwen Code，或改用 npm 安裝方式。',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

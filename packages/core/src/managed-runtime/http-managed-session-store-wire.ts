@@ -26,6 +26,7 @@ export interface WriterGrant {
   readonly backgroundActionParking: boolean;
   readonly wakeActionParking: boolean;
   readonly suspensionPlacementRelease: boolean;
+  readonly stepHandOver: boolean;
   readonly ephemeralTextDeltas: boolean;
   /** The Store binds recovery images published at seal. */
   readonly recoveryImages: boolean;
@@ -69,6 +70,7 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     backgroundActionParking: record['backgroundActionParking'] === true,
     wakeActionParking: record['wakeActionParking'] === true,
     suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
+    stepHandOver: record['stepHandOver'] === true,
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
     recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,
