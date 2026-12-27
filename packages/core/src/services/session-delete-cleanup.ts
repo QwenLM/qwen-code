@@ -10,6 +10,7 @@ import { Storage } from '../config/storage.js';
 import { managedSessionResourceRoot } from '../utils/sessionStorageUtils.js';
 import { FILE_HISTORY_DIR } from './fileHistoryService.js';
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
+import { sessionArchiveGenerationPath } from './session-archive-write-fence.js';
 import {
   removeSessionArtifactSummarySidecar,
   sessionArtifactSummarySidecarPath,
@@ -98,27 +99,35 @@ export async function cleanupRemovedSessionFiles({
     ? (assertOwned?.(), await batch.getSnapshotIndex())
     : undefined;
   const states = ['active', 'archived'] as const;
+  const unlinkFile = async (p: string) => {
+    if (batch) {
+      try {
+        await fs.promises.unlink(p);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (
+          code !== 'ENOENT' &&
+          code !== 'ENOTDIR' &&
+          code !== 'ENAMETOOLONG'
+        ) {
+          throw error;
+        }
+      }
+      assertOwned?.();
+    } else if (fs.existsSync(p)) {
+      try {
+        fs.unlinkSync(p);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+  };
   const unlinkBoth = async (
     pathFor: (s: (typeof states)[number]) => string,
   ) => {
     assertOwned?.();
     for (const s of states) {
-      const p = pathFor(s);
-      if (batch) {
-        try {
-          await fs.promises.unlink(p);
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-        }
-        assertOwned?.();
-      } else if (fs.existsSync(p)) {
-        try {
-          fs.unlinkSync(p);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-      }
+      await unlinkFile(pathFor(s));
     }
   };
   const rmDir = (p: string) =>
@@ -210,6 +219,10 @@ export async function cleanupRemovedSessionFiles({
   assertOwned?.();
   await rmDir(managedSessionResourceRoot(runtimeBaseDir, sessionId));
   if (harnessDir && SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+    assertOwned?.();
+    await unlinkFile(
+      sessionArchiveGenerationPath(path.join(harnessDir, `${sessionId}.jsonl`)),
+    );
     const harnessSessionDir = path.join(harnessDir, sessionId);
     let hasHarnessSessionDir: boolean;
     if (batch) {

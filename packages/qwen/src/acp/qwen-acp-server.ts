@@ -8,12 +8,18 @@ import { timingSafeEqual } from 'node:crypto';
 import { access } from 'node:fs/promises';
 import {
   RequestError,
+  type ForkSessionRequest,
+  type ForkSessionResponse,
   type InitializeRequest,
   type InitializeResponse,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
   type NewSessionRequest,
   type NewSessionResponse,
   type PromptRequest,
   type PromptResponse,
+  type ResumeSessionRequest,
+  type ResumeSessionResponse,
 } from '@agentclientprotocol/sdk';
 import {
   CHANNEL_LIVENESS_META_KEY,
@@ -34,6 +40,7 @@ import {
   CoreEvent,
   coreEvents,
   getSessionTranscriptPath,
+  isSafeSessionFileStem,
   type SendMcpMessageCallback,
 } from '@qwen-code/core';
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
@@ -754,6 +761,36 @@ export class QwenAcpServer extends AcpServer {
     }
   }
 
+  override async loadSession(
+    params: LoadSessionRequest,
+  ): Promise<LoadSessionResponse> {
+    try {
+      return await super.loadSession(params);
+    } catch (error) {
+      throw normalizeSessionRestoreError(params.sessionId, error);
+    }
+  }
+
+  override async resumeSession(
+    params: ResumeSessionRequest,
+  ): Promise<ResumeSessionResponse> {
+    try {
+      return await super.resumeSession(params);
+    } catch (error) {
+      throw normalizeSessionRestoreError(params.sessionId, error);
+    }
+  }
+
+  override async unstable_forkSession(
+    params: ForkSessionRequest,
+  ): Promise<ForkSessionResponse> {
+    try {
+      return await super.unstable_forkSession(params);
+    } catch (error) {
+      throw normalizeSessionRestoreError(params.sessionId, error);
+    }
+  }
+
   override async prompt(params: PromptRequest): Promise<PromptResponse> {
     const sessionId = normalizeSessionId(params.sessionId);
     const invocation = readInvocationContext(params._meta);
@@ -1353,4 +1390,71 @@ async function exists(file: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
+}
+
+// packages/acp-bridge's ndJsonStream rejects JSON-RPC error messages over
+// 1024 UTF-8 bytes as `ndjson_invalid_message` and tears down the child.
+const MAX_JSON_RPC_ERROR_MESSAGE_BYTES = 1024;
+const TRUNCATION_SUFFIX = '...';
+
+function normalizeSessionRestoreError(
+  sessionId: string,
+  error: unknown,
+): unknown {
+  if (!(error instanceof RequestError)) {
+    if (
+      error instanceof Error &&
+      Buffer.byteLength(error.message, 'utf8') >
+        MAX_JSON_RPC_ERROR_MESSAGE_BYTES
+    ) {
+      return new RequestError(
+        -32603,
+        truncateUtf8(error.message, MAX_JSON_RPC_ERROR_MESSAGE_BYTES),
+      );
+    }
+    return error;
+  }
+  const dataCode =
+    error.data && typeof error.data === 'object'
+      ? (error.data as { code?: unknown }).code
+      : undefined;
+  const safeSessionId =
+    isSafeSessionFileStem(sessionId) &&
+    !/^\d+$/.test(sessionId) &&
+    Buffer.byteLength(sessionId, 'utf8') <= 256;
+  if (
+    dataCode === 'NO_SESSIONS_FOUND' ||
+    (dataCode === 'INVALID_SESSION_IDENTIFIER' && safeSessionId)
+  ) {
+    return RequestError.resourceNotFound(
+      safeSessionId ? `session:${sessionId}` : undefined,
+    );
+  }
+  if (
+    Buffer.byteLength(error.message, 'utf8') > MAX_JSON_RPC_ERROR_MESSAGE_BYTES
+  ) {
+    return new RequestError(
+      error.code,
+      truncateUtf8(error.message, MAX_JSON_RPC_ERROR_MESSAGE_BYTES),
+      error.data,
+    );
+  }
+  return error;
+}
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value;
+  const budget = Math.max(
+    0,
+    maxBytes - Buffer.byteLength(TRUNCATION_SUFFIX, 'utf8'),
+  );
+  let result = '';
+  let used = 0;
+  for (const ch of value) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (used + chBytes > budget) break;
+    result += ch;
+    used += chBytes;
+  }
+  return `${result}${TRUNCATION_SUFFIX}`;
 }

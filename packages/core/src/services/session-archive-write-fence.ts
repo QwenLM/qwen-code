@@ -23,8 +23,12 @@ interface ArchiveWriteLock {
 const ARCHIVE_LOCK_STALE_MS = 60_000;
 const debugLogger = createDebugLogger('SESSION_ARCHIVE_WRITE_FENCE');
 
-function generationPath(activeTranscript: string): string {
+export function sessionArchiveGenerationPath(activeTranscript: string): string {
   return `${activeTranscript}.archive-generation`;
+}
+
+function generationPath(activeTranscript: string): string {
+  return sessionArchiveGenerationPath(activeTranscript);
 }
 
 function lockOptions(onCompromised: () => void): lockfile.LockOptions {

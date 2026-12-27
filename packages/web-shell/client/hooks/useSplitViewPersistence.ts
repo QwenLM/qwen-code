@@ -4,11 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, type RefObject } from 'react';
+import {
+  useEffect,
+  useRef,
+  type MutableRefObject,
+  type RefObject,
+} from 'react';
 import {
   loadSplitReturnTarget,
   loadSplitSessions,
   parseSplitSessionIds,
+  removeSplitSessions,
   saveSplitReturnTarget,
   saveSplitSessions,
   type SplitReturnTarget,
@@ -93,4 +99,95 @@ export function useSplitViewPersistence({
     splitReturnTargetRef,
     splitSessionIds,
   ]);
+}
+
+export interface PruneDeletedSplitViewParams {
+  externalSplitControlled: boolean;
+  pendingSplitOpenRef: MutableRefObject<{
+    generation: number;
+    sessionIds: string[];
+  } | null>;
+  splitClassificationGenerationRef: MutableRefObject<number>;
+  splitSessionIdsRef: RefObject<readonly string[]>;
+  splitFoldedByShrinkRef: MutableRefObject<boolean>;
+  mainViewRef: RefObject<string>;
+  onSplitSessionIdsChangeRef: RefObject<
+    ((sessionIds: string[]) => void) | undefined
+  >;
+  setPendingSplitPaneIds: (
+    value: { generation: number; sessionIds: string[] } | null,
+  ) => void;
+  setSplitViewSettled: (settled: boolean) => void;
+  setSplitSessionIds: (sessionIds: string[]) => void;
+  openSplitView: (sessionIds?: readonly string[]) => void;
+  handleSplitExit: () => void;
+}
+
+/**
+ * Prunes deleted session ids from persisted Split View storage, any in-flight
+ * split classification, and the live pane list, exiting Split View if no panes
+ * remain.
+ */
+export function pruneDeletedSplitViewSessions(
+  deletedIds: readonly string[],
+  {
+    externalSplitControlled,
+    pendingSplitOpenRef,
+    splitClassificationGenerationRef,
+    splitSessionIdsRef,
+    splitFoldedByShrinkRef,
+    mainViewRef,
+    onSplitSessionIdsChangeRef,
+    setPendingSplitPaneIds,
+    setSplitViewSettled,
+    setSplitSessionIds,
+    openSplitView,
+    handleSplitExit,
+  }: PruneDeletedSplitViewParams,
+): void {
+  if (deletedIds.length === 0) return;
+  const removed = new Set(deletedIds);
+  if (!externalSplitControlled) {
+    removeSplitSessions(deletedIds);
+  }
+  const pending = pendingSplitOpenRef.current;
+  const pendingAffected =
+    pending !== null && pending.sessionIds.some((id) => removed.has(id));
+  const remainingPending = pendingAffected
+    ? pending.sessionIds.filter((id) => !removed.has(id))
+    : undefined;
+  let relaunchedPending = false;
+  if (pendingAffected) {
+    splitClassificationGenerationRef.current += 1;
+    pendingSplitOpenRef.current = null;
+    setPendingSplitPaneIds(null);
+    setSplitViewSettled(true);
+    if (!externalSplitControlled && remainingPending!.length > 0) {
+      relaunchedPending = true;
+      openSplitView(remainingPending);
+    }
+  }
+  const currentPanes = splitSessionIdsRef.current;
+  const remaining = currentPanes.filter((id) => !removed.has(id));
+  if (remaining.length === currentPanes.length) {
+    if (externalSplitControlled && remainingPending !== undefined) {
+      onSplitSessionIdsChangeRef.current?.(remainingPending);
+    }
+    return;
+  }
+  if (!externalSplitControlled) {
+    setSplitSessionIds(remaining);
+  }
+  if (remaining.length === 0) {
+    splitFoldedByShrinkRef.current = false;
+    if (!relaunchedPending && mainViewRef.current === 'split') {
+      handleSplitExit();
+      return;
+    }
+  }
+  onSplitSessionIdsChangeRef.current?.(
+    externalSplitControlled && remainingPending !== undefined
+      ? remainingPending
+      : remaining,
+  );
 }

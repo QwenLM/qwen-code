@@ -32,7 +32,7 @@ import { InboxBatchMenu, InboxBatchDialog, type InboxPlan } from './InboxBatch';
 interface Props
   extends Pick<
     EventInboxPanelProps,
-    'onOpenSession' | 'onCurrentSessionRemoved'
+    'onOpenSession' | 'onCurrentSessionRemoved' | 'onSessionsDeleted'
   > {
   cards: SessionCard[];
   sessions: Map<string, DaemonSessionSummary>;
@@ -257,6 +257,14 @@ export function useInboxBatch(props: Props) {
         }
       }
       if (!mounted.current || latest.current.client !== client) return;
+      if (action === 'delete') {
+        const deletedIds = job.cards
+          .filter((card) => !failed.has(getSessionIdentity(card)))
+          .map((card) => card.sessionId);
+        if (deletedIds.length > 0) {
+          latest.current.props.onSessionsDeleted?.(deletedIds);
+        }
+      }
       const removed =
         removingCurrent && !failed.has(getSessionIdentity(removingCurrent))
           ? removingCurrent

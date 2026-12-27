@@ -635,7 +635,10 @@ import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifact
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
 import { useTableAnalysis } from './hooks/use-table-analysis';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
-import { useSplitViewPersistence } from './hooks/useSplitViewPersistence';
+import {
+  pruneDeletedSplitViewSessions,
+  useSplitViewPersistence,
+} from './hooks/useSplitViewPersistence';
 import {
   clearSplitSessions,
   MAX_SPLIT_PANES,
@@ -13111,6 +13114,26 @@ export function App({
       openPanel('sessions');
     }
   }, [notifyControlledSplitClose, openPanel, returnToChat]);
+  const handleSessionsDeletedCleanup = useCallback(
+    (deletedIds: readonly string[]) => {
+      closeUsageTabs(deletedIds);
+      pruneDeletedSplitViewSessions(deletedIds, {
+        externalSplitControlled,
+        pendingSplitOpenRef,
+        splitClassificationGenerationRef,
+        splitSessionIdsRef,
+        splitFoldedByShrinkRef,
+        mainViewRef,
+        onSplitSessionIdsChangeRef,
+        setPendingSplitPaneIds,
+        setSplitViewSettled,
+        setSplitSessionIds,
+        openSplitView,
+        handleSplitExit,
+      });
+    },
+    [closeUsageTabs, externalSplitControlled, handleSplitExit, openSplitView],
+  );
   const { canOpenLocalControlSettings, canOpenDaemonStatus } =
     resolveSettingsCrossLinkGates({
       settingsAvailable,
@@ -28751,6 +28774,7 @@ export function App({
             onClose={navigationRailVisible ? undefined : returnToChat}
             onOpenSession={handleOpenSessionFromOverview}
             onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            onSessionsDeleted={handleSessionsDeletedCleanup}
             onOpenDaemonStatus={handleOpenDaemonStatus}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
@@ -28777,6 +28801,7 @@ export function App({
             // panel hides the action when the prop is absent.
             onOpenSplit={isLargeScreen ? openSplitView : undefined}
             onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            onSessionsDeleted={handleSessionsDeletedCleanup}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
             manageLiveState={false}
@@ -29210,7 +29235,7 @@ export function App({
               <DeleteSessionDialog
                 workspaceCwd={lockedWorkspaceCwd}
                 onDeleted={(sessionIds, meta) => {
-                  closeUsageTabs(sessionIds);
+                  handleSessionsDeletedCleanup(sessionIds);
                   // Deleting the attached session must leave the deleted
                   // conversation: open a fresh draft in the same context,
                   // mirroring the Session Overview (#12619). The daemon's
@@ -29771,7 +29796,7 @@ export function App({
                   onSelectCurrentSession={selectCurrentSidebarSession}
                   onSessionRenameConfirmed={reconcileCatalogRename}
                   onSessionsDeleted={(sessionIds, meta) => {
-                    closeUsageTabs(sessionIds);
+                    handleSessionsDeletedCleanup(sessionIds);
                     // Deleting the attached session must leave the deleted
                     // conversation: open a fresh draft in the same context,
                     // mirroring the Session Overview (#12619). The daemon's

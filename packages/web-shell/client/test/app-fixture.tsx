@@ -1269,6 +1269,7 @@ const {
           sessionId: string;
           workspaceCwd: string;
         }) => Promise<boolean | void> | boolean | void;
+        onSessionsDeleted?: (sessionIds: readonly string[]) => void;
         manageLiveState?: boolean;
         onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
         hostLiveStateWorkspaceCwds?: readonly string[];

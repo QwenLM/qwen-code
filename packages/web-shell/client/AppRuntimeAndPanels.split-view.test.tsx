@@ -16,7 +16,7 @@ import {
 } from './test/app-fixture';
 import { describe, expect, it } from 'vitest';
 import { act } from 'react';
-import { loadSplitSessions } from './utils/splitUrl';
+import { loadSplitSessions, saveSplitSessions } from './utils/splitUrl';
 
 // Split View exit semantics and pane-to-chat focus, split out of the oversized
 // session-callbacks suite.
@@ -287,5 +287,92 @@ describe('App Split View return semantics', () => {
       container.querySelector('[data-testid="split-view-page"]'),
     ).toBeNull();
     expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
+  });
+
+  it('clears persisted split view and exits when the only split pane is deleted from the sidebar', async () => {
+    mockConnection.status = 'connected';
+    mockConnection.sessionId = 'session-1';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    const first = renderApp();
+    await flush();
+
+    await act(async () => {
+      first.container
+        .querySelector<HTMLButtonElement>('[data-testid="open-split-view"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(loadSplitSessions()).toEqual(['session-1']);
+
+    await act(async () => {
+      first.container
+        .querySelector<HTMLButtonElement>('[data-testid="delete-session"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(loadSplitSessions()).toEqual([]);
+    expect(
+      first.container.querySelector('[data-testid="split-view-page"]'),
+    ).toBeNull();
+    first.unmount();
+
+    // Refreshing after deletion must not re-open Split View for the deleted session.
+    const second = renderApp();
+    await flush();
+    expect(
+      second.container.querySelector('[data-testid="split-view-page"]'),
+    ).toBeNull();
+  });
+
+  it('prunes only the deleted session when other split panes remain', async () => {
+    saveSplitSessions(['session-1', 'session-2']);
+    const { container } = renderApp();
+    await flush();
+    expect(
+      container.querySelector('[data-testid="split-view-page"]'),
+    ).not.toBeNull();
+    expect(loadSplitSessions()).toEqual(['session-1', 'session-2']);
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="delete-session"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(loadSplitSessions()).toEqual(['session-2']);
+    expect(
+      container.querySelector('[data-testid="split-view-page"]'),
+    ).not.toBeNull();
+    expect(testState.latestSplitViewProps?.sessionIds).toEqual(['session-2']);
+  });
+
+  it('clears persisted split storage when a session is deleted from Session Overview outside Split View', async () => {
+    const { container } = renderApp();
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    saveSplitSessions(['s-deleted']);
+    expect(loadSplitSessions()).toEqual(['s-deleted']);
+
+    await act(async () => {
+      testState.latestSessionOverviewProps?.onSessionsDeleted?.(['s-deleted']);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(loadSplitSessions()).toEqual([]);
   });
 });
