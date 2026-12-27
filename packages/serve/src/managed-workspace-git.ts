@@ -131,31 +131,33 @@ async function resolvePointer(baseDir: string, rawTarget: string) {
   return resolved;
 }
 
-async function verifyReftableTables(common: string) {
-  const reftableDir = path.join(common, 'reftable');
-  if (!(await stat(reftableDir))?.isDirectory()) return;
-  const listPath = path.join(reftableDir, 'tables.list');
-  requireScope((await stat(listPath))?.isFile());
-  const handle = await fs.open(
-    listPath,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
-  try {
-    const buffer = Buffer.allocUnsafe(1024 * 1024 + 1);
-    const { bytesRead } = await handle.read(buffer);
-    requireScope(bytesRead <= 1024 * 1024);
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(
-      buffer.subarray(0, bytesRead),
+async function verifyReftableTables(...dirs: string[]) {
+  for (const base of new Set(dirs)) {
+    const reftableDir = path.join(base, 'reftable');
+    if (!(await stat(reftableDir))?.isDirectory()) continue;
+    const listPath = path.join(reftableDir, 'tables.list');
+    requireScope((await stat(listPath))?.isFile());
+    const handle = await fs.open(
+      listPath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
-    for (const raw of text.split('\n')) {
-      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-      if (!line) continue;
-      requireScope(
-        line.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._-]*\.ref$/.test(line),
+    try {
+      const buffer = Buffer.allocUnsafe(1024 * 1024 + 1);
+      const { bytesRead } = await handle.read(buffer);
+      requireScope(bytesRead <= 1024 * 1024);
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(
+        buffer.subarray(0, bytesRead),
       );
+      for (const raw of text.split('\n')) {
+        const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+        if (!line) continue;
+        requireScope(
+          line.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._-]*\.ref$/.test(line),
+        );
+      }
+    } finally {
+      await handle.close();
     }
-  } finally {
-    await handle.close();
   }
 }
 
@@ -289,7 +291,7 @@ async function checkout(
       requireScope((await stat(path.join(git, name)))?.isFile());
     }
   }
-  await verifyReftableTables(common);
+  await verifyReftableTables(common, git);
   identity.push(await metadataIdentity(common, git, deadline));
   return { repo, identity: JSON.stringify(identity) };
 }

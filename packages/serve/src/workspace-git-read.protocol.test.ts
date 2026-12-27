@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runManagedWorkspaceGit } from './managed-workspace-git.js';
 import { readWorkspaceGit, type Query } from './workspace-git-read.js';
@@ -424,6 +424,74 @@ exec git "$@"
         });
         expect(spy).not.toHaveBeenCalled();
       }
+    });
+
+    it('rejects worktree-private reftable tables.list traversal in session scope', async () => {
+      const rt = join(root, 'rt-session-parent');
+      mkdirSync(rt);
+      execFileSync('git', ['init', '-qb', 'main', '--ref-format=reftable'], {
+        cwd: rt,
+        env: { PATH: process.env['PATH'], HOME: rt },
+      });
+      writeFileSync(join(rt, 'f.txt'), 'base\n');
+      const env = {
+        PATH: process.env['PATH'],
+        HOME: rt,
+        GIT_CONFIG_NOSYSTEM: '1',
+      };
+      execFileSync('git', ['add', '.'], { cwd: rt, env });
+      execFileSync(
+        'git',
+        ['-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '-qm', 'c1'],
+        { cwd: rt, env },
+      );
+      const cwdRel = '.qwen-managed-worktrees/wt-rt';
+      const wtPath = join(rt, cwdRel);
+      execFileSync('git', ['worktree', 'add', '-qb', 'branch-rt', wtPath], {
+        cwd: rt,
+        env,
+      });
+      const st = await identity(rt);
+      const scope = {
+        sessionId: 'sess-rt',
+        contextDigest: 'sha256:' + 'c'.repeat(64),
+        worktreeId: 'wt-rt',
+        worktreeRevision: 1,
+        cwdRelative: cwdRel,
+        worktreeRootIdentity: await identity(wtPath),
+      };
+      expect(
+        await runManagedWorkspaceGit(
+          rt,
+          cwdRel,
+          { protocolVersion: 1, operation: 'status' },
+          st,
+          scope,
+          readWorkspaceGit,
+        ),
+      ).toMatchObject({ data: { branch: 'branch-rt' } });
+
+      const dotGit = readFileSync(join(wtPath, '.git'), 'utf8').trim();
+      const gitAdmin = resolve(wtPath, dotGit.slice('gitdir: '.length).trim());
+      writeFileSync(
+        join(gitAdmin, 'reftable', 'tables.list'),
+        '../../../../../outside.ref\n',
+      );
+      const spy = vi.fn(readWorkspaceGit);
+      expect(
+        await runManagedWorkspaceGit(
+          rt,
+          cwdRel,
+          { protocolVersion: 1, operation: 'status' },
+          st,
+          scope,
+          spy,
+        ),
+      ).toEqual({
+        protocolVersion: 1,
+        error: { code: 'workspace_git_scope_invalid' },
+      });
+      expect(spy).not.toHaveBeenCalled();
     });
 
     it('maps filesystem errno failures to unavailable rather than scope_invalid', async () => {
