@@ -8,6 +8,7 @@ import {
   FolderIcon,
   GaugeIcon,
   LayersIcon,
+  ListIcon,
   PackageIcon,
   TerminalSquareIcon,
 } from 'lucide-react';
@@ -40,8 +41,11 @@ import {
   TableComposerProvider,
   type TableComposer,
 } from '../table-selection/TableSelectionAction';
+import { ManagedToolResultCatalog } from './ManagedToolResultCatalog';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
 import { ManagedUsageTab } from './ManagedUsageTab';
+import { shelfMessages } from '../messages/result-shelf-messages';
+import type { Message } from '../../adapters/types';
 import { useManagedDiagnosticsText } from './managed-diagnostics-messages';
 import {
   readPersistedManagedPanelSession,
@@ -79,6 +83,10 @@ export interface ManagedRightPanelHost {
   provider: ManagedAgentProvider;
   /** Session capability flags for contribution gating; absent while loading. */
   capabilities?: ManagedAgentSessionSummary['capabilities'];
+  /** Loaded session messages for metadata-only projections. */
+  messages?: readonly Message[];
+  /** Opens an item-scoped tool-result viewer for a catalog entry. */
+  openToolResult?: (itemId: string) => void;
   /** Whether the session is running, for contribution polling cadence. */
   running: boolean;
   sessionId: string;
@@ -115,6 +123,7 @@ export interface ManagedRightPanelProps {
   files?: ManagedPanelFiles;
   provider: ManagedAgentProvider;
   capabilities?: ManagedAgentSessionSummary['capabilities'];
+  messages?: readonly Message[];
   running: boolean;
   sessionId: string;
   clientId: string;
@@ -163,6 +172,7 @@ export function ManagedRightPanel({
   files,
   provider,
   capabilities,
+  messages,
   running,
   sessionId,
   clientId,
@@ -289,6 +299,7 @@ export function ManagedRightPanel({
     tableComposer,
     provider,
     capabilities,
+    messages,
     running,
     sessionId,
     clientId,
@@ -332,6 +343,32 @@ export function ManagedRightPanel({
                     />
                   </TableComposerProvider>
                 ) : null,
+            },
+          ]
+        : []),
+      ...(reader !== undefined && messages !== undefined
+        ? [
+            {
+              kind: 'tool_result_catalog',
+              title: shelfMessages[language].title,
+              hint: t('managed.result.description'),
+              icon: (
+                <ListIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'tool_result_catalog',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) => (
+                <ManagedToolResultCatalog
+                  messages={panelHost.messages ?? []}
+                  sessionId={panelHost.sessionId}
+                  onOpenResult={(itemId) => panelHost.openToolResult?.(itemId)}
+                />
+              ),
             },
           ]
         : []),
@@ -478,8 +515,10 @@ export function ManagedRightPanel({
     ],
     [
       t,
+      language,
       diagnosticsText,
       reader,
+      messages,
       files,
       sessionId,
       capabilities,
@@ -518,6 +557,11 @@ export function ManagedRightPanel({
       setActiveTabId(id);
     },
     [contributions, resolveTerminalId, touchTab],
+  );
+
+  const openToolResult = useCallback(
+    (itemId: string) => openTab('tool_results', itemId),
+    [openTab],
   );
 
   const selectTab = useCallback(
@@ -703,6 +747,7 @@ export function ManagedRightPanel({
           <div key={tab.id} className="h-full" hidden={!isActive}>
             {contribution.render(tab, {
               ...host,
+              openToolResult,
               active: interactive && isActive,
             })}
           </div>

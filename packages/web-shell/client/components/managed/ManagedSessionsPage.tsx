@@ -5024,6 +5024,7 @@ function ManagedSessionsContent({
               provider={provider}
               files={panelFiles}
               capabilities={panelCapabilities}
+              messages={messages}
               running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}
