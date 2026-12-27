@@ -558,17 +558,23 @@ describe('daemon session effort', () => {
       authType: AuthType.USE_OPENAI,
       reasoning: { effort: 'max' as const },
     };
+    let efforts: string[] = ['low', 'max'];
+    const applyReasoningOverrides = vi.fn(() => {
+      efforts = ['low'];
+      return true;
+    });
     Object.assign(mockConfig, {
       getContentGeneratorConfig: () => live,
       getModelsConfig: () => ({ getGenerationConfig: () => live }),
       usesWorkspaceModelPreferences: vi.fn().mockReturnValue(true),
       getModelPreferenceKey: vi.fn(() => 'openai/model-a'),
+      applyReasoningOverrides,
       getResolvedModelConfig: vi.fn(() => ({
         generationConfig: { reasoning: undefined },
         capabilities: {
           reasoning: {
             thinking: true,
-            efforts: ['low'],
+            efforts,
             defaultEffort: 'low',
             disableField: 'reasoning_effort',
           },
@@ -581,6 +587,7 @@ describe('daemon session effort', () => {
 
     await session.reloadReasoningForModelChange('openai/model-a');
 
+    expect(applyReasoningOverrides).toHaveBeenCalledOnce();
     expect(session.getSessionReasoningSelection()).toBeUndefined();
     expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith(
       expect.not.objectContaining({ reasoningEffort: 'max' }),

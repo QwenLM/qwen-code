@@ -12944,6 +12944,7 @@ export class Session implements SessionContext {
   async reloadReasoningForModelChange(previousRoute: string): Promise<void> {
     this.settings.reloadScopeFromDisk(SettingScope.User);
     this.settings.reloadScopeFromDisk(SettingScope.Workspace);
+    this.config.applyReasoningOverrides?.();
     await this.effortPersistence.recordModelChange(previousRoute, {
       persist: this.canBestEffortPersistReasoning(),
       forceReconcile: true,
