@@ -263,6 +263,11 @@ export function SkillsManagerPage({
     },
     [],
   );
+  const clearPendingLeaveAction = useCallback(() => {
+    const pending = pendingLeaveActionRef.current;
+    updatePendingLeaveAction(null);
+    if (pending?.type === 'external') pending.cancel();
+  }, [updatePendingLeaveAction]);
   const pendingCreatedSkillRef = useRef<{
     name: string;
     level: 'project' | 'user';
@@ -297,13 +302,13 @@ export function SkillsManagerPage({
     setSkillSourceInfo(null);
     setCreateOpen(false);
     setRefreshOpen(false);
-    setPendingLeaveAction(null);
+    clearPendingLeaveAction();
     pendingCreatedSkillRef.current = null;
     return () => {
       archiveScope.active = false;
       toggleScopeEpoch.current += 1;
     };
-  }, [archiveScope]);
+  }, [archiveScope, clearPendingLeaveAction]);
   const targetsActiveWorkspace =
     connection.workspaceCwd !== undefined
       ? targetWorkspaceCwd === connection.workspaceCwd
@@ -361,8 +366,8 @@ export function SkillsManagerPage({
     setRefreshOpen(false);
     setEditorDirty(false);
     setEditorBusy(false);
-    setPendingLeaveAction(null);
-  }, [selectedSkill?.name, selectedSkill?.level]);
+    clearPendingLeaveAction();
+  }, [selectedSkill?.name, selectedSkill?.level, clearPendingLeaveAction]);
 
   useEffect(() => {
     void ensureRuntime();

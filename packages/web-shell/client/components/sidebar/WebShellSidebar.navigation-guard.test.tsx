@@ -6,7 +6,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, type Root } from 'react';
+import { act, type ComponentProps, type Root } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   DAEMON_APPROVAL_MODES,
@@ -55,6 +55,37 @@ const { WebShellSidebar } = await import('./WebShellSidebar');
 installSidebarDomShims();
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
+const defaultProps: ComponentProps<typeof WebShellSidebar> = {
+  collapsed: false,
+  onCollapsedChange: () => {},
+  onOpenSettings: () => {},
+  onOpenDaemonStatus: () => {},
+  onOpenScheduledTasks: () => {},
+  onOpenWorkflows: () => {},
+  onOpenGoals: () => {},
+  onOpenSessions: () => {},
+  onOpenSplitView: () => {},
+  onNewSession: () => false,
+  onLoadSession: vi.fn(),
+  onError: () => {},
+};
+
+function renderSidebar(
+  props: Partial<ComponentProps<typeof WebShellSidebar>> = {},
+) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(
+      <I18nProvider language="en">
+        <WebShellSidebar {...defaultProps} {...props} />
+      </I18nProvider>,
+    );
+  });
+  mounted.push({ root, container });
+  return container;
+}
 
 afterEach(() => {
   for (const entry of mounted.splice(0)) {
@@ -71,31 +102,7 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       guarded.push(proceed);
     });
     try {
-      const container = document.createElement('div');
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      act(() => {
-        root.render(
-          <I18nProvider language="en">
-            <WebShellSidebar
-              collapsed={false}
-              onCollapsedChange={() => {}}
-              onOpenSettings={() => {}}
-              onOpenDaemonStatus={() => {}}
-              onOpenScheduledTasks={onOpenScheduledTasks}
-              onOpenWorkflows={() => {}}
-              onOpenGoals={() => {}}
-              onOpenSessions={() => {}}
-              onOpenSplitView={() => {}}
-              onNewSession={() => false}
-              onLoadSession={vi.fn()}
-              onError={() => {}}
-            />
-          </I18nProvider>,
-        );
-      });
-      mounted.push({ root, container });
-
+      const container = renderSidebar({ onOpenScheduledTasks });
       const scheduled = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Scheduled Tasks"]',
       );
@@ -122,32 +129,7 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       guarded.push(proceed);
     });
     try {
-      const container = document.createElement('div');
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      act(() => {
-        root.render(
-          <I18nProvider language="en">
-            <WebShellSidebar
-              collapsed={false}
-              onCollapsedChange={() => {}}
-              onOpenSettings={() => {}}
-              onOpenPlugins={onOpenPlugins}
-              onOpenDaemonStatus={() => {}}
-              onOpenScheduledTasks={() => {}}
-              onOpenWorkflows={() => {}}
-              onOpenGoals={() => {}}
-              onOpenSessions={() => {}}
-              onOpenSplitView={() => {}}
-              onNewSession={() => false}
-              onLoadSession={vi.fn()}
-              onError={() => {}}
-            />
-          </I18nProvider>,
-        );
-      });
-      mounted.push({ root, container });
-
+      const container = renderSidebar({ onOpenPlugins });
       const plugins = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Plugins"]',
       );
@@ -174,32 +156,7 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       guarded.push(proceed);
     });
     try {
-      const container = document.createElement('div');
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      act(() => {
-        root.render(
-          <I18nProvider language="en">
-            <WebShellSidebar
-              collapsed={false}
-              onCollapsedChange={() => {}}
-              onOpenSettings={() => {}}
-              onOpenPlugins={() => {}}
-              onOpenDaemonStatus={() => {}}
-              onOpenScheduledTasks={() => {}}
-              onOpenWorkflows={() => {}}
-              onOpenGoals={() => {}}
-              onOpenSessions={() => {}}
-              onOpenSplitView={() => {}}
-              onNewSession={onNewSession}
-              onLoadSession={vi.fn()}
-              onError={() => {}}
-            />
-          </I18nProvider>,
-        );
-      });
-      mounted.push({ root, container });
-
+      const container = renderSidebar({ onNewSession });
       const newSession = container.querySelector<HTMLButtonElement>(
         'button[aria-label="New session"]',
       );

@@ -65,7 +65,7 @@ function createErrorMessage(
     return t('skills.create.error.invalidDescription');
   }
   if (code === 'skill_file_too_large') {
-    return t('skills.files.tooLargeNotice');
+    return t('skills.create.error.bodyTooLarge');
   }
   if (
     code === 'invalid_skill_manifest' ||
@@ -140,7 +140,7 @@ export function SkillCreateDialog({
       return;
     }
     if (new TextEncoder().encode(body).length > MAX_SKILL_BODY_BYTES) {
-      setError(t('skills.files.tooLargeNotice'));
+      setError(t('skills.create.error.bodyTooLarge'));
       return;
     }
     if (body.includes('\0')) {

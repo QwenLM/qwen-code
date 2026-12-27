@@ -85,6 +85,26 @@ const bundledSkill: DaemonWorkspaceSkillStatus = {
   modelInvocable: true,
 };
 
+async function renderEditor(
+  props: Partial<ComponentProps<typeof SkillFilesEditor>> &
+    Pick<ComponentProps<typeof SkillFilesEditor>, 'listFiles' | 'readFile'>,
+): Promise<void> {
+  await act(async () => {
+    root.render(
+      <I18nProvider language="en">
+        <SkillFilesEditor
+          skill={writableSkill}
+          refreshNonce={0}
+          writeFile={vi.fn()}
+          deleteFile={vi.fn()}
+          {...props}
+        />
+      </I18nProvider>,
+    );
+  });
+  await flush();
+}
+
 describe('SkillFilesEditor', () => {
   it('renders a read-only file tree and editor for bundled skills', async () => {
     const listFiles = vi.fn().mockResolvedValue({
@@ -101,21 +121,7 @@ describe('SkillFilesEditor', () => {
       writable: false,
     } satisfies DaemonSkillFileContent);
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillFilesEditor
-            skill={bundledSkill}
-            refreshNonce={0}
-            listFiles={listFiles}
-            readFile={readFile}
-            writeFile={vi.fn()}
-            deleteFile={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-    });
-    await flush();
+    await renderEditor({ skill: bundledSkill, listFiles, readFile });
 
     expect(container.textContent).toContain('Read-only');
     expect(findButton('New file', container)).toBeUndefined();
@@ -171,23 +177,14 @@ describe('SkillFilesEditor', () => {
     const onDirtyChange = vi.fn();
     const onManifestSaved = vi.fn();
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillFilesEditor
-            skill={writableSkill}
-            refreshNonce={0}
-            listFiles={listFiles}
-            readFile={readFile}
-            writeFile={writeFile}
-            deleteFile={deleteFile}
-            onDirtyChange={onDirtyChange}
-            onManifestSaved={onManifestSaved}
-          />
-        </I18nProvider>,
-      );
+    await renderEditor({
+      listFiles,
+      readFile,
+      writeFile,
+      deleteFile,
+      onDirtyChange,
+      onManifestSaved,
     });
-    await flush();
 
     // Edit SKILL.md -> becomes dirty
     const textarea = container.querySelector<HTMLTextAreaElement>(
@@ -308,21 +305,7 @@ describe('SkillFilesEditor', () => {
           resolveWrite = resolve;
         }),
     );
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillFilesEditor
-            skill={writableSkill}
-            refreshNonce={0}
-            listFiles={listFiles}
-            readFile={readFile}
-            writeFile={writeFile}
-            deleteFile={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-    });
-    await flush();
+    await renderEditor({ listFiles, readFile, writeFile });
     const textarea = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="skill-file-editor-textarea"]',
     )!;
@@ -394,21 +377,7 @@ describe('SkillFilesEditor', () => {
       size: 0,
       created: true,
     } satisfies DaemonSkillFileWriteResult);
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillFilesEditor
-            skill={writableSkill}
-            refreshNonce={0}
-            listFiles={listFiles}
-            readFile={readFile}
-            writeFile={writeFile}
-            deleteFile={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-    });
-    await flush();
+    await renderEditor({ listFiles, readFile, writeFile });
     await act(async () => {
       findButton('New file', container)!.click();
     });
@@ -467,27 +436,17 @@ describe('SkillFilesEditor', () => {
     const writeFile = vi.fn().mockRejectedValue({
       body: { code: 'skill_file_exists', error: 'exists' },
     });
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillFilesEditor
-            skill={writableSkill}
-            refreshNonce={0}
-            listFiles={listFiles}
-            readFile={vi.fn().mockResolvedValue({
-              skillName: 'demo-skill',
-              path: 'SKILL.md',
-              content: 'manifest',
-              size: 8,
-              writable: true,
-            })}
-            writeFile={writeFile}
-            deleteFile={vi.fn()}
-          />
-        </I18nProvider>,
-      );
+    await renderEditor({
+      listFiles,
+      readFile: vi.fn().mockResolvedValue({
+        skillName: 'demo-skill',
+        path: 'SKILL.md',
+        content: 'manifest',
+        size: 8,
+        writable: true,
+      }),
+      writeFile,
     });
-    await flush();
     await act(async () => {
       findButton('New file', container)!.click();
     });
@@ -527,21 +486,7 @@ describe('SkillFilesEditor', () => {
         }),
     );
     const onSourceLoaded = vi.fn();
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillFilesEditor
-            skill={writableSkill}
-            refreshNonce={0}
-            listFiles={listFiles}
-            readFile={vi.fn()}
-            writeFile={vi.fn()}
-            deleteFile={vi.fn()}
-            onSourceLoaded={onSourceLoaded}
-          />
-        </I18nProvider>,
-      );
-    });
+    await renderEditor({ listFiles, readFile: vi.fn(), onSourceLoaded });
     await act(async () => {
       root.unmount();
     });
@@ -611,6 +556,16 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
     expect(onCreate).not.toHaveBeenCalled();
     await act(async () => {
       setInputValue(inputs[0]!, 'valid-name');
+      setInputValue(body, 'x'.repeat(1024 * 1024));
+      submit.click();
+    });
+    expect(document.body.textContent).toContain(
+      'instructions exceed the 1 MiB limit',
+    );
+    expect(document.body.textContent).not.toContain('inline editor');
+    expect(onCreate).not.toHaveBeenCalled();
+    await act(async () => {
+      setInputValue(body, 'Instructions');
       submit.click();
     });
     await flush();
@@ -692,26 +647,6 @@ describe('SkillFilesEditor review regressions', () => {
       writable: true,
       files,
     }) as DaemonSkillFilesResult;
-  const renderEditor = async (
-    props: Pick<
-      ComponentProps<typeof SkillFilesEditor>,
-      'listFiles' | 'readFile' | 'writeFile'
-    >,
-  ) => {
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillFilesEditor
-            skill={writableSkill}
-            refreshNonce={0}
-            deleteFile={vi.fn()}
-            {...props}
-          />
-        </I18nProvider>,
-      );
-    });
-    await flush();
-  };
   const textarea = () =>
     container.querySelector<HTMLTextAreaElement>(
       '[data-testid="skill-file-editor-textarea"]',
@@ -775,7 +710,8 @@ describe('SkillFilesEditor review regressions', () => {
       size: 8,
       writable: true,
     });
-    await renderEditor({ listFiles, readFile, writeFile: vi.fn() });
+    const deleteFile = vi.fn();
+    await renderEditor({ listFiles, readFile, writeFile: vi.fn(), deleteFile });
     const tree = container.querySelector<HTMLElement>('[role="tree"]')!;
     let items = Array.from(
       tree.querySelectorAll<HTMLElement>('[role="treeitem"]'),
@@ -798,5 +734,12 @@ describe('SkillFilesEditor review regressions', () => {
     items = Array.from(tree.querySelectorAll<HTMLElement>('[role="treeitem"]'));
     expect(items).toHaveLength(2);
     expect(items[1]?.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => {
+      items[1]!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }),
+      );
+    });
+    expect(document.body.textContent).not.toContain('cannot be undone');
+    expect(deleteFile).not.toHaveBeenCalled();
   });
 });

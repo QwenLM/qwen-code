@@ -252,7 +252,7 @@ export function SkillFileTree({
         target.click();
       }
     } else if (event.key === 'Delete' || event.key === 'Backspace') {
-      const path = target.getAttribute('data-skill-tree-path');
+      const path = target.getAttribute('data-skill-file-path');
       if (path && path !== 'SKILL.md' && writable && onRequestDelete) {
         event.preventDefault();
         onRequestDelete(path);

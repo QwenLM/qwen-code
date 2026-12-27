@@ -240,8 +240,15 @@ async function collectExistingSkillNames(
       });
     for (const entry of entries) {
       names.add(entry.name.toLowerCase());
-      if (!entry.isDirectory()) continue;
-      const manifestPath = path.join(directory, entry.name, 'SKILL.md');
+      const entryPath = path.join(directory, entry.name);
+      const isDirectory = entry.isDirectory()
+        ? true
+        : entry.isSymbolicLink()
+          ? (await fs.stat(entryPath).catch(() => undefined))?.isDirectory() ===
+            true
+          : false;
+      if (!isDirectory) continue;
+      const manifestPath = path.join(entryPath, 'SKILL.md');
       const content = await fs
         .readFile(manifestPath, 'utf8')
         .catch(() => undefined);

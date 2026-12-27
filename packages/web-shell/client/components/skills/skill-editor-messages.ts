@@ -38,6 +38,8 @@ export const SKILL_EDITOR_MESSAGES_EN: Record<string, MessageEntry> = {
     'Enter valid skill instructions without control characters or binary content.',
   'skills.create.error.alreadyExists':
     'A skill with this name already exists in the selected scope.',
+  'skills.create.error.bodyTooLarge':
+    'The instructions exceed the 1 MiB limit for a new skill.',
   'skills.create.shadowed': (v) =>
     `Skill “${v?.['name'] ?? ''}” was created, but it is hidden by a higher-priority skill with the same name.`,
   'skills.files.title': 'Files',
@@ -118,6 +120,7 @@ export const SKILL_EDITOR_MESSAGES_ZH: Record<string, MessageEntry> = {
   'skills.create.error.invalidManifest':
     '请输入不含控制字符或二进制内容的有效技能说明。',
   'skills.create.error.alreadyExists': '所选范围内已存在同名技能。',
+  'skills.create.error.bodyTooLarge': '说明内容超过新建技能的 1 MiB 上限。',
   'skills.create.shadowed': (v) =>
     `技能“${v?.['name'] ?? ''}”已创建，但被同名的高优先级技能遮蔽。`,
   'skills.files.title': '文件',
@@ -196,6 +199,7 @@ export const SKILL_EDITOR_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'skills.create.error.invalidManifest':
     '請輸入不含控制字元或二進位內容的有效技能說明。',
   'skills.create.error.alreadyExists': '所選範圍內已存在同名技能。',
+  'skills.create.error.bodyTooLarge': '說明內容超過新建技能的 1 MiB 上限。',
   'skills.create.shadowed': (v) =>
     `技能“${v?.['name'] ?? ''}”已建立，但被同名的高優先順序技能遮蔽。`,
   'skills.files.title': '檔案',
@@ -276,6 +280,8 @@ export const SKILL_EDITOR_MESSAGES_RU: Record<string, MessageEntry> = {
     'Введите корректные инструкции навыка без управляющих символов и двоичных данных.',
   'skills.create.error.alreadyExists':
     'Навык с таким именем уже существует в выбранной области.',
+  'skills.create.error.bodyTooLarge':
+    'Инструкции превышают ограничение 1 MiB для нового навыка.',
   'skills.create.shadowed': (v) =>
     `Навык «${v?.['name'] ?? ''}» создан, но скрыт более приоритетным навыком с тем же именем.`,
   'skills.files.title': 'Файлы',
@@ -357,6 +363,8 @@ export const SKILL_EDITOR_MESSAGES_AR: Record<string, MessageEntry> = {
     'أدخل تعليمات صالحة للمهارة دون أحرف تحكم أو محتوى ثنائي.',
   'skills.create.error.alreadyExists':
     'توجد مهارة بهذا الاسم بالفعل في النطاق المحدد.',
+  'skills.create.error.bodyTooLarge':
+    'تتجاوز التعليمات حد 1 MiB المخصص لمهارة جديدة.',
   'skills.create.shadowed': (v) =>
     `تم إنشاء المهارة "${v?.['name'] ?? ''}" لكنها مخفية بواسطة مهارة ذات أولوية أعلى تحمل الاسم نفسه.`,
   'skills.files.title': 'الملفات',
@@ -440,6 +448,8 @@ export const SKILL_EDITOR_MESSAGES_JA: Record<string, MessageEntry> = {
     '制御文字やバイナリ内容を含まない有効なスキル手順を入力してください。',
   'skills.create.error.alreadyExists':
     '選択したスコープに同じ名前のスキルがすでに存在します。',
+  'skills.create.error.bodyTooLarge':
+    '手順が新しいスキルの 1 MiB 上限を超えています。',
   'skills.create.shadowed': (v) =>
     `スキル「${v?.['name'] ?? ''}」を作成しましたが、同じ名前の優先度の高いスキルによって表示されていません。`,
   'skills.files.title': 'ファイル',

@@ -496,6 +496,28 @@ describe('workspace-skill-files', () => {
       code: 'skill_already_exists',
       statusCode: 409,
     });
+
+    const linkedTarget = path.join(workspace, 'linked-target');
+    await fs.mkdir(linkedTarget, { recursive: true });
+    await fs.writeFile(
+      path.join(linkedTarget, 'SKILL.md'),
+      '---\nname: linked-name\ndescription: Linked\n---\n\nBody\n',
+      'utf8',
+    );
+    await fs.symlink(
+      linkedTarget,
+      path.join(workspace, '.qwen', 'skills', 'linked-dir'),
+    );
+    await expect(
+      createWorkspaceSkill(workspace, {
+        name: 'linked-name',
+        description: 'Duplicate from symlinked manifest',
+        scope: 'workspace',
+      }),
+    ).rejects.toMatchObject({
+      code: 'skill_already_exists',
+      statusCode: 409,
+    });
   });
 
   it('rejects creating through a symlinked workspace provider directory', async () => {

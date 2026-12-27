@@ -902,7 +902,7 @@ function computePrSuggestions({
 
       const onOpenWatch =
         watchIntervention && watch && entry
-          ? () => watch.openWatch(entry)
+          ? () => watch.openWatch(entry).catch(() => undefined)
           : undefined;
 
       const onWatch =

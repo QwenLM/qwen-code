@@ -559,6 +559,25 @@ it('runs non-navigating language actions without asking the guard', async () => 
   }
 });
 
+it('runs side-panel usage actions without asking the guard', async () => {
+  const openUsage = vi.fn();
+  const guard = vi.fn();
+  const unregister = registerUnsavedNavigationGuard(guard);
+  try {
+    await render({ commandPalette: { onOpenTokenUsage: openUsage } });
+    await type('token');
+    const row = portal.querySelector<HTMLElement>(
+      '[data-palette-item-id="action:open-token-usage"]',
+    );
+    expect(row).not.toBeNull();
+    await act(async () => row!.click());
+    expect(openUsage).toHaveBeenCalledOnce();
+    expect(guard).not.toHaveBeenCalled();
+  } finally {
+    unregister();
+  }
+});
+
 it('resets the highlight to the first result when the query changes', async () => {
   await render();
   await key('ArrowDown');

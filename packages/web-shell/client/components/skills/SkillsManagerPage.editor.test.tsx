@@ -106,10 +106,21 @@ async function flush(): Promise<void> {
   });
 }
 
+async function renderPage(onUseSkill = vi.fn()): Promise<void> {
+  await act(async () => {
+    root.render(
+      <I18nProvider language="en">
+        <SkillsManagerPage onClose={vi.fn()} onUseSkill={onUseSkill} />
+      </I18nProvider>,
+    );
+  });
+}
+
 beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  workspaceState.current.client = {};
   workspaceState.current.capabilities.features = [
     'workspace_skill_settings_toggle',
     'workspace_skill_manage',
@@ -179,13 +190,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       writable: true,
     });
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
-        </I18nProvider>,
-      );
-    });
+    await renderPage();
 
     expect(findButton('New skill', container)).toBeDefined();
 
@@ -237,13 +242,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       scope: 'global',
       installedPath: '/home/demo/.qwen/skills/gh-skill/SKILL.md',
     });
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
-        </I18nProvider>,
-      );
-    });
+    await renderPage();
     await act(async () => {
       findButton('New skill', container)!.click();
     });
@@ -276,13 +275,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
   it('hides create and inline editor surfaces when daemon lacks workspace_skill_files', async () => {
     workspaceState.current.capabilities.features = ['workspace_skill_manage'];
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
-        </I18nProvider>,
-      );
-    });
+    await renderPage();
 
     expect(findButton('New skill', container)).toBeUndefined();
     await act(async () => {
@@ -311,13 +304,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       writable: true,
     });
     const onUseSkill = vi.fn();
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillsManagerPage onClose={vi.fn()} onUseSkill={onUseSkill} />
-        </I18nProvider>,
-      );
-    });
+    await renderPage(onUseSkill);
     await act(async () => {
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
@@ -350,13 +337,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
         trusted: false,
       },
     ];
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
-        </I18nProvider>,
-      );
-    });
+    await renderPage();
     await act(async () => {
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
@@ -382,13 +363,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       size: 40,
       writable: true,
     });
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
-        </I18nProvider>,
-      );
-    });
+    await renderPage();
     await act(async () => {
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
@@ -429,13 +404,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     });
   };
   const renderAndOpenSkill = async () => {
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
-        </I18nProvider>,
-      );
-    });
+    await renderPage();
     await act(async () => {
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
@@ -510,5 +479,74 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       });
     });
     await flush();
+  });
+
+  it('cancels a pending leave when a workspace switch resets the dialog', async () => {
+    mockSkillFiles();
+    const editor = await renderAndOpenSkill();
+    await act(async () => {
+      setInputValue(editor, `${editor.value}\nunsaved reset`);
+    });
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = runNavigationWithGuardAsync(async () => 'continued').catch(
+        (error) => error,
+      );
+    });
+    expect(document.body.textContent).toContain('Discard unsaved changes?');
+    const skills = skillsState.current.skills;
+    skillsState.current.skills = [];
+    workspaceState.current.client = { switched: true };
+    await renderPage();
+    expect(await pending).toMatchObject({ name: 'AbortError' });
+    expect(document.body.textContent).not.toContain('Discard unsaved changes?');
+    skillsState.current.skills = skills;
+    await renderPage();
+    await act(async () => {
+      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
+    });
+    await flush();
+    const reopened = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="skill-file-editor-textarea"]',
+    )!;
+    await act(async () => {
+      setInputValue(reopened, `${reopened.value}\nunsaved again`);
+    });
+    const proceed = vi.fn();
+    await act(async () => {
+      expect(runNavigationWithGuard(proceed)).toBe(true);
+    });
+    expect(document.body.textContent).toContain('Discard unsaved changes?');
+    await act(async () => findButton('Discard changes')!.click());
+    expect(proceed).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the dirty draft when a source refresh makes no changes', async () => {
+    const source = {
+      type: 'github',
+      url: 'https://raw.githubusercontent.com/o/r/main/SKILL.md',
+      installedAt: '2026-12-21T00:00:00.000Z',
+    };
+    mockSkillFiles(source);
+    skillsState.current.refreshFromSource.mockResolvedValue({
+      skillName: 'gh-skill',
+      scope: 'workspace',
+      source,
+      changes: { added: [], updated: [], removed: [], unchanged: 1 },
+    });
+    const editor = await renderAndOpenSkill();
+    await act(async () =>
+      setInputValue(editor, `${editor.value}\nlocal draft`),
+    );
+    await act(async () =>
+      findButton('Refresh from source', container)!.click(),
+    );
+    await act(async () => findButton('Refresh now')!.click());
+    await flush();
+    expect(document.body.textContent).toContain('Already up to date');
+    await act(async () => findButton('Done')!.click());
+    await flush();
+    expect(editor.value).toContain('local draft');
+    expect(skillsState.current.listFiles).toHaveBeenCalledTimes(1);
   });
 });

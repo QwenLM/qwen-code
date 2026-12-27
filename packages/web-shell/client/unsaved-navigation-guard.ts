@@ -93,20 +93,6 @@ export function continueGuardedNavigation(proceed: () => void): void {
   }
 }
 
-export function withNavigationGuard<Args extends unknown[]>(
-  proceed: (...args: Args) => void,
-): (...args: Args) => void {
-  return (...args) => {
-    runNavigationWithGuard(() => proceed(...args));
-  };
-}
-
-export function withNavigationGuardAsync<Args extends unknown[]>(
-  proceed: (...args: Args) => Promise<void>,
-): (...args: Args) => Promise<void> {
-  return (...args) => runNavigationWithGuardAsync(() => proceed(...args));
-}
-
 export function runGuardedCreateSession<T>(
   proceed: () => Promise<T>,
 ): Promise<T | false> {
