@@ -1252,6 +1252,23 @@ export const ZH_TW: Record<string, MessageValue> = {
   'approval.explanationThinking': '思考中…',
   'approval.explanationFailed': '解釋失敗',
   'approval.reExplain': '重新解釋',
+  'approval.autoMode.external_read':
+    '在自動模式下，讀取工作區外的檔案需要手動核准。',
+  'approval.autoMode.external_write':
+    '在自動模式下，寫入工作區外的檔案需要手動核准。',
+  'approval.autoMode.external_directory':
+    '在自動模式下，在工作區外執行命令需要手動核准。',
+  'approval.autoMode.safety_check': '在自動模式下，改寫提交需要手動核准。',
+  'approval.autoMode.classifier_blocked_retry':
+    '自動模式先前已攔截過此操作。請手動審核。',
+  'approval.autoMode.consecutive_block': (vars) =>
+    `自動模式連續拒絕此操作的次數已達上限${vars?.['detail'] ?? ''}。請手動審核。`,
+  'approval.autoMode.total_denial': (vars) =>
+    `自動模式在本次工作階段中的拒絕次數已達上限${vars?.['detail'] ?? ''}。請手動審核。`,
+  'approval.autoMode.consecutive_unavailable':
+    '自動模式連續多次無法判斷操作是否安全。請手動審核本次操作。',
+  'approval.autoMode.classifier_unavailable': (vars) =>
+    `自動模式無法判斷此操作是否安全${vars?.['detail'] ?? ''}。請手動審核。如需在不使用分類器的情況下繼續，建議切換到預設模式。`,
   'approval.option.allowOnce': '是，允許一次',
   'approval.option.allowOnceAndSwitchToDefault': '允許一次並切換到預設模式',
   'approval.option.restorePrevious': '是，恢復之前的模式',
@@ -5674,6 +5691,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.platform.configureNamed': (v) => `配置${v?.platform ?? '頻道'}`,
   'channels.status.stopped': '已停止',
   'channels.status.starting': '啟動中',
+  'channels.health.all': '全部',
+  'channels.health.filter': '依執行狀態篩選',
+  'channels.health.inbound': '最近接收',
+  'channels.health.outbound': '最近傳送',
+  'channels.health.poll': '最近輪詢',
+  'channels.health.none': '暫無符合的收發或輪詢記錄',
+  'channels.health.noneTruncated': '目前日誌視窗內無符合的收發或輪詢記錄',
   'channels.status.connected': '已連線',
   'channels.status.partial': '部分連線',
   'channels.status.error': '錯誤',
@@ -5699,14 +5723,15 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.action.start': '啟動',
   'channels.action.stop': '停止',
   'channels.action.restart': '重啟',
+  'channels.action.restartNamed': (v) => `重啟${v?.name ?? '頻道'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Qwen Code 啟動時自動連線：${v?.name ?? '頻道'}`,
   'channels.action.retry': '重試',
   'channels.action.edit': '編輯',
   'channels.action.editNamed': (v) => `編輯${v?.name ?? '頻道'}`,
   'channels.action.moreNamed': (v) => `${v?.name ?? '頻道'}的更多操作`,
   'channels.action.delete': '刪除',
   'channels.action.deleteNamed': (v) => `刪除${v?.name ?? '頻道'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `讓 ${v?.name ?? ''} 隨服務啟動`,
   'channels.delete.title': (v) => `刪除${v?.name ?? '頻道'}？`,
   'channels.delete.description':
     '該頻道將停止執行，並從當前工作區移除。此操作無法撤銷。',
