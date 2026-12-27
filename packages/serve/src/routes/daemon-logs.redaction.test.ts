@@ -1703,6 +1703,39 @@ describe('daemon log redaction escape boundaries', () => {
       redactDaemonLogText(String.raw`Basic\u0020 standaloneUnicodeSpaceSecret`),
     ).toBe(String.raw`Basic\u0020 [REDACTED]`);
     expect(
+      redactDaemonLogText(
+        String.raw`authorization: Negotiate\u000b verticalTabSchemeSecret status=401`,
+      ),
+    ).toBe('authorization: [REDACTED]');
+    expect(
+      redactDaemonLogText(
+        String.raw`authorization: Negotiate\u00a0 nbspSchemeSecret status=401`,
+      ),
+    ).toBe('authorization: [REDACTED]');
+    expect(
+      redactDaemonLogText(
+        String.raw`authorization: Bearer\u2028 lineSepSchemeSecret status=401`,
+      ),
+    ).toBe('authorization: [REDACTED] status=401');
+    expect(
+      redactDaemonLogText(
+        'authorization: Negotiate\u001c fileSepSchemeSecret status=401',
+      ),
+    ).toBe('authorization: [REDACTED]');
+    expect(
+      redactDaemonLogText(
+        String.raw`authorization: Basic\u0020 unicodeSpaceHeaderSecret`,
+      ),
+    ).toBe('authorization: [REDACTED]');
+    expect(
+      redactDaemonLogText(
+        String.raw`Bearer\u000b standaloneVtSecret status=200`,
+      ),
+    ).toBe(String.raw`Bearer\u000b [REDACTED] status=200`);
+    expect(
+      redactDaemonLogText(String.raw`Bearer\u00a0 standaloneNbspSecret`),
+    ).toBe(String.raw`Bearer\u00a0 [REDACTED]`);
+    expect(
       redactDaemonLogText(String.raw`{"password\":\"mixedQuoteKeySecret\"}`),
     ).not.toContain('mixedQuoteKeySecret');
     expect(

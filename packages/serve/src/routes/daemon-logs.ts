@@ -52,10 +52,19 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 // truncated log lines with unclosed quotes still redact through the line end.
 const ESCAPED_QUOTED_VALUE =
   '(?:"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|\\\\?$)|\'(?:[^\'\\\\\\r\\n]|\\\\.)*(?:\'|\\\\?$))';
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 const BEARER_OR_BASIC_RE =
   /\b(Bearer|Basic)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9._~+/=:-]*:[A-Za-z0-9._~+/=:-]+)/gi;
 const STANDALONE_BEARER_QUOTED_PREFIX_RE =
-  /\b(?:Bearer|Basic)((?:[ \t]|\\+[tnrf]|\\+u000[9aAdD]|\\+u0020)*)/gi;
+  // eslint-disable-next-line no-control-regex
+  /\b(?:Bearer|Basic)((?:[\s\x00-\x1f\x7f-\x9f]|\\+[tnrfvb]|\\+u[0-9a-fA-F]{4})*)/gi;
 const BEARER_UNQUOTED_TOKEN_RE = /[A-Za-z0-9._~+/=:-]+/y;
 // Bounded scheme length (RFC 3986 schemes are short) keeps worst-case matching
 // linear. The username charset excludes ':' while the greedy password charset
@@ -157,7 +166,7 @@ const DIGEST_AUTH_RE = new RegExp(
   'gi',
 );
 const AUTH_SCHEME_SEP_SRC =
-  '(?:[ \\t]|\\\\+[tnrf]|\\\\+u000[9aAdD]|\\\\+u0020)+';
+  '(?:[\\s\\x00-\\x1f\\x7f-\\x9f]|\\\\+[tnrfvb]|\\\\+u[0-9a-fA-F]{4})+';
 const AUTH_HEADER_UNQUOTED_RE = new RegExp(
   `${AUTH_HEADER_PREFIX_SRC}(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]|(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC}(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?(?=\\S)`,
   'gi',
@@ -2729,7 +2738,7 @@ function redactStandaloneBearerQuotedCredentials(line: string): string {
         match = STANDALONE_BEARER_QUOTED_PREFIX_RE.exec(line);
         continue;
       }
-    } else if (separator.includes('\\')) {
+    } else if (separator.includes('\\') || hasControlChar(separator)) {
       BEARER_UNQUOTED_TOKEN_RE.lastIndex = valueStart;
       const token = BEARER_UNQUOTED_TOKEN_RE.exec(line);
       if (token) {

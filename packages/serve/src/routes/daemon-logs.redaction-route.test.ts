@@ -721,6 +721,13 @@ describe('daemon log route redaction matrix', () => {
       String.raw`headers="authorization: OAuth\r routeQuotedOAuthCrSecret" status=200`,
       String.raw`Bearer\u0009 routeStandaloneUnicodeTabSecret`,
       String.raw`Basic\u0020 routeStandaloneUnicodeSpaceSecret`,
+      String.raw`authorization: Negotiate\u000b routeVerticalTabSchemeSecret status=401`,
+      String.raw`authorization: Negotiate\u00a0 routeNbspSchemeSecret status=401`,
+      String.raw`authorization: Bearer\u2028 routeLineSepSchemeSecret status=401`,
+      'authorization: Negotiate\u001c routeFileSepSchemeSecret status=401',
+      String.raw`authorization: Basic\u0020 routeUnicodeSpaceHeaderSecret`,
+      String.raw`Bearer\u000b routeStandaloneVtSecret status=200`,
+      String.raw`Bearer\u00a0 routeStandaloneNbspSecret`,
     ];
     await fs.writeFile(
       logPath,
@@ -766,6 +773,13 @@ describe('daemon log route redaction matrix', () => {
       'routeQuotedOAuthCrSecret',
       'routeStandaloneUnicodeTabSecret',
       'routeStandaloneUnicodeSpaceSecret',
+      'routeVerticalTabSchemeSecret',
+      'routeNbspSchemeSecret',
+      'routeLineSepSchemeSecret',
+      'routeFileSepSchemeSecret',
+      'routeUnicodeSpaceHeaderSecret',
+      'routeStandaloneVtSecret',
+      'routeStandaloneNbspSecret',
     ]) {
       expect(combined).not.toContain(secret);
       const probe = await fetch(
