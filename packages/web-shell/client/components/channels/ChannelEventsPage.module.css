@@ -203,6 +203,7 @@
 }
 
 .actorWithTarget {
+  min-width: min(5em, 40%);
   flex-shrink: 9999;
 }
 

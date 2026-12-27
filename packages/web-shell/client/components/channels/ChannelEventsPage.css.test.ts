@@ -196,10 +196,14 @@ describe('ChannelEventsPage container layout contract', () => {
     );
 
     const declarations: Record<string, Record<string, string[]>> = {
-      '.actor': { 'max-width': [], 'flex-shrink': [] },
-      '.actorWithTarget': { 'max-width': [], 'flex-shrink': [] },
+      '.actor': { 'max-width': [], 'flex-shrink': [], 'min-width': [] },
+      '.actorWithTarget': {
+        'max-width': [],
+        'flex-shrink': [],
+        'min-width': [],
+      },
     };
-    root.walkDecls(/^(max-width|flex-shrink)$/, (decl) => {
+    root.walkDecls(/^(max-width|flex-shrink|min-width)$/, (decl) => {
       const parent = decl.parent;
       if (parent?.type !== 'rule') return;
       for (const selector of parent.selectors.map(tidy)) {
@@ -207,8 +211,12 @@ describe('ChannelEventsPage container layout contract', () => {
       }
     });
     expect(declarations).toEqual({
-      '.actor': { 'max-width': [], 'flex-shrink': [] },
-      '.actorWithTarget': { 'max-width': [], 'flex-shrink': ['9999'] },
+      '.actor': { 'max-width': [], 'flex-shrink': [], 'min-width': ['0'] },
+      '.actorWithTarget': {
+        'max-width': [],
+        'flex-shrink': ['9999'],
+        'min-width': ['min(5em, 40%)'],
+      },
     });
   });
 

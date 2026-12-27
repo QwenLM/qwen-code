@@ -539,3 +539,59 @@ test('keeps a fitting sender id beside a short target in the compact layout', as
   await expectBadgeRowsSeparated(rows);
   await expectRowsFit(rows);
 });
+
+const longRepository = 'acme/notifications-service-for-international-customers';
+
+test('keeps short sender ids visible beside a long repository target', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installResultEventsPage(page, baseURL!, false, [
+    {
+      type: 'task',
+      outcome: 'accepted',
+      actor: 'alice',
+      repository: longRepository,
+      number: 243,
+      thread: 'pr:243',
+      channel: channelName,
+      at: new Date(0).toISOString(),
+    },
+    {
+      type: 'task',
+      outcome: 'accepted',
+      actor: 'bob',
+      repository: longRepository,
+      number: 243,
+      thread: 'pr:243',
+      channel: channelName,
+      at: new Date(1000).toISOString(),
+    },
+  ]);
+  await page.goto('/channel-events?language=en-US');
+  const rows = page.getByTestId('channel-events-list').getByRole('listitem');
+  await expect(rows).toHaveCount(2);
+  for (const actorName of ['alice', 'bob']) {
+    const actor = rows.getByText(`@${actorName}`, { exact: true });
+    await expect(actor).toBeVisible();
+    const widths = await actor.evaluate((node) => ({
+      scrollWidth: node.scrollWidth,
+      clientWidth: node.clientWidth,
+    }));
+    expect(widths.clientWidth).toBeGreaterThan(20);
+    expect(widths.scrollWidth).toBeLessThanOrEqual(widths.clientWidth);
+  }
+  const targetLink = rows
+    .filter({ hasText: '@alice' })
+    .getByRole('link')
+    .first();
+  await expect(targetLink).toBeVisible();
+  expect((await targetLink.boundingBox())?.width ?? 0).toBeGreaterThan(20);
+  await targetLink.click({ trial: true });
+  await expect(targetLink).toHaveAttribute(
+    'href',
+    `https://github.com/${longRepository}/pull/243`,
+  );
+  await expectRowsFit(rows);
+});
