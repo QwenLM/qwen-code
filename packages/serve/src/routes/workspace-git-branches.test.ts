@@ -19,6 +19,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import {
+  gitPathSpellings,
   registerWorkspaceGitBranchRoutes,
   registerWorkspaceQualifiedGitBranchRoutes,
   sendGitError,
@@ -195,6 +196,21 @@ describe('workspace Git branch routes', () => {
 
     expect(response.status).toBe(400);
     expect(response.body.error).toBe('invalid_all');
+  });
+});
+
+describe('gitPathSpellings', () => {
+  it("adds git's forward-slash spelling of a Windows path", () => {
+    expect(gitPathSpellings('C:\\Users\\Jane Doe\\repo', '\\')).toEqual([
+      'C:\\Users\\Jane Doe\\repo',
+      'C:/Users/Jane Doe/repo',
+    ]);
+  });
+
+  it('leaves a POSIX path alone, even with a backslash in a name', () => {
+    expect(gitPathSpellings('/srv/back\\slash', '/')).toEqual([
+      '/srv/back\\slash',
+    ]);
   });
 });
 
@@ -1421,9 +1437,11 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
           );
           const outNative = await classifyAt(
             longWt,
-            `fatal: not a git repository: ${nativeTarget.replace('\\', '/')}`,
+            `fatal: not a git repository: ${nativeTarget.replaceAll('\\', '/')}`,
           );
-          expect(String(outNative.body['message'])).toContain('<workspace>');
+          const nativeMessage = String(outNative.body['message']);
+          expect(nativeMessage).toContain('<workspace>');
+          expect(nativeMessage).not.toContain('p'.repeat(100));
         }
       } finally {
         fs.rmSync(root, { recursive: true, force: true });

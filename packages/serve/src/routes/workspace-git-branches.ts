@@ -87,7 +87,9 @@ async function redactGitPaths(detail: string, cwd: string): Promise<string> {
   // not lock config file /srv/main/.git/config`), a submodule's gitdir
   // lives under the superproject's .git/modules. Probe from the git root
   // (it holds the .git file; cwd may be a sub-directory).
-  for (const key of externals.truncatedKeys.flatMap(gitPathSpellings)) {
+  for (const key of externals.truncatedKeys.flatMap((dir) =>
+    gitPathSpellings(dir),
+  )) {
     // A target longer than the read head: git echoes it whole, so the
     // head is redacted as a PREFIX up to the end of its whitespace-
     // delimited token — an exact split would leave the tail of the
@@ -96,7 +98,7 @@ async function redactGitPaths(detail: string, cwd: string): Promise<string> {
     message = replaceTruncatedKey(message, key);
   }
   for (const root of [...roots, ...externals.dirs]
-    .flatMap(gitPathSpellings)
+    .flatMap((dir) => gitPathSpellings(dir))
     .sort((a, b) => b.length - a.length)) {
     message = message.split(root).join('<workspace>');
   }
@@ -198,9 +200,10 @@ async function redactGitPaths(detail: string, cwd: string): Promise<string> {
 }
 
 // git prints absolute paths with forward slashes on Windows too, so a native
-// path has to be redacted in both spellings there.
-function gitPathSpellings(nativePath: string): string[] {
-  const gitPath = nativePath.split(path.sep).join('/');
+// path has to be redacted in both spellings there. Tests pass `sep` to cover
+// Windows on every platform.
+export function gitPathSpellings(nativePath: string, sep = path.sep): string[] {
+  const gitPath = nativePath.split(sep).join('/');
   return gitPath === nativePath ? [nativePath] : [nativePath, gitPath];
 }
 
