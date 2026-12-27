@@ -74,6 +74,15 @@ describe('createLocalFileComposerTag', () => {
     );
     expect(tag.serialized).toBe('@local-files/docs/a\\@b\\:c.md');
   });
+
+  it('strips bidi and control characters before serializing local references', () => {
+    const tag = createLocalFileComposerTag(
+      'my-project',
+      'docs/a\u202Eb\nc d.md',
+      'On device',
+    );
+    expect(tag.serialized).toBe('@local-files/docs/abc\\ d.md');
+  });
 });
 
 describe('searchLocalFilesForAtMention', () => {
