@@ -2870,6 +2870,15 @@ button.livePendingSession:hover {
   top: 20px;
 }
 
+/* Managed attention rows stack both lines inside the title column, so the
+   running status stays centred on the shorter first title line. */
+.sessionRow.sessionRowTwoLine[data-managed-session-id] .sessionStatusSlot,
+.sidebar[data-action-sheet][data-ultra-narrow]
+  .sessionRow.sessionRowTwoLine[data-managed-session-id]
+  .sessionStatusSlot {
+  top: calc(2px + var(--web-shell-text-sm, 13px) * 1.53847 / 2);
+}
+
 /* Narrow touch/mobile drawers hide trailing git decoration and keep ultra-narrow
    hosts (<=280px) on compact 26px controls while preserving in-flow alignment. */
 @media (pointer: coarse) {
@@ -4429,7 +4438,8 @@ button.livePendingSession:hover {
 .moreMenu
   [data-web-shell-more-section='appearance']:has(
     button,
-    [data-web-shell-font-scale-switcher]
+    [data-web-shell-font-scale-switcher],
+    [data-web-shell-language-switcher]
   ),
 .moreMenu [data-web-shell-more-section='meta']:has(.version, button) {
   display: flex;
@@ -4447,14 +4457,16 @@ button.livePendingSession:hover {
     [data-web-shell-more-section='bridge']:has(button),
     [data-web-shell-more-section='appearance']:has(
       button,
-      [data-web-shell-font-scale-switcher]
+      [data-web-shell-font-scale-switcher],
+      [data-web-shell-language-switcher]
     )
   )
   ~ :is(
     [data-web-shell-more-section='bridge']:has(button),
     [data-web-shell-more-section='appearance']:has(
       button,
-      [data-web-shell-font-scale-switcher]
+      [data-web-shell-font-scale-switcher],
+      [data-web-shell-language-switcher]
     ),
     [data-web-shell-more-section='meta']:has(.version, button)
   ) {
@@ -4538,7 +4550,13 @@ button.livePendingSession:hover {
 
 .moreMenu:not(.navigationSheet)
   .moreMenuDivider:has(
-    + .footer :is(button, .version, [data-web-shell-font-scale-switcher])
+    + .footer
+      :is(
+        button,
+        .version,
+        [data-web-shell-font-scale-switcher],
+        [data-web-shell-language-switcher]
+      )
   ) {
   display: block;
 }

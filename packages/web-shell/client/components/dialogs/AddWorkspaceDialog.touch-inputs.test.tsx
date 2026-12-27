@@ -36,6 +36,24 @@ describe('AddWorkspaceDialog touch input sizing', () => {
     vi.useRealTimers();
   });
 
+  function checkActions(touch: boolean) {
+    const submit = document.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+    const actions = submit.parentElement!.querySelectorAll('button');
+    expect(actions).toHaveLength(2);
+    for (const button of actions) {
+      expect(button.classList.contains('h-11')).toBe(touch);
+    }
+    const header = document.querySelectorAll(
+      'button[aria-label="Fullscreen"], button[data-dialog-close]',
+    );
+    expect(header).toHaveLength(2);
+    for (const button of header) {
+      expect(button.classList.contains('size-11')).toBe(touch);
+    }
+  }
+
   async function selectGitSource() {
     const trigger = document.querySelector<HTMLElement>(
       '#add-workspace-source',
@@ -81,6 +99,7 @@ describe('AddWorkspaceDialog touch input sizing', () => {
         expect(input.className).toContain('md:text-base');
         expect(input.className).toContain('h-11');
       }
+      checkActions(true);
       // Adjacent row buttons must match the 44px touch input height.
       const parentBtn = document.querySelector<HTMLButtonElement>(
         'button[aria-label="Parent folder"]',
@@ -149,6 +168,7 @@ describe('AddWorkspaceDialog touch input sizing', () => {
       const parentBtn = document.querySelector<HTMLButtonElement>(
         'button[aria-label="Parent folder"]',
       )!;
+      checkActions(false);
       expect(parentBtn.className.split(/\s+/)).not.toContain('size-11');
       const dirBrowseBtn = Array.from(
         document.querySelectorAll<HTMLButtonElement>('button'),

@@ -54,6 +54,42 @@ describe('AddWorkspaceDialog folder browser', () => {
     },
   );
 
+  it('clears a failed registration when Enter descends into a folder', async () => {
+    const onAdd = vi.fn().mockRejectedValue(new Error('Cannot add folder'));
+    mountReact(
+      <I18nProvider language="en">
+        <AddWorkspaceDialog
+          browseDirectories
+          initialPath="/home/me"
+          onClose={vi.fn()}
+          onAdd={onAdd}
+        />
+      </I18nProvider>,
+    );
+    const path = document.querySelector<HTMLInputElement>(
+      '#add-workspace-path',
+    )!;
+    expect(document.activeElement).toBe(path);
+    await act(async () => path.form!.requestSubmit());
+    expect(path.getAttribute('aria-invalid')).toBe('true');
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      'Cannot add folder',
+    );
+    act(() => {
+      path.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(path.value).toBe('/home/me/');
+    expect(path.hasAttribute('aria-invalid')).toBe(false);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(onAdd).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the pending lookup when Browse returns the current path', async () => {
     vi.useFakeTimers();
     const pending = createDeferred<WorkspacePathSuggestions>();
@@ -98,5 +134,15 @@ describe('AddWorkspaceDialog folder browser', () => {
     ]);
     expect(document.querySelector('[role="status"]')).toBeNull();
     expect(onSuggest).toHaveBeenCalledTimes(1);
+
+    // A row can move under a stationary mouse during keyboard navigation.
+    act(() => {
+      options[1]!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    });
+    expect(options[1]!.getAttribute('aria-selected')).toBe('true');
+    act(() => {
+      options[0]!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(options[1]!.getAttribute('aria-selected')).toBe('true');
   });
 });

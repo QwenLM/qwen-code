@@ -6,10 +6,14 @@
     "composite": true,
     "types": ["node", "vitest/globals"],
     "paths": {
+      "@qwen-code/acp-protocol/*": ["../acp-protocol/src/*"],
       "@lydell/node-pty": ["../../node_modules/@lydell/node-pty/node-pty.d.ts"]
     }
   },
   "include": ["index.ts", "src/**/*.ts", "src/**/*.json"],
-  "references": [{ "path": "../network-policy" }],
+  "references": [
+    { "path": "../acp-protocol" },
+    { "path": "../network-policy" }
+  ],
   "exclude": ["node_modules", "dist", "src/skills/bundled/browser-use/runtime"]
 }

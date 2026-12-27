@@ -499,6 +499,13 @@ test.describe('phone folder browser', () => {
     const options = dialog.getByRole('option');
     await expect(options).toHaveCount(folders.length);
 
+    await expect(path).toBeFocused();
+    const fullscreen = dialog.getByRole('button', {
+      name: 'Fullscreen',
+      exact: true,
+    });
+    expect((await fullscreen.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
     // Check geometry before a tap can scroll the dialog to its target.
     await expect(add).toBeInViewport({ ratio: 1 });
     await expect(cancel).toBeInViewport({ ratio: 1 });
@@ -554,10 +561,22 @@ test.describe('phone folder browser', () => {
     expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(112);
     expect((await options.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
+    await page.setViewportSize({ width: 852, height: 393 });
+    await expect(add).toBeInViewport({ ratio: 1 });
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(112);
+    expect((await options.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await fullscreen.tap();
+    await expect(dialog).toHaveAttribute('data-fullscreen', 'true');
+    await dialog.getByRole('button', { name: 'Exit fullscreen' }).tap();
+    await expect(dialog).not.toHaveAttribute('data-fullscreen');
     await options.tap();
     await expect(path).toHaveValue('/srv/project-0/child/');
     const status = dialog.getByRole('status');
     await expect(status).toHaveText('No subfolders in this directory.');
+    expect((await status.boundingBox())!.height).toBeGreaterThanOrEqual(112);
+    await page.setViewportSize({ width: 393, height: 852 });
+    await expect(status).toBeInViewport({ ratio: 1 });
     expect((await status.boundingBox())!.height).toBeGreaterThanOrEqual(112);
     await expect(add).toBeInViewport({ ratio: 1 });
     await add.tap();

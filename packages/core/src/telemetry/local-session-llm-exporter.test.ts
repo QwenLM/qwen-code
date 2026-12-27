@@ -313,7 +313,7 @@ describe('local-session-llm-exporter', () => {
     }
   });
 
-  it('persists session-sharded JSONL, compacts when bounded, tolerates partial trailing lines, and refuses symlinks', async () => {
+  it('persists session-sharded JSONL, compacts when bounded, and tolerates partial trailing lines', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-'));
     dirsToCleanup.push(dir);
 
@@ -359,31 +359,67 @@ describe('local-session-llm-exporter', () => {
       (await readLocalSessionLlmRecords(dir, 'sess-compact')).records,
     ).toEqual(compacted.records);
 
-    // Symlink target must be refused via O_NOFOLLOW even with matching valid JSONL.
-    const externalFile = path.join(dir, 'outside.txt');
-    await writeFile(
-      externalFile,
-      `${JSON.stringify({
-        v: 1,
-        executionId: 'exec-symlink-outside',
-        sessionId: 'sess-symlink',
-        source: 'main',
-        model: 'qwen3-coder-plus',
-        startedAt: 1_700_000_000_000,
-        at: 1_700_000_000_100,
-        durationMs: 100,
-        outcome: 'success',
-      })}\n`,
-      'utf8',
-    );
-    const symlinkPath = path.join(dir, 'sess-symlink.jsonl');
-    await symlink(externalFile, symlinkPath);
-    expect(lstatSync(symlinkPath).isSymbolicLink()).toBe(true);
-    const symlinkRead = await readLocalSessionLlmRecords(dir, 'sess-symlink');
-    expect(symlinkRead.records).toEqual([]);
-
     await processor.shutdown();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses symlink targets for session telemetry reads and writes',
+    async () => {
+      const dir = await mkdtemp(
+        path.join(tmpdir(), 'qwen-local-otel-symlink-'),
+      );
+      dirsToCleanup.push(dir);
+      // Symlink targets must be refused via O_NOFOLLOW even with matching valid JSONL.
+      const externalFile = path.join(dir, 'outside.txt');
+      await writeFile(
+        externalFile,
+        `${JSON.stringify({
+          v: 1,
+          executionId: 'exec-symlink-outside',
+          sessionId: 'sess-symlink',
+          source: 'main',
+          model: 'qwen3-coder-plus',
+          startedAt: 1_700_000_000_000,
+          at: 1_700_000_000_100,
+          durationMs: 100,
+          outcome: 'success',
+        })}\n`,
+        'utf8',
+      );
+      const symlinkPath = path.join(dir, 'sess-symlink.jsonl');
+      await symlink(externalFile, symlinkPath);
+      expect(lstatSync(symlinkPath).isSymbolicLink()).toBe(true);
+      const symlinkRead = await readLocalSessionLlmRecords(dir, 'sess-symlink');
+      expect(symlinkRead.records).toEqual([]);
+
+      const target = path.join(dir, 'outside-target.txt');
+      await writeFile(target, 'keep-me\n', 'utf8');
+      await symlink(target, path.join(dir, 'sess-write-link.jsonl'));
+      const symlinkProcessor = new LocalSessionLlmSpanProcessor(dir, {
+        maxRecordsPerSession: 1,
+        compactionTriggerRecords: 2,
+      });
+      for (let i = 0; i < 3; i++) {
+        symlinkProcessor.onEnd(
+          fakeReadableSpan({
+            attributes: {
+              'session.id': 'sess-write-link',
+              execution_id: `exec-link-${i}`,
+              'gen_ai.request.model': 'm',
+              'llm_request.source': 'main',
+              duration_ms: 100,
+              success: true,
+            },
+            startTime: [1_700_000_000 + i, 0],
+            endTime: [1_700_000_000 + i, 100_000_000],
+          }),
+        );
+      }
+      await symlinkProcessor.forceFlush();
+      expect(await readFile(target, 'utf8')).toBe('keep-me\n');
+      await symlinkProcessor.shutdown();
+    },
+  );
 
   it('compacts by both UTF-8 byte budget and line count, counting retained lines toward the trigger', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-bytes-'));
@@ -612,7 +648,7 @@ describe('local-session-llm-exporter', () => {
     await processor.shutdown();
   });
 
-  it('sweeps orphaned compaction temp files on first write and refuses symlink writes', async () => {
+  it('sweeps orphaned compaction temp files on first write', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-orphan-'));
     dirsToCleanup.push(dir);
     const orphan = path.join(
@@ -658,33 +694,67 @@ describe('local-session-llm-exporter', () => {
     expect(
       (await readLocalSessionLlmRecords(dir, 'sess-orphan')).records,
     ).toHaveLength(1);
+    await processor.shutdown();
+  });
 
-    const target = path.join(dir, 'outside-target.txt');
-    await writeFile(target, 'keep-me\n', 'utf8');
-    await symlink(target, path.join(dir, 'sess-write-link.jsonl'));
-    const symlinkProcessor = new LocalSessionLlmSpanProcessor(dir, {
-      maxRecordsPerSession: 1,
-      compactionTriggerRecords: 2,
+  it('recreates telemetry dir after external removal and bounds cached per-session counts', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-heal-'));
+    dirsToCleanup.push(dir);
+    const processor = new LocalSessionLlmSpanProcessor(dir, {
+      maxRecordsPerSession: 2,
+      compactionTriggerRecords: 3,
     });
-    for (let i = 0; i < 3; i++) {
-      symlinkProcessor.onEnd(
+    const emit = (sessionId: string, executionId: string, sec: number) =>
+      processor.onEnd(
         fakeReadableSpan({
           attributes: {
-            'session.id': 'sess-write-link',
-            execution_id: `exec-link-${i}`,
-            'gen_ai.request.model': 'm',
+            'session.id': sessionId,
+            execution_id: executionId,
+            'gen_ai.request.model': 'qwen3-coder-plus',
             'llm_request.source': 'main',
-            duration_ms: 100,
+            duration_ms: 50,
             success: true,
           },
-          startTime: [1_700_000_000 + i, 0],
-          endTime: [1_700_000_000 + i, 100_000_000],
+          startTime: [1_700_000_000 + sec, 0],
+          endTime: [1_700_000_000 + sec, 50_000_000],
         }),
       );
+
+    emit('sess-heal', 'exec-before', 1);
+    await processor.forceFlush();
+    await rm(dir, { recursive: true, force: true });
+    emit('sess-heal', 'exec-after', 2);
+    await processor.forceFlush();
+    expect(
+      (await readLocalSessionLlmRecords(dir, 'sess-heal')).records.map(
+        (r) => r.executionId,
+      ),
+    ).toEqual(['exec-after']);
+
+    // Evict sess-heal (>256 newer sessions), append a valid + corrupt external line, and confirm raw-line recount triggers compaction that purges the corrupt line.
+    for (let i = 0; i < 257; i++) {
+      emit(`sess-evict-${i}`, `exec-e-${i}`, 10 + i);
+      if (i % 32 === 31) await processor.forceFlush();
     }
-    await symlinkProcessor.forceFlush();
-    expect(await readFile(target, 'utf8')).toBe('keep-me\n');
-    await symlinkProcessor.shutdown();
+    await processor.forceFlush();
+    const healPath = resolveSessionTelemetryFilePath(dir, 'sess-heal')!;
+    const existingLine = (await readFile(healPath, 'utf8')).trim();
+    const corruptLine = '{"v":1,"executionId":"corrupt-partial';
+    await writeFile(
+      healPath,
+      `${existingLine.replace('exec-after', 'exec-ext')}\n${corruptLine}\n`,
+      'utf8',
+    );
+    emit('sess-heal', 'exec-trigger', 300);
+    await processor.forceFlush();
+    expect(
+      (await readLocalSessionLlmRecords(dir, 'sess-heal')).records.map(
+        (r) => r.executionId,
+      ),
+    ).toEqual(['exec-ext', 'exec-trigger']);
+    const rawAfterTrigger = await readFile(healPath, 'utf8');
+    expect(rawAfterTrigger.trim().split('\n').filter(Boolean)).toHaveLength(2);
+    expect(rawAfterTrigger).not.toContain(corruptLine);
     await processor.shutdown();
   });
 
@@ -1102,7 +1172,12 @@ describe('local-session-llm-exporter', () => {
       expect(records[0]?.executionId).toBe('exec-coexist');
       await shutdownTelemetry();
       // Remote outfile exporter must honor OTEL_TRACES_SAMPLER=always_off and drop the unsampled span.
-      const remoteContent = await readFile(outfile, 'utf8').catch(() => '');
+      const remoteContent = await readFile(outfile, 'utf8').catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return '';
+          throw error;
+        },
+      );
       expect(remoteContent).not.toContain('exec-coexist');
     } finally {
       if (prevSampler === undefined) {

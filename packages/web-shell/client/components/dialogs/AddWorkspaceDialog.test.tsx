@@ -996,6 +996,10 @@ describe('AddWorkspaceDialog', () => {
       expect(document.body.textContent).toContain('ssh://');
       onSuggest.mockClear();
       const url = 'ssh://alice@build-box:2222/srv/project';
+      type(url);
+      await settle();
+      expect(onSuggest).not.toHaveBeenCalled();
+      expect(document.querySelector('[role="status"]')).toBeNull();
       type(`  ${url}  `);
       await settle();
       expect(onSuggest).not.toHaveBeenCalled();
@@ -2165,10 +2169,11 @@ describe('AddWorkspaceDialog', () => {
     expect(gitUrlInput()).not.toBeNull();
   });
 
-  it('rejects a relative target without starting a clone', async () => {
+  it.each([false, true])('rejects relative targets (%s)', async (browse) => {
     const start = vi.fn();
     mount(
       <AddWorkspaceDialog
+        browseDirectories={browse}
         onClose={vi.fn()}
         onAdd={vi.fn()}
         gitClone={{ start, poll: vi.fn(), cancel: vi.fn() }}
@@ -2181,6 +2186,10 @@ describe('AddWorkspaceDialog', () => {
     await flushAsync();
 
     expect(start).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(
+      gitTargetInput().closest('[data-slot="field"]')?.contains(alert()),
+    ).toBe(true);
     expect(document.body.textContent).toContain(
       'Enter an absolute target path.',
     );
