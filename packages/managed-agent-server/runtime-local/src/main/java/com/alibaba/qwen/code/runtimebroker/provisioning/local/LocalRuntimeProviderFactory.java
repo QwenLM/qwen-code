@@ -91,6 +91,7 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
                         broker.privateRootfs() == null ? null : Path.of(broker.privateRootfs()))
                 : new LocalProcessRuntimeProvisioner(command, stateDirectory, http(transport));
         try {
+            provider.withDefaultNodeHeapLimit(true);
             if (settings.getManagedExtensions().isEnabled()) {
                 provider.withManagedExtensionCacheDirectory(settings.getManagedExtensions().getCacheDirectory(),
                         settings.getManagedExtensions().getCgroupRoot());

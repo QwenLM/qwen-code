@@ -1231,6 +1231,9 @@ importers:
       '@opentelemetry/semantic-conventions':
         specifier: ^1.36.0
         version: 1.36.0
+      '@qwen-code/acp-protocol':
+        specifier: workspace:*
+        version: link:../acp-protocol
       '@qwen-code/network-policy':
         specifier: workspace:*
         version: link:../network-policy

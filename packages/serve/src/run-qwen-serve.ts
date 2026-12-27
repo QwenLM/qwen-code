@@ -5728,27 +5728,32 @@ async function runQwenServeImpl(
     // vs workspace claims (fingerprints never match), so skip pre-warming.
     // Only the pool consumes this settings probe; tolerate read failures.
     let configuredRuntimeDir: unknown;
+    let configuredSandbox: unknown;
     if (shouldPreheat) {
       try {
-        configuredRuntimeDir = settingsRuntime.settings.loadSettings(
+        const userScopeSettings = settingsRuntime.settings.loadSettings(
           boundWorkspace,
           {
             skipLoadEnvironment: true,
             skipWorkspaceSettings: true,
             workspaceTrusted: false,
           },
-        ).merged.advanced?.runtimeOutputDir;
+        ).merged;
+        configuredRuntimeDir = userScopeSettings.advanced?.runtimeOutputDir;
+        configuredSandbox = userScopeSettings.tools?.sandbox;
       } catch (err) {
         if (err instanceof InvalidExecutionSandboxConfigError) throw err;
         writeStderrLine(
           `qwen serve: user-scope runtime dir unreadable (${err instanceof Error ? err.message : String(err)}); pre-warming uses the default.`,
         );
         configuredRuntimeDir = undefined;
+        configuredSandbox = undefined;
       }
     }
     const standbyPool = runtime.createServeAcpStandbyPool({
       enabled: shouldPreheat && !pinnedExecutionSandbox,
       configuredRuntimeOutputDir: configuredRuntimeDir,
+      configuredSandbox,
       env: daemonRuntimeBaseEnv,
       resolveEnv: (dir) =>
         createRuntimeEnvMetadata(
@@ -6361,7 +6366,7 @@ async function runQwenServeImpl(
     const persistSettingsFn = (
       workspace: string,
       requestedWrites: WorkspaceSettingsWrites,
-      assertGenerationOpen?: () => void,
+      assertGenerationOpen?: (scope?: SettingScope) => void,
       snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
     ): Promise<void> =>
       withSettingsLock(workspace, async () => {
@@ -6446,6 +6451,17 @@ async function runQwenServeImpl(
       getApp: () => runtimeApp ?? runtimeAppForCleanup,
       daemonLog,
     });
+    const isSubSessionRecoveryReady = (): boolean => {
+      const locals = (runtimeApp ?? runtimeAppForCleanup)?.locals as
+        | {
+            sessionArchiveCoordinator?: unknown;
+            requestedSessionIdAdmission?: unknown;
+          }
+        | undefined;
+      return Boolean(
+        locals?.sessionArchiveCoordinator && locals.requestedSessionIdAdmission,
+      );
+    };
     const { sessionAttachmentsRoots } = await import(
       './session-attachments-root.js'
     );
@@ -6532,6 +6548,7 @@ async function runQwenServeImpl(
       getBridge: () => bridgeRef,
       getArchiveCoordinator: getSubSessionArchiveCoordinator,
       restoreColdWorktreeSession: restorerFor(() => primaryRef.current),
+      isRecoveryReady: isSubSessionRecoveryReady,
       boundWorkspace,
       workspaceId: daemonWorkspaceHash,
       runtimeBaseDir: primarySessionRuntimeBaseDir,
@@ -7228,6 +7245,7 @@ async function runQwenServeImpl(
         getBridge: () => secondaryBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         restoreColdWorktreeSession: restorerFor(() => secondaryRef.current),
+        isRecoveryReady: isSubSessionRecoveryReady,
         boundWorkspace: workspaceInput.cwd,
         workspaceId: secondaryWorkspaceHash,
         runtimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
@@ -8017,6 +8035,7 @@ async function runQwenServeImpl(
         getBridge: () => wsBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         restoreColdWorktreeSession: restorerFor(() => wsRef.current),
+        isRecoveryReady: isSubSessionRecoveryReady,
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
         getDiskSpaceSnapshot: diskSpace.getSnapshot,

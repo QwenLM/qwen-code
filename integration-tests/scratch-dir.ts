@@ -6,17 +6,10 @@
 
 import { rm } from 'node:fs/promises';
 
-// Prefix of the per-agent QWEN_HOMEs cli/acp-integration.test.ts creates
-// directly under the OS temp dir. It must stay nested under the sweeper's
-// prefix (HERMETIC_HOME_PREFIX in globalSetup.ts): sweepLeakedQwenHomes
-// reclaims exactly the tmpdir entries that start with it and are older than
-// a day, so a home outside it is orphaned permanently the moment a worker is
-// torn down before its best-effort cleanup runs. globalSetup.test.ts pins
-// this nesting.
+// Per-agent QWEN_HOME directories for cli/acp-integration.test.ts.
 export const ACP_HOME_PREFIX = 'qwen-e2e-home-acp-';
 
-// Per-case roots of the Hosted process suite (helpers/hosted-*.ts), under the
-// same sweeper contract.
+// Per-case roots of the Hosted process suite (helpers/hosted-*.ts).
 export const HOSTED_HOME_PREFIX = 'qwen-e2e-home-hosted-';
 export const HOSTED_STORE_PREFIX = 'qwen-e2e-home-hosted-store-';
 

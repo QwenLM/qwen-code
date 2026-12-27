@@ -243,6 +243,175 @@ describe('effortCommand', () => {
     expect(setReasoningEffort).not.toHaveBeenCalled();
   });
 
+  it('reports thinking is still off when policy disables reasoning', async () => {
+    const route = 'openai/model.v2';
+    const settings = context.services.settings!;
+    const setModelPreferences = vi.fn();
+    Object.assign(settings, {
+      forScope: () => ({ settings: {} }),
+      merged: { model: { preferences: {} } },
+      system: {
+        settings: {
+          model: {
+            preferences: { [route]: { reasoning: { enabled: false } } },
+          },
+        },
+      },
+    });
+    Object.assign(context.services.config!, {
+      getModelPreferenceKey: () => route,
+      setModelPreferences,
+    });
+    setReasoningEffort.mockImplementation(() => {});
+    getReasoningEffort.mockReturnValue(undefined);
+
+    const res = await effortCommand.action!(context, 'high');
+
+    expect(setReasoningEffort).toHaveBeenCalledWith('high');
+    expect(setValue).not.toHaveBeenCalled();
+    expect(setModelPreferences).not.toHaveBeenCalled();
+    expect(getReasoningEffort()).toBeUndefined();
+    expect((res as { content: string }).content).toContain(
+      'Thinking is still off',
+    );
+    expect((res as { content: string }).content).not.toContain(
+      'policy prevents saving it',
+    );
+  });
+
+  it('applies a policy-locked effort live without writing settings and reports policy', async () => {
+    const route = 'openai/model.v2';
+    const settings = context.services.settings!;
+    const setModelPreferences = vi.fn();
+    const generation: { reasoning?: false | { effort?: string } } = {};
+    const sources: Record<string, unknown> = {};
+    Object.assign(settings, {
+      forScope: () => ({ settings: {} }),
+      merged: { model: { preferences: {} } },
+      system: {
+        settings: {
+          model: {
+            preferences: { [route]: { reasoning: { effort: 'low' } } },
+          },
+        },
+      },
+    });
+    Object.assign(context.services.config!, {
+      getContentGeneratorConfig: () => generation,
+      getContentGeneratorConfigSources: () => sources,
+      getModelsConfig: () => ({
+        getGenerationConfig: () => generation,
+        getGenerationConfigSources: () => sources,
+      }),
+      getReasoningEffort: () =>
+        generation.reasoning ? generation.reasoning.effort : undefined,
+      getModelPreferenceKey: () => route,
+      setModelPreferences,
+    });
+
+    const res = await effortCommand.action!(context, 'high');
+
+    expect(setValue).not.toHaveBeenCalled();
+    expect(setModelPreferences).not.toHaveBeenCalled();
+    expect(context.services.config!.getReasoningEffort()).toBe('high');
+    expect(res).toMatchObject({ messageType: 'info' });
+    expect((res as { content: string }).content).toContain(
+      'policy prevents saving it',
+    );
+  });
+
+  it('applies live and reports policy when effort is pin-locked but thinking was saved off', async () => {
+    const route = 'openai/model.v2';
+    const settings = context.services.settings!;
+    const setModelPreferences = vi.fn();
+    const generation: { reasoning?: false | { effort?: string } } = {
+      reasoning: false,
+    };
+    const sources: Record<string, unknown> = {};
+    Object.assign(settings, {
+      forScope: () => ({
+        settings: {
+          model: {
+            preferences: {
+              [route]: { reasoning: { enabled: false, effort: 'low' } },
+            },
+          },
+        },
+      }),
+      merged: { model: { preferences: {} } },
+      system: {
+        settings: {
+          model: {
+            preferences: { [route]: { reasoning: { effort: 'low' } } },
+          },
+        },
+      },
+    });
+    Object.assign(context.services.config!, {
+      getContentGeneratorConfig: () => generation,
+      getContentGeneratorConfigSources: () => sources,
+      getModelsConfig: () => ({
+        getGenerationConfig: () => generation,
+        getGenerationConfigSources: () => sources,
+      }),
+      getReasoningEffort: () =>
+        generation.reasoning ? generation.reasoning.effort : undefined,
+      getModelPreferenceKey: () => route,
+      setModelPreferences,
+    });
+
+    const res = await effortCommand.action!(context, 'high');
+
+    expect(setValue).not.toHaveBeenCalled();
+    expect(setModelPreferences).not.toHaveBeenCalled();
+    expect(context.services.config!.getReasoningEffort()).toBe('high');
+    expect((res as { content: string }).content).toContain(
+      'policy prevents saving it',
+    );
+  });
+
+  it('clears a prior disabled reasoning flag when persisting an effort tier', async () => {
+    const route = 'openai/model.v2';
+    const settings = context.services.settings!;
+    const setModelPreferences = vi.fn();
+    Object.assign(settings, {
+      forScope: () => ({
+        settings: {
+          model: {
+            preferences: {
+              [route]: { reasoning: { enabled: false, effort: 'low' } },
+            },
+          },
+        },
+      }),
+      merged: {
+        model: { preferences: { [route]: { reasoning: { effort: 'high' } } } },
+      },
+    });
+    Object.assign(context.services.config!, {
+      getModelPreferenceKey: () => route,
+      setModelPreferences,
+    });
+
+    await effortCommand.action!(context, 'high');
+
+    expect(setValue).toHaveBeenCalledWith(
+      expect.anything(),
+      ['model', 'preferences', route, 'reasoning', 'effort'],
+      'high',
+      undefined,
+      { throwOnWriteFailure: true },
+    );
+    expect(setValue).toHaveBeenCalledWith(
+      expect.anything(),
+      ['model', 'preferences', route, 'reasoning', 'enabled'],
+      undefined,
+      undefined,
+      { throwOnWriteFailure: true },
+    );
+    expect(setModelPreferences).toHaveBeenCalled();
+  });
+
   it('keeps a valid tier session-local when persistence is disabled', async () => {
     const res = await effortCommand.action!(
       {

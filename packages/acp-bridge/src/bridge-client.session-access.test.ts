@@ -30,7 +30,7 @@ it('resolves session access only for an owned, non-channel caller', async () => 
 
   const scope = { root: '/other', generation: 'v1' };
   const resolve = vi.fn().mockReturnValue(scope);
-  args[36] = resolve;
+  args[37] = resolve;
   const client = new BridgeClient(...args);
   await expect(client.extMethod(method, params)).resolves.toEqual(scope);
   expect(resolve).toHaveBeenCalledWith('/workspace', '/other/docs');

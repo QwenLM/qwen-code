@@ -18,7 +18,8 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
 import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import type { AutofixPrContextValue } from '../autofixPr/AutofixPrContext';
-import { prMessages } from './pr-messages';
+import type { WebShellLanguage } from '../../i18n-language';
+import { prActionTemplateStarter, prMessages } from './pr-messages';
 import { resetPrSuggestionDismissForTests } from './pr-suggestion-dismiss';
 import { PrSuggestionBar, type PrSuggestionBarAction } from './PrSuggestionBar';
 import { useStatusTail } from './StatusTail';
@@ -164,6 +165,7 @@ function TailHarness({
   portalRoot,
   watch = null,
   templates,
+  promptLanguage,
   onFill = () => true,
   onSaveTemplate,
 }: {
@@ -171,7 +173,8 @@ function TailHarness({
   portalRoot: HTMLElement;
   watch?: AutofixPrContextValue | null;
   templates?: Record<string, string>;
-  onFill?: (prompt: string) => boolean;
+  promptLanguage?: WebShellLanguage;
+  onFill?: (prompt: string) => boolean | Promise<boolean>;
   onSaveTemplate?: (key: string, value: string) => Promise<void>;
 }) {
   const { prBar } = useStatusTail({
@@ -207,6 +210,7 @@ function TailHarness({
       submit: vi.fn(() => true),
       clear: vi.fn(),
       onSaveTemplate,
+      ...(promptLanguage ? { promptLanguage } : {}),
     },
   });
   return (
@@ -404,6 +408,99 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
     }
     expect(media.listenerCount()).toBe(0);
   });
+  it('keeps the folded Analyze action reachable through the menu trigger while a conflict fix is resolving on narrow viewports', () => {
+    const media = mockNarrowViewport(true);
+    const stage = mountStage();
+    const onFill = vi.fn(() => true);
+    const actions: PrSuggestionBarAction[] = (
+      ['conflict', 'analyze', 'deep'] as const
+    ).map((kind) => ({
+      kind,
+      label: text.labels[kind],
+      shortLabel: text.shortLabels[kind],
+      prompt: `PROMPT:${kind}`,
+      ...(kind === 'conflict' ? { templateKey: 'default' } : {}),
+    }));
+    try {
+      stage.render(
+        <WebShellPortalRootContext.Provider value={stage.portalRoot}>
+          <PrSuggestionBar
+            prNumber={71}
+            reasonSummary="Conflict"
+            stale={false}
+            text={text}
+            resolvingConflict
+            actions={actions}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />
+        </WebShellPortalRootContext.Provider>,
+      );
+      expect(
+        stage.host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-action="conflict"]',
+        )!.disabled,
+      ).toBe(true);
+      const more = stage.host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-more]',
+      )!;
+      expect(more).not.toBeNull();
+      expect(more.disabled).toBe(false);
+      openDropdown(stage.host);
+      const analyzeItem = stage.portalRoot.querySelector<HTMLElement>(
+        '[data-web-shell-pr-suggestion-menu-action="analyze"]',
+      )!;
+      expect(analyzeItem).not.toBeNull();
+      expect(analyzeItem.getAttribute('aria-disabled')).not.toBe('true');
+      expect(
+        stage.portalRoot
+          .querySelector<HTMLElement>(
+            '[data-web-shell-pr-suggestion-menu-action="deep"]',
+          )!
+          .getAttribute('aria-disabled'),
+      ).toBe('true');
+      expect(
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .getAttribute('aria-disabled'),
+      ).toBe('true');
+    } finally {
+      stage.cleanup();
+    }
+    expect(media.listenerCount()).toBe(0);
+  });
+  it('prefills the template editor starter in the model prompt language', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          promptLanguage="zh-CN"
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      const textarea = stage.portalRoot.querySelector<HTMLTextAreaElement>(
+        '[data-web-shell-pr-suggestion-edit-input]',
+      )!;
+      expect(textarea.value).toBe(
+        prActionTemplateStarter(prMessages['zh-CN'], 'ci'),
+      );
+      expect(textarea.value).not.toBe(
+        prActionTemplateStarter(prMessages.en, 'ci'),
+      );
+    } finally {
+      stage.cleanup();
+    }
+  });
+
   it('opens prompt editor from dropdown, surfaces blocked-fill errors, saves default templates with concurrency guard', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(NOW_ISO));
@@ -493,6 +590,214 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       stage.cleanup();
     }
   });
+  it('keeps the prompt editor open while an async fill is pending and reports failure', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    let resolveFill!: (filled: boolean) => void;
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFill = resolve;
+        }),
+    );
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          templates={{ default: 'Default prompt' }}
+          onFill={onFill}
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      const fillOnceButton = stage.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-fill-once]',
+      )!;
+      act(() => {
+        fillOnceButton.click();
+        fillOnceButton.click();
+      });
+      expect(onFill).toHaveBeenCalledOnce();
+      const input = stage.portalRoot.querySelector<HTMLTextAreaElement>(
+        '[data-web-shell-pr-suggestion-edit-input]',
+      );
+      expect(input).not.toBeNull();
+      expect(input?.readOnly).toBe(true);
+      expect(fillOnceButton.disabled).toBe(true);
+
+      await act(async () => {
+        resolveFill(false);
+        await Promise.resolve();
+      });
+      const reopenedInput = stage.portalRoot.querySelector<HTMLTextAreaElement>(
+        '[data-web-shell-pr-suggestion-edit-input]',
+      );
+      expect(reopenedInput).not.toBeNull();
+      expect(reopenedInput?.readOnly).toBe(false);
+      expect(
+        stage.portalRoot.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-fill-once]',
+        )?.disabled,
+      ).toBe(false);
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-save-error]',
+        )?.textContent,
+      ).toBe(text.bar.fillBlocked);
+    } finally {
+      stage.cleanup();
+    }
+  });
+
+  it('keeps a reopened editor open when a late async fill resolves', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    let resolveFill!: (filled: boolean) => void;
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFill = resolve;
+        }),
+    );
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          templates={{ default: 'Default prompt' }}
+          onFill={onFill}
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-fill-once]',
+          )!
+          .click(),
+      );
+      expect(onFill).toHaveBeenCalledOnce();
+      act(() => {
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+          .click();
+      });
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        ),
+      ).toBeNull();
+
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      expect(
+        stage.portalRoot.querySelector<HTMLTextAreaElement>(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        )?.readOnly,
+      ).toBe(true);
+
+      await act(async () => {
+        resolveFill(true);
+        await Promise.resolve();
+      });
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        ),
+      ).not.toBeNull();
+      expect(onFill).toHaveBeenCalledOnce();
+    } finally {
+      stage.cleanup();
+    }
+  });
+
+  it('keeps save-and-fill locked while its async fill is pending', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    let resolveFill!: (filled: boolean) => void;
+    const onSaveTemplate = vi.fn(async () => {});
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFill = resolve;
+        }),
+    );
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          templates={{ default: 'Default prompt' }}
+          onFill={onFill}
+          onSaveTemplate={onSaveTemplate}
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-save-template]',
+          )!
+          .click(),
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onSaveTemplate).toHaveBeenCalledOnce();
+      expect(onFill).toHaveBeenCalledOnce();
+      expect(
+        stage.portalRoot.querySelector<HTMLTextAreaElement>(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        )?.readOnly,
+      ).toBe(true);
+      expect(
+        stage.portalRoot.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-save-template]',
+        )?.disabled,
+      ).toBe(true);
+      expect(
+        stage.portalRoot.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-fill-once]',
+        )?.disabled,
+      ).toBe(true);
+
+      await act(async () => {
+        resolveFill(true);
+        await Promise.resolve();
+      });
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        ),
+      ).toBeNull();
+    } finally {
+      stage.cleanup();
+    }
+  });
+
   it('keeps raw template placeholders when saving an unedited preview and renders them for fill', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(NOW_ISO));

@@ -310,6 +310,76 @@ export const DAEMON_UI_CONFORMANCE_FIXTURES: readonly DaemonUiConformanceFixture
       expectedContains: ['Run npm test', 'npm test', 'completed'],
     },
     {
+      name: 'tool-lifecycle-name-only',
+      description:
+        'Metadata-only _meta.toolLifecycle frames never create cards on their own, and seed the tool name for a later status-bearing update.',
+      envelopes: [
+        {
+          id: 1,
+          v: 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'orphan-lc',
+              _meta: {
+                toolLifecycle: {
+                  v: 1,
+                  kind: 'tool',
+                  sessionId: 's',
+                  executionId: 'exec-orphan',
+                  callId: 'orphan-lc',
+                  toolName: 'ghost_tool',
+                  phase: 'started',
+                  executionStatus: 'running',
+                  startedAt: 100,
+                },
+              },
+            },
+          },
+        },
+        {
+          id: 2,
+          v: 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'lc-1',
+              _meta: {
+                toolLifecycle: {
+                  v: 1,
+                  kind: 'tool',
+                  sessionId: 's',
+                  executionId: 'exec-lc-1',
+                  callId: 'lc-1',
+                  toolName: 'read_file',
+                  phase: 'started',
+                  executionStatus: 'running',
+                  startedAt: 110,
+                },
+              },
+            },
+          },
+        },
+        {
+          id: 3,
+          v: 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'lc-1',
+              status: 'completed',
+              rawInput: { file_path: '/work/README.md' },
+            },
+          },
+        },
+      ],
+      expectedContains: ['read_file', '/work/README.md', 'completed'],
+      expectedAbsent: ['ghost_tool', 'undefined'],
+    },
+    {
       name: 'file-edit-diff',
       description:
         'File edit tool produces file_diff preview surfaceable as unified diff.',
