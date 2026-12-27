@@ -422,7 +422,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
                                 "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com"))));
             } catch (RuntimeException failure) {
                 // Local identity probing is best-effort: non-git or non-GitHub directories keep live semantics.
-                if (!probed.get()) {
+                if (!probed.get() && !Thread.currentThread().isInterrupted()) {
                     return GitHubListResult.live(live.get(), limit);
                 }
                 throw failure;
