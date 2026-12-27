@@ -20,11 +20,14 @@ export const mockSettings = {
 
 /** Minimal Config mock shaped like the other failure tests in this file. */
 export function makeSwapSlotConfig(llmClient: SwapSlotClient) {
+  let currentSessionId = 'old-session-id';
   return {
-    getSessionId: () => 'old-session-id',
+    getSessionId: () => currentSessionId,
     getTargetDir: () => '/tmp',
     getLlmClient: () => llmClient,
-    startNewSession: vi.fn(),
+    startNewSession: vi.fn((sessionId: string) => {
+      currentSessionId = sessionId;
+    }),
     dropSessionWatchTasks: vi.fn(),
     getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
     getBackgroundTaskRegistry: () => ({

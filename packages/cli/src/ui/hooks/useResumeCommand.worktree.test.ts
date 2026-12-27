@@ -144,7 +144,10 @@ describe('useResumeCommand worktree context', () => {
       { type: MessageType.INFO, text: contextMessage },
       expect.any(Number),
     );
-    expect(onResumeWorktreeContext).toHaveBeenLastCalledWith(contextMessage);
+    expect(onResumeWorktreeContext).toHaveBeenLastCalledWith(
+      contextMessage,
+      'session-1',
+    );
   });
 
   it('surfaces a worktree restore refusal as a WARNING item on in-app /resume', async () => {
@@ -177,7 +180,7 @@ describe('useResumeCommand worktree context', () => {
       }),
       expect.any(Number),
     );
-    expect(onResumeWorktreeContext).toHaveBeenCalledWith(null);
+    expect(onResumeWorktreeContext).toHaveBeenCalledWith(null, 'session-1');
   });
 
   it('leaves the reminder unarmed when the resumed session has no live worktree', async () => {
@@ -204,7 +207,7 @@ describe('useResumeCommand worktree context', () => {
       }),
       expect.any(Number),
     );
-    expect(onResumeWorktreeContext).toHaveBeenCalledWith(null);
+    expect(onResumeWorktreeContext).toHaveBeenCalledWith(null, 'session-1');
   });
 
   it('skips the restore when a shell execution sandbox is configured', async () => {
@@ -220,6 +223,54 @@ describe('useResumeCommand worktree context', () => {
     });
 
     expect(worktreeMocks.restoreWorktreeContext).not.toHaveBeenCalled();
-    expect(onResumeWorktreeContext).toHaveBeenCalledWith(null);
+    expect(onResumeWorktreeContext).toHaveBeenCalledWith(null, 'session-1');
+  });
+
+  it('drops a restore result when the session switches during the await', async () => {
+    const configMessage =
+      '[Resumed] Active worktree: "feat-x" at /repo/.qwen/worktrees/feat-x ' +
+      '(branch: worktree-feat-x). Continue using this path for all file operations.';
+    let finishRestore:
+      | ((value: { contextMessage: string; session: null }) => void)
+      | undefined;
+    let warnDuringRestore: ((error: unknown) => void) | undefined;
+    worktreeMocks.restoreWorktreeContext.mockImplementation(
+      (_sidecarPath: string, onWarn?: (error: unknown) => void) =>
+        new Promise((resolve) => {
+          warnDuringRestore = onWarn;
+          finishRestore = resolve;
+        }),
+    );
+    const addItem = vi.fn();
+    const onResumeWorktreeContext = vi.fn();
+    const config = makeSwapSlotConfig(makeSwapSlotClient());
+    const { result } = renderResume(config, addItem, onResumeWorktreeContext);
+    const resumePromise = result.current.handleResume('session-1');
+    await vi.waitFor(() => expect(finishRestore).toBeDefined());
+
+    vi.spyOn(config, 'getSessionId').mockReturnValue('session-cleared');
+    warnDuringRestore?.(
+      new WorktreeRestoreRefusedError(
+        'Worktree marker owner other-session does not match session session-1; refusing restore and preserving sidecar.',
+      ),
+    );
+    finishRestore?.({
+      contextMessage: configMessage,
+      session: null,
+    });
+    await act(async () => {
+      await resumePromise;
+    });
+
+    expect(addItem).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: MessageType.INFO }),
+      expect.any(Number),
+    );
+    expect(addItem).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: MessageType.WARNING }),
+      expect.any(Number),
+    );
+    expect(onResumeWorktreeContext).toHaveBeenCalledTimes(1);
+    expect(onResumeWorktreeContext).toHaveBeenCalledWith(null, 'session-1');
   });
 });

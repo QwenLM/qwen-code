@@ -30,10 +30,7 @@ import {
 import type { LoadedSettings } from '../../config/settings.js';
 import { waitForGoalRuntime } from '../utils/goal-runtime.js';
 import { flushRunUsageOnSessionSwap } from '../../utils/usage-persistence.js';
-import {
-  restoreWorktreeContext,
-  WorktreeRestoreRefusedError,
-} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import { restoreResumedWorktreeContext } from '../utils/resume-worktree-context.js';
 
 export interface UseResumeCommandOptions {
   config: Config | null;
@@ -54,12 +51,16 @@ export interface UseResumeCommandOptions {
   clearPendingState?: () => void;
   setSessionName?: (name: string | null) => void;
   /**
-   * Called after a successful in-app `/resume` with the restored worktree
-   * context message (or null when the resumed session has no live worktree).
+   * Called once with `null` at the start of a committed in-app `/resume` to
+   * clear the previous reminder, then again with the restored worktree
+   * context message and resumed session id when a live worktree exists.
    * AppContainer arms its one-shot `[Resumed] Active worktree` reminder from
    * this; without it the resumed model never sees the reminder.
    */
-  onResumeWorktreeContext?: (contextMessage: string | null) => void;
+  onResumeWorktreeContext?: (
+    contextMessage: string | null,
+    sessionId: string,
+  ) => void;
   remount?: () => void;
 }
 
@@ -293,42 +294,18 @@ export function useResumeCommand(
         }
 
         // Restore the resumed session's worktree context, mirroring the
-        // startup --resume path in AppContainer (#22026). Without this, an
-        // in-app /resume into a session whose worktree is still alive leaves
-        // the model without the one-shot `[Resumed] Active worktree` reminder
-        // and the transcript without its INFO notice. A previous session's
+        // startup --resume path in AppContainer (#22026). A previous session's
         // reminder no longer applies once the swap has committed.
-        onResumeWorktreeContext?.(null);
-        if (!config.getShellExecutionSandbox?.()) {
-          try {
-            const restored = await restoreWorktreeContext(
-              sessionService.getWorktreeSessionPath(sessionId),
-              (err) => {
-                if (err instanceof WorktreeRestoreRefusedError) {
-                  addItem(
-                    { type: MessageType.WARNING, text: err.message },
-                    Date.now(),
-                  );
-                  return;
-                }
-                // eslint-disable-next-line no-console
-                console.debug('worktree session restore warning:', err);
-              },
-              sessionId,
-              config.getWorktreeRoot?.(),
-            );
-            if (restored.contextMessage) {
-              addItem(
-                { type: MessageType.INFO, text: restored.contextMessage },
-                Date.now(),
-              );
-              onResumeWorktreeContext?.(restored.contextMessage);
-            }
-          } catch (error) {
-            // Best-effort: failures here only affect UI hint visibility,
-            // not the resumed conversation itself.
-            // eslint-disable-next-line no-console
-            console.debug('worktree session restore failed:', error);
+        if (config.getSessionId() === sessionId) {
+          onResumeWorktreeContext?.(null, sessionId);
+          const restoredMessage = await restoreResumedWorktreeContext(
+            config,
+            sessionService,
+            sessionId,
+            { addItem },
+          );
+          if (restoredMessage) {
+            onResumeWorktreeContext?.(restoredMessage, sessionId);
           }
         }
 

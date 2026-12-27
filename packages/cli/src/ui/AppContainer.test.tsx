@@ -58,13 +58,20 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
     // tests can pin the startup notice's only real source (and its catch
     // fallback) instead of hitting a nonexistent hashed path.
     readCronTasks: readCronTasksMock,
-    // Control the resume-time worktree restore so tests can pin how the
-    // container surfaces its outcomes without a real sidecar on disk.
-    restoreWorktreeContext: restoreWorktreeContextMock,
     generatePromptSuggestion: generatePromptSuggestionMock,
     startSpeculation: startSpeculationMock,
   };
 });
+
+vi.mock(
+  '@qwen-code/qwen-code-core/services/worktreeSessionService.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/worktreeSessionService.js')
+    >()),
+    restoreWorktreeContext: restoreWorktreeContextMock,
+  }),
+);
 
 vi.mock('./utils/windowTitle.js', async (importOriginal) => {
   const actual =
