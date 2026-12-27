@@ -45,8 +45,15 @@ first in `executor.args`. The interpreter may be outside `PATH`. If the
 installation has no interpreter, ask for an absolute interpreter path.
 Check the full npm or pnpm wrapper before resolving its target. A launcher
 larger than 64 KiB is rejected before reading it. Older cmd-shim wrappers can
-start their local environment in the fallback branch. Extra commands,
-environment assignments and flags cannot be silently discarded. A recognized
+start their local environment in the fallback branch. npm 12 updates
+`PATHEXT` on the invocation line. Earlier npm versions do so in the fallback
+branch. Accept one update in the position the generator uses.
+
+An isolated pnpm installation can prepend absolute module directories to
+`NODE_PATH`. Require both branches of its generated block to specify the same
+directories. Prepend them only in the sanitized child environment. Preserve
+the inherited value once, regardless of key casing. Reject extra commands,
+unknown environment assignments and flags. A recognized
 Node launcher may target an extensionless script. Report a missing target by
 path.
 
@@ -56,9 +63,11 @@ The adapter owns the stdio pipes directly. The existing process registry
 tracks the live root and uses Windows `taskkill /T /F` to terminate its tree
 during disposal. The external ACP executor uses asynchronous termination.
 If the root exits before cleanup starts, the executor reports an unverified
-tree through an error event. Ordinary channels and managed workers can still
-release their resources after an unexpected exit. Synchronous shutdown skips
-an exited PID even when asynchronous cleanup is still pending.
+tree through an error event. Disposal closes the host's output pipes even if
+a surviving descendant inherited their write ends. Ordinary channels and
+managed workers can still release their resources after an unexpected exit.
+Callers that use synchronous shutdown skip an exited PID even when asynchronous
+cleanup is still pending.
 A failed spawn owns no tree. A detached descendant can outlive its root.
 Keep the adapter alive while it owns children.
 

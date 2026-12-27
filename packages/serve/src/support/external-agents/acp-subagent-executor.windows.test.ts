@@ -4,16 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
   legacyNpmLauncher,
   npm6Launcher,
+  npm12Launcher,
   npmLauncher,
   pnpmLauncher,
+  projectPnpmLauncher,
 } from './__tests__/windows-launchers.js';
 import { acpExternalAgentExecutor } from './acp-subagent-executor.js';
 import { resolveWindowsAcpCommand } from './windows-acp-command.js';
@@ -50,6 +54,7 @@ vi.mock(
 
 const cwd = 'D:\\work tree';
 const bin = 'C:\\agent bin';
+const modules = 'C:\\agent bin\\node_modules;C:\\project\\.pnpm\\node_modules';
 const args = ['', 'two words', 'a"b', '50%', '& | < >', '尾部\\'];
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 
@@ -106,6 +111,34 @@ describe('Windows ACP spawn', () => {
       args,
       expect.objectContaining({ cwd, detached: true }),
     );
+  });
+
+  it('closes inherited output pipes when the root exits during startup', async () => {
+    files.set('c:\\agent bin\\agent.exe', '');
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+    });
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      queueMicrotask(() => {
+        child.emit('spawn');
+        // A descendant still has both write ends. No EOF or close event.
+        child.emit('exit', 0, null);
+      });
+      return child as unknown as ChildProcess;
+    });
+    try {
+      await expect(create('agent.exe')).rejects.toThrow(
+        'external agent "adapter" exited',
+      );
+      expect(child.stdout.destroyed).toBe(true);
+      expect(child.stderr.destroyed).toBe(true);
+    } finally {
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }
   });
 
   it('passes a single absolute executable path and literal arguments', async () => {
@@ -220,6 +253,49 @@ describe('Windows ACP spawn', () => {
       argv: [bin + '\\node_modules\\adapter\\index.js', ...args],
     });
   });
+
+  it.each(['agent', bin + '\\agent.cmd'])(
+    'accepts the npm 12 invocation-line PATHEXT update for %s',
+    async (command) => {
+      files.set(
+        'c:\\agent bin\\agent.cmd',
+        npm12Launcher('..\\adapter\\cli.js'),
+      );
+      files.set('c:\\adapter\\cli.js', '');
+      expect(await windowsSpawn(command)).toEqual({
+        file: 'C:\\Qwen Code\\node.exe',
+        argv: ['C:\\adapter\\cli.js', ...args],
+      });
+    },
+  );
+
+  it.each([
+    ['agent', undefined],
+    [bin + '\\agent.cmd', 'D:\\existing;D:\\other modules'],
+  ] as const)(
+    'prepends the pnpm project paths only for the child of %s',
+    async (command, inherited) => {
+      vi.stubEnv('NODE_PATH', undefined);
+      vi.stubEnv('Node_Path', inherited);
+      files.set(
+        'c:\\agent bin\\agent.cmd',
+        projectPnpmLauncher('..\\adapter\\cli.mjs', modules),
+      );
+      files.set('c:\\adapter\\cli.mjs', '');
+      expect(await windowsSpawn(command)).toEqual({
+        file: 'C:\\Qwen Code\\node.exe',
+        argv: ['C:\\adapter\\cli.mjs', ...args],
+      });
+      const child = vi.mocked(spawn).mock.calls[0]![2]!.env!;
+      expect(
+        Object.keys(child).filter((key) => key.toUpperCase() === 'NODE_PATH'),
+      ).toEqual(['NODE_PATH']);
+      expect(child['NODE_PATH']).toBe(
+        inherited ? modules + ';' + inherited : modules,
+      );
+      expect(process.env['Node_Path']).toBe(inherited);
+    },
+  );
 
   it('accepts cmd-shim launchers with SETLOCAL inside the fallback branch', async () => {
     files.set(
@@ -370,6 +446,20 @@ describe('Windows ACP spawn', () => {
   });
 
   it.each([
+    npm12Launcher('script.js').replace('set PATHEXT=', 'set OTHER='),
+    npmLauncher('script.js').replace(
+      '"%_prog%"',
+      'set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"',
+    ),
+    npm12Launcher('script.js').replace('"%_prog%"', 'echo X & "%_prog%"'),
+    projectPnpmLauncher('script.js', modules).replace(modules, 'D:\\different'),
+    projectPnpmLauncher('script.js', modules).replace(';%NODE_PATH%', ''),
+    projectPnpmLauncher('script.js', modules).replace(
+      '@IF EXIST',
+      'exit /b\r\n@IF EXIST',
+    ),
+    projectPnpmLauncher('script.js', 'D:\\%OTHER%\\node_modules'),
+    projectPnpmLauncher('script.js', '.\\relative'),
     npm6Launcher('script.js').replace('ENDLOCAL', 'echo X\r\nENDLOCAL'),
     npm6Launcher('script.js').replace('"%_prog%"', '"%_prog%" --inspect'),
     npmLauncher('script.js').replace(

@@ -30,6 +30,13 @@ export function npmLauncher(entry: string): string {
   ].join('\r\n');
 }
 
+// cmd-shim 9 (npm 12) moves PATHEXT to the invocation line.
+export function npm12Launcher(entry: string): string {
+  return npmLauncher(entry)
+    .replace('  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n', '')
+    .replace('"%_prog%"', 'set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"');
+}
+
 // Older cmd-shim starts the local environment inside the fallback branch.
 export function legacyNpmLauncher(entry: string): string {
   return [
@@ -79,4 +86,19 @@ export function pnpmLauncher(entry: string): string {
     ')',
     '',
   ].join('\r\n');
+}
+
+// An isolated pnpm install can prepend the project's hoisted module paths.
+export function projectPnpmLauncher(entry: string, paths: string): string {
+  return pnpmLauncher(entry).replace(
+    '@SETLOCAL',
+    [
+      '@SETLOCAL',
+      '@IF NOT DEFINED NODE_PATH (',
+      '  @SET "NODE_PATH=' + paths + '"',
+      ') ELSE (',
+      '  @SET "NODE_PATH=' + paths + ';%NODE_PATH%"',
+      ')',
+    ].join('\r\n'),
+  );
 }

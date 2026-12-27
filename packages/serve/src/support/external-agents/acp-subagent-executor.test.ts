@@ -19,7 +19,12 @@ import {
 } from '@qwen-code/qwen-code-core/subagentRuntime';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { ProcessTreeUnverifiedError } from '@qwen-code/acp-bridge/processRegistry';
-import { npmLauncher, pnpmLauncher } from './__tests__/windows-launchers.js';
+import {
+  npmLauncher,
+  npm12Launcher,
+  pnpmLauncher,
+  projectPnpmLauncher,
+} from './__tests__/windows-launchers.js';
 import { InputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import {
   acpExternalAgentExecutor,
@@ -88,7 +93,7 @@ connection = new AgentSideConnection(() => ({
       return {stopReason:'end_turn'};
     }
     if (scenario === 'launcher') {
-      const report = {pid: process.pid, args: process.argv.slice(2, -1), token: process.env.QWEN_SERVER_TOKEN ?? null};
+      const report = {pid: process.pid, args: process.argv.slice(2, -1), token: process.env.QWEN_SERVER_TOKEN ?? null, nodePath: process.env.NODE_PATH};
       await send({sessionUpdate:'agent_message_chunk',content:{type:'text',text:JSON.stringify(report)}});
       return {stopReason:'end_turn'};
     }
@@ -1166,12 +1171,17 @@ describe('real ACP subprocess', () => {
   });
   it.runIf(process.platform === 'win32').each([
     ['npm', npmLauncher, 'peer'],
+    ['npm 12', npm12Launcher, 'peer.js'],
     ['pnpm', pnpmLauncher, 'peer.mjs'],
+    ['pnpm project', projectPnpmLauncher, 'peer.mjs'],
   ] as const)(
     'runs the %s Windows launcher with literal arguments and disposes its peer',
     async (_manager, launcher, entry) => {
       // Keep Node's real module resolution for the ACP SDK.
       const dir = await mkdtemp(join(process.cwd(), '.acp test 代理 '));
+      const inherited = join(dir, 'existing modules');
+      const modules = join(dir, 'node_modules');
+      vi.stubEnv('NODE_PATH', inherited);
       const args = ['', 'two words', 'a"b', '%PATH%', '& | < >', '尾部\\'];
       const options = params();
       vi.stubEnv('QWEN_SERVER_TOKEN', 'must-not-leak');
@@ -1181,15 +1191,28 @@ describe('real ACP subprocess', () => {
         options.spec.command = join(dir, 'agent.cmd');
         options.spec.args = [...args, 'launcher'];
         await writeFile(join(dir, entry), '#!/usr/bin/env node\n' + fixture);
-        await writeFile(options.spec.command, launcher(entry));
+        await writeFile(options.spec.command, launcher(entry, modules));
         const executor = await create(options);
-        await executor.execute(context());
-        const report = JSON.parse(executor.getFinalText());
-        expect(report).toEqual({ pid: expect.any(Number), args, token: null });
-        expect(report.pid).toBeGreaterThan(0);
-        process.kill(report.pid, 0);
-        await executor.dispose?.();
-        expect(() => process.kill(report.pid, 0)).toThrow();
+        let pid: number;
+        try {
+          await executor.execute(context());
+          const report = JSON.parse(executor.getFinalText());
+          expect(report).toEqual({
+            pid: expect.any(Number),
+            args,
+            token: null,
+            nodePath:
+              launcher === projectPnpmLauncher
+                ? modules + ';' + inherited
+                : inherited,
+          });
+          pid = report.pid;
+          expect(pid).toBeGreaterThan(0);
+          process.kill(pid, 0);
+        } finally {
+          await executor.dispose?.();
+        }
+        expect(() => process.kill(pid, 0)).toThrow();
         expect(error).not.toHaveBeenCalled();
       } finally {
         await rm(dir, { recursive: true, force: true });

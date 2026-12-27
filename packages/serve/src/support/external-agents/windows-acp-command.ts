@@ -75,6 +75,9 @@ EXIT /b
 :start
 ${NPM_NODE}`;
 
+// cmd-shim 9 moved this exact update to the invocation line.
+const NPM12_SETUP = NPM_SETUP.replace('\nSET PATHEXT=%PATHEXT:;.JS;=;%', '');
+
 // cmd-shim 3.0.3 (npm 6) puts its subroutine below the invocation.
 const NPM6_SETUP = `@ECHO off
 ${NPM_NODE}`;
@@ -84,15 +87,26 @@ EXIT /b %errorlevel%
 SET dp0=%~dp0
 EXIT /b`;
 
-function nodeEntryPoint(source: string): string | undefined {
+interface NodeLauncher {
+  entry: string;
+  nodePath?: string;
+}
+
+function nodeLauncher(source: string): NodeLauncher | undefined {
+  if (source.includes('\0')) return undefined;
   const lines = source
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  if (lines.slice(0, -1).join('\n') === NPM_SETUP) {
-    return /^endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & "%_prog%"\s+"%dp0%\\([^"%]+)" %\*$/i.exec(
-      lines.at(-1) ?? '',
-    )?.[1];
+  const setup = lines.slice(0, -1).join('\n');
+  if (setup === NPM_SETUP || setup === NPM12_SETUP) {
+    const invoke =
+      /^endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & (set PATHEXT=%PATHEXT:;\.JS;=;% & )?"%_prog%"\s+"%dp0%\\([^"%]+)" %\*$/i.exec(
+        lines.at(-1) ?? '',
+      );
+    if (!invoke || Boolean(invoke[1]) !== (setup === NPM12_SETUP))
+      return undefined;
+    return { entry: invoke[2] };
   }
 
   const end = lines.indexOf('ENDLOCAL');
@@ -101,13 +115,30 @@ function nodeEntryPoint(source: string): string | undefined {
     lines.slice(0, end - 1).join('\n') === NPM6_SETUP &&
     lines.slice(end).join('\n') === NPM6_END
   ) {
-    return /^"%_prog%"\s+"%dp0%\\([^"%]+)" %\*$/i.exec(lines[end - 1])?.[1];
+    const match = /^"%_prog%"\s+"%dp0%\\([^"%]+)" %\*$/i.exec(lines[end - 1]);
+    return match ? { entry: match[1] } : undefined;
   }
 
   // pnpm puts SETLOCAL first. Older cmd-shim starts it in the fallback
   // branch instead. Allow one exact directive in either position.
-  if (lines[0] === '@SETLOCAL') lines.shift();
-  else if (lines[3] === '@SETLOCAL') lines.splice(3, 1);
+  let nodePath: string | undefined;
+  if (lines[0] === '@SETLOCAL') {
+    lines.shift();
+    if (lines.at(0) === '@IF NOT DEFINED NODE_PATH (') {
+      // pnpm prepends the same absolute module paths in both branches.
+      // Never interpret variable expansions supplied by a launcher.
+      nodePath = /^@SET "NODE_PATH=([^"%\r\n]+)"$/.exec(lines[1] ?? '')?.[1];
+      if (
+        !nodePath ||
+        !nodePath.split(';').every((dir) => win32.isAbsolute(dir)) ||
+        lines[2] !== ') ELSE (' ||
+        lines[3] !== '@SET "NODE_PATH=' + nodePath + ';%NODE_PATH%"' ||
+        lines[4] !== ')'
+      )
+        return undefined;
+      lines.splice(0, 5);
+    }
+  } else if (lines[3] === '@SETLOCAL') lines.splice(3, 1);
   if (lines[3] === '@SET PATHEXT=%PATHEXT:;.JS;=;%') lines.splice(3, 1);
   if (
     lines.length !== 5 ||
@@ -120,14 +151,29 @@ function nodeEntryPoint(source: string): string | undefined {
     lines[1],
   );
   const fallback = /^node\s+(.+)$/i.exec(lines[3]);
-  return local && local[1] === fallback?.[1] ? local[2] : undefined;
+  return local && local[1] === fallback?.[1]
+    ? { entry: local[2], nodePath }
+    : undefined;
+}
+
+function pnpmEnvironment(
+  env: NodeJS.ProcessEnv,
+  prefix: string,
+): NodeJS.ProcessEnv {
+  const inherited = windowsEnv(env, 'NODE_PATH');
+  const child = { ...env };
+  for (const key of Object.keys(child)) {
+    if (key.toUpperCase() === 'NODE_PATH') delete child[key];
+  }
+  child['NODE_PATH'] = inherited ? prefix + ';' + inherited : prefix;
+  return child;
 }
 
 export async function resolveWindowsAcpCommand(
   spec: { command: string; args?: string[] },
   cwd: string,
   env: NodeJS.ProcessEnv,
-): Promise<{ command: string; args?: string[] }> {
+): Promise<{ command: string; args?: string[]; env?: NodeJS.ProcessEnv }> {
   const { command, args } = spec;
   if (/^[a-z]:(?![\\/])/i.test(command)) {
     throw new Error(
@@ -166,7 +212,7 @@ export async function resolveWindowsAcpCommand(
       if (EXECUTABLE.test(file)) return { command: file, args };
 
       // Bound the read even when the first matching .cmd is not a shim.
-      let entry: string | undefined;
+      let launcher: NodeLauncher | undefined;
       if (info.size <= 64 * 1024) {
         let source: string;
         try {
@@ -175,8 +221,9 @@ export async function resolveWindowsAcpCommand(
           if (!explicit && unavailableOnPath(error)) continue;
           throw error;
         }
-        entry = nodeEntryPoint(source);
+        launcher = nodeLauncher(source);
       }
+      const entry = launcher?.entry;
       if (
         entry &&
         !win32.isAbsolute(entry) &&
@@ -192,6 +239,9 @@ export async function resolveWindowsAcpCommand(
         return {
           command: getJsInterpreterCommand(import.meta.url).command,
           args: [script, ...(args ?? [])],
+          ...(launcher?.nodePath
+            ? { env: pnpmEnvironment(env, launcher.nodePath) }
+            : {}),
         };
       }
       throw new Error(

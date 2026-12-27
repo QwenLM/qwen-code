@@ -18,7 +18,9 @@ The built-in `claude-code` and `codex` agents delegate to separately installed n
 
 Both agents run in the foreground by default. Set `run_in_background: true` to receive a background completion notification. They require a trusted workspace and are unavailable in safe mode. Both executors support macOS and Linux, including WSL.
 
-On native Windows, ACP agents such as `claude-code` can use an executable or a standard npm or pnpm Node launcher on `PATH`. For a custom batch wrapper, set `executor.command` to the full interpreter path shown in the error message. If Qwen Code cannot find an interpreter, use the absolute path to your own Node.js executable. Put the adapter's JavaScript entry point first in `executor.args`. Qwen Code passes arguments literally without invoking a shell. Run Codex in WSL on Windows.
+On native Windows, ACP agents such as `claude-code` can use an executable or a standard npm or pnpm Node launcher on `PATH`. Qwen Code passes the script and arguments directly to its JavaScript interpreter without running the batch file. A Bun installation can therefore run the adapter under Bun even if the launcher has a local Node.js executable. For a pnpm project launcher, Qwen Code preserves the generated `NODE_PATH` in the adapter process.
+
+If the adapter requires Node.js or uses a custom batch wrapper, set `executor.command` to the absolute path of your Node.js executable. Put the adapter's JavaScript entry point first in `executor.args`. Run Codex in WSL on Windows.
 
 Claude Code uses the ACP executor and supports continued input while its session is retained. Codex uses an ephemeral app-server thread for a single task and returns the final answer. Codex tasks cannot receive messages or resume; start a new task instead. Native tool progress, token counts, and cost are not reported for Codex. Native sessions cannot be restored after restarting Qwen Code.
 

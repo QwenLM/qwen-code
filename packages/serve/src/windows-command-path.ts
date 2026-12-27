@@ -8,7 +8,7 @@
 // when passing an environment object to a child.
 export function windowsEnv(
   env: NodeJS.ProcessEnv,
-  name: 'PATH' | 'PATHEXT',
+  name: 'PATH' | 'PATHEXT' | 'NODE_PATH',
 ): string | undefined {
   const key = Object.keys(env)
     .sort()

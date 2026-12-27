@@ -174,6 +174,13 @@ describe('checkHookHealth (read-only static)', () => {
       });
       fs.writeFileSync(path.join(bin, `eslint.${suffix}`), '');
       expect(checkHookHealth(config, dir)).toEqual({ status: 'ok' });
+      // The hook runner only recognizes quotes at the start of an entry.
+      expect(
+        checkHookHealth(config, dir, 'missing; "tools;bin"'),
+      ).toMatchObject({
+        status: 'broken',
+        code: 'missing_executable',
+      });
     },
   );
 

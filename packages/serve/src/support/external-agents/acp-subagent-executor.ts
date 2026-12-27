@@ -320,6 +320,7 @@ class AcpSubagentExecutor implements SubagentExecutor {
     private readonly params: ExternalAgentExecutorParams,
     private readonly child: TrackedChildProcess,
     private readonly emitter: AgentEventEmitter,
+    private readonly closeOutputPipes?: () => void,
   ) {
     this.coreView = {
       getEventEmitter: () => emitter,
@@ -355,16 +356,17 @@ class AcpSubagentExecutor implements SubagentExecutor {
     }
     const cwd = params.runtimeContext.getTargetDir();
     const env = sanitizeChildEnv(process.env);
-    const { command, args } =
+    const windowsCommand =
       process.platform === 'win32'
         ? await resolveWindowsAcpCommand(params.spec, cwd, env)
-        : params.spec;
+        : undefined;
+    const { command, args } = windowsCommand ?? params.spec;
     const child = spawn(command, args ?? [], {
       cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
       windowsHide: true,
-      env,
+      env: windowsCommand?.env ?? env,
     });
     const tracked = new ProcessRegistry().reserve().attach(child, {
       ownsProcessTree: true,
@@ -374,6 +376,13 @@ class AcpSubagentExecutor implements SubagentExecutor {
       params,
       tracked,
       params.eventEmitter ?? new AgentEventEmitter(),
+      windowsCommand
+        ? () => {
+            // A descendant can inherit the write ends after the root exits.
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+          }
+        : undefined,
     );
     child.on('error', (error) => executor.fail(error));
     child.stdin!.on('error', (error) => executor.fail(error));
@@ -858,7 +867,9 @@ class AcpSubagentExecutor implements SubagentExecutor {
   dispose(): Promise<void> {
     this.disposed = true;
     this.fail(new Error('External ACP agent disposed'));
-    return (this.disposePromise ??= this.terminate());
+    return (this.disposePromise ??= this.terminate().finally(
+      this.closeOutputPipes,
+    ));
   }
 
   private async terminate(): Promise<void> {
