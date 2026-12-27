@@ -219,9 +219,16 @@ export function InboxLearningPanel({
   const savedSettings = view.unavailableModels
     ? { ...view.settings, ...view.unavailableModels }
     : view.settings;
-  const confirmationBlocked = Boolean(
-    view.unavailableModels && view.unavailableModels.mode !== 'off',
-  );
+  const savedMode = view.unavailableModels?.mode ?? view.settings.mode;
+  const availableModels = new Set(view.modelServiceIds);
+  const policyWriteBlocked =
+    savedMode !== 'off' &&
+    (Boolean(view.unavailableModels) ||
+      (view.settings.modelPools ?? []).some((pool) =>
+        pool.members.some(
+          (member) => !availableModels.has(member.modelServiceId),
+        ),
+      ));
 
   const [workspaceFilter, setWorkspaceFilter] = useState('');
   const [proposalStatus, setProposalStatus] = useState<
@@ -866,7 +873,7 @@ export function InboxLearningPanel({
                       size="sm"
                       disabled={
                         busy ||
-                        confirmationBlocked ||
+                        policyWriteBlocked ||
                         !editedPolicy.name.trim() ||
                         (editedPolicy.enabled &&
                           editedPolicy.allowedActions.length === 0)
@@ -1020,7 +1027,8 @@ export function InboxLearningPanel({
                       size="sm"
                       disabled={
                         busy ||
-                        confirmationBlocked ||
+                        (proposal.kind !== 'experience_candidate' &&
+                          policyWriteBlocked) ||
                         (!detailedReplay?.id && !proposal.replaySummary.id)
                       }
                       onClick={() =>
@@ -1173,7 +1181,7 @@ export function InboxLearningPanel({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={busy}
+                    disabled={busy || policyWriteBlocked}
                     onClick={() =>
                       void runAction(
                         async (signal) => {

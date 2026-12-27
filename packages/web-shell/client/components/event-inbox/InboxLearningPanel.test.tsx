@@ -1575,6 +1575,142 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       expect.any(AbortSignal),
     );
     expect(inboxLearning.decideInboxProposal).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Proposal status'), {
+      target: { value: 'accepted' },
+    });
+    const acceptedCard = await screen.findByTestId(
+      'inbox-proposal-card-prop-2',
+    );
+    expect(
+      (
+        within(acceptedCard).getByRole('button', {
+          name: 'Rollback',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+  it('keeps experience candidate acceptance available during a temporary stop', async () => {
+    const candidate: DaemonInboxPolicyProposal = {
+      ...pendingProposal,
+      id: 'prop-exp',
+      kind: 'experience_candidate',
+      targetPolicyId: undefined,
+      draftPolicy: undefined,
+      previousPolicy: null,
+      draftExperience: {
+        workspaceId: 'alpha',
+        eventKinds: ['pr_attention'],
+        prSignals: ['failingCi'],
+        title: 'Verify base branch',
+        guidance: 'Check the PR base branch first.',
+        evidenceEpisodeIds: ['ep-1'],
+        status: 'active',
+      },
+    };
+    const { client, inboxLearning } = createMockClient({
+      listInboxProposals: vi.fn().mockResolvedValue({ items: [candidate] }),
+      decideInboxProposal: vi.fn().mockResolvedValue({
+        proposal: { ...candidate, status: 'accepted' },
+      }),
+    });
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      revision: 4,
+      settings: {
+        ...baseView.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+      unavailableModels: { mode: 'assist', modelServiceId: 'model1' },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-exp');
+    const accept = within(card).getByRole('button', {
+      name: 'Accept',
+    }) as HTMLButtonElement;
+    expect(accept.disabled).toBe(false);
+    fireEvent.click(accept);
+    await waitFor(() => {
+      expect(inboxLearning.decideInboxProposal).toHaveBeenCalledWith(
+        'prop-exp',
+        expect.objectContaining({
+          choice: 'accept',
+          expectedReplayId: sampleReplay.id,
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+  });
+  it('blocks policy writes when a saved pool member is unavailable outside off mode', async () => {
+    const { client } = createMockClient();
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      settings: {
+        ...baseView.settings,
+        modelPools: [
+          {
+            id: 'pool-a',
+            name: 'Pool A',
+            purpose: 'maintenance',
+            costTier: 'flash',
+            members: [
+              {
+                modelServiceId: 'model1',
+                reasoningEffort: 'high',
+                enabled: true,
+              },
+              {
+                modelServiceId: 'removed',
+                reasoningEffort: 'low',
+                enabled: false,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    expect(
+      (
+        within(card).getByRole('button', {
+          name: 'Accept',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    fireEvent.change(screen.getByLabelText('Proposal status'), {
+      target: { value: 'accepted' },
+    });
+    const acceptedCard = await screen.findByTestId(
+      'inbox-proposal-card-prop-2',
+    );
+    expect(
+      (
+        within(acceptedCard).getByRole('button', {
+          name: 'Rollback',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
   });
   it('preserves an edited draft after replay conflict while the proposal stays pending', async () => {
     const { client, inboxLearning } = createMockClient();
