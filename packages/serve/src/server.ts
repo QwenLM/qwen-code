@@ -419,6 +419,7 @@ import {
   registerWorkspaceGitRoutes,
   registerWorkspaceQualifiedGitRoutes,
 } from './routes/workspace-git.js';
+import { registerWorkspaceQualifiedGitConflictPreflightRoutes } from './routes/workspace-git-conflict-preflight.js';
 import {
   registerWorkspaceGitDiffRoutes,
   registerWorkspaceQualifiedGitDiffRoutes,
@@ -656,6 +657,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
   inboxAgentAdapters?: InboxAgentAdapters;
   managedLocalWeb?: ManagedLocalWebOptions;
+  disableChannels?: boolean;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
   restartForUpdate?: (launcher: string) => Promise<void>;
@@ -1428,11 +1430,15 @@ export function createServeApp(
       reloadAvailable:
         deps.workspace !== undefined || injectedWorkspaceRegistry !== undefined,
       channelControlAvailable:
+        deps.disableChannels !== true &&
         deps.getChannelWorkerControl !== undefined &&
         deps.setChannelWorkerSelection !== undefined &&
         deps.stopChannelWorker !== undefined,
-      channelManagementAvailable: deps.channelManagementService !== undefined,
+      channelManagementAvailable:
+        deps.disableChannels !== true &&
+        deps.channelManagementService !== undefined,
       channelReloadAvailable: () => {
+        if (deps.disableChannels === true) return false;
         if (deps.reloadChannelWorker === undefined) return false;
         const control = deps.getChannelWorkerControl?.();
         if (control) {
@@ -3631,6 +3637,10 @@ export function createServeApp(
     gitState: workspaceGitState,
     sendBridgeError,
     daemonEnv: daemonEnvAtBoot,
+  });
+  registerWorkspaceQualifiedGitConflictPreflightRoutes(app, {
+    workspaceRegistry,
+    sendBridgeError,
   });
   registerWorkspaceLocalOpenRoutes(app, {
     localFileOpenAvailable,

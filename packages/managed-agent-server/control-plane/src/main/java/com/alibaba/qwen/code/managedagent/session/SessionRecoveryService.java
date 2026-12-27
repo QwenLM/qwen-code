@@ -180,8 +180,11 @@ public class SessionRecoveryService {
                     turn, false, false, cancel);
         }
         boolean localCancellation = cancelledBeforeAdmission(turn);
-        boolean initial = turn == null || localCancellation
-                && recovery.nonInitialTurns(session.tenantId(), session.sessionId()) == 0;
+        // A failed worktree also fails the first Turn before submission, and it refuses every later one.
+        boolean initial = turn == null || neverSubmitted(turn)
+                && recovery.nonInitialTurns(session.tenantId(), session.sessionId()) == 0
+                && (localCancellation || ManagedUserMessagePolicy.ready(
+                        store.findSessionWorktree(session.tenantId(), session.sessionId())));
         if (initial && (heads.isEmpty() || journals.hasPristineInitialJournal(session.tenantId(),
                 session.sessionId(), session.workspace() == null ? null : session.workspace().getWorkspaceId()))) {
             return view("ready", "ready", turn, true, false, false);
@@ -325,7 +328,11 @@ public class SessionRecoveryService {
     }
 
     private static boolean cancelledBeforeAdmission(TurnRecord turn) {
-        return turn != null && "CANCELLED".equals(turn.status())
+        return neverSubmitted(turn) && "CANCELLED".equals(turn.status());
+    }
+
+    private static boolean neverSubmitted(TurnRecord turn) {
+        return turn != null && ("CANCELLED".equals(turn.status()) || "FAILED".equals(turn.status()))
                 && !turn.submissionAttempted() && turn.harnessEventEpoch() == null;
     }
 
