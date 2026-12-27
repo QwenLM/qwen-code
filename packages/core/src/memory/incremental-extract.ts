@@ -162,9 +162,11 @@ function hasCompleteBoundaries(statements: string[], fact: string): boolean {
   // 句末的 Markdown 或闭引号可能被分到下一句，只定位到正文末尾。
   const body = fact.replace(/[\p{Pe}\p{Pf}"'*`_]+$/u, '');
   return statements.some((text, index) => {
-    // 分号和句点后的空白也能分隔独立指令。等长替换保留原文偏移，不拆小数和版本号。
+    // Keep offsets stable. A dotted abbreviation such as "i.e." is not a sentence break.
     const sentences = ruleSentences.segment(
-      text.replace(/[;；]|\.(?=\s)/gu, '\n'),
+      text.replace(/(?:\b[a-z]\.){2,}(?=\s)|[;；]|\.(?=\s)/giu, (match) =>
+        match.length === 1 ? '\n' : match.replaceAll('.', '·'),
+      ),
     );
     let match = text.indexOf(fact);
     while (match >= 0) {
@@ -181,7 +183,7 @@ function hasCompleteBoundaries(statements: string[], fact: string): boolean {
       // 只允许略去包装符、更正标签或独立的当次任务，不能从条件中间截取。
       if (
         prefix &&
-        !/^(?:(?:correction|更正|纠正)\s*[:：]|(?:请)?记住\s*[:：]|(?:please\s+)?remember that|(?:这次|本次|这回|今天)先[^，,]+[，,])$/iu.test(
+        !/^(?:[-+*#]+|\d+[.)、]|(?:correction|更正|纠正|(?:请)?记住)\s*[:：]|(?:please\s+)?remember(?:\s+that(?:\s*[:：])?|\s*[:：])|(?:这次|本次|这回|今天)先[^，,]+[，,])$/iu.test(
           prefix,
         )
       )
@@ -449,17 +451,15 @@ export async function extractIncrementally(
   const changes = selected ?? (await propose(false)) ?? (await propose(true));
   if (changes === 'needs_context') return undefined;
   if (!changes) throw new Error('Invalid memory change or missing source.');
-  // 未提供给提案模型的旧主题也可能是修改目标，新增前交由完整记忆代理判断。
+  // A related topic omitted from the proposal can make either a creation or an edit ambiguous.
   if (
     !selected &&
     docs.length > candidates.length &&
-    changes.some(
-      (change) =>
-        !change.target &&
-        docs.some(
-          (doc) =>
-            !candidates.some((c) => c.doc === doc) && matchesTopic(change, doc),
-        ),
+    changes.some((change) =>
+      docs.some(
+        (doc) =>
+          !candidates.some((c) => c.doc === doc) && matchesTopic(change, doc),
+      ),
     )
   )
     return undefined;

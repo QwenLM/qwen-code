@@ -383,6 +383,33 @@ describe('incremental memory extraction', () => {
   });
 
   it.each([
+    [
+      'Every release must use blue. Cancelled releases use green instead.',
+      'Every release must use blue.',
+      'must use',
+    ],
+    [
+      'All builds require review. Test builds are excluded.',
+      'All builds require review.',
+      'require review',
+    ],
+    [
+      'Always use the fast model, i.e. the 32B variant.',
+      'the 32B variant.',
+      'variant',
+    ],
+  ])(
+    'rejects a proposal clipped at an abbreviation or exception: %s',
+    async (text, fact, evidence) => {
+      mocks.predict.mockResolvedValue({
+        changes: [{ ...change, fact, evidence }],
+      });
+      await ask(text);
+      expect(mocks.run).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     ['**发版前必须双人复核**。明早给样表。', '发版前必须双人复核', '必须'],
     ['“发版前必须双人复核”。明早给样表。', '发版前必须双人复核', '必须'],
     ['（发版前必须双人复核）。明早给样表。', '发版前必须双人复核', '必须'],
@@ -408,6 +435,29 @@ describe('incremental memory extraction', () => {
       'need two',
     ],
     ['**Always use UTC.** Next task.', '**Always use UTC.**', 'Always use'],
+    ['- Always use UTC.', 'Always use UTC.', 'Always use'],
+    ['Remember that: Always use UTC.', 'Always use UTC.', 'Always use'],
+    ['只有主管批准后才允许发版。', '只有主管批准后才允许发版。', '允许'],
+    [
+      'Only if the tests pass can we publish a release.',
+      'Only if the tests pass can we publish a release.',
+      'publish',
+    ],
+    [
+      'Always use UTC. Unless tests pass, don’t push.',
+      'Always use UTC.',
+      'Always use',
+    ],
+    [
+      'Every release must use blue. Release exception reports go to QA.',
+      'Every release must use blue.',
+      'must use',
+    ],
+    [
+      '所有发布都必须使用蓝色。例外处理需要主管批准。',
+      '所有发布都必须使用蓝色。',
+      '必须',
+    ],
     ['Always use UTC. Never use local time.', 'Always use UTC', 'Always use'],
     [
       'Only on weekends, always run tests. I insist. always run tests.',
@@ -464,6 +514,17 @@ describe('incremental memory extraction', () => {
     expect(mocks.predict).toHaveBeenCalledOnce();
   });
 
+  it('writes only the standalone fact in a mixed full proposal', async () => {
+    mocks.predict.mockResolvedValueOnce({
+      changes: [change, { ...change, kind: 'task', fact: 'Run a check.' }],
+    });
+    await ask(change.fact + ' Run a check.');
+    expect(mocks.run).toHaveBeenCalledOnce();
+    expect(
+      mocks.run.mock.calls[0][1].args.content.trim().endsWith(change.fact),
+    ).toBe(true);
+  });
+
   it.each([true, false])(
     'checks qualifications in a separate user part, preceding=%s',
     async (preceding) => {
@@ -476,6 +537,32 @@ describe('incremental memory extraction', () => {
       await extractIncrementally(config, root, 'session', [
         { role: 'user', parts: parts.map((text) => ({ text })) },
       ]);
+      expect(mocks.run).not.toHaveBeenCalled();
+    },
+  );
+
+  it('retains an independent fact when a later rule is revoked', async () => {
+    const fact = 'Always use UTC for timestamps.';
+    mocks.predict.mockResolvedValueOnce({
+      changes: [{ ...change, fact, evidence: 'Always use' }],
+    });
+    await ask(
+      fact + ' All builds require review. That rule no longer applies.',
+    );
+    expect(mocks.run).toHaveBeenCalledOnce();
+    expect(mocks.run.mock.calls[0][1].args.content.trim().endsWith(fact)).toBe(
+      true,
+    );
+  });
+
+  it.each(['skip it', 'skip the audit'])(
+    'rechecks an invoice policy followed by an exception to %s',
+    async (action) => {
+      const fact = 'Every invoice must be audited.';
+      mocks.predict.mockResolvedValueOnce({
+        changes: [{ ...change, fact, evidence: 'must be' }],
+      });
+      await ask(fact + ' Unless a supervisor approves, ' + action + '.');
       expect(mocks.run).not.toHaveBeenCalled();
     },
   );

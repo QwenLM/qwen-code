@@ -7,6 +7,7 @@
 import type { Config } from '../config/config.js';
 import { runSideQuery } from '../utils/sideQuery.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { includesMemoryTerm } from './recall.js';
 import {
   MAX_MEMORY_KEYWORD_CHARS,
   normalizeAutoMemoryKeyword,
@@ -172,11 +173,12 @@ function splitSentences(text: string): string[] {
   return Array.from(sentences.segment(text), ({ segment }) => segment);
 }
 
-function isQualification(text: string): boolean {
-  return /^(?:但|除非|除[^。！？]*外|只有|仅限|例外|否则|前提|unless\b|except\b|only if\b|however\b)|(?:除外|例外|不适用|\bexempt(?:ed)?\b|\bexceptions?\b)/iu.test(
-    text.trim(),
-  );
-}
+const qualificationStart =
+  /^(?:但|除非|除[^。！？]*外|只有|仅限|例外[：:]|否则|前提[：:]|unless\b|except\b|only if\b|however\b)/iu;
+const qualificationEnd =
+  /(?:除外|例外|不适用|\b(?:are|is) (?:exempt(?:ed)?|excluded)|\ban exception)[.!。！]?$/iu;
+const revocation =
+  /^(?:旧|原(?:先|规则|要求)|这个|该|(?:the (?:old|previous)|this|that|it)\b).*(?:失效|废止|不再|作废|取消|废除|停用|obsolete\b|no longer\b|deprecated\b|dropped\b)/iu;
 
 // Independent model decisions can still contradict an explicit qualification in the source.
 export function omitsQualification(
@@ -189,20 +191,25 @@ export function omitsQualification(
   if (
     splitSentences(fact).length === 1 &&
     !/[,，:：]/u.test(fact) &&
-    /^(?:except\b|unless\b|除非)|(?:例外|除外|不适用|\b(?:are|is) exempt(?:ed)?)[.!。！]?$/iu.test(
-      fact,
-    )
+    (/^(?:except\b|unless\b|除非|除[^。！？]*外|仅限)/iu.test(fact) ||
+      (/^only if\b/iu.test(fact) &&
+        !/\b(?:can|may|shall|should|will|must)\s+\p{L}/iu.test(fact)) ||
+      qualificationEnd.test(fact))
   )
     return true;
-  const omitted = [
-    before,
-    after,
-    statements[index - 1] ?? '',
-    statements[index + 1] ?? '',
-  ].flatMap(splitSentences);
+  const following = [after, ...statements.slice(index + 1)].flatMap(
+    splitSentences,
+  );
+  // "That rule no longer applies" revokes its antecedent, not every rule in the batch.
+  if (revocation.test(following.find((s) => s.trim())?.trim() ?? ''))
+    return true;
+  const omitted = [...statements.slice(0, index), before]
+    .flatMap(splitSentences)
+    .concat(following);
   const alternatives: string[] = [];
-  for (const text of omitted) {
-    if (isQualification(text)) {
+  for (const sentence of omitted) {
+    const text = sentence.trim();
+    if (qualificationStart.test(text) || qualificationEnd.test(text)) {
       // “Unless ..., invoices are due ...” states its own policy. A detached
       // exception or one referring back to “it” still needs the preceding rule.
       const clause =
@@ -211,16 +218,14 @@ export function omitsQualification(
         )?.[1];
       if (
         !clause ||
-        /^(?:it|they|these|those|this|that|then)\b|^(?:则|才|该|这|其)/iu.test(
-          clause,
-        ) ||
-        !/^[\p{L}\s'-]+\s(?:is|are|must|may|shall|requires?|needs?)\b|^[\p{Script=Han}]{2,}(?:必须|需要|一律|默认|应当)/iu.test(
+        /\b(?:it|them)\b|^(?:they|these|those|this|that|then)\b|^(?:则|才|该|这|其)/iu.test(
           clause,
         )
       )
         return true;
       alternatives.push(clause);
-    } else if (/\bmay\s+\p{L}/iu.test(text)) alternatives.push(text);
+    } else if (/\bmay\s+\p{L}|\binstead\b|(?:暂停|延后)/iu.test(text))
+      alternatives.push(text);
   }
   if (!alternatives.length) return false;
   const terms = (text: string) =>
@@ -229,7 +234,7 @@ export function omitsQualification(
         ({ segment, isWordLike }) =>
           isWordLike && segment.length >= 2 && !commonWords.has(segment),
       )
-      .map(({ segment }) => segment.replace(/([a-z])s$/u, '$1'));
+      .map(({ segment }) => segment.replace(/([a-z])(?:ed|s)$/u, '$1'));
   const subject = new Set(terms(fact));
   return alternatives.some((text) =>
     terms(text).some((word) => subject.has(word)),
@@ -237,7 +242,7 @@ export function omitsQualification(
 }
 
 const commonWords = new Set(
-  'the for and of on in we at by as is to or it all our use every from with this that always you may must never should be 这个 本项目 项目 以后 今后 所有 一律 我们 使用'.split(
+  'the for and of on in we at by as is are to or it all our use every from with this that always you may must never should be 这个 本项目 项目 以后 今后 所有 一律 我们 使用'.split(
     ' ',
   ),
 );
@@ -273,8 +278,8 @@ export function matchesTopic(
   const terms = change.keywords.map((t) => t.toLowerCase());
   return (
     body.trim() === change.fact.toLowerCase() ||
-    terms.some((t) => title.includes(t)) ||
-    terms.filter((t) => body.includes(t)).length >= 2
+    terms.some((t) => includesMemoryTerm(title, t, true)) ||
+    terms.filter((t) => includesMemoryTerm(body, t, true)).length >= 2
   );
 }
 
@@ -319,7 +324,7 @@ function mayConflict(a: Change, b: Change) {
   return (
     left.slice(0, 4) === right.slice(0, 4) &&
     (a.evidence === b.evidence ||
-      common >= Math.min(3, a.keywords.length, b.keywords.length))
+      common >= Math.min(2, a.keywords.length, b.keywords.length))
   );
 }
 
@@ -351,9 +356,12 @@ export async function selectIncrementalChanges(
     return defer('context-dependent selection');
   const picked = located.filter((item) => item.kind === 'standalone');
   for (const item of picked) {
-    if (!/[^\s/]+\/[^\s/]+\/[^\s/]+/u.test(item.signal)) continue;
     const text = item.parts.slice(item.start, item.end).join('').trim();
-    const options = /^(?:选项为|options?:)\s*(.+?)[.。]?$/iu.exec(text);
+    const options =
+      /^(?:选项[为是有]|(?:options?|choices?)\s*[:：])\s*(.+?)[.。]?$/iu.exec(
+        text,
+      );
+    if (!options && !/[^\s/]+\/[^\s/]+\/[^\s/]+/u.test(item.signal)) continue;
     if (picked.length === 1 && options?.[1] === item.signal.trim()) return [];
     return defer('ambiguous list');
   }
@@ -375,8 +383,11 @@ export async function selectIncrementalChanges(
       return defer('repeated source');
     previous.end = current.end;
   }
-  const permissionRequest =
-    /(?:申请.{0,12}权限|request (?:access|permission))/iu;
+  const hasPermissionRequest = statements.some((text) =>
+    /(?:申请|请求).{0,12}(?:权限|授权)|\b(?:request|grant)\s+(?:[\w-]+\s+){0,2}(?:access|permission)\b/iu.test(
+      text,
+    ),
+  );
   const changes: Change[] = [];
   for (const item of ranges) {
     const { scope, type, parts, signal, start, end } = item;
@@ -385,8 +396,8 @@ export async function selectIncrementalChanges(
       (type === 'user' && scope !== 'user')
     )
       return defer('scope mismatch');
-    const before = parts[start - 1]?.trim() ?? '';
-    const fact = parts.slice(start, end).join('').trim();
+    const passage = parts.slice(start, end);
+    const fact = passage.join('').trim();
     if (
       omitsQualification(
         statements,
@@ -398,19 +409,31 @@ export async function selectIncrementalChanges(
     )
       return defer('incomplete exception');
     const evidence = signal.trim();
+    if (/^(?:你的回复|(?:can you|could you|your answer)\b)/iu.test(fact)) {
+      if (
+        /(?:长期|每次|一律|始终|约定|所有|以后|今后|默认|永远|永不|不得|必须|禁止|\b(?:always|never|all|each|every|must|shall|by default)\b)/iu.test(
+          fact,
+        )
+      )
+        return defer('possible standing request');
+      if (passage.length > 1) return defer('mixed request');
+      continue;
+    }
+    // ICU can split a URL at "?" and quoted speech at its closing quote.
+    if (passage.slice(0, -1).some((s) => /\?\s+$|？\s*$/u.test(s)))
+      return defer('embedded question');
     if (
-      /^["“‘「『][\s\S]*["”’」』][.。]?$|^>|翻译(?:成|为|一下|这|下面|以下|[“「『"])|[”」』"’]\s*(?:译|翻)成|\btranslate\s+(?:this|the following|["“])/iu.test(
+      /^["“‘「『][\s\S]*["”’」』][.。]?$|^>|^(?:请)?(?:[把将].*)?翻译(?:成|为|一下|这|下面|以下|[“「『"])|[”」』"’]\s*(?:译|翻)成|^(?:please\s+)?translate\s+(?:this|the following|["“])/iu.test(
         fact,
       ) ||
-      /[?？]|^(?:假如|假设)|待确认|尚未采纳/u.test(fact)
+      /[?？]$|^(?:假如|假设)|(?:待确认|尚未采纳)[。！.]?$/u.test(fact)
     ) {
       debug.debug('Skipping a non-assertion in memory selection.');
       continue;
     }
     // 申请权限时选中的有效期只是当前申请的参数，不能据此推断长期授权。
     if (
-      (permissionRequest.test(fact) ||
-        permissionRequest.test(before || statements[item.id - 2] || '')) &&
+      hasPermissionRequest &&
       /(?:有效期|授权|权限|\b(?:valid for|expir\w+|permissions?|access)\b)/iu.test(
         fact,
       )
@@ -425,35 +448,25 @@ export async function selectIncrementalChanges(
     }
     // 不把当前任务的操作指令、反馈或跨行清单写成默认规则。明确的长期约束仍需走后续校验。
     if (
-      /(?:^你的回复|^(?:can you|could you|your answer)\b)/iu.test(fact) &&
-      !/(?:长期|每次|一律|始终|约定|所有项目|以后|今后|默认|always|by default|every time)/iu.test(
-        fact,
-      )
-    ) {
-      debug.debug('Skipping a task-specific request in memory selection.');
-      continue;
-    }
-    if (
-      /^(?:["“‘「『]|please\b|(?:also )?(?:update|check|write|run|fix|add)\b|\d+[.)、]|只要(?!是)|请你|帮我|下次可以)|不能碰|能不能|这份文件|当前任务|接下来|[\r\n]|这次|这一次|本次|今天先|这回|\b(?:this time|for now|today only)\b/iu.test(
-        fact,
+      /[\r\n]/u.test(fact) ||
+      passage.some((s) =>
+        /^(?:["“‘「『]|please\b|(?:also )?(?:update|check|write|run|fix|add)\b|\d+[.)、]|只要(?!是)|请你|帮我|下次可以|先(?:导出|查)|再给我)|不能碰|能不能|这份文件|当前任务|接下来|这次|这一次|本次|今天先|这回|\b(?:this time|for now|today only)\b/iu.test(
+          s.trim(),
+        ),
       )
     )
       return defer('mixed task');
     // A revocation can edit an existing topic. Never splice an unselected antecedent into a new one.
-    if (
-      parts
-        .slice(start, end)
-        .some((s) =>
-          /^(?:旧|原先|这个|该|the (?:old|previous)\b|this\b).*(?:失效|废止|不再|作废|取消|废除|停用|obsolete\b|no longer\b|deprecated\b|dropped\b)/iu.test(
-            s.trim(),
-          ),
-        )
-    )
+    if (passage.some((s) => revocation.test(s.trim())))
       return defer('revocation');
     if (
       scope === 'project' &&
-      /^(?:我(?!们)|I\b).*(?:跨项目|不同项目|所有项目|across (?:all )?projects)/iu.test(
-        before,
+      [parts[start - 1], statements[item.id - 2]].some(
+        (s) =>
+          s &&
+          /^(?:我(?!们)|I\b).*(?:跨项目|不同项目|所有项目|across (?:all )?projects)/iu.test(
+            s.trim(),
+          ),
       )
     )
       return defer('ambiguous personal scope');

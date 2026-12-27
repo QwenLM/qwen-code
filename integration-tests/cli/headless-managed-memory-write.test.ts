@@ -156,12 +156,17 @@ describe.each(routes)('Headless managed memory write (%s)', (route) => {
     await rig.cleanup();
   });
 
-  async function runHeadless(approvalMode: string) {
+  async function runHeadless(
+    approvalMode: string,
+    responseKey: 'keep' | 'changes' = 'keep',
+  ) {
     // 指代上文的请求需要完整上下文，借此覆盖原有提取路径。
     const prompt =
-      route === 'incremental'
-        ? `Remember this project rule. ${fact}`
-        : `${fact} Remember the above.`;
+      responseKey === 'changes'
+        ? 'Correction: ' + fact
+        : route === 'incremental'
+          ? `Remember this project rule. ${fact}`
+          : `${fact} Remember the above.`;
     await rig.runCommand([
       '-p',
       prompt,
@@ -180,7 +185,9 @@ describe.each(routes)('Headless managed memory write (%s)', (route) => {
     ]);
     if (route === 'incremental') {
       expect(incrementalRequests).toHaveLength(1);
-      expect(incrementalMemoryResponseKey(incrementalRequests[0])).toBe('keep');
+      expect(incrementalMemoryResponseKey(incrementalRequests[0])).toBe(
+        responseKey,
+      );
       expect(offersTool(incrementalRequests[0], 'respond_in_schema')).toBe(
         true,
       );
@@ -191,6 +198,14 @@ describe.each(routes)('Headless managed memory write (%s)', (route) => {
       expect(legacyRequests).toBeGreaterThan(0);
     }
   }
+
+  it.runIf(route === 'incremental')(
+    'saves an explicit correction through the full proposal',
+    async () => {
+      await runHeadless('default', 'changes');
+      expectSavedMemory();
+    },
+  );
 
   it.each(['default', 'plan', 'auto'] as const)(
     'saves project memory in the %s approval mode',

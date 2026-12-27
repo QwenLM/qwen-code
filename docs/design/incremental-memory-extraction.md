@@ -26,7 +26,7 @@ For statements of 2–8 sentences, number the sentences within each statement. T
 
 For a short, self-contained rule (at most 300 UTF-16 code units), the runtime copies whole sentences from the source. The passage needs a value outside the supporting phrase and at least two distinct normalized retrieval terms. Skip common quotations and translation requests. The runtime derives the title, terms and category and uses the same validation and file operations as for a full proposal. A batch can contain independent topics in the same scope.
 
-Check for conflicts within the batch and for overlap with all scanned topics in the same scope. Request a full proposal if topics may overlap, the range is unclear or a rule is hard to separate from a task. The model then sees up to eight matching private topics and can propose up to six `changes`. If a proposed addition may update a topic outside that candidate list, delegate the batch to the existing extractor before writing. Explicit correction labels bypass selection.
+Check for conflicts within the batch and for overlap with all scanned topics in the same scope. Request a full proposal if topics may overlap, the range is unclear or a rule is hard to separate from a task. The model then sees up to eight matching private topics and can propose up to six `changes`. If a proposed addition or edit may also match a topic outside that candidate list, delegate the batch to the existing extractor before writing. Explicit correction labels bypass selection.
 
 A full proposal can require one fresh quote, bringing the structured path to three requests under one deadline. Drop proposals that cut through words, omit recognized leading restrictions or end before a trailing clause. Sentence boundaries and topic matching are imperfect. A selection can lose a qualifier, include a temporary instruction or miss an implicit correction. Extra proposal requests can increase latency.
 
@@ -39,6 +39,8 @@ Inputs over 16,000 characters, detected references to previous results, an unava
 Before replacing a generated topic, compare its original file hash with the exact single-fact rendering. Delegate the whole batch before any writes if a target contains manual changes or uses a different format. A single explicit correction with only such or legacy candidates goes directly to the existing extractor. Other ambiguous edits may need a structured request to identify the target first.
 
 ## Acceptance and follow-up
+
+Exercise exceptions and revocations separated from their rule by another user statement, and permission requests on either side of a duration. A temporary task inside a selected range or competing values for one rule must trigger a full proposal. Verify that an unrelated conditional policy can coexist with the original rule.
 
 Check scheduling races, correction priority, duplicate suppression, version conflicts, permission denial, cancellation and retry. Pair multi-turn sessions with identical tool data and isolated memory roots. Require fewer extraction requests and tokens, check durable rules and one-off instructions, then exercise each rule in a fresh session. Report foreground time, time until background work settles and complete answer accuracy separately. Continue to evaluate implicit corrections, long-term recall, provider support and foreground latency.
 

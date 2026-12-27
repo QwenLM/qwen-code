@@ -85,6 +85,22 @@ describe('incremental statement selection', () => {
       false,
     );
     expect(matchesTopic(change, { ...doc, scope: 'user' })).toBe(false);
+    expect(
+      matchesTopic(
+        { ...change, keywords: ['API'] },
+        { ...doc, title: 'Rapid response playbook' },
+      ),
+    ).toBe(false);
+    expect(
+      matchesTopic(
+        { ...change, keywords: ['审批'] },
+        { ...doc, title: '发布审批指南' },
+      ),
+    ).toBe(true);
+    expect(matchesTopic(change, { ...doc, body: 'New policy.' })).toBe(true);
+    expect(
+      matchesTopic(change, { ...doc, body: '', title: 'Blue release' }),
+    ).toBe(true);
   });
   it('combines adjacent selected sentences from the same source in order', async () => {
     const rule = '本组每月按工号核对轮值。外派同事仍在原组登记。';
@@ -145,7 +161,7 @@ describe('incremental statement selection', () => {
     ).resolves.toBeUndefined();
   });
 
-  it('does not bridge an intervening task or drop an omitted exception', async () => {
+  it('does not bridge an intervening task', async () => {
     await expect(
       select(
         ['本组默认按周复核。查一下昨天的情况。双休日暂停复核。'],
@@ -198,6 +214,28 @@ describe('incremental statement selection', () => {
     expect(JSON.parse(contents[0].parts[0].text)).toEqual([
       { id: 1, text: '每月按工号核对排班。'.repeat(9) },
     ]);
+  });
+
+  it('numbers eight sentences and requires a classification for each selection', async () => {
+    const rule = '项目每月按工号核对排班。';
+    await expect(
+      select(['请查记录。'.repeat(7) + rule], {
+        first: 8,
+        last: 8,
+        signal: '每月',
+      }),
+    ).resolves.toMatchObject([{ fact: rule }]);
+    const { contents, schema, systemInstruction } = predict.mock.lastCall![1];
+    const [input] = JSON.parse(contents[0].parts[0].text);
+    expect(input.sentences).toHaveLength(8);
+    expect(input.sentences[7]).toEqual({ number: 8, text: rule });
+    expect(schema.properties.keep.items.required).toContain('kind');
+    expect(schema.properties.keep.items.properties.kind.enum).toEqual([
+      'standalone',
+      'needs_context',
+      'task',
+    ]);
+    expect(systemInstruction).toContain('needs_context');
   });
 
   it.each([
@@ -266,6 +304,118 @@ describe('incremental statement selection', () => {
       select(
         ['Every release must use blue.', 'Cancelled releases are exempt.'],
         { signal: 'must use' },
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([
+    {
+      statements: [
+        'Every release must use blue.',
+        'Check the build.',
+        'Cancelled releases are exempt.',
+      ],
+      signal: 'must use',
+    },
+    {
+      statements: ['All builds require review.', 'It no longer applies.'],
+      signal: 'require',
+    },
+  ])(
+    'rechecks omitted context across the batch: $signal',
+    async ({ statements, signal }) => {
+      await expect(select(statements, { signal })).resolves.toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['Only if approved.', 'approved'],
+    ['仅限财务复核。', '仅限'],
+    ['原规则不再适用。', '不再适用'],
+    ['Options: red/green/blue.', 'Options:'],
+    ['选项为甲组、乙组、综合组。', '甲组'],
+    ['Can you never push directly to main.', 'never push'],
+    ['你的回复永远不要包含日志。', '永远不要'],
+    ['Can you never push directly to main?', 'never push'],
+  ])('rechecks a fragment or list: %s', async (text, signal) => {
+    await expect(select([text], { signal })).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['每次发版的说明文档必须翻译成中文。', '必须翻译'],
+    ['待确认的变更单不得发布。', '不得发布'],
+    ['尚未采纳的方案不得实施。', '不得实施'],
+    ['Always use ' + 'blue '.repeat(55) + 'for QA review.', 'Always use'],
+  ])('keeps the complete standing instruction: %s', async (text, signal) => {
+    await expect(select([text], { signal })).resolves.toMatchObject([
+      { fact: text },
+    ]);
+  });
+
+  it('keeps a question mark in a URL in a rule', async () => {
+    const text =
+      'Always use https://example.com/search?q=logs for log lookups.';
+    await expect(
+      select([text], { signal: 'Always use', first: 1, last: 2 }),
+    ).resolves.toMatchObject([{ fact: text }]);
+  });
+
+  it('rechecks a rule preceded by a separate question', async () => {
+    await expect(
+      select(['Who is on call? Always use UTC for timestamps.'], {
+        signal: 'Always use',
+        first: 1,
+        last: 2,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('checks permission requests before and after a selected duration', async () => {
+    const duration = '有效期默认四周。';
+    const request = '请请求部署权限。';
+    await expect(
+      select([duration, request], { signal: '有效期' }),
+    ).resolves.toEqual([]);
+    await expect(
+      select([request, '本组先看标签。' + duration], {
+        id: 2,
+        first: 2,
+        last: 2,
+        signal: '有效期',
+      }),
+    ).resolves.toEqual([]);
+    await expect(
+      select(
+        [
+          'The token is valid for 30 days.',
+          'Please request write access to staging.',
+        ],
+        { signal: 'valid for' },
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      select(['申请预览权限后有效期默认一周。'], { signal: '有效期' }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('checks personal scope across separate user messages', async () => {
+    await expect(
+      select(
+        ['I work across all projects.', 'Monthly reports always hide prices.'],
+        { id: 2, signal: 'always hide' },
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it('checks conflicting values even with different evidence phrases', async () => {
+    await expect(
+      select(
+        [
+          'For every release use the blue checklist.',
+          'For every release use the green checklist.',
+        ],
+        { signal: 'For every release' },
+        { id: 2, signal: 'For every release use' },
       ),
     ).resolves.toBeUndefined();
   });

@@ -357,6 +357,18 @@ describe('statement selection', () => {
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [1, 3],
+    [2, 4],
+  ])('rechecks a range containing a task at %i–%i', async (first, last) => {
+    mocks.predict
+      .mockResolvedValueOnce({ keep: [{ ...span, first, last }] })
+      .mockResolvedValueOnce({ changes: [] });
+    await ask(mixed);
+    expect(mocks.predict).toHaveBeenCalledTimes(2);
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
   it('guards edits to a matching topic even for a selected range', async () => {
     const { file, content } = await seedReleaseTopic();
     const fact = 'For every release use the green checklist.';
@@ -393,38 +405,49 @@ describe('statement selection', () => {
     expect(mocks.run.mock.calls[0][1].name).toBe('write_file');
   });
 
-  it('does not duplicate an older matching topic beyond the batch limit', async () => {
-    const { doc } = await seedReleaseTopic();
-    const fact = 'For every release use the green checklist.';
-    const text =
-      'Configure nightly failover metrics, container replica monitoring and billing reports.';
-    const noise = Array.from({ length: 8 }, (_, i) => ({
-      ...doc,
-      filename: `other-${i}.md`,
-      filePath: path.join(root, `other-${i}.md`),
-      relativePath: `project/other-${i}.md`,
-      title: text,
-      body: text,
-      description: text,
-      keywords: ['nightly', 'metrics'],
-      usageScenarios: [],
-    }));
-    mocks.load.mockResolvedValue([...noise, doc]);
-    mocks.predict
-      .mockResolvedValueOnce({ keep: [{ ...selected, id: 2 }] })
-      .mockImplementationOnce(async (_, query) => ({
-        changes: JSON.stringify(query.contents).includes(change.fact)
-          ? []
-          : [{ ...change, fact }],
-      }));
-    const result = await extractIncrementally(config, root, 'session', [
-      { role: 'user', parts: [{ text }] },
-      { role: 'user', parts: [{ text: fact }] },
-    ]);
-    expect(mocks.run).not.toHaveBeenCalled();
-    const rechecked = JSON.stringify(mocks.predict.mock.calls.slice(1));
-    expect(result === undefined || rechecked.includes(change.fact)).toBe(true);
-  });
+  it.each([0, 1])(
+    'defers a proposal targeting %i if a matching topic is beyond the batch limit',
+    async (target) => {
+      const { doc } = await seedReleaseTopic();
+      const fact = 'For every release use the green checklist.';
+      const text =
+        'Configure nightly failover metrics, container replica monitoring and billing reports.';
+      mocks.predict.mockResolvedValueOnce({
+        keep: [{ ...selected, signal: 'nightly' }],
+      });
+      await ask(text);
+      const { file_path, content } = mocks.run.mock.calls[0][1].args;
+      const generated = parseAutoMemoryTopicDocument(file_path, content)!;
+      const noise = Array.from({ length: 8 }, (_, i) => {
+        const filename = `auto-00000000-0000-0000-0000-00000000000${i}.md`;
+        return {
+          ...generated,
+          filename,
+          filePath: path.join(path.dirname(file_path), filename),
+          relativePath: 'project/' + filename,
+        };
+      });
+      mocks.run.mockClear();
+      mocks.predict.mockClear();
+      mocks.load.mockResolvedValue([...noise, doc]);
+      mocks.predict
+        .mockResolvedValueOnce({ keep: [{ ...selected, id: 2 }] })
+        .mockImplementationOnce(async (_, query) => ({
+          changes: JSON.stringify(query.contents).includes(change.fact)
+            ? []
+            : [{ ...change, target, fact }],
+        }));
+      const result = await extractIncrementally(config, root, 'session', [
+        { role: 'user', parts: [{ text }] },
+        { role: 'user', parts: [{ text: fact }] },
+      ]);
+      expect(mocks.run).not.toHaveBeenCalled();
+      expect(result).toBeUndefined();
+      expect(mocks.predict).toHaveBeenCalledTimes(2);
+      const proposal = mocks.predict.mock.calls[1][1];
+      expect(JSON.stringify(proposal.contents)).not.toContain(change.fact);
+    },
+  );
 
   it('rejects an edit redirected to another scope', async () => {
     await seedReleaseTopic('feedback');
@@ -464,36 +487,40 @@ describe('statement selection', () => {
     ]);
   });
 
-  it('routes an explicit correction straight to a guarded edit of the original file', async () => {
-    const { file, content } = await seedReleaseTopic();
-    const fact = 'For every release use the green checklist.';
-    mocks.predict.mockResolvedValueOnce({
-      changes: [{ ...change, fact, target: 1 }],
-    });
-    expect((await ask('Correction: ' + fact))?.touchedTopics).toEqual([
-      'project',
-    ]);
-    expect(mocks.predict).toHaveBeenCalledOnce();
-    expect(mocks.run.mock.calls.map((call) => call[1].name)).toEqual([
-      'read_file',
-      'edit',
-    ]);
-    expect(mocks.run.mock.calls[1][1].args).toMatchObject({
-      file_path: file,
-      old_string: content,
-      new_string: expect.stringContaining(fact),
-    });
-  });
+  it.each(['Correction: ', '更正：', '纠正：'])(
+    'routes %s straight to a guarded edit of the original file',
+    async (label) => {
+      const { file, content } = await seedReleaseTopic();
+      const fact = 'For every release use the green checklist.';
+      mocks.predict.mockResolvedValueOnce({
+        changes: [{ ...change, fact, target: 1 }],
+      });
+      expect((await ask(label + fact))?.touchedTopics).toEqual(['project']);
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(mocks.run.mock.calls.map((call) => call[1].name)).toEqual([
+        'read_file',
+        'edit',
+      ]);
+      expect(mocks.run.mock.calls[1][1].args).toMatchObject({
+        file_path: file,
+        old_string: content,
+        new_string: expect.stringContaining(fact),
+      });
+    },
+  );
 
-  it('requests a full proposal for a correction even without existing topics', async () => {
-    mocks.predict.mockResolvedValueOnce({ changes: [change] });
-    await ask('Correction: ' + change.fact);
-    expect(mocks.predict).toHaveBeenCalledOnce();
-    const { content, file_path } = mocks.run.mock.calls[0][1].args;
-    expect(parseAutoMemoryTopicDocument(file_path, content)?.body).toBe(
-      change.fact,
-    );
-  });
+  it.each(['Correction: ', '更正：', '纠正：'])(
+    'requests a full proposal for %s without existing topics',
+    async (label) => {
+      mocks.predict.mockResolvedValueOnce({ changes: [change] });
+      await ask(label + change.fact);
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      const { content, file_path } = mocks.run.mock.calls[0][1].args;
+      expect(parseAutoMemoryTopicDocument(file_path, content)?.body).toBe(
+        change.fact,
+      );
+    },
+  );
 
   it('uses full extraction for conflicting rules of the same scope and type', async () => {
     const fact = 'For every release use the green checklist.';
