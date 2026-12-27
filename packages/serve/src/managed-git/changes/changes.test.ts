@@ -527,20 +527,44 @@ it('marks attribute binary and -diff files as binary across rename sides', async
   await expect(patch(listed.snapshot)).rejects.toMatchObject({ status: 409 });
 });
 
-it('skips ignored paths before export path validation', async () => {
-  write('.gitignore', 'ignored\n*.log\n');
-  git('add', '.gitignore');
-  git('commit', '-qm', 'ignore logs');
-  ctx.baseCommit = git('rev-parse', 'HEAD');
-  write('edited', 'ok edit\n');
-  write('run-12:30.log', 'ignored colon content\n');
-  const listed = await changes();
-  expect(listed.files).toEqual([{ path: 'edited', status: 'M' }]);
-  const output = await patch(listed.snapshot);
-  if (output.operation !== 'patch') throw new Error();
-  expect(output.data.patch).not.toContain('run-12:30.log');
-  expect(output.data.patch).not.toContain('ignored colon content');
-});
+it.skipIf(process.platform === 'win32')(
+  'skips ignored paths before export path validation',
+  async () => {
+    write('.gitignore', 'ignored\n*.log\n');
+    git('add', '.gitignore');
+    git('commit', '-qm', 'ignore logs');
+    ctx.baseCommit = git('rev-parse', 'HEAD');
+    write('edited', 'ok edit\n');
+    const before = await changes();
+    write('run-12:30.log', 'ignored colon content\n');
+    write(':(icase)time.log', 'ignored pathspec-like name\n');
+    const listed = await changes();
+    expect(listed).toEqual(before);
+    expect(listed.files).toEqual([{ path: 'edited', status: 'M' }]);
+    const output = await patch(listed.snapshot);
+    if (output.operation !== 'patch') throw new Error();
+    expect(output.data.patch).not.toContain('run-12:30.log');
+    expect(output.data.patch).not.toContain('ignored colon content');
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'honors decomposed ignore rules when Git keeps disk names verbatim',
+  async () => {
+    git('config', 'core.precomposeunicode', 'false');
+    const folder = 'cafe\u0301';
+    write('.gitignore', `${folder}/\n`);
+    write('edited', 'real edit\n');
+    const before = await changes();
+    mkdirSync(join(dir, folder));
+    write(`${folder}/new:tmp`, 'ignored bytes\n');
+    expect(git('ls-files', '--others', '--exclude-standard')).toBe('');
+    expect(await changes()).toEqual(before);
+    const output = await patch(before.snapshot);
+    if (output.operation !== 'patch') throw new Error();
+    expect(output.data.patch).not.toContain('ignored bytes');
+  },
+);
 
 it('rejects case-only path collisions in patch exports', async () => {
   git('mv', 'edited', 'tmp_case_name');
@@ -552,6 +576,41 @@ it('rejects case-only path collisions in patch exports', async () => {
     ),
   ).toBe(true);
   await expect(patch(listed.snapshot)).rejects.toMatchObject({ status: 409 });
+});
+
+it.each([
+  ['ς', 'Σ'],
+  ['ı', 'I'],
+])('checks disk aliases when renaming %s to %s', async (from, to) => {
+  write(from, 'letters\n');
+  git('add', from);
+  git('commit', '-qm', 'unicode name');
+  ctx.baseCommit = git('rev-parse', 'HEAD');
+  const sameFile = existsSync(join(dir, to));
+  git('mv', from, 'temporary');
+  git('mv', 'temporary', to);
+  git('commit', '-qm', 'rename');
+  const listed = await changes();
+  expect(listed.files).toEqual([{ path: to, oldPath: from, status: 'R' }]);
+  const result = patch(listed.snapshot);
+  if (sameFile) await expect(result).rejects.toMatchObject({ status: 409 });
+  else await expect(result).resolves.toMatchObject({ operation: 'patch' });
+});
+
+it('allows a distinct new file when the previous spelling is now ignored', async () => {
+  write('ı', 'old\n');
+  if (existsSync(join(dir, 'I'))) return;
+  git('add', 'ı');
+  git('commit', '-qm', 'tracked dotless i');
+  ctx.baseCommit = git('rev-parse', 'HEAD');
+  git('rm', '--cached', 'ı');
+  write('.gitignore', 'ı\n');
+  write('ı', 'ignored bytes\n');
+  write('I', 'different file\n');
+  const output = await patch((await changes()).snapshot);
+  if (output.operation !== 'patch') throw new Error();
+  expect(output.data.patch).toContain('+different file');
+  expect(output.data.patch).not.toContain('ignored bytes');
 });
 
 it('accepts exactly 2 MiB of serialized UTF-8 and rejects one more byte without truncation', async () => {
@@ -668,9 +727,12 @@ it('rejects hard-linked files until their link count is one', async () => {
   expect((await changes()).files).toEqual([{ path: 'hard', status: 'A' }]);
 });
 
-it.skipIf(process.platform === 'win32')(
-  'rejects a patch when workspace bytes change during the export itself',
-  async () => {
+it
+  .skipIf(process.platform === 'win32')
+  .each(['workspace bytes', 'core.filemode'])(
+  'rejects a patch on %s drift during export',
+  async (change) => {
+    git('config', 'core.filemode', 'true');
     write('edited', 'first-version\n');
     const snapshot = (await changes()).snapshot;
     const realGit = execFileSync('sh', ['-c', 'command -v git'], {
@@ -683,7 +745,9 @@ it.skipIf(process.platform === 'win32')(
         '#!/bin/sh',
         'for arg do',
         '  if [ "$arg" = --name-status ]; then',
-        `    printf 'mutated-during-export\\n' > ${JSON.stringify(join(dir, 'edited'))}`,
+        change === 'core.filemode'
+          ? `    "${realGit}" config core.filemode false`
+          : `    printf 'mutated-during-export\\n' > ${JSON.stringify(join(dir, 'edited'))}`,
         '    break',
         '  fi',
         'done',
@@ -695,9 +759,13 @@ it.skipIf(process.platform === 'win32')(
     process.env['PATH'] = `${bin}:${originalPath}`;
     try {
       await expect(patch(snapshot)).rejects.toMatchObject({ status: 409 });
-      expect(readFileSync(join(dir, 'edited'), 'utf8')).toBe(
-        'mutated-during-export\n',
-      );
+      if (change === 'core.filemode') {
+        expect(git('config', '--bool', 'core.filemode')).toBe('false');
+      } else {
+        expect(readFileSync(join(dir, 'edited'), 'utf8')).toBe(
+          'mutated-during-export\n',
+        );
+      }
     } finally {
       process.env['PATH'] = originalPath;
       rmSync(bin, { recursive: true, force: true });

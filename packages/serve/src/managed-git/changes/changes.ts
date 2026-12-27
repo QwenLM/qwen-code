@@ -59,6 +59,10 @@ function statIfPresent(path: string) {
   );
 }
 
+function fileId(info: Stats) {
+  return `${info.dev}:${info.ino}`;
+}
+
 function names(raw: Buffer) {
   if (!isUtf8(raw) || (raw.length && raw.at(-1) !== 0)) unavailable();
   return raw.length ? raw.toString().slice(0, -1).split('\0') : [];
@@ -222,10 +226,16 @@ async function inspect(
     .trim();
   if (!oid.test(baseTree)) unavailable();
 
-  const filemode =
-    (await git(['config', '--bool', '--default', 'true', 'core.filemode']))
-      .toString()
-      .trim() !== 'false';
+  async function gitBool(key: string, fallback: boolean) {
+    const value = await git([
+      'config',
+      '--bool',
+      '--default',
+      String(fallback),
+      key,
+    ]);
+    return value.toString().trim() === 'true';
+  }
 
   let captureSeq = 0;
   async function capture() {
@@ -317,6 +327,10 @@ async function inspect(
         unavailable();
     if (!withinPathLimit(tree.length, paths.size)) unavailable();
 
+    const filemode = await gitBool('core.filemode', true);
+    const precompose =
+      process.platform === 'darwin' &&
+      (await gitBool('core.precomposeunicode', false));
     let walked = 0;
     const pending: Array<{ abs: string; rel: string }> = [
       { abs: root, rel: '' },
@@ -326,14 +340,15 @@ async function inspect(
       const batch = pending.splice(0, 32);
       const entries: Array<{ rel: string; abs: string; info: Stats }> = [];
       for (const dir of batch) {
-        for (const name of await readdir(dir.abs)) {
+        for (const rawName of await readdir(dir.abs)) {
+          const name = precompose ? rawName.normalize('NFC') : rawName;
           const rel = dir.rel ? `${dir.rel}/${name}` : name;
           if (name.toLowerCase() === '.git') {
             if (!dir.rel) continue;
             unavailable();
           }
           if (!visible(rel)) continue;
-          const abs = join(dir.abs, name);
+          const abs = join(dir.abs, rawName);
           entries.push({ rel, abs, info: await lstat(abs) });
         }
       }
@@ -344,15 +359,14 @@ async function inspect(
         names(
           await git(['check-ignore', '-z', '--stdin'], {
             index: sourceIndex,
-            stdin:
-              entries.map((entry) => entry.rel.normalize('NFC')).join('\0') +
-              '\0',
+            // A leading colon otherwise introduces Git pathspec magic.
+            stdin: entries.map((entry) => './' + entry.rel).join('\0') + '\0',
             allowOne: true,
           }),
         ),
       );
       for (const { rel, abs, info } of entries) {
-        if (ignored.has(rel.normalize('NFC'))) continue;
+        if (ignored.has('./' + rel)) continue;
         safe(rel);
         if (info.isDirectory()) pending.push({ abs, rel });
         else if (!info.isFile()) unavailable();
@@ -361,6 +375,7 @@ async function inspect(
 
     let remaining = limit;
     const regular: Array<{ path: string; mode: string }> = [];
+    const diskFiles = new Set<string>();
     for (const path of paths) {
       signal.throwIfAborted();
       const file = join(root, path);
@@ -374,6 +389,7 @@ async function inspect(
         (await realpath(file)).normalize('NFC') !== file.normalize('NFC')
       )
         unavailable();
+      if (input.operation === 'patch') diskFiles.add(fileId(info));
       regular.push({
         path,
         mode: !filemode
@@ -441,10 +457,10 @@ async function inspect(
         ]),
       )
       .digest('hex');
-    return { snapshot, head, netTree };
+    return { snapshot, head, netTree, diskFiles };
   }
 
-  const { head, snapshot, netTree } = await capture();
+  const { head, snapshot, netTree, diskFiles } = await capture();
   if (input.operation === 'patch' && snapshot !== input.snapshot) unavailable();
   const diffArgs = [
     'diff',
@@ -587,7 +603,11 @@ async function inspect(
     if (!files.length || files.some((f) => f.status === 'binary'))
       unavailable();
     const folded = new Map<string, string>();
+    const added = new Set<string>();
+    const fold = (path: string) =>
+      path.normalize('NFC').toLowerCase().toUpperCase().normalize('NFC');
     for (const file of files) {
+      if (!baseBlobs.has(file.path)) added.add(fold(file.path));
       for (const p of [file.path, file.oldPath]) {
         if (p === undefined) continue;
         const key = p.toLowerCase();
@@ -595,6 +615,13 @@ async function inspect(
         if (existing !== undefined && existing !== p) unavailable();
         folded.set(key, p);
       }
+    }
+    // A cached apply misses disk aliases. Folding only narrows the candidates:
+    // ς and Σ may alias on disk while ı and I stay distinct.
+    for (const path of baseBlobs.keys()) {
+      if (netBlobs.has(path) || !added.has(fold(path))) continue;
+      const info = await statIfPresent(join(root, path));
+      if (info && diskFiles.has(fileId(info))) unavailable();
     }
     const patch = await git([
       ...diffArgs,
