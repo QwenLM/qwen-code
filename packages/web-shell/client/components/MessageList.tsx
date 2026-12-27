@@ -114,12 +114,14 @@ import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 import { collectHookStatisticsTurns } from './messages/hook-statistics-turns';
 import {
   displayAssistantContent,
+  displayAutofixTranscriptMessages,
   sessionUsesAutofixPr,
 } from './messages/autofix-pr-answer-json';
 import {
-  isStreamingSettled,
+  findSettledMessageStatus,
   settleStaleStreamingMessageCached,
   staleStreamingContentSignature,
+  type SettledMessageStatusSnapshot,
 } from './messages/streaming-settlement';
 import { MessageTimestamp } from './MessageTimestamp';
 import * as watchFixUi from './WatchFixCheckCollapseRow';
@@ -1018,18 +1020,13 @@ function isTurnCollapsedInVisibleItems(
 function timelineDetailSnippetForMessage(
   message: Message,
   t?: (key: string, vars?: Record<string, string | number>) => string,
-  stripAutofix = false,
 ): string {
   switch (message.role) {
     case 'thinking':
       // Thinking content may include private model reasoning; keep details label-only.
       return t ? t('timeline.kind.thought') : 'thinking';
     case 'assistant':
-      return compactTimelineText(
-        displayAssistantContent(message, { stripAutofix }),
-        120,
-        { stripMarkdown: true },
-      );
+      return compactTimelineText(message.content, 120, { stripMarkdown: true });
     case 'tool_group': {
       const count = message.tools.length;
       return t
@@ -1059,7 +1056,6 @@ function timelineDetailSnippetForMessage(
 function timelineDetailSnippetForItem(
   item: DisplayItem,
   t?: (key: string, vars?: Record<string, string | number>) => string,
-  stripAutofix = false,
 ): string {
   if (item.type === 'parallel_agents') {
     const count = item.agents.length;
@@ -1069,7 +1065,7 @@ function timelineDetailSnippetForItem(
   }
   if (item.type === 'turn_outputs') return '';
   if (item.type !== 'message') return '';
-  return timelineDetailSnippetForMessage(item.message, t, stripAutofix);
+  return timelineDetailSnippetForMessage(item.message, t);
 }
 
 function getKindLabel(
@@ -1085,7 +1081,6 @@ function timelineDetailForTurn(
   finalAssistantId: string | null,
   nodeKinds: readonly TurnTimelineNodeKind[],
   t?: (key: string, vars?: Record<string, string | number>) => string,
-  stripAutofix = false,
 ): string {
   if (finalAssistantId !== null) {
     for (const item of turnItems) {
@@ -1094,11 +1089,9 @@ function timelineDetailForTurn(
       if (message.id !== finalAssistantId || message.role !== 'assistant') {
         continue;
       }
-      const finalAnswerDetail = compactTimelineText(
-        displayAssistantContent(message, { stripAutofix }),
-        180,
-        { stripMarkdown: true },
-      );
+      const finalAnswerDetail = compactTimelineText(message.content, 180, {
+        stripMarkdown: true,
+      });
       if (finalAnswerDetail) return finalAnswerDetail;
     }
   }
@@ -1113,7 +1106,7 @@ function timelineDetailForTurn(
     ) {
       continue;
     }
-    const snippet = timelineDetailSnippetForItem(item, t, stripAutofix);
+    const snippet = timelineDetailSnippetForItem(item, t);
     if (snippet) snippets.push(snippet);
   }
 
@@ -1130,7 +1123,7 @@ export function getSessionTimelineEntries(
   t?: (key: string, vars?: Record<string, string | number>) => string,
 ): SessionTimelineEntry[] {
   const entries: SessionTimelineEntry[] = [];
-  const stripAutofix = sessionUsesAutofixPr(messages);
+  const displayMessages = displayAutofixTranscriptMessages(messages);
   let turnStart: Message | null = null;
   let turnItems: Message[] = [];
 
@@ -1149,13 +1142,9 @@ export function getSessionTimelineEntries(
       finalAssistantItem?.type === 'message' &&
       finalAssistantItem.message.role === 'assistant' &&
       !finalAssistantItem.message.isStreaming &&
-      compactTimelineText(
-        displayAssistantContent(finalAssistantItem.message, { stripAutofix }),
-        1,
-        {
-          stripMarkdown: true,
-        },
-      ).length > 0
+      compactTimelineText(finalAssistantItem.message.content, 1, {
+        stripMarkdown: true,
+      }).length > 0
         ? finalAssistantItem.message.id
         : null;
     const nodeKinds: TurnTimelineNodeKind[] = [];
@@ -1181,7 +1170,6 @@ export function getSessionTimelineEntries(
         finalAssistantId,
         nodeKinds,
         t,
-        stripAutofix,
       ),
       timestamp: turnStart.timestamp,
       nodeKinds,
@@ -1189,7 +1177,7 @@ export function getSessionTimelineEntries(
     });
   };
 
-  for (const message of messages) {
+  for (const message of displayMessages) {
     if (isTurnStartMessage(message)) {
       pushTurn();
       turnStart = message;
@@ -3934,11 +3922,7 @@ export const MessageList = memo(
       streamingTailPosition,
     ]);
     const settledMessageStatusRef = useRef<
-      | {
-          messages: readonly Message[];
-          isResponding: boolean;
-        }
-      | undefined
+      SettledMessageStatusSnapshot | undefined
     >(undefined);
     useLayoutEffect(() => {
       settledMessageStatusRef.current = {
@@ -6069,17 +6053,8 @@ export const MessageList = memo(
       () => ({
         scrollToMessage,
         scrollToBottom: resumeBottomFollow,
-        isMessageSettled: (messageId: string) => {
-          const snapshot = settledMessageStatusRef.current;
-          if (!snapshot) return undefined;
-          const message = snapshot.messages.find(
-            (candidate) =>
-              candidate.role === 'assistant' && candidate.id === messageId,
-          );
-          return message && message.role === 'assistant'
-            ? isStreamingSettled(message, snapshot.isResponding)
-            : undefined;
-        },
+        isMessageSettled: (messageId: string) =>
+          findSettledMessageStatus(settledMessageStatusRef.current, messageId),
       }),
       [scrollToMessage, resumeBottomFollow],
     );

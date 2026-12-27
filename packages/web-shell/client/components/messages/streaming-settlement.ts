@@ -65,3 +65,21 @@ export function isStreamingSettled(
 ): boolean {
   return message.isStreaming !== true || !isResponding;
 }
+
+export interface SettledMessageStatusSnapshot {
+  readonly messages: readonly Message[];
+  readonly isResponding: boolean;
+}
+
+export function findSettledMessageStatus(
+  snapshot: SettledMessageStatusSnapshot | undefined,
+  messageId: string,
+): boolean | undefined {
+  if (!snapshot) return undefined;
+  const message = snapshot.messages.find(
+    (candidate) => candidate.role === 'assistant' && candidate.id === messageId,
+  );
+  return message && message.role === 'assistant'
+    ? isStreamingSettled(message, snapshot.isResponding)
+    : undefined;
+}

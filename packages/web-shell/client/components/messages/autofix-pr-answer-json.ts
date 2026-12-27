@@ -1333,3 +1333,18 @@ export function displayAssistantContent(
   }
   return stripLeakedAutofixPrAnswerJson(message.content);
 }
+
+export function displayAutofixTranscriptMessages(
+  messages: readonly Message[],
+): readonly Message[] {
+  const stripAutofix = sessionUsesAutofixPr(messages);
+  if (!stripAutofix) return messages;
+  return messages.map((message) =>
+    message.role === 'assistant'
+      ? {
+          ...message,
+          content: displayAssistantContent(message, { stripAutofix: true }),
+        }
+      : message,
+  );
+}
