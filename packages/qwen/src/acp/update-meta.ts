@@ -7,9 +7,16 @@
 import type {
   AgentSideConnection,
   AvailableCommand,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
   SessionNotification,
+  ToolKind,
 } from '@agentclientprotocol/sdk';
-import { CoreEvent, coreEvents } from '@qwen-code/core';
+import {
+  BRAND_PROTOCOL_NAMESPACE,
+  CoreEvent,
+  coreEvents,
+} from '@qwen-code/core';
 import { normalizeSessionId } from './session-id.js';
 
 export interface UpdateMetaThreadEvent {
@@ -45,8 +52,56 @@ interface SessionUsageState {
   seenErrorAssistantIds: Set<string>;
 }
 
+interface TrackedToolCall {
+  toolName?: string;
+  kind?: ToolKind;
+}
+
 const MAX_SEEN_ASSISTANT_IDS = 256;
+const MAX_TRACKED_TOOL_CALLS = 512;
 const ROOT_STREAM_KEY = '';
+
+const BUILTIN_TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
+  Read: 'read',
+  read_file: 'read',
+  NotebookRead: 'read',
+  TaskGet: 'read',
+  TaskList: 'read',
+  CronList: 'read',
+  GoalGet: 'read',
+  Edit: 'edit',
+  Write: 'edit',
+  NotebookEdit: 'edit',
+  write_file: 'edit',
+  replace: 'edit',
+  TaskCreate: 'edit',
+  TaskUpdate: 'edit',
+  GoalCreate: 'edit',
+  GoalUpdate: 'edit',
+  Delete: 'delete',
+  DeleteFile: 'delete',
+  delete_file: 'delete',
+  Bash: 'execute',
+  bash: 'execute',
+  shell: 'execute',
+  PowerShell: 'execute',
+  run_shell_command: 'execute',
+  CronCreate: 'execute',
+  CronDelete: 'execute',
+  ScheduleWakeup: 'execute',
+  Glob: 'search',
+  Grep: 'search',
+  WebSearch: 'search',
+  glob: 'search',
+  grep_search: 'search',
+  list_directory: 'search',
+  WebFetch: 'fetch',
+  web_fetch: 'fetch',
+  EnterWorktree: 'switch_mode',
+  ExitWorktree: 'switch_mode',
+  ExitPlanMode: 'switch_mode',
+  EnterPlanMode: 'think',
+};
 
 /**
  * Tracks per-session ACP updates and emits live `_meta.usage` frames on the
@@ -56,6 +111,7 @@ const ROOT_STREAM_KEY = '';
 export class UpdateMetaTracker {
   private readonly states = new Map<string, SessionUsageState>();
   private readonly commands = new Map<string, AvailableCommand[]>();
+  private readonly toolCalls = new Map<string, Map<string, TrackedToolCall>>();
   private readonly onRetryAttempt: (payload: { sessionId?: string }) => void;
   private readMessages?: ReadSessionMessages;
   private disposed = false;
@@ -86,6 +142,93 @@ export class UpdateMetaTracker {
         notification.update.availableCommands,
       );
     }
+  }
+
+  normalizeOutboundRequestPermission(
+    params: RequestPermissionRequest,
+  ): RequestPermissionRequest {
+    const toolCall = params.toolCall;
+    const toolCallId = toolCall?.toolCallId;
+    if (!toolCall || !toolCallId) return params;
+
+    const meta = isMetaRecord(toolCall._meta) ? toolCall._meta : undefined;
+    const remembered = this.getTrackedToolCall(params.sessionId, toolCallId);
+    const toolName = extractToolNameFromMeta(meta) ?? remembered?.toolName;
+    const kind = resolveToolKind(toolCall.kind, remembered?.kind, toolName);
+    if (toolName !== undefined || kind !== undefined) {
+      this.rememberToolCall(params.sessionId, toolCallId, { toolName, kind });
+    }
+
+    const needsMeta = toolName !== undefined && meta?.['toolName'] !== toolName;
+    const needsKind = kind !== undefined && toolCall.kind !== kind;
+    if (!needsMeta && !needsKind) return params;
+
+    return {
+      ...params,
+      toolCall: {
+        ...toolCall,
+        ...(needsKind ? { kind } : {}),
+        ...(needsMeta ? { _meta: { ...meta, toolName } } : {}),
+      },
+    };
+  }
+
+  normalizeOutboundUpdate(
+    notification: SessionNotification,
+  ): SessionNotification {
+    this.observeOutboundUpdate(notification);
+    const update = notification.update;
+    if (
+      update.sessionUpdate !== 'tool_call' &&
+      update.sessionUpdate !== 'tool_call_update'
+    ) {
+      return notification;
+    }
+
+    const meta = isMetaRecord(update._meta) ? update._meta : undefined;
+    if (
+      meta &&
+      ((Object.hasOwn(meta, 'toolLifecycle') &&
+        update.status === undefined &&
+        update.content === undefined &&
+        update.title === undefined &&
+        update.kind === undefined) ||
+        (update.status === 'in_progress' &&
+          update.kind === undefined &&
+          (meta['shellProgress'] !== undefined ||
+            meta['subagentProgress'] === true)))
+    ) {
+      return notification;
+    }
+
+    const toolCallId = update.toolCallId;
+    if (!toolCallId) return notification;
+
+    const remembered = this.getTrackedToolCall(
+      notification.sessionId,
+      toolCallId,
+    );
+    const toolName = extractToolNameFromMeta(meta) ?? remembered?.toolName;
+    const kind = resolveToolKind(update.kind, remembered?.kind, toolName);
+    if (toolName !== undefined || kind !== undefined) {
+      this.rememberToolCall(notification.sessionId, toolCallId, {
+        toolName,
+        kind,
+      });
+    }
+
+    const needsMeta = toolName !== undefined && meta?.['toolName'] !== toolName;
+    const needsKind = kind !== undefined && update.kind !== kind;
+    if (!needsMeta && !needsKind) return notification;
+
+    return {
+      ...notification,
+      update: {
+        ...update,
+        ...(needsKind ? { kind } : {}),
+        ...(needsMeta ? { _meta: { ...meta, toolName } } : {}),
+      },
+    };
   }
 
   getAvailableCommands(sessionId: string): AvailableCommand[] | undefined {
@@ -243,6 +386,7 @@ export class UpdateMetaTracker {
     const key = normalizeSessionId(sessionId);
     this.states.delete(key);
     this.commands.delete(key);
+    this.toolCalls.delete(key);
   }
 
   dispose(): void {
@@ -251,6 +395,35 @@ export class UpdateMetaTracker {
     coreEvents.off(CoreEvent.RetryAttempt, this.onRetryAttempt);
     this.states.clear();
     this.commands.clear();
+    this.toolCalls.clear();
+  }
+
+  private getTrackedToolCall(
+    sessionId: string,
+    toolCallId: string,
+  ): TrackedToolCall | undefined {
+    return this.toolCalls.get(normalizeSessionId(sessionId))?.get(toolCallId);
+  }
+
+  private rememberToolCall(
+    sessionId: string,
+    toolCallId: string,
+    info: TrackedToolCall,
+  ): void {
+    const key = normalizeSessionId(sessionId);
+    let sessionMap = this.toolCalls.get(key);
+    if (!sessionMap) {
+      sessionMap = new Map();
+      this.toolCalls.set(key, sessionMap);
+    }
+    if (
+      !sessionMap.has(toolCallId) &&
+      sessionMap.size >= MAX_TRACKED_TOOL_CALLS
+    ) {
+      const oldest = sessionMap.keys().next().value;
+      if (oldest !== undefined) sessionMap.delete(oldest);
+    }
+    sessionMap.set(toolCallId, info);
   }
 
   private handleStreamEvent(
@@ -484,15 +657,58 @@ export function wrapConnectionWithUpdateMeta(connection: AgentSideConnection): {
     get(target, prop, _receiver) {
       if (prop === 'sessionUpdate') {
         return async (notification: SessionNotification): Promise<void> => {
-          tracker.observeOutboundUpdate(notification);
-          await target.sessionUpdate(notification);
+          await target.sessionUpdate(
+            tracker.normalizeOutboundUpdate(notification),
+          );
         };
+      }
+      if (
+        prop === 'requestPermission' &&
+        typeof target.requestPermission === 'function'
+      ) {
+        return async (
+          params: RequestPermissionRequest,
+        ): Promise<RequestPermissionResponse> =>
+          target.requestPermission(
+            tracker.normalizeOutboundRequestPermission(params),
+          );
       }
       const value = Reflect.get(target, prop, target);
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
   return { connection: proxied, tracker };
+}
+
+function isMetaRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function extractToolNameFromMeta(
+  meta: Record<string, unknown> | undefined,
+): string | undefined {
+  if (!meta) return undefined;
+  const direct = meta['toolName'];
+  if (typeof direct === 'string' && direct.length > 0) return direct;
+  const namespaced = meta[BRAND_PROTOCOL_NAMESPACE];
+  if (isMetaRecord(namespaced)) {
+    const nested = namespaced['toolName'];
+    if (typeof nested === 'string' && nested.length > 0) return nested;
+  }
+  return undefined;
+}
+
+function resolveToolKind(
+  explicitKind: ToolKind | null | undefined,
+  rememberedKind: ToolKind | undefined,
+  toolName: string | undefined,
+): ToolKind | undefined {
+  if (explicitKind && explicitKind !== 'other') return explicitKind;
+  if (rememberedKind && rememberedKind !== 'other') return rememberedKind;
+  if (toolName && Object.hasOwn(BUILTIN_TOOL_KINDS, toolName)) {
+    return BUILTIN_TOOL_KINDS[toolName];
+  }
+  return explicitKind ?? rememberedKind;
 }
 
 function parseUsage(raw: unknown): ParsedUsage | undefined {

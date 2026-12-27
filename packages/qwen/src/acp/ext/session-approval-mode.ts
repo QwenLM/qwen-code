@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { RequestError } from '@agentclientprotocol/sdk';
+import { RequestError, type SessionModeState } from '@agentclientprotocol/sdk';
 import type { Config } from '@qwen-code/core';
 import { normalizeSessionId } from '../session-id.js';
 
@@ -15,6 +15,34 @@ const MODES = [
   { name: 'auto-edit', kernel: 'acceptEdits' },
   { name: 'auto', kernel: 'auto' },
   { name: 'yolo', kernel: 'yolo' },
+] as const;
+
+const DAEMON_AVAILABLE_MODES = [
+  {
+    id: 'plan',
+    name: 'Plan',
+    description: 'Analyze only, do not modify files or execute commands',
+  },
+  {
+    id: 'default',
+    name: 'Default',
+    description: 'Require approval for file edits or shell commands',
+  },
+  {
+    id: 'auto-edit',
+    name: 'Auto Edit',
+    description: 'Automatically approve file edits',
+  },
+  {
+    id: 'auto',
+    name: 'Auto',
+    description: 'Auto-approve safe tool calls via classifier',
+  },
+  {
+    id: 'yolo',
+    name: 'YOLO',
+    description: 'Automatically approve all tools without confirmation',
+  },
 ] as const;
 
 type ModeConfig = Pick<Config, 'getPermissionMode' | 'isPlanMode'>;
@@ -105,4 +133,14 @@ export function describeApprovalMode(config: ModeConfig): {
   return config.isPlanMode()
     ? { mode: 'plan', planExecutionMode: mode }
     : { mode };
+}
+
+/** Builds ACP `modes` in the daemon's approval-mode vocabulary. */
+export function buildSessionModesData(config: ModeConfig): SessionModeState {
+  const { mode, planExecutionMode } = describeApprovalMode(config);
+  return {
+    currentModeId: mode,
+    ...(planExecutionMode ? { _meta: { planExecutionMode } } : {}),
+    availableModes: DAEMON_AVAILABLE_MODES.map((entry) => ({ ...entry })),
+  };
 }
