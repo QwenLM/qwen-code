@@ -72,8 +72,10 @@ async function setupSlowManager(): Promise<{
   return { configPath, marker };
 }
 
+// Linux-only: the fake manager binary is `systemctl`; on macOS the real
+// /bin/launchctl would be invoked against the host's launchd domain.
 describe('worker service install real signal delivery', () => {
-  it.skipIf(process.platform === 'win32').each([
+  it.skipIf(process.platform !== 'linux').each([
     ['SIGINT', 130],
     ['SIGTERM', 143],
   ] as const)(

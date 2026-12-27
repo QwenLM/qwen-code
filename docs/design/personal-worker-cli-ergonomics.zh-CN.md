@@ -53,7 +53,7 @@
   - **macOS（`launchd`）**：
     - Label：`com.qwen.personal-worker`
     - Plist 路径：`~/Library/LaunchAgents/com.qwen.personal-worker.plist`（权限 `0o600`）
-    - 日志写入 `~/.qwen/logs/personal-worker.out.log` 和 `~/.qwen/logs/personal-worker.err.log`。安装时将日志目录权限设为 `0o700`，若目录本身是符号链接则跳过 `chmod`。安装和重启时，对超限的普通文件按原始字节保留末尾 2 MiB，设置权限为 `0o600`，并就地截短文件，让原有的 `tail -f` 继续跟踪。
+    - 日志写入 `~/.qwen/logs/personal-worker.out.log` 和 `~/.qwen/logs/personal-worker.err.log`。安装时以尽力而为的方式将日志目录权限收紧为 `0o700`，若目录本身是符号链接则跳过 `chmod`；收紧失败（如只读挂载或非本人所有导致的 `EPERM`/`EROFS`/`EACCES`）时输出警告并继续安装，而不是中止。安装和重启时，对超限的普通文件按原始字节保留末尾 2 MiB，设置权限为 `0o600`，并就地截短文件，让原有的 `tail -f` 继续跟踪。
     - 启用 `RunAtLoad`、`KeepAlive`、`ThrottleInterval=5`，对 `ProgramArguments` 做完整 XML 转义，并在 `EnvironmentVariables` 中仅写入净化后的 `PATH`（不含任何凭据）。
     - 优雅处理 `launchctl bootout`/`bootstrap` 竞态：`bootout` 后通过 3 秒有界轮询 `launchctl print`（仅状态码 `113`/`Could not find service` 视为已卸载，其余错误继续轮询，超时给出明确报错），再执行 `bootstrap`，对瞬态竞态错误（状态码 `5`/`37`、`Input/output error`、`already in progress`）自动重试；plist 写入或 `bootstrap` 失败时回滚或清理 plist 文件，并仅在本次确实卸载了旧服务时重新 `bootstrap` 以恢复运行态；回滚本身失败时错误信息同时说明原始错误与恢复失败原因。
   - **Linux（`systemd --user`）**：
@@ -62,7 +62,7 @@
     - 依次执行 `systemctl --user daemon-reload`、`enable`、`restart`；失败时新装单元执行 `disable --now` 后删除 unit 文件，重装则先读取旧单元 `ActiveState`/`UnitFileState`，失败时恢复旧 unit 文件、执行并校验 `daemon-reload`、按已执行的步骤恢复启用状态，只有尝试过重启才恢复原先的运行状态。
   - **入口解析与零凭据保证**：优先使用已校验的可执行 `QWEN_CODE_CLI` 稳定启动器（经 `isUnusableScriptEntry` 校验脚本后缀具备 `#!` shebang，并拒绝指向 `.ts`/`.tsx` 的符号链接及 `scripts/dev.js` 和 `scripts/start.js`，避免指向会被托管 npm 更新清理的版本目录）；在 Bun AOT 独立二进制（`isCompiledBun`）下省略虚拟 `/$bunfs/...` `argv[1]`；在解释执行的 Node 环境下若 `cliEntry` 缺失或指向 `.ts`/`.tsx` 开发入口则快速失败。仅当 `--config` 或 `QWEN_PERSONAL_WORKER_CONFIG` 不同于 `~/.qwen/personal-worker.json` 时附加 `--config <resolvedPath>`，凭据始终只保存在 `0o600` 的 `personal-worker.json` 中。
   - **子命令集合**：
-    - `qwen worker service install [--config <path>]` 校验配对配置，在启动后按 `service status` 的规则探测一次管理器状态。若 launchd 明确找不到任务，或 systemd 单元处于 `active (exited)` 且没有主进程 PID，会警告用户服务可能仍在启动或 worker 已退出。查询失败时 `running` 为未知。
+    - `qwen worker service install [--config <path>]` 校验配对配置，并在启动后探测管理器状态。macOS 上该探测为短时有界存活轮询（最多 4 次 `launchctl print`、间隔 250 ms，一旦任务已运行或安装被中止即提前退出），因为 launchd 在 `bootstrap` 返回后才异步拉起 `RunAtLoad` 任务；轮询结束后仍未找到（状态 `113`）或未运行的任务报告 `running: false`。探测遵循 `service status` 的规则。若 launchd 明确找不到任务，或 systemd 单元处于 `active (exited)` 且没有主进程 PID，会警告用户服务可能仍在启动或 worker 已退出。查询失败时 `running` 为未知。
     - `qwen worker service uninstall`（macOS 执行 `bootout` 后轮询 `launchctl print`（最长 3 秒）且仅将状态 `113`/未找到视为已卸载（瞬态错误继续轮询），确认任务真正离开 launchd 域后再删除 plist，超时则保留 plist 并明确报错；Linux 仅在 `disable --now` 成功或 `systemctl --user show --property=LoadState,ActiveState` 明确确认 `not-found`/`inactive`/`failed` 时删除 unit 并校验 `daemon-reload`；保留 `personal-worker.json`）
     - `qwen worker service status [--config <path>]`（输出结构化 JSON，完整保留含空格的 launchd 状态、PID、日志路径或命令以及不含凭据的 Worker 配置摘要）
     - `qwen worker service restart`（macOS 使用 `launchctl kickstart -k` 并在未加载时回退 `bootstrap`；Linux 使用 `systemctl --user restart`）
@@ -101,7 +101,7 @@
 ## 验证计划
 
 1. **策略与根目录单测（`packages/cli/src/worker/personal-worker-policy.test.ts`）**：覆盖 `~/.qwen` 拒绝、`requireAbsolute`、原子 `0o600` 写入、符号链接规范化、已删除目录移除、`allowedRoots` 非空不变量及凭据保留。
-2. **后台服务单测（`packages/cli/src/worker/personal-worker-service.test.ts` 与 `personal-worker-service-guards.test.ts`）**：使用 Mock 命令执行器与临时目录（不改动宿主机真实 `launchd`/`systemd`）覆盖 XML/INI 转义、控制字符拦截、零凭据约束、`PATH` 构造、macOS `bootout` 等待 + `bootstrap` 竞态重试与回滚、Linux `daemon-reload`/`enable`/`restart`/回滚、配置锁、安装和状态查询的探测一致性、`restart` 回退、日志按字节裁剪与实时跟踪（含「偏移 0 写入尾部先于截短」的操作顺序见证及关闭句柄失败时警告并继续）、不可读定义的归属识别及不支持平台报错。
+2. **后台服务单测（`packages/cli/src/worker/personal-worker-service.test.ts` 与 `personal-worker-service-guards.test.ts`）**：使用 Mock 命令执行器与临时目录（不改动宿主机真实 `launchd`/`systemd`）覆盖 XML/INI 转义、控制字符拦截、零凭据约束、`PATH` 构造、macOS `bootout` 等待 + `bootstrap` 竞态重试与回滚、Linux `daemon-reload`/`enable`/`restart`/回滚、配置锁、安装和状态查询的探测一致性、`restart` 回退、日志按字节裁剪与实时跟踪（含「偏移 0 写入尾部先于截短」的操作顺序见证及关闭句柄失败时警告并继续）、启动后存活轮询（延迟拉起报告运行中、持续退出/未找到报告未运行）、日志目录权限尽力收紧、不可读定义的归属识别（Mock `EACCES` 与服务路径为目录的真实 `EISDIR`）及不支持平台报错。
 3. **CLI 路由单测（`packages/cli/src/commands/worker-ergonomics.test.ts` 与 `worker-ergonomics-signals.test.ts`）**：覆盖 `worker roots`、`worker service` 及 `worker connect --install-service`（含与 `--start` 互斥及无凭据泄露）的 yargs 参数解析与输出、不可读定义及同一配置不同软链写法时的断开拒绝，以及在缓慢的真实管理器命令执行期间投递真实 SIGINT/SIGTERM（退出码 130/143、不打印安装摘要），钉死管理器命令的异步执行机制。
 4. **Web Shell 单测与组件测试（`worker-gateway-client.test.ts`、`WorkerPairingDialog.ergonomics.test.tsx`、`RemoteComputeNodesCard.test.tsx`、`managed-local-ops-dialog-integration.test.tsx`）**：覆盖 `--token-stdin` 命令生成（POSIX + Windows + MSVC 解析）、回环 SSH 反向隧道提示的显隐与复制、中英文文案及窄屏换行样式。
 5. **仓库级检查**：执行 `npm run build`、`npm run typecheck`、`npm run format`、`npm run lint`。

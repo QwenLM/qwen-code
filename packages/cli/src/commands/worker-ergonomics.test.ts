@@ -627,29 +627,16 @@ describe('worker service subcommands and connect --install-service', () => {
       env: {},
     };
     const { servicePath } = actual.getPersonalWorkerServiceTarget(env);
-    await fs.mkdir(path.dirname(servicePath), { recursive: true });
-    await fs.writeFile(servicePath, '[Unit]\n');
-    const read = fs.readFile;
-    const readSpy = vi
-      .spyOn(fs, 'readFile')
-      .mockImplementation(async (file, options) => {
-        if (file === servicePath)
-          throw Object.assign(new Error('cannot read definition'), {
-            code: 'EACCES',
-          });
-        return read(file, options);
-      });
+    // A directory at the definition path fails with a real EISDIR even when
+    // the test process runs as root (chmod 000 would still be readable).
+    await fs.mkdir(servicePath, { recursive: true });
     serviceMocks.getInstalledWorkerConfigPath.mockImplementation(() =>
       actual.getServiceConfigForDisconnect(env),
     );
-    try {
-      await expect(
-        runWorkerCli(['disconnect', '--config', configPath]),
-      ).rejects.toThrow(/Cannot identify.*qwen worker service uninstall/);
-      expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
-    } finally {
-      readSpy.mockRestore();
-    }
+    await expect(
+      runWorkerCli(['disconnect', '--config', configPath]),
+    ).rejects.toThrow(/Cannot identify.*qwen worker service uninstall/);
+    expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
   });
 
   it.skipIf(process.platform === 'win32')(

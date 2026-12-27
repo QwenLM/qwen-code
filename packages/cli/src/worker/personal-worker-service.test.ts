@@ -402,8 +402,14 @@ describe.each(['darwin', 'linux'] as const)(
       } finally {
         spy.mockRestore();
       }
-      // ENOENT alone still means absent.
+      // A directory at the service path fails with a real EISDIR even when
+      // the test process runs as root; the service lock must not fail open.
       await fs.rm(servicePath);
+      await fs.mkdir(servicePath);
+      expect(await getInstalledWorkerConfigPath(env)).toBeNull();
+      expect(await getServiceConfigForDisconnect(env)).toBeNull();
+      // ENOENT alone still means absent.
+      await fs.rm(servicePath, { recursive: true });
       expect(await getInstalledWorkerConfigPath(env)).toBeUndefined();
     });
 
@@ -423,6 +429,7 @@ describe.each(['darwin', 'linux'] as const)(
         uid: 501,
         env: {},
         cliEntry: '/opt/qwen/cli.js',
+        sleep: async () => {},
         runCommand: (_cmd, args) =>
           args[0] === 'print'
             ? { status: 113, stdout: '', stderr: 'Could not find service' }

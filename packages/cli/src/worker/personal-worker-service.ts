@@ -32,6 +32,8 @@ const BOOTOUT_POLL_ATTEMPTS = 30;
 const BOOTOUT_POLL_MS = 100;
 const BOOTSTRAP_RETRIES = 3;
 const BOOTSTRAP_RETRY_MS = 200;
+const POST_BOOTSTRAP_POLL_ATTEMPTS = 4;
+const POST_BOOTSTRAP_POLL_MS = 250;
 const MAX_LOG_TAIL_BYTES = 2 * 1024 * 1024;
 const TS_ENTRY_RE = /\.tsx?$/i;
 const BUNFS_RE = /^\/\$bunfs\//i;
@@ -605,8 +607,14 @@ async function installLockedService(
     const domain = `gui/${target.uid}`;
     const ref = `${domain}/${target.serviceName}`;
     await fs.mkdir(target.logDir!, { recursive: true, mode: 0o700 });
-    if ((await fs.lstat(target.logDir!)).isDirectory()) {
-      await fs.chmod(target.logDir!, 0o700);
+    try {
+      if ((await fs.lstat(target.logDir!)).isDirectory()) {
+        await fs.chmod(target.logDir!, 0o700);
+      }
+    } catch (error) {
+      process.stderr.write(
+        `Warning: could not tighten permissions on ${target.logDir!}: ${String(error)}\n`,
+      );
     }
     const plist = buildLaunchAgentPlist({
       label: target.serviceName,
@@ -652,13 +660,22 @@ async function installLockedService(
       }
       throw error;
     }
-    const post = await runLaunchctl(serviceEnv, ['print', ref]);
+    // launchd spawns RunAtLoad jobs asynchronously after bootstrap returns;
+    // poll briefly so a healthy install is not reported as exited.
+    let running: boolean | undefined;
+    for (let attempt = 1; ; attempt++) {
+      if (signal.aborted) break;
+      const post = await runLaunchctl(serviceEnv, ['print', ref]);
+      running = isLaunchdNotFound(post)
+        ? false
+        : parseLaunchctlPrint(post)?.running;
+      if (running === true || attempt >= POST_BOOTSTRAP_POLL_ATTEMPTS) break;
+      await sleep(POST_BOOTSTRAP_POLL_MS);
+    }
     return {
       ...targetIdentity(target),
       configPath,
-      running: isLaunchdNotFound(post)
-        ? false
-        : parseLaunchctlPrint(post)?.running,
+      running,
       stdoutLogPath: target.stdoutLogPath,
       stderrLogPath: target.stderrLogPath,
     };
