@@ -559,6 +559,12 @@ export async function runManagedLocalServe(
       );
     }
   }
+  const expectedLoopbackAddress =
+    profile === undefined
+      ? undefined
+      : validated.hostname === '[::1]'
+        ? '::1'
+        : validated.hostname;
   if (options.allowOrigins && options.allowOrigins.length > 0) {
     parseAllowOriginPatterns(options.allowOrigins);
   }
@@ -1740,6 +1746,9 @@ export async function runManagedLocalServe(
           token: frontDoorToken,
           dataDirectory: directory,
           managedLocalWeb,
+          ...(expectedLoopbackAddress
+            ? { expectedBoundAddress: expectedLoopbackAddress }
+            : {}),
           ...(tlsFiles ? { tlsFiles } : {}),
           ...(options.allowOrigins && options.allowOrigins.length > 0
             ? { allowOrigins: options.allowOrigins }
@@ -1766,6 +1775,9 @@ export async function runManagedLocalServe(
             preheatBridge: false,
             managedLocalWeb,
             disableChannels: profile !== undefined,
+            ...(expectedLoopbackAddress
+              ? { expectedBoundAddress: expectedLoopbackAddress }
+              : {}),
             excludeChildEnvKey: (name) =>
               isManagedLocalDatabaseEnvKey(name, database),
             managedLocalEnvExclusions,
@@ -1781,11 +1793,10 @@ export async function runManagedLocalServe(
         ? frontDoor.server.address()
         : null;
     if (
-      profile &&
+      expectedLoopbackAddress &&
       (!address ||
         typeof address !== 'object' ||
-        address.address !==
-          (validated.hostname === '[::1]' ? '::1' : validated.hostname))
+        address.address !== expectedLoopbackAddress)
     ) {
       throw new Error(
         'trusted-local could not confirm the bound loopback address.',
