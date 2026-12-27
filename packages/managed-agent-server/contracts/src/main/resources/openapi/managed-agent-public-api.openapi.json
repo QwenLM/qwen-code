@@ -5871,6 +5871,51 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/workspaces/git/read": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceGitRead",
+        "x-qwen-implementation-status": "implemented",
+        "summary": "Read Workspace or Session Git state",
+        "description": "Requires an actor and Workspace reader access or a visible Session with create access. Runs only on the selected storage with workspaceGit v1. No credentials or network Git.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceGitReadRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Git result for the requested operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceGitReadResponse"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": {
+            "description": "Git worker failed or returned invalid data.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
+              }
+            }
+          },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/workspaces/github/prs/list": {
       "post": {
         "tags": ["WebShell"],
@@ -22002,6 +22047,264 @@
             "items": {
               "$ref": "#/components/schemas/WebShellSessionPr"
             }
+          }
+        }
+      },
+      "WebShellWorkspaceGitReadRequest": {
+        "type": "object",
+        "unevaluatedProperties": false,
+        "allOf": [
+          {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["sessionId"],
+                "properties": {
+                  "sessionId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["workspaceId", "cwdRelative"],
+                "properties": {
+                  "workspaceId": { "type": "string", "minLength": 1 },
+                  "cwdRelative": { "type": "string", "minLength": 1 }
+                }
+              }
+            ]
+          },
+          {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["operation"],
+                "properties": { "operation": { "const": "status" } }
+              },
+              {
+                "type": "object",
+                "required": ["operation"],
+                "properties": { "operation": { "const": "diff" } }
+              },
+              {
+                "type": "object",
+                "required": ["operation", "path"],
+                "properties": {
+                  "operation": { "const": "diffFile" },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024,
+                    "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+                    "description": "Literal repository-relative file path."
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["operation"],
+                "properties": {
+                  "operation": { "const": "log" },
+                  "skip": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "default": 0
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "default": 50
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "WebShellWorkspaceGitReadResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": { "const": "status" },
+              "data": { "$ref": "#/components/schemas/WebShellGitStatus" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": { "const": "diff" },
+              "data": { "$ref": "#/components/schemas/WebShellGitDiff" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": { "const": "diffFile" },
+              "data": { "$ref": "#/components/schemas/WebShellGitFileDiff" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": { "const": "log" },
+              "data": { "$ref": "#/components/schemas/WebShellGitLog" }
+            }
+          }
+        ]
+      },
+      "WebShellGitFile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "isBinary",
+          "isUntracked",
+          "isDeleted",
+          "truncated"
+        ],
+        "properties": {
+          "path": { "type": "string" },
+          "oldPath": { "type": "string" },
+          "added": { "type": "integer", "minimum": 0 },
+          "removed": { "type": "integer", "minimum": 0 },
+          "isBinary": { "type": "boolean" },
+          "isUntracked": { "type": "boolean" },
+          "isDeleted": { "type": "boolean" },
+          "truncated": { "type": "boolean" }
+        }
+      },
+      "WebShellGitHunk": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["oldStart", "oldLines", "newStart", "newLines", "lines"],
+        "properties": {
+          "oldStart": { "type": "integer", "minimum": 0 },
+          "oldLines": { "type": "integer", "minimum": 0 },
+          "newStart": { "type": "integer", "minimum": 0 },
+          "newLines": { "type": "integer", "minimum": 0 },
+          "lines": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "WebShellGitCommit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sha",
+          "shortSha",
+          "authorName",
+          "authorEmail",
+          "authorDate",
+          "subject",
+          "parents"
+        ],
+        "properties": {
+          "sha": { "type": "string" },
+          "shortSha": { "type": "string" },
+          "authorName": { "type": "string" },
+          "authorEmail": { "type": "string" },
+          "authorDate": { "type": "integer" },
+          "subject": { "type": "string" },
+          "refs": { "type": "string" },
+          "parents": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "WebShellGitStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "v",
+          "branch",
+          "detached",
+          "hasHead",
+          "staged",
+          "unstaged",
+          "untracked",
+          "conflicted"
+        ],
+        "properties": {
+          "v": { "const": 2 },
+          "branch": { "type": "string", "minLength": 1 },
+          "detached": { "type": "boolean" },
+          "hasHead": { "type": "boolean" },
+          "staged": { "type": "integer", "minimum": 0 },
+          "unstaged": { "type": "integer", "minimum": 0 },
+          "untracked": { "type": "integer", "minimum": 0 },
+          "conflicted": { "type": "integer", "minimum": 0 },
+          "hasUpstream": { "type": "boolean" },
+          "ahead": { "type": "integer", "minimum": 0 },
+          "behind": { "type": "integer", "minimum": 0 },
+          "stashCount": { "type": "integer", "minimum": 0 },
+          "computedAt": { "type": "integer", "minimum": 0 },
+          "operation": {
+            "type": "string",
+            "enum": ["merge", "rebase", "cherry-pick", "revert", "bisect"]
+          }
+        }
+      },
+      "WebShellGitDiff": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "v",
+          "available",
+          "filesCount",
+          "linesAdded",
+          "linesRemoved",
+          "files",
+          "hiddenCount"
+        ],
+        "properties": {
+          "v": { "const": 1 },
+          "available": { "type": "boolean" },
+          "filesCount": { "type": "integer", "minimum": 0 },
+          "linesAdded": { "type": "integer", "minimum": 0 },
+          "linesRemoved": { "type": "integer", "minimum": 0 },
+          "hiddenCount": { "type": "integer", "minimum": 0 },
+          "files": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/WebShellGitFile" }
+          }
+        }
+      },
+      "WebShellGitFileDiff": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["v", "available", "path", "hunks"],
+        "properties": {
+          "v": { "const": 1 },
+          "available": { "type": "boolean" },
+          "path": { "type": "string" },
+          "truncated": { "type": "boolean" },
+          "hunks": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/WebShellGitHunk" }
+          }
+        }
+      },
+      "WebShellGitLog": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["v", "available", "entries", "hasMore"],
+        "properties": {
+          "v": { "const": 1 },
+          "available": { "type": "boolean" },
+          "hasMore": { "type": "boolean" },
+          "entries": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/WebShellGitCommit" }
           }
         }
       },
