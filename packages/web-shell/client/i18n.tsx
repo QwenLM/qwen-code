@@ -2576,6 +2576,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'prLinks.state.paused': 'Paused',
   'prLinks.state.closed': 'Closed',
   'prLinks.state.merged': 'Merged',
+  'prLinks.state.disabled': 'Disabled',
   'autofixPrWatches.rowKind': 'Autofix',
   'autofixPrWatches.empty':
     'No /autofix-pr watch yet. Run /autofix-pr <PR> in a session to start one.',

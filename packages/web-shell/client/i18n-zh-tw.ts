@@ -2384,6 +2384,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'prLinks.state.paused': '已暫停',
   'prLinks.state.closed': '已關閉',
   'prLinks.state.merged': '已合併',
+  'prLinks.state.disabled': '已停用',
   'autofixPrWatches.rowKind': '自動修復',
   'watchManagement.here': '本工作階段',
   'watchManagement.other': '其他工作階段',
