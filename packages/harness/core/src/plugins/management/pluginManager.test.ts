@@ -503,6 +503,150 @@ describe('PluginManager', () => {
     expect(listed.staleSettings).toEqual([]);
   });
 
+  it.each([true, false])(
+    'prefers an enabled project plugin over an earlier same-name user plugin enabled=%s',
+    async (userEnabled) => {
+      state.installed.plugins = {
+        'demo@user': [{ scope: 'user', installPath: '/demo-user' }],
+        'demo@project': [
+          {
+            scope: 'project',
+            projectPath: '/workspace/project',
+            installPath: '/demo-project',
+          },
+        ],
+      };
+      const settings = createSettings({
+        user: { 'demo@user': userEnabled },
+        project: { 'demo@project': true },
+      });
+
+      const result = await createManager({ settings }).loadSessionPlugins();
+
+      expect(result.plugins).toEqual([
+        expect.objectContaining({
+          name: 'demo',
+          source: 'project',
+          projectDirectory: '/workspace/project',
+          enabled: true,
+        }),
+      ]);
+      // Read an enabled sibling for distinct MCP servers, but never activate
+      // a second set of commands or hooks under the same plugin name.
+      expect(loaderMocks.loadPluginFromDirectory).toHaveBeenCalledTimes(userEnabled ? 2 : 1);
+      expect(result.additionalMcpPlugins).toBeUndefined();
+      expect(loaderMocks.loadPluginFromDirectory).toHaveBeenCalledWith(
+        '/demo-project',
+        'project',
+        'project',
+        { nameOverride: 'demo' },
+      );
+    },
+  );
+
+  it('resolves only the overlapping MCP keys across project and local installations', async () => {
+    const projectPath = '/workspace/project';
+    state.installed.plugins = {
+      'demo@shared': [{ scope: 'project', projectPath, installPath: '/shared' }],
+      'demo@local': [{ scope: 'local', projectPath, installPath: '/local' }],
+    };
+    const settings = createSettings({
+      project: { 'demo@shared': true },
+      local: { 'demo@local': true },
+    });
+    loaderMocks.loadPluginFromDirectory.mockImplementation(async (_, source) => ({
+      ok: true,
+      plugin: {
+        ...createPlugin(`demo@${source}`),
+        mcpServers: { common: { command: source }, [source]: { command: source } },
+      },
+    }));
+    const manager = createManager({ settings });
+    const warm = await manager.loadProjectPlugins();
+    const session = await manager.loadSessionPlugins();
+    expect(session.plugins.map((p) => p.source)).toEqual(['local']);
+    for (const sources of [warm.plugins, [...session.plugins, ...(session.additionalMcpPlugins ?? [])]]) {
+      expect(sources.map((p) => [p.source, Object.keys(p.mcpServers ?? {})])).toEqual([
+        ['local', ['common', 'local']],
+        ['shared', ['shared']],
+      ]);
+    }
+  });
+
+  it.each(['disabled', 'missing', 'other workspace', 'load failed'])(
+    'keeps the user plugin when its same-name project alternative is %s',
+    async (scenario) => {
+      if (scenario !== 'missing') {
+        state.installed.plugins['demo@project'] = [{
+          scope: 'project',
+          projectPath: scenario === 'other workspace' ? '/other' : '/workspace/project',
+          installPath: '/demo-project',
+        }];
+      }
+      state.installed.plugins['demo@user'] = [{ scope: 'user', installPath: '/demo-user' }];
+      if (scenario === 'load failed') {
+        loaderMocks.loadPluginFromDirectory.mockResolvedValueOnce({
+          ok: false,
+          error: { type: 'generic-error', message: 'unreadable manifest' },
+        });
+      }
+      const settings = createSettings({
+        user: { 'demo@user': true },
+        project: { 'demo@project': scenario !== 'disabled' },
+      });
+      const result = await createManager({ settings }).loadSessionPlugins();
+      expect(result.plugins).toEqual([
+        expect.objectContaining({ name: 'demo', source: 'user', enabled: true }),
+      ]);
+    },
+  );
+
+  it('does not load a second user plugin from a same-name local marketplace', async () => {
+    state.installed.plugins = {
+      'demo@user': [{ scope: 'user', installPath: '/demo-user' }],
+    };
+    const settings = createSettings({
+      user: { 'demo@user': true, 'demo@market': true },
+    });
+
+    const result = await createManager({ settings }).loadSessionPlugins();
+
+    expect(result.plugins).toEqual([
+      expect.objectContaining({ name: 'demo', source: 'user', enabled: true }),
+    ]);
+    expect(marketplaceMocks.getPluginByIdCacheOnly).not.toHaveBeenCalled();
+  });
+
+  it('loads a project local-marketplace plugin despite a same-name user install', async () => {
+    state.installed.plugins = {
+      'demo@user': [{ scope: 'user', installPath: '/demo-user' }],
+    };
+    const settings = createSettings({
+      user: { 'demo@user': true },
+      project: { 'demo@project': true },
+    });
+    marketplaceMocks.getPluginByIdCacheOnly.mockResolvedValue({
+      entry: { name: 'demo', source: '/marketplaces/project/plugins/demo' },
+      marketplaceName: 'project',
+      marketplaceSource: { source: 'directory', path: '/marketplaces/project' },
+      marketplaceInstallLocation: '/marketplaces/project',
+    });
+
+    const projectResult = await createManager({ settings }).loadProjectPlugins();
+
+    const sessionResult = await createManager({ settings }).loadSessionPlugins();
+    for (const result of [projectResult, sessionResult]) {
+      expect(result.plugins).toEqual([
+        expect.objectContaining({
+          name: 'demo',
+          source: 'project',
+          projectDirectory: '/workspace/project',
+          enabled: true,
+        }),
+      ]);
+    }
+  });
+
   it('applies marketplace policy and dependency demotion during session loading', async () => {
     state.installed.plugins = {
       'consumer@known': [{ scope: 'user', installPath: '/consumer' }],

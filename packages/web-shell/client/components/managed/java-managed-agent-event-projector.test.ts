@@ -104,6 +104,65 @@ describe('java managed agent event projector', () => {
       { role: 'assistant', content: 'hello world', isStreaming: true },
     ]);
   });
+  it('projects context compaction items and live events into one event type', () => {
+    const contextCompression = {
+      phase: 'done',
+      originalTokenCount: 200,
+      newTokenCount: 80,
+      originalTokenCountIsEstimated: false,
+      newTokenCountIsEstimated: true,
+    };
+    const item: JavaAgentItem = {
+      itemId: 'context_compaction_7',
+      sessionId: 's1',
+      turnId: '',
+      type: 'context_compaction',
+      role: 'system',
+      status: 'completed',
+      content: [],
+      attributes: {
+        compactionRevision: 42,
+        contextCompression,
+      },
+      firstSequence: 7,
+      lastSequence: 7,
+      createdAt: 5,
+      updatedAt: 5,
+    };
+    expect(projectJavaAgentItem(item)).toMatchObject([
+      {
+        id: 7,
+        type: 'context_compacted',
+        turnId: '',
+        assembledFromItem: true,
+        data: {
+          itemId: 'context_compaction_7',
+          compactionRevision: 42,
+          contextCompression,
+        },
+      },
+    ]);
+    expect(
+      projectJavaAgentEvent({
+        sequence: 7,
+        eventId: 'event-compaction',
+        sessionId: 's1',
+        type: 'context.compacted',
+        createdAt: 5,
+        terminal: false,
+        data: { compactionRevision: 42, contextCompression },
+      }),
+    ).toMatchObject({
+      id: 7,
+      type: 'context_compacted',
+      turnId: '',
+      data: { compactionRevision: 42, contextCompression },
+    });
+    expect(
+      managedEventsToMessages(projectJavaAgentItem(item), '[truncated]'),
+    ).toEqual([]);
+  });
+
   it('recovers the same tool from real Java publication, snapshot and event responses', () => {
     // Exported by ManagedArtifactApiIntegrationTest after publication/receipt and SQL projection.
     const live = javaFixture.events.flatMap((event) => {

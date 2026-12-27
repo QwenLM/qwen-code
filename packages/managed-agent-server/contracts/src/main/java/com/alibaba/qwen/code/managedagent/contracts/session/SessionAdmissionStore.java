@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -124,6 +125,19 @@ public interface SessionAdmissionStore {
     public default StoreModels.SessionLineage findChildLineage(String tenantId,
             String sessionId) {
         return null;
+    }
+
+    /** Persisted child lineages of the given Sessions, keyed by session ID; root Sessions are omitted. */
+    public default Map<String, StoreModels.SessionLineage> findChildLineages(
+            String tenantId, List<String> sessionIds) {
+        Map<String, StoreModels.SessionLineage> lineages = new HashMap<>();
+        for (String sessionId : sessionIds) {
+            StoreModels.SessionLineage lineage = findChildLineage(tenantId, sessionId);
+            if (lineage != null) {
+                lineages.put(sessionId, lineage);
+            }
+        }
+        return lineages;
     }
 
     /**

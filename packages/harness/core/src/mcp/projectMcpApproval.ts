@@ -48,44 +48,19 @@ export interface McpApprovalSettings {
 
 export type ProjectMcpServerStatus = 'approved' | 'rejected' | 'pending';
 
-/**
- * Identify which server names are project-level (i.e. require approval).
- *
- * A server is project-level if:
- * 1. It appears in Project or Local scope but NOT in User scope, OR
- * 2. It comes from .mcp.json
- */
+/** Collect project declarations, including those that override a user entry. */
 export function getProjectMcpServerNames(
   loaded: LoadedSettings,
   mcpJsonServers?: Record<string, MCPServerConfig>,
 ): Set<string> {
   const projectNames = new Set<string>();
 
-  const userServers = loaded.user.settings.mcpServers ?? {};
-  const projectServers = loaded.project.settings.mcpServers ?? {};
-  const localServers = loaded.local.settings.mcpServers ?? {};
-
-  const userServerNamesNormalized = new Set(
-    Object.keys(userServers).map(normalizeServerId),
-  );
-
-  // Project scope servers not in User scope
-  for (const name of Object.keys(projectServers)) {
-    if (!userServerNamesNormalized.has(normalizeServerId(name))) {
-      projectNames.add(normalizeServerId(name));
-    }
-  }
-
-  // Local scope servers not in User scope
-  for (const name of Object.keys(localServers)) {
-    if (!userServerNamesNormalized.has(normalizeServerId(name))) {
-      projectNames.add(normalizeServerId(name));
-    }
-  }
-
-  // All .mcp.json servers
-  if (mcpJsonServers) {
-    for (const name of Object.keys(mcpJsonServers)) {
+  for (const servers of [
+    loaded.project.settings.mcpServers,
+    mcpJsonServers,
+    loaded.local.settings.mcpServers,
+  ]) {
+    for (const name of Object.keys(servers ?? {})) {
       projectNames.add(normalizeServerId(name));
     }
   }
@@ -125,8 +100,8 @@ export function getProjectMcpServerStatus(
 }
 
 /**
- * Filter MCP servers by approval status. Only servers whose names appear
- * in `projectServerNames` are subject to approval; all others pass through.
+ * The winning scope determines which policy applies. Untagged callers can
+ * still supply the project names separately.
  *
  * In non-interactive mode, all non-rejected project servers are auto-approved.
  */
@@ -143,8 +118,11 @@ export function filterMcpServersByApproval(
   const pending: Record<string, MCPServerConfig> = {};
 
   for (const [name, config] of Object.entries(mcpServers)) {
-    if (!projectServerNames.has(normalizeServerId(name))) {
-      // Not a project server — always approved (user-level)
+    const projectScoped =
+      config.scope === undefined
+        ? projectServerNames.has(normalizeServerId(name))
+        : config.scope === 'project' || config.scope === 'local';
+    if (!projectScoped) {
       approved[name] = config;
       continue;
     }

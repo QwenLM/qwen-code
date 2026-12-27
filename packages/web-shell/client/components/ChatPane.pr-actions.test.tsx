@@ -307,27 +307,15 @@ describe('ChatPane PR actions workspace routing and gating', () => {
     renderPane();
     openHeaderDetails();
 
-    const trigger = portalRoot.querySelector<HTMLButtonElement>(
-      `[data-web-shell-session-pr-actions-trigger="${prUrl}"]`,
+    const updateBtn = portalRoot.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-update-branch="${prUrl}"]`,
     )!;
-    expect(trigger).not.toBeNull();
-    act(() => {
-      trigger.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          cancelable: true,
-          button: 0,
-          pointerType: 'mouse',
-        }),
-      );
-      trigger.click();
-    });
-    const updateItem = portalRoot.querySelector<HTMLElement>(
-      '[data-web-shell-pr-menu-update-branch]',
-    )!;
-    expect(updateItem).not.toBeNull();
+    expect(updateBtn).not.toBeNull();
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-pr-actions-trigger]'),
+    ).toBeNull();
     await act(async () => {
-      updateItem.click();
+      updateBtn.click();
       await Promise.resolve();
     });
 
@@ -346,14 +334,14 @@ describe('ChatPane PR actions workspace routing and gating', () => {
       sessionWorkspaceCwd: '/work/untrusted',
     });
     expect(
-      portalRoot.querySelector('[data-web-shell-session-pr-actions-trigger]'),
+      portalRoot.querySelector('[data-web-shell-session-pr-update-branch]'),
     ).toBeNull();
 
     // Standalone session withholds PR actions.
     connectionState.sessionContext = { kind: 'standalone' };
     renderPane();
     expect(
-      portalRoot.querySelector('[data-web-shell-session-pr-actions-trigger]'),
+      portalRoot.querySelector('[data-web-shell-session-pr-update-branch]'),
     ).toBeNull();
 
     // Missing session_pr_actions capability withholds PR actions.
@@ -364,7 +352,7 @@ describe('ChatPane PR actions workspace routing and gating', () => {
     };
     renderPane();
     expect(
-      portalRoot.querySelector('[data-web-shell-session-pr-actions-trigger]'),
+      portalRoot.querySelector('[data-web-shell-session-pr-update-branch]'),
     ).toBeNull();
   });
 });

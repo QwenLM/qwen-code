@@ -2794,10 +2794,15 @@ describe('ShellExecutionService child_process fallback', () => {
         });
         const settled = vi.fn();
         void handle.result.then(settled);
+        // Nothing is left in the command's group, so nothing can be stopped.
+        mockProcessKill.mockImplementation(() => {
+          throw new Error('ESRCH');
+        });
         try {
           mockChildProcess.emit('exit', 7, null);
           await vi.advanceTimersByTimeAsync(999);
           expect(settled).not.toHaveBeenCalled();
+          expect(mockProcessKill).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(1);
           expect(settled).toHaveBeenCalledOnce();
           expect(await handle.result).toMatchObject({
@@ -2805,7 +2810,11 @@ describe('ShellExecutionService child_process fallback', () => {
             aborted: false,
             stdoutHeldAfterExit: true,
           });
+          expect(mockProcessKill).toHaveBeenCalledTimes(
+            mode === 'rawCapture' && process.platform !== 'win32' ? 1 : 0,
+          );
         } finally {
+          mockProcessKill.mockImplementation(() => true);
           mockChildProcess.emit('close', 7, null);
           vi.useRealTimers();
         }

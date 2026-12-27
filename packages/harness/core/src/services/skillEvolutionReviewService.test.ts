@@ -212,6 +212,7 @@ describe('SkillEvolutionReviewService', () => {
         modelResolution: parentSelection,
         systemPrompt: [],
         forkContextMessages: [],
+        projectInstructionRemainingBytes: { agentsMd: 1_024, rules: 0 },
         toolSchemas: [],
       },
       customContext: { tenant: 'skill-evolution' },
@@ -220,6 +221,7 @@ describe('SkillEvolutionReviewService', () => {
     expect(forkMocks.runForkedAgent.mock.calls[0]?.[0]).toMatchObject({
       customContext: { tenant: 'skill-evolution' },
       parentSelection,
+      projectInstructionRemainingBytes: { agentsMd: 1_024, rules: 0 },
     });
     expect(forkMocks.runForkedAgent.mock.calls[0]?.[0]).not.toHaveProperty(
       'modelResolution',
@@ -378,7 +380,7 @@ describe('SkillEvolutionReviewService', () => {
       runner,
     );
 
-    expect(advertisedToolSchemas).toEqual(parentToolSchemas);
+    expect(await advertisedToolSchemas).toEqual(parentToolSchemas);
     expect(deniedToolMessages).toEqual(
       new Map([
         [

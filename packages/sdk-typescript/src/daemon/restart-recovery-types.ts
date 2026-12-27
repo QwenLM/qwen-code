@@ -11,6 +11,17 @@ export interface DaemonRestartRecoveryItem {
   lastActivityAt: string;
   /** `in_flight`, a terminal code such as `daemon_shutdown`, or `interrupted`. */
   interruption: string;
+  /**
+   * True when opt-in automatic restart continuation halted for this session
+   * after reaching the crash-loop limit (3 consecutive unplanned crash
+   * recoveries; tripped on the 4th unplanned interruption). Omitted otherwise.
+   */
+  autoContinueCircuitBroken?: boolean;
+  /**
+   * Consecutive prior unplanned crash recoveries recorded for this unfinished
+   * turn when `autoContinueCircuitBroken` is true.
+   */
+  unplannedRecoveryCount?: number;
 }
 
 export interface DaemonRestartRecoveryBatchRequest {

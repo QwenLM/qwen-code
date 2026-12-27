@@ -10,6 +10,7 @@ export interface VoiceModelOption {
   id: string;
   label?: string;
   authType?: string;
+  channelKey?: string;
   baseUrl?: string;
   contextWindow?: number;
   modalities?: { audio?: boolean };

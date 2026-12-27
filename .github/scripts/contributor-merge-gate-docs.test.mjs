@@ -253,9 +253,15 @@ function extractSkipRule(lines, anchorRe, label) {
   };
 }
 
-function skipRule(workflow) {
-  const verifyLines = jobLines(workflow, 'verify');
-  const parsed = extractSkipRule(verifyLines, /\bverdict=n\/a\b/, 'verify');
+// The docs-only skip block and its live PR-files producer moved out of the
+// `verify` job into the checkout-free pre-flight (Batch 2 / #20562), so the
+// rule is parsed where it lives now; the lane it gates is unchanged.
+function skipRule() {
+  const ruleLines = jobLines(
+    read('.github/workflows/qwen-verify-preflight.yml'),
+    'preflight',
+  );
+  const parsed = extractSkipRule(ruleLines, /\bverdict=n\/a\b/, 'verify');
 
   // Locate the live PR-files producer right above the verify skip block so the
   // end-to-end producer+skip test executes the actual workflow jq & pagination.
@@ -265,7 +271,7 @@ function skipRule(workflow) {
     i >= Math.max(0, parsed.startIdx - 12);
     i -= 1
   ) {
-    if (/gh api .*pulls\/\$\{PR_NUMBER\}\/files/.test(verifyLines[i])) {
+    if (/gh api .*pulls\/\$\{PR_NUMBER\}\/files/.test(ruleLines[i])) {
       producerStart = i;
       break;
     }
@@ -274,7 +280,7 @@ function skipRule(workflow) {
     producerStart >= 0,
     'skip-block file-list producer (gh api pulls/${PR_NUMBER}/files) not found',
   );
-  const producerAndBlockScript = verifyLines
+  const producerAndBlockScript = ruleLines
     .slice(producerStart, parsed.endIdx + 1)
     .join('\n');
 
@@ -474,7 +480,7 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
       listVar,
       blockScript,
       producerAndBlockScript,
-    } = skipRule(workflow);
+    } = skipRule();
     assert.ok(extensions.length > 0, 'inert extensions parsed');
     assert.ok(prefixes.length > 0, 'path-exclusion prefixes parsed');
 
@@ -604,8 +610,7 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
   for (const { file: page } of PAGES) {
     for (const { lang, marker, required } of NA_COPIES) {
       it(`${page} (${lang}) matches the lane's skip rule, anchoring, and comment form`, () => {
-        const workflow = read('.github/workflows/qwen-triage.yml');
-        const { extensions, prefixes } = skipRule(workflow);
+        const { extensions, prefixes } = skipRule();
         const para = paragraph(page, marker);
         assert.deepEqual(extractProseExtensions(para), [...extensions].sort());
         assert.deepEqual(tokens(para, /`([^`]+\/)`/g), [...prefixes].sort());

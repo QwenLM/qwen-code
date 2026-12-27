@@ -120,15 +120,7 @@ describe('sessionLanguage multi-session propagation', () => {
     // Session A (initiator): writeOutputLanguageAndRegisterPath called
     expect(writeOutputLanguageAndRegisterPath).toHaveBeenCalledWith('zh', cfgA);
 
-    // Session B (different project path): updateOutputLanguageFile called
-    expect(updateOutputLanguageFile).toHaveBeenCalledWith(
-      'zh',
-      '/proj-b/.qwen/output-language.md',
-    );
-
-    // Session C (no path): writeOutputLanguageAndRegisterPath called
-    expect(writeOutputLanguageAndRegisterPath).toHaveBeenCalledWith('zh', cfgC);
-
+    expect(updateOutputLanguageFile).not.toHaveBeenCalled();
     // All sessions refreshed
     expect(cfgA.refreshHierarchicalMemory).toHaveBeenCalled();
     expect(cfgB.refreshHierarchicalMemory).toHaveBeenCalled();
@@ -140,7 +132,9 @@ describe('sessionLanguage multi-session propagation', () => {
     expect(cfgC.getLlmClient().refreshSystemInstruction).toHaveBeenCalled();
 
     // Session C registered the global path
-    expect(cfgC.setOutputLanguageFilePath).toHaveBeenCalled();
+    expect(cfgC.setOutputLanguageFilePath).toHaveBeenCalledWith(
+      '/mock/.qwen/output-language.md',
+    );
 
     mockConnectionState.resolve();
     await agentPromise;
@@ -228,97 +222,9 @@ describe('sessionLanguage multi-session propagation', () => {
       'auto',
       cfgA,
     );
-    expect(updateOutputLanguageFile).toHaveBeenCalledWith(
-      'auto',
-      '/proj-b/.qwen/output-language.md',
-    );
+    expect(updateOutputLanguageFile).not.toHaveBeenCalled();
     expect(resolveOutputLanguageOrPreserveAuto).toHaveBeenCalledWith('auto');
     expect(result).toMatchObject({ outputLanguage: 'auto' });
-
-    mockConnectionState.resolve();
-    await agentPromise;
-  });
-
-  it('still refreshes sessions when a file write fails', async () => {
-    const cfgOk = makeConfig({
-      getSessionId: vi.fn().mockReturnValue('s-ok'),
-      getOutputLanguageFilePath: vi.fn().mockReturnValue(undefined),
-    });
-    const cfgFail = makeConfig({
-      getSessionId: vi.fn().mockReturnValue('s-fail'),
-      getOutputLanguageFilePath: vi
-        .fn()
-        .mockReturnValue('/readonly/.qwen/output-language.md'),
-    });
-
-    const sessionConfigs = [cfgOk, cfgFail];
-    let sessionIdx = 0;
-
-    vi.mocked(loadSettings).mockReturnValue({
-      merged: { mcpServers: {} },
-      getSystemHooks: vi.fn().mockReturnValue(undefined),
-      getUserHooks: vi.fn().mockReturnValue({}),
-      getProjectHooks: vi.fn().mockReturnValue({}),
-    } as unknown as LoadedSettings);
-    vi.mocked(loadCliConfig).mockImplementation(
-      async () => sessionConfigs[sessionIdx]! as unknown as Config,
-    );
-    vi.mocked(Session).mockImplementation(() => {
-      const cfg = sessionConfigs[sessionIdx]!;
-      const id = (cfg.getSessionId as ReturnType<typeof vi.fn>)();
-      sessionIdx++;
-      return {
-        getDefaultReasoningConfig: vi.fn(),
-        getId: vi.fn().mockReturnValue(id),
-        shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
-        getConfig: vi.fn().mockReturnValue(cfg),
-        sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
-        installMods: vi.fn(),
-        startCronScheduler: vi.fn(),
-        dispose: vi.fn(),
-        takeQueuedPeerDeliveries: () => [],
-      } as unknown as InstanceType<typeof Session>;
-    });
-    vi.mocked(buildAvailableCommandsSnapshot).mockResolvedValue({
-      availableCommands: [],
-      availableSkills: [],
-    });
-
-    const bootConfig = makeConfig();
-    const agentPromise = runAcpAgent(
-      bootConfig as unknown as Config,
-      { merged: { mcpServers: {} } } as unknown as LoadedSettings,
-      mockArgv,
-    );
-    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
-    const agent = capturedAgentFactory!({
-      get closed() {
-        return mockConnectionState.promise;
-      },
-    });
-
-    await agent.newSession({ cwd: '/ok', mcpServers: [] });
-    await agent.newSession({ cwd: '/readonly', mcpServers: [] });
-
-    // Make writes for cfgFail's path throw
-    vi.mocked(updateOutputLanguageFile).mockImplementation(
-      (_value: string, path?: string) => {
-        if (path === '/readonly/.qwen/output-language.md') {
-          throw new Error('EACCES');
-        }
-      },
-    );
-
-    await agent.extMethod('qwen/control/session/language', {
-      sessionId: 's-ok',
-      language: 'zh',
-      syncOutputLanguage: true,
-    });
-
-    // Both sessions still refreshed despite cfgFail's write failure
-    expect(cfgOk.refreshHierarchicalMemory).toHaveBeenCalled();
-    expect(cfgFail.refreshHierarchicalMemory).toHaveBeenCalled();
-    expect(cfgFail.getLlmClient().refreshSystemInstruction).toHaveBeenCalled();
 
     mockConnectionState.resolve();
     await agentPromise;
@@ -941,7 +847,6 @@ describe('sessionLanguage multi-session propagation', () => {
       isSessionWorkflowEnabled: vi.fn().mockReturnValue(false),
     });
     const clearActiveTodoPlanRevision = vi.fn();
-    const clearTodoStopGuardTrust = vi.fn();
 
     vi.mocked(loadSettings).mockReturnValue(settings);
     vi.mocked(loadCliConfig).mockResolvedValue(cfg as unknown as Config);
@@ -954,7 +859,6 @@ describe('sessionLanguage multi-session propagation', () => {
           getConfig: vi.fn().mockReturnValue(cfg),
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
-          clearTodoStopGuardTrust,
           sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
           installMods: vi.fn(),
           startCronScheduler: vi.fn(),
@@ -1000,7 +904,6 @@ describe('sessionLanguage multi-session propagation', () => {
           .setApprovalMode,
       ).toHaveBeenCalledWith('plan');
       expect(clearActiveTodoPlanRevision).toHaveBeenCalledOnce();
-      expect(clearTodoStopGuardTrust).toHaveBeenCalledOnce();
 
       nextMode = 'default';
       await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
@@ -1009,7 +912,6 @@ describe('sessionLanguage multi-session propagation', () => {
           .setApprovalMode,
       ).toHaveBeenLastCalledWith('default');
       expect(clearActiveTodoPlanRevision).toHaveBeenCalledTimes(2);
-      expect(clearTodoStopGuardTrust).toHaveBeenCalledOnce();
     } finally {
       approvalModes.splice(0, approvalModes.length, ...originalApprovalModes);
     }
@@ -1061,7 +963,6 @@ describe('sessionLanguage multi-session propagation', () => {
           getConfig: vi.fn().mockReturnValue(cfg),
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
-          clearTodoStopGuardTrust: vi.fn(),
           sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
           installMods: vi.fn(),
           startCronScheduler: vi.fn(),
@@ -1177,7 +1078,6 @@ describe('sessionLanguage multi-session propagation', () => {
           getConfig: vi.fn().mockReturnValue(cfg),
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
-          clearTodoStopGuardTrust: vi.fn(),
           sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
           installMods: vi.fn(),
           startCronScheduler: vi.fn(),
@@ -1286,7 +1186,6 @@ describe('sessionLanguage multi-session propagation', () => {
           getConfig: vi.fn().mockReturnValue(cfg),
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
-          clearTodoStopGuardTrust: vi.fn(),
           sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
           installMods: vi.fn(),
           startCronScheduler: vi.fn(),
@@ -1375,7 +1274,6 @@ describe('sessionLanguage multi-session propagation', () => {
       isSessionWorkflowEnabled: vi.fn().mockReturnValue(false),
     });
     const clearActiveTodoPlanRevision = vi.fn();
-    const clearTodoStopGuardTrust = vi.fn();
 
     vi.mocked(loadSettings).mockReturnValue(settings);
     vi.mocked(loadCliConfig).mockResolvedValue(cfg as unknown as Config);
@@ -1387,7 +1285,6 @@ describe('sessionLanguage multi-session propagation', () => {
           getConfig: vi.fn().mockReturnValue(cfg),
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
-          clearTodoStopGuardTrust,
           sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
           installMods: vi.fn(),
           startCronScheduler: vi.fn(),
@@ -1441,16 +1338,13 @@ describe('sessionLanguage multi-session propagation', () => {
       expect(setApprovalMode).toHaveBeenCalledWith('plan');
       expect(approvalMode).toBe('plan');
       expect(clearActiveTodoPlanRevision).toHaveBeenCalledTimes(1);
-      expect(clearTodoStopGuardTrust).toHaveBeenCalledTimes(1);
 
       // A follow-up no-edit reload must stay a per-session no-op.
       setApprovalMode.mockClear();
       clearActiveTodoPlanRevision.mockClear();
-      clearTodoStopGuardTrust.mockClear();
       await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
       expect(setApprovalMode).not.toHaveBeenCalled();
       expect(clearActiveTodoPlanRevision).not.toHaveBeenCalled();
-      expect(clearTodoStopGuardTrust).not.toHaveBeenCalled();
     } finally {
       approvalModes.splice(0, approvalModes.length, ...originalApprovalModes);
     }
@@ -1465,7 +1359,7 @@ describe('sessionLanguage multi-session propagation', () => {
     // without changing workspace settings. A reload
     // whose file value is unchanged must not re-apply the disk value: that
     // would flip the executing session back into PLAN between turns and
-    // destroy its approved revision + stop-guard trust.
+    // destroy its approved revision.
     let mergedSettings: Record<string, unknown> = {
       tools: { approvalMode: 'plan' },
     };
@@ -1491,7 +1385,6 @@ describe('sessionLanguage multi-session propagation', () => {
       isSessionWorkflowEnabled: vi.fn().mockReturnValue(false),
     });
     const clearActiveTodoPlanRevision = vi.fn();
-    const clearTodoStopGuardTrust = vi.fn();
 
     vi.mocked(loadSettings).mockReturnValue(settings);
     vi.mocked(loadCliConfig).mockResolvedValue(cfg as unknown as Config);
@@ -1503,7 +1396,6 @@ describe('sessionLanguage multi-session propagation', () => {
           getConfig: vi.fn().mockReturnValue(cfg),
           isIdle: vi.fn().mockReturnValue(true),
           clearActiveTodoPlanRevision,
-          clearTodoStopGuardTrust,
           sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
           installMods: vi.fn(),
           startCronScheduler: vi.fn(),
@@ -1540,7 +1432,6 @@ describe('sessionLanguage multi-session propagation', () => {
       await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
       expect(setApprovalMode).not.toHaveBeenCalled();
       expect(clearActiveTodoPlanRevision).not.toHaveBeenCalled();
-      expect(clearTodoStopGuardTrust).not.toHaveBeenCalled();
       expect(approvalMode).toBe('default');
 
       // The disk flips plan→default; the session already sits on default, so
@@ -1564,7 +1455,6 @@ describe('sessionLanguage multi-session propagation', () => {
       expect(setApprovalMode).toHaveBeenCalledWith('auto');
       expect(approvalMode).toBe('auto');
       expect(clearActiveTodoPlanRevision).toHaveBeenCalledTimes(1);
-      expect(clearTodoStopGuardTrust).not.toHaveBeenCalled();
     } finally {
       approvalModes.splice(0, approvalModes.length, ...originalApprovalModes);
     }

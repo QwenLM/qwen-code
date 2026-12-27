@@ -11,6 +11,7 @@ import path from 'node:path';
 import { BRAND_LEGACY_ENV_PREFIX } from '../config/brand.js';
 import { Storage } from '../config/storage.js';
 import type { HostActionEvent } from '../protocol/schemas/sdk-message.js';
+import { isAtomicRenameFallbackError } from '../utils/fileWriteUtils.js';
 
 const SCHEMA_VERSION = 1 as const;
 const RESULT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -64,15 +65,28 @@ async function writePrivateJson(
   value: unknown,
 ): Promise<void> {
   await ensurePrivateDirectory(path.dirname(filePath));
+  const content = `${JSON.stringify(value)}\n`;
   const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    await fs.writeFile(temporaryPath, `${JSON.stringify(value)}\n`, {
+    await fs.writeFile(temporaryPath, content, {
       encoding: 'utf8',
       flag: 'wx',
       mode: 0o600,
       flush: true,
     });
-    await fs.rename(temporaryPath, filePath);
+    try {
+      await fs.rename(temporaryPath, filePath);
+    } catch (error) {
+      if (!isAtomicRenameFallbackError(error)) {
+        throw error;
+      }
+      await fs.unlink(temporaryPath).catch(() => undefined);
+      await fs.writeFile(filePath, content, {
+        encoding: 'utf8',
+        mode: 0o600,
+        flush: true,
+      });
+    }
     await fs.chmod(filePath, 0o600);
   } finally {
     await fs.unlink(temporaryPath).catch(() => undefined);
@@ -144,7 +158,23 @@ export class HostActionStore {
   ): Promise<void> {
     try {
       await ensurePrivateDirectory(path.dirname(staged.committedPath));
-      await fs.rename(staged.stagedPath, staged.committedPath);
+      try {
+        await fs.rename(staged.stagedPath, staged.committedPath);
+      } catch (error) {
+        if (!isAtomicRenameFallbackError(error)) {
+          throw error;
+        }
+        await fs.writeFile(
+          staged.committedPath,
+          `${JSON.stringify(staged.record)}\n`,
+          {
+            encoding: 'utf8',
+            mode: 0o600,
+            flush: true,
+          },
+        );
+        await fs.unlink(staged.stagedPath).catch(() => undefined);
+      }
       await fs.chmod(staged.committedPath, 0o600);
     } catch (error) {
       await fs.unlink(staged.stagedPath).catch(() => undefined);

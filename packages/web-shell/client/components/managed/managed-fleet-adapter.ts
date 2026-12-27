@@ -173,6 +173,7 @@ export interface ManagedFleetSnapshot {
 }
 
 export interface FetchManagedFleetOptions {
+  readonly pendingOnly?: boolean;
   readonly clientId?: string;
   readonly currentSessionId?: string;
   readonly seededWorkspaces?: readonly ManagedAgentWorkspace[];
@@ -276,6 +277,10 @@ function summarizePermissionPreview(
   const safeTool = sanitizeSingleLine(toolName, 64);
   const snippet = previewText ? extractPreviewSnippet(previewText) : undefined;
   return formatPreviewSummary(safeTool, snippet);
+}
+
+export function managedFleetActionKey(item: ManagedFleetPendingItem): string {
+  return JSON.stringify([item.actionSessionId, item.actionId]);
 }
 
 export function normalizeManagedPendingActions(
@@ -878,6 +883,7 @@ export async function fetchManagedFleetSnapshot(
     seededWorkspaces,
     localWorkspaces = [],
     localSessions = [],
+    pendingOnly,
     readLocalWorkspaceGit,
     maxEnrichedSessions = MAX_ENRICHED_MANAGED_SESSIONS,
     concurrency = MANAGED_FLEET_CONCURRENCY,
@@ -996,7 +1002,7 @@ export async function fetchManagedFleetSnapshot(
   });
   const enrichedIds = new Set(
     rankedForEnrichment
-      .slice(0, Math.max(0, maxEnrichedSessions))
+      .slice(0, pendingOnly ? 0 : Math.max(0, maxEnrichedSessions))
       .map((session) => session.sessionId),
   );
   const unenrichedSessionIds = new Set(
@@ -1039,7 +1045,11 @@ export async function fetchManagedFleetSnapshot(
     ManagedSessionWorktreeOptions
   >();
 
-  if (provider.sessionWorktrees && referencedWorkspaceIds.length > 0) {
+  if (
+    !pendingOnly &&
+    provider.sessionWorktrees &&
+    referencedWorkspaceIds.length > 0
+  ) {
     const worktreesApi = provider.sessionWorktrees;
     let worktreeWarned = false;
     await runBounded(
@@ -1102,7 +1112,7 @@ export async function fetchManagedFleetSnapshot(
   // and invoked ONLY for uniquely candidate-matched local workspaces (zero GitHub API).
   const localGitByCwd = new Map<string, DaemonWorkspaceGitStatus>();
   let localGitWarned = false;
-  if (readLocalWorkspaceGit && localWorkspaces.length > 0) {
+  if (!pendingOnly && readLocalWorkspaceGit && localWorkspaces.length > 0) {
     const candidateCwds = new Set<string>();
     for (const workspaceId of referencedWorkspaceIds) {
       const workspace = workspacesMap.get(workspaceId);
@@ -1145,7 +1155,14 @@ export async function fetchManagedFleetSnapshot(
     components['schemas']['ManagedDiagnosticActivityPage']
   >();
 
-  let actionsWarned = false;
+  let actionsWarned = Boolean(
+    pendingOnly &&
+      activeSessions.some(
+        (session) =>
+          session.lifecycleStatus !== 'closed' &&
+          (!provider.actions || session.capabilities.actions !== true),
+      ),
+  );
   let tasksWarned = false;
   let activityWarned = false;
 
@@ -1230,7 +1247,7 @@ export async function fetchManagedFleetSnapshot(
     string,
     ManagedFleetPendingItem[]
   >();
-  const actionOwnerByActionId = new Map<string, string>();
+  const preferredActionByKey = new Map<string, ManagedFleetPendingItem>();
   for (const session of activeSessions) {
     const normalized = normalizeManagedPendingActions(
       session,
@@ -1240,16 +1257,10 @@ export async function fetchManagedFleetSnapshot(
     );
     normalizedActionsBySessionId.set(session.sessionId, normalized);
     for (const action of normalized) {
-      const currentOwner = actionOwnerByActionId.get(action.actionId);
-      if (!currentOwner) {
-        actionOwnerByActionId.set(action.actionId, session.sessionId);
-        continue;
-      }
-      if (
-        currentOwner !== action.actionSessionId &&
-        session.sessionId === action.actionSessionId
-      ) {
-        actionOwnerByActionId.set(action.actionId, session.sessionId);
+      const key = managedFleetActionKey(action);
+      const current = preferredActionByKey.get(key);
+      if (!current || (current.isChildSession && !action.isChildSession)) {
+        preferredActionByKey.set(key, action);
       }
     }
   }
@@ -1264,7 +1275,7 @@ export async function fetchManagedFleetSnapshot(
       normalizedActionsBySessionId.get(session.sessionId) ?? []
     ).filter(
       (action) =>
-        actionOwnerByActionId.get(action.actionId) === session.sessionId,
+        preferredActionByKey.get(managedFleetActionKey(action)) === action,
     );
     const pendingApprovals = normalizedActions.filter(
       (item) => item.kind === 'approval',

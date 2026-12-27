@@ -43,13 +43,10 @@ function makeEntry(
     key: 'github.com/owner/repo#42',
     observedAt: '2026-12-18T00:50:00.000Z',
     detailObservedAt: '2026-12-18T00:55:00.000Z',
-    state: 'open',
-    checks: 'pending',
     eval: {
       awaitingBaseline: 'checks',
       checksPending: true,
       checksAwaitedSince: '2026-12-18T00:45:00.000Z',
-      conflicting: false,
     },
     ended: false,
     pendingCount: 2,
@@ -215,7 +212,7 @@ describe('WatchDiagnosticBadge and WatchDiagnosticDetails', () => {
       <WatchDiagnosticBadge
         entry={makeEntry({
           pendingCount: 0,
-          eval: { checksPending: false, conflicting: false },
+          eval: { checksPending: false },
         })}
       />,
     );

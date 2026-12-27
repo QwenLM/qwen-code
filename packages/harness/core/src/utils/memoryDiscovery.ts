@@ -41,6 +41,15 @@ import { stripHtmlComments } from './stripHtmlComments.js';
  */
 const DEFAULT_CONTEXT_FILENAMES: readonly string[] = [DEFAULT_CONTEXT_FILENAME];
 
+/**
+ * Resolves to an absolute POSIX-slash path while preserving original casing
+ * for user/model display. Use `normalizePath()` only for comparison/dedup keys.
+ */
+function resolveDisplayPath(p: string): string {
+  const pathModule = process.platform === 'win32' ? path.win32 : path;
+  return pathModule.resolve(p).replace(/\\/g, '/');
+}
+
 // ── AGENTS.md exclusion ──────────────────────────────────────────────────────
 
 export interface TypedMemoryPaths {
@@ -165,6 +174,20 @@ export interface MemoryFileContent {
   resolvedImportPaths?: string[];
   /** Map from imported child path → immediate parent path. For hook parent_file_path field. */
   importParentMap?: Map<string, string>;
+  /** Raw plugin-rule version used to produce the expanded model-visible body. */
+  readState?: MemoryFileReadState;
+}
+
+export interface MemoryFileReadState {
+  content: string;
+  timestamp: number;
+  /** Raw versions of the files actually expanded into this rule body. */
+  imports?: Array<{ filePath: string; content: string; timestamp: number }>;
+}
+
+export interface PluginRuleSnapshot {
+  sources: readonly string[];
+  metadata: ReadonlyMap<string, RuleFrontmatterMetadata>;
 }
 
 export const MAX_MEMORY_CHARACTER_COUNT = 40000;
@@ -343,7 +366,7 @@ function normalizeFrontmatterDescription(raw: unknown): string | undefined {
 
 function extractFallbackPathPatternsFromFrontmatter(
   frontmatter: string,
-  fieldName: 'paths' | 'glob',
+  fieldName: 'paths' | 'glob' | 'globs',
 ): string[] | undefined {
   const lines = frontmatter.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -427,6 +450,7 @@ function parseRuleFrontmatter(content: string): Record<string, unknown> | null {
     ),
     paths: extractFallbackPathsFromFrontmatter(frontmatter),
     glob: extractFallbackPathPatternsFromFrontmatter(frontmatter, 'glob'),
+    globs: extractFallbackPathPatternsFromFrontmatter(frontmatter, 'globs'),
   };
 }
 
@@ -454,7 +478,9 @@ export function extractRuleFrontmatterMetadata(
       : { trigger: 'manual' };
   }
   if (explicitTrigger === 'glob') {
-    const globs = normalizeFrontmatterPathPatterns(frontmatter['glob']);
+    const globs =
+      normalizeFrontmatterPathPatterns(frontmatter['glob']) ??
+      normalizeFrontmatterPathPatterns(frontmatter['globs']);
     return globs ? { trigger: 'glob', globs } : { trigger: 'manual' };
   }
 
@@ -493,7 +519,7 @@ export function stripFrontmatter(content: string): string {
 
 /**
  * Extracts active file-matching rule globs from Markdown frontmatter.
- * Supports legacy `paths:` and desktop-compatible `trigger: glob` + `glob:`.
+ * Supports legacy `paths:` and `trigger: glob` with `glob:` or `globs:`.
  */
 export function extractFrontmatterGlobs(content: string): string[] | undefined {
   const metadata = extractRuleFrontmatterMetadata(content);
@@ -612,7 +638,7 @@ export async function findProjectRoot(
     return null;
   }
 
-  let currentDir = normalizePath(startDir);
+  let currentDir = resolveDisplayPath(startDir);
   while (true) {
     for (const marker of boundaryMarkers) {
       // Sanitize: skip markers with path traversal or absolute paths
@@ -653,8 +679,8 @@ export async function findProjectRoot(
         }
       }
     }
-    const parentDir = normalizePath(path.dirname(currentDir));
-    if (parentDir === currentDir) {
+    const parentDir = resolveDisplayPath(path.dirname(currentDir));
+    if (normalizePath(parentDir) === normalizePath(currentDir)) {
       return null;
     }
     currentDir = parentDir;
@@ -667,6 +693,7 @@ export async function readMemoryMdFiles(
   boundaryMarkers: readonly string[] = ['.git'],
   includeExternal: boolean = false,
   contextFileNames: readonly string[] = DEFAULT_CONTEXT_FILENAMES,
+  pluginRuleSources: readonly string[] = [],
 ): Promise<MemoryFileContent[]> {
   // Process files in parallel with concurrency limit to prevent EMFILE errors
   const CONCURRENT_LIMIT = 20; // Higher limit for file reads as they're typically faster
@@ -677,14 +704,20 @@ export async function readMemoryMdFiles(
     const batchPromises = batch.map(
       async (filePath): Promise<MemoryFileContent> => {
         try {
-          const rawContent = await fs.readFile(filePath, 'utf-8');
+          const pluginRule = isRulePathInSources(filePath, pluginRuleSources);
+          const [rawContent, stats] = await Promise.all([
+            fs.readFile(filePath, 'utf-8'),
+            pluginRule ? fs.stat(filePath) : undefined,
+          ]);
           // Strip the leading frontmatter block from rule files so the model
           // never sees internal routing metadata (matches cc's
           // parseFrontmatter). Glob matching reads the file separately, so this
           // does not affect rule selection.
-          const content = isRuleMemoryPath(filePath)
-            ? stripFrontmatter(rawContent)
-            : rawContent;
+          const content =
+            isRuleMemoryPath(filePath) || pluginRule
+              ? stripFrontmatter(rawContent)
+              : rawContent;
+          const imports: NonNullable<MemoryFileReadState['imports']> = [];
 
           // Process imports in the content.
           // Seed processedFiles with the root file path so that circular
@@ -699,6 +732,22 @@ export async function readMemoryMdFiles(
               maxDepth: 5,
               currentDepth: 0,
               currentFile: filePath,
+              ...(pluginRule
+                ? {
+                    readFile: async (importPath: string) => {
+                      const [content, stats] = await Promise.all([
+                        fs.readFile(importPath, 'utf-8'),
+                        fs.stat(importPath),
+                      ]);
+                      imports.push({
+                        filePath: normalizePath(importPath),
+                        content,
+                        timestamp: Math.floor(stats.mtimeMs),
+                      });
+                      return content;
+                    },
+                  }
+                : {}),
             },
             undefined,
             importFormat,
@@ -730,6 +779,23 @@ export async function readMemoryMdFiles(
           return {
             filePath,
             content: strippedContent,
+            ...(stats
+              ? {
+                  readState: {
+                    content: rawContent,
+                    timestamp: Math.floor(stats.mtimeMs),
+                    ...(imports.length
+                      ? {
+                          imports: [
+                            ...new Map(
+                              imports.map((file) => [file.filePath, file]),
+                            ).values(),
+                          ],
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
             blockedExternalImports:
               processedResult.blockedExternalImports.length > 0
                 ? processedResult.blockedExternalImports
@@ -782,8 +848,18 @@ export async function readMemoryMdFiles(
   return results;
 }
 
+type InstructionMemoryScope = 'global' | 'plugin' | 'project' | 'local';
+
+const INSTRUCTION_SCOPE_LABELS: Record<InstructionMemoryScope, string> = {
+  global: "user's private global instructions for all projects",
+  plugin: 'plugin instructions',
+  project: 'project instructions, checked into the codebase',
+  local: "user's private project instructions, not checked into the codebase",
+};
+
 export function concatenateInstructions(
   instructionContents: MemoryFileContent[],
+  scope: InstructionMemoryScope,
 ): string {
   return instructionContents
     .filter((item) => typeof item.content === 'string')
@@ -792,14 +868,21 @@ export function concatenateInstructions(
       if (trimmedContent.length === 0) {
         return null;
       }
-      return `--- Context from: ${item.filePath} ---\n${trimmedContent}\n--- End of Context from: ${item.filePath} ---`;
+      return `Contents of ${item.filePath} (${INSTRUCTION_SCOPE_LABELS[scope]}):\n\n${trimmedContent}`;
     })
     .filter((block): block is string => block !== null)
     .join('\n\n');
 }
 
 export interface MemoryLoadResult {
-  files: Array<{ path: string; content: string }>;
+  files: Array<{
+    path: string;
+    content: string;
+    readState?: MemoryFileReadState;
+    resolvedImportPaths?: string[];
+  }>;
+  /** Trusted root used to match the plugin rules in this JIT batch. */
+  pluginRuleGlobBaseDir?: string;
   fileIdentities?: string[];
   blockedExternalImports?: BlockedExternalImport[];
   /** Imports that failed (e.g. file not found). */
@@ -816,7 +899,7 @@ export function getGlobalContextFilePaths(
 ): string[] {
   const userConfigRoot = getConfigHomeDir();
   return contextFileNames.map((filename) =>
-    normalizePath(path.join(userConfigRoot, filename)),
+    resolveDisplayPath(path.join(userConfigRoot, filename)),
   );
 }
 
@@ -826,7 +909,7 @@ export async function getGlobalMemoryPaths(
   const userConfigRoot = getConfigHomeDir();
 
   const accessChecks = contextFileNames.map(async (filename) => {
-    const globalPath = normalizePath(path.join(userConfigRoot, filename));
+    const globalPath = resolveDisplayPath(path.join(userConfigRoot, filename));
     try {
       await fs.access(globalPath, fsSync.constants.F_OK);
       runLogger.debug(
@@ -857,15 +940,21 @@ export async function getEnvironmentMemoryPaths(
   contextFileNames: readonly string[] = DEFAULT_CONTEXT_FILENAMES,
   boundaryMarkers: readonly string[] = ['.git'],
   rulesRoot?: string,
-): Promise<{ project: string[]; local: string[] }> {
-  const projectPaths = new Set<string>();
-  const localPaths = new Set<string>();
+): Promise<{
+  project: string[];
+  local: string[];
+  projectRuleRoots?: readonly string[];
+}> {
+  const projectPaths = new Map<string, string>();
+  const localPaths = new Map<string, string>();
+  const projectRuleRoots = new Set<string>();
 
   // Trusted Roots Upward Traversal (Parallelized)
   const traversalPromises = trustedRoots.map(async (root) => {
-    const resolvedRoot = normalizePath(root);
+    const resolvedRoot = resolveDisplayPath(root);
     const gitRoot = await findProjectRoot(resolvedRoot, boundaryMarkers);
-    const ceiling = gitRoot ? normalizePath(gitRoot) : resolvedRoot;
+    const ceiling = gitRoot ? resolveDisplayPath(gitRoot) : resolvedRoot;
+    projectRuleRoots.add(normalizePath(ceiling));
     runLogger.debug(
       '[DEBUG] [MemoryDiscovery] Loading environment memory for trusted root:',
       resolvedRoot,
@@ -880,19 +969,27 @@ export async function getEnvironmentMemoryPaths(
       ceiling,
       contextFileNames,
       undefined,
-      rulesRoot === undefined || resolvedRoot === normalizePath(rulesRoot),
+      rulesRoot === undefined ||
+        normalizePath(resolvedRoot) === normalizePath(rulesRoot),
     );
   });
 
   const resultArrays = await Promise.all(traversalPromises);
   for (const result of resultArrays) {
-    result.project.forEach((p) => projectPaths.add(p));
-    result.local.forEach((p) => localPaths.add(p));
+    for (const p of result.project) {
+      const key = normalizePath(p);
+      if (!projectPaths.has(key)) projectPaths.set(key, p);
+    }
+    for (const p of result.local) {
+      const key = normalizePath(p);
+      if (!localPaths.has(key)) localPaths.set(key, p);
+    }
   }
 
   return {
-    project: Array.from(projectPaths).sort(),
-    local: Array.from(localPaths).sort(),
+    project: Array.from(projectPaths.values()).sort(),
+    local: Array.from(localPaths.values()).sort(),
+    projectRuleRoots: [...projectRuleRoots].sort(),
   };
 }
 
@@ -905,23 +1002,24 @@ export function categorizeAndConcatenate(
   },
   contentsMap: Map<string, MemoryFileContent>,
 ): HierarchicalMemory {
-  const getConcatenated = (pList: string[]) =>
+  const getConcatenated = (pList: string[], scope: InstructionMemoryScope) =>
     concatenateInstructions(
       pList
         .map((p) => contentsMap.get(p))
         .filter((c): c is MemoryFileContent => !!c),
+      scope,
     );
 
   return {
-    global: getConcatenated(paths.global),
-    plugin: getConcatenated(paths.plugin),
-    project: getConcatenated(paths.project),
-    local: getConcatenated(paths.local ?? []),
+    global: getConcatenated(paths.global, 'global'),
+    plugin: getConcatenated(paths.plugin, 'plugin'),
+    project: getConcatenated(paths.project, 'project'),
+    local: getConcatenated(paths.local ?? [], 'local'),
   };
 }
 
 /**
- * Checks if a file exists, returning its normalized path or null.
+ * Checks if a file exists, returning its display path or null.
  * Returns the path even if the file is not readable, so that downstream
  * consumers (readMemoryMdFiles) can report a proper load-failure diagnostic
  * instead of silently skipping the file.
@@ -930,7 +1028,7 @@ async function checkReadableFile(
   dir: string,
   filename: string,
 ): Promise<string | null> {
-  const potentialPath = normalizePath(path.join(dir, filename));
+  const potentialPath = resolveDisplayPath(path.join(dir, filename));
   try {
     await fs.access(potentialPath, fsSync.constants.F_OK);
     return potentialPath;
@@ -941,15 +1039,21 @@ async function checkReadableFile(
 
 function shouldSkipRuleAccessError(
   error: unknown,
-  operation: 'realpath' | 'readdir' | 'readFile',
+  operation: 'realpath' | 'stat' | 'readdir' | 'readFile',
   targetPath: string,
 ): boolean {
   if (typeof error !== 'object' || error === null || !('code' in error)) {
     return false;
   }
   const code = (error as { code?: unknown }).code;
-  if (code === 'EACCES' || code === 'EPERM') {
-    // 可选规则的访问限制不应阻断会话初始化，但必须保留可定位的诊断信息。
+  if (
+    code === 'EACCES' ||
+    code === 'EPERM' ||
+    code === 'ELOOP' ||
+    code === 'ENAMETOOLONG'
+  ) {
+    // 可选规则的访问限制（权限不足、符号链接循环或链路过长）不应阻断会话初始化，
+    // 但必须保留可定位的诊断信息。
     runLogger.warn('[MemoryDiscovery] 跳过不可访问的规则路径', {
       operation,
       code,
@@ -979,6 +1083,18 @@ async function collectMarkdownRuleFiles(
   }
   visitedDirs.add(realRulesDir);
 
+  // Manifest rules may name individual files as well as directories.
+  let rootStat: fsSync.Stats;
+  try {
+    rootStat = await fs.stat(realRulesDir);
+  } catch (error: unknown) {
+    if (shouldSkipRuleAccessError(error, 'stat', rulesDir)) return [];
+    throw error;
+  }
+  if (rootStat.isFile()) {
+    return /\.(md|mdc)$/.test(rulesDir) ? [resolveDisplayPath(rulesDir)] : [];
+  }
+
   let entries: fsSync.Dirent[];
   try {
     entries = await fs.readdir(rulesDir, { withFileTypes: true });
@@ -991,7 +1107,7 @@ async function collectMarkdownRuleFiles(
 
   const result: string[] = [];
   for (const entry of entries) {
-    const entryPath = normalizePath(path.join(rulesDir, entry.name));
+    const entryPath = resolveDisplayPath(path.join(rulesDir, entry.name));
     let isDirectory = entry.isDirectory();
     let isFile = entry.isFile();
 
@@ -1032,14 +1148,37 @@ async function readRuleFrontmatterMetadata(
   }
 }
 
-function ruleGlobsMatchTarget(
+export async function loadRuleMetadata(
+  rulesDir: string,
+): Promise<Array<{ filePath: string; metadata: RuleFrontmatterMetadata }>> {
+  const entries = [];
+  for (const filePath of await collectMarkdownRuleFiles(rulesDir)) {
+    entries.push({
+      filePath,
+      metadata: await readRuleFrontmatterMetadata(filePath),
+    });
+  }
+  return entries;
+}
+
+export function ruleGlobsMatchTarget(
   globs: string[],
   baseDir: string,
   targetPath: string,
 ): boolean {
-  const relativePath = path.isAbsolute(targetPath)
+  let relativePath = path.isAbsolute(targetPath)
     ? path.relative(baseDir, targetPath).replaceAll('\\', '/')
     : targetPath.replaceAll('\\', '/');
+
+  if (
+    path.isAbsolute(targetPath) &&
+    (relativePath.startsWith('..') || path.isAbsolute(relativePath)) &&
+    (process.platform === 'darwin' || process.platform === 'win32')
+  ) {
+    relativePath = path
+      .relative(normalizePath(baseDir), normalizePath(targetPath))
+      .replaceAll('\\', '/');
+  }
 
   if (
     !relativePath ||
@@ -1074,21 +1213,15 @@ export function getUserRulesDir(): string {
  * directory containing `.qwen/` for project rules, or the current project root
  * for user-scope rules.
  */
-async function selectRuleFiles(
+export async function selectRuleFiles(
   rulesDir: string,
   globBaseDir: string,
-  options:
-    | { conditional: false }
-    | { conditional: true; targetPath: string },
+  options: { conditional: false } | { conditional: true; targetPath: string },
 ): Promise<string[]> {
-  const ruleFiles = await collectMarkdownRuleFiles(rulesDir);
-  if (ruleFiles.length === 0) {
-    return [];
-  }
-
   const selected: string[] = [];
-  for (const ruleFile of ruleFiles) {
-    const metadata = await readRuleFrontmatterMetadata(ruleFile);
+  for (const { filePath: ruleFile, metadata } of await loadRuleMetadata(
+    rulesDir,
+  )) {
     if (!options.conditional) {
       if (metadata.trigger === 'always_on') {
         selected.push(ruleFile);
@@ -1101,7 +1234,7 @@ async function selectRuleFiles(
       metadata.globs &&
       ruleGlobsMatchTarget(
         metadata.globs,
-        normalizePath(globBaseDir),
+        resolveDisplayPath(globBaseDir),
         options.targetPath,
       )
     ) {
@@ -1114,9 +1247,7 @@ async function selectRuleFiles(
 
 async function getRuleMemoryFilePathsForDirectory(
   baseDir: string,
-  options:
-    | { conditional: false }
-    | { conditional: true; targetPath: string },
+  options: { conditional: false } | { conditional: true; targetPath: string },
 ): Promise<string[]> {
   return selectRuleFiles(
     path.join(baseDir, CONFIG_DIR, RULES_DIR_NAME),
@@ -1125,17 +1256,13 @@ async function getRuleMemoryFilePathsForDirectory(
   );
 }
 
-async function selectModelDecisionRuleEntries(
+export async function selectModelDecisionRuleEntries(
   rulesDir: string,
 ): Promise<ModelDecisionRuleEntry[]> {
-  const ruleFiles = await collectMarkdownRuleFiles(rulesDir);
-  if (ruleFiles.length === 0) {
-    return [];
-  }
-
   const entries: ModelDecisionRuleEntry[] = [];
-  for (const ruleFile of ruleFiles) {
-    const metadata = await readRuleFrontmatterMetadata(ruleFile);
+  for (const { filePath: ruleFile, metadata } of await loadRuleMetadata(
+    rulesDir,
+  )) {
     if (metadata.trigger === 'model_decision' && metadata.description) {
       entries.push({
         filePath: ruleFile,
@@ -1154,17 +1281,9 @@ export async function getUserModelDecisionRuleEntries(): Promise<
   return selectModelDecisionRuleEntries(getUserRulesDir());
 }
 
-async function getModelDecisionRuleEntriesForDirectory(
-  baseDir: string,
-): Promise<ModelDecisionRuleEntry[]> {
-  return selectModelDecisionRuleEntries(
-    path.join(baseDir, CONFIG_DIR, RULES_DIR_NAME),
-  );
-}
-
 /**
  * Traverses upward from startDir to stopDir, finding all GEMINI.md variants
- * and their .local.md counterparts.
+ * and their .local.md counterparts. Project rules are scoped to stopDir.
  *
  * Files are ordered by directory level (root to leaf), with all filename
  * variants grouped together per directory.
@@ -1178,7 +1297,7 @@ async function findUpwardMemoryFiles(
 ): Promise<{ project: string[]; local: string[] }> {
   const upwardProjectPaths: string[] = [];
   const upwardLocalPaths: string[] = [];
-  let currentDir = normalizePath(startDir);
+  let currentDir = resolveDisplayPath(startDir);
   const resolvedStopDir = normalizePath(stopDir);
   const localMdFilenames = deriveLocalContextFilenames(contextFileNames);
   const globalConfigDir = normalizePath(getConfigHomeDir());
@@ -1191,7 +1310,8 @@ async function findUpwardMemoryFiles(
   );
 
   while (true) {
-    if (currentDir === globalConfigDir) {
+    const currentKey = normalizePath(currentDir);
+    if (currentKey === globalConfigDir) {
       break;
     }
 
@@ -1209,11 +1329,14 @@ async function findUpwardMemoryFiles(
     const foundLocal = results
       .slice(projectCount)
       .filter((p): p is string => p !== null);
-    const foundUnconditionalRules = includeRules
-      ? await getRuleMemoryFilePathsForDirectory(currentDir, { conditional: false })
+    const includeProjectRules = includeRules && currentKey === resolvedStopDir;
+    const foundUnconditionalRules = includeProjectRules
+      ? await getRuleMemoryFilePathsForDirectory(currentDir, {
+          conditional: false,
+        })
       : [];
     const foundConditionalRules =
-      includeRules && conditionalRuleTargetPath
+      includeProjectRules && conditionalRuleTargetPath
         ? await getRuleMemoryFilePathsForDirectory(currentDir, {
             conditional: true,
             targetPath: conditionalRuleTargetPath,
@@ -1234,8 +1357,8 @@ async function findUpwardMemoryFiles(
     );
     upwardLocalPaths.unshift(...foundLocal);
 
-    const parentDir = normalizePath(path.dirname(currentDir));
-    if (currentDir === resolvedStopDir || currentDir === parentDir) {
+    const parentDir = resolveDisplayPath(path.dirname(currentDir));
+    if (currentKey === resolvedStopDir || currentKey === normalizePath(parentDir)) {
       break;
     }
     currentDir = parentDir;
@@ -1243,51 +1366,32 @@ async function findUpwardMemoryFiles(
   return { project: upwardProjectPaths, local: upwardLocalPaths };
 }
 
-async function findUpwardModelDecisionRuleEntries(
-  startDir: string,
-  stopDir: string,
-): Promise<ModelDecisionRuleEntry[]> {
-  const entries: ModelDecisionRuleEntry[] = [];
-  let currentDir = normalizePath(startDir);
-  const resolvedStopDir = normalizePath(stopDir);
-  const globalConfigDir = normalizePath(getConfigHomeDir());
-
-  while (true) {
-    if (currentDir === globalConfigDir) {
-      break;
-    }
-
-    entries.unshift(
-      ...(await getModelDecisionRuleEntriesForDirectory(currentDir)),
-    );
-
-    const parentDir = normalizePath(path.dirname(currentDir));
-    if (currentDir === resolvedStopDir || currentDir === parentDir) {
-      break;
-    }
-    currentDir = parentDir;
-  }
-
-  return entries;
-}
-
 export async function getEnvironmentModelDecisionRuleEntries(
   trustedRoots: string[],
   boundaryMarkers: readonly string[] = ['.git'],
 ): Promise<ModelDecisionRuleEntry[]> {
   const entriesByPath = new Map<string, ModelDecisionRuleEntry>();
+  const globalConfigDir = normalizePath(getConfigHomeDir());
 
   await Promise.all(
     trustedRoots.map(async (root) => {
-      const resolvedRoot = normalizePath(root);
+      const resolvedRoot = resolveDisplayPath(root);
       const gitRoot = await findProjectRoot(resolvedRoot, boundaryMarkers);
-      const ceiling = gitRoot ? normalizePath(gitRoot) : resolvedRoot;
-      const entries = await findUpwardModelDecisionRuleEntries(
-        resolvedRoot,
-        ceiling,
+      const projectRoot = gitRoot ? resolveDisplayPath(gitRoot) : resolvedRoot;
+      // Like instruction discovery, stop if reaching the project root would
+      // require traversing through the user config directory.
+      if (
+        isSubpath(projectRoot, globalConfigDir) &&
+        isSubpath(globalConfigDir, resolvedRoot)
+      ) {
+        return;
+      }
+      const entries = await selectModelDecisionRuleEntries(
+        path.join(projectRoot, CONFIG_DIR, RULES_DIR_NAME),
       );
       for (const entry of entries) {
-        entriesByPath.set(entry.filePath, entry);
+        const key = normalizePath(entry.filePath);
+        if (!entriesByPath.has(key)) entriesByPath.set(key, entry);
       }
     }),
   );
@@ -1358,6 +1462,28 @@ const RULES_PATH_MARKER = `/${normalizePath(
   .slice(-2)
   .join('/')}/`;
 
+/** Directory relative to which a project rule's globs are evaluated. */
+export function getProjectRuleBaseDirectory(
+  filePath: string,
+): string | undefined {
+  if (!path.isAbsolute(filePath)) {
+    return undefined;
+  }
+  const extension = path.extname(filePath);
+  if (extension !== '.md' && extension !== '.mdc') {
+    return undefined;
+  }
+  const normalized = normalizePath(filePath);
+  if (normalized.startsWith(`${normalizePath(getUserRulesDir())}/`)) {
+    return undefined;
+  }
+  const markerIndex = normalized.indexOf(RULES_PATH_MARKER);
+  if (markerIndex === -1) {
+    return undefined;
+  }
+  return normalizePath(normalized.slice(0, markerIndex + 1));
+}
+
 /** True when `filePath` is a rule file under either the configured project
  *  directory or the resolved user config root. */
 export function isRuleMemoryPath(filePath: string): boolean {
@@ -1368,6 +1494,19 @@ export function isRuleMemoryPath(filePath: string): boolean {
   // User-scope rules live under the global config dir, whose basename may
   // differ from the project CONFIG_DIR (e.g. site-specific builds).
   return normalized.startsWith(`${normalizePath(getUserRulesDir())}/`);
+}
+
+/** Plugin rules can live in manifest-selected directories outside .qwen/rules. */
+export function isRulePathInSources(
+  filePath: string,
+  sources: readonly string[],
+): boolean {
+  if (!/\.(md|mdc)$/.test(filePath)) return false;
+  const normalized = normalizePath(filePath);
+  return sources.some((source) => {
+    const root = normalizePath(source);
+    return normalized === root || normalized.startsWith(`${root}/`);
+  });
 }
 
 /**
@@ -1383,11 +1522,14 @@ export function isRuleMemoryPath(filePath: string): boolean {
 export async function loadRuleFileStates(
   projectPaths: readonly string[],
   contentsMap: Map<string, MemoryFileContent>,
+  pluginRuleSources: readonly string[] = [],
 ): Promise<RuleFileState[]> {
   const out: RuleFileState[] = [];
   await Promise.all(
     projectPaths
-      .filter((p) => isRuleMemoryPath(p))
+      .filter(
+        (p) => isRuleMemoryPath(p) || isRulePathInSources(p, pluginRuleSources),
+      )
       .map(async (rulePath) => {
         try {
           const [stats, raw] = await Promise.all([
@@ -1419,10 +1561,13 @@ export async function loadRuleFileStates(
 export async function loadStaticMemoryFileStates(
   loadedPaths: readonly string[],
   contentsMap: Map<string, MemoryFileContent>,
+  pluginRuleSources: readonly string[] = [],
 ): Promise<StaticMemoryFileState[]> {
   const out: StaticMemoryFileState[] = [];
   const uniquePaths = Array.from(new Set(loadedPaths)).filter(
-    (filePath) => !isRuleMemoryPath(filePath),
+    (filePath) =>
+      !isRuleMemoryPath(filePath) &&
+      !isRulePathInSources(filePath, pluginRuleSources),
   );
 
   await Promise.all(
@@ -1456,14 +1601,15 @@ export async function loadJitSubdirectoryMemory(
   alreadyLoadedIdentities?: Set<string>,
   boundaryMarkers: readonly string[] = ['.git'],
   includeExternal: boolean = false,
+  pluginRules?: PluginRuleSnapshot,
 ): Promise<MemoryLoadResult> {
-  const resolvedTarget = normalizePath(targetPath);
+  const resolvedTarget = resolveDisplayPath(targetPath);
   let bestRoot: string | null = null;
 
   // Find the deepest trusted root that contains the target path
   for (const root of trustedRoots) {
     if (isSubpath(root, targetPath)) {
-      const resolvedRoot = normalizePath(root);
+      const resolvedRoot = resolveDisplayPath(root);
       if (!bestRoot || resolvedRoot.length > bestRoot.length) {
         bestRoot = resolvedRoot;
       }
@@ -1482,7 +1628,7 @@ export async function loadJitSubdirectoryMemory(
   // Find the git root to use as the traversal ceiling.
   // If no git root exists, fall back to the trusted root as the ceiling.
   const gitRoot = await findProjectRoot(bestRoot, boundaryMarkers);
-  const resolvedCeiling = gitRoot ? normalizePath(gitRoot) : bestRoot;
+  const resolvedCeiling = gitRoot ? resolveDisplayPath(gitRoot) : bestRoot;
 
   runLogger.debug(
     '[DEBUG] [MemoryDiscovery] Loading JIT memory for',
@@ -1498,12 +1644,12 @@ export async function loadJitSubdirectoryMemory(
   try {
     const stat = await fs.stat(resolvedTarget);
     if (stat.isFile()) {
-      startDir = normalizePath(path.dirname(resolvedTarget));
+      startDir = resolveDisplayPath(path.dirname(resolvedTarget));
     }
   } catch {
     // If stat fails (e.g. file doesn't exist yet for write_file),
     // assume it's a file path and use its parent directory.
-    startDir = normalizePath(path.dirname(resolvedTarget));
+    startDir = resolveDisplayPath(path.dirname(resolvedTarget));
   }
 
   // Traverse from the resolved directory up to the ceiling
@@ -1517,15 +1663,30 @@ export async function loadJitSubdirectoryMemory(
   // Glob-triggered user-scope rules load on demand when the accessed file
   // matches their globs. Globs are resolved relative to the trusted root
   // containing the target, matching cc's CWD-relative base for User rules.
-  const userConditionalRules = await selectRuleFiles(getUserRulesDir(), bestRoot, {
-    conditional: true,
-    targetPath: resolvedTarget,
-  });
+  const userConditionalRules = await selectRuleFiles(
+    getUserRulesDir(),
+    bestRoot,
+    {
+      conditional: true,
+      targetPath: resolvedTarget,
+    },
+  );
+  const pluginConditionalRules = [...(pluginRules?.metadata ?? [])]
+    .filter(
+      ([filePath, metadata]) =>
+        !alreadyLoadedPaths.has(filePath) &&
+        metadata.trigger === 'glob' &&
+        metadata.globs &&
+        ruleGlobsMatchTarget(metadata.globs, bestRoot, resolvedTarget),
+    )
+    .map(([filePath]) => filePath)
+    .sort();
 
   const potentialPaths = [
     ...traversalResult.project,
     ...traversalResult.local,
     ...userConditionalRules,
+    ...pluginConditionalRules,
   ];
 
   if (potentialPaths.length === 0) {
@@ -1590,13 +1751,27 @@ export async function loadJitSubdirectoryMemory(
     JSON.stringify(newPaths),
   );
 
-  const contents = await readMemoryMdFiles(
-    newPaths,
-    'tree',
-    boundaryMarkers,
-    includeExternal,
-    contextFileNames,
-  );
+  const pluginPaths = new Set(pluginConditionalRules);
+  // Enabled plugins follow the same external-import policy at startup and JIT.
+  const contents = (
+    await Promise.all([
+      readMemoryMdFiles(
+        newPaths.filter((filePath) => !pluginPaths.has(filePath)),
+        'tree',
+        boundaryMarkers,
+        includeExternal,
+        contextFileNames,
+      ),
+      readMemoryMdFiles(
+        newPaths.filter((filePath) => pluginPaths.has(filePath)),
+        'tree',
+        boundaryMarkers,
+        true,
+        contextFileNames,
+        pluginRules?.sources,
+      ),
+    ])
+  ).flat();
 
   // Collect blocked external imports, failed imports, and import parent maps from JIT-loaded files
   const blockedExternalImports: BlockedExternalImport[] = [];
@@ -1627,8 +1802,17 @@ export async function loadJitSubdirectoryMemory(
         path: item.filePath,
 
         content: item.content as string,
+        ...(item.readState
+          ? {
+              readState: item.readState,
+              resolvedImportPaths: item.resolvedImportPaths,
+            }
+          : {}),
       })),
     fileIdentities: newFileIdentities,
+    ...(pluginConditionalRules.length > 0
+      ? { pluginRuleGlobBaseDir: bestRoot }
+      : {}),
     blockedExternalImports,
     failedImports: failedImports.length > 0 ? failedImports : undefined,
     resolvedImportPaths:

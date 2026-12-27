@@ -9,7 +9,7 @@
 - **Some tags are conditional.** Tags listed in `CONDITIONAL_SERVE_FEATURES` are advertised only when the corresponding deployment toggle is enabled. Tag presence means the behavior exists.
 - **Capability tag = behavior contract.** Adding new behavior under an existing tag can silently break clients that preflighted the old tag. New behavior needs a new tag.
 
-The complete registry lives in `packages/cli/src/serve/capabilities.ts`.
+The complete registry lives in `packages/serve/src/capabilities.ts`.
 
 ## Responsibilities
 
@@ -109,7 +109,7 @@ Baseline tags are not present in the `Map` and are advertised unconditionally. T
 
 Foundation: `health`, `daemon_status`, `capabilities`.
 
-Sessions: `session_create`, `session_startup_config`, `session_id_override`, `session_scope_override`, `session_load`, `session_resume`, `unstable_session_resume`, `session_list`, `session_info`, `session_prompt`, `session_mid_turn_message_mutation`, `session_mid_turn_send_now`, `session_mid_turn_reorder`, `session_async_user_questions`, `session_cancel`, `session_events`, `session_events_multiplex`, `session_set_model`, `session_close`, `session_metadata`, `session_archive`, `session_archive_idle_guard`, `session_delete_idle_guard`, `session_storage_conflict_repair`, `session_export`, `session_transcript`, `session_context`, `session_context_usage`, `session_supported_commands`, `session_tasks`, `session_monitor_tool_correlation`, `session_stats`, `session_lsp`, `session_resources`, `session_status`, `session_approval_mode_control`, `session_recap`, `session_recap_cached`, `session_mod_rows`, `session_btw`, **`session_btw_stream`** (conditional), **`session_shell_command`** (conditional), `session_language`, **`user_language_sync`** (conditional), `session_rewind`, `session_hooks`, `session_branch`.
+Sessions: `session_create`, `session_startup_config`, `session_id_override`, `session_scope_override`, `session_load`, `session_resume`, `unstable_session_resume`, `session_list`, `session_info`, `session_prompt`, `session_mid_turn_message_mutation`, `session_mid_turn_send_now`, `session_mid_turn_reorder`, `session_async_user_questions`, `session_cancel`, `session_events`, `session_events_multiplex`, `session_set_model`, `session_close`, `session_metadata`, `session_archive`, `session_archive_idle_guard`, `session_delete_idle_guard`, `session_delete_include_children`, `session_storage_conflict_repair`, `session_export`, `session_transcript`, `session_context`, `session_context_usage`, `session_supported_commands`, `session_tasks`, `session_monitor_tool_correlation`, `session_stats`, `session_lsp`, `session_resources`, `session_status`, `session_approval_mode_control`, `session_recap`, `session_recap_cached`, `session_mod_rows`, `session_btw`, **`session_btw_stream`** (conditional), **`session_shell_command`** (conditional), `session_language`, **`user_language_sync`** (conditional), `session_rewind`, `session_hooks`, `session_branch`.
 
 Streaming: `slow_client_warning`, `typed_event_schema`.
 
@@ -208,7 +208,7 @@ sequenceDiagram
 
 ## Dependencies
 
-- Read by `packages/cli/src/serve/server.ts` when building `/capabilities` responses.
+- Read by `packages/serve/src/server.ts` when building `/capabilities` responses.
 - Toggle input comes from `runQwenServe` / `createServeApp`, including
   authentication, MCP, origin, prompt, settings, shell, rate-limit, reload, and
   live workspace-runtime-count state.
@@ -239,9 +239,9 @@ sequenceDiagram
 
 ## References
 
-- `packages/cli/src/serve/capabilities.ts`
-- `packages/cli/src/serve/types.ts` (`ServeOptions`, `CapabilitiesEnvelope`)
-- `packages/cli/src/serve/server.ts` (envelope assembly)
+- `packages/serve/src/capabilities.ts`
+- `packages/serve/src/types.ts` (`ServeOptions`, `CapabilitiesEnvelope`)
+- `packages/serve/src/server.ts` (envelope assembly)
 - `packages/acp-bridge/src/eventBus.ts` (`EVENT_SCHEMA_VERSION`)
 - Wire reference: [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md)
 - Auth and deployment guardrails: [`12-auth-security.md`](./12-auth-security.md)

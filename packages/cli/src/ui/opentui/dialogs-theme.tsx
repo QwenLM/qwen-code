@@ -395,7 +395,7 @@ export function OpenTuiThemeDialog(props: OpenTuiThemeDialogProps) {
                   content={THEME_PREVIEW_CODE}
                   filetype="python"
                   syntaxStyle={SYNTAX}
-                  fg={C.text}
+                  fg={C.markdownFg}
                   height={layout.codeBlockHeight}
                 />
                 <box marginTop={1}>

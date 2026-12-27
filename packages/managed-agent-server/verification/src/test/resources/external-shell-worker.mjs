@@ -4,7 +4,7 @@
 // the producer and this process only answers begin/read/renew/stop-drained.
 //
 // The wire shapes mirror the shipped worker in
-// packages/cli/src/serve/managed-external-publication.ts. The three rules the
+// packages/serve/src/managed-external-publication.ts. The three rules the
 // Broker's copy chain depends on are enforced here rather than assumed:
 //   - the EOF is its own empty sequence, so every earlier sequence has bytes;
 //   - acknowledgedSequence may equal the sequence being read but never exceed

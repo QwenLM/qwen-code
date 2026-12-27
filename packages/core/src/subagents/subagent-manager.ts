@@ -47,6 +47,7 @@ import type {
 } from '../agents/runtime/agent-events.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { APPROVAL_MODES, deriveConfig } from '../config/config.js';
+import { exposeAgentMcpServers } from '../config/config-agent-mcp.js';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import type { ReasoningEffort } from '../core/reasoning-effort.js';
@@ -1350,6 +1351,11 @@ export class SubagentManager {
         `Skipping per-agent MCP servers for subagent "${config.name}": safe mode disables agent-declared MCP servers`,
       );
     }
+    exposeAgentMcpServers(
+      subagentContext,
+      runtimeContext,
+      (config.mcpServers ?? {}) as Record<string, MCPServerConfig>,
+    );
     if (hasAgentMcpServers) {
       const sessionServers = runtimeContext.getMcpServers() ?? {};
       // Cast: per-frontmatter specs share the same record-of-records shape as

@@ -158,10 +158,19 @@ describe('stable release notes workflow', () => {
 
     expect(changelog).toBeGreaterThanOrEqual(0);
     expect(pr).toBeGreaterThan(changelog);
-    expect(finalizeWorkflow).toContain("name: 'Approve release PR'");
-    expect(finalizeWorkflow).toContain(
-      "name: 'Enable auto-merge for release PR'",
-    );
+  });
+
+  it('requests one bot approval and uses GitHub auto-merge', () => {
+    const approve = getStep(finalizeWorkflow, 'Approve release PR');
+    const merge = getStep(finalizeWorkflow, 'Enable auto-merge for release PR');
+
+    expect(
+      finalizeWorkflow.match(/^\s+gh pr review .* --approve\b/gm),
+    ).toHaveLength(1);
+    expect(approve).toContain('gh pr review "${PR_URL}" --approve');
+    expect(merge).toContain('gh pr merge "${PR_URL}"');
+    expect(merge).toContain('--auto');
+    expect(merge).not.toContain('--admin');
   });
 
   it('comments released-in version only for squash-merge PR trailers', () => {

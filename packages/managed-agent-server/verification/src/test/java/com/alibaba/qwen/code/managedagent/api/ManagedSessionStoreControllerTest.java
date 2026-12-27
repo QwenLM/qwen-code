@@ -1,26 +1,36 @@
 package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitBatchRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitReceipt;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -34,13 +44,17 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ManagedSessionStoreControllerTest {
     private final JdbcManagedSessionStore store = mock(JdbcManagedSessionStore.class);
     private final JdbcManagedUserMessageStore userMessages = mock(JdbcManagedUserMessageStore.class);
+    private final JdbcSessionResourceObjects resourceObjects = mock(JdbcSessionResourceObjects.class);
     private final ManagedSessionStoreController controller = new ManagedSessionStoreController(
             store, userMessages,
-            mock(ManagedNativeJournalSnapshots.class), mock(JdbcSessionResourceObjects.class));
+            mock(ManagedNativeJournalSnapshots.class), resourceObjects);
 
     // Both writer endpoints advertise: the Harness client replaces its grant
     // capabilities on every renewal.
@@ -66,7 +80,9 @@ class ManagedSessionStoreControllerTest {
             assertThat(advertised.backgroundActionParking()).isTrue();
             assertThat(advertised.wakeActionParking()).isTrue();
             assertThat(advertised.suspensionPlacementRelease()).isTrue();
+            assertThat(advertised.stepHandOver()).isTrue();
             assertThat(advertised.ephemeralTextDeltas()).isTrue();
+            assertThat(advertised.commitBatches()).isTrue();
             assertThat(advertised.actionParkIdleMs()).isEqualTo(30_000L);
         }
         properties.getActionParking().setEnabled(false);
@@ -74,8 +90,9 @@ class ManagedSessionStoreControllerTest {
         assertThat(withoutParking.actionParking()).isFalse();
         assertThat(withoutParking.actionParkIdleMs()).isNull();
         ReflectionTestUtils.setField(controller, "wakeDispatch", false);
-        assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders())
-                .suspensionPlacementRelease()).isFalse();
+        WriterGrant withoutWakes = controller.acquire(tenant, "session", "token", null, new HttpHeaders());
+        assertThat(withoutWakes.suspensionPlacementRelease()).isFalse();
+        assertThat(withoutWakes.stepHandOver()).isFalse();
         assertThat(grant.wakeDispatch()).isFalse();
         assertThat(grant.runtimeObservation()).isFalse();
         assertThat(grant.actionParking()).isFalse();
@@ -83,6 +100,7 @@ class ManagedSessionStoreControllerTest {
         assertThat(grant.wakeActionParking()).isFalse();
         assertThat(grant.suspensionPlacementRelease()).isFalse();
         assertThat(grant.ephemeralTextDeltas()).isFalse();
+        assertThat(grant.commitBatches()).isFalse();
         assertThat(grant.actionParkIdleMs()).isNull();
         assertThat(grant.bootLease()).isFalse();
 
@@ -92,6 +110,16 @@ class ManagedSessionStoreControllerTest {
         when(store.renewWriter(any(), any(), any(), any(), any())).thenReturn(grant.withBootLease());
         assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).bootLease()).isTrue();
         assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders()).bootLease()).isFalse();
+
+        assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders())
+                .sessionResourceObjects()).isFalse();
+        when(resourceObjects.isEnabled()).thenReturn(true);
+        for (WriterGrant advertised : List.of(
+                controller.acquire(tenant, "session", "token", null, new HttpHeaders()),
+                controller.renew(tenant, "session", "token", null, new HttpHeaders()))) {
+            assertThat(advertised.sessionResourceObjects()).isTrue();
+        }
+        assertThat(grant.sessionResourceObjects()).isFalse();
     }
 
     @Test
@@ -107,6 +135,73 @@ class ManagedSessionStoreControllerTest {
 
         assertThat(actual).isSameAs(receipt);
         verify(store, times(3)).commit(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void commitBatchRetriesDeadlockVictimsAndRefusesLifecycleAuthority() {
+        var receipt = new CommitReceipt(2, "tx-1", "cmd-1", "commitMessage", 1, 1, 1, "a".repeat(64), false);
+        var deadlock = new DeadlockLoserDataAccessException("deadlock", new SQLException("deadlock", "40001", 1213));
+        when(store.commitBatch(any(), any(), any(), any()))
+                .thenThrow(deadlock)
+                .thenReturn(List.of(receipt));
+        var request = new CommitBatchRequest(List.of(sampleCommitTransaction()));
+
+        assertThat(controller.commitBatch(new TenantContext("tenant", "actor"), "session", "token", request,
+                new HttpHeaders())).containsExactly(receipt);
+        verify(store, times(2)).commitBatch(any(), any(), any(), any());
+
+        var lifecycle = new HttpHeaders();
+        lifecycle.add(RuntimeLifecycleAuthority.OPERATION_HEADER, "operation-1");
+        lifecycle.add(RuntimeLifecycleAuthority.GENERATION_HEADER, "1");
+        assertThatThrownBy(() -> controller.commitBatch(new TenantContext("tenant", "actor"), "session", "token",
+                request, lifecycle))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(400));
+        verify(store, times(2)).commitBatch(any(), any(), any(), any());
+    }
+
+    @Test
+    void commitBatchWebValidationAcceptsSingleTransactionAndRejectsEmptyOrOversizedBatches() throws Exception {
+        var receipt = new CommitReceipt(2, "tx-1", "cmd-1", "commitMessage", 1, 1, 1, "a".repeat(64), false);
+        var entry = sampleCommitTransaction();
+        when(store.commitBatch(eq("tenant"), eq("session"), eq("token"), eq(List.of(entry))))
+                .thenReturn(List.of(receipt));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new ApiExceptionHandler())
+                .setCustomArgumentResolvers(new TenantContextArgumentResolver())
+                .build();
+        ObjectMapper json = new ObjectMapper();
+        String url = "/internal/managed-session-store/v1/sessions/session/transactions:commit-batch";
+
+        mvc.perform(post(url)
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor"))
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, "token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new CommitBatchRequest(List.of(entry)))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].journalRevision").value(2))
+                .andExpect(jsonPath("$[0].transactionId").value("tx-1"));
+        verify(store, times(1)).commitBatch("tenant", "session", "token", List.of(entry));
+
+        for (List<CommitTransactionRequest> invalid : List.of(
+                List.<CommitTransactionRequest>of(),
+                Collections.nCopies(ManagedSessionStoreModels.MAX_BATCH_TRANSACTIONS + 1, entry))) {
+            mvc.perform(post(url)
+                            .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor"))
+                            .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, "token")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(new CommitBatchRequest(invalid))))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("invalid_request"));
+        }
+        verify(store, times(1)).commitBatch(any(), any(), any(), any());
+    }
+
+    private static CommitTransactionRequest sampleCommitTransaction() {
+        String digest = "a".repeat(64);
+        return new CommitTransactionRequest("workspace", "writer", 1, 1, 0,
+                "tx-1", "commitMessage", "cmd-1", digest, 1, 1, 1, digest, digest, digest,
+                1, null, 1, "e30=", digest, List.of());
     }
 
     @Test

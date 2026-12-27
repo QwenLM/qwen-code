@@ -216,6 +216,9 @@ describe('AcpBridge', () => {
     expect(capability!.length).toBeGreaterThan(0);
     const initializeParams = child.connections[0]!.initialize.mock
       .calls[0]![0] as { _meta?: Record<string, unknown> };
+    expect(initializeParams).toMatchObject({
+      clientCapabilities: { _meta: { 'qwen.structuredQuestions': true } },
+    });
     expect(
       initializeParams._meta?.[ACP_PRIVATE_PARENT_CAPABILITY_META_KEY],
     ).toBe(capability);
@@ -616,7 +619,7 @@ describe('AcpBridge', () => {
       bridge.handleExtMethod('craft/drainMidTurnQueue', {
         sessionId: 's-1',
       }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
   });
 
   it('returns queued mid-turn messages once, per session', async () => {
@@ -636,16 +639,14 @@ describe('AcpBridge', () => {
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
     ).resolves.toStrictEqual({
       messages: ['first', 'second'],
-      hasQueuedPrompt: false,
     });
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-2' }),
     ).resolves.toStrictEqual({
       messages: ['other'],
-      hasQueuedPrompt: false,
     });
   });
 
@@ -665,7 +666,7 @@ describe('AcpBridge', () => {
       bridge.handleExtMethod('craft/drainMidTurnQueue', {
         sessionId: 's-unknown',
       }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
   });
 
   it('rejects blank mid-turn messages', () => {
@@ -704,17 +705,15 @@ describe('AcpBridge', () => {
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
     ).resolves.toStrictEqual({
       messages: queued.slice(0, MID_TURN_DRAIN_BATCH),
-      hasQueuedPrompt: false,
     });
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
     ).resolves.toStrictEqual({
       messages: queued.slice(MID_TURN_DRAIN_BATCH),
-      hasQueuedPrompt: false,
     });
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
   });
 
   it('bounds the mid-turn queue by message count', async () => {
@@ -754,7 +753,6 @@ describe('AcpBridge', () => {
           }),
         ).resolves.toStrictEqual({
           messages: allQueued.slice(offset, offset + MID_TURN_DRAIN_BATCH),
-          hasQueuedPrompt: false,
         });
       }
       expect(
@@ -798,7 +796,6 @@ describe('AcpBridge', () => {
         bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
       ).resolves.toStrictEqual({
         messages: ['x'.repeat(MID_TURN_QUEUE_MAX_CHARS)],
-        hasQueuedPrompt: false,
       });
       expect(
         stderr.mock.calls.some(
@@ -864,7 +861,7 @@ describe('AcpBridge', () => {
     // The next drain must not hand the previous turn's text to the next turn.
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
     // It was surfaced to the channel (which replays it as its own turn).
     expect(bridge.takeUndrainedMidTurnMessages('s-1')).toStrictEqual([
       'leftover',
@@ -895,7 +892,7 @@ describe('AcpBridge', () => {
     // would hide a queue that was never settled.)
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
     expect(bridge.takeUndrainedMidTurnMessages('s-1')).toStrictEqual([
       'queued through the failure',
     ]);
@@ -984,7 +981,7 @@ describe('AcpBridge', () => {
 
     await expect(
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-1' }),
-    ).resolves.toStrictEqual({ messages: [], hasQueuedPrompt: false });
+    ).resolves.toStrictEqual({ messages: [] });
     expect(bridge.takeUndrainedMidTurnMessages('s-1')).toStrictEqual([]);
   });
 
@@ -1032,7 +1029,6 @@ describe('AcpBridge', () => {
       bridge.handleExtMethod('craft/drainMidTurnQueue', { sessionId: 's-2' }),
     ).resolves.toStrictEqual({
       messages: ['kept'],
-      hasQueuedPrompt: false,
     });
   });
 
@@ -1104,37 +1100,6 @@ describe('AcpBridge', () => {
     bridge.stop();
 
     expect(bridge.takeUndrainedMidTurnMessages('s-1')).toStrictEqual([]);
-  });
-
-  it('claims Guard continuations only for a session owned by this bridge', async () => {
-    const bridge = new AcpBridge({
-      cliEntryPath: '/tmp/qwen',
-      cwd: '/tmp',
-    }) as unknown as TestableAcpBridge;
-    bridge.child = { killed: false, exitCode: null };
-    bridge.connection = {
-      extMethod: vi.fn(),
-      newSession: vi.fn().mockResolvedValue({ sessionId: 's-1' }),
-    };
-
-    await expect(bridge.newSession('/tmp')).resolves.toBe('s-1');
-    await expect(
-      bridge.handleExtMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 's-1',
-        promptId: 'bridge-owner',
-      }),
-    ).resolves.toStrictEqual({
-      claimed: true,
-      hasQueuedPrompt: false,
-    });
-    await expect(
-      bridge.handleExtMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 'other-session',
-      }),
-    ).resolves.toStrictEqual({
-      claimed: false,
-      hasQueuedPrompt: false,
-    });
   });
 
   it('forwards BTW through the ACP extension method for an owned session', async () => {
@@ -1220,7 +1185,7 @@ describe('AcpBridge', () => {
     await expect(result).rejects.toMatchObject({ name: 'AbortError' });
   });
 
-  it('keeps a cancelled session claimable but rejects it after discard', async () => {
+  it('keeps a cancelled session but forgets it after discard', async () => {
     const bridge = new AcpBridge({
       cliEntryPath: '/tmp/qwen',
       cwd: '/tmp',
@@ -1236,24 +1201,10 @@ describe('AcpBridge', () => {
 
     await bridge.newSession('/tmp');
     await bridge.cancelSession('s-1');
-    await expect(
-      bridge.handleExtMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 's-1',
-      }),
-    ).resolves.toStrictEqual({
-      claimed: true,
-      hasQueuedPrompt: false,
-    });
+    expect(bridge.knownSessionIds.has('s-1')).toBe(true);
 
     await bridge.discardSession('s-1');
-    await expect(
-      bridge.handleExtMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 's-1',
-      }),
-    ).resolves.toStrictEqual({
-      claimed: false,
-      hasQueuedPrompt: false,
-    });
+    expect(bridge.knownSessionIds.has('s-1')).toBe(false);
     expect(extMethod).toHaveBeenCalledWith('qwen/control/session/close', {
       sessionId: 's-1',
     });

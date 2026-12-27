@@ -470,14 +470,21 @@ describe('AutoMemoryExtractionService', () => {
       response: 'Noted.',
       messages: [],
       systemPrompt: systemPromptFromText('system'),
+      extractionEveryNTurns: 1,
     });
 
     expect(generationStrategyMocks.resolve).not.toHaveBeenCalled();
     expect(runForkedAgentMock).not.toHaveBeenCalled();
   });
 
-  it('accumulates eligible messages until the remote every-N-turn gate opens', async () => {
-    autoMemoryGateMocks.extractionEveryNTurns.mockReturnValue(2);
+  it.each([
+    { source: 'QCS', remoteInterval: 2, extractionEveryNTurns: undefined },
+    { source: 'headless override', remoteInterval: 4, extractionEveryNTurns: 2 },
+  ])('accumulates eligible messages until the $source interval opens', async ({
+    remoteInterval,
+    extractionEveryNTurns,
+  }) => {
+    autoMemoryGateMocks.extractionEveryNTurns.mockReturnValue(remoteInterval);
     const onGenerationResult = vi.fn();
     const service = new AutoMemoryExtractionService(createConfig(), {
       onGenerationResult,
@@ -494,6 +501,7 @@ describe('AutoMemoryExtractionService', () => {
       response: 'First response.',
       messages: firstTurn,
       systemPrompt: systemPromptFromText('system'),
+      extractionEveryNTurns,
     });
 
     expect(runForkedAgentMock).not.toHaveBeenCalled();
@@ -515,6 +523,7 @@ describe('AutoMemoryExtractionService', () => {
         ]),
       ],
       systemPrompt: systemPromptFromText('system'),
+      extractionEveryNTurns,
     });
 
     expect(runForkedAgentMock).toHaveBeenCalledTimes(1);
@@ -776,6 +785,7 @@ describe('AutoMemoryExtractionService', () => {
       }),
       systemPrompt: parentSystemPrompt,
       forkContextMessages: parentMessages,
+      projectInstructionRemainingBytes: { agentsMd: 0, rules: 400 },
       model: 'resolved-parent-model',
       toolSchemas,
       maxOutputTokens: 32_000,
@@ -817,6 +827,7 @@ describe('AutoMemoryExtractionService', () => {
         parentSelection: parentSnapshot.modelResolution,
         systemPrompt: parentSystemPrompt,
         forkContextMessages: parentMessages,
+        projectInstructionRemainingBytes: { agentsMd: 0, rules: 400 },
         maxOutputTokens: 32_000,
         thinkingBudget: 16_384,
         reasoningEffort: 'max',
@@ -835,7 +846,7 @@ describe('AutoMemoryExtractionService', () => {
       "output only 'Nothing to save.'",
     );
     expect(
-      runForkedAgentMock.mock.calls[0]?.[0].toolRegistry?.getSchema(),
+      await runForkedAgentMock.mock.calls[0]?.[0].toolRegistry?.getSchema(),
     ).toEqual(toolSchemas);
     expect(
       runForkedAgentMock.mock.calls[0]?.[0].agentContext?.deniedToolMessages,

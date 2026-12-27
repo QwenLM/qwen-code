@@ -1,0 +1,348 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { Readable, Writable } from 'node:stream';
+import { setTimeout } from 'node:timers/promises';
+import {
+  ClientSideConnection,
+  ndJsonStream,
+  RequestError,
+  type InitializeRequest,
+  type PromptResponse,
+  type SessionNotification,
+} from '@agentclientprotocol/sdk';
+import {
+  MID_TURN_QUEUE_DRAIN_METHOD,
+  SERVE_CONTROL_EXT_METHODS,
+} from '../src/child/methods.js';
+import {
+  INVOCATION_CONTEXT_META_KEY,
+  PRIVATE_PARENT_CAPABILITY_META_KEY,
+  REQUESTED_SESSION_ID_META_KEY,
+} from '../src/child/meta-keys.js';
+import type { ChildUnderTest, MethodName } from './child-under-test.js';
+// The daemon's own request, as recorded; a test in acp-bridge keeps it equal
+// to what the bridge sends.
+import initializeRequest from './initialize-request.json' with { type: 'json' };
+import type { Sandbox } from './sandbox.js';
+
+type Params = Record<string, unknown>;
+type Answer = (params: Params) => Params | Promise<Params>;
+
+const DEFAULT_WAIT_MS = 10_000;
+
+// What the daemon answers unless a case says otherwise.
+const DEFAULT_ANSWERS: ReadonlyArray<readonly [string, Answer]> = [
+  [MID_TURN_QUEUE_DRAIN_METHOD, () => ({ messages: [], items: [] })],
+  [
+    SERVE_CONTROL_EXT_METHODS.externalToolGuardPrepare,
+    () => ({ allowed: true }),
+  ],
+];
+
+/** The child did not send this in time. */
+export class NotReceivedError extends Error {
+  constructor(
+    readonly kind: MessageKind,
+    readonly method: MethodName,
+    /** What it sent instead. */
+    readonly received: readonly Received[],
+    waitMs: number,
+  ) {
+    const sent = received.map((message) => `${message.kind} ${message.method}`);
+    super(
+      `no matching ${kind} ${method} from the child within ${waitMs} ms; it sent: ${sent.join(', ') || 'nothing'}`,
+    );
+  }
+}
+
+export type MessageKind = 'request' | 'notification';
+
+interface Received {
+  kind: MessageKind;
+  method: string;
+  params: Params;
+}
+
+export type Daemon = Awaited<ReturnType<typeof startDaemon>>;
+
+/** Starts the child as the daemon does. The caller owns it during the handshake. */
+export async function startDaemon(
+  child: ChildUnderTest,
+  sandbox: Sandbox,
+  modelBaseUrl: string,
+  signal: AbortSignal,
+) {
+  const { command, args, env } = await child.launch({
+    home: sandbox.home,
+    cwd: sandbox.project,
+    modelBaseUrl,
+    env: {
+      ...sandbox.env,
+      QWEN_CODE_SERVE: '1',
+      QWEN_CODE_NO_RELAUNCH: 'true',
+      QWEN_CODE_PRIVATE_ACP_CAPABILITY:
+        initializeRequest._meta[PRIVATE_PARENT_CAPABILITY_META_KEY],
+      QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD: 'required-v1',
+    },
+  });
+  signal.throwIfAborted();
+  const ownGroup = process.platform !== 'win32';
+  const childProcess = spawn(command, args, {
+    cwd: sandbox.project,
+    env,
+    detached: ownGroup,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  childProcess.stderr
+    .setEncoding('utf8')
+    .on('data', (text: string) => (stderr = (stderr + text).slice(-4000)));
+  childProcess.stdin.on('error', () => {});
+  const closed = new Promise<void>((resolve) => {
+    childProcess.once('close', () => resolve());
+    childProcess.once('error', (error) => {
+      stderr += String(error);
+      resolve();
+    });
+  });
+  let received: Received[] = [];
+  let updates: SessionNotification[] = [];
+  let answers = new Map(DEFAULT_ANSWERS);
+  /** Maps each method-not-found error to the request that produced it. */
+  const notImplemented = new Map<unknown, MethodName>();
+  /** Unsettled prompts that still need cancel/cleanup on reset or stop. */
+  const inFlightPrompts = new Map<Promise<PromptResponse>, string>();
+
+  const connection = new ClientSideConnection(
+    () => ({
+      sessionUpdate: async (update) => void updates.push(update),
+      requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      extMethod: async (method, params) => {
+        received.push({ kind: 'request', method, params });
+        const answer = answers.get(method);
+        if (!answer) throw RequestError.methodNotFound(method);
+        return answer(params);
+      },
+      extNotification: async (method, params) =>
+        void received.push({ kind: 'notification', method, params }),
+    }),
+    ndJsonStream(
+      Writable.toWeb(childProcess.stdin) as WritableStream<Uint8Array>,
+      Readable.toWeb(childProcess.stdout) as ReadableStream<Uint8Array>,
+    ),
+  );
+
+  const canSendCancel = (): boolean =>
+    !connection.signal.aborted &&
+    childProcess.exitCode === null &&
+    childProcess.signalCode === null;
+
+  const waitForSettled = async (
+    promises: ReadonlyArray<Promise<unknown>>,
+    timeoutMs: number,
+  ): Promise<void> => {
+    const timer = new AbortController();
+    try {
+      await Promise.race([
+        Promise.allSettled(promises),
+        setTimeout(timeoutMs, undefined, { signal: timer.signal }).catch(
+          () => {},
+        ),
+      ]);
+    } finally {
+      timer.abort();
+    }
+  };
+
+  const cancelWaitMs = child.waitMs ?? DEFAULT_WAIT_MS;
+
+  const cancelInFlight = async (): Promise<
+    Array<readonly [Promise<PromptResponse>, string]>
+  > => {
+    const inflight = [...inFlightPrompts.entries()];
+    if (inflight.length === 0) return inflight;
+    const sessions = new Set<string>();
+    for (const [pending, sessionId] of inflight) {
+      void pending.catch(() => {});
+      sessions.add(sessionId);
+    }
+    if (canSendCancel()) {
+      await waitForSettled(
+        [...sessions].map((sessionId) => connection.cancel({ sessionId })),
+        cancelWaitMs,
+      );
+    }
+    return inflight;
+  };
+
+  const stop = async (): Promise<void> => {
+    const inflight = await cancelInFlight();
+    const { pid } = childProcess;
+    try {
+      // The group takes the child's own children with it.
+      if (pid) process.kill(ownGroup ? -pid : pid, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+    await closed;
+    if (inflight.length > 0) {
+      await waitForSettled(
+        inflight.map(([pending]) => pending),
+        1_000,
+      );
+    }
+  };
+
+  const childExited = (cause: unknown) =>
+    new Error(`the child exited; its stderr ends with:\n${stderr}`, { cause });
+
+  /** Adds the child's last words when it died instead of answering. */
+  const settled = async <T>(answer: Promise<T>): Promise<T> => {
+    try {
+      return await answer;
+    } catch (cause) {
+      if (!connection.signal.aborted) throw cause;
+      throw childExited(cause);
+    }
+  };
+
+  const next =
+    (kind: MessageKind) =>
+    async (
+      method: MethodName,
+      matches: (params: Params) => boolean = () => true,
+    ): Promise<Params> => {
+      const waitMs = child.waitMs ?? DEFAULT_WAIT_MS;
+      const deadline = Date.now() + waitMs;
+      for (;;) {
+        // A descendant can keep the ACP pipes open after the child exits.
+        if (
+          connection.signal.aborted ||
+          childProcess.exitCode !== null ||
+          childProcess.signalCode !== null
+        ) {
+          throw childExited(connection.signal.reason);
+        }
+        const index = received.findIndex(
+          (message) =>
+            message.kind === kind &&
+            message.method === method &&
+            matches(message.params),
+        );
+        if (index >= 0) return received.splice(index, 1)[0]!.params;
+        if (Date.now() >= deadline) {
+          throw new NotReceivedError(kind, method, received, waitMs);
+        }
+        await setTimeout(20);
+      }
+    };
+
+  return {
+    /** The child's answer to the handshake. */
+    handshake: settled(
+      connection.initialize(initializeRequest as InitializeRequest),
+    ),
+    notImplemented,
+    stop,
+
+    /** Forgets what earlier cases received and how they answered. */
+    async reset(): Promise<void> {
+      const inflight = await cancelInFlight();
+      if (inflight.length > 0) {
+        await waitForSettled(
+          inflight.map(([pending]) => pending),
+          cancelWaitMs,
+        );
+      }
+      received = [];
+      updates = [];
+      answers = new Map(DEFAULT_ANSWERS);
+      notImplemented.clear();
+    },
+
+    /** Opens a session, under this id as the daemon can ask for one. */
+    async newSession(requestedId: string = randomUUID()): Promise<string> {
+      const { sessionId } = await settled(
+        connection.newSession({
+          cwd: sandbox.project,
+          mcpServers: [],
+          _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId },
+        }),
+      );
+      return sessionId;
+    },
+
+    prompt(
+      sessionId: string,
+      text: string,
+      promptId: string = randomUUID(),
+    ): Promise<PromptResponse> {
+      const tracked: { promise?: Promise<PromptResponse> } = {};
+      const pending = (async () => {
+        try {
+          return await settled(
+            connection.prompt({
+              sessionId,
+              prompt: [{ type: 'text', text }],
+              _meta: {
+                [INVOCATION_CONTEXT_META_KEY]: {
+                  version: 1,
+                  sessionId,
+                  promptId,
+                },
+              },
+            }),
+          );
+        } finally {
+          if (tracked.promise) inFlightPrompts.delete(tracked.promise);
+        }
+      })();
+      tracked.promise = pending;
+      inFlightPrompts.set(pending, sessionId);
+      return pending;
+    },
+
+    cancel: (sessionId: string): Promise<void> =>
+      connection.cancel({ sessionId }),
+
+    /** The agent's text in this session during this case. */
+    answerText: (sessionId: string): string =>
+      updates
+        .map(({ sessionId: id, update }) =>
+          id === sessionId &&
+          update.sessionUpdate === 'agent_message_chunk' &&
+          update.content.type === 'text'
+            ? update.content.text
+            : '',
+        )
+        .join(''),
+
+    /** Sends one of the private requests. */
+    async request(method: MethodName, params: Params): Promise<Params> {
+      try {
+        return await settled(connection.extMethod(method, params));
+      } catch (error) {
+        if ((error as { code?: unknown }).code === -32601) {
+          notImplemented.set(error, method);
+        }
+        throw error;
+      }
+    },
+
+    /** Answers a private request from the child, for the rest of the case. */
+    answer(method: MethodName, answer: Answer): void {
+      answers.set(method, answer);
+    },
+
+    /** The params of the next such request from the child that matches. */
+    nextRequest: next('request'),
+    /** The params of the next such notification from the child that matches. */
+    nextNotification: next('notification'),
+  };
+}

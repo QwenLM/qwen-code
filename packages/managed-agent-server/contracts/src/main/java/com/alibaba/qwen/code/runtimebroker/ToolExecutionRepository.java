@@ -91,6 +91,12 @@ public interface ToolExecutionRepository {
     public ToolExecutionRecord resolveUnsettled(ToolExecutionRecord expected,
             Map<String, Object> resolutionResult, Instant resolutionTime);
 
+    /**
+     * Marks an unchanged UNKNOWN record ABANDONED on the evidence of a Runtime
+     * fence; returns null when the record changed or is no longer UNKNOWN.
+     */
+    public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected, String evidenceId, Instant time);
+
     /** At most 100 potentially dispatched executions belonging to this exact
      * Session and binding generation, ordered by execution ID hash. The
      * exclusive cursor is an execution ID, including one already settled. */
@@ -177,6 +183,15 @@ public interface ToolExecutionRepository {
     public boolean hasActiveByBinding(String bindingId, long runtimeGeneration);
 
     /**
+     * Checks for non-terminal tool executions excluding interactive Web Terminal
+     * PTY process holds ({@code PREPARED} {@code terminal-attach:*:process}),
+     * which represent live interactive shells rather than model tool calls.
+     */
+    public default boolean hasActiveNonTerminalByBinding(String bindingId, long runtimeGeneration) {
+        return hasActiveByBinding(bindingId, runtimeGeneration);
+    }
+
+    /**
      * Finds a non-terminal execution currently blocking a shared external
      * Workspace dispatch slot on this binding generation, prioritizing
      * {@code UNKNOWN} occupants. Returns {@code null} when no blocker exists.
@@ -222,11 +237,30 @@ public interface ToolExecutionRepository {
     }
 
     /**
+     * Lists tenant-scoped sanitized phase timings and optional validated W3C {@code traceId}
+     * for Tool executions belonging to {@code (tenantId, harnessSessionId)}.
+     */
+    default List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsBySession(
+            String tenantId, String harnessSessionId) {
+        return List.of();
+    }
+
+    /**
      * Lists sanitized phase timings and optional validated W3C {@code traceId} for Tool
      * executions belonging to a Harness Session matching the given {@code toolCallIds}.
      */
     default List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
             String harnessSessionId, Collection<String> toolCallIds) {
+        return List.of();
+    }
+
+    /**
+     * Lists tenant-scoped sanitized phase timings and optional validated W3C {@code traceId}
+     * for Tool executions belonging to {@code (tenantId, harnessSessionId)} matching
+     * {@code toolCallIds}.
+     */
+    default List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
+            String tenantId, String harnessSessionId, Collection<String> toolCallIds) {
         return List.of();
     }
 }

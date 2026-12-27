@@ -375,6 +375,30 @@ describe('Aliyun OIDC RAM release policy prefixes', () => {
       }
     }
 
+    if (
+      workflowContent.includes(
+        'run-release-step.sh publish-managed-runtime-oss',
+      )
+    ) {
+      const releaseStepScript = fs.readFileSync(
+        '.github/scripts/run-release-step.sh',
+        'utf8',
+      );
+      const caseBody =
+        releaseStepScript
+          .split('  publish-managed-runtime-oss)')[1]
+          ?.split('\n    ;;')[0] ?? '';
+      const prefixes = [
+        ...caseBody.matchAll(/--prefix\s+(?:"([^"]+)"|'([^']+)'|([^\s\\]+))/g),
+      ].map((match) => match[1] ?? match[2] ?? match[3]);
+      if (prefixes.length !== 1) {
+        throw new Error(
+          `publish-managed-runtime-oss must declare exactly one --prefix in run-release-step.sh (found ${prefixes.length})`,
+        );
+      }
+      targets.add(prefixes[0]);
+    }
+
     return targets;
   }
 

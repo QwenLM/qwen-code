@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import type {
   Config,
   GoalContinuationTurn,
@@ -25,6 +26,7 @@ export interface AcpGoalTurn extends GoalContinuationTurn {
   endingToolCallId?: string;
   /** On the shared loop, loop protection stopped the turn: it pauses. */
   loopStopped?: boolean;
+  subscriptionQuota?: SubscriptionQuotaDisplay;
 }
 
 export async function claimGoalTurn(

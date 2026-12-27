@@ -73,6 +73,8 @@ export interface AutoMemoryMetadata {
   /** A capacity pass does not consume the ordinary transcript watermark. */
   lastCapacityDream?: {
     fingerprint: string;
+    /** Only unfinished claims retain the bounded path/content digests. */
+    pending?: { startedAt: string; inputHashes: string[] };
     completedAt?: string;
     sessionId?: string;
   };

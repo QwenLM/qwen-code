@@ -129,6 +129,49 @@ describe('weixin login iLink request headers', () => {
       }),
     );
   });
+
+  it('prefers ilink_user_id and falls back to ilink_bot_id when absent or empty', async () => {
+    stubFetch({
+      status: 'confirmed',
+      bot_token: 'token-1',
+      baseurl: API_BASE,
+      ilink_user_id: 'user-1',
+      ilink_bot_id: 'bot-1',
+    });
+    const both = await waitForLogin({
+      qrcodeId: 'qrcode-1',
+      apiBaseUrl: API_BASE,
+      timeoutMs: 1000,
+    });
+    expect(both.userId).toBe('user-1');
+
+    stubFetch({
+      status: 'confirmed',
+      bot_token: 'token-2',
+      baseurl: API_BASE,
+      ilink_bot_id: 'bot-only',
+    });
+    const absent = await waitForLogin({
+      qrcodeId: 'qrcode-2',
+      apiBaseUrl: API_BASE,
+      timeoutMs: 1000,
+    });
+    expect(absent.userId).toBe('bot-only');
+
+    stubFetch({
+      status: 'confirmed',
+      bot_token: 'token-3',
+      baseurl: API_BASE,
+      ilink_user_id: '',
+      ilink_bot_id: 'bot-empty-user',
+    });
+    const empty = await waitForLogin({
+      qrcodeId: 'qrcode-3',
+      apiBaseUrl: API_BASE,
+      timeoutMs: 1000,
+    });
+    expect(empty.userId).toBe('bot-empty-user');
+  });
 });
 
 describe('weixin login progress events', () => {

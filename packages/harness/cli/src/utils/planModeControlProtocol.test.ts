@@ -27,10 +27,17 @@ function makeConfig(options?: {
     isPlanMode: vi.fn(() => active),
     isPlanEnabled: vi.fn(() => options?.enabled ?? true),
     getPermissionMode: vi.fn(() => options?.permissionMode ?? 'default'),
+    getSessionId: vi.fn(() => 'session-plan'),
+    storage: {
+      getPlansDir: vi.fn(() => '/mock/plans/dir'),
+    },
     planStateManager: {
       get isActive() {
         return active;
       },
+      beginNewPlanIteration: vi.fn(() => {
+        calls.push('beginIteration');
+      }),
       enter: vi.fn(() => {
         calls.push('enter');
         active = true;
@@ -54,7 +61,7 @@ describe('Plan Mode SDK control protocol', () => {
 
     expect(setSdkPlanMode(config, true)).toEqual({ active: true });
     expect(config.getPermissionMode()).toBe('acceptEdits');
-    expect(calls).toEqual(['enter', 'reset', 'notify']);
+    expect(calls).toEqual(['beginIteration', 'enter', 'reset', 'notify']);
 
     calls.length = 0;
     expect(setSdkPlanMode(config, false)).toEqual({ active: false });

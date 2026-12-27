@@ -113,16 +113,39 @@ class ManagedActivityDiagnosticsTest {
         jdbc.queries.clear();
         commit(results);
         assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("SELECT resource_id FROM ma_resource ")).hasSize(1);
-        // A stored resource is locked and read once; the diagnostics check then
-        // reuses that row, or the row the commit inserted, without a read.
+        // Stored resources are locked and read in one statement; the diagnostics
+        // check then reuses those rows, or the rows the commit inserted, without a read.
         assertThat(jdbc.queries).filteredOn(sql -> sql.matches(".* FROM ma_resource WHERE tenant_id = \\? AND"
-                + " session_id = \\? AND resource_id = \\?( FOR UPDATE)?")).hasSize(stored ? 2 : 0);
+                + " session_id = \\? AND resource_id = \\?( FOR UPDATE)?")).isEmpty();
+        assertThat(jdbc.queries).filteredOn(sql -> sql.matches(".* FROM ma_resource WHERE tenant_id = \\? AND"
+                + " session_id = \\? AND resource_id IN \\(\\?, \\?\\) FOR UPDATE")).hasSize(stored ? 1 : 0);
         assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("INSERT INTO ma_resource_ref")
                 && sql.contains("'JOURNAL'")).singleElement();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource_ref WHERE owner_kind = 'JOURNAL'"
                 + " AND session_id = ? AND journal_revision = (SELECT MAX(journal_revision) FROM ma_resource_ref"
                 + " WHERE owner_kind = 'JOURNAL' AND session_id = ?)", Integer.class, SESSION, SESSION))
                 .isEqualTo(results.resources().size());
+    }
+
+    @Test
+    void projectionReadsEachActivityRecordOnceAndDoesNotReadBackFreshRows() {
+        commitRequests();
+        CommitTransactionRequest results = results();
+        jdbc.queries.clear();
+        commit(results);
+        // The readiness check reads the summary; the event then reads it and four invocations once.
+        // Their writes reuse those reads: only the file and skill rows, never read by the event,
+        // are looked up before writing.
+        assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("SELECT record_resource_id FROM ma_session_record"
+                + " WHERE record_kind = 'DOMAIN'")).hasSize(6);
+        assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("SELECT record_resource_id FROM ma_session_record"
+                + " WHERE tenant_id = ?")).hasSize(3);
+        // Each read record's body, plus one check per write that met an already stored digest:
+        // the file and skill rows share their invocation's body. A fresh insert is not read back.
+        assertThat(jdbc.queries).filteredOn(sql -> sql.contains(" FROM ma_resource WHERE")
+                && sql.contains("(state = 'REFERENCED' OR state = 'PUBLISHED')")).hasSize(9);
+        JsonNode summary = records.findActivityStatistics(TENANT, SESSION);
+        assertThat(summary.path("tools").path("execution").path("success").longValue()).isEqualTo(2);
     }
 
     @Test

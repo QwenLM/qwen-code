@@ -624,14 +624,19 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
         return true;
     }
 
+    /** Local placements of the primary provisioner share this close rule. */
+    public boolean localWorkspaceCloseSupported() {
+        return !RuntimeProviderKinds.SSH_PROCESS
+                .equals(primaryProvisioner.kind()) && primaryProvisioner.supportsDrainedStop();
+    }
+
     @Override
     public boolean supportsWorkspaceClose(ContextBinding binding) {
         if (binding != null && ssh != null && ssh.runtimeStorage(binding) != null) {
             ssh.node(ssh.runtimeStorage(binding).nodeId());
             return true;
         }
-        return !RuntimeProviderKinds.SSH_PROCESS
-                .equals(primaryProvisioner.kind()) && primaryProvisioner.supportsDrainedStop();
+        return localWorkspaceCloseSupported();
     }
 
     @Override
