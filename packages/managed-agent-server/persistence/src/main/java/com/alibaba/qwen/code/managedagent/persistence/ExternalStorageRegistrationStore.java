@@ -158,12 +158,13 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                         "External storage provider does not match.", false);
             }
             if (Boolean.valueOf(foregroundShellSupported).equals(current.foregroundShellSupported())) {
+                long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
                 int matched = jdbc.update(
-                        "UPDATE ma_storage SET gmt_modified = gmt_modified"
+                        "UPDATE ma_storage SET gmt_modified = ?"
                                 + " WHERE tenant_id = ? AND storage_id = ?"
                                 + " AND storage_kind = 'EXTERNAL' AND registration_state = 'REGISTERED'"
                                 + " AND registration_json = ?",
-                        tenant, storageId, encoded);
+                        now, tenant, storageId, encoded);
                 if (matched == 1) {
                     return new CapabilityUpdateReceipt(storageId, providerId, foregroundShellSupported, false);
                 }
