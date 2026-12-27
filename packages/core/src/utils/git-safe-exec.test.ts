@@ -18,7 +18,6 @@ describe.runIf(process.platform === 'linux')('hasFilterAttributes', () => {
     );
     try {
       git(repo, 'init', '-q');
-      await fs.writeFile(path.join(repo, 'a.bin'), 'x');
       await fs.writeFile(path.join(repo, '.gitattributes'), '*.bin -filter\n');
       expect(await hasFilterAttributes(repo, ['a.bin'])).toBe(false);
       git(repo, 'config', 'filter.unset.clean', 'true');

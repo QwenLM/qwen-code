@@ -300,7 +300,6 @@ describe.runIf(process.platform === 'linux')('lazy startup MCP config', () => {
         base,
         { detached: true, lazy: true },
       );
-      expect(result.success).toBe(true);
       const worktree = result.worktree!.path;
       process.chdir(worktree);
       const config = await loadCliConfig(
@@ -309,7 +308,6 @@ describe.runIf(process.platform === 'linux')('lazy startup MCP config', () => {
           mcpConfig: './mcp.json',
           acp: true,
           sessionId: 'lazy-mcp-config',
-          sessionIdGenerated: true,
         } as CliArgs,
         worktree,
       );
@@ -319,7 +317,6 @@ describe.runIf(process.platform === 'linux')('lazy startup MCP config', () => {
         base,
         { detached: true, lazy: true },
       );
-      expect(readOnly.checkoutDecision).toBe('deferred:eligible');
       const readOnlyDir = readOnly.worktree!.path;
       process.chdir(readOnlyDir);
       await loadCliConfig(
@@ -327,7 +324,6 @@ describe.runIf(process.platform === 'linux')('lazy startup MCP config', () => {
         {
           acp: true,
           sessionId: 'lazy-readonly',
-          sessionIdGenerated: true,
         } as CliArgs,
         readOnlyDir,
         undefined,

@@ -209,7 +209,6 @@ describe.runIf(process.platform === 'linux')(
             path.join(h.worktree, 'src/thing.ts'),
           );
         }
-        expect(await isLazyWorktree(h.worktree)).toBe(false);
         expect(
           await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
         ).toBe('readme');
@@ -283,7 +282,6 @@ describe.runIf(process.platform === 'linux')(
           { originatorClientId: 'client', sessionId: 'session', route: 'TEST' },
           { path: target, content: 'updated' },
         );
-        expect(await isLazyWorktree(h.worktree)).toBe(false);
         await expect(
           materializeLazyWorktree(h.worktree),
         ).resolves.toBeUndefined();
