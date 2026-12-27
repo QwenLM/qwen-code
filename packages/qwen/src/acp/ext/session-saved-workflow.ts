@@ -9,6 +9,7 @@ import {
   createWorkflowRegistryFromConfig,
   parseWorkflowScript,
   resolveWorkflowsEnabled,
+  runLogger,
   type WorkflowMeta,
   type WorkflowRegistryListResult,
   type WorkflowRegistrySource,
@@ -152,7 +153,17 @@ export async function listSessionSavedWorkflows(
     const registry = host.createRegistry
       ? host.createRegistry(config)
       : createWorkflowRegistryFromConfig(config);
-    const { entries } = await registry.listAvailable();
+    const { entries, diagnostics } = await registry.listAvailable();
+    if (diagnostics.length > 0) {
+      runLogger.warn(
+        `[session-saved-workflow] listAvailable diagnostics for session ${sessionId}: ${diagnostics
+          .map(
+            (item) =>
+              `${item.scriptPath ?? item.name ?? item.source}: ${item.message}`,
+          )
+          .join('; ')}`,
+      );
+    }
     const savedWorkflows: SavedWorkflowSummaryWire[] = [];
     for (const entry of entries) {
       const source = mapWorkflowRegistrySource(entry.source);
@@ -160,7 +171,10 @@ export async function listSessionSavedWorkflows(
       savedWorkflows.push({ name: entry.name, source });
     }
     return { workflowsEnabled: true, savedWorkflows };
-  } catch {
+  } catch (error) {
+    runLogger.warn(
+      `[session-saved-workflow] failed to list saved workflows for session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
+    );
     return { workflowsEnabled: true, savedWorkflows: [] };
   }
 }
@@ -213,7 +227,10 @@ export async function handleSessionSavedWorkflow(
       ? host.createRegistry(config)
       : createWorkflowRegistryFromConfig(config);
     resolved = await registry.resolve(name);
-  } catch {
+  } catch (error) {
+    runLogger.warn(
+      `[session-saved-workflow] failed to resolve workflow "${name}" for session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
+    );
     return envelope(null);
   }
 

@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { closeSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -17,6 +18,7 @@ import {
   disposeCreatedQwenAcpServers,
   setupQwenAcpServer,
 } from './qwen-acp-server.test-helpers.js';
+import { openReadOnlyNoFollow } from './ext/session-tasks.js';
 
 const SID = '11111111-1111-4111-8111-11111111111a';
 const tempDirs: string[] = [];
@@ -194,5 +196,90 @@ return { ok: true };
         phases: [{ title: 'Run' }],
       },
     });
+  });
+
+  it('aligns multi-byte UTF-8 disk tails and refuses symlinked output files through QwenAcpServer', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'qwen-acp-w3-runtime-'));
+    tempDirs.push(dir);
+    const utf8Path = join(dir, 'utf8.output');
+    const secretPath = join(dir, 'secret.txt');
+    const linkPath = join(dir, 'link.output');
+    await writeFile(utf8Path, '你好世界', 'utf8');
+    await writeFile(secretPath, 'top-secret', 'utf8');
+    await symlink(secretPath, linkPath);
+
+    const registry = new TaskRegistry();
+    registry.register({
+      id: 'b-utf8',
+      publicId: 'shell-utf8',
+      sessionId: SID,
+      type: 'local_bash',
+      kind: 'bash',
+      status: 'running',
+      description: 'UTF-8 output',
+      command: 'echo utf8',
+      startTime: Date.now(),
+      notified: false,
+      executionId: 10,
+      completionBehavior: 'notify',
+      isBackgrounded: true,
+      output: '',
+      outputPath: utf8Path,
+    });
+    registry.register({
+      id: 'b-link',
+      publicId: 'shell-link',
+      sessionId: SID,
+      type: 'local_bash',
+      kind: 'bash',
+      status: 'running',
+      description: 'Symlink output',
+      command: 'echo link',
+      startTime: Date.now(),
+      notified: false,
+      executionId: 11,
+      completionBehavior: 'notify',
+      isBackgrounded: true,
+      output: '',
+      outputPath: linkPath,
+    });
+
+    const config = {
+      getWorkingDir: () => dir,
+      getTargetDir: () => dir,
+      getSessionArtifactProjectRoot: () => dir,
+    };
+    const { server, live, manager } = setupQwenAcpServer();
+    live.add(SID);
+    manager['get'] = (id: string) =>
+      id === SID
+        ? { taskRegistry: registry, requireConfig: () => config }
+        : undefined;
+
+    const utf8Res = await server.extMethod(
+      SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
+      { sessionId: SID, taskId: 'shell-utf8', tailBytes: 5 },
+    );
+    expect(utf8Res['runtime']).toMatchObject({
+      outputBytes: 12,
+      outputTail: '界',
+      outputTailTruncated: true,
+    });
+    expect(
+      String((utf8Res['runtime'] as Record<string, unknown>)['outputTail']),
+    ).not.toContain('\uFFFD');
+
+    const linkRes = await server.extMethod(
+      SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
+      { sessionId: SID, taskId: 'shell-link' },
+    );
+    expect(linkRes['runtime']).toEqual({});
+
+    // Verify Windows no-O_NOFOLLOW lstat -> open -> fstat fallback directly
+    expect(() => openReadOnlyNoFollow(linkPath, undefined)).toThrow(
+      expect.objectContaining({ code: 'ELOOP' }),
+    );
+    const fd = openReadOnlyNoFollow(secretPath, undefined);
+    closeSync(fd);
   });
 });

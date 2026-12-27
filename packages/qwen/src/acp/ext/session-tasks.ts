@@ -8,6 +8,7 @@ import {
   closeSync,
   constants as fsConstants,
   fstatSync,
+  lstatSync,
   openSync,
   readSync,
 } from 'node:fs';
@@ -525,6 +526,54 @@ function clampTailBytes(tailBytes: number | undefined): number {
   return Math.min(MAX_OUTPUT_TAIL_BYTES, Math.max(1, Math.floor(tailBytes)));
 }
 
+export function openReadOnlyNoFollow(
+  filePath: string,
+  noFollowFlag: number | undefined = fsConstants.O_NOFOLLOW,
+): number {
+  const baseFlags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+  if (typeof noFollowFlag === 'number') {
+    return openSync(filePath, baseFlags | noFollowFlag);
+  }
+
+  // Compensate for platforms without O_NOFOLLOW (Windows) with an
+  // lstat -> open -> fstat dev/ino identity check so a planted symlink or
+  // swap race cannot be followed silently.
+  const before = lstatSync(filePath, { bigint: true });
+  if (before.isSymbolicLink()) {
+    const err = new Error(
+      `Refusing to open '${filePath}' without a no-follow guarantee: symlink`,
+    ) as NodeJS.ErrnoException;
+    err.code = 'ELOOP';
+    throw err;
+  }
+  const fd = openSync(filePath, baseFlags);
+  try {
+    const after = fstatSync(fd, { bigint: true });
+    if (before.ino === 0n || after.ino === 0n) {
+      const err = new Error(
+        `Refusing to open '${filePath}' without a verifiable inode identity`,
+      ) as NodeJS.ErrnoException;
+      err.code = 'EUNVERIFIABLE';
+      throw err;
+    }
+    if (before.dev !== after.dev || before.ino !== after.ino) {
+      const err = new Error(
+        `Refusing to open '${filePath}': file identity changed during open`,
+      ) as NodeJS.ErrnoException;
+      err.code = 'ELOOP';
+      throw err;
+    }
+  } catch (error) {
+    try {
+      closeSync(fd);
+    } catch {
+      // Best-effort descriptor close before rethrowing.
+    }
+    throw error;
+  }
+  return fd;
+}
+
 function readOutputFileTail(
   outputPath: string,
   maxBytes: number,
@@ -540,11 +589,7 @@ function readOutputFileTail(
   | undefined {
   let fd: number | undefined;
   try {
-    const flags =
-      fsConstants.O_RDONLY |
-      (fsConstants.O_NOFOLLOW ?? 0) |
-      (fsConstants.O_NONBLOCK ?? 0);
-    fd = openSync(outputPath, flags);
+    fd = openReadOnlyNoFollow(outputPath);
     const stat = fstatSync(fd);
     if (!stat.isFile()) return undefined;
     const base = {
@@ -1030,6 +1075,9 @@ export function createSessionTaskController(
       registry?.getByPublicId(task.publicId)?.id === task.id;
     const stopTargetId = publicIdResolvesToTask ? task.publicId! : task.id;
     const stopResult = await host.stopTask(sessionId, stopTargetId);
+    // ACP extMethod returns a plain JSON-RPC result rather than a framed
+    // ThreadManager response, so flushing queued task control events here is
+    // safe and ensures the client observes the stopped state promptly.
     stopResult?.afterResponseSent?.();
 
     const updated = registry?.get(task.id);

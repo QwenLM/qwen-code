@@ -7,8 +7,8 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WorkflowRegistry } from '@qwen-code/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { runLogger, WorkflowRegistry } from '@qwen-code/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   handleSessionSavedWorkflow,
   listSessionSavedWorkflows,
@@ -245,17 +245,25 @@ describe('handleSessionSavedWorkflow', () => {
       }),
     };
 
-    expect(
-      await handleSessionSavedWorkflow(
-        { sessionId: SID, name: 'missing' },
-        baseHost,
-      ),
-    ).toEqual({
-      v: 1,
-      sessionId: SID,
-      name: 'missing',
-      workflow: null,
-    });
+    const warnSpy = vi.spyOn(runLogger, 'warn').mockImplementation(() => {});
+    try {
+      expect(
+        await handleSessionSavedWorkflow(
+          { sessionId: SID, name: 'missing' },
+          baseHost,
+        ),
+      ).toEqual({
+        v: 1,
+        sessionId: SID,
+        name: 'missing',
+        workflow: null,
+      });
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Workflow not found'),
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
 
     expect(
       await handleSessionSavedWorkflow(
