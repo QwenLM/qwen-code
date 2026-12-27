@@ -130,11 +130,11 @@ export function sessionTitleSidecarPath(
  * handle the user chose. Auto and prompt labels stay decorative, so a
  * restart re-derives the directory name for them.
  */
-export function manualSessionDisplayName(
+export async function manualSessionDisplayName(
   chatsDir: string,
   sessionId: string,
-): string | undefined {
-  const sidecar = readSessionTitleSidecar(
+): Promise<string | undefined> {
+  const sidecar = await readSessionTitleSidecarAsync(
     sessionTitleSidecarPath(chatsDir, sessionId),
   );
   return sidecar?.source === 'manual' ? sidecar.displayName : undefined;

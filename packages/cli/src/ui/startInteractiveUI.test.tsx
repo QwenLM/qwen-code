@@ -276,13 +276,24 @@ describe('startInteractiveUI session registration', () => {
 
   it('re-registers a manual title as the session name', async () => {
     registerSession.mockResolvedValue(REGISTERED);
-    manualSessionDisplayNameMock.mockReturnValue('coder-agent-rs');
+    let finish!: (name: string) => void;
+    manualSessionDisplayNameMock.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+    );
     const config = Object.assign(makeConfig(), {
       storage: { getProjectDir: () => '/work/app/.qwen' },
     });
 
     await start(config);
 
+    // A cold project filesystem must not hold up rendering or the
+    // registration queue. The write itself must wait for the lookup.
+    expect(config.trackSessionRegistration).toHaveBeenCalledOnce();
+    expect(registerSession).not.toHaveBeenCalled();
+    finish('coder-agent-rs');
+    await config.trackSessionRegistration.mock.calls[0]![0];
     expect(manualSessionDisplayNameMock).toHaveBeenCalledWith(
       path.join('/work/app/.qwen', 'chats'),
       'session-123',
@@ -298,7 +309,7 @@ describe('startInteractiveUI session registration', () => {
 
   it('keeps the derived name when no manual title exists', async () => {
     registerSession.mockResolvedValue(REGISTERED);
-    manualSessionDisplayNameMock.mockReturnValue(undefined);
+    manualSessionDisplayNameMock.mockResolvedValueOnce(undefined);
     const config = Object.assign(makeConfig(), {
       storage: { getProjectDir: () => '/work/app/.qwen' },
     });

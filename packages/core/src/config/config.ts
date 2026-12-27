@@ -387,6 +387,7 @@ import {
   type SessionRegistration,
   unregisterSession,
 } from '../services/session-registry.js';
+import { manualSessionDisplayName } from '../services/session-title-sidecar.js';
 import { delay } from '../utils/retry.js';
 import {
   SessionService,
@@ -6895,15 +6896,19 @@ export class Config {
       });
     }
     if (this.sessionRegistryActive) {
+      // Capture the destination before a subsequent /cd can replace storage.
+      const storage = this.storage;
       this.queueSessionRegistryWrite(async () => {
-        // The registry's DIRECTORY column is how a user tells two live
-        // sessions apart, so a mid-session directory switch has to reach
-        // it too — otherwise `qwen sessions ps` keeps advertising the
-        // folder this session left. Unlike the /clear path, `name`
-        // follows: it is derived from the directory's basename, which is
-        // exactly what changed here.
-        const projectRoot = this.storage.getProjectRoot();
-        const name = deriveSessionName(workDir, sessionId);
+        // Only directory-derived handles follow the move. A manual title
+        // migrated with the transcript is still the address peers know.
+        const projectRoot = storage.getProjectRoot();
+        const manual = await manualSessionDisplayName(
+          path.join(storage.getProjectDir(), 'chats'),
+          sessionId,
+        );
+        const name =
+          sanitizeSessionName(manual ?? '') ??
+          deriveSessionName(workDir, sessionId);
         await patchSessionRecord(
           { cwd: workDir, projectRoot, name },
           this.sessionRegistrySlot,

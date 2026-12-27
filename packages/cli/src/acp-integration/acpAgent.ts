@@ -555,6 +555,7 @@ import {
   type PeerQueuedDelivery,
 } from '../peerMessaging/peer-messaging.js';
 import { isCrossSessionMessagingActive } from '../peerMessaging/enabled.js';
+import { sessionRegistrationFields } from '../peerMessaging/session-registration.js';
 import { startNonInteractiveOpenAILogHousekeeping } from '../services/housekeeping/scheduler.js';
 import { appEvents, AppEvent } from '../utils/events.js';
 import {
@@ -5750,10 +5751,8 @@ class QwenAgent implements Agent {
     if (this.registeredSessions.has(sessionId)) return;
     this.registeredSessions.add(sessionId);
     config.trackSessionRegistration(
-      registerSession({
+      sessionRegistrationFields(config, {
         sessionId,
-        cwd: config.getTargetDir(),
-        projectRoot: config.storage?.getProjectRoot?.(),
         qwenVersion: config.getCliVersion() ?? null,
         // What spawned this process, as far as it can tell: the daemon
         // marks the children it starts, and anything else running
@@ -5762,7 +5761,7 @@ class QwenAgent implements Agent {
         // One record per session rather than one per process: they have
         // separate ids, names and working directories.
         slot: 'own',
-      }),
+      }).then(registerSession),
     );
     if (this.inboxAddress) {
       void config.updateSessionRegistryIpcPath(

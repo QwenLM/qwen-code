@@ -117,15 +117,19 @@ describe('session title sidecar', () => {
     expect(readSessionTitleSidecar(to)).toBeUndefined();
   });
 
-  it('re-registers only a manual display name', () => {
-    expect(manualSessionDisplayName(dir, sessionId)).toBeUndefined();
+  it('re-registers only a manual display name', async () => {
+    await expect(
+      manualSessionDisplayName(dir, sessionId),
+    ).resolves.toBeUndefined();
 
     writeSessionTitleSidecar(
       sessionTitleSidecarPath(dir, sessionId),
       'coder-agent-rs',
       'manual',
     );
-    expect(manualSessionDisplayName(dir, sessionId)).toBe('coder-agent-rs');
+    await expect(manualSessionDisplayName(dir, sessionId)).resolves.toBe(
+      'coder-agent-rs',
+    );
 
     // Auto and prompt labels are decorative: a restart re-derives the
     // directory name for them rather than addressing peers by a sentence.
@@ -135,7 +139,9 @@ describe('session title sidecar', () => {
         'a generated sentence',
         source,
       );
-      expect(manualSessionDisplayName(dir, sessionId)).toBeUndefined();
+      await expect(
+        manualSessionDisplayName(dir, sessionId),
+      ).resolves.toBeUndefined();
     }
   });
 });

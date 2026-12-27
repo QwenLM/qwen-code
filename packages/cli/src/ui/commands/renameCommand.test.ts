@@ -189,10 +189,9 @@ describe('renameCommand', () => {
     const result = await renameCommand.action!(mockContext, 'my-feature');
 
     expect(mockRecordCustomTitle).toHaveBeenCalledWith('my-feature', 'manual');
-    // Peers address the session by the registry record, not the sidecar.
-    expect(mockConfig.updateSessionRegistryName).toHaveBeenCalledWith(
-      'my-feature',
-    );
+    // The recorder publishes after the write. Never post a second patch
+    // from the UI, which may already be showing a different session.
+    expect(mockConfig.updateSessionRegistryName).not.toHaveBeenCalled();
     expect(result).toEqual({
       type: 'message',
       messageType: 'info',
@@ -357,9 +356,7 @@ describe('renameCommand', () => {
         'Refactor auth middleware',
         'auto',
       );
-      expect(mockConfig.updateSessionRegistryName).toHaveBeenCalledWith(
-        'Refactor auth middleware',
-      );
+      expect(mockConfig.updateSessionRegistryName).not.toHaveBeenCalled();
     });
 
     it('surfaces no_fast_model on bare /rename when fast model is unset', async () => {
@@ -489,9 +486,7 @@ describe('renameCommand', () => {
         'Fix login button on mobile',
         'auto',
       );
-      expect(mockConfig.updateSessionRegistryName).toHaveBeenCalledWith(
-        'Fix login button on mobile',
-      );
+      expect(mockConfig.updateSessionRegistryName).not.toHaveBeenCalled();
       expect(result).toEqual({
         type: 'message',
         messageType: 'info',

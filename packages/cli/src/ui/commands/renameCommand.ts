@@ -267,14 +267,14 @@ export const renameCommand: SlashCommand = {
           content: t('Failed to rename session.'),
         };
       }
+      // Without a live recorder only the caller knows which record it owns.
+      if (config.getSessionId() === sessionId) {
+        config.updateSessionRegistryName(name);
+      }
     }
 
     // Update the UI tag in the input prompt
     context.ui.setSessionName(name);
-
-    // Keep the cross-session registry in step: peers address this session
-    // by the record's name, not by the title sidecar.
-    config.updateSessionRegistryName(name);
 
     return {
       type: 'message',

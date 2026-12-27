@@ -21,6 +21,11 @@ import {
   bootAcpAgent,
 } from './__tests__/acp-agent-fixture.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { ChatRecordingService } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { manualSessionDisplayName } from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
 import {
   ApprovalMode,
   uiTelemetryService,
@@ -69,6 +74,83 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     // too; hand them back the bare mock rather than this suite's fake.
     afterEach(() => {
       mockPeerMessagingStart.mockReset();
+    });
+
+    it('registers a hosted session under its manual title', async () => {
+      const config = await setupSessionMocks('hosted-resume');
+      vi.mocked(manualSessionDisplayName).mockResolvedValueOnce(
+        'coder-agent-rs',
+      );
+      vi.mocked(loadSettings).mockReturnValue(messagingOn());
+      const { agent, agentPromise } =
+        await bootInitializedAcpAgent(messagingOn());
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        await config.trackSessionRegistration.mock.calls[0]![0];
+        expect(manualSessionDisplayName).toHaveBeenCalledWith(
+          path.join('/tmp', 'chats'),
+          'hosted-resume',
+        );
+        expect(mockRegisterSession).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sessionId: 'hosted-resume',
+            name: 'coder-agent-rs',
+            slot: 'own',
+          }),
+        );
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    });
+
+    it('publishes live ACP and serve renames through the owning recorder', async () => {
+      const sessionId = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+      const config = await setupSessionMocks(sessionId);
+      vi.mocked(loadSettings).mockReturnValue(messagingOn());
+      const { agent, agentPromise } =
+        await bootInitializedAcpAgent(messagingOn());
+      const root = mkdtempSync(path.join(tmpdir(), 'qwen-hosted-rename-'));
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        const updateSessionRegistryName = vi.fn();
+        config.storage.getProjectDir.mockReturnValue(root);
+        Object.assign(config, {
+          updateSessionRegistryName,
+          getResumedSessionData: () => undefined,
+        });
+        const recorder = new ChatRecordingService(
+          config as unknown as Config,
+          undefined,
+          true,
+        );
+        recorder.activate({
+          sessionId,
+          appendJsonLine: vi.fn().mockResolvedValue(undefined),
+          assertOwnedAndUnchanged: vi.fn().mockResolvedValue(undefined),
+          release: vi.fn().mockResolvedValue(undefined),
+        } as unknown as Parameters<ChatRecordingService['activate']>[0]);
+        config.getChatRecordingService.mockReturnValue(recorder);
+
+        await agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
+          sessionId,
+          displayName: 'first-name',
+        });
+        await agent.extMethod('renameSession', {
+          cwd: '/tmp',
+          sessionId,
+          title: 'second-name',
+        });
+
+        expect(updateSessionRegistryName.mock.calls).toEqual([
+          ['first-name'],
+          ['second-name'],
+        ]);
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+        rmSync(root, { force: true, recursive: true });
+      }
     });
 
     it('gives each hosted session a record of its own, and the shared inbox address', async () => {

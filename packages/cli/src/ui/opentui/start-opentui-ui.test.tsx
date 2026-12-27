@@ -119,7 +119,9 @@ const mocks = vi.hoisted(() => {
       registered: true,
       slot: 'shared',
     })),
-    manualSessionDisplayName: vi.fn((): string | undefined => undefined),
+    manualSessionDisplayName: vi.fn(
+      async (): Promise<string | undefined> => undefined,
+    ),
   };
   async function buildJsxRuntime() {
     const React = await import('react');
@@ -418,7 +420,7 @@ describe('startOpenTuiUI fallback contract', () => {
     mocks.state.runtime.shutdown.mockClear();
     mocks.state.runtime.dualOutputBridge.finalizeAssistantMessage.mockClear();
     mocks.state.registerSession.mockClear();
-    mocks.state.manualSessionDisplayName.mockReturnValue(undefined);
+    mocks.state.manualSessionDisplayName.mockResolvedValue(undefined);
   });
 
   // root.render is mocked, so the tree is never executed; the boot-computed
@@ -514,11 +516,14 @@ describe('startOpenTuiUI fallback contract', () => {
   });
 
   it('re-registers a manual title as the session name', async () => {
-    mocks.state.manualSessionDisplayName.mockReturnValue('coder-agent-rs');
+    mocks.state.manualSessionDisplayName.mockResolvedValueOnce(
+      'coder-agent-rs',
+    );
     const config = Object.assign(buildConfig(), {
       storage: { getProjectDir: () => '/tmp/project/.qwen' },
     });
-    await withEntryApp(() => {
+    await withEntryApp(async () => {
+      await vi.mocked(config.trackSessionRegistration).mock.calls[0]![0];
       expect(mocks.state.manualSessionDisplayName).toHaveBeenCalledWith(
         path.join('/tmp/project/.qwen', 'chats'),
         'test-session-id',
