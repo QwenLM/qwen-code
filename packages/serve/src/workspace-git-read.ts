@@ -44,8 +44,21 @@ const querySchema = z.discriminatedUnion('operation', [
 ]);
 export type Query = z.infer<typeof querySchema>;
 type Public<T> = Omit<T, 'workspaceCwd' | 'worktreeSupported'>;
+type Status = Pick<
+  DaemonWorkspaceGitStatus,
+  'hasUpstream' | 'ahead' | 'behind' | 'stashCount' | 'operation' | 'computedAt'
+> & {
+  v: 2;
+  branch: string;
+  detached: boolean;
+  hasHead: boolean;
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  conflicted: number;
+};
 export type Result =
-  | { operation: 'status'; data: Public<DaemonWorkspaceGitStatus> }
+  | { operation: 'status'; data: Status }
   | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
   | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
   | { operation: 'log'; data: Public<DaemonGitLog> };
@@ -70,25 +83,26 @@ const diff = [
   '--no-color',
   '--no-ext-diff',
   '--no-textconv',
+  // Never descend into submodule gitdirs: git diff can run their fsmonitor hooks.
   '--ignore-submodules=all',
   '-M',
 ];
 const others = ['ls-files', '-z', '--others', '--exclude-standard'];
 type Git = (...args: string[]) => Promise<string>;
 
-function reader(root: string): Git {
-  const deadline = Date.now() + 25000;
+function reader(root: string, deadline: number): Git {
   return async (...args) => {
     const timeout = Math.min(5000, deadline - Date.now());
     if (timeout <= 0) throw new ReadError();
-    const { stdout, stderr } = await run(
+    const { stdout } = await run(
       'git',
       [
         '--git-dir=.git',
         '--work-tree=.',
         '--no-pager',
         ...(args[0] === 'config'
-          ? []
+          ? // Injecting core.fsmonitor= here would trip our own config scan.
+            []
           : [...NO_EXEC_CONFIG, '-c', `core.hooksPath=${devNull}`]),
         '-c',
         'core.quotePath=false',
@@ -101,10 +115,13 @@ function reader(root: string): Git {
       {
         cwd: root,
         timeout,
-        maxBuffer: 2 * 1024 * 1024,
+        maxBuffer: 32 * 1024 * 1024,
         windowsHide: true,
         env: {
           PATH: process.env['PATH'],
+          ...(process.env['SYSTEMROOT']
+            ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
+            : {}),
           LC_ALL: 'C',
           HOME: devNull,
           XDG_CONFIG_HOME: devNull,
@@ -119,7 +136,6 @@ function reader(root: string): Git {
         },
       },
     );
-    if (stderr) throw new ReadError();
     return stdout;
   };
 }
@@ -131,19 +147,22 @@ async function stat(path: string) {
   });
 }
 
+function scopeSegments(path: string): boolean {
+  return (
+    !path.startsWith('/') &&
+    !path.includes('\0') &&
+    path.split('/').every((s) => {
+      const lower = s.toLowerCase();
+      return (
+        !!s && s !== '.' && s !== '..' && lower !== '.git' && lower !== reserved
+      );
+    })
+  );
+}
+
 async function checkFile(root: string, path: string) {
   const segments = path.split('/');
-  if (
-    /^[a-z]:|[\\\0]/i.test(path) ||
-    segments.some(
-      (s) =>
-        !s ||
-        s === '.' ||
-        s === '..' ||
-        s.toLowerCase() === '.git' ||
-        s.toLowerCase() === reserved,
-    )
-  )
+  if (/^[a-z]:|[\\]/i.test(path) || !scopeSegments(path))
     throw new ReadError('invalid_request');
   let current = root;
   for (const [i, segment] of segments.entries()) {
@@ -161,10 +180,9 @@ function records(output: string) {
   return output.slice(0, -1).split('\0');
 }
 
-async function untracked(root: string, path: string) {
+async function untracked(root: string, path: string, keep = false) {
   const file = join(root, path);
   if (!(await stat(file))?.isFile()) return null;
-  await checkFile(root, path);
   const handle = await open(
     file,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -172,24 +190,30 @@ async function untracked(root: string, path: string) {
   try {
     const info = await handle.stat();
     if (!info.isFile()) return null;
-    const bytes = Buffer.allocUnsafe(Math.min(info.size, MAX_DIFF_SIZE_BYTES));
+    const cap = Math.min(info.size, MAX_DIFF_SIZE_BYTES);
+    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, cap));
+    const kept = keep ? Buffer.allocUnsafe(cap) : undefined;
     let offset = 0;
-    while (offset < bytes.length) {
+    let added = 0;
+    let lastByte = -1;
+    while (offset < cap) {
       const { bytesRead } = await handle.read(
-        bytes,
-        offset,
-        bytes.length - offset,
+        chunk,
+        0,
+        Math.min(chunk.length, cap - offset),
         offset,
       );
-      if (!bytesRead) throw new ReadError();
+      if (!bytesRead) break;
+      const sniffEnd = Math.min(bytesRead, 8192 - offset);
+      for (let i = 0; i < sniffEnd; i++) if (chunk[i] === 0) return null;
+      for (let i = 0; i < bytesRead; i++) if (chunk[i] === 10) added++;
+      lastByte = chunk[bytesRead - 1] ?? -1;
+      kept?.set(chunk.subarray(0, bytesRead), offset);
       offset += bytesRead;
     }
-    if (bytes.subarray(0, 8192).includes(0)) return null;
-    const truncated = info.size > bytes.length;
-    let added = 0;
-    for (const byte of bytes) if (byte === 10) added++;
-    if (!truncated && bytes.length && bytes.at(-1) !== 10) added++;
-    return { bytes, added, truncated };
+    const truncated = info.size > offset;
+    if (!truncated && offset > 0 && lastByte !== 10) added++;
+    return { bytes: kept?.subarray(0, offset), added, truncated };
   } finally {
     await handle.close();
   }
@@ -199,6 +223,7 @@ async function summary(
   root: string,
   git: Git,
   available: boolean,
+  deadline: number,
 ): Promise<Public<DaemonWorkspaceGitDiff>> {
   const { stats, perFileStats } = parseGitNumstat(
     available ? await git(...diff, '--numstat', '-z', 'HEAD', ...scope) : '',
@@ -213,6 +238,7 @@ async function summary(
     for (const [path, row] of perFileStats)
       if (deleted.has(path)) row.isDeleted = true;
     for (const path of paths) {
+      if (Date.now() > deadline) throw new ReadError();
       const file = await untracked(root, path);
       const added = file?.added ?? 0;
       stats.linesAdded += added;
@@ -271,7 +297,8 @@ async function fileDiff(
   for (let i = 0; i < renames.length; i += 3) {
     if (renames[i + 2] !== path) continue;
     const oldPath = renames[i + 1];
-    await checkFile(root, oldPath);
+    if (!scopeSegments(oldPath) || /^[a-z]:/i.test(oldPath))
+      throw new ReadError();
     paths.unshift(`:(top,literal)${oldPath}`);
     break;
   }
@@ -288,8 +315,8 @@ async function fileDiff(
   result.hunks = parseGitDiff(patch, truncated).get(path) ?? [];
   if (truncated.has(path)) result.truncated = true;
   if (!patch && (await git(...others, '--', literal)) === `${path}\0`) {
-    const file = await untracked(root, path);
-    if (file?.bytes.length) {
+    const file = await untracked(root, path, true);
+    if (file?.bytes?.length) {
       const lines = file.bytes.toString().split('\n', MAX_LINES_PER_FILE + 1);
       if (lines.at(-1) === '' && file.added <= MAX_LINES_PER_FILE) lines.pop();
       if (file.truncated || lines.length > MAX_LINES_PER_FILE)
@@ -369,7 +396,8 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
     const marker = await stat(join(root, '.git'));
     if (!marker) throw new ReadError('workspace_git_not_repository');
     if (!marker.isFile() && !marker.isDirectory()) throw new ReadError();
-    const git = reader(root);
+    const deadline = Date.now() + 25000;
+    const git = reader(root, deadline);
     const keys = records(
       await git('config', '--no-includes', '--name-only', '--list', '-z'),
     );
@@ -399,11 +427,13 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
     const branch = parseStatusBranchLine(header ?? '');
     if (!branch.detached && !branch.branch) throw new ReadError();
     if (operation === 'status') {
-      if (branch.detached)
-        branch.branch = (await git('rev-parse', '--short', 'HEAD')).trim();
+      const name = branch.detached
+        ? (await git('rev-parse', '--short', 'HEAD')).trim()
+        : branch.branch;
+      if (!name) throw new ReadError();
       return {
         operation,
-        data: { v: 2, ...branch, ...parseStatusEntries(tokens) },
+        data: { ...branch, v: 2, branch: name, ...parseStatusEntries(tokens) },
       };
     }
     if (operation === 'log')
@@ -423,7 +453,10 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
     );
     const available = branch.hasHead && !transient.some(Boolean);
     if (operation === 'diff')
-      return { operation, data: await summary(root, git, available) };
+      return {
+        operation,
+        data: await summary(root, git, available, deadline),
+      };
     return {
       operation,
       data: await fileDiff(root, git, query.path, available),

@@ -6,6 +6,7 @@
 
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   fetchGitDiff,
@@ -419,6 +420,87 @@ it('fails closed on excessive patch output', async () => {
   await expect(
     read({ operation: 'diffFile', path: 'a' }),
   ).rejects.toMatchObject({ code: 'workspace_git_unavailable' });
+});
+
+it('keeps working when git warns on stderr about an unreadable untracked directory', async () => {
+  write('a', 'one\n');
+  commit();
+  write('a', 'two\n');
+  const locked = join(root, 'locked');
+  mkdirSync(locked);
+  write('locked/secret', 'x');
+  chmodSync(locked, 0o000);
+  try {
+    const status = await read({ operation: 'status' });
+    expect(status).toMatchObject({ branch: 'main', unstaged: 1 });
+    const diff = await read({ operation: 'diff' });
+    expect(diff).toMatchObject({ available: true, filesCount: 1 });
+  } finally {
+    chmodSync(locked, 0o755);
+  }
+});
+
+it('lists untracked filenames containing backslashes on POSIX without failing diff', async () => {
+  write('a', 'one\n');
+  commit();
+  write('back\\slash.txt', 'hello\nworld\n');
+  const diff = await read({ operation: 'diff' });
+  expect(diff).toMatchObject({
+    available: true,
+    filesCount: 1,
+    linesAdded: 2,
+    files: [{ path: 'back\\slash.txt', isUntracked: true, added: 2 }],
+  });
+});
+
+it('never executes a submodule core.fsmonitor helper', async () => {
+  const sub = mkdtempSync(join(tmpdir(), 'workspace-git-submodule-'));
+  try {
+    const subGit = (...args: string[]) =>
+      execFileSync('git', args, { cwd: sub, stdio: 'ignore' });
+    subGit('init', '-qb', 'main');
+    writeFileSync(join(sub, 'f'), '1');
+    subGit('add', '.');
+    subGit(
+      '-c',
+      'user.name=T',
+      '-c',
+      'user.email=t@e',
+      'commit',
+      '-qm',
+      'init',
+    );
+    git('-c', 'protocol.file.allow=always', 'submodule', 'add', sub, 'sub');
+    commit();
+    const gitfile = readFileSync(join(root, 'sub/.git'), 'utf8');
+    const target = gitfile.trim().slice('gitdir:'.length).trim();
+    const gitdir = isAbsolute(target) ? target : join(root, 'sub', target);
+    const marker = join(root, 'fsmonitor-ran');
+    git(
+      `--git-dir=${gitdir}`,
+      'config',
+      'core.fsmonitor',
+      `touch "${marker}"; echo 0`,
+    );
+    git(
+      `--git-dir=${gitdir}`,
+      '-c',
+      'user.name=T',
+      '-c',
+      'user.email=t@e',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'advance',
+    );
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+    await read({ operation: 'status' });
+    await read({ operation: 'diff' });
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    rmSync(sub, { recursive: true, force: true });
+  }
 });
 
 it('never converts a broken index into clean status or echoes diagnostics', async () => {
