@@ -181,4 +181,40 @@ describe('linkedCompletionNotification title handling', () => {
     expect(live.modelText.length).toBeLessThanOrEqual(32_768);
     expect(persisted.modelText.length).toBeLessThanOrEqual(32_768);
   });
+
+  it('summaryTitleXml fallback escapes special chars in compact summaries and pair stays under cap', () => {
+    const result = '&'.repeat(1000) + 'a'.repeat(27448) + ' THE END';
+    const { live, persisted } = buildSentCompletionPair({
+      sessionId: '&1234567-0000-1111-2222-333333333333',
+      label: 'X',
+      result,
+      stopReason: 'end_turn',
+      taskId: 'task-1',
+      redactTitle: true,
+    });
+    const resultXml = (m: string) => m.slice(m.lastIndexOf('<result>'));
+    expect(persisted.modelText).toContain(
+      '<summary>Sub-session &quot;&amp;1234567&quot; completed.</summary>',
+    );
+    expect(resultXml(live.modelText)).toBe(resultXml(persisted.modelText));
+    expect(live.modelText.length).toBeLessThanOrEqual(32_768);
+    expect(persisted.modelText.length).toBeLessThanOrEqual(32_768);
+
+    const quoted = buildSentCompletionNotification(
+      '12345678-0000-1111-2222-333333333333',
+      'A"B',
+      'ok',
+      'end_turn',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { compactSummary: true },
+    );
+    expect(quoted.modelText).toContain(
+      '<summary>Sub-session &quot;A&quot;B&quot; completed.</summary>',
+    );
+  });
 });

@@ -267,7 +267,40 @@ export function buildSentCompletionPair(input: {
       resultBudget: sentCompletionResultBudget(live.modelText),
     },
   );
-  return { live, persisted };
+  if (persisted.modelText.length <= MAX_SENT_COMPLETION_MODEL_TEXT_CHARS) {
+    return { live, persisted };
+  }
+  // Fallback when an unusual short id needs escaping (longer summary):
+  // share the smaller budget so both copies stay under the cap with same result.
+  const fallbackBudget = sentCompletionResultBudget(persisted.modelText);
+  return {
+    live: buildSentCompletionNotification(
+      input.sessionId,
+      input.label,
+      input.result,
+      input.stopReason,
+      input.workspaceCwd,
+      input.taskId,
+      input.personMessage,
+      input.fromSession,
+      input.sentMessageContext,
+      input.displayTitle,
+      { resultBudget: fallbackBudget },
+    ),
+    persisted: buildSentCompletionNotification(
+      input.sessionId,
+      input.sessionId.slice(0, 8),
+      input.result,
+      input.stopReason,
+      input.workspaceCwd,
+      input.taskId,
+      input.personMessage,
+      input.fromSession,
+      input.sentMessageContext,
+      undefined,
+      { compactSummary: true, resultBudget: fallbackBudget },
+    ),
+  };
 }
 
 export function readLinkedCompletionResult(
