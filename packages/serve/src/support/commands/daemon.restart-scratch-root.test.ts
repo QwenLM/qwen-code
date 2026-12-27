@@ -129,6 +129,65 @@ describe.each(['legacy', 'dual-track'])('%s restart scratch root', (mode) => {
     },
   );
 
+  async function writeRegistration(
+    workspace: string,
+    historyBindings?: Record<string, string>,
+  ) {
+    const store = new WorkspaceRegistrationStore(project, dir);
+    await mkdir(dirname(store.filePath), { recursive: true });
+    await writeFile(
+      store.filePath,
+      JSON.stringify({
+        schemaVersion: 1,
+        primaryWorkspace: project,
+        workspaces: [workspace],
+        historyBindings,
+      }),
+    );
+  }
+
+  describe.each(['record', 'registration store'])(
+    'workspace restored from the %s',
+    (source) => {
+      async function registerChild(relativePath: string) {
+        const child = join(root, relativePath);
+        await mkdir(child, { mode: 0o700, recursive: true });
+        if (source === 'record') {
+          record.workspaces = [project, child];
+        } else {
+          record.workspaces = [project];
+          await writeRegistration(child);
+        }
+        return child;
+      }
+
+      it('accepts a direct scratch child without replaying it as a startup workspace', async () => {
+        const child = await registerChild('scratch-Ab3');
+        await expect(restart()).resolves.toBe(0);
+        expect(run.mock.calls.map((call) => call[1][2])).toEqual([
+          'stop',
+          'start',
+        ]);
+        const args = run.mock.calls[1][1];
+        expect(args.filter((arg) => arg === '--workspace')).toHaveLength(1);
+        expect(args[args.indexOf('--workspace') + 1]).toBe(project);
+        expect(args).not.toContain(child);
+      });
+
+      it.each(['project', join('nested', 'scratch-Ab3')])(
+        'rejects %s inside the scratch root before stop',
+        async (relativePath) => {
+          await registerChild(relativePath);
+          await expect(restart()).resolves.toBe(1);
+          expect(run).not.toHaveBeenCalled();
+          expect(process.stderr.write).toHaveBeenCalledWith(
+            expect.stringMatching(/scratch root.*conflict/i),
+          );
+        },
+      );
+    },
+  );
+
   it('refuses before stopping if a restored workspace now contains the root', async () => {
     await symlink(storage, other, 'junction');
     await expect(restart()).resolves.toBe(1);
@@ -151,26 +210,15 @@ describe.each(['legacy', 'dual-track'])('%s restart scratch root', (mode) => {
   });
 
   it('uses the current registrations and skips redirected history bindings', async () => {
-    const store = new WorkspaceRegistrationStore(project, dir);
-    const snapshot = {
-      schemaVersion: 1,
-      primaryWorkspace: project,
-      workspaces: [other],
-    };
-    await mkdir(dirname(store.filePath), { recursive: true });
-    await writeFile(store.filePath, JSON.stringify(snapshot));
+    await writeRegistration(other);
     await symlink(storage, other, 'junction');
     record.workspaces = [project];
     await expect(restart()).resolves.toBe(1);
     expect(run).not.toHaveBeenCalled();
 
-    await writeFile(
-      store.filePath,
-      JSON.stringify({
-        ...snapshot,
-        historyBindings: { [workspaceRegistrationId(other)]: 'a'.repeat(64) },
-      }),
-    );
+    await writeRegistration(other, {
+      [workspaceRegistrationId(other)]: 'a'.repeat(64),
+    });
     await expect(restart()).resolves.toBe(0);
     expect(run).toHaveBeenCalledTimes(2);
   });
