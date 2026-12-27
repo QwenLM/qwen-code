@@ -124,7 +124,9 @@ function PreviewBody({
   const { t } = useI18n();
   const [data, setData] = useState<Preview>();
   const [error, setError] = useState<
-    'managed.prPreviewExpired' | 'managed.prPreviewError'
+    | 'managed.prPreviewExpired'
+    | 'managed.prPreviewError'
+    | 'managed.prPreviewUnavailable'
   >();
   const [draft, setDraft] = useState(false);
   const [hidden, setHidden] = useState(document.hidden);
@@ -158,64 +160,32 @@ function PreviewBody({
       busy = false;
     let timer: ReturnType<typeof setTimeout>;
     let nextDeadline: number;
-    let detailToken = 0,
-      nextRow: number | undefined,
-      detailController: AbortController | undefined;
+    let nextMessage: 'managed.prPreviewError' | 'managed.prPreviewUnavailable' =
+      'managed.prPreviewError';
     const elapsed = () =>
       Math.max(performance.now() - start, Date.now() - wall);
-    const clear = (expired = false) => {
-      detailToken += 1;
-      detailController?.abort();
-      detailController = undefined;
+    const clear = (
+      expired = false,
+      message:
+        | 'managed.prPreviewError'
+        | 'managed.prPreviewUnavailable' = 'managed.prPreviewError',
+    ) => {
       if (body.current?.matches(':focus-within')) refresh.current?.focus();
       abort.abort();
       clearTimeout(timer);
       setData(undefined);
-      setError(expired ? 'managed.prPreviewExpired' : 'managed.prPreviewError');
+      setError(expired ? 'managed.prPreviewExpired' : message);
       setLoading(undefined);
       setTimes({});
       setRetry([]);
       load.current = () => {};
     };
-    const schedule = (end: number, rowNumber?: number) => {
-      nextRow = rowNumber;
-      nextDeadline = Math.min(deadline, end);
-      clearTimeout(timer);
-      timer = setTimeout(
-        () => {
-          if (nextDeadline >= deadline || nextRow === undefined) {
-            clear(nextDeadline === deadline);
-          } else {
-            detailTimeout(nextRow);
-          }
-        },
-        Math.ceil(nextDeadline - elapsed()),
-      );
-    };
-    const rowRetry = (number: number) => {
-      setRetry((old) => (old.includes(number) ? old : [...old, number]));
-      schedule(deadline);
-    };
-    const detailTimeout = (number: number) => {
-      detailToken += 1;
-      detailController?.abort();
-      detailController = undefined;
-      busy = false;
-      setLoading(undefined);
-      rowRetry(number);
-    };
     const checkTime = () => {
       if (abort.signal.aborted) return false;
       const now = elapsed();
       const expired = now >= deadline || Date.now() < wall;
-      if (expired) {
-        clear(true);
-        return false;
-      }
-      if (now >= nextDeadline) {
-        if (nextDeadline < deadline && nextRow !== undefined)
-          detailTimeout(nextRow);
-        else clear(false);
+      if (expired || now >= nextDeadline) {
+        clear(expired, expired ? undefined : nextMessage);
         return false;
       }
       return true;
@@ -230,6 +200,20 @@ function PreviewBody({
       }
       checkTime();
       setHidden(document.hidden);
+    };
+    const schedule = (
+      end: number,
+      message:
+        | 'managed.prPreviewError'
+        | 'managed.prPreviewUnavailable' = 'managed.prPreviewError',
+    ) => {
+      nextMessage = message;
+      nextDeadline = Math.min(deadline, end);
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => clear(nextDeadline === deadline, nextMessage),
+        Math.ceil(nextDeadline - elapsed()),
+      );
     };
     const remaining = (ms: number, sent: number) => {
       if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 60000)
@@ -266,20 +250,14 @@ function PreviewBody({
         load.current = async ({ number, headSha }) => {
           if (busy || !checkTime() || document.hidden) return;
           busy = true;
-          const token = ++detailToken;
-          const controller = new AbortController();
-          detailController = controller;
-          const onAbort = () => controller.abort();
-          abort.signal.addEventListener('abort', onAbort, { once: true });
           setLoading(number);
           const sent = elapsed();
-          schedule(sent + 30_000, number);
+          schedule(sent + 30_000, 'managed.prPreviewUnavailable');
           try {
             const result = await api.checks(
               { ...request, previewId: page.previewId, number, headSha },
-              controller.signal,
+              abort.signal,
             );
-            if (token !== detailToken || abort.signal.aborted) return;
             if (!checkTime()) return;
             if (
               result.version !== 1 ||
@@ -288,18 +266,11 @@ function PreviewBody({
               result.headSha !== headSha
             )
               return clear();
-            if (
-              !Number.isSafeInteger(result.remainingMs) ||
-              result.remainingMs <= 0 ||
-              result.remainingMs > 60000
-            )
-              return clear();
             if (!remaining(result.remainingMs, sent)) return;
             if (
               result.kind === 'previewUnavailable' &&
               result.reason === 'incomplete'
             ) {
-              schedule(deadline);
               setRetry((old) =>
                 old.includes(number) ? old : [...old, number],
               );
@@ -324,15 +295,11 @@ function PreviewBody({
             );
             setTimes((old) => ({ ...old, [number]: result.observedAt }));
           } catch {
-            if (token === detailToken && !abort.signal.aborted && checkTime())
-              rowRetry(number);
+            if (!abort.signal.aborted)
+              clear(false, 'managed.prPreviewUnavailable');
           } finally {
-            abort.signal.removeEventListener('abort', onAbort);
-            if (token === detailToken) {
-              busy = false;
-              detailController = undefined;
-              if (!abort.signal.aborted) setLoading(undefined);
-            }
+            busy = false;
+            if (!abort.signal.aborted) setLoading(undefined);
           }
         };
       })
