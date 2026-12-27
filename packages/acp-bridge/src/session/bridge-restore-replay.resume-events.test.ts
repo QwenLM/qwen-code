@@ -376,6 +376,9 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       expect(complete.value.type).toBe('replay_complete');
       releaseRestore.resolve();
       const restored = await loading;
+      expect(
+        restored.liveJournal?.filter((e) => e.type === 'session_update'),
+      ).toHaveLength(1);
       expect(JSON.stringify(restored.liveJournal)).toContain('reseed notice');
       const extra = await Promise.race([
         iterator.next().then(() => 'frame'),
