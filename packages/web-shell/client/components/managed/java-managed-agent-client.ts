@@ -403,12 +403,37 @@ export class JavaManagedAgentClient {
       !result.data ||
       result.operation !== request.operation ||
       result.data.v !== (request.operation === 'status' ? 2 : 1) ||
-      (result.operation === 'diff' && !Array.isArray(result.data.files)) ||
-      (result.operation === 'log' && !Array.isArray(result.data.entries)) ||
+      (result.operation === 'diff' &&
+        (!Array.isArray(result.data.files) ||
+          result.data.files.some(
+            (file) =>
+              typeof file?.path !== 'string' ||
+              !file.path ||
+              (file.oldPath !== undefined && typeof file.oldPath !== 'string'),
+          ))) ||
+      (result.operation === 'log' &&
+        (!Array.isArray(result.data.entries) ||
+          typeof result.data.hasMore !== 'boolean' ||
+          (result.data.hasMore && result.data.entries.length === 0) ||
+          result.data.entries.some(
+            (entry) =>
+              typeof entry?.sha !== 'string' ||
+              typeof entry.shortSha !== 'string' ||
+              typeof entry.subject !== 'string' ||
+              typeof entry.authorName !== 'string' ||
+              !Number.isFinite(entry.authorDate),
+          ))) ||
       (result.operation === 'diffFile' &&
         request.operation === 'diffFile' &&
         (result.data.path !== request.path ||
-          !Array.isArray(result.data.hunks)))
+          !Array.isArray(result.data.hunks) ||
+          result.data.hunks.some(
+            (hunk) =>
+              !Number.isInteger(hunk?.oldStart) ||
+              !Number.isInteger(hunk.newStart) ||
+              !Array.isArray(hunk.lines) ||
+              hunk.lines.some((line) => typeof line !== 'string'),
+          )))
     ) {
       throw new Error('Invalid workspace Git response');
     }

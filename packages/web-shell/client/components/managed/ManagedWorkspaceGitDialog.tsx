@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { GitDiffHunks } from '../changes/GitDiffHunks';
@@ -203,12 +209,30 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
   );
 }
 
+function displayPath(path: string) {
+  return sanitizeControlChars(path)
+    .replaceAll('\t', '\\t')
+    .replaceAll('\n', '\\n')
+    .replace(/ {2,}|^ | $/g, (spaces) => '\\x20'.repeat(spaces.length));
+}
+
 function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
   const { t } = useI18n();
   const [pageRequest, setPageRequest] = useState({ skip: 0 });
   const [result, setResult] = useState<Result>();
   const [failed, setFailed] = useState(false);
   const [path, setPath] = useState<string>();
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const pageStart = useRef<HTMLLIElement>(null);
+  const focusPage = useRef(false);
+
+  useLayoutEffect(() => {
+    if (focusPage.current) {
+      focusPage.current = false;
+      pageStart.current?.focus();
+    }
+  }, [result]);
+
   useEffect(() => {
     const controller = new AbortController();
     const query: Query = history
@@ -226,6 +250,8 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
           setFailed(true);
           return;
         }
+        // The last page removes the button, so check focus before committing it.
+        focusPage.current = moreButton.current?.matches(':focus') ?? false;
         setResult((previous) => {
           if (
             page.operation === 'log' &&
@@ -273,11 +299,17 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
     const loading = !failed && pageRequest.skip === entries.length;
     if (!available) return <p>{t('gitLog.unavailable')}</p>;
     if (!entries.length) return <p>{t('gitLog.empty')}</p>;
+    const start = Math.min(pageRequest.skip, entries.length - 1);
     return (
       <>
         <ol className="divide-y">
           {entries.map((entry, index) => (
-            <li key={`${entry.sha}:${index}`} className="py-2">
+            <li
+              key={`${entry.sha}:${index}`}
+              ref={index === start ? pageStart : undefined}
+              tabIndex={-1}
+              className="py-2 focus-visible:-outline-offset-2"
+            >
               <div>{sanitizeControlChars(entry.subject)}</div>
               <div className="text-xs text-muted-foreground">
                 <code>{sanitizeControlChars(entry.shortSha)}</code> ·{' '}
@@ -293,9 +325,11 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
             <p role="note">{t('managed.truncated')}</p>
           ) : (
             <Button
+              ref={moreButton}
               variant="outline"
-              disabled={loading}
+              aria-disabled={loading}
               onClick={() => {
+                if (loading) return;
                 setFailed(false);
                 setPageRequest({ skip: entries.length });
               }}
@@ -335,9 +369,6 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
       <ul className="divide-y">
         {files.map((file) => {
           const expanded = path === file.path;
-          const label = sanitizeControlChars(
-            file.oldPath ? `${file.oldPath} → ${file.path}` : file.path,
-          );
           return (
             <li key={file.path}>
               <button
@@ -348,7 +379,8 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
                 onClick={() => setPath(expanded ? undefined : file.path)}
               >
                 <bdi className="min-w-0 flex-1 basis-40 font-mono text-xs">
-                  {label}
+                  {file.oldPath && `${displayPath(file.oldPath)} → `}
+                  {displayPath(file.path)}
                 </bdi>
                 <span className="ms-auto flex shrink-0 items-center gap-2">
                   {file.isUntracked && <span>{t('gitDiff.untracked')}</span>}

@@ -39,6 +39,15 @@ const diff = {
   files: [file, { ...file, path: 'binary', isBinary: true }],
   hiddenCount: 1,
 };
+const entry = {
+  sha: 'abcd',
+  shortSha: 'abc',
+  authorDate: 1,
+  authorName: '<img>',
+  authorEmail: '',
+  parents: [],
+  subject: 'first',
+};
 const session = { sessionId: 's1' };
 const workspace = { workspaceId: 'ws', cwdRelative: '.' };
 function response(result: unknown) {
@@ -157,16 +166,43 @@ describe('Managed workspace Git', () => {
       { ...session, operation: 'diffFile', path },
     ]);
   });
+  it('distinguishes whitespace in both rename paths and requests the literal new name', async () => {
+    const names = ['a b', 'a  b', 'a\tb', 'a\nb', '   '];
+    fetch
+      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+      .mockResolvedValueOnce(
+        response({
+          operation: 'diff',
+          data: {
+            ...diff,
+            filesCount: names.length,
+            hiddenCount: 0,
+            files: names.map((path) => ({ ...file, oldPath: ' old ', path })),
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          operation: 'diffFile',
+          data: { v: 1, path: 'a\nb', available: false, hunks: [] },
+        }),
+      );
+    await render();
+    expect(
+      [...portal.querySelectorAll('bdi')].map((el) => el.textContent),
+    ).toEqual(
+      ['a b', 'a\\x20\\x20b', 'a\\tb', 'a\\nb', '\\x20\\x20\\x20'].map(
+        (label) => '\\x20old\\x20 → ' + label,
+      ),
+    );
+    await click('a\\nb');
+    expect(requests().at(-1)).toEqual({
+      ...session,
+      operation: 'diffFile',
+      path: 'a\nb',
+    });
+  });
   it('paginates HEAD by actual page size, preserving earlier entries', async () => {
-    const entry = {
-      sha: 'abcd',
-      shortSha: 'abc',
-      authorDate: 1,
-      authorName: '<img>',
-      authorEmail: '',
-      parents: [],
-      subject: 'first',
-    };
     fetch
       .mockResolvedValueOnce(response({ operation: 'status', data: status }))
       .mockResolvedValueOnce(
@@ -208,12 +244,15 @@ describe('Managed workspace Git', () => {
     await render(workspace);
     expect(portal.textContent).toContain('No changes in the working tree');
     await click('History');
+    button('Load more').focus();
     await click('Load more');
+    expect(document.activeElement).toBe(button('Try again'));
     expect(portal.textContent).toContain('first');
     expect(portal.querySelector('[role=alert]')?.textContent).toContain(
       'Failed to load history',
     );
     await click('Try again');
+    expect(document.activeElement).toBe(portal.querySelectorAll('ol li')[1]);
     expect(portal.querySelector('[role=alert]')).toBeNull();
     expect(portal.textContent).toContain('first');
     expect(portal.textContent).toContain('second');
@@ -226,6 +265,44 @@ describe('Managed workspace Git', () => {
       { ...workspace, operation: 'log', skip: 1, limit: 50 },
       { ...workspace, operation: 'log', skip: 1, limit: 50 },
     ]);
+  });
+  it('guards a pending page without stealing focus back when it arrives', async () => {
+    const pending = Promise.withResolvers<Response>();
+    fetch
+      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+      .mockResolvedValueOnce(response({ operation: 'diff', data: diff }))
+      .mockResolvedValueOnce(
+        response({
+          operation: 'log',
+          data: { v: 1, available: true, entries: [entry], hasMore: true },
+        }),
+      )
+      .mockReturnValueOnce(pending.promise);
+    await render();
+    await click('History');
+    const more = button('Load more');
+    more.focus();
+    await act(async () => more.click());
+    expect(more.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(more);
+    await act(async () => more.click());
+    expect(fetch).toHaveBeenCalledTimes(4);
+    button('History').focus();
+    await act(async () =>
+      pending.resolve(
+        response({
+          operation: 'log',
+          data: {
+            v: 1,
+            available: true,
+            entries: [{ ...entry, sha: 'def', subject: 'second' }],
+            hasMore: false,
+          },
+        }),
+      ),
+    );
+    expect(portal.textContent).toContain('second');
+    expect(document.activeElement).toBe(button('History'));
   });
   it('aborts stale file reads and shows only the unborn branch after a target change', async () => {
     const pending = Promise.withResolvers<Response>();
@@ -379,15 +456,6 @@ describe('Managed workspace Git', () => {
     },
   );
   it('does not refetch or duplicate loaded log pages when the client object identity changes', async () => {
-    const entry = {
-      sha: 'abcd',
-      shortSha: 'abc',
-      authorDate: 1,
-      authorName: 'Alice',
-      authorEmail: 'a@b.c',
-      parents: [],
-      subject: 'first',
-    };
     fetch
       .mockResolvedValueOnce(response({ operation: 'status', data: status }))
       .mockResolvedValueOnce(response({ operation: 'diff', data: diff }))
@@ -507,39 +575,64 @@ describe('Managed workspace Git', () => {
       'diff',
     ]);
   });
-  it('preserves loaded history and offers retry when a later page returns available:false', async () => {
-    const entry = {
-      sha: 'abcd',
-      shortSha: 'abc',
-      authorDate: 1,
-      authorName: 'Alice',
-      authorEmail: 'a@b.c',
-      parents: [],
-      subject: 'page one subject',
-    };
-    fetch
-      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
-      .mockResolvedValueOnce(response({ operation: 'diff', data: diff }))
-      .mockResolvedValueOnce(
-        response({
-          operation: 'log',
-          data: { v: 1, available: true, entries: [entry], hasMore: true },
-        }),
-      )
-      .mockResolvedValueOnce(
-        response({
-          operation: 'log',
-          data: { v: 1, available: false, entries: [], hasMore: false },
-        }),
+  it.each([
+    { available: false, entries: [], hasMore: false },
+    { available: true, entries: [{}], hasMore: false },
+    { available: true, entries: [], hasMore: true },
+  ])(
+    'keeps history and offers retry for an invalid or unavailable page %#',
+    async (page) => {
+      fetch
+        .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+        .mockResolvedValueOnce(response({ operation: 'diff', data: diff }))
+        .mockResolvedValueOnce(
+          response({
+            operation: 'log',
+            data: { v: 1, available: true, entries: [entry], hasMore: true },
+          }),
+        )
+        .mockResolvedValueOnce(
+          response({
+            operation: 'log',
+            data: { v: 1, ...page },
+          }),
+        );
+      await render();
+      await click('History');
+      await click('Load more');
+      expect(portal.textContent).toContain(entry.subject);
+      expect(portal.querySelector('[role=alert]')?.textContent).toContain(
+        'Failed to load history',
       );
-    await render();
-    await click('History');
-    await click('Load more');
-    expect(portal.textContent).toContain('page one subject');
-    expect(portal.querySelector('[role=alert]')?.textContent).toContain(
-      'Failed to load history',
+      expect(button('Try again')).toBeDefined();
+    },
+  );
+  it.each([{}, null, { ...file, oldPath: 42 }])(
+    'rejects a malformed file row %#',
+    async (row) => {
+      fetch.mockResolvedValueOnce(
+        response({ operation: 'diff', data: { ...diff, files: [row] } }),
+      );
+      await expect(
+        client.readWorkspaceGit({ ...session, operation: 'diff' }),
+      ).rejects.toThrow('Invalid workspace Git response');
+    },
+  );
+  it('rejects malformed hunk rows before rendering line numbers', async () => {
+    fetch.mockResolvedValueOnce(
+      response({
+        operation: 'diffFile',
+        data: {
+          v: 1,
+          path,
+          available: true,
+          hunks: [{ oldStart: 1, newStart: {}, lines: ['+added'] }],
+        },
+      }),
     );
-    expect(button('Try again')).toBeDefined();
+    await expect(
+      client.readWorkspaceGit({ ...session, operation: 'diffFile', path }),
+    ).rejects.toThrow('Invalid workspace Git response');
   });
   it('rejects wrong versions, wrong file paths and missing diff arrays at the client method', async () => {
     fetch
