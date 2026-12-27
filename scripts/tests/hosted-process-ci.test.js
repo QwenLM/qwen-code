@@ -980,13 +980,13 @@ describe('Hosted real-process gates', () => {
   });
 
   it.each([
-    // Step ceilings today (249 + 20 + 50 + 20): Verify, the Broker fault
+    // Step ceilings today (250 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
-    // The MySQL job's ceiling carries 21 minutes of setup allowance, above
+    // The MySQL job's ceiling carries 20 minutes of setup allowance, above
     // the 13-minute floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 339, 360, 21],
+    ['hosted-harness-mysql', 340, 360, 20],
     // Thirty deterministic E2E arms at 10 each plus the
     // before-first-attempt arm at 5 plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
@@ -1391,13 +1391,16 @@ describe('Hosted real-process gates', () => {
       // claim in HostedAutomationFaultGatesIT) add 113 s (2x their
       // measured 56.5 s slower Linux samples on JDK 21 + MySQL 8.0.46:
       // 24.7 s plus 9.2 s plus 22.6 s), moving the fork to 14338 and the
-      // step to 249 minutes.
+      // step to 249 minutes; the FG6e public Workspace Turn admission
+      // SSE-gap cell in HostedWorkspaceToolTurnIT adds 19 s (2x its
+      // measured 9.3 s slower warm Linux sample on JDK 21 + MySQL 8.0.46),
+      // moving the fork to 14357 and the step to 250 minutes.
       // The
       // relational check above tolerates anything up to step*60, so the value
       // is pinned literally here — an unnoticed raise has no other red to land
       // on.
       if (profile === 'hosted-harness-mysql') {
-        expect(forkSeconds).toBe(14338);
+        expect(forkSeconds).toBe(14357);
       }
     },
   );
@@ -1866,14 +1869,17 @@ describe('Hosted real-process gates', () => {
   // cells (task-stream cursor_expired, delivery/projection gaps + fallback,
   // and lost activation after wake_covered_sequence claim) add 113s (2x
   // their measured 56.5s slower samples on Linux JDK 21 + MySQL 8.0.46:
-  // 24.7s plus 9.2s plus 22.6s), bringing it to 13438s.
+  // 24.7s plus 9.2s plus 22.6s), bringing it to 13438s. The FG6e public
+  // Workspace Turn admission SSE-gap cell in HostedWorkspaceToolTurnIT adds
+  // 19s (2x its measured 9.3s slower warm Linux sample on JDK 21 + MySQL
+  // 8.0.46), bringing it to 13457s.
   // The largest ceiling (900s) plus
-  // that sum fills the 14338 s fork exactly. A larger ceiling lets failsafe
+  // that sum fills the 14357 s fork exactly. A larger ceiling lets failsafe
   // kill the fork mid-run, and the classes left unrun never report, failing
   // the gate undiagnosably (#13780). Keep the existing margin until CI
   // measures the two remaining Hosted cleanup cases and the move of the burst
   // test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 13438;
+  const hostedForkHealthySeconds = 13457;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1928,7 +1934,7 @@ describe('Hosted real-process gates', () => {
   ];
 
   it('budgets every Hosted*IT class the shared fork runs', () => {
-    expect(hostedForkHealthySeconds).toBe(13438);
+    expect(hostedForkHealthySeconds).toBe(13457);
     // A new class adds its runtime to hostedForkHealthySeconds in the same
     // diff; pinning the list puts that on a red here, not on a fork kill
     // on main (#14148).

@@ -532,8 +532,10 @@ class HostedGateTestSupportTest {
                 long after = 0;
                 if ("public".equals(surface)) {
                     assertThat(exchange.getRequestMethod()).isEqualTo("GET");
-                    assertThat(exchange.getRequestURI().toString())
-                            .isEqualTo("/v1/agents/sessions/sess-1/events?stream=true");
+                    String uri = exchange.getRequestURI().toString();
+                    assertThat(uri).isIn(
+                            "/v1/agents/sessions/sess-1/events?stream=true",
+                            "/v1/agents/sessions/sess-1/events?stream=true&after=0");
                     String header = exchange.getRequestHeaders()
                             .getFirst("Last-Event-ID");
                     if (header != null) {
@@ -587,7 +589,11 @@ class HostedGateTestSupportTest {
             assertThat(cut.lastSequence()).isEqualTo(1L);
 
             HostedStreamGapSupport.Observer resumed = driver.openObserver(
-                    surface, "sess-1", cut.lastSequence());
+                    surface, "sess-1", cut.lastSequence(), "public".equals(surface));
+            resumed.awaitFrameMatching(frame -> "turn.completed"
+                    .equals(frame.path("type").asText()));
+            resumed.awaitSequenceAtLeast(2L);
+            assertThat(resumed.frames()).hasSize(1);
             List<JsonNode> view = resumed.continueFrom(cut, "sess-1");
             assertThat(view).hasSize(2);
             assertThat(view.getFirst().path("type").asText())
