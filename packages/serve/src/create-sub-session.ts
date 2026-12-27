@@ -36,7 +36,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { DaemonSubSessionSendResult } from '@qwen-code/sdk/daemon';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -55,12 +55,7 @@ import {
   APPROVAL_MODES,
   ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import {
-  createWorktreeSession,
-  readWorktreeSessionStrict,
-} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { classifyRecordedSubSessionCwd } from './sub-session-worktree-cwd.js';
+import { createWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   createWorktreeSessionMarkerExclusive,
   GitWorktreeService,
@@ -125,7 +120,6 @@ import {
   SUB_SESSION_SOURCE_TYPE,
   WORKSPACE_SEND_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
-import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   isValidSessionId,
   normalizeSessionIdForLookup,
@@ -148,7 +142,12 @@ import {
 } from './server/session-archive.js';
 import { createSessionOrganizationService } from './session-organization-helpers.js';
 import {
+  createWorktreeReadinessAsserter,
+  inspectWorktreeSidecars,
+  isSessionRestoreUnavailableError,
+  restoreColdParentSessionForCompletion,
   restoreColdWorktreeFollowUp,
+  type ColdParentWorktreeOptions,
   type RestoreColdWorktreeSession,
 } from './sub-session-worktree-follow-up.js';
 import {
@@ -585,6 +584,8 @@ export interface CreateSubSessionLauncherOptions {
    * workspace root.
    */
   restoreColdWorktreeSession?: RestoreColdWorktreeSession;
+  /** Whether the daemon runtime needed to restore cold parents is ready. */
+  isRecoveryReady?: () => boolean;
 }
 
 /**
@@ -1132,10 +1133,19 @@ async function deliverSentCompletion(
   parentSessionId: string,
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
-  assertCallerCurrent?: () => void,
-  isolatedWorkspace?: IsolatedWorkspace,
-  standaloneService?: StandaloneSubSessionService,
+  opts?: {
+    assertCallerCurrent?: () => void;
+    isolatedWorkspace?: IsolatedWorkspace;
+    standaloneService?: StandaloneSubSessionService;
+    parentWorktree?: ColdParentWorktreeOptions;
+  },
 ): Promise<void> {
+  const {
+    assertCallerCurrent,
+    isolatedWorkspace,
+    standaloneService,
+    parentWorktree,
+  } = opts ?? {};
   const deadline = Date.now() + RECOVERED_PARENT_NOTIFICATION_TIMEOUT_MS;
   const initialDelivery = await awaitSentCompletionAcceptance(
     bridge,
@@ -1206,6 +1216,7 @@ async function deliverSentCompletion(
   }
 
   let restoredParent: BridgeSession | undefined;
+  let assertRestoredParentReady: (() => void) | undefined;
   // Materialize before restore so the first synchronous operation after the
   // bridge registers the parent can reserve its prompt queue for relocation.
   // That keeps a concurrently arriving prompt behind the cwd change.
@@ -1214,11 +1225,11 @@ async function deliverSentCompletion(
     : undefined;
   let materializedDirectoryUnused = isolatedCwd !== undefined;
   try {
-    restoredParent = await bridge.resumeSession({
-      sessionId: parentSessionId,
-      workspaceCwd: boundWorkspace,
-    });
     if (isolatedCwd !== undefined) {
+      restoredParent = await bridge.resumeSession({
+        sessionId: parentSessionId,
+        workspaceCwd: boundWorkspace,
+      });
       if (
         restoredParent.hasActivePrompt === true &&
         restoredParent.currentCwd !== isolatedCwd
@@ -1247,19 +1258,37 @@ async function deliverSentCompletion(
         }
         restoredParent.currentCwd = changed.newCwd;
       }
+    } else {
+      const recovered = await restoreColdParentSessionForCompletion({
+        bridge,
+        boundWorkspace,
+        parentSessionId,
+        ...parentWorktree,
+        stopSignal,
+        assertCallerCurrent,
+      });
+      restoredParent = recovered.session;
+      assertRestoredParentReady = recovered.assertParentReady;
     }
-    const lastEventId = bridge.getSessionLastEventId(parentSessionId);
-    const eventEpoch = bridge.getSessionEventEpoch(parentSessionId);
+    if (stopSignal.aborted) throw stopSignal.reason;
+    const assertDeliveryCurrent = () => {
+      assertCallerCurrent?.();
+      assertRestoredParentReady?.();
+    };
+    assertDeliveryCurrent();
+    const targetParentId = restoredParent.sessionId;
+    const lastEventId = bridge.getSessionLastEventId(targetParentId);
+    const eventEpoch = bridge.getSessionEventEpoch(targetParentId);
     const recoveredDelivery = await awaitSentCompletionAcceptance(
       bridge,
-      parentSessionId,
+      targetParentId,
       notification,
       stopSignal,
       deadline,
-      assertCallerCurrent,
+      assertDeliveryCurrent,
     );
     if (recoveredDelivery === 'missing') {
-      throw new SessionNotFoundError(parentSessionId);
+      throw new SessionNotFoundError(targetParentId);
     }
 
     // Keep the recovery registration until the ordinary idle reaper removes it.
@@ -1270,7 +1299,7 @@ async function deliverSentCompletion(
     // stale client registrations and provides the bounded cleanup path here.
     void awaitRecoveredParentNotification(
       bridge,
-      parentSessionId,
+      targetParentId,
       notification,
       lastEventId,
       eventEpoch,
@@ -1928,7 +1957,14 @@ export function createSubSessionLauncher(
     getWorktreeRoot,
     getDiskSpaceSnapshot,
     restoreColdWorktreeSession,
+    isRecoveryReady,
   } = opts;
+  const parentWorktree: ColdParentWorktreeOptions = {
+    runtimeBaseDir,
+    getWorktreeRoot,
+    isTrusted,
+    restore: restoreColdWorktreeSession,
+  };
   const firstTurnTimeoutMs = opts.firstTurnTimeoutMs ?? FIRST_TURN_TIMEOUT_MS;
   const sentModeDispatchTimeoutMs =
     opts.sentModeDispatchTimeoutMs ?? SENT_MODE_DISPATCH_TIMEOUT_MS;
@@ -2176,61 +2212,18 @@ export function createSubSessionLauncher(
     }
     // A preceding turn can create or replace the sidecar without updating
     // the bridge. Recheck its identity at the guarded write.
-    const sidecarVersion = (sidecarPath: string) => {
-      const stat = lstatSync(sidecarPath, {
-        bigint: true,
-        throwIfNoEntry: false,
-      });
-      return stat && `${stat.dev}:${stat.ino}:${stat.ctimeNs}`;
-    };
-    const sidecars = [...new Set([sessionId, storedId ?? sessionId])].map(
-      (id) => {
-        const path = service.getWorktreeSessionPath(id);
-        return { path, version: sidecarVersion(path) };
+    const { validWorktrees, sidecarsUnchanged } = await inspectWorktreeSidecars(
+      {
+        service,
+        boundWorkspace,
+        sessionIds: [sessionId, storedId ?? sessionId],
+        storedId,
+        worktreeRoot,
+        checkRecordedCwd: !isLive,
+        context: 'follow-up',
+        sessionId,
       },
     );
-    const worktrees = await Promise.all(
-      sidecars.map(({ path }) => readWorktreeSessionStrict(path)),
-    );
-    const sidecarsUnchanged = () =>
-      sidecars.every(({ path, version }) => sidecarVersion(path) === version);
-    if (!sidecarsUnchanged()) {
-      throw new Error(
-        'The destination worktree state changed while preparing the follow-up. Retry the follow-up.',
-      );
-    }
-    if (worktrees.some(({ state }) => state === 'invalid')) {
-      throw new Error(
-        'The destination worktree state is invalid. Open the destination session or repair its worktree sidecar, then retry; the follow-up was not sent.',
-      );
-    }
-    const validWorktrees = worktrees.flatMap((result) =>
-      result.state === 'valid' ? [result.session] : [],
-    );
-    if (!isLive && validWorktrees.length === 0 && storedId !== undefined) {
-      const recordedCwd = await service.readSessionRecordedCwdIfReadable(
-        storedId,
-        'active',
-      );
-      if (recordedCwd !== undefined) {
-        const { recordedInWorktree, invalidWorktreeRoot } =
-          classifyRecordedSubSessionCwd(
-            recordedCwd,
-            boundWorkspace,
-            worktreeRoot,
-          );
-        if (recordedInWorktree) {
-          if (invalidWorktreeRoot) {
-            throw new InvalidWorktreeRootError(
-              'The workspace worktree.root setting is invalid or unreadable. Fix it before sending a follow-up. The follow-up was not sent to the main workspace.',
-            );
-          }
-          throw new Error(
-            'The destination worktree state is missing or invalid. Open the destination session or inspect its worktree sidecar, then retry. The follow-up was not sent to the main workspace.',
-          );
-        }
-      }
-    }
     const persistedPaths = validWorktrees.map(
       (sidecar) => sidecar.worktreePath,
     );
@@ -2244,7 +2237,12 @@ export function createSubSessionLauncher(
         restore: restoreColdWorktreeSession,
       });
     }
-    let checkedRoot: string | undefined;
+    const assertWorktreeReady = createWorktreeReadinessAsserter({
+      bridge,
+      persistedPaths,
+      notRestoredMessage:
+        'The destination session has not restored its worktree directory. Open the destination session and retry the follow-up.',
+    });
     const assertTargetReady = (targetId: string) => {
       if (linked) {
         const live = bridge.getSessionSummary(targetId);
@@ -2262,26 +2260,7 @@ export function createSubSessionLauncher(
           'The destination worktree changed. Retry the follow-up.',
         );
       }
-      const { effectiveCwd, worktree } =
-        bridge.getSessionExecutionSnapshot(targetId);
-      const worktreePath = worktree?.path ?? persistedPaths[0] ?? checkedRoot;
-      if (!worktreePath) return;
-      let ready = false;
-      try {
-        const root = realpathSync.native(worktreePath);
-        ready =
-          (checkedRoot === undefined || checkedRoot === root) &&
-          persistedPaths.every((path) => root === realpathSync.native(path)) &&
-          isWithinRoot(realpathSync.native(effectiveCwd), root);
-        if (ready) checkedRoot = root;
-      } catch {
-        // A path that cannot be resolved is not ready.
-      }
-      if (!ready) {
-        throw new Error(
-          'The destination session has not restored its worktree directory. Open the destination session and retry the follow-up.',
-        );
-      }
+      assertWorktreeReady(targetId);
     };
     // Recheck live targets after reading storage. If one closed in the
     // meantime, do not let the bridge fall back to restoring it cold.
@@ -3380,9 +3359,7 @@ export function createSubSessionLauncher(
                     info.callerSessionId,
                     notification,
                     stopAc.signal,
-                    undefined,
-                    isolatedWorkspace,
-                    standaloneService,
+                    { isolatedWorkspace, standaloneService, parentWorktree },
                   );
                 }
                 listed?.notificationDelivered?.(notification);
@@ -4561,6 +4538,7 @@ export function createSubSessionLauncher(
               info.callerSessionId,
               notification,
               signal,
+              { assertCallerCurrent, parentWorktree },
             );
           },
           ...(releaseCompletionSlot ? { releaseCompletionSlot } : {}),
@@ -4745,7 +4723,7 @@ export function createSubSessionLauncher(
           callerSessionId,
           notification,
           stopAc.signal,
-          assertCallerCurrent,
+          { assertCallerCurrent, parentWorktree },
         )
           .then(() => {
             record?.notificationDelivered?.(notification);
@@ -4901,6 +4879,7 @@ export function createSubSessionLauncher(
 
   const pendingDeliveryChains = new Map<string, Promise<void>>();
   const inFlightPending = new Set<string>();
+  let scheduleRecoveryRetry: (() => void) | undefined;
   const deliverRecoveredPending = (
     parentSessionId: string,
     entries: RecoveredPendingNotification[],
@@ -4938,9 +4917,11 @@ export function createSubSessionLauncher(
               parentSessionId,
               pending.notification,
               stopAc.signal,
-              undefined,
-              isolatedWorkspace,
-              getStandaloneSessionService?.(),
+              {
+                isolatedWorkspace,
+                standaloneService: getStandaloneSessionService?.(),
+                parentWorktree,
+              },
             );
             taskRegistry.acknowledgePendingNotification(
               parentSessionId,
@@ -4949,7 +4930,12 @@ export function createSubSessionLauncher(
             );
             outgoingChanged(parentSessionId);
           } catch (error) {
-            if (!stopAc.signal.aborted) {
+            if (
+              isSessionRestoreUnavailableError(error) &&
+              !stopAc.signal.aborted
+            ) {
+              scheduleRecoveryRetry?.();
+            } else if (!stopAc.signal.aborted) {
               writeStderrLine(
                 `qwen serve: could not redeliver a completed sub-session notification to parent ${parentSessionId}: ${error instanceof Error ? error.message : String(error)}`,
               );
@@ -4968,13 +4954,24 @@ export function createSubSessionLauncher(
     let deliveryStarted = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retryDelayMs = 250;
+    const armRetry = (callback: () => void): void => {
+      if (stopAc.signal.aborted || retryTimer !== undefined) return;
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        callback();
+      }, retryDelayMs);
+      retryTimer.unref();
+      retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
+    };
     const scheduleRecoveredDelivery = (): void => {
       if (deliveryStarted || stopAc.signal.aborted) return;
       const bridge = getBridge();
-      if (!bridge || (isTrusted && !isTrusted(bridge))) {
-        retryTimer = setTimeout(scheduleRecoveredDelivery, retryDelayMs);
-        retryTimer.unref();
-        retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
+      if (
+        !bridge ||
+        (isTrusted && !isTrusted(bridge)) ||
+        (isRecoveryReady && !isRecoveryReady())
+      ) {
+        armRetry(scheduleRecoveredDelivery);
         return;
       }
       deliveryStarted = true;
@@ -4987,6 +4984,11 @@ export function createSubSessionLauncher(
       for (const [parentSessionId, entries] of byParent) {
         deliverRecoveredPending(parentSessionId, entries);
       }
+    };
+    scheduleRecoveryRetry = () => {
+      if (stopAc.signal.aborted) return;
+      deliveryStarted = false;
+      armRetry(scheduleRecoveredDelivery);
     };
     const scanTimer = setTimeout(() => {
       if (scanDone || stopAc.signal.aborted || !taskRegistry) return;
