@@ -1918,6 +1918,7 @@ export interface RunQwenServeDeps {
   /** The application launcher owns signals when it supervises other services. */
   installSignalHandlers?: boolean;
   managedLocalWeb?: ManagedLocalWebOptions;
+  disableChannels?: boolean;
   /**
    * Environment keys that must never reach daemon children. The managed-local
    * launcher uses this to exclude database credentials reintroduced by loaded
@@ -3534,6 +3535,10 @@ async function runQwenServeImpl(
             (cdpTunnelOverWsEnv !== undefined ||
               chromeExtensionOriginAllowed))),
   };
+  const channelsDisabled = deps.disableChannels === true;
+  if (channelsDisabled && opts.channelSelection !== undefined) {
+    throw new Error('trusted-local does not support Channels.');
+  }
   let channelRuntime = opts.channelSelection
     ? await loadChannelWorkerRuntime()
     : undefined;
@@ -4297,7 +4302,12 @@ async function runQwenServeImpl(
    * that "was not restored".
    */
   const startupChannelsForWorkspace = (workspaceCwd: string): string[] => {
-    if (opts.profile === 'hosted-harness' || pinnedExecutionSandbox) return [];
+    if (
+      channelsDisabled ||
+      opts.profile === 'hosted-harness' ||
+      pinnedExecutionSandbox
+    )
+      return [];
     const restored = resolveStartupChannelSelection({
       // Never the primary workspace, and read from disk rather than from the
       // boot snapshot: this runs long after boot, and the file may have been
@@ -4312,6 +4322,17 @@ async function runQwenServeImpl(
     return restored.selection?.mode === 'names' ? restored.selection.names : [];
   };
   if (
+    channelsDisabled &&
+    (bootSettings?.serve?.channels !== undefined ||
+      startupChannelWorkspaces.some(
+        ({ workspaceCwd }) =>
+          loadStartupChannelsFor(workspaceCwd) !== undefined,
+      ))
+  ) {
+    throw new Error('trusted-local does not support Channels.');
+  }
+  if (
+    !channelsDisabled &&
     opts.profile !== 'hosted-harness' &&
     !pinnedExecutionSandbox &&
     !opts.channelSelection &&
@@ -4853,6 +4874,12 @@ async function runQwenServeImpl(
   const setChannelWorkerSelection = async (
     selection: ServeChannelSelection,
   ): Promise<ChannelWorkerSetResult> => {
+    if (channelsDisabled) {
+      throw Object.assign(
+        new Error('Channels are disabled in trusted-local Managed mode.'),
+        { code: 'channel_worker_not_enabled' },
+      );
+    }
     if (channelControlDraining) throw daemonDrainingError();
     const manager = await ensureChannelWorkerManager?.();
     if (!manager) throw new Error('Channel worker manager is unavailable.');
@@ -4878,6 +4905,12 @@ async function runQwenServeImpl(
   const addChannelsToSelection = async (
     names: readonly string[],
   ): Promise<void> => {
+    if (channelsDisabled) {
+      throw Object.assign(
+        new Error('Channels are disabled in trusted-local Managed mode.'),
+        { code: 'channel_worker_not_enabled' },
+      );
+    }
     if (channelControlDraining) throw daemonDrainingError();
     // Backstop, currently redundant: the sole caller (the registration hook)
     // already skips before its once-per-run mark while the decline stands, so
@@ -10790,6 +10823,12 @@ async function runQwenServeImpl(
       };
 
       ensureChannelWorkerManager = (): Promise<ChannelWorkerManager> => {
+        if (channelsDisabled) {
+          throw Object.assign(
+            new Error('Channels are disabled in trusted-local Managed mode.'),
+            { code: 'channel_worker_not_enabled' },
+          );
+        }
         if (channelWorkerManager) return Promise.resolve(channelWorkerManager);
         if (channelWorkerManagerStarting) return channelWorkerManagerStarting;
         const starting = (async () => {

@@ -614,6 +614,9 @@ export async function runManagedLocalServe(
     { dataDirectory: dataDirectoryForPreflight },
     process.env,
   );
+  if (profile && workerGatewayPreflight.mode !== 'disabled') {
+    throw new Error('trusted-local does not support Worker Gateway.');
+  }
   if (workerGatewayPreflight.mode === 'spawn') {
     const persistedState = await readManagedLocalStateFile(
       dataDirectoryForPreflight,
@@ -922,9 +925,6 @@ export async function runManagedLocalServe(
       { dataDirectory: directory },
       process.env,
     );
-    if (profile && workerGatewayConfig.mode !== 'disabled') {
-      throw new Error('trusted-local does not support Worker Gateway.');
-    }
     if (workerGatewayConfig.mode === 'spawn') {
       const reservedPorts = new Map<number, string>([
         [options.port, 'Managed local public port'],
@@ -1765,6 +1765,7 @@ export async function runManagedLocalServe(
             installSignalHandlers: false,
             preheatBridge: false,
             managedLocalWeb,
+            disableChannels: profile !== undefined,
             excludeChildEnvKey: (name) =>
               isManagedLocalDatabaseEnvKey(name, database),
             managedLocalEnvExclusions,

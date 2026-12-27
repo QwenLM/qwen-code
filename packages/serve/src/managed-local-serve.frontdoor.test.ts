@@ -239,6 +239,29 @@ function stubGatewayAwareFetch(): { getHealthHits: () => number } {
 describe('managedLocalJavaEnvironment front-door isolation and approval mode', () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it.each([
+    'QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION',
+    'QWEN-MANAGED-LOCAL-LOOPBACK-ADMISSION',
+    'qwen.managed.local.loopback.admission',
+  ])(
+    'removes ambient launcher admission token %s from the Java environment',
+    (key) => {
+      vi.stubEnv(key, 'v1');
+      const env = managedLocalJavaEnvironment(
+        sampleState(),
+        '/private/data',
+        {
+          java: '/package/jre/bin/java',
+          serverJar: '/package/server.jar',
+          cliEntry: '/package/cli.js',
+        },
+        [],
+      );
+      expect(env[key]).toBeUndefined();
+      expect(env['QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION']).toBeUndefined();
+    },
+  );
+
   it('pins Java to 127.0.0.1 loopback even when ambient SERVER_ADDRESS is non-loopback and forwards auto-edit', () => {
     vi.stubEnv('SERVER_ADDRESS', '0.0.0.0');
     vi.stubEnv('SERVER_SSL_ENABLED', 'true');
@@ -428,6 +451,18 @@ describe('runManagedLocalServe front-door parity', () => {
     },
   );
 
+  it.each([
+    'QWEN-MANAGED-AGENT-SECURITY-PROFILE',
+    'qwen.managed_agent.security.profile',
+  ])('rejects ambient profile alias %s before provisioning', async (key) => {
+    vi.stubEnv(key, 'trusted-local');
+    await expect(runManagedLocalServe({ port: 0 })).rejects.toThrow(
+      /^Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE/u,
+    );
+    expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
   it.each(['localhost', '0.0.0.0', '::', '192.0.2.1'])(
     'rejects unconfirmed front door %s',
     async (hostname) => {
@@ -438,6 +473,45 @@ describe('runManagedLocalServe front-door parity', () => {
       expect(mocks.openState).not.toHaveBeenCalled();
     },
   );
+
+  it.each([true, false])(
+    'rejects explicit Channels under trusted-local (managedOnly=%s)',
+    async (managedOnly) => {
+      vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
+      await expect(
+        runManagedLocalServe({
+          port: 0,
+          managedOnly,
+          channelSelection: { mode: 'names', names: ['telegram'] },
+        }),
+      ).rejects.toThrow(/without Channels/u);
+      expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects Worker Gateway under trusted-local before resetting or opening state', async () => {
+    vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
+    vi.stubEnv(
+      'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL',
+      'http://127.0.0.1:8780',
+    );
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    await expect(
+      runManagedLocalServe({
+        port: 0,
+        dataDirectory: '/tmp/managed-local-trusted-local-gateway',
+        resetLocalStorage: true,
+      }),
+    ).rejects.toThrow(/trusted-local does not support Worker Gateway/u);
+    expect(mocks.resetStorage).not.toHaveBeenCalled();
+    expect(mocks.openState).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
 
   it.each([true, false])(
     'checks launcher declaration and actual bind (managedOnly=%s)',
@@ -480,6 +554,11 @@ describe('runManagedLocalServe front-door parity', () => {
         });
         if (managedOnly) await (await startup).close();
         else await expect(startup).rejects.toThrow(/bound loopback/u);
+        if (!managedOnly) {
+          expect(mocks.startWeb.mock.calls[0]?.[1]).toMatchObject({
+            disableChannels: true,
+          });
+        }
         expect(close).toHaveBeenCalled();
         expect(mocks.spawn.mock.calls[1]?.[2]?.env).toMatchObject({
           QWEN_MANAGED_AGENT_SECURITY_PROFILE: 'trusted-local',
