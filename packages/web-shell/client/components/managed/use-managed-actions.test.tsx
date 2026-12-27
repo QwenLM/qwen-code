@@ -90,6 +90,73 @@ describe('useManagedActions', () => {
     };
   }
 
+  it('refreshes for exact inbox focus, preserving drafts and yielding to manual changes', async () => {
+    const first = { ...pendingQuestion(), createdAt: 1 };
+    const child = { ...first, sessionId: 'child', createdAt: 2 };
+    const target = {
+      ...child,
+      ownerSessionId: first.sessionId,
+      actionSessionId: child.sessionId,
+    };
+    const listPending = vi.fn().mockResolvedValue([first, child]);
+    const respond = vi.fn();
+    const hook = mount(
+      { actions: { listPending, respond } } as unknown as ManagedAgentProvider,
+      { enabled: true, events: [], includeChildren: true },
+    );
+    await act(async () => Promise.resolve());
+    const draft = { q1: { optionIds: [], text: 'keep' } };
+    act(() => hook.latest!.setQuestionDraft(first, draft));
+    await act(async () => hook.latest!.focusInboxAction(target));
+    expect(hook.latest!.action).toBe(child);
+    act(() => hook.latest!.select(first));
+    expect(hook.latest!.questionDraft).toEqual(draft);
+    for (const manual of [
+      () => hook.latest!.select(first),
+      () => hook.latest!.setQuestionDraft(first, draft),
+    ]) {
+      const delayed = Promise.withResolvers<ManagedAgentPendingAction[]>();
+      listPending.mockReturnValueOnce(delayed.promise);
+      act(() => hook.latest!.focusInboxAction(target));
+      expect(hook.latest!.inboxStatus).toBe('loading');
+      expect(hook.latest!.action).toBeUndefined();
+      act(manual);
+      await act(async () => delayed.resolve([first, child]));
+      expect(hook.latest!.action).toBe(first);
+      expect(hook.latest!.questionDraft).toEqual(draft);
+    }
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it('consumes a missed or expired inbox target without selecting a sibling on refresh', async () => {
+    const target = {
+      ...pending,
+      ownerSessionId: pending.sessionId,
+      actionSessionId: 'child',
+    };
+    const child = { ...pending, sessionId: 'child' };
+    const listPending = vi.fn().mockResolvedValue([pending]);
+    const hook = mount(
+      { actions: { listPending } } as unknown as ManagedAgentProvider,
+      { enabled: true, events: [], sessionId: 'other' },
+    );
+    act(() => hook.latest!.focusInboxAction(target));
+    hook.rerender({ sessionId: pending.sessionId, includeChildren: true });
+    await act(async () => Promise.resolve());
+    expect(hook.latest!.inboxStatus).toBe('unavailable');
+    expect(hook.latest!.action).toBeUndefined();
+    listPending.mockResolvedValue([pending, child]);
+    await act(async () => hook.latest!.retry());
+    expect(hook.latest!.action).toBeUndefined();
+    act(() => hook.latest!.select(pending));
+    expect(hook.latest!.action).toBe(pending);
+    await act(async () =>
+      hook.latest!.focusInboxAction({ ...target, expiresAt: 1 }),
+    );
+    expect(hook.latest!.inboxStatus).toBe('unavailable');
+    expect(hook.latest!.action).toBeUndefined();
+  });
+
   it('polls aggregate approvals serially, keeps retrying, and answers the child owner', async () => {
     vi.useFakeTimers();
     const child = { ...pending, sessionId: 'child-1' };

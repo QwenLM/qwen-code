@@ -217,14 +217,26 @@ export function resolvePhysicalConfigPath(rawPath: string): string {
   }
 }
 
+// Pre-physical explicit-or-default decision, shared by the physical resolver
+// and callers that need the raw spelling for config containment checks.
+export function resolveRawConfigPath(
+  configPath?: string,
+  homedir?: string,
+  env?: NodeJS.ProcessEnv,
+): string {
+  return (
+    resolveExplicitConfigPath(configPath) ??
+    defaultPersonalWorkerConfigPath(homedir, env)
+  );
+}
+
 export function resolvePersonalWorkerConfigPath(
   configPath?: string,
   homedir?: string,
   env?: NodeJS.ProcessEnv,
 ): string {
   return resolvePhysicalConfigPath(
-    resolveExplicitConfigPath(configPath) ??
-      defaultPersonalWorkerConfigPath(homedir, env),
+    resolveRawConfigPath(configPath, homedir, env),
   );
 }
 
@@ -707,9 +719,7 @@ export async function addPersonalWorkerRoots(
     allowUnsafeRoot?: boolean;
   },
 ): Promise<AddPersonalWorkerRootsResult> {
-  const rawConfigPath =
-    resolveExplicitConfigPath(options?.configPath) ??
-    defaultPersonalWorkerConfigPath();
+  const rawConfigPath = resolveRawConfigPath(options?.configPath);
   const configPath = resolvePhysicalConfigPath(rawConfigPath);
   return withExistingWorkerConfig(configPath, async (loaded, signal) => {
     const canonicalInputs = await canonicalizeAllowedRoots(rawDirs, {
