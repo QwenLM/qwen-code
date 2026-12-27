@@ -62,7 +62,7 @@ const BEARER_UNQUOTED_TOKEN_RE = /[A-Za-z0-9._~+/=:-]+/y;
 // allows '@', so both userinfo fields stay linear and an embedded '@' in the
 // password closes at the last '@' before the host path/whitespace, not the first.
 const URL_USERINFO_RE =
-  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:/\s]*)(?::([^/\s]*))?@/gi;
+  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}(?:\\*:|\\+u003a)(?:\\*\/|\\+u002f)(?:\\*\/|\\+u002f))((?:\\+\/|[^:/\s])*)(?::((?:\\+\/|[^/\s])*))?@/gi;
 const AUTH_HEADER_QUOTED_PREFIX_RE =
   /["']?(?:proxy-)?authorization["']?\s*(?:\\*[:=]|\\+u003[ad])\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/gi;
 

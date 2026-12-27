@@ -712,6 +712,8 @@ describe('daemon log route redaction matrix', () => {
       String.raw`{"password"\=\\"routeEscapedEqualsJsonSecret\\"}`,
       String.raw`x\nauthorization\= OAuth routeEscapedHeaderEqSecret`,
       String.raw`Cookie\: sid=routeCookieEscapedColonSecret status=200`,
+      String.raw`url https\://user:routeEscapedSchemeUrlSecret@host`,
+      String.raw`url https:\/\/user:routeEscapedSlashUrlSecret@host`,
     ];
     await fs.writeFile(
       logPath,
@@ -748,6 +750,8 @@ describe('daemon log route redaction matrix', () => {
       'routeEscapedEqualsJsonSecret',
       'routeEscapedHeaderEqSecret',
       'routeCookieEscapedColonSecret',
+      'routeEscapedSchemeUrlSecret',
+      'routeEscapedSlashUrlSecret',
     ]) {
       expect(combined).not.toContain(secret);
       const probe = await fetch(

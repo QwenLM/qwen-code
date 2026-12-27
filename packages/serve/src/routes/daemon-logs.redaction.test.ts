@@ -1647,6 +1647,26 @@ describe('daemon log redaction escape boundaries', () => {
       ),
     ).toBe(String.raw`x\nauthorization\= [REDACTED]`);
     expect(
+      redactDaemonLogText(
+        String.raw`https\://user:escapedSchemeColonUrlSecret@host`,
+      ),
+    ).toBe(String.raw`https\://[REDACTED]:[REDACTED]@host`);
+    expect(
+      redactDaemonLogText(
+        String.raw`https:\/\/user:escapedSchemeSlashUrlSecret@host`,
+      ),
+    ).toBe(String.raw`https:\/\/[REDACTED]:[REDACTED]@host`);
+    expect(
+      redactDaemonLogText(
+        String.raw`https\u003a\u002f\u002fuser:unicodeSchemeUrlSecret@host`,
+      ),
+    ).toBe(String.raw`https\u003a\u002f\u002f[REDACTED]:[REDACTED]@host`);
+    expect(
+      redactDaemonLogText(
+        String.raw`https://user:escapedSlashPasswordSecret\/tail@host`,
+      ),
+    ).toBe('https://[REDACTED]:[REDACTED]@host');
+    expect(
       redactDaemonLogText(String.raw`{"password\":\"mixedQuoteKeySecret\"}`),
     ).not.toContain('mixedQuoteKeySecret');
     expect(
