@@ -67,10 +67,15 @@ import {
   type RuntimeMcpController,
 } from './ext/runtime-mcp-control.js';
 import {
+  syncSessionProjectHooks,
+  type HookDecisionOverride,
+} from './ext/workspace-hooks-control.js';
+import {
   createWorkspaceMcpControlHandlers,
   createWorkspaceMcpDiscoveryTracker,
   readMergedExcludedMcpServers,
 } from './ext/workspace-mcp-control.js';
+import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import {
@@ -124,12 +129,20 @@ export class QwenAcpServer extends AcpServer {
   private readonly activePrompts = new Map<string, Set<ActivePromptRecord>>();
   private readonly executingPromptIds = new Map<string, string>();
   private readonly turnLedger = new SessionTurnLedger();
+  private readonly hookDecisionOverrides = new Map<
+    string,
+    HookDecisionOverride
+  >();
   private readonly mcpDiscovery = createWorkspaceMcpDiscoveryTracker();
   private readonly runtimeMcp: RuntimeMcpController;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
   private readonly onSessionTitleChanged: (payload: {
     sessionId: string;
     title: string;
+  }) => void;
+  private readonly onHookDiagnosticsChanged: (payload: {
+    sessionId?: string;
+    failed?: boolean;
   }) => void;
   private disposed = false;
 
@@ -143,6 +156,19 @@ export class QwenAcpServer extends AcpServer {
       this.emitTitleUpdate(sessionId, title);
     };
     coreEvents.on(CoreEvent.SessionTitleChanged, this.onSessionTitleChanged);
+    this.onHookDiagnosticsChanged = ({ sessionId, failed }) => {
+      if (failed || !sessionId || !this.manager.isLive(sessionId)) return;
+      const config = this.manager.get?.(sessionId)?.requireConfig?.();
+      if (config) {
+        void syncSessionProjectHooks(config, {
+          decisionOverrides: this.hookDecisionOverrides,
+        }).catch(() => {});
+      }
+    };
+    coreEvents.on(
+      CoreEvent.HookDiagnosticsChanged,
+      this.onHookDiagnosticsChanged,
+    );
     this.runtimeMcp = createRuntimeMcpControl({
       isLive: (sessionId) => this.manager.isLive(sessionId),
       getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
@@ -187,6 +213,12 @@ export class QwenAcpServer extends AcpServer {
       if (event.type === 'sessionOpened') {
         this.attachSessionMcpListener(event.sessionId);
         void this.runtimeMcp.replayWorkspaceServersToSession(event.sessionId);
+        const config = this.manager.get?.(event.sessionId)?.requireConfig?.();
+        if (config) {
+          void syncSessionProjectHooks(config, {
+            decisionOverrides: this.hookDecisionOverrides,
+          }).catch(() => {});
+        }
         return;
       }
       if (event.type === 'sessionRenamed') {
@@ -491,6 +523,77 @@ export class QwenAcpServer extends AcpServer {
         discovery: this.mcpDiscovery,
       }),
       ...this.runtimeMcp.handlers(),
+      ...createWorkspaceRefreshHandlers({
+        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+        isLive: (sessionId) => this.manager.isLive(sessionId),
+        getSessionConfig: (sessionId) =>
+          this.manager.get?.(sessionId)?.requireConfig?.(),
+        reloadSkills: (sessionId) =>
+          this.manager.reloadSkills(this.getCallContext(sessionId), sessionId),
+        reloadPlugins: (sessionId) =>
+          this.manager.reloadPlugins(this.getCallContext(sessionId), sessionId),
+        refreshAvailableCommands: (sessionId) =>
+          this.sendSessionAvailableCommands(sessionId),
+        hookDecisionOverrides: this.hookDecisionOverrides,
+        cancelActiveTurn: async (sessionId) => {
+          const active = this.activePrompts.get(normalizeSessionId(sessionId));
+          if (!active || active.size === 0) return;
+          const targeted = [...active];
+          const cancelledAt = Date.now();
+          for (const prompt of targeted) {
+            prompt.markCancelled(cancelledAt);
+          }
+          await this.cancel({ sessionId });
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              Promise.allSettled(targeted.map((prompt) => prompt.settled)),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, 5_000);
+                timer.unref?.();
+              }),
+            ]);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
+          }
+        },
+        stopBackgroundTasks: async (sessionId) => {
+          try {
+            const session = this.manager.get?.(sessionId);
+            const tasks = session?.taskRegistry?.all?.() ?? [];
+            const activeTasks = tasks.filter(
+              (task) => task.status === 'running' || task.status === 'pending',
+            );
+            if (activeTasks.length === 0) return;
+            const ctx = this.getCallContext(sessionId);
+            await Promise.allSettled(
+              activeTasks.map((task) =>
+                this.manager.stopTask(ctx, sessionId, task.id),
+              ),
+            );
+          } catch {
+            // Best-effort: an uninitialized taskRegistry or closing session
+            // must not block model-provider reload on subscription sign-out.
+          }
+        },
+        emitModelUpdate: (sessionId, payload) => {
+          const sessionKey = normalizeSessionId(sessionId);
+          if (payload.currentModelId) {
+            this.reportedModels.set(sessionKey, payload.currentModelId);
+          }
+          if (this.options.parentCapability === undefined) return;
+          void this.connection
+            .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
+              v: 1,
+              sessionId,
+              currentModelId: payload.currentModelId,
+              ...(payload.subscriptionSignedOut
+                ? { subscriptionSignedOut: true }
+                : {}),
+            })
+            .catch(() => {});
+        },
+      }),
     ]);
   }
 
@@ -734,12 +837,21 @@ export class QwenAcpServer extends AcpServer {
     event: MidTurnEvent & {
       commandUuid?: string;
       state?: string;
-      notice?: { kind: string; currentModel?: unknown };
+      notice?: { kind: string; currentModel?: unknown; commands?: unknown };
     },
   ): void {
     const sessionKey = normalizeSessionId(sessionId);
     this.options.midTurn?.onThreadEvent(sessionId, event);
     this.options.updateMeta?.onThreadEvent(sessionId, event);
+    if (event.notice?.kind === 'commandsChanged') {
+      // Active sessions already emit via AcpSessionHost.handleNotice; cover
+      // freshly-opened pre-prompt sessions with the same ACP-filtered sender.
+      const state = this.getSessionState(sessionId);
+      if (state && !state.active && !state.disposed) {
+        void state.host.sendAvailableCommands().catch(() => {});
+      }
+      return;
+    }
     if (
       event.kind === 'commandLifecycle' &&
       typeof event.commandUuid === 'string'
@@ -882,6 +994,38 @@ export class QwenAcpServer extends AcpServer {
       });
   }
 
+  private getSessionState(sessionId: string):
+    | {
+        readonly active?: boolean;
+        readonly disposed?: boolean;
+        readonly host: { sendAvailableCommands(): Promise<void> };
+      }
+    | undefined {
+    const sessions = (
+      this as unknown as {
+        sessions?: Map<
+          string,
+          {
+            readonly active?: boolean;
+            readonly disposed?: boolean;
+            readonly host: { sendAvailableCommands(): Promise<void> };
+          }
+        >;
+      }
+    ).sessions;
+    return sessions?.get(sessionId);
+  }
+
+  private async sendSessionAvailableCommands(sessionId: string): Promise<void> {
+    const state = this.getSessionState(sessionId);
+    if (!state || state.disposed) return;
+    try {
+      await state.host.sendAvailableCommands();
+    } catch {
+      // Advisory: the connection or session may already be closing.
+    }
+  }
+
   private emitTitleUpdate(sessionId: string, title: string): void {
     if (!title) return;
     const key = normalizeSessionId(sessionId);
@@ -1002,6 +1146,10 @@ export class QwenAcpServer extends AcpServer {
     }
     this.mcpUnsubscribers.clear();
     coreEvents.off(CoreEvent.SessionTitleChanged, this.onSessionTitleChanged);
+    coreEvents.off(
+      CoreEvent.HookDiagnosticsChanged,
+      this.onHookDiagnosticsChanged,
+    );
     this.options.updateMeta?.dispose();
   }
 
