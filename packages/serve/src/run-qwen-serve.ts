@@ -2886,6 +2886,8 @@ export function createBootstrapServeApp(input: {
           process.env,
           hostCapabilities,
           gitWorkspaceCloneAvailable,
+          executionSandboxEnabled === true,
+          disableChannels === true,
         ),
       },
       runtime: {
@@ -4330,16 +4332,12 @@ async function runQwenServeImpl(
     }
     return restored.selection?.mode === 'names' ? restored.selection.names : [];
   };
-  if (
-    channelsDisabled &&
-    trustedChannels.hasConfiguredChannels(
-      bootSettings?.serve?.channels,
-      startupChannelWorkspaces,
-      loadStartupChannelsFor,
-    )
-  ) {
-    throw new Error('trusted-local does not support Channels.');
-  }
+  trustedChannels.assertChannelsDisabledForTrustedLocal(
+    channelsDisabled,
+    bootSettings?.serve?.channels,
+    startupChannelWorkspaces,
+    loadStartupChannelsFor,
+  );
   if (
     !channelsDisabled &&
     opts.profile !== 'hosted-harness' &&

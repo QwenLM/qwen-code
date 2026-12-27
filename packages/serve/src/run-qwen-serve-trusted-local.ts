@@ -25,3 +25,17 @@ export function hasConfiguredChannels(
     )
   );
 }
+
+export function assertChannelsDisabledForTrustedLocal(
+  channelsDisabled: boolean,
+  bootChannels: unknown,
+  startupWorkspaces: ReadonlyArray<{ workspaceCwd: string }>,
+  loadChannels: (workspaceCwd: string) => unknown,
+): void {
+  if (
+    channelsDisabled &&
+    hasConfiguredChannels(bootChannels, startupWorkspaces, loadChannels)
+  ) {
+    throw new Error('trusted-local does not support Channels.');
+  }
+}

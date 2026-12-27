@@ -14,9 +14,10 @@ import type {
   BridgeDaemonStatusSnapshot,
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import request from 'supertest';
 import { readDaemonDiscoveries } from './daemon-discovery.js';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from './fast-path-settings.js';
-import { runQwenServe } from './run-qwen-serve.js';
+import { createBootstrapServeApp, runQwenServe } from './run-qwen-serve.js';
 import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 import type { ServiceInfo } from './support/commands/channel/pidfile.js';
 
@@ -147,6 +148,61 @@ describe('runQwenServe trusted-local admission', () => {
     };
   }
 
+  function makeBootstrapInput(workspace: string) {
+    const daemonLog = {
+      getStatus: () => ({
+        runId: 'run-test',
+        mode: 'stable',
+        health: 'ok',
+        issues: [],
+        droppedRecords: 0,
+        droppedBytes: 0,
+      }),
+      getDaemonId: () => undefined,
+      getLogPath: () => undefined,
+      warn: () => {},
+    };
+    return {
+      opts: {
+        hostname: '127.0.0.1',
+        port: 0,
+        mode: 'http-bridge' as const,
+        workspace,
+        maxRegisteredWorkspaces: 1,
+        eventRingMaxBytes: 8 * 1024 * 1024,
+      },
+      getPort: () => 0,
+      boundWorkspace: workspace,
+      hostCapabilities: {
+        nativeDirectoryPickerAvailable: false,
+        localPathOpenAvailable: false,
+        localTerminalOpenAvailable: false,
+      },
+      startup: {
+        processStartedAt: '2026-12-10T08:00:00.000Z',
+        preheat: { status: 'not_scheduled' },
+      },
+      daemonLog,
+      qwenCodeVersion: 'test-version',
+      sessionShellCommandEnabled: false,
+      sessionArtifactsPersistenceAvailable: false,
+      workspaceRuntimeAvailable: true,
+      currentSessionSchedulingAvailable: false,
+      getWorkspaceGenerationOptionsAvailable: async () => false,
+      permissionPolicy: undefined,
+      multiWorkspaceCapabilitiesRequireRuntime: false,
+      getRuntimeError: () => undefined,
+      getChannelWorkerSnapshot: () => ({
+        enabled: false,
+        state: 'disabled',
+        channels: [],
+      }),
+      getChannelWorkerSnapshots: () => [],
+      getChannelRestoreFailures: () => [],
+      disableChannels: true,
+    } as unknown as Parameters<typeof createBootstrapServeApp>[0];
+  }
+
   it('refuses configured serve.channels when Channels are disabled', async () => {
     newTmpDir('qws-trusted-channels-disabled-');
     writeSettings({
@@ -252,25 +308,22 @@ describe('runQwenServe trusted-local admission', () => {
 
   it('refuses enabling Channels and hides capabilities during bootstrap and runtime', async () => {
     newTmpDir('qws-trusted-capabilities-');
-    const bootstrap = await runQwenServe(baseOptions(tmpDir!), {
-      bridge: makeFakeBridge(),
-      channelServicePidfile: makePidfileDeps(),
-      disableChannels: true,
-      resolveOnListen: true,
-      deferRuntimeUntilFirstHealth: true,
-      runtimeStartupTimeoutMs: 60_000,
-    });
-    try {
-      const response = await fetch(`${bootstrap.url}/capabilities`, {
-        headers: { Authorization: 'Bearer secret' },
-      });
-      expect(response.status).toBe(200);
-      const capabilities = (await response.json()) as { features: string[] };
-      expect(capabilities.features).not.toEqual(
-        expect.arrayContaining(CHANNEL_CAPABILITIES),
-      );
-    } finally {
-      await bootstrap.close();
+    const bootstrap = createBootstrapServeApp(makeBootstrapInput(tmpDir!));
+    const bootstrapCapabilities = await request(bootstrap)
+      .get('/capabilities')
+      .set('Host', '127.0.0.1:0');
+    expect(bootstrapCapabilities.status).toBe(200);
+    expect(bootstrapCapabilities.body.features).toEqual(expect.any(Array));
+    for (const feature of CHANNEL_CAPABILITIES) {
+      expect(bootstrapCapabilities.body.features).not.toContain(feature);
+    }
+    const bootstrapStatus = await request(bootstrap)
+      .get('/daemon/status?detail=summary')
+      .set('Host', '127.0.0.1:0');
+    expect(bootstrapStatus.status).toBe(200);
+    expect(bootstrapStatus.body.runtime.loading).toBe(true);
+    for (const feature of CHANNEL_CAPABILITIES) {
+      expect(bootstrapStatus.body.capabilities.features).not.toContain(feature);
     }
 
     const runtime = await runQwenServe(baseOptions(tmpDir!), {
@@ -284,9 +337,20 @@ describe('runQwenServe trusted-local admission', () => {
       });
       expect(response.status).toBe(200);
       const capabilities = (await response.json()) as { features: string[] };
-      expect(capabilities.features).not.toEqual(
-        expect.arrayContaining(CHANNEL_CAPABILITIES),
+      for (const feature of CHANNEL_CAPABILITIES) {
+        expect(capabilities.features).not.toContain(feature);
+      }
+      const statusResponse = await fetch(
+        `${runtime.url}/daemon/status?detail=summary`,
+        { headers: { Authorization: 'Bearer secret' } },
       );
+      expect(statusResponse.status).toBe(200);
+      const status = (await statusResponse.json()) as {
+        capabilities: { features: string[] };
+      };
+      for (const feature of CHANNEL_CAPABILITIES) {
+        expect(status.capabilities.features).not.toContain(feature);
+      }
       const enable = await fetch(`${runtime.url}/workspace/channel`, {
         method: 'PUT',
         headers: {
