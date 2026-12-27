@@ -1253,19 +1253,32 @@ export async function fetchManagedFleetSnapshot(
     string,
     ManagedFleetPendingItem[]
   >();
-  const preferredActionByKey = new Map<string, ManagedFleetPendingItem>();
   // A child may also be listed via its parent. Observe both before choosing the preferred row.
-  for (const actions of actionsBySessionId.values())
-    recordExpiredDecisions(provider, actions);
+  for (const [id, actions] of actionsBySessionId) {
+    try {
+      recordExpiredDecisions(provider, actions);
+    } catch {
+      actionsBySessionId.delete(id);
+      if (!partialWarnings.includes('actions')) partialWarnings.push('actions');
+    }
+  }
+  for (const [id, actions] of actionsBySessionId) {
+    try {
+      actionsBySessionId.set(
+        id,
+        filterPendingResponses(provider, actions, responseAtStart),
+      );
+    } catch {
+      actionsBySessionId.delete(id);
+      if (!partialWarnings.includes('actions')) partialWarnings.push('actions');
+    }
+  }
+  const preferredActionByKey = new Map<string, ManagedFleetPendingItem>();
   for (const session of activeSessions) {
     const normalized = normalizeManagedPendingActions(
       session,
       workspaceLabelFor(session),
-      filterPendingResponses(
-        provider,
-        actionsBySessionId.get(session.sessionId) ?? [],
-        responseAtStart,
-      ),
+      actionsBySessionId.get(session.sessionId) ?? [],
       nowMs,
     );
     normalizedActionsBySessionId.set(session.sessionId, normalized);
