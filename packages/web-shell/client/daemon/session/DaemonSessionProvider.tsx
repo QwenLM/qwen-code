@@ -3988,7 +3988,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           const goalStateAtLoadStart = atLoad.goalState;
           const readRecovery =
             !canReuseSessionMetadata ||
-            !!atLoad.modelBoundary ||
+            !!atLoad.modelBoundary?.id ||
             !!atLoad.context?.recovery;
           const recoveryGeneration = readRecovery
             ? advanceSessionRecoveryGeneration(

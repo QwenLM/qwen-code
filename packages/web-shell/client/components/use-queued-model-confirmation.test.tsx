@@ -173,9 +173,18 @@ describe('useQueuedModelConfirmation', () => {
     const { rerender, onConfirmed, track } = setup();
     track();
     rerender({ conn: withBoundary(2) });
-    rerender({ conn: connection({ currentModel: 'gamma' }) });
+    rerender({ conn: withBoundary(2, { currentModel: 'gamma' }) });
     rerender({ conn: withBoundary(4, { currentModel: 'beta' }) });
     expect(onConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('keeps a still-pending queued pick across a late model switch', () => {
+    const { rerender, onConfirmed, track } = setup();
+    track();
+    rerender({ conn: connection({ currentModel: 'gamma' }) });
+    expect(onConfirmed).not.toHaveBeenCalled();
+    rerender({ conn: withBoundary(2, { currentModel: 'beta' }) });
+    expect(onConfirmed).toHaveBeenCalledExactlyOnceWith('beta');
   });
 
   it('drops an abandoned pending pick after the clear grace window', () => {

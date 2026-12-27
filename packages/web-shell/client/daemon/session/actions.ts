@@ -234,7 +234,6 @@ export function resolveSessionRestoreTimeouts(
       watchdogTimeoutMs > MAX_TIMER_DELAY_MS ? undefined : watchdogTimeoutMs,
   };
 }
-
 /**
  * Limit for a workspace create, which waits for the capability preflight and
  * then for the create request. The SDK sizes that request from the same
@@ -394,7 +393,6 @@ export interface CreateDaemonSessionActionsArgs {
     sessionId?: string,
   ) => void;
 }
-
 export function getWorkspaceModelsAfterSessionClear(
   current: DaemonConnectionState,
 ): DaemonConnectionState['models'] {
@@ -408,7 +406,6 @@ export function getWorkspaceModelsAfterSessionClear(
     ? mapProviderStatus(current.providers).models
     : current.models;
 }
-
 export function withPersistedReasoningPreview(
   providers: DaemonConnectionState['providers'],
   modelId: string | undefined,
@@ -424,7 +421,6 @@ export function withPersistedReasoningPreview(
   if (!providers || !targetModelId || reasoningConfigOptions.length === 0) {
     return providers;
   }
-
   let changed = false;
   const nextProviders = providers.providers.map((provider) => {
     let providerChanged = false;
@@ -451,7 +447,6 @@ export function withPersistedReasoningPreview(
   });
   return changed ? { ...providers, providers: nextProviders } : providers;
 }
-
 export function getConnectionAfterSessionClear(
   current: DaemonConnectionState,
   clearedSessionId: string | undefined,
@@ -3834,6 +3829,11 @@ export function createDaemonSessionActions({
                 ? getPlanExecutionMode(context)
                 : current.planExecutionMode,
             ...modelUpdate,
+            modelBoundary: modelSelection.readModelBoundary(
+              session.sessionId,
+              context.state['modelBoundary'],
+              current.modelBoundary,
+            ),
             reasoning: mapSessionContextReasoning(context),
           };
         });

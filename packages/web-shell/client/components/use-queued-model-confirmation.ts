@@ -159,19 +159,23 @@ export function useQueuedModelConfirmation(
       onConfirmedRef.current(queued.modelId);
       return;
     }
+    const boundary = connection.modelBoundary;
+    if (
+      boundary &&
+      boundary.sessionId === queued.sessionId &&
+      boundary.id === queued.id
+    ) {
+      if (clearTimerRef.current !== undefined) {
+        clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = undefined;
+      }
+      return;
+    }
     if (connection.currentModel !== previousModel) {
       clearQueued();
       return;
     }
-    const boundary = connection.modelBoundary;
     if (boundary && boundary.sessionId === queued.sessionId) {
-      if (boundary.id === queued.id) {
-        if (clearTimerRef.current !== undefined) {
-          clearTimeout(clearTimerRef.current);
-          clearTimerRef.current = undefined;
-        }
-        return;
-      }
       if (
         boundary.id &&
         boundary.id !== queued.id &&

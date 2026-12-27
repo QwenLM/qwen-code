@@ -307,4 +307,19 @@ describe('model catalog refresh races', () => {
     expect(h.getConnection().currentModel).toBe('old-model');
     expect(h.getConnection().contextWindow).toBe(4096);
   });
+  it('applies context modelBoundary on getContext refresh', async () => {
+    const h = createModelRefreshHarness();
+    h.context.state.modelBoundary = {
+      sessionId: 'session-a',
+      revision: 3,
+      id: 'next',
+      modelId: 'new-model',
+    };
+    await h.actions.getContext({ silent: true });
+    expect(h.getConnection().modelBoundary).toMatchObject({
+      id: 'next',
+      modelId: 'new-model',
+      revision: 3,
+    });
+  });
 });
