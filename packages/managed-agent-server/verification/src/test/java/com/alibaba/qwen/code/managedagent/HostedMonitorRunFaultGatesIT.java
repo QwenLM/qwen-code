@@ -644,17 +644,19 @@ class HostedMonitorRunFaultGatesIT {
                                 + " restart")
                         .isEqualTo(200);
                 // The reload hit the restarted Broker: publisher reattach
-                // could not adopt the non-durable binding (503
-                // runtime_reconciliation_required), staged-deliveries/list
+                // could not adopt the binding, because a Broker booted with
+                // durable-local-process=false keeps no local Runtime store
+                // and so cannot observe a saved startup identity (409
+                // runtime_broker_recovery_blocked); staged-deliveries/list
                 // succeeded, and active-holds restored the durable hold from
                 // MySQL without discharging any release at load.
                 assertThat(report.path("reloadOps")).hasSize(3);
                 assertThat(report.path("reloadOps").get(0).path("op").asText())
                         .isEqualTo("publisher");
                 assertThat(report.path("reloadOps").get(0).path("status")
-                        .asInt()).isEqualTo(503);
+                        .asInt()).isEqualTo(409);
                 assertThat(report.path("reloadOps").get(0).path("code")
-                        .asText()).isEqualTo("runtime_reconciliation_required");
+                        .asText()).isEqualTo("runtime_broker_recovery_blocked");
                 assertThat(report.path("reloadOps").get(1).path("op").asText())
                         .isEqualTo("/internal/runtime-broker/v1/harness-sessions/"
                                 + sessionId + "/staged-deliveries/list");
