@@ -293,7 +293,7 @@ import {
   resolveSessionAutofixPrAction,
   summarizeAutofixPrWatches,
 } from '../../utils/autofixPrWatches';
-import { hasVisibleGoal } from '../GoalStatusStrip';
+import { hasVisibleGoal } from '../../utils/goalGate';
 import { SessionGoalMarker } from '../SessionGoalMarker';
 import {
   hasWorkspaceExpansionPreference,

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type {
   DaemonSessionArtifact,
   DaemonSessionTaskStatus,
@@ -21,6 +21,7 @@ import { GoalStageFlowGraph } from './GoalStageFlowGraph';
 import { matchStageArtifacts } from './goal-stages-adapter';
 import type { SessionWorkflowGoalContext } from './SessionWorkflowInspector';
 import type { SessionWorkflowProjection } from './session-workflow-model';
+import { useGoalResumeConfirmation } from './useGoalResumeConfirmation';
 import styles from './GoalStagesInlineCard.module.css';
 
 export interface GoalStagesInlineCardProps {
@@ -69,6 +70,7 @@ export function GoalStagesInlineCard({
   goalContext,
 }: GoalStagesInlineCardProps) {
   const { t } = useI18n();
+  const cardRef = useRef<HTMLElement>(null);
   const [collapsed, setCollapsed] = useState(false);
 
   const goal = goalContext.snapshot?.goal ?? null;
@@ -106,10 +108,26 @@ export function GoalStagesInlineCard({
         (goal?.status === 'paused' || goal?.status === 'usage_limited')) ||
       goalContext.hasPendingApproval,
   );
-  const canPause = Boolean(goal?.status === 'active' && goalContext.onPause);
-  const canResume = Boolean(
-    !isTurnRunning && goal && canResumeGoal(goal) && goalContext.onResume,
+  const canPause = Boolean(
+    !goalContext.readOnly && goal?.status === 'active' && goalContext.onPause,
   );
+  const canResume = Boolean(
+    !goalContext.readOnly &&
+      !isTurnRunning &&
+      goal &&
+      canResumeGoal(goal) &&
+      goalContext.onResume,
+  );
+  const { requestResume, confirmDialog } = useGoalResumeConfirmation({
+    goal,
+    onResume: goalContext.onResume,
+    busy: goalContext.busy,
+    readOnly: goalContext.readOnly,
+    focusFallback: () =>
+      cardRef.current?.querySelector<HTMLElement>(
+        '[data-testid="goal-stages-inline-toggle"]',
+      ) ?? null,
+  });
 
   if (todos.length === 0) return null;
 
@@ -127,6 +145,7 @@ export function GoalStagesInlineCard({
 
   return (
     <section
+      ref={cardRef}
       className={styles.card}
       data-testid="goal-stages-inline-card"
       aria-label={t('workflow.goal.inlineTitle')}
@@ -209,7 +228,7 @@ export function GoalStagesInlineCard({
               data-plan-interactive
               data-testid="goal-stages-inline-resume"
               disabled={goalContext.busy}
-              onClick={goalContext.onResume}
+              onClick={requestResume}
             >
               <PlayIcon aria-hidden="true" />
               <span>{t('workflow.goal.resume')}</span>
@@ -269,7 +288,7 @@ export function GoalStagesInlineCard({
               </div>
             )}
           </div>
-          {goalContext.onConfirmContinue && (
+          {goalContext.onConfirmContinue && !goalContext.readOnly && (
             <button
               type="button"
               className={styles.confirmButton}
@@ -306,6 +325,7 @@ export function GoalStagesInlineCard({
           />
         </div>
       )}
+      {confirmDialog}
     </section>
   );
 }

@@ -231,6 +231,26 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         return result;
     }
 
+    @Override
+    public Map<String, Object> git(ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> git) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("SSH Git access must run outside SQL transactions");
+        }
+        var target = freezeFiles(binding, sessionFileScope);
+        var request = new LinkedHashMap<>(target.request());
+        request.put("git", git);
+        var result = connections().bootstrap(target.node(), request);
+        try {
+            verifyBinding(binding);
+        } catch (RuntimeBrokerException failure) {
+            throw new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace file scope changed.");
+        }
+        if (!target.qwenVersion().equals(result.get("qwenVersion"))) {
+            throw new ManagedAgentException(502, "workspace_git_unavailable", "Workspace Git worker version mismatch.");
+        }
+        return result;
+    }
+
     public FileTarget freezeFiles(ContextBinding binding) {
         return freezeFiles(binding, null);
     }
