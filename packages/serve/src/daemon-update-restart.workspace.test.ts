@@ -499,6 +499,118 @@ describe('createDaemonUpdateRestarter workspace synchronization and preflight', 
     ]);
   });
 
+  it.each(['inline', 'separate'])(
+    'checks the %s scratch root before close and leaves creation to the replacement',
+    async (format) => {
+      const root = path.join(tmpDir, 'scratch=root');
+      const flag =
+        format === 'inline'
+          ? [`--scratch-root=${root}`]
+          : ['--scratch-root', root];
+      const close = vi.fn(async () => {});
+      await mkdir(root, { mode: 0o700 });
+      const restart = createDaemonUpdateRestarter({
+        argv: ['serve', ...flag],
+        env: { QWEN_HOME: tmpDir },
+        getPort: () => 4170,
+        close,
+      });
+
+      await rename(root, path.join(tmpDir, 'old-root'));
+      await writeFile(root, '');
+      await expect(restart!(launcher)).rejects.toThrow(
+        /scratch root.*directory/i,
+      );
+      expect(close).not.toHaveBeenCalled();
+      expect(execve).not.toHaveBeenCalled();
+
+      await rm(root);
+      await restart!(launcher);
+      expect(close).toHaveBeenCalledOnce();
+      expect(fs.existsSync(root)).toBe(false);
+      expect(execve).toHaveBeenCalledOnce();
+      expect(execve).toHaveBeenCalledWith(
+        process.execPath,
+        [
+          process.execPath,
+          ...process.execArgv,
+          launcher,
+          'serve',
+          ...flag,
+          '--port',
+          '4170',
+        ],
+        expect.any(Object),
+      );
+    },
+  );
+
+  it('checks the replayed Conversations override with yargs camel-case options', async () => {
+    const dir = path.join(tmpDir, 'reserved');
+    const root = path.join(dir, 'scratch');
+    const argv = ['serve', '--conversationsDir', dir, `--scratchRoot=${root}`];
+    expect(parseServeArgv(argv)).toMatchObject({
+      'scratch-root': root,
+      'conversations-dir': dir,
+    });
+    const close = vi.fn(async () => {});
+    const restart = createDaemonUpdateRestarter({
+      argv,
+      env: { QWEN_CONVERSATIONS_DIR: path.join(tmpDir, 'other') },
+      getPort: () => 4170,
+      close,
+    });
+
+    await expect(restart!(launcher)).rejects.toThrow(
+      /reserved for Conversations/,
+    );
+    expect(close).not.toHaveBeenCalled();
+    expect(execve).not.toHaveBeenCalled();
+  });
+
+  it.each(['live', 'restored', 'boot'])(
+    'refuses a scratch root inside a %s workspace before close',
+    async (source) => {
+      const primary = path.join(tmpDir, 'primary');
+      const other = path.join(tmpDir, 'other');
+      const root = path.join(other, 'scratch');
+      await mkdir(primary);
+      await mkdir(other);
+      const close = vi.fn(async () => {});
+      const restart = createDaemonUpdateRestarter({
+        argv: [
+          'serve',
+          '--workspace',
+          primary,
+          ...(source === 'boot' ? [other] : []),
+          '--scratch-root',
+          root,
+        ],
+        env: { QWEN_HOME: tmpDir },
+        getPort: () => 4170,
+        getStartupWorkspaces: () =>
+          source === 'live' ? [primary, other] : [primary],
+        validateWorkspace:
+          source === 'boot' ? undefined : validateAndCanonicalizeWorkspaceInput,
+        close,
+      });
+      if (source === 'restored') {
+        const store = new WorkspaceRegistrationStore(
+          fs.realpathSync.native(primary),
+          tmpDir,
+        );
+        await store.add(fs.realpathSync.native(other));
+      }
+
+      await expect(restart!(launcher)).rejects.toThrow(
+        /scratch root.*conflict/i,
+      );
+      expect(close).not.toHaveBeenCalled();
+      expect(execve).not.toHaveBeenCalled();
+      expect(fs.existsSync(root)).toBe(false);
+    },
+  );
+
   it('aborts before close() when the primary workspace no longer exists', async () => {
     const primary = path.join(tmpDir, 'missing-primary');
     const secondary = path.join(tmpDir, 'existing-secondary');

@@ -48,10 +48,7 @@ import {
   type DaemonDiscoveryManagedLocalApprovalMode,
   type DaemonDiscoveryRecord,
 } from '../../daemon-discovery.js';
-import {
-  isFullyQualifiedPath,
-  readEnvironmentVariable,
-} from '@qwen-code/settings/config/storage-paths-lite.js';
+import { isFullyQualifiedPath } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isLoopbackBind } from '../../loopback-binds.js';
 import {
   ignoreBrokenPipe,
@@ -2162,41 +2159,18 @@ export async function runDaemonRestart(
         }
       }
     }
-    // Both legacy and dual-track launches replay an explicit scratch root.
     // Recheck the paths after all potentially slow token and database probes.
-    if (!record.managedLocal?.managedOnly && record.scratchRoot !== undefined) {
-      const { validateRestartScratchRoot } = await import(
-        '../../managed-scratch-workspace.js'
-      );
-      const { ConversationWorkspace } = await import(
-        '../../conversations/conversation-workspace.js'
-      );
-      const { isReservedConversationWorkspacePath } = await import(
-        '../../serve-option-validation.js'
-      );
-      const { restartWorkspacePaths } = await import(
+    if (!record.managedLocal?.managedOnly) {
+      const { validateRestartPaths } = await import(
         '../../startup-workspaces.js'
       );
-      // Use the same environment as both restart subprocesses.
-      const env = plan.env!;
-      const { rootPath } = new ConversationWorkspace({
-        rootPath:
-          record.conversationsDir ??
-          readEnvironmentVariable(env, 'QWEN_CONVERSATIONS_DIR'),
+      await validateRestartPaths({
+        startup: plan.workspaces ?? [],
+        recorded: record.workspaces,
+        env: plan.env!,
+        conversationsDir: record.conversationsDir,
+        scratchRoot: record.scratchRoot,
       });
-      const isReserved = (candidate: string) =>
-        isReservedConversationWorkspacePath(candidate, rootPath);
-      // Restored registrations participate in validation but must never
-      // become explicit --workspace arguments on the replacement.
-      const paths = await restartWorkspacePaths(
-        plan.workspaces ?? [],
-        record.workspaces,
-        env,
-        isReserved,
-      );
-      validateRestartScratchRoot(record.scratchRoot, paths, (candidate) =>
-        isReserved(candidate) ? rootPath : undefined,
-      );
     }
   } catch (error) {
     writeStderrLine(

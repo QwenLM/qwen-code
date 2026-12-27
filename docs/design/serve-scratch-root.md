@@ -38,6 +38,10 @@ Both checks use the startup rules for skipping unavailable, reserved, redirected
 history-bound or nested registrations. Only explicit startup workspaces are
 replayed as `--workspace` arguments, so restored workspaces remain removable.
 
+Automatic updates check the original `--scratch-root` against the current
+startup workspaces and restorable registrations before closing the listener.
+Both restart paths reject an explicit workspace that now points into Conversations.
+
 The preflight is read-only. The replacement process repeats validation and
 creates a missing directory. This applies to ordinary and combined local
 deployments.

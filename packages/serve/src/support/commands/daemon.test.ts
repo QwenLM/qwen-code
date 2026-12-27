@@ -684,7 +684,9 @@ describe('qwen daemon command', () => {
             }
             const record = recorded({
               scratchRoot: root,
-              conversationsDir: kind === 'reserved' ? dir : undefined,
+              // Reserve only the scratch location. The startup workspace must
+              // pass its own Conversations check to reach this validation.
+              conversationsDir: kind === 'reserved' ? parent : undefined,
               startupWorkspaces: [project],
               managedLocal:
                 kind === 'managed'

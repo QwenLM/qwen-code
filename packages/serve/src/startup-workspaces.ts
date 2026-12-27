@@ -14,8 +14,11 @@ import {
   getGlobalQwenDirLite,
   readEnvironmentVariable,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
+import { ConversationWorkspace } from './conversations/conversation-workspace.js';
+import { validateRestartScratchRoot } from './managed-scratch-workspace.js';
 import {
   canonicalizePathIfPresent,
+  isReservedConversationWorkspacePath,
   WorkspaceDirectoryUnavailableError,
 } from './serve-option-validation.js';
 import { readSshWorkspace } from './support/serve/ssh-workspace-store.js';
@@ -168,12 +171,36 @@ export function restoreWorkspaceRegistrations(
   }
 }
 
-export async function restartWorkspacePaths(
-  startup: readonly string[],
-  recorded: string[],
-  env: NodeJS.ProcessEnv,
-  isReserved: (path: string) => boolean,
-): Promise<string[]> {
+/** Check the replacement's paths without creating directories or changing argv. */
+export async function validateRestartPaths({
+  startup,
+  recorded = [],
+  env,
+  conversationsDir,
+  scratchRoot,
+}: {
+  startup: readonly string[];
+  recorded?: readonly string[];
+  env: NodeJS.ProcessEnv;
+  conversationsDir?: string;
+  scratchRoot?: string;
+}): Promise<void> {
+  const { rootPath } = new ConversationWorkspace({
+    rootPath:
+      conversationsDir ??
+      readEnvironmentVariable(env, 'QWEN_CONVERSATIONS_DIR'),
+  });
+  const isReserved = (candidate: string) =>
+    isReservedConversationWorkspacePath(candidate, rootPath);
+  // Startup rejects an explicit workspace here, but skips a reserved registration.
+  const reserved = startup.find(isReserved);
+  if (reserved !== undefined) {
+    throw new Error(
+      `Workspace ${JSON.stringify(reserved)} is reserved for Conversations.`,
+    );
+  }
+  if (scratchRoot === undefined) return;
+
   const inputs: StartupWorkspace[] = startup.map((raw, index) => ({
     raw,
     cwd: canonicalizePathIfPresent(raw),
@@ -202,5 +229,9 @@ export async function restartWorkspacePaths(
       // As on startup, unreadable registration files leave only explicit paths.
     }
   }
-  return inputs.map(({ cwd }) => cwd);
+  validateRestartScratchRoot(
+    scratchRoot,
+    inputs.map(({ cwd }) => cwd),
+    (candidate) => (isReserved(candidate) ? rootPath : undefined),
+  );
 }

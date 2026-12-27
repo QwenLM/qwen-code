@@ -5,7 +5,14 @@
  */
 
 import { existsSync, realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -106,6 +113,25 @@ describe.each(['legacy', 'dual-track'])('%s restart scratch root', (mode) => {
       const args = run.mock.calls[1][1];
       expect(args[args.indexOf('--scratch-root') + 1]).toBe(root);
       expect(args.filter((arg) => arg === '--workspace')).toHaveLength(1);
+    },
+  );
+
+  it.each([true, false])(
+    'refuses a startup workspace redirected into Conversations before stop (explicit root %s)',
+    async (explicit) => {
+      const conversations = join(dir, 'conversations');
+      const target = join(conversations, 'project');
+      await mkdir(conversations);
+      await rename(project, target);
+      await symlink(target, project, 'junction');
+      record.conversationsDir = conversations;
+      if (!explicit) delete record.scratchRoot;
+
+      await expect(restart()).resolves.toBe(1);
+      expect(run).not.toHaveBeenCalled();
+      expect(process.stderr.write).toHaveBeenCalledWith(
+        expect.stringMatching(/workspace .*reserved for Conversations/i),
+      );
     },
   );
 
