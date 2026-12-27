@@ -172,6 +172,8 @@ export async function runScheduledTaskManually(
       }
       return;
     }
+    // Checked before confirm() because confirm() blocks the main thread, so
+    // this predicate cannot go stale while the user decides.
     if (
       fresh.sessionMode === 'per_run' &&
       isDirectDispatchCurrent?.() === false

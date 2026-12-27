@@ -567,11 +567,18 @@
   background: var(--muted);
 }
 
+.cardDisabled .warning {
+  color: color-mix(in srgb, var(--destructive) 75%, var(--foreground));
+}
+
 .cardStatus {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
-  font-size: var(--web-shell-text-sm, 13px);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -954,7 +961,7 @@
   line-height: 1.35;
 }
 
-.iconAction:first-child {
+.iconActionPrimary {
   color: var(--primary);
   background: color-mix(in srgb, var(--primary) 10%, transparent);
 }

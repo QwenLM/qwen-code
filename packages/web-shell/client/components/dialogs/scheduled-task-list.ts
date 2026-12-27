@@ -72,10 +72,21 @@ export function selectScheduledTasks(
   });
   visible.sort((a, b) => {
     switch (filters.sort) {
-      case 'next':
-        return (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity);
-      case 'recent':
-        return lastFire(b) - lastFire(a);
+      case 'next': {
+        if (a.nextRunAt == null && b.nextRunAt == null) return 0;
+        if (a.nextRunAt == null) return 1;
+        if (b.nextRunAt == null) return -1;
+        return a.nextRunAt === b.nextRunAt
+          ? 0
+          : a.nextRunAt < b.nextRunAt
+            ? -1
+            : 1;
+      }
+      case 'recent': {
+        const aFire = lastFire(a);
+        const bFire = lastFire(b);
+        return aFire === bFire ? 0 : aFire > bFire ? -1 : 1;
+      }
       case 'name':
         return (a.name || a.prompt).localeCompare(b.name || b.prompt);
       case 'attention':

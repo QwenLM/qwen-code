@@ -23,6 +23,8 @@ const actions = vi.hoisted(() => ({
   listScheduledTasks: vi.fn(),
   updateScheduledTask: vi.fn(),
   deleteScheduledTask: vi.fn(),
+  listSessionGroups: vi.fn(),
+  loadProviders: vi.fn(),
 }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({ client: null }),
@@ -107,6 +109,18 @@ it('keeps same-id cross-workspace actions scoped after filtering and restores fo
   await screen.findByText('Payments nightly');
   expect(screen.getByText('Core nightly')).toBeTruthy();
 
+  const order = () =>
+    screen
+      .getByText('Core nightly')
+      .compareDocumentPosition(screen.getByText('Payments nightly')) &
+    Node.DOCUMENT_POSITION_FOLLOWING
+      ? 'core-first'
+      : 'payments-first';
+  expect(order()).toBe('payments-first');
+  const sort = screen.getByLabelText('Sort by');
+  fireEvent.change(sort, { target: { value: 'name' } });
+  expect(order()).toBe('core-first');
+
   const search = screen.getByRole('searchbox', {
     name: /Name, prompt, workspace or #PR/i,
   });
@@ -143,7 +157,37 @@ it('keeps same-id cross-workspace actions scoped after filtering and restores fo
   clear.focus();
   fireEvent.click(clear);
   expect(document.activeElement).toBe(search);
+  expect((sort as HTMLSelectElement).value).toBe('name');
+  expect(order()).toBe('core-first');
   expect(screen.getByText('Core nightly')).toBeTruthy();
+});
+
+it('restores focus to the card More button after closing Edit opened from the menu', async () => {
+  actions.listScheduledTasks.mockResolvedValue([task({ name: 'Focus task' })]);
+  actions.listSessionGroups.mockResolvedValue({
+    groups: [],
+    colorOptions: ['blue'],
+  });
+  actions.loadProviders.mockResolvedValue({ providers: [] });
+
+  render(
+    <WebShellPortalRootContext.Provider value={document.body}>
+      <I18nProvider language="en">
+        <ScheduledTasksDialog
+          onRunPrompt={vi.fn()}
+          onCreateViaChat={vi.fn()}
+          onError={vi.fn()}
+        />
+      </I18nProvider>
+    </WebShellPortalRootContext.Provider>,
+  );
+
+  await screen.findByText('Focus task');
+  const more = screen.getByRole('button', { name: 'More task actions' });
+  fireEvent.keyDown(more, { key: 'Enter' });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(document.activeElement).toBe(more));
 });
 
 it('aligns attention filtering, card status, and sorted run diagnostics for out-of-order runs', async () => {

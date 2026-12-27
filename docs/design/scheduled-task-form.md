@@ -8,7 +8,7 @@ The schedule follows optional routing and Gate fields. Users must scroll past th
 
 ## Decisions
 
-- Keep templates, workspace selection and Prompt references together. Invalidate pending reference lookups on workspace change. Editing stays pinned. Move the schedule immediately after Prompt and its toolbar.
+- Keep templates, workspace selection and Prompt references together. Invalidate pending reference lookups on workspace change. Resolve workspace-scoped extension, skill and MCP references through the form's selected workspace (filtering extensions by `effectiveActivation === 'enabled'`), falling back to the global lookup only when no workspace cwd resolves. Editing stays pinned. Move the schedule immediately after Prompt and its toolbar.
 - Explain independent runs (default), a dedicated conversation and binding the current conversation where supported. Keep delivery visible beside this decision; never switch modes automatically to enable delivery.
 - Keep model/group and eligible Gate fields mounted in a disclosure. Open saved settings on edit and reveal invalid fields on submit. Reapplying a template changes only name, prompt and schedule among the inputs.
 - Derive a final summary from the draft: workspace, schedule, session, effective model policy and delivery destinations. Never present inactive model overrides as effective.

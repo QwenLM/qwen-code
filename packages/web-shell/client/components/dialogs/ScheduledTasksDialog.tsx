@@ -2609,7 +2609,7 @@ export function ScheduledTasksDialog({
                 <div className={styles.cardMenu}>
                   <button
                     type="button"
-                    className={styles.iconAction}
+                    className={`${styles.iconAction} ${styles.iconActionPrimary}`}
                     onClick={() => void handleRunNow(task)}
                     disabled={!task.enabled || runningTaskId !== null}
                     title={t('scheduledTasks.runNow')}
