@@ -6566,6 +6566,19 @@ export class Config {
     // turn settling after this rotation) keep targeting that session's
     // transcript instead of resolving the new session id from this Config.
     outgoingChatRecordingService?.pinSessionIdentity(previousSessionId);
+    // Queue the new id first. Restoring the recorder can synchronously
+    // publish a manual title belonging to the incoming session.
+    if (isSessionTransition && this.sessionRegistryActive) {
+      const handle = this.sessionRegistryName.switchSession(
+        this.targetDir,
+        nextSessionId,
+        sessionId ? this.storage.getProjectDir() : undefined,
+      );
+      this.queueRetriedSessionRegistryPatch(
+        { sessionId: nextSessionId, cwd: this.targetDir, ...handle },
+        'session registry record still names the previous session id; peers addressing this session by its new id will be refused until it is re-asserted',
+      );
+    }
     this.chatRecordingService = this.chatRecordingEnabled
       ? this.createChatRecordingService()
       : undefined;
@@ -6638,21 +6651,6 @@ export class Config {
             qwenVersion: cliVersion,
           });
         });
-      }
-      if (this.sessionRegistryActive) {
-        const workDir = this.targetDir;
-        const newSessionId = this.sessionId;
-        // The PID record is independent of runtime.json. Queue the new id
-        // behind registration without waiting for the target's title.
-        const handle = this.sessionRegistryName.switchSession(
-          workDir,
-          newSessionId,
-          sessionId ? this.storage.getProjectDir() : undefined,
-        );
-        this.queueRetriedSessionRegistryPatch(
-          { sessionId: newSessionId, cwd: workDir, ...handle },
-          'session registry record still names the previous session id; peers addressing this session by its new id will be refused until it is re-asserted',
-        );
       }
     }
 

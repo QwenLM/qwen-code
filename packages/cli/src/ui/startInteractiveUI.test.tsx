@@ -319,7 +319,7 @@ describe('startInteractiveUI session registration', () => {
     });
   });
 
-  it('keeps the derived name when no manual title exists', async () => {
+  it('forwards an empty title lookup without overriding the derived name', async () => {
     registerSession.mockResolvedValue(REGISTERED);
     manualSessionDisplayNameMock.mockResolvedValueOnce(undefined);
     const config = Object.assign(makeConfig(), {
@@ -328,6 +328,12 @@ describe('startInteractiveUI session registration', () => {
 
     await start(config);
 
+    expect(manualSessionDisplayNameMock).toHaveBeenCalledWith(
+      path.join('/work/app/.qwen', 'chats'),
+      'session-123',
+    );
+    const [, lookup] = config.trackSessionRegistration.mock.calls[0]!;
+    await expect(lookup).resolves.toBeUndefined();
     expect(registerSession).toHaveBeenCalledWith({
       sessionId: 'session-123',
       cwd: '/work/app',

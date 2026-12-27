@@ -4,9 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Storage } from './storage.js';
 import {
   sessionTitleSidecarPath,
@@ -16,6 +23,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeFakeConfig } from '../test-utils/config.js';
 import * as titles from '../services/session-title-sidecar.js';
 import * as sessionRegistry from '../services/session-registry.js';
+
+vi.mock('node:timers/promises', async (importOriginal) => {
+  const timers = await importOriginal<typeof import('node:timers/promises')>();
+  return { ...timers, setTimeout: vi.fn(timers.setTimeout) };
+});
 
 /** A promise plus its settle functions, for holding an async step open. */
 function deferred<T = void>() {
@@ -79,11 +91,16 @@ describe('Config.updateSessionRegistryName', () => {
   it('keeps the current handle when flattening empties', async () => {
     const config = await registeredConfig();
     const patchSpy = spyPatch().mockResolvedValue(true);
+    config.updateSessionRegistryName('current');
+    await config.whenSessionRegistered();
+    patchSpy.mockClear();
 
     config.updateSessionRegistryName('\u0000\u0007');
 
     await config.whenSessionRegistered();
     expect(patchSpy).not.toHaveBeenCalled();
+    await config.reassertSessionRegistryRecord();
+    expect(patchSpy.mock.calls[0]?.[0].name).toBe('current');
   });
 
   it('is a no-op without an active registration', async () => {
@@ -178,6 +195,42 @@ describe('session registry on /cd', () => {
 });
 
 describe('session registry name lifecycle', () => {
+  it.each(['early', 'late', 'rejected'])(
+    'bounds a pending title read and releases its timer (%s)',
+    async (result) => {
+      vi.useFakeTimers();
+      try {
+        // Node's promise timers do not use the global fake clock.
+        const timer = vi
+          .mocked(delay)
+          .mockClear()
+          .mockImplementationOnce(
+            (ms, value) =>
+              new Promise((resolve) => setTimeout(resolve, ms, value)),
+          );
+        const title = deferred<string>();
+        const config = await registeredConfig(title.promise);
+        const patch = spyPatch().mockResolvedValue(true);
+        const [ms, , options] = timer.mock.calls[0];
+        expect(ms).toBe(5000);
+        expect(options?.ref).toBe(false);
+        expect(options?.signal?.aborted).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(result === 'late' ? 5001 : 4999);
+        if (result === 'rejected') title.reject(new Error('read failed'));
+        else title.resolve('restored');
+        await vi.advanceTimersByTimeAsync(0);
+        await config.whenSessionRegistered();
+        expect(options?.signal?.aborted).toBe(true);
+        expect(patch.mock.calls.map(([p]) => p.name)).toEqual(
+          result === 'early' ? ['restored'] : [],
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('does not hold the HOME record or cleanup behind a /cd title lookup', async () => {
     const config = await registeredConfig();
     const lookup = deferred<string>();
@@ -271,6 +324,19 @@ describe('session registry name lifecycle', () => {
     },
   );
 
+  it('keeps a live rename across /cd when the migrated sidecar is stale', async () => {
+    const config = await registeredConfig();
+    const patch = spyPatch().mockResolvedValue(true);
+    vi.spyOn(titles, 'manualSessionDisplayName').mockResolvedValue('old');
+    config.updateSessionRegistryName('new');
+    const cwd = path.join(config.getTargetDir(), 'next');
+    await config['refreshCurrentRuntimeStatus'](cwd);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await config.whenSessionRegistered();
+    expect(patch.mock.calls.map(([p]) => p.name)).toEqual(['new', 'new']);
+    expect(patch.mock.calls.at(-1)?.[0]).toMatchObject({ cwd, name: 'new' });
+  });
+
   it('ignores a title from an earlier resume of the same session', async () => {
     const config = await registeredConfig();
     const old = deferred<string>();
@@ -331,6 +397,63 @@ describe('session registry name lifecycle', () => {
       },
       { cwd, sessionId: last },
     ]);
+  });
+
+  it('keeps the manual title seeded by /resume while the sidecar read stalls', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'qwen-resume-'));
+    const target = '550e8400-e29b-41d4-a716-446655440019';
+    const lookup = deferred<string | undefined>();
+    try {
+      const config = await Storage.runWithResolvedRuntimeBaseDir(
+        path.join(root, '.qwen'),
+        registeredConfig,
+      );
+      const filePath = config
+        .getSessionService()
+        .getSessionTranscriptPath(target);
+      vi.spyOn(titles, 'manualSessionDisplayName').mockReturnValue(
+        lookup.promise,
+      );
+      const patch = spyPatch().mockResolvedValue(true);
+      const title = {
+        uuid: 'resumed-title',
+        parentUuid: null,
+        sessionId: target,
+        timestamp: '2026-01-01T00:00:01.000Z',
+        type: 'system',
+        subtype: 'custom_title',
+        cwd: root,
+        version: '1.0.0',
+        systemPayload: { customTitle: 'resume-handle', titleSource: 'manual' },
+      } as const;
+      mkdirSync(path.dirname(filePath), { recursive: true });
+      writeFileSync(filePath, JSON.stringify(title) + '\n');
+      const sidecar = sessionTitleSidecarPath(path.dirname(filePath), target);
+      expect(titles.readSessionTitleSidecar(sidecar)).toBeUndefined();
+      config.startNewSession(target, {
+        conversation: {
+          sessionId: target,
+          projectHash: 'project',
+          startTime: title.timestamp,
+          lastUpdated: title.timestamp,
+          messages: [title],
+        },
+        filePath,
+        lastCompletedUuid: title.uuid,
+      });
+      await config.whenSessionRegistered();
+      expect(titles.readSessionTitleSidecar(sidecar)).toMatchObject({
+        displayName: 'resume-handle',
+        source: 'manual',
+      });
+      expect(patch.mock.calls.map(([p]) => p)).toEqual([
+        { sessionId: target, cwd: config.getTargetDir() },
+        { name: 'resume-handle' },
+      ]);
+    } finally {
+      lookup.resolve(undefined);
+      rmSync(root, { force: true, recursive: true });
+    }
   });
 
   it('restores a resumed session title from its own sidecar', async () => {

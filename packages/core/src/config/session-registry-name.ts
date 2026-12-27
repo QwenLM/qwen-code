@@ -59,8 +59,11 @@ export class SessionRegistryName {
   }
 
   move(cwd: string, sessionId: string, projectDir: string): string {
+    // The sidecar can lag behind a live rename after a failed write.
     this.observe(
-      manualSessionDisplayName(path.join(projectDir, 'chats'), sessionId),
+      this.source === 'manual'
+        ? undefined
+        : manualSessionDisplayName(path.join(projectDir, 'chats'), sessionId),
     );
     // An explicit /rename --auto is live only. Restored handles must be manual.
     if (this.source === 'auto') this.source = undefined;

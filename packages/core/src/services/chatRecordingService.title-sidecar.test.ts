@@ -31,6 +31,8 @@ import {
   sessionTitleSidecarPath,
   writeSessionTitleSidecar,
 } from './session-title-sidecar.js';
+import * as titles from './session-title-sidecar.js';
+import { withSessionArchiveWriteLockSync } from './session-archive-write-fence.js';
 import {
   readSessionCwdSidecar,
   sessionCwdSidecarPath,
@@ -96,6 +98,7 @@ describe('ChatRecordingService - list title sidecar', () => {
   function resume(
     messages: ChatRecord[],
     updateSessionRegistryName = vi.fn(),
+    getSessionId = () => SESSION_ID,
   ): ChatRecordingService {
     writeFileSync(
       transcriptPath,
@@ -103,6 +106,7 @@ describe('ChatRecordingService - list title sidecar', () => {
     );
     return newService(
       makeConfig({
+        getSessionId,
         updateSessionRegistryName,
         getResumedSessionData: () => ({
           conversation: { messages },
@@ -454,25 +458,28 @@ describe('ChatRecordingService - list title sidecar', () => {
     });
   });
 
+  function resumedTitle(source?: 'manual' | 'auto'): ChatRecord {
+    return {
+      uuid: 'resumed-title',
+      parentUuid: null,
+      sessionId: SESSION_ID,
+      timestamp: '2026-01-01T00:00:01.000Z',
+      type: 'system',
+      subtype: 'custom_title',
+      cwd: root,
+      version: '1.0.0',
+      systemPayload: {
+        customTitle: '恢复的自定义标题',
+        ...(source && { titleSource: source }),
+      },
+    };
+  }
+
   it.each(['manual', 'auto', undefined] as const)(
     'seeds a resumed %s title and publishes only a user-chosen handle',
     (source) => {
       const publish = vi.fn();
-      const title: ChatRecord = {
-        uuid: 'resumed-title',
-        parentUuid: null,
-        sessionId: SESSION_ID,
-        timestamp: '2026-01-01T00:00:01.000Z',
-        type: 'system',
-        subtype: 'custom_title',
-        cwd: root,
-        version: '1.0.0',
-        systemPayload: {
-          customTitle: '恢复的自定义标题',
-          ...(source && { titleSource: source }),
-        },
-      };
-      resume([title], publish);
+      resume([resumedTitle(source)], publish);
 
       expect(readSessionTitleSidecar(sidecarPath)).toMatchObject({
         displayName: '恢复的自定义标题',
@@ -485,6 +492,42 @@ describe('ChatRecordingService - list title sidecar', () => {
       }
     },
   );
+
+  it('seeds the outgoing sidecar without renaming the new session', async () => {
+    const publish = vi.fn();
+    let active = SESSION_ID;
+    const outgoing = withSessionArchiveWriteLockSync(transcriptPath, () => {
+      const recorder = resume([resumedTitle('manual')], publish, () => active);
+      expect(readSessionTitleSidecar(sidecarPath)).toBeUndefined();
+      recorder.pinSessionIdentity(SESSION_ID);
+      active = '550e8400-e29b-41d4-a716-446655440001';
+      return recorder;
+    });
+    await outgoing.flush();
+    expect(readSessionTitleSidecar(sidecarPath)).toMatchObject({
+      displayName: '恢复的自定义标题',
+      source: 'manual',
+    });
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('does not publish a manual title when the seed write fails', () => {
+    const publish = vi.fn();
+    const write = vi
+      .spyOn(titles, 'writeSessionTitleSidecar')
+      .mockReturnValueOnce(false);
+    try {
+      resume([resumedTitle('manual')], publish);
+      expect(write).toHaveBeenCalledWith(
+        sidecarPath,
+        '恢复的自定义标题',
+        'manual',
+      );
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+  });
 
   it('does not replace a persisted prompt label with a later prompt', () => {
     service.recordUserMessage([{ text: '首条 prompt' }]);
