@@ -90,7 +90,6 @@ describe('sub-session completion outbox privacy and error title resolution', () 
   function startGatedFake(opts?: {
     resumable?: string[];
     events?: (pid: string) => FakeEvent[];
-    unacked?: boolean;
   }) {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -103,9 +102,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
         ? { restoredCallerParents: { [opts.resumable[0]!]: 'parent-1' } }
         : {}),
       events: opts?.events ?? bodyEvents('kept result body'),
-      ...(opts?.unacked !== false
-        ? { notificationAcks: Array.from({ length: 100 }, () => false) }
-        : {}),
+      notificationAcks: Array.from({ length: 100 }, () => false),
     });
     const origSubscribe = fake.bridge.subscribeEvents.bind(fake.bridge);
     const gatedChildId: string | undefined = opts?.resumable?.[0];
@@ -120,8 +117,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     return { fake, enqueueSpy, release };
   }
 
-  function startRestarted(runtimeBaseDir: string) {
-    const fake = makeFakeBridge();
+  function startLocal(runtimeBaseDir: string, fake = makeFakeBridge()) {
     const launcher = createSubSessionLauncher({
       getBridge: () => fake.bridge,
       getArchiveCoordinator: () => new SessionArchiveCoordinator(),
@@ -196,13 +192,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       displayName: secretTitle,
       titleSource: 'auto',
     });
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
-      boundWorkspace: WS,
-      runtimeBaseDir: root,
-      notifySentCompletion: true,
-    });
+    const launcher = startLocal(root, fake).launcher;
     await launcher.launch({
       callerSessionId: 'parent-1',
       sessionId: childId,
@@ -226,7 +216,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     expect(JSON.stringify(pending)).not.toContain('SECRET');
     launcher.stop();
 
-    const restarted = startRestarted(root);
+    const restarted = startLocal(root);
     await vi.waitFor(() =>
       expect(restarted.fake.notifications).toHaveLength(1),
     );
@@ -256,13 +246,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       displayName: 'Manual Title Kept',
       titleSource: 'manual',
     });
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
-      boundWorkspace: WS,
-      runtimeBaseDir: root,
-      notifySentCompletion: true,
-    });
+    const launcher = startLocal(root, fake).launcher;
     await launcher.launch({
       callerSessionId: 'parent-1',
       sessionId: childId,
@@ -280,6 +264,98 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     launcher.stop();
   });
 
+  it('masks an auto rename even when it normalizes to the previous manual title', async () => {
+    const root = makeTempRoot('ss-outbox-normalized-');
+    const childId = '12345678-0000-1111-2222-333333333333';
+    const { fake, release, enqueueSpy } = startGatedFake({
+      resumable: [childId],
+    });
+    fake.bridge.updateSessionMetadata(childId, {
+      displayName: 'Team Draft',
+      titleSource: 'manual',
+    });
+    const launcher = startLocal(root, fake).launcher;
+    await launcher.launch({
+      callerSessionId: 'parent-1',
+      sessionId: childId,
+      prompt: 'follow up',
+      completion: 'sent',
+    });
+    fake.bridge.updateSessionMetadata(childId, {
+      displayName: 'Team   Draft',
+      titleSource: 'auto',
+    });
+    release();
+    await vi.waitFor(() => expect(enqueueSpy).toHaveBeenCalled());
+    await launcher.stop();
+    const snapshot = loadFresh(root, 'parent-1');
+    expect(enqueueSpy.mock.calls[0]![1].label).toBe('Team Draft');
+    expect(snapshot.tasks[0]?.label).toBe('Team Draft');
+    expect(snapshot.pendingNotifications[0]?.notification.label).toBe(
+      '12345678',
+    );
+    expect(JSON.stringify(snapshot.pendingNotifications)).not.toContain(
+      'Team Draft',
+    );
+  });
+
+  it('masks the selected existing title even if an internal caller supplies a name', async () => {
+    const root = makeTempRoot('ss-outbox-existing-');
+    const childId = '12345678-0000-1111-2222-333333333333';
+    const { fake, release, enqueueSpy } = startGatedFake({
+      resumable: [childId],
+    });
+    fake.bridge.updateSessionMetadata(childId, {
+      displayName: 'Existing auto title',
+      titleSource: 'auto',
+    });
+    const launcher = startLocal(root, fake).launcher;
+    release();
+    // The tool and ACP reject this combination, but the launcher accepts it.
+    for (const completion of ['first-turn', 'sent'] as const) {
+      await launcher.launch({
+        callerSessionId: 'parent-1',
+        sessionId: childId,
+        name: 'Unused name',
+        prompt: 'follow up',
+        completion,
+      });
+    }
+    await vi.waitFor(() => expect(enqueueSpy).toHaveBeenCalled());
+    await launcher.stop();
+    expect(enqueueSpy.mock.calls[0]![1].label).toBe('Existing auto title');
+    const snapshot = loadFresh(root, 'parent-1');
+    expect(snapshot.tasks.map((task) => task.label)).toEqual([
+      '12345678',
+      '12345678',
+    ]);
+    expect(snapshot.pendingNotifications[0]?.notification.label).toBe(
+      '12345678',
+    );
+    expect(JSON.stringify(snapshot)).not.toContain('Existing auto title');
+  });
+
+  it('masks the prompt fallback when a fresh child is gone at completion', async () => {
+    const root = makeTempRoot('ss-outbox-fallback-');
+    const { fake, release, enqueueSpy } = startGatedFake();
+    const launcher = startLocal(root, fake).launcher;
+    const { sessionId } = await launcher.launch({
+      callerSessionId: 'parent-1',
+      prompt: 'Private prompt',
+      completion: 'sent',
+    });
+    await fake.bridge.closeSession(sessionId);
+    release();
+    await vi.waitFor(() => expect(enqueueSpy).toHaveBeenCalled());
+    await launcher.stop();
+    expect(enqueueSpy.mock.calls[0]![1].label).toBe('Private prompt');
+    const snapshot = loadFresh(root, 'parent-1');
+    expect(snapshot.pendingNotifications[0]?.notification.label).toBe(
+      sessionId.slice(0, 8),
+    );
+    expect(JSON.stringify(snapshot)).not.toContain('Private prompt');
+  });
+
   it('uses completion-time title provenance for outbox masking across mid-turn renames', async () => {
     // (a) manual at launch -> auto prompt-derived mid-turn: must mask.
     const rootA = makeTempRoot('ss-outbox-a2p-');
@@ -289,13 +365,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       displayName: 'Initial Manual Title',
       titleSource: 'manual',
     });
-    const launcherA = createSubSessionLauncher({
-      getBridge: () => gA.fake.bridge,
-      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
-      boundWorkspace: WS,
-      runtimeBaseDir: rootA,
-      notifySentCompletion: true,
-    });
+    const launcherA = startLocal(rootA, gA.fake).launcher;
     await launcherA.launch({
       callerSessionId: 'parent-1',
       sessionId: childA,
@@ -321,13 +391,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     // (b) explicit name on fresh spawn -> child auto-titled mid-turn: must mask.
     const rootB = makeTempRoot('ss-outbox-name-auto-');
     const gB = startGatedFake();
-    const launcherB = createSubSessionLauncher({
-      getBridge: () => gB.fake.bridge,
-      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
-      boundWorkspace: WS,
-      runtimeBaseDir: rootB,
-      notifySentCompletion: true,
-    });
+    const launcherB = startLocal(rootB, gB.fake).launcher;
     const launchedB = await launcherB.launch({
       callerSessionId: 'parent-1',
       name: 'Explicit Agent Name',
@@ -358,13 +422,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       displayName: 'Prompt Derived Title',
       titleSource: 'auto',
     });
-    const launcherC = createSubSessionLauncher({
-      getBridge: () => gC.fake.bridge,
-      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
-      boundWorkspace: WS,
-      runtimeBaseDir: rootC,
-      notifySentCompletion: true,
-    });
+    const launcherC = startLocal(rootC, gC.fake).launcher;
     await launcherC.launch({
       callerSessionId: 'parent-1',
       sessionId: childC,
@@ -387,7 +445,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     );
     launcherC.stop();
 
-    const restartedC = startRestarted(rootC);
+    const restartedC = startLocal(rootC);
     await vi.waitFor(() =>
       expect(restartedC.fake.notifications).toHaveLength(1),
     );
@@ -399,13 +457,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     // (d) explicit name on fresh spawn kept as launcher writes it: keep name.
     const rootD = makeTempRoot('ss-outbox-explicit-name-');
     const gD = startGatedFake();
-    const launcherD = createSubSessionLauncher({
-      getBridge: () => gD.fake.bridge,
-      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
-      boundWorkspace: WS,
-      runtimeBaseDir: rootD,
-      notifySentCompletion: true,
-    });
+    const launcherD = startLocal(rootD, gD.fake).launcher;
     const launchedD = await launcherD.launch({
       callerSessionId: 'parent-1',
       name: 'Named Worker Kept',
@@ -440,13 +492,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       titleSource: 'auto',
     });
     const enqueueSpy = vi.spyOn(fake.bridge, 'enqueueBackgroundNotification');
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
-      boundWorkspace: WS,
-      runtimeBaseDir: root,
-      notifySentCompletion: true,
-    });
+    const launcher = startLocal(root, fake).launcher;
     await launcher.launchForPerson({
       callerSessionId: 'parent-1',
       sessionId: childId,
@@ -558,7 +604,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
 
     // Blank remote label with explicit local name: fallback keeps explicit name.
     const root3 = makeTempRoot('ss-linked-fallback-label-');
-    const s3 = await startLinkedServer({ remoteLabel: '' });
+    const s3 = await startLinkedServer({ remoteLabel: ' \u202e ' });
     const a3 = makeFakeBridge({
       defaultMode: 'yolo',
       notificationAcks: Array.from({ length: 100 }, () => false),
@@ -650,13 +696,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       displayName: 'Launch Label',
       titleSource: 'manual',
     });
-    const launcher = createSubSessionLauncher({
-      getBridge: () => g.fake.bridge,
-      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
-      boundWorkspace: WS,
-      runtimeBaseDir: root,
-      notifySentCompletion: true,
-    });
+    const launcher = startLocal(root, g.fake).launcher;
     await launcher.launch({
       callerSessionId: 'parent-1',
       sessionId: childId,
@@ -695,7 +735,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     expect(JSON.stringify(pending)).not.toContain('SECRET');
     launcher.stop();
 
-    const restarted = startRestarted(root);
+    const restarted = startLocal(root);
     await vi.waitFor(() =>
       expect(restarted.fake.notifications).toHaveLength(1),
     );
@@ -728,13 +768,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       titleSource: 'auto',
     });
     const enqueueSpy = vi.spyOn(fake.bridge, 'enqueueBackgroundNotification');
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
-      boundWorkspace: WS,
-      runtimeBaseDir: root,
-      notifySentCompletion: true,
-    });
+    const launcher = startLocal(root, fake).launcher;
     await launcher.launch({
       callerSessionId: 'parent-1',
       sessionId: childId,
@@ -752,7 +786,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
     expect(persisted.modelText).not.toBe(live.modelText);
     launcher.stop();
 
-    const restarted = startRestarted(root);
+    const restarted = startLocal(root);
     await vi.waitFor(() =>
       expect(restarted.fake.notifications).toHaveLength(1),
     );
@@ -786,13 +820,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       displayName: 'X',
       titleSource: 'auto',
     });
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
-      boundWorkspace: WS,
-      runtimeBaseDir: root,
-      notifySentCompletion: true,
-    });
+    const launcher = startLocal(root, fake).launcher;
     await launcher.launch({
       callerSessionId: 'parent-1',
       sessionId: childId,
@@ -857,7 +885,7 @@ describe('sub-session completion outbox privacy and error title resolution', () 
       expect(persisted.label).toBe('12345678');
       launcher.stop();
 
-      const restarted = startRestarted(root);
+      const restarted = startLocal(root);
       await vi.waitFor(() =>
         expect(restarted.fake.notifications).toHaveLength(1),
       );

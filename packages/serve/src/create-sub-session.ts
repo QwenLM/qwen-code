@@ -2987,18 +2987,19 @@ export function createSubSessionLauncher(
       // One session can report several completions to the same caller, and
       // the caller treats a repeated task id as one it already has.
       const completionTaskId = reusing ? `${sessionId}:${promptId}` : sessionId;
+      const existingTitleInfo = reusing
+        ? cleanedSessionTitleInfo(bridge, sessionId)
+        : undefined;
+      const existingTitle = existingTitleInfo?.title;
+      const label = existingTitle ?? subSessionName(info.name ?? info.prompt);
+      const labelFromName =
+        existingTitle === undefined && info.name !== undefined;
+      const promptDerivedLabel =
+        !labelFromName && existingTitleInfo?.titleSource !== 'manual';
 
       if (info.completion === 'sent') {
         let settledStatus: Exclude<OutgoingSubSessionStatus, 'running'> =
           'cancelled';
-        const existingTitleInfo = reusing
-          ? cleanedSessionTitleInfo(bridge, sessionId)
-          : undefined;
-        const existingTitle = existingTitleInfo?.title;
-        const label = existingTitle ?? subSessionName(info.name ?? info.prompt);
-        const promptDerivedLabel =
-          info.name === undefined &&
-          (!existingTitleInfo || existingTitleInfo.titleSource !== 'manual');
         // A person's message goes into the caller's conversation as a record;
         // the reply comes back as a turn in which the caller's model tells the
         // person what the target said, named by where it came from.
@@ -3023,22 +3024,12 @@ export function createSubSessionLauncher(
           const completionLabel = byPerson
             ? `${basename(boundWorkspace)} · ${displayTitle ?? sessionId.slice(0, 8)}`
             : (displayTitle ?? label);
-          // Gate outbox redaction on the title source at completion time, not
-          // the launch snapshot: mid-turn renames to manual titles stay
-          // readable after restart while newly minted auto titles never land
-          // in the persisted envelope.
-          let redactOutboxTitle: boolean;
-          if (byPerson) {
-            redactOutboxTitle =
-              displayTitle !== undefined && live?.titleSource !== 'manual';
-          } else if (liveTitle !== undefined) {
-            redactOutboxTitle = !(
-              live?.titleSource === 'manual' ||
-              (liveTitle === label && !promptDerivedLabel)
-            );
-          } else {
-            redactOutboxTitle = promptDerivedLabel;
-          }
+          // A rename can change provenance without changing the normalized
+          // text. Only an unchanged explicit name is safe to keep as auto.
+          const redactOutboxTitle =
+            displayTitle !== undefined &&
+            live?.titleSource !== 'manual' &&
+            !(labelFromName && displayTitle === label);
           return { displayTitle, completionLabel, redactOutboxTitle };
         };
         const linkWorkspace = remote || byPerson ? boundWorkspace : undefined;
@@ -3287,21 +3278,13 @@ export function createSubSessionLauncher(
         if (listedReport && releaseListed) {
           slotFollowsTurn = remote?.link !== undefined;
           const listed = listedReport;
-          const existingTitleInfo = reusing
-            ? cleanedSessionTitleInfo(bridge, sessionId)
-            : undefined;
           listed.started({
             id: completionTaskId,
             sessionId,
             workspaceCwd: boundWorkspace,
-            label:
-              existingTitleInfo?.title ??
-              subSessionName(info.name ?? info.prompt),
+            label,
             byPerson: false,
-            promptDerivedLabel:
-              info.name === undefined &&
-              (!existingTitleInfo ||
-                existingTitleInfo.titleSource !== 'manual'),
+            promptDerivedLabel,
           });
           const followAc = new AbortController();
           const followSignal = AbortSignal.any([
