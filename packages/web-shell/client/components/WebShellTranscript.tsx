@@ -37,6 +37,7 @@ import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context
 import { TRANSCRIPT_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { RootErrorFallback } from './RootErrorFallback';
 import {
+  browserLanguage,
   I18nProvider,
   languageDirection,
   normalizeLanguage,
@@ -131,9 +132,8 @@ function resolveLanguage(
   if (language !== undefined) return normalizeLanguage(language);
   if (typeof window === 'undefined') return 'en';
   const params = new URLSearchParams(window.location.search);
-  return normalizeLanguage(
-    params.get('language') ?? params.get('lang') ?? navigator.language,
-  );
+  const explicit = params.get('language') ?? params.get('lang');
+  return explicit ? normalizeLanguage(explicit) : browserLanguage();
 }
 
 function getChatWidthStyle(chatMaxWidth: number | undefined): CSSProperties {
