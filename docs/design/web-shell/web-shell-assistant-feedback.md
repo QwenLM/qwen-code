@@ -99,9 +99,11 @@ view.
     A replacement session in storage supersedes the whole eviction snapshot,
     including marks omitted from the replacement. A pending local edit
     still retries whether the write failed before or after eviction.
-    A delayed event can identify an eviction after a second write. If a
-    sibling refills the session and then clears it, retire the old snapshot
-    even when both writes finished before their events arrived.
+    A delayed event can identify an eviction after a second write. Until it
+    arrives, a local clear still takes precedence and editing another session
+    does not acknowledge a failed write to the missing session. If a sibling
+    refills the session and then clears it, retire the old snapshot even when
+    both writes finished before their events arrived.
   - If a write fails, the next edit retries only the changes whose stored
     values still match their original values. Check the current store when
     a storage event arrives. An observed change to a turn retires its retry,

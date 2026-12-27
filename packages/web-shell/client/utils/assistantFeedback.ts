@@ -80,15 +80,25 @@ interface SessionSnapshot {
 }
 const prunedSessions = new Map<string, SessionSnapshot>();
 
-// A click can observe eviction metadata before the browser delivers the
-// event. Keep only the last on-disk view and the IDs handled ahead of it.
+// A click may see the eviction before its event arrives. If another write
+// already replaced the metadata, only the turns cleared locally are known.
 let lastObserved: AssistantFeedbackStore = {};
-const earlyEvictions = new Map<string, true>();
+const earlyEvictions = new Map<string, 'handled' | Set<string>>();
 let mountedPanes = 0;
 
 function forgetObservedStore(): void {
   lastObserved = {};
   earlyEvictions.clear();
+}
+
+// An observed refill ends the previous eviction, including any turns
+// cleared while its notification was in flight.
+function observeStore(store: AssistantFeedbackStore): AssistantFeedbackStore {
+  lastObserved = keepMostRecentSessions(store);
+  for (const id of earlyEvictions.keys()) {
+    if (lastObserved[id]) earlyEvictions.delete(id);
+  }
+  return lastObserved;
 }
 
 // A sibling tab can evict a visible session before our first local write.
@@ -293,7 +303,7 @@ function onFeedbackStorage(event: StorageEvent): void {
     discardEvictionSnapshots();
     return;
   }
-  lastObserved = keepMostRecentSessions(parsed.store);
+  observeStore(parsed.store);
   const before = parseFeedbackStore(event.oldValue)?.store ?? {};
   const change =
     raw === event.newValue ? parsed : parseFeedbackStore(event.newValue);
@@ -313,11 +323,17 @@ function onFeedbackStorage(event: StorageEvent): void {
   // The payload records the transition even if other writes have landed.
   // Use the live value to decide whether a session is still missing.
   for (const id of removed) {
-    const seen = earlyEvictions.delete(id);
+    const early = earlyEvictions.get(id);
+    earlyEvictions.delete(id);
     if (parsed.store[id]) continue;
-    // A successful clear already consumed this particular eviction.
-    if (seen && !prunedSessions.has(id)) continue;
-    rememberEviction(id, before[id]!);
+    if (early === 'handled' && !prunedSessions.has(id)) continue;
+    const stored = before[id]!;
+    if (early instanceof Set) {
+      // Keep untouched marks without reversing a newer clear.
+      for (const turn of early) delete stored[turn];
+      if (!Object.keys(stored).length) continue;
+    }
+    rememberEviction(id, stored);
   }
   for (const [id, snapshot] of prunedSessions) {
     const current = parsed.store[id];
@@ -382,14 +398,13 @@ export function readAssistantFeedbackStore(): AssistantFeedbackStore {
       setBoundedMapEntry(
         earlyEvictions,
         id,
-        true,
+        'handled',
         MAX_ASSISTANT_FEEDBACK_SESSIONS,
       );
     }
     updateStorageListener();
   }
-  lastObserved = keepMostRecentSessions(store);
-  return lastObserved;
+  return observeStore(store);
 }
 
 function parseFeedbackStore(
@@ -451,16 +466,31 @@ export function saveAssistantFeedbackRating(
   const previous = readAssistantFeedbackStore();
   const merged = { ...previous };
   const touched = new Set<string>();
+  if (
+    rating === null &&
+    !previous[sessionId] &&
+    !prunedSessions.has(sessionId)
+  ) {
+    const early = earlyEvictions.get(sessionId);
+    if (early !== 'handled') {
+      const cleared = early ?? new Set<string>();
+      cleared.add(turnId);
+      setBoundedMapEntry(
+        earlyEvictions,
+        sessionId,
+        cleared,
+        MAX_ASSISTANT_FEEDBACK_SESSIONS,
+      );
+    }
+  }
   for (const [id, snapshot] of prunedSessions) {
     if (id !== sessionId && !snapshot.base) continue;
     const ratings = readPrunedAssistantFeedbackSession(id, previous[id]);
-    // A clear on an evicted session cannot land until it returns. A
-    // successful write to an unrelated session does not acknowledge it.
+    // Another session's click cannot acknowledge an edit while we wait
+    // for the eviction event, or a clear while the session is evicted.
     if (
       !previous[id] &&
-      snapshot.evicted &&
-      ratings &&
-      !Object.keys(ratings).length
+      (!ratings || (snapshot.evicted && !Object.keys(ratings).length))
     )
       continue;
     if (id !== sessionId) touched.add(id);
@@ -508,7 +538,7 @@ export function writeAssistantFeedbackStore(
       }),
     );
     persisted = true;
-    lastObserved = kept;
+    observeStore(kept);
   } catch (error) {
     // A full or disabled localStorage must not break the click that just
     // happened; the mark still shows for this page.
