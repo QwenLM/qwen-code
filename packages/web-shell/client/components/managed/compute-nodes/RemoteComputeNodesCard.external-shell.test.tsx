@@ -4,6 +4,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import { WebShellPortalRootContext } from '../../../portalRoot';
+import {
+  AppPersonalWorkerBindDialog,
+  type AppPersonalWorkerBridge,
+} from './AppPersonalWorkerBridge';
 import { RemoteComputeNodesCard } from './RemoteComputeNodesCard';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
 import {
@@ -270,6 +274,40 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
       ),
     ).not.toBeNull();
   });
+
+  it.each([
+    [true, 'files-and-shell'],
+    [false, 'files-only-server-disabled'],
+  ] as const)(
+    'shows the server policy in Add workspace when external Shell is %s',
+    async (enabled, mode) => {
+      const client = createWorkerGatewayClient({
+        request: async (path) =>
+          path === '/managed/local/ops/status'
+            ? jsonResponse({
+                workerGateway: { enabled: true, externalShellEnabled: enabled },
+              })
+            : jsonResponse({}, 404),
+      });
+      const bridge = {
+        pendingBindWorkerNode: makeNode(),
+        catalog: { client },
+        closeBindDialog: vi.fn(),
+      } as unknown as AppPersonalWorkerBridge;
+      await renderInShell(
+        <AppPersonalWorkerBindDialog
+          bridge={bridge}
+          showAddWorkspaceDialog={false}
+          onSelectManagedWorkspace={vi.fn()}
+        />,
+      );
+      expect(
+        container
+          .querySelector('[data-bind-workspace-execution-mode]')
+          ?.getAttribute('data-bind-workspace-execution-mode'),
+      ).toBe(mode);
+    },
+  );
 
   it('shows Files only in WorkerWorkspaceBindDialog when node lacks fg-shell/1 even if server enables External Shell', async () => {
     const noShellNode = makeNode({ capabilities: ['files/1'] });

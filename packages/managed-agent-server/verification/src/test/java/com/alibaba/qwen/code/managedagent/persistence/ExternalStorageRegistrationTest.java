@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageR
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
@@ -196,7 +197,7 @@ public class ExternalStorageRegistrationTest {
         String valid = body(registration("provider", "volume", "workspace", "/aliases/one"), "key", "request");
         for (String invalid : List.of("/", "/a/../b", "/a//b", "/a/", "relative", "C:\\private")) {
             var document = json.readTree(valid);
-            ((com.fasterxml.jackson.databind.node.ObjectNode) document.path("alias")).put("mountRoot", invalid);
+            ((ObjectNode) document.path("alias")).put("mountRoot", invalid);
             mvc.perform(operator().content(document.toString())).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.error.code").value("invalid_external_storage_registration"))
                     .andExpect(jsonPath("$.error.message").value("Invalid external storage registration."));
@@ -439,10 +440,10 @@ public class ExternalStorageRegistrationTest {
     public void registrationJsonWithUnknownOptionalAliasKeyRemainsReadable() throws Exception {
         store.registerExternalStorage("tenant", "key",
                 registration("provider", "volume", "workspace", "/aliases/one"));
-        var root = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
+        var root = (ObjectNode) json.readTree(
                 jdbc.queryForObject("SELECT registration_json FROM ma_storage"
                         + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'", String.class));
-        ((com.fasterxml.jackson.databind.node.ObjectNode) root.get("alias"))
+        ((ObjectNode) root.get("alias"))
                 .putObject("futureOptionalSetting").put("version", 2);
         jdbc.update("UPDATE ma_storage SET registration_json = ? WHERE tenant_id = 'tenant' AND storage_id = 'workspace'",
                 json.writeValueAsString(root));
@@ -457,14 +458,14 @@ public class ExternalStorageRegistrationTest {
         assertThatThrownBy(() -> com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry
                 .decodeRegistration(withShellString))
                 .isInstanceOf(IllegalArgumentException.class);
-        ((com.fasterxml.jackson.databind.node.ObjectNode) root.get("alias")).remove("mountRoot");
+        ((ObjectNode) root.get("alias")).remove("mountRoot");
         assertThatThrownBy(() -> com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry
                 .decodeRegistration(json.writeValueAsString(root)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    public void updateExternalStorageCapabilitiesToleratesUnknownOptionalAliasKeys() throws Exception {
+    public void updateExternalStorageCapabilitiesPreservesUnknownOptionalAliasKeys() throws Exception {
         store.registerExternalStorage("tenant", "key",
                 registration("provider", "volume", "workspace", "/aliases/one"));
         String select = "SELECT registration_json FROM ma_storage"
@@ -472,41 +473,48 @@ public class ExternalStorageRegistrationTest {
         String update = "UPDATE ma_storage SET registration_json = ?"
                 + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'";
 
-        // A newer build sharing the catalog wrote an extra optional alias key.
-        var root = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
-                jdbc.queryForObject(select, String.class));
-        ((com.fasterxml.jackson.databind.node.ObjectNode) root.get("alias"))
-                .put("futureOptionalSetting", true);
+        var root = json.readTree(jdbc.queryForObject(select, String.class));
+        var alias = (ObjectNode) root.get("alias");
+        alias.putObject("futureOptionalSetting").put("version", 2).put("tag", "retained");
+        alias.put("foregroundShellSupported", false);
         jdbc.update(update, json.writeValueAsString(root));
 
-        // The locked re-read reconciles and rewrites the row without a 503.
-        assertThat(store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true).updated())
-                .isTrue();
-        // The no-op pre-read tolerates the newer key too (re-added after the rewrite).
-        root = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
-                jdbc.queryForObject(select, String.class));
-        ((com.fasterxml.jackson.databind.node.ObjectNode) root.get("alias"))
-                .put("futureOptionalSetting", true);
-        jdbc.update(update, json.writeValueAsString(root));
-        assertThat(store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true).updated())
-                .isFalse();
+        for (boolean enabled : List.of(true, false)) {
+            assertThat(store.updateExternalStorageCapabilities("tenant", "provider", "workspace", enabled).updated())
+                    .isTrue();
+            alias.put("foregroundShellSupported", enabled);
+            assertThat(json.readTree(jdbc.queryForObject(select, String.class))).isEqualTo(root);
+            assertThat(store.updateExternalStorageCapabilities("tenant", "provider", "workspace", enabled).updated())
+                    .isFalse();
+            assertThat(json.readTree(jdbc.queryForObject(select, String.class))).isEqualTo(root);
+        }
+    }
 
-        // A wrong-typed known key is still rejected, not silently ignored.
-        root = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
-                jdbc.queryForObject(select, String.class));
-        ((com.fasterxml.jackson.databind.node.ObjectNode) root.get("alias"))
-                .put("foregroundShellSupported", "yes");
-        jdbc.update(update, json.writeValueAsString(root));
-        assertThatThrownBy(() -> store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true))
-                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
-                    assertThat(error.getStatusCode()).isEqualTo(409);
-                    assertThat(error.getCode()).isEqualTo("workspace_unavailable");
-                });
+    @Test
+    public void updateExternalStorageCapabilitiesRejectsMalformedAliasesBeforeComparingFlags() throws Exception {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        String select = "SELECT registration_json FROM ma_storage"
+                + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'";
+        String update = "UPDATE ma_storage SET registration_json = ?"
+                + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'";
+        var root = json.readTree(jdbc.queryForObject(select, String.class));
+        var alias = (ObjectNode) root.get("alias");
+        for (Object invalid : List.of("true", "false", 1, 0, "yes")) {
+            alias.set("foregroundShellSupported", json.valueToTree(invalid));
+            String encoded = json.writeValueAsString(root);
+            jdbc.update(update, encoded);
+            assertThatThrownBy(() -> store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true))
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                        assertThat(error.getStatusCode()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                    });
+            assertThat(jdbc.queryForObject(select, String.class)).isEqualTo(encoded);
+        }
 
         // A missing required alias key is still rejected.
-        root = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
-                jdbc.queryForObject(select, String.class));
-        ((com.fasterxml.jackson.databind.node.ObjectNode) root.get("alias")).remove("mountRoot");
+        alias.remove("foregroundShellSupported");
+        alias.remove("mountRoot");
         jdbc.update(update, json.writeValueAsString(root));
         assertThatThrownBy(() -> store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true))
                 .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {

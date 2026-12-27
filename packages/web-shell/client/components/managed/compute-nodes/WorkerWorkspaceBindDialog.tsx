@@ -120,6 +120,29 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   const [error, setError] = useState<string | null>(null);
 
   const nodeId = node?.nodeId;
+  const [loadedShellEnabled, setLoadedShellEnabled] = useState<boolean | null>(
+    null,
+  );
+  const needsPolicy =
+    open &&
+    externalShellEnabled === undefined &&
+    node?.capabilities.includes('fg-shell/1');
+  useEffect(() => {
+    if (!needsPolicy) return;
+    let active = true;
+    setLoadedShellEnabled(null);
+    void client.getOpsPolicy?.().then(
+      (policy) => {
+        if (active) setLoadedShellEnabled(policy?.externalShellEnabled ?? null);
+      },
+      (error) =>
+        console.warn('Failed to load worker gateway ops policy', error),
+    );
+    return () => {
+      active = false;
+    };
+  }, [client, needsPolicy]);
+
   const defaultRoot = node?.allowedRoots[0] ?? '';
   const cleanTargetPath = targetPath.trim();
   const currentPathRef = useRef(cleanTargetPath);
@@ -379,7 +402,9 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
               (() => {
                 const effectiveMode = resolveEffectiveNodeWorkspaceMode(
                   node.capabilities,
-                  externalShellEnabled,
+                  externalShellEnabled === undefined
+                    ? loadedShellEnabled
+                    : externalShellEnabled,
                   isolationClass,
                 );
                 if (effectiveMode === 'unknown') {
