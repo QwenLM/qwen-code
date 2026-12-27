@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -71,6 +72,18 @@ class FakeSettlementStore {
   private lastCommitDigest: string | null = null;
   private activationEpoch = 0;
   private readonly resources = new Map<string, Buffer>();
+
+  transactionPageSize = Infinity;
+  genesisResponse?: Record<string, unknown>;
+
+  snapshotState() {
+    return structuredClone({
+      writerId: this.writerId,
+      state: this.state,
+      grant: this.grant(),
+      transactions: this.storedTransactions,
+    });
+  }
 
   readonly fetch = vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(requestUrl(input));
@@ -155,8 +168,14 @@ class FakeSettlementStore {
     }
     if (suffix === '/transactions') {
       const after = Number(url.searchParams.get('afterRevision') ?? 0);
-      const limit = Number(url.searchParams.get('limit') ?? 100);
+      const limit = Math.min(
+        Number(url.searchParams.get('limit') ?? 100),
+        this.transactionPageSize,
+      );
       const transactions = this.storedTransactions.slice(after, after + limit);
+      if (after === 0 && this.genesisResponse) {
+        transactions[0] = this.genesisResponse;
+      }
       return jsonResponse({
         transactions,
         nextRevision: after + transactions.length,
@@ -329,6 +348,104 @@ describe('HTTP Managed Session store settlement recovery regressions (#14674)', 
       { class: 'harness', activation: session.activation },
     );
   }
+
+  describe('cold load ownership', () => {
+    it.each([
+      ['matching', undefined],
+      ['tenantId', 'tenant-b'],
+      ['workspaceId', 'workspace-b'],
+      ['sessionId', '550e8400-e29b-41d4-a716-446655440001'],
+    ] as const)(
+      'checks the cold genesis key before replay: %s',
+      async (field, value) => {
+        const server = new FakeSettlementStore();
+        const { session } = await bootStoresAndSession(server);
+        try {
+          await appendMessage(
+            session,
+            1,
+            await session.resources.publish('managed-message', MESSAGE_BODY),
+          );
+        } finally {
+          await session.close();
+        }
+
+        const stores = createHttpManagedSessionStores({
+          baseUrl: 'http://session-store.test',
+          allowInsecureHttp: true,
+          sessionKey: SESSION_KEY,
+          writerId: 'harness-b',
+          writerToken: 'b'.repeat(32),
+          fetchFn: server.fetch,
+        });
+        try {
+          const journal = await stores.journalStore.open({
+            sessionKey: SESSION_KEY,
+          });
+          server.transactionPageSize = 1;
+          const before = server.snapshotState();
+          server.fetch.mockClear();
+          if (value === undefined) {
+            const scan = await journal.read();
+            expect(scan.header?.sessionKey).toEqual(SESSION_KEY);
+            const message = scan.events.find(
+              (e) => e.kind === 'message.committed',
+            );
+            expect(message?.payload['messageId']).toBe('m-1');
+          } else {
+            const genesis = server.storedTransactions[0]!;
+            const lines = Buffer.from(
+              String(genesis['recordBytesBase64']),
+              'base64',
+            )
+              .toString('utf8')
+              .split('\n');
+            const header = JSON.parse(lines[1]!) as {
+              managedSession: { sessionKey: ManagedSessionKey };
+            };
+            expect(header.managedSession.sessionKey).toEqual(SESSION_KEY);
+            header.managedSession.sessionKey = {
+              ...SESSION_KEY,
+              [field]: value,
+            };
+            lines[1] = JSON.stringify(header);
+            const bytes = Buffer.from(lines.join('\n'));
+            server.genesisResponse = {
+              ...genesis,
+              recordBytesBase64: bytes.toString('base64'),
+              byteLength: bytes.length,
+              recordDigest: createHash('sha256').update(bytes).digest('hex'),
+            };
+
+            await expect(journal.read()).rejects.toThrow(
+              'the genesis transaction belongs to a different session.',
+            );
+          }
+          const reads = server.fetch.mock.calls.map(([input, init]) => {
+            const url = new URL(requestUrl(input));
+            const headers = new Headers(init?.headers);
+            expect(headers.get('X-Qwen-Tenant-Id')).toBe(SESSION_KEY.tenantId);
+            expect(headers.get('X-Qwen-Managed-Writer-Token')).toBe(
+              'b'.repeat(32),
+            );
+            expect(url.pathname.split('/').at(-2)).toBe(SESSION_KEY.sessionId);
+            expect(url.searchParams.get('workspaceId')).toBe(
+              SESSION_KEY.workspaceId,
+            );
+            return `${init?.method} ${url.pathname.split('/').pop()}`;
+          });
+          const pages = value === undefined ? before.transactions.length : 1;
+          expect(reads).toEqual([
+            'GET restore',
+            ...Array(pages).fill('GET transactions'),
+          ]);
+          expect(server.snapshotState()).toEqual(before);
+        } finally {
+          await stores.stopLocal();
+        }
+      },
+    );
+  });
 
   it('fences a journal whose durable head advanced past the pending append revision', async () => {
     vi.useFakeTimers({ now: 1_790_000_000_000 });
