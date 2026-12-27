@@ -594,6 +594,54 @@ describe('daemon session effort', () => {
     );
   });
 
+  it('reapplies shared effort after /clear without a session selection', async () => {
+    vi.stubEnv('QWEN_CODE_SERVE', '1');
+    const model = 'qwen3.8-max';
+    setTestModel(model);
+    const live = {
+      model,
+      authType: AuthType.USE_OPENAI,
+      reasoning: { effort: 'medium' as const },
+      extra_body: { seed: 9 },
+    };
+    const baseline = {
+      model,
+      authType: AuthType.USE_OPENAI,
+      extra_body: { reasoning_effort: 'low', seed: 9 },
+    };
+    Object.assign(mockConfig, {
+      getContentGeneratorConfig: () => live,
+      getModelsConfig: () => ({ getGenerationConfig: () => baseline }),
+      getResolvedModelConfig: vi.fn(() => ({
+        generationConfig: { reasoning: undefined },
+        capabilities: {
+          reasoning: {
+            thinking: true,
+            efforts: ['low', 'medium', 'xhigh'],
+            defaultEffort: 'medium',
+            disableField: 'reasoning_effort',
+          },
+        },
+      })),
+    });
+    mockSettings.merged.model = { reasoningEffort: 'medium' };
+    vi.mocked(handleSlashCommand).mockImplementationOnce(
+      async (_query, _abort, _config, _settings, hooks) => {
+        vi.mocked(mockConfig.getSessionId).mockReturnValue('new-session-id');
+        hooks?.startNewSession?.('new-session-id');
+        return { type: 'message', messageType: 'info', content: 'Cleared.' };
+      },
+    );
+
+    await session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: '/clear' }],
+    });
+
+    expect(live.extra_body).toEqual({ seed: 9 });
+    expect(live.reasoning).toEqual({ effort: 'medium' });
+  });
+
   it('clears the recorded effort after a model-providers reload drops the selection', async () => {
     vi.stubEnv('QWEN_CODE_SERVE', '1');
     setTestModel('model-a');

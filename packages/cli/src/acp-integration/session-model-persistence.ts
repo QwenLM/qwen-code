@@ -232,6 +232,14 @@ export function restoredSessionModelMatches(
   const targetBaseUrl = recorded.isRuntime
     ? undefined
     : registryHonoredBaseUrl(config, authType, targetModel, recorded.baseUrl);
+  if (
+    !recorded.isRuntime &&
+    typeof recorded.baseUrl === 'string' &&
+    recorded.baseUrl.length > 0 &&
+    targetBaseUrl !== recorded.baseUrl
+  ) {
+    return false;
+  }
   const baseUrlMatches = recordedRouteMatches(
     {
       ...recorded,

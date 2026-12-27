@@ -162,6 +162,7 @@ export class SessionEffortPersistence {
     if (!this.records) return;
     if (this.selection === undefined) {
       this.restoreRequestFields();
+      this.reconcile(this.config.getModel(), { persist: false });
       return;
     }
     this.selection = REASONING_EFFORT_DEFAULT;
