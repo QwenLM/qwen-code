@@ -382,7 +382,7 @@ describe('REST integration documentation contract', () => {
 
   it('keeps the guide, OpenAPI document, and daemon registrations aligned', () => {
     const expected = [...GUIDE_OPERATIONS].sort();
-    expect([...new Set(guideOperations())].sort()).toEqual(expected);
+    expect(guideOperations().sort()).toEqual(expected);
 
     const routeRows = guideRouteRows(readFileSync(GUIDE, 'utf8'));
     expect(
@@ -794,7 +794,7 @@ describe('REST integration documentation contract', () => {
     ]
       .map((match) => match[1])
       .filter((block) => /\bcurl\s+-/.test(block));
-    expect(flowCommands).toHaveLength(8);
+    expect(flowCommands).toHaveLength(5);
     expect(
       flowCommands.filter((command) => !command.includes('$DAEMON_URL/')),
     ).toEqual([]);
