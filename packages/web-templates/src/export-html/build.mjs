@@ -984,7 +984,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // PR #22582's transcript-side parsing (AST-backed trailing Answer JSON
 // stripping, shell command gate, and secondary transcript readers) measures
 // 2,177,341 injected JS bytes on Node 22.23.4 and Node 26.12.1 (component CSS
-// 2,062,615), +15,517 over the 2,161,824 shared-tree baseline. The
+// 2,062,686), +15,517 over the 2,161,824 shared-tree baseline. The
 // forbidden-input guard passes and third-party inputs are unchanged; re-track
 // with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_177_341;
