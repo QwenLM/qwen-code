@@ -68,7 +68,7 @@ export interface ScheduledTaskManualRunErrorHandlers {
   reload: () => void | Promise<void>;
   onError: (err: unknown, fallback: string) => void;
   isCurrent?: () => boolean;
-  /** Checks the direct daemon path selected by the fresh task mode. */
+  /** Checks the calling surface is still mounted/current before confirm and dispatch. */
   isDirectDispatchCurrent?: () => boolean;
   /** Optional stronger guard for the original SDK owner of a one-shot. */
   isOwnerCurrent?: () => boolean;
@@ -173,12 +173,9 @@ export async function runScheduledTaskManually(
       return;
     }
     // Checked before confirm() because confirm() blocks the main thread, so
-    // this predicate cannot go stale while the user decides.
-    if (
-      fresh.sessionMode === 'per_run' &&
-      isDirectDispatchCurrent?.() === false
-    )
-      return;
+    // this predicate cannot go stale while the user decides. Applies to every
+    // mode so an unmounted dialog cannot still prompt or dispatch after refresh.
+    if (isDirectDispatchCurrent?.() === false) return;
     if (!fresh.recurring) {
       const name = fresh.name || fresh.id;
       if (!globalThis.confirm(t('scheduledTasks.confirmOneShot', { name })))

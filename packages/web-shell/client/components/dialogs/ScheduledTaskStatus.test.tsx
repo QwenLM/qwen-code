@@ -55,7 +55,7 @@ it.each(['failed', 'blocked'] as const)(
         card.querySelectorAll(`.${styles.warning}`),
         (el) => el.textContent,
       ),
-    ).toEqual([`gate ${gate}`, 'Dispatch failed · no session']);
+    ).toEqual([`Gate ${gate}`, 'Dispatch failed · no session']);
   },
 );
 
@@ -82,7 +82,7 @@ it('reports only the latest trigger, not completion or a stale failure', () => {
       { at: 2 },
     ]).querySelector(`.${styles.warning}`)?.textContent,
   ).toBe('Dispatch failed · no session');
-  expect(status([{ at: 1, withheld: true }]).textContent).toBe('skipped');
+  expect(status([{ at: 1, withheld: true }]).textContent).toBe('Skipped');
   expect(status([]).textContent).toBe('No trigger recorded');
   expect(status([], 'delivered').textContent).toBe('Gate delivered');
 });

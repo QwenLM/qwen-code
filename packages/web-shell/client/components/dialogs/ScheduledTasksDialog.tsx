@@ -1264,7 +1264,7 @@ export function ScheduledTasksDialog({
             }));
         } else if (kind === 'skill') {
           const status = scoped
-            ? await scoped.workspaceRuntimeSkills()
+            ? await scoped.workspaceSkills()
             : await actions.loadSkillsStatus();
           items = (status.skills ?? [])
             .filter((skill) => skill.modelInvocable)
@@ -2701,7 +2701,7 @@ export function ScheduledTasksDialog({
               <ScheduledTaskStatus task={task} />
               {task.name && (
                 <div
-                  className={`${styles.cardPrompt} ${styles.preview}`}
+                  className={`${styles.cardPrompt} ${styles.cardPromptPreview}`}
                   title={task.prompt}
                 >
                   {task.prompt}
@@ -2858,29 +2858,35 @@ export function ScheduledTasksDialog({
                   {task.runs
                     .map((run, index) => ({ run, index }))
                     .sort((a, b) => b.run.at - a.run.at || b.index - a.index)
-                    .map(({ run, index }) => (
-                      <li
-                        key={run.runId ?? `${run.at}-${index}`}
-                        className={styles.runsItem}
-                      >
-                        {describeRun(run, t)}
-                        {run.sessionId && onOpenSession && (
-                          <button
-                            type="button"
-                            className={styles.runLink}
-                            onClick={() =>
-                              onOpenSession(
-                                run.sessionId!,
-                                ...inWorkspace(task),
-                              )
-                            }
-                            title={t('scheduledTasks.openRunSession')}
-                          >
-                            {t('scheduledTasks.openRunSession')}
-                          </button>
-                        )}
-                      </li>
-                    ))}
+                    .map(({ run, index }) => {
+                      const descriptionId = `scheduled-run-${taskKey(task)}-${index}`;
+                      const when = safeLocaleString(run.at);
+                      return (
+                        <li
+                          key={run.runId ?? `${run.at}-${index}`}
+                          className={styles.runsItem}
+                        >
+                          <span id={descriptionId}>{describeRun(run, t)}</span>
+                          {run.sessionId && onOpenSession && (
+                            <button
+                              type="button"
+                              className={styles.runLink}
+                              onClick={() =>
+                                onOpenSession(
+                                  run.sessionId!,
+                                  ...inWorkspace(task),
+                                )
+                              }
+                              title={t('scheduledTasks.openRunSession')}
+                              aria-label={`${t('scheduledTasks.openRunSession')}: ${when}`}
+                              aria-describedby={descriptionId}
+                            >
+                              {t('scheduledTasks.openRunSession')}
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
                 </ul>
               )}
             </div>

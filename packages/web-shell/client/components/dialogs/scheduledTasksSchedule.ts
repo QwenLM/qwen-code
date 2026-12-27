@@ -266,20 +266,41 @@ export function formatCountdown(msRemaining: number, t: TranslateFn): string {
 }
 
 /** "Last run: …" label, or "never run" for a task that has not genuinely
- * fired. A fresh task is stamped with `lastFiredAt = floor(createdAt)` so the
- * scheduler can't fire it during its creation minute — that stamp is NOT a
- * real run, so anything at or before the creation minute reads as "never". */
+ * fired. Prefer recorded run history and gate checks; those prove activity,
+ * while `lastFiredAt` also stores scheduling anchors seeded on create or
+ * PATCH edits. Callers without `runs` keep the legacy creation-minute check. */
 export function describeLastRun(
-  task: { createdAt: number; lastFiredAt: number | null; gate?: string | null },
+  task: {
+    createdAt: number;
+    lastFiredAt: number | null;
+    gate?: string | null;
+    runs?: readonly { at: number }[];
+    gateStatus?: { lastAt: number } | null;
+  },
   t: TranslateFn,
 ): string {
   const createdMinute = task.createdAt - (task.createdAt % 60_000);
-  if (task.lastFiredAt === null || task.lastFiredAt <= createdMinute) {
+  let lastAt: number | null = null;
+  if (task.runs !== undefined) {
+    for (const run of task.runs) {
+      if (lastAt === null || run.at > lastAt) lastAt = run.at;
+    }
+    if (
+      task.gate &&
+      task.gateStatus &&
+      (lastAt === null || task.gateStatus.lastAt > lastAt)
+    ) {
+      lastAt = task.gateStatus.lastAt;
+    }
+  } else if (task.lastFiredAt !== null && task.lastFiredAt > createdMinute) {
+    lastAt = task.lastFiredAt;
+  }
+  if (lastAt === null) {
     return t('scheduledTasks.never');
   }
   let when: string;
   try {
-    when = new Date(task.lastFiredAt).toLocaleString();
+    when = new Date(lastAt).toLocaleString();
   } catch {
     return t('scheduledTasks.never');
   }

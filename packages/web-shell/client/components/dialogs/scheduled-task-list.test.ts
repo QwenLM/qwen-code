@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { describe, expect, it } from 'vitest';
 import type { DaemonScheduledTask } from '../../daemon/workspace/types';
 import { needsTaskAttention } from './scheduled-task-attention';
@@ -176,5 +182,25 @@ describe('scheduled task list', () => {
     expect(view({ sort: 'recent' }).visible).toEqual([second, task, third]);
     expect(view({ sort: 'name' }).visible).toEqual([second, third, task]);
     expect(view({ sort: 'attention' }).visible).toEqual([second, task, third]);
+  });
+  it('ranks recorded run history over seeded lastFiredAt anchors when sorting recent', () => {
+    const real = {
+      ...task,
+      id: 'real',
+      lastFiredAt: 5_000,
+      runs: [{ at: 2_000 }, { at: 9_000 }, { at: 1_000 }],
+    };
+    const anchored = {
+      ...task,
+      id: 'anchored',
+      lastFiredAt: 9_000_000,
+      runs: [],
+    };
+    const visible = selectScheduledTasks(
+      [anchored, real],
+      { ...initialFilters, sort: 'recent' },
+      new Map(),
+    ).visible;
+    expect(visible.map((item) => item.id)).toEqual(['real', 'anchored']);
   });
 });

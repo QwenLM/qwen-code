@@ -110,8 +110,17 @@ it('distinguishes failure from fallback even alongside a gate notice and routes 
   );
   expect(within(rows[0]).queryByRole('button')).toBeNull();
   expect(rows[1].textContent).toContain('Fell back to the task session');
-  fireEvent.click(within(rows[1]).getByRole('button'));
-  fireEvent.click(within(rows[2]).getByRole('button'));
+  const runButtons = rows
+    .slice(1)
+    .map((row) => within(row).getByRole('button'));
+  expect(runButtons[0].getAttribute('aria-label')).toContain(
+    new Date(2000).toLocaleString(),
+  );
+  expect(runButtons[1].getAttribute('aria-label')).toContain(
+    new Date(1000).toLocaleString(),
+  );
+  fireEvent.click(runButtons[0]);
+  fireEvent.click(runButtons[1]);
   expect(open.mock.calls).toEqual([
     ['owner', '/other'],
     ['child', '/other'],

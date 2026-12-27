@@ -2367,7 +2367,7 @@ export const ZH: Messages = {
         'scheduledTasks.list.feature': '特性',
         'scheduledTasks.list.gate': '闸门',
         'scheduledTasks.list.webhook': 'Webhook',
-        'scheduledTasks.list.watch': 'PR 监看',
+        'scheduledTasks.list.watch': 'PR 监视',
         'scheduledTasks.list.created': '最新创建',
         'scheduledTasks.list.next': '下次触发',
         'scheduledTasks.list.recent': '最近触发',
@@ -2377,7 +2377,7 @@ export const ZH: Messages = {
         'scheduledTasks.noTrigger': '暂无触发记录',
         'scheduledTasks.dispatchFailed': '派发失败 · 无会话',
         'scheduledTasks.fallback': '已回退到任务会话',
-        'scheduledTasks.quiet': '闸门静默 · 未发送提示词',
+        'scheduledTasks.quiet': '闸门安静 · 未发送提示词',
         'scheduledTasks.delivered': '闸门已投递',
         'scheduledTasks.runDiag.withheld': '已跳过。请检查任务前置条件。',
         'scheduledTasks.runDiag.gateFailed':
@@ -2387,6 +2387,8 @@ export const ZH: Messages = {
         'scheduledTasks.runKind.catchUp': '补跑',
         'scheduledTasks.runKind.manual': '手动',
         'scheduledTasks.runKind.withheld': '已跳过',
+        'scheduledTasks.runKind.gateFailed': '闸门失败',
+        'scheduledTasks.runKind.gateBlocked': '闸门被阻止',
         'scheduledTasks.runKind.sessionDispatchFailed':
           '新建会话失败，未派发。请检查模型和分组后重试。',
         'scheduledTasks.runKind.sessionDispatchFallback':
@@ -2675,8 +2677,6 @@ export const ZH: Messages = {
   'scheduledTasks.gate.lastBlocked': '被阻止',
   'scheduledTasks.gate.status': (v) =>
     `安静 ×${v?.quiet ?? 0} · 上次投递 ${v?.delivered ?? '从未'} · 失败 ${v?.failures ?? 0} 次`,
-  'scheduledTasks.runKind.gateFailed': '闸门失败',
-  'scheduledTasks.runKind.gateBlocked': '闸门被阻止',
   'turnOutputs.filesEdited': (v) => `已编辑 ${v?.count ?? 0} 个文件`,
   'turnOutputs.imagePreview': '图片预览',
   'turnOutputs.viewChanges': '查看更改',

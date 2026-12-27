@@ -10,7 +10,7 @@ The card hides the absolute time behind hover. The editor omits daily frequency,
 
 - In `ScheduledTasksDialog.tsx`, show the existing browser-local formatting of non-null `nextRunAt` alongside the ticking countdown. This is an instant, not the timezone used to evaluate cron.
 - After a valid `previewCron`, show theoretical triggers per 24 hours for recurring hourly (24) and minute (1440 divided by the builder interval) schedules only. Mention Gate when available; it can filter delivery, not change the schedule. Actual days and execution may vary.
-- In `scheduledTaskManualRun.ts`, both entry points confirm the refreshed one-shot after eligibility checks, before either dispatch path. Cancel returns without recording, enqueueing or reloading. The API cannot atomically guard against edits after the read.
+- In `scheduledTaskManualRun.ts`, both entry points confirm the refreshed one-shot after eligibility checks, before either dispatch path. Check the caller is still current/mounted before confirmation for every session mode, so an unmounted surface cannot prompt or dispatch after a pending refresh. Cancel returns without recording, enqueueing or reloading. The API cannot atomically guard against edits after the read.
 
 ## Acceptance
 

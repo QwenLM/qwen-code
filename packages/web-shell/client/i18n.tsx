@@ -2425,7 +2425,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'gate blocked — check workspace trust and command permissions.',
         'scheduledTasks.runKind.catchUp': 'Catch-up (late)',
         'scheduledTasks.runKind.manual': 'Manual',
-        'scheduledTasks.runKind.withheld': 'skipped',
+        'scheduledTasks.runKind.withheld': 'Skipped',
+        'scheduledTasks.runKind.gateFailed': 'Gate failed',
+        'scheduledTasks.runKind.gateBlocked': 'Gate blocked',
         'scheduledTasks.runKind.sessionDispatchFailed':
           'New session failed, not dispatched. Check the model and group before retrying.',
         'scheduledTasks.runKind.sessionDispatchFallback':
@@ -2728,8 +2730,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.gate.lastBlocked': 'blocked',
   'scheduledTasks.gate.status': (v) =>
     `quiet ×${v?.quiet ?? 0} · last delivered ${v?.delivered ?? 'never'} · ${v?.failures ?? 0} ${v?.failures === 1 ? 'failure' : 'failures'}`,
-  'scheduledTasks.runKind.gateFailed': 'gate failed',
-  'scheduledTasks.runKind.gateBlocked': 'gate blocked',
   'turnOutputs.filesEdited': (v) => `Edited ${v?.count ?? 0} files`,
   'turnOutputs.imagePreview': 'Image Preview',
   'turnOutputs.viewChanges': 'View changes',

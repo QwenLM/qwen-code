@@ -567,10 +567,6 @@
   background: var(--muted);
 }
 
-.cardDisabled .warning {
-  color: color-mix(in srgb, var(--destructive) 75%, var(--foreground));
-}
-
 .cardStatus {
   display: flex;
   flex-wrap: wrap;
@@ -584,12 +580,7 @@
 
 .warning {
   font-weight: 600;
-  color: var(--destructive);
-}
-
-.cardPrompt.preview {
-  -webkit-line-clamp: 1;
-  white-space: normal;
+  color: color-mix(in srgb, var(--destructive) 75%, var(--foreground));
 }
 
 .cardHeader {
@@ -712,6 +703,11 @@
   overflow: hidden;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.cardPromptPreview {
+  -webkit-line-clamp: 1;
+  white-space: normal;
 }
 
 .cardFooter {

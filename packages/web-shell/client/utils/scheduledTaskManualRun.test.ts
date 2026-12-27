@@ -676,6 +676,31 @@ describe('runScheduledTaskManually owner matching', () => {
     },
   );
 
+  it('does not confirm or dispatch a persistent one-shot once the caller is gone', async () => {
+    const task = makeTask({ sessionMode: 'persistent', recurring: false });
+    const actions = {
+      listScheduledTasks: vi.fn().mockResolvedValue([task]),
+      runScheduledTask: vi.fn().mockResolvedValue(task),
+      assertScheduledTaskOwnerSelection: vi.fn().mockResolvedValue(undefined),
+    };
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    const onRunPrompt = vi.fn();
+    const onError = vi.fn();
+
+    await runScheduledTaskManually(task, actions, onRunPrompt, (key) => key, {
+      reload: vi.fn(),
+      onError,
+      isCurrent: () => true,
+      isDirectDispatchCurrent: () => false,
+      isStale: () => false,
+    });
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(actions.runScheduledTask).not.toHaveBeenCalled();
+    expect(onRunPrompt).not.toHaveBeenCalled();
+  });
+
   it.each([
     { ownerRemainsCurrent: true, expectedRuns: 1, expectedPrompts: 1 },
     { ownerRemainsCurrent: false, expectedRuns: 0, expectedPrompts: 0 },

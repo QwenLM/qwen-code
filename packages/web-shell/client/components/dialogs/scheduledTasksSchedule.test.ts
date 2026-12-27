@@ -278,4 +278,45 @@ describe('describeLastRun', () => {
     );
     expect(label.startsWith('scheduledTasks.lastChecked(')).toBe(true);
   });
+  it('ignores a PATCH-seeded lastFiredAt anchor when runs are empty', () => {
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: createdMinute + 60_000,
+          runs: [],
+        },
+        t,
+      ),
+    ).toBe('scheduledTasks.never');
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: createdMinute + 60_000,
+          gate: './probe.sh',
+          gateStatus: {
+            lastAt: createdMinute + 60_000,
+            lastOutcome: 'quiet',
+            quietSinceDelivery: 1,
+            consecutiveFailures: 0,
+          },
+          runs: [],
+        },
+        t,
+      ).startsWith('scheduledTasks.lastChecked('),
+    ).toBe(true);
+  });
+  it('uses the newest recorded run when runs are present', () => {
+    const newest = new Date(createdMinute + 120_000).toLocaleString();
+    const label = describeLastRun(
+      {
+        createdAt: created,
+        lastFiredAt: createdMinute + 600_000,
+        runs: [{ at: createdMinute + 120_000 }, { at: createdMinute + 60_000 }],
+      },
+      t,
+    );
+    expect(label).toBe(`scheduledTasks.lastFired(when=${newest})`);
+  });
 });

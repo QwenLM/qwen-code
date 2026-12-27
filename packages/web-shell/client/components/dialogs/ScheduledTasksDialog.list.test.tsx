@@ -6,6 +6,7 @@
  */
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -23,6 +24,8 @@ const actions = vi.hoisted(() => ({
   listScheduledTasks: vi.fn(),
   updateScheduledTask: vi.fn(),
   deleteScheduledTask: vi.fn(),
+  runScheduledTask: vi.fn(),
+  assertScheduledTaskOwnerSelection: vi.fn(),
   listSessionGroups: vi.fn(),
   loadProviders: vi.fn(),
 }));
@@ -188,6 +191,42 @@ it('restores focus to the card More button after closing Edit opened from the me
   fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(document.activeElement).toBe(more));
+});
+
+it('does not prompt or run a persistent one-shot after unmounting during refresh', async () => {
+  const oneShot = task({ name: 'Once', recurring: false });
+  const pending = Promise.withResolvers<DaemonScheduledTask[]>();
+  actions.listScheduledTasks
+    .mockResolvedValueOnce([oneShot])
+    .mockReturnValueOnce(pending.promise);
+  actions.assertScheduledTaskOwnerSelection.mockResolvedValue(undefined);
+  actions.runScheduledTask.mockResolvedValue(oneShot);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const onRunPrompt = vi.fn();
+
+  const { unmount } = render(
+    <WebShellPortalRootContext.Provider value={document.body}>
+      <I18nProvider language="en">
+        <ScheduledTasksDialog
+          onRunPrompt={onRunPrompt}
+          onCreateViaChat={vi.fn()}
+          onError={vi.fn()}
+        />
+      </I18nProvider>
+    </WebShellPortalRootContext.Provider>,
+  );
+
+  await screen.findByText('Once');
+  fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+  await waitFor(() =>
+    expect(actions.listScheduledTasks).toHaveBeenCalledTimes(2),
+  );
+  unmount();
+  await act(async () => pending.resolve([oneShot]));
+
+  expect(confirm).not.toHaveBeenCalled();
+  expect(actions.runScheduledTask).not.toHaveBeenCalled();
+  expect(onRunPrompt).not.toHaveBeenCalled();
 });
 
 it('aligns attention filtering, card status, and sorted run diagnostics for out-of-order runs', async () => {

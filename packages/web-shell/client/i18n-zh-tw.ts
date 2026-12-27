@@ -2237,7 +2237,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.list.feature': '特性',
   'scheduledTasks.list.gate': '閘門',
   'scheduledTasks.list.webhook': 'Webhook',
-  'scheduledTasks.list.watch': 'PR 監看',
+  'scheduledTasks.list.watch': 'PR 監視',
   'scheduledTasks.list.created': '最新建立',
   'scheduledTasks.list.next': '下次觸發',
   'scheduledTasks.list.recent': '最近觸發',
@@ -2248,9 +2248,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.more': '更多任務操作',
   'scheduledTasks.triggered': '已觸發',
   'scheduledTasks.noTrigger': '暫無觸發記錄',
-  'scheduledTasks.dispatchFailed': '派發失敗 · 無工作階段',
-  'scheduledTasks.fallback': '已退回任務工作階段',
-  'scheduledTasks.quiet': '閘門靜默 · 未傳送提示詞',
+  'scheduledTasks.dispatchFailed': '派發失敗 · 無會話',
+  'scheduledTasks.fallback': '已回退到任務會話',
+  'scheduledTasks.quiet': '閘門安靜 · 未傳送提示詞',
   'scheduledTasks.delivered': '閘門已投遞',
   'scheduledTasks.runDiag.withheld': '已跳過。請檢查任務前置條件。',
   'scheduledTasks.runDiag.gateFailed': '閘門失敗。請檢查閘門命令及其相依項目。',
@@ -2260,7 +2260,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.advanced': '進階設定',
   'scheduledTasks.sessionModel': '沿用會話模型',
   'scheduledTasks.confirmOneShot': (v) =>
-    `立即執行「${v?.name}」？這會用掉唯一一次執行機會，工作不會再按原定時間執行。`,
+    `立即執行「${v?.name}」？這會用掉唯一一次執行機會，任務不會再按原定時間執行。`,
   'scheduledTasks.nextRunLocal': (v) =>
     `下次執行：${v?.when}（瀏覽器本機時間）`,
   'scheduledTasks.dailyTriggers': (v) =>

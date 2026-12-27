@@ -233,11 +233,10 @@ it('discards an in-flight primary picker and scopes subsequent references', asyn
   const { workspace } = await open();
   const pending = Promise.withResolvers<{ skills: unknown[] }>();
   actions.loadSkillsStatus.mockReturnValueOnce(pending.promise);
-  client.workspaceByCwd.mockReturnValue({
-    workspaceRuntimeSkills: async () => ({
-      skills: [{ name: 'secondary-skill', modelInvocable: true }],
-    }),
+  const workspaceSkills = async () => ({
+    skills: [{ name: 'secondary-skill', modelInvocable: true }],
   });
+  client.workspaceByCwd.mockReturnValue({ workspaceSkills });
   const skills = screen.getByRole('button', { name: 'Skills' });
   fireEvent.click(skills);
   fireEvent.change(workspace, { target: { value: 'b' } });
@@ -249,4 +248,39 @@ it('discards an in-flight primary picker and scopes subsequent references', asyn
   await screen.findByText('secondary-skill');
   expect(client.workspaceByCwd).toHaveBeenCalledWith('/secondary');
   expect(actions.loadSkillsStatus).toHaveBeenCalledTimes(1);
+});
+
+it('uses cached scoped skills and only enabled extensions for a secondary workspace', async () => {
+  const { workspace } = await open();
+  const workspaceSkills = vi.fn().mockResolvedValue({
+    skills: [{ name: 'cached-skill', modelInvocable: true }],
+  });
+  const workspaceExtensions = vi.fn().mockResolvedValue({
+    extensions: [
+      {
+        extensionId: 'ext-on',
+        name: 'Enabled extension',
+        version: '1.0.0',
+        effectiveActivation: 'enabled',
+      },
+      {
+        extensionId: 'ext-off',
+        name: 'Disabled extension',
+        version: '2.0.0',
+        effectiveActivation: 'disabled',
+      },
+    ],
+  });
+  client.workspaceByCwd.mockReturnValue({
+    workspaceSkills,
+    workspaceExtensions,
+  });
+  fireEvent.change(workspace, { target: { value: 'b' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Extensions' }));
+  await screen.findByText('Enabled extension');
+  expect(screen.queryByText('Disabled extension')).toBeNull();
+  expect(workspaceExtensions).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Skills' }));
+  await screen.findByText('cached-skill');
+  expect(workspaceSkills).toHaveBeenCalledOnce();
 });

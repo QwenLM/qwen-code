@@ -1,6 +1,12 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type { DaemonScheduledTask } from '../../daemon/workspace/types';
 import { parseAutofixPrTick } from '../../utils/autofixPrWatches';
-import { needsTaskAttention } from './scheduled-task-attention';
+import { latestTaskRun, needsTaskAttention } from './scheduled-task-attention';
 
 export const initialFilters = {
   search: '',
@@ -13,10 +19,10 @@ export const initialFilters = {
 };
 
 function lastFire(task: DaemonScheduledTask) {
-  const createdMinute = task.createdAt - (task.createdAt % 60_000);
-  return task.lastFiredAt !== null && task.lastFiredAt > createdMinute
-    ? task.lastFiredAt
-    : -Infinity;
+  return Math.max(
+    latestTaskRun(task.runs)?.at ?? -Infinity,
+    task.gateStatus?.lastAt ?? -Infinity,
+  );
 }
 
 export function selectScheduledTasks(

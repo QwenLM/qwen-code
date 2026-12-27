@@ -210,6 +210,16 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       );
     });
   });
+  it('restores focus to the card More button after closing the Webhook dialog', async () => {
+    renderWebhookDialog();
+    await screen.findByText('Daily PR patrol');
+    const more = screen.getByRole('button', { name: 'More task actions' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: /^webhook/i }));
+    await screen.findByText(/external webhook trigger/i);
+    fireEvent.click(screen.getByRole('button', { name: /^close$/i }));
+    await waitFor(() => expect(document.activeElement).toBe(more));
+  });
   it('configures webhook filters, reveals one-time secret on create/rotate, and inspects redacted deliveries', async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', {

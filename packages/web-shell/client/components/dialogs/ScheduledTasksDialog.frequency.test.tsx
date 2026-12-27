@@ -186,3 +186,32 @@ it('releases the session run lock after cancellation and skips confirmation for 
   expect(actions.runScheduledTask).toHaveBeenCalledOnce();
   expect(onRunPrompt).toHaveBeenCalledOnce();
 });
+
+it('skips confirmation when a stale one-shot refreshes to a recurring task', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  actions.listScheduledTasks.mockResolvedValue([task]);
+  const { result } = renderHook(() =>
+    useSessionScheduledTasks({
+      sessionId: 'session',
+      workspaceId: undefined,
+      connected: true,
+      durableEnabled: true,
+      activityKey: 'cron-create:completed',
+      onRunPrompt,
+      onError,
+      translate: getTranslator('en'),
+    }),
+  );
+  await waitFor(() => expect(result.current.tasks).toHaveLength(1));
+  const entry = result.current.tasks[0];
+  if (entry.scope !== 'durable') throw new Error('Expected durable task');
+  await act(() =>
+    result.current.runDurableTask({
+      ...entry,
+      task: { ...entry.task, recurring: false },
+    }),
+  );
+  expect(confirm).not.toHaveBeenCalled();
+  expect(actions.runScheduledTask).toHaveBeenCalledOnce();
+  expect(onRunPrompt).toHaveBeenCalledOnce();
+});
