@@ -21,6 +21,7 @@ import type {
   BackupFile,
   BackupStreamFile,
 } from '@qwen-code/serve/backup/engine.js';
+import { importManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
 
 export const restoreAdvice =
@@ -132,9 +133,15 @@ async function restoreFiles(
 
 export async function restoreBackup(
   destination: string,
-  files: AsyncIterable<BackupStreamFile> | BackupFile[],
+  files:
+    | AsyncIterable<BackupStreamFile>
+    | BackupFile[]
+    | { managed: () => AsyncIterable<BackupStreamFile> },
 ) {
   const target = path.resolve(destination);
+  // The importer checks the staging path, not the final H2 JDBC path.
+  if ('managed' in files && target.includes(';'))
+    throw new Error('Managed data directory path cannot contain ";"');
   const staging = await mkdtemp(
     path.join(path.dirname(target), '.qwen-restore-'),
   );
@@ -156,7 +163,14 @@ export async function restoreBackup(
   try {
     await mkdir(staged, { mode: 0o700 });
     checkData = await directoryGuard(staged);
-    const verified = await restoreFiles(staged, files, staged);
+    let fallback;
+    if ('managed' in files) {
+      await importManagedBackupStream(staged, files.managed());
+      fallback = () => importManagedBackupStream(target, files.managed());
+    } else {
+      const verified = await restoreFiles(staged, files, staged);
+      fallback = () => restoreFiles(target, verified, staged);
+    }
     await checkStaging();
     await checkData();
     if (publish(staged, target)) {
@@ -174,7 +188,7 @@ export async function restoreBackup(
     incomplete = true;
     const checkTarget = await directoryGuard(target);
     process.stderr.write(`Non-atomic restore in progress. ${restoreAdvice}.\n`);
-    await restoreFiles(target, verified, staged);
+    await fallback();
     await checkTarget();
     incomplete = false;
     published = true;

@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
+import { openManagedLocalState } from '@qwen-code/serve/managed-local-state.js';
 import { rebuildAutoMemoryIndexAtRoot } from '@qwen-code/qwen-code-core/memory/indexer.js';
 import { isManagedExecutionTranscriptSync } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
 import { backupCommand } from './backup.js';
@@ -103,6 +104,82 @@ it('restores the selected version without local state or credentials', async () 
   );
   expect(await fs.readdir(to)).toEqual(['QWEN.md', 'memories']);
   await expect(fs.stat(home)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('round trips only offline Managed H2 and separates restore modes', async () => {
+  await run('init', '--to', target);
+  const source = path.join(home, 'managed-local');
+  const state = await openManagedLocalState(source, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  const db = 'database/managed.mv.db';
+  const create = ['create', '--to', target, '--managed-data-dir', source];
+  try {
+    await fs.writeFile(path.join(source, db), 'database');
+    await state.markStartupReady();
+    await expect(run(...create)).rejects.toThrow('export offline Managed H2');
+    expect(await run('list', '--from', target)).toEqual([]);
+  } finally {
+    await state.release();
+  }
+  await expect(run(...create, '--include-sessions')).rejects.toThrow();
+  const stateFile = path.join(source, 'state.json');
+  const original = await fs.readFile(stateFile, 'utf8');
+  await fs.writeFile(
+    stateFile,
+    JSON.stringify({ ...JSON.parse(original), runtimeCredentialKey: 'bad' }),
+  );
+  await expect(run(...create)).rejects.toThrow('Invalid local state');
+  await fs.writeFile(stateFile, original);
+  await fs.writeFile(
+    path.join(home, 'settings.json'),
+    JSON.stringify({ context: { fileName: 'nested/context.md' } }),
+  );
+  await expect(run(...create)).rejects.toThrow('Unsupported context.fileName');
+  expect(await run('list', '--from', target)).toEqual([]);
+  await fs.unlink(path.join(home, 'settings.json'));
+  const snapshot = await run(...create);
+  expect(snapshot).toMatchObject({
+    sources: ['managed'],
+    fileCount: 4,
+    excluded: ['QWEN.md', 'AGENTS.md', 'memories', 'sessions'],
+  });
+  const restore = ['restore', snapshot.snapshotId, '--from', target];
+  const dest = path.join(root, 'restored');
+  const into = ['--managed-data-dir', dest];
+  await expect(run(...restore)).rejects.toThrow('Specify --to');
+  await expect(run(...restore, '--to', dest, ...into)).rejects.toThrow();
+  await expect(run(...restore, '--to', dest)).rejects.toThrow(
+    'verify snapshot',
+  );
+  await expect(
+    run(...restore, '--managed-data-dir', `${dest};bad`),
+  ).rejects.toThrow('cannot contain');
+  const ordinary = await run('create', '--to', target);
+  await expect(
+    run('restore', ordinary.snapshotId, '--from', target, ...into),
+  ).rejects.toThrow('managed backup source');
+  await expect(fs.stat(dest)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await run(...restore, ...into)).toEqual({
+    snapshotId: snapshot.snapshotId,
+    publication: expect.stringMatching(
+      /^(atomic-no-replace|exclusive-non-atomic)$/,
+    ),
+    fileCount: 4,
+    sources: ['managed'],
+  });
+  await expect(run(...restore, ...into)).rejects.toThrow();
+  if (process.platform !== 'win32') {
+    expect((await fs.stat(dest)).mode & 0o777).toBe(0o700);
+    const restoredState = await fs.stat(path.join(dest, 'state.json'));
+    expect(restoredState.mode & 0o777).toBe(0o600);
+  }
+  for (const name of [db, 'state.json', 'storage-meta.json']) {
+    expect(await fs.readFile(path.join(dest, name))).toEqual(
+      await fs.readFile(path.join(source, name)),
+    );
+  }
 });
 
 it('does not publish a snapshot when a source changes after the first block', async () => {

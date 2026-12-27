@@ -15,6 +15,7 @@ import {
 } from '@qwen-code/qwen-code-core/memory/paths.js';
 import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
+import { exportManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
 import {
   isGlobalContextBackupPath,
   isSessionBackupPath,
@@ -205,9 +206,20 @@ type Options = {
   keyFile: string;
 } & (
   | { action: 'init'; to: string; generateKey?: boolean }
-  | { action: 'create'; to: string; includeSessions?: boolean }
+  | {
+      action: 'create';
+      to: string;
+      includeSessions?: boolean;
+      managedDataDir?: string;
+    }
   | { action: 'list'; from: string }
-  | { action: 'restore'; from: string; to: string; id: string }
+  | {
+      action: 'restore';
+      from: string;
+      to?: string;
+      managedDataDir?: string;
+      id: string;
+    }
 );
 
 async function run(options: Options) {
@@ -237,9 +249,22 @@ async function run(options: Options) {
       path.join(sources.memoryRoot, USER_AUTO_MEMORY_DIRNAME),
     ];
     const excluded = [...protectedRoots, target];
+    const managed =
+      action === 'create' || action === 'restore'
+        ? options.managedDataDir
+        : undefined;
     if (action === 'restore') {
       step = 'validate restore destination';
-      await outsideRoots(options.to, excluded);
+      await outsideRoots(managed ?? options.to!, excluded);
+    }
+    if (managed !== undefined) {
+      step = 'validate absolute Managed data directory';
+      if (action === 'create') {
+        await outsideRoots(managed, [target]);
+        if (path.relative(await realpath(managed), managed)) throw new Error();
+      }
+      protectedRoots.push(managed);
+      excluded.push(managed);
     }
     step = 'read private 32-byte key file outside data and backup directories';
     const generate = action === 'init' && options.generateKey === true;
@@ -283,7 +308,9 @@ async function run(options: Options) {
         result = { repositoryId };
         break;
       case 'create': {
-        step = 'collect backup sources and publish snapshot';
+        step = managed
+          ? 'export offline Managed H2 and publish snapshot'
+          : 'collect backup sources and publish snapshot';
         const context = contextFileNames(settings?.merged.context?.fileName);
         if (context.dropped.length) {
           throw new Error(
@@ -292,17 +319,21 @@ async function run(options: Options) {
           );
         }
         const snapshot = await service.createStream(
-          streamBackupFiles({
-            ...sources,
-            contextFileNames: context.names,
-            includeSessions: options.includeSessions,
-          }),
+          managed
+            ? exportManagedBackupStream(managed)
+            : streamBackupFiles({
+                ...sources,
+                contextFileNames: context.names,
+                includeSessions: options.includeSessions,
+              }),
         );
         result = {
           ...snapshot,
-          excluded: snapshot.sources.includes('sessions')
-            ? ['Managed']
-            : ['Managed', 'sessions'],
+          excluded: managed
+            ? [...context.names, 'memories', 'sessions']
+            : snapshot.sources.includes('sessions')
+              ? ['Managed']
+              : ['Managed', 'sessions'],
         };
         break;
       }
@@ -316,11 +347,14 @@ async function run(options: Options) {
         let fileCount = 0;
         const restoredSources = new Set<string>();
         step = `verify snapshot sources and restore to a new directory. ${restoreAdvice}`;
-        const stream = service.restoreStream(options.id);
-        async function* ordinaryFiles() {
-          for await (const file of stream) {
+        const { id } = options;
+        async function* files() {
+          fileCount = 0;
+          restoredSources.clear();
+          for await (const file of service.restoreStream(id)) {
             const { source, path } = file;
             if (
+              !managed &&
               !(
                 (source === 'global' && isGlobalContextBackupPath(path)) ||
                 (source === 'sessions' && isSessionBackupPath(path)) ||
@@ -338,7 +372,9 @@ async function run(options: Options) {
             yield file;
           }
         }
-        const publication = await restoreBackup(options.to, ordinaryFiles());
+        const publication = managed
+          ? await restoreBackup(managed, { managed: files })
+          : await restoreBackup(options.to!, files());
         result = {
           publication,
           snapshotId: options.id,
@@ -396,13 +432,22 @@ export const backupCommand: CommandModule = {
       )
       .command(
         'create',
-        'Create an encrypted snapshot (no OSS or Managed)',
+        'Create an encrypted snapshot of ordinary data or offline Managed H2',
         (y) =>
-          common(y).option('to', location).option('include-sessions', {
-            type: 'boolean',
-            describe:
-              'Include complete transcript records, which may contain sensitive data',
-          }),
+          common(y)
+            .option('to', location)
+            .option('include-sessions', {
+              type: 'boolean',
+              describe:
+                'Include complete transcript records, which may contain sensitive data',
+            })
+            .option('managed-data-dir', {
+              type: 'string',
+              requiresArg: true,
+              describe:
+                'Back up only stopped Managed H2 from this absolute directory',
+            })
+            .conflicts('include-sessions', 'managed-data-dir'),
         (argv) => run({ ...argv, action: 'create' }),
       )
       .command(
@@ -420,8 +465,20 @@ export const backupCommand: CommandModule = {
             .option('from', location)
             .option('to', {
               type: 'string',
-              demandOption: true,
+              requiresArg: true,
               describe: 'New absolute directory for ordinary files',
+            })
+            .option('managed-data-dir', {
+              type: 'string',
+              requiresArg: true,
+              describe:
+                'Import offline Managed H2 into a new absolute directory',
+            })
+            .conflicts('to', 'managed-data-dir')
+            .check((argv) => {
+              if (!argv.to && !argv['managedDataDir'])
+                throw new Error('Specify --to or --managed-data-dir');
+              return true;
             }),
         (argv) => run({ ...argv, action: 'restore' }),
       )

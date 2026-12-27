@@ -10,6 +10,8 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { exportManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
+import { openManagedLocalState } from '@qwen-code/serve/managed-local-state.js';
 import { restoreBackup } from './backup-restore.js';
 
 vi.mock('node:child_process', async (original) => {
@@ -83,6 +85,40 @@ it.each(['chunks', 'manifest'])(
     expect(spawnSync).not.toHaveBeenCalled();
   },
 );
+
+it('rolls back a late Managed import failure during non-atomic publication', async () => {
+  const source = path.join(root, 'source');
+  const state = await openManagedLocalState(source, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  try {
+    await fs.writeFile(path.join(source, 'database/managed.mv.db'), 'db');
+    await state.markStartupReady();
+  } finally {
+    await state.release();
+  }
+  fallback();
+  let imports = 0;
+  async function* managed() {
+    imports++;
+    yield* exportManagedBackupStream(source);
+    if (imports === 2) {
+      await fs.stat(path.join(target, '.launcher.lock'));
+      throw new Error('late failure');
+    }
+  }
+  await expect(restoreBackup(target, { managed })).rejects.toThrow(
+    'late failure',
+  );
+  expect(await fs.readdir(target)).toEqual([]);
+  const staging = (await fs.readdir(root)).find((name) =>
+    name.startsWith('.qwen-restore-'),
+  );
+  expect(
+    await fs.readFile(path.join(root, staging!, 'INCOMPLETE'), 'utf8'),
+  ).toContain(JSON.stringify(target));
+});
 
 it('publishes only one complete tree under contention', async () => {
   const results = await Promise.allSettled([
