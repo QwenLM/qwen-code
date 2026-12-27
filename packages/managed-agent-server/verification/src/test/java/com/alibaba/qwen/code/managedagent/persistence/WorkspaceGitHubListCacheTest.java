@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,8 +21,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -43,6 +47,14 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
     private final WorkspaceGitHubListCache cache = new WorkspaceGitHubListCache(slots, () -> TimeUnit.SECONDS.toNanos(seconds.get()));
     private final AtomicInteger calls = new AtomicInteger();
     private final AtomicInteger checks = new AtomicInteger();
+    private final AtomicInteger liveCalls = new AtomicInteger();
+    private final AtomicLong liveSeq = new AtomicLong();
+
+    private Map<String, Object> liveResult() {
+        liveCalls.incrementAndGet();
+        return Map.of("protocolVersion", 1, "kind", "ok", "pullRequests", List.of(), "limit", 30, "truncated", false,
+                "cacheState", "live", "fetchedAt", 1000L + liveSeq.incrementAndGet());
+    }
 
     @AfterEach
     void close() {
@@ -59,7 +71,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         return cache.read(OWNER, options, "revision", "generation", () -> GIT, checks::incrementAndGet, () -> {
             calls.incrementAndGet();
             return Map.of("github", worker.get());
-        });
+        }, this::liveResult);
     }
 
     private Map<String, Object> open() {
@@ -129,7 +141,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
             replacement.put("repositoryId", "new-id");
             var other = new Owner("tenant", "other", OWNER.workspace());
             assertThat(cache.read(other, OPEN, "revision", "generation", () -> GIT, checks::incrementAndGet,
-                    () -> Map.of("github", replacement))).doesNotContainKey("entryId");
+                    () -> Map.of("github", replacement), this::liveResult)).doesNotContainKey("entryId");
             release.countDown();
             assertThatThrownBy(old::get).hasCauseInstanceOf(ManagedAgentException.class);
             assertThat(read(OPEN, () -> replacement)).containsEntry("cacheState", "live").doesNotContainKey("entryId");
@@ -203,7 +215,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                         seen.countDown();
                         await(finish);
                         return Map.of("github", github("PUBLIC"));
-                    }));
+                    }, this::liveResult));
             await(seen);
             assertThat(read(MANUAL, () -> github("PRIVATE"))).doesNotContainKey("entryId");
             finish.countDown();
@@ -214,7 +226,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
 
     private Map<String, Object> other(ListOptions options, Map<String, Object> result) {
         return cache.read(new Owner("tenant", "other", OWNER.workspace()), options, "revision", "generation",
-                () -> GIT, checks::incrementAndGet, () -> Map.of("github", result));
+                () -> GIT, checks::incrementAndGet, () -> Map.of("github", result), this::liveResult);
     }
 
     @Test
@@ -332,7 +344,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                             started.countDown();
                             await(release);
                             return Map.of("github", github("PUBLIC"));
-                        }));
+                        }, this::liveResult));
                 await(started);
                 assertThatThrownBy(() -> other(MANUAL, error)).isInstanceOf(ManagedAgentException.class);
                 release.countDown();
@@ -401,7 +413,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                 started.countDown();
                 await(release);
                 return Map.of("github", github("PUBLIC"));
-            }));
+            }, this::liveResult));
             await(started);
             var follower = new java.util.concurrent.FutureTask<>(this::open);
             awaitWaiting(Thread.ofVirtual().start(follower));
@@ -433,7 +445,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                             checks.incrementAndGet();
                             threads.add(Thread.currentThread());
                             joining.countDown();
-                        }, () -> { throw new AssertionError(); });
+                        }, () -> { throw new AssertionError(); }, this::liveResult);
                 var second = pool.submit(follower::get);
                 var third = pool.submit(follower::get);
                 await(joining);
@@ -448,12 +460,16 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                     assertThat(checks.get()).isEqualTo(6);
                 } else {
                     assertThat(result).doesNotContainKeys("entryId", "remainingMs");
-                    assertThatThrownBy(second::get).hasCauseInstanceOf(ManagedAgentException.class);
-                    assertThatThrownBy(third::get).hasCauseInstanceOf(ManagedAgentException.class);
+                    var r2 = second.get();
+                    var r3 = third.get();
+                    assertThat(r2).containsEntry("cacheState", "live").doesNotContainKeys("entryId", "remainingMs");
+                    assertThat(r3).containsEntry("cacheState", "live").doesNotContainKeys("entryId", "remainingMs");
+                    assertThat(r2.get("fetchedAt")).isNotEqualTo(r3.get("fetchedAt"));
                 }
             }
             assertThat(open()).containsEntry("cacheState", "live");
             assertThat(calls.get()).isEqualTo(4);
+            assertThat(liveCalls.get()).isEqualTo(4);
         }
     }
 
@@ -466,7 +482,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
             }
             var owner = new Owner("tenant", "actor-" + i, OWNER.workspace());
             cache.read(owner, OPEN, "revision", "generation", () -> GIT, checks::incrementAndGet,
-                    () -> Map.of("github", github("PUBLIC")));
+                    () -> Map.of("github", github("PUBLIC")), this::liveResult);
         }
         slots.acquireUninterruptibly(2);
         try {
@@ -477,7 +493,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
             slots.release(2);
         }
         assertThat(cache.read(new Owner("tenant", "actor-0", OWNER.workspace()), OPEN, "revision", "generation",
-                () -> GIT, checks::incrementAndGet, () -> Map.of("github", github("PUBLIC"))))
+                () -> GIT, checks::incrementAndGet, () -> Map.of("github", github("PUBLIC")), this::liveResult))
                 .containsEntry("cacheState", "live");
     }
 
@@ -571,5 +587,355 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         assertThatThrownBy(() -> files.list("tenant", "actor", selection, OPEN, true, 30, credential, live))
                 .isInstanceOf(RuntimeBrokerException.class);
         assertThat(liveCalls.get()).isZero();
+    }
+    private static Map<String, Object> listRow(int number) {
+        var row = new HashMap<String, Object>();
+        row.put("number", number);
+        row.put("title", "title-" + number);
+        row.put("author", "author");
+        row.put("headRefName", "branch");
+        row.put("url", "https://github.com/owner/repo/pull/" + number);
+        row.put("state", "open");
+        row.put("checks", "passing");
+        row.put("updatedAt", 1700000000000L);
+        row.put("reviewDecision", null);
+        row.put("headSha", "a".repeat(40));
+        return row;
+    }
+
+    private static int joinedFollowers(Object listCache) {
+        synchronized (listCache) {
+            var flights = (Map<?, ?>) ReflectionTestUtils.getField(listCache, "flights");
+            int sum = 0;
+            for (Object flight : flights.values()) {
+                sum += (Integer) ReflectionTestUtils.getField(flight, "followers");
+            }
+            return sum;
+        }
+    }
+
+    private static int globalFollowers(Object listCache) {
+        synchronized (listCache) {
+            return (Integer) ReflectionTestUtils.getField(listCache, "followers");
+        }
+    }
+
+    private static void waitUntil(java.util.function.IntSupplier value, int expected) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (value.getAsInt() != expected && System.nanoTime() < end) {
+            Thread.sleep(10);
+        }
+        assertThat(value.getAsInt()).isEqualTo(expected);
+    }
+
+    @Test
+    void perFlightFollowerCapRejectsNinthFollowerWithoutEvictingEntry() throws Exception {
+        var releaseA = new CountDownLatch(1);
+        var startedA = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                var leaderA = pool.submit(() -> read(OPEN, () -> {
+                    startedA.countDown();
+                    await(releaseA);
+                    return github("PUBLIC");
+                }));
+                assertThat(startedA.await(5, TimeUnit.SECONDS)).isTrue();
+                var followersA = new ArrayList<Future<Map<String, Object>>>();
+                for (int i = 1; i <= 8; i++) {
+                    followersA.add(pool.submit(() -> cache.read(OWNER, OPEN, "revision", "generation",
+                            () -> GIT, () -> {}, () -> { throw new AssertionError("follower fetch"); },
+                            this::liveResult)));
+                    waitUntil(() -> joinedFollowers(cache), i);
+                }
+                assertThatThrownBy(() -> cache.read(OWNER, OPEN, "revision", "generation",
+                        () -> GIT, () -> {}, () -> { throw new AssertionError("ninth fetch"); }, this::liveResult))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                            assertThat(error.getStatus()).isEqualTo(503);
+                            assertThat(error.getCode()).isEqualTo("workspace_files_busy");
+                        });
+                assertThat(calls.get()).isOne();
+                releaseA.countDown();
+                String leaderId = (String) leaderA.get(5, TimeUnit.SECONDS).get("entryId");
+                for (var f : followersA) {
+                    assertThat(f.get(5, TimeUnit.SECONDS)).containsEntry("entryId", leaderId);
+                }
+                assertThat(calls.get()).isOne();
+                assertThat(open()).containsEntry("entryId", leaderId).containsEntry("cacheState", "fresh");
+                assertThat(calls.get()).isOne();
+            } finally {
+                releaseA.countDown();
+            }
+        }
+    }
+
+    @Test
+    void globalFollowerCounterCapRejectsJoinBelowPerFlightCap() throws Exception {
+        var release = new CountDownLatch(1);
+        var started = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                var leader = pool.submit(() -> read(OPEN, () -> {
+                    started.countDown();
+                    await(release);
+                    return github("PUBLIC");
+                }));
+                assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+                // Pin the global follower counter at its cap while this flight has zero followers (< 8 per-flight cap).
+                ReflectionTestUtils.setField(cache, "followers", 32);
+                var attempt = new FutureTask<>(() -> cache.read(OWNER, OPEN, "revision", "generation",
+                        () -> GIT, () -> {}, () -> { throw new AssertionError("33rd fetch"); }, this::liveResult));
+                Thread.ofVirtual().start(attempt);
+                try {
+                    assertThatThrownBy(() -> attempt.get(2, TimeUnit.SECONDS))
+                            .cause().isInstanceOfSatisfying(ManagedAgentException.class,
+                                    error -> assertThat(error.getCode()).isEqualTo("workspace_files_busy"));
+                } finally {
+                    ReflectionTestUtils.setField(cache, "followers", 0);
+                }
+                assertThat(calls.get()).isOne();
+                release.countDown();
+                assertThat(leader.get(5, TimeUnit.SECONDS)).containsKey("entryId");
+            } finally {
+                ReflectionTestUtils.setField(cache, "followers", 0);
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
+    void automaticRevalidationPermitAllowsOnlyOneConcurrentRefresh() throws Exception {
+        var ownerA = OWNER;
+        var ownerB = new Owner("tenant", "actor-b", OWNER.workspace());
+        var entryA = (String) cache.read(ownerA, OPEN, "revision", "generation", () -> GIT, checks::incrementAndGet,
+                () -> Map.of("github", github("PUBLIC")), this::liveResult).get("entryId");
+        var entryB = (String) cache.read(ownerB, OPEN, "revision", "generation", () -> GIT, checks::incrementAndGet,
+                () -> Map.of("github", github("PUBLIC")), this::liveResult).get("entryId");
+        seconds.set(60);
+
+        var fetchAStarted = new CountDownLatch(1);
+        var releaseFetchA = new CountDownLatch(1);
+        var aFetches = new AtomicInteger();
+        var bFetches = new AtomicInteger();
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                var autoA = new ListOptions(true, false, entryA);
+                var first = pool.submit(() -> cache.read(ownerA, autoA, "revision", "generation",
+                        () -> GIT, checks::incrementAndGet, () -> {
+                            aFetches.incrementAndGet();
+                            fetchAStarted.countDown();
+                            await(releaseFetchA);
+                            return Map.of("github", github("PUBLIC"));
+                        }, this::liveResult));
+                assertThat(fetchAStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+                var autoB = new ListOptions(true, false, entryB);
+                assertThatThrownBy(() -> cache.read(ownerB, autoB, "revision", "generation",
+                        () -> GIT, checks::incrementAndGet, () -> {
+                            bFetches.incrementAndGet();
+                            return Map.of("github", github("PUBLIC"));
+                        }, this::liveResult)).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                            assertThat(error.getStatus()).isEqualTo(503);
+                            assertThat(error.getCode()).isEqualTo("workspace_files_busy");
+                        });
+                assertThat(bFetches.get()).isZero();
+                releaseFetchA.countDown();
+                assertThat(first.get(5, TimeUnit.SECONDS).get("entryId")).isNotEqualTo(entryA);
+
+                // B's cached entry survived the rejected automatic refresh.
+                var cachedB = cache.read(ownerB, OPEN, "revision", "generation", () -> GIT, checks::incrementAndGet,
+                        () -> Map.of("github", github("PUBLIC")), this::liveResult);
+                assertThat(cachedB).containsEntry("entryId", entryB).containsEntry("cacheState", "stale");
+                assertThat(bFetches.get()).isZero();
+                assertThat(aFetches.get()).isEqualTo(1);
+            } finally {
+                releaseFetchA.countDown();
+            }
+        }
+    }
+
+    @Test
+    void storeProbeQueueSaturationReturnsBusyWithoutLiveFallbackAndKeepsEntry() throws Exception {
+        var local = mock(LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
+        var blockProbes = new AtomicBoolean();
+        var probes = new AtomicInteger();
+        var verifiedCalls = new AtomicInteger();
+        var storeLiveCalls = new AtomicInteger();
+        var firstProbeStarted = new CountDownLatch(1);
+        var releaseProbe = new CountDownLatch(1);
+        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> request = call.getArgument(2);
+            Map<?, ?> github = (Map<?, ?>) request.get("github");
+            if ("listIdentity".equals(github.get("operation"))) {
+                probes.incrementAndGet();
+                if (blockProbes.get()) {
+                    firstProbeStarted.countDown();
+                    await(releaseProbe);
+                }
+                return Map.of("github", Map.of("protocolVersion", 1, "kind", "ok", "key", GIT));
+            }
+            verifiedCalls.incrementAndGet();
+            return Map.of("github", github("PUBLIC"));
+        });
+        var selection = new WorkspaceSelection(workspace, ".");
+        Supplier<WorkspaceToken> credential = () -> new WorkspaceToken("test", "one");
+        Supplier<Map<String, Object>> live = () -> {
+            storeLiveCalls.incrementAndGet();
+            return Map.of("protocolVersion", 1, "kind", "not_a_repo");
+        };
+        var seed = files.list("tenant", "actor", selection, OPEN, true, 30, credential, live);
+        String seedId = (String) seed.get("entryId");
+        assertThat(verifiedCalls.get()).isOne();
+        probes.set(0);
+
+        Object listsObj = ReflectionTestUtils.getField(files, "lists");
+        var queue = (Semaphore) ReflectionTestUtils.getField(listsObj, "queue");
+        blockProbes.set(true);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                var running = new ArrayList<Future<Map<String, Object>>>();
+                for (int i = 0; i < 9; i++) {
+                    running.add(pool.submit(() -> files.list("tenant", "actor", selection, OPEN, true, 30, credential,
+                            live)));
+                }
+                assertThat(firstProbeStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                waitUntil(queue::availablePermits, 0);
+                assertThat(probes.get()).isOne();
+                assertThatThrownBy(() -> files.list("tenant", "actor", selection, OPEN, true, 30, credential, live))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                            assertThat(error.getStatus()).isEqualTo(503);
+                            assertThat(error.getCode()).isEqualTo("workspace_files_busy");
+                        });
+                assertThat(storeLiveCalls.get()).isZero();
+                assertThat(verifiedCalls.get()).isOne();
+                releaseProbe.countDown();
+                for (var task : running) {
+                    assertThat(task.get(5, TimeUnit.SECONDS)).containsEntry("entryId", seedId);
+                }
+                assertThat(storeLiveCalls.get()).isZero();
+                assertThat(verifiedCalls.get()).isOne();
+                assertThat(probes.get()).isEqualTo(9);
+            } finally {
+                releaseProbe.countDown();
+            }
+        }
+    }
+
+    @Test
+    void interruptedInitialProbeFailureNeverFallsBackToLive() {
+        var local = mock(LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
+        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+            Thread.currentThread().interrupt();
+            return Map.of("github", Map.of("protocolVersion", 1, "kind", "error"));
+        });
+        var storeLiveCalls = new AtomicInteger();
+        Supplier<Map<String, Object>> live = () -> {
+            storeLiveCalls.incrementAndGet();
+            return Map.of("protocolVersion", 1, "kind", "not_a_repo");
+        };
+        var selection = new WorkspaceSelection(workspace, ".");
+        Supplier<WorkspaceToken> credential = () -> new WorkspaceToken("test", "one");
+        assertThatThrownBy(() -> files.list("tenant", "actor", selection, OPEN, true, 30, credential, live))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThat(storeLiveCalls.get()).isZero();
+    }
+
+    @Test
+    void gitIdentityKeyChangeEvictsPreviousEntryAndNeverServesItsEntryId() {
+        var local = mock(LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
+        var gitKey = new AtomicReference<>(GIT);
+        var verifiedCalls = new AtomicInteger();
+        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> request = call.getArgument(2);
+            Map<?, ?> github = (Map<?, ?>) request.get("github");
+            if ("listIdentity".equals(github.get("operation"))) {
+                return Map.of("github", Map.of("protocolVersion", 1, "kind", "ok", "key", gitKey.get()));
+            }
+            verifiedCalls.incrementAndGet();
+            var body = new HashMap<String, Object>(github("PUBLIC"));
+            body.put("gitIdentity", gitKey.get());
+            return Map.of("github", body);
+        });
+        var selection = new WorkspaceSelection(workspace, ".");
+        Supplier<WorkspaceToken> credential = () -> new WorkspaceToken("test", "one");
+        Supplier<Map<String, Object>> live = () -> {
+            throw new AssertionError("unexpected live fallback");
+        };
+        var first = files.list("tenant", "actor", selection, OPEN, true, 30, credential, live);
+        assertThat(files.list("tenant", "actor", selection, OPEN, true, 30, credential, live))
+                .containsEntry("entryId", first.get("entryId")).containsEntry("cacheState", "fresh");
+        assertThat(verifiedCalls.get()).isOne();
+
+        gitKey.set("b".repeat(64));
+        var otherRepo = files.list("tenant", "actor", selection, OPEN, true, 30, credential, live);
+        assertThat(otherRepo.get("entryId")).isNotEqualTo(first.get("entryId"));
+        assertThat(verifiedCalls.get()).isEqualTo(2);
+
+        gitKey.set(GIT);
+        var backToFirst = files.list("tenant", "actor", selection, OPEN, true, 30, credential, live);
+        assertThat(backToFirst.get("entryId")).isNotEqualTo(first.get("entryId"))
+                .isNotEqualTo(otherRepo.get("entryId"));
+        assertThat(verifiedCalls.get()).isEqualTo(3);
+    }
+
+    @Test
+    void concurrentStoreReadersOfPrivateRepoBothSucceedWithoutSharingPrivateRows() throws Exception {
+        var local = mock(LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
+        var verifiedCalls = new AtomicInteger();
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> request = call.getArgument(2);
+            Map<?, ?> github = (Map<?, ?>) request.get("github");
+            if ("listIdentity".equals(github.get("operation"))) {
+                return Map.of("github", Map.of("protocolVersion", 1, "kind", "ok", "key", GIT));
+            }
+            verifiedCalls.incrementAndGet();
+            started.countDown();
+            await(release);
+            var body = new HashMap<String, Object>(github("PRIVATE"));
+            body.put("pullRequests", List.of(listRow(7)));
+            return Map.of("github", body);
+        });
+        var liveCallsLocal = new AtomicInteger();
+        Supplier<Map<String, Object>> live = () -> {
+            int n = liveCallsLocal.incrementAndGet();
+            return Map.of("protocolVersion", 1, "kind", "ok", "pullRequests", List.of(listRow(100 + n)),
+                    "limit", 30, "truncated", false);
+        };
+        var selection = new WorkspaceSelection(workspace, ".");
+        Supplier<WorkspaceToken> credential = () -> new WorkspaceToken("test", "one");
+        Object listsObj = ReflectionTestUtils.getField(files, "lists");
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                var first = pool.submit(() -> files.list("tenant", "actor", selection, OPEN, true, 30, credential, live));
+                assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+                var second = pool.submit(() -> files.list("tenant", "actor", selection, OPEN, true, 30, credential, live));
+                waitUntil(() -> joinedFollowers(listsObj), 1);
+                release.countDown();
+
+                Map<String, Object> r1 = first.get(5, TimeUnit.SECONDS);
+                Map<String, Object> r2 = second.get(5, TimeUnit.SECONDS);
+                assertThat(r1).containsEntry("kind", "ok").containsEntry("cacheState", "live").doesNotContainKey("entryId");
+                assertThat(r2).containsEntry("kind", "ok").containsEntry("cacheState", "live").doesNotContainKey("entryId");
+                var rows1 = (List<?>) r1.get("pullRequests");
+                var rows2 = (List<?>) r2.get("pullRequests");
+                assertThat(rows1).hasSize(1);
+                assertThat(rows2).hasSize(1);
+                assertThat(((Map<?, ?>) rows1.get(0)).get("number")).isEqualTo(7);
+                assertThat(((Map<?, ?>) rows2.get(0)).get("number")).isEqualTo(101);
+                assertThat(verifiedCalls.get()).isOne();
+                assertThat(liveCallsLocal.get()).isEqualTo(1);
+            } finally {
+                release.countDown();
+            }
+        }
     }
 }

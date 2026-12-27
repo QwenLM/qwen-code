@@ -99,7 +99,8 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
     }
 
     Map<String, Object> read(Owner owner, ListOptions options, String revision, String generation,
-            Supplier<String> local, Runnable verify, Supplier<Map<String, Object>> fetch) {
+            Supplier<String> local, Runnable verify, Supplier<Map<String, Object>> fetch,
+            Supplier<Map<String, Object>> live) {
         String git;
         try {
             git = identity(local);
@@ -139,7 +140,13 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
             Entry entry = flight.task.get();
             if (!leader) {
                 if (entry == null || !entry.result().reusable()) {
-                    throw busy();
+                    // Non-reusable rows belong only to the initiator; each waiter runs its own live read.
+                    Map<String, Object> uncached = live.get();
+                    if (!git.equals(identity(local))) {
+                        throw unavailable();
+                    }
+                    verify.run();
+                    return uncached;
                 }
                 try {
                     if (!git.equals(identity(local))) {

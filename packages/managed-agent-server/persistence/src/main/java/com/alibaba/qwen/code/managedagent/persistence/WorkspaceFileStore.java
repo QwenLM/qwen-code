@@ -407,11 +407,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             }
             var root = guard.fileRoot(before.binding());
             var probed = new AtomicBoolean();
-            Supplier<String> local = () -> {
-                String git = previewIdentity(root, before);
-                probed.set(true);
-                return git;
-            };
+            Supplier<String> local = () -> listIdentityKey(root, before, probed);
             Runnable verify = () -> {
                 requirePreviewScope(tenant, actor, locator, before, root);
                 if (!credential.equals(credentials.get())) {
@@ -420,11 +416,12 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             };
             try {
                 return lists.read(owner, options, before.revision(), credential.generation(), local, verify,
-                        () -> localGitHub(root, before.binding(), null, Map.of("protocolVersion", 1, "operation", "listVerified",
-                                "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com"))));
+                        () -> localGitHub(root, before.binding(), null, Map.of("protocolVersion", 1, "operation", "listVerified", "auth",
+                                Map.of("mode", "token", "token", credential.token(), "host", "github.com"))), () -> GitHubListResult.live(live.get(), limit));
             } catch (RuntimeException failure) {
-                // Local identity probing is best-effort: non-git or non-GitHub directories keep live semantics.
-                if (!probed.get() && !Thread.currentThread().isInterrupted()) {
+                // Only an executed probe failure falls back; probe-lane saturation or cancellation fails fast.
+                boolean busyLane = failure instanceof ManagedAgentException e && "workspace_files_busy".equals(e.getCode());
+                if (!probed.get() && !busyLane && !Thread.currentThread().isInterrupted()) {
                     return GitHubListResult.live(live.get(), limit);
                 }
                 throw failure;
@@ -468,13 +465,11 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         } finally {
             githubReads.release();
         }
-        if ((result.size() != 1 && !(result.size() == 2 && result.get("qwenVersion") instanceof String))
-                || !(result.get("github") instanceof Map<?, ?> contents)
+        if ((result.size() != 1 && !(result.size() == 2 && result.get("qwenVersion") instanceof String)) || !(result.get("github") instanceof Map<?, ?> contents)
                 || !(contents.get("gitIdentity") instanceof String observed) || !observed.matches("[0-9a-f]{64}")) {
             throw unavailable();
         }
-        if (!key.equals(observed) || !key.equals(previewIdentity(root, before))
-                || !credential.equals(credentials.get())) {
+        if (!key.equals(observed) || !key.equals(previewIdentity(root, before)) || !credential.equals(credentials.get())) {
             throw changed();
         }
         requirePreviewScope(tenant, actor, locator, before, root);
@@ -507,14 +502,24 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             throw unavailable();
         } catch (RuntimeBrokerException failure) {
             // listIdentity reserves the retryable 503 for two different keys in a single probe.
-            if (failure.getStatusCode() == 503 && failure.isRetryable()
-                    && "workspace_github_unavailable".equals(failure.getCode())) {
+            if (failure.getStatusCode() == 503 && failure.isRetryable() && "workspace_github_unavailable".equals(failure.getCode())) {
                 throw changed();
             }
             throw failure;
         } finally {
             previewProbes.release();
         }
+    }
+
+    private String listIdentityKey(Map<String, String> root, Scope scope, AtomicBoolean probed) {
+        var result = localGitHub(root, scope.binding(), null, Map.of("protocolVersion", 1, "operation", "listIdentity"));
+        if (result.size() == 1 && result.get("github") instanceof Map<?, ?> i && i.size() == 3
+                && Integer.valueOf(1).equals(i.get("protocolVersion")) && "ok".equals(i.get("kind"))
+                && i.get("key") instanceof String key && key.matches("[0-9a-f]{64}")) {
+            probed.set(true);
+            return key;
+        }
+        throw changed();
     }
 
     private void acquireGitHubRead() {
