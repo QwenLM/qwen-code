@@ -4485,6 +4485,30 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'goals.notYetEvaluated': 'not yet evaluated',
   'goals.openSessionHint': "Open this goal's session",
   'goals.viewAll': 'View all goals',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'goals.filterAll': 'All',
+        'goals.filterActive': 'In progress',
+        'goals.attention': 'Needs attention',
+        'goals.search': 'Search goals or sessions',
+        'goals.allWorkspaces': 'All workspaces',
+        'goals.sort': 'Sort goals',
+        'goals.newest': 'Newest first',
+        'goals.budgetSort': 'Highest budget usage',
+        'goals.reset': 'Reset filters',
+        'goals.noMatches': 'No goals match these filters.',
+        'goals.confirmClear':
+          'Clear this goal? This stops autonomous continuation and keeps the conversation.',
+        'goals.confirmRenew':
+          'Resuming authorizes another budget window for autonomous execution.',
+        'goals.renew': 'Authorize and resume',
+        'goals.details': 'Goal details',
+        'goals.blockedHint':
+          'Open the session to resolve the blocker before resuming.',
+        'goals.limitedHint': 'Check the session for the cause before retrying.',
+        'goals.error.goalChanged': 'The goal changed. Review it and try again.',
+      }),
   'goals.budget.turns': 'Turns',
   'goals.budget.tokens': 'Tokens',
   'goals.budget.time': 'Active time',
