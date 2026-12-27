@@ -35,12 +35,23 @@ export interface MaterializeExternalWorkspaceInput {
   readonly requestId: string;
 }
 
+export interface UpdateExternalStorageCapabilitiesInput {
+  readonly tenantId: string;
+  readonly providerId: string;
+  readonly tenantWorkspaceId: string;
+  readonly foregroundShellSupported: boolean;
+  readonly requestId: string;
+}
+
 export interface JavaWorkspaceRegistrationClient {
   registerExternalStorage(
     input: RegisterExternalStorageInput,
   ): Promise<Record<string, unknown>>;
   materializeExternalWorkspace(
     input: MaterializeExternalWorkspaceInput,
+  ): Promise<Record<string, unknown>>;
+  updateExternalStorageCapabilities?(
+    input: UpdateExternalStorageCapabilitiesInput,
   ): Promise<Record<string, unknown>>;
 }
 
@@ -129,6 +140,23 @@ export class HttpJavaWorkspaceClient
       input.tenantId,
       body,
       'java_workspace_materialization_failed',
+    );
+  }
+
+  async updateExternalStorageCapabilities(
+    input: UpdateExternalStorageCapabilitiesInput,
+  ): Promise<Record<string, unknown>> {
+    const body = {
+      providerId: input.providerId,
+      tenantWorkspaceId: input.tenantWorkspaceId,
+      foregroundShellSupported: input.foregroundShellSupported,
+      requestId: input.requestId,
+    };
+    return this.#postJson(
+      '/internal/managed-workspaces/v1/storage:update-capabilities',
+      input.tenantId,
+      body,
+      'java_storage_capability_update_failed',
     );
   }
 
