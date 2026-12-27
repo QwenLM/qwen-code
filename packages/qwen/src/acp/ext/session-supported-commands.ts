@@ -32,10 +32,19 @@ export interface SessionSkillInfo {
   readonly description?: string;
 }
 
+export interface SessionSavedWorkflowEntry {
+  readonly name: string;
+  readonly source: 'project' | 'user' | 'extension';
+}
+
 export interface SessionSupportedCommandsHost {
   isLive(sessionId: string): boolean;
   getCachedCommands(sessionId: string): readonly AvailableCommand[] | undefined;
   getSkills(sessionId: string): readonly SessionSkillInfo[];
+  getWorkflowCatalog?(sessionId: string): Promise<{
+    workflowsEnabled: boolean;
+    savedWorkflows: readonly SessionSavedWorkflowEntry[];
+  }>;
 }
 
 export async function handleSessionSupportedCommands(
@@ -59,13 +68,16 @@ export async function handleSessionSupportedCommands(
   const availableCommands = cached
     ? [...cached]
     : buildFallbackCommands(skills);
+  const workflowCatalog = host.getWorkflowCatalog
+    ? await host.getWorkflowCatalog(sessionId)
+    : { workflowsEnabled: false, savedWorkflows: [] };
 
   return {
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     availableCommands,
     availableSkills: skills.map((skill) => skill.name),
-    workflowsEnabled: false,
+    workflowsEnabled: workflowCatalog.workflowsEnabled,
     workflowToolFeatures: {
       sourceRef: false,
       agentStepId: false,
@@ -75,7 +87,7 @@ export async function handleSessionSupportedCommands(
       nameOnly: false,
       retryHistorical: false,
     },
-    savedWorkflows: [],
+    savedWorkflows: [...workflowCatalog.savedWorkflows],
   };
 }
 

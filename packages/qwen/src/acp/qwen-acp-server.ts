@@ -58,7 +58,15 @@ import {
   createSessionDataHandlers,
   SessionRuntimeStatsTracker,
 } from './ext/session-data.js';
+import {
+  handleSessionSavedWorkflow,
+  listSessionSavedWorkflows,
+} from './ext/session-saved-workflow.js';
 import { handleSessionSupportedCommands } from './ext/session-supported-commands.js';
+import {
+  createSessionTaskController,
+  type SessionTaskController,
+} from './ext/session-tasks.js';
 import {
   handleSessionTitle,
   type SessionTitleSource,
@@ -145,6 +153,7 @@ export class QwenAcpServer extends AcpServer {
   >();
   private readonly mcpDiscovery = createWorkspaceMcpDiscoveryTracker();
   private readonly runtimeMcp: RuntimeMcpController;
+  private readonly sessionTasks: SessionTaskController;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
   private readonly onSessionTitleChanged: (payload: {
     sessionId: string;
@@ -282,6 +291,50 @@ export class QwenAcpServer extends AcpServer {
       this.options.parentCapability !== undefined
         ? isLegacyFolderTrusted(workspaceDir)
         : true;
+    const getSessionWorkspaceCwd = (sessionId: string) => {
+      const config = this.manager.get?.(sessionId)?.requireConfig?.();
+      return (
+        config?.getWorkingDir?.() ??
+        config?.getTargetDir?.() ??
+        getPrimaryDirectory()
+      );
+    };
+    const getSessionProjectRoot = (sessionId: string) => {
+      const config = this.manager.get?.(sessionId)?.requireConfig?.();
+      return (
+        config?.getSessionArtifactProjectRoot?.() ??
+        getSessionWorkspaceCwd(sessionId)
+      );
+    };
+    const savedWorkflowHost = {
+      isLive: (sessionId: string) => this.manager.isLive(sessionId),
+      getWorkspaceCwd: getSessionWorkspaceCwd,
+      getProjectRoot: getSessionProjectRoot,
+      isTrusted: isWorkspaceTrusted,
+      getWorkflowConfig: (sessionId: string) =>
+        this.manager.get?.(sessionId)?.requireConfig?.(),
+    };
+    this.sessionTasks = createSessionTaskController({
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getTaskRegistry: (sessionId) =>
+        this.manager.get?.(sessionId)?.taskRegistry,
+      getCronManager: (sessionId) =>
+        this.manager.get?.(sessionId)?.requireConfig?.()?.getCronManager?.(),
+      getWorkspaceCwd: getSessionWorkspaceCwd,
+      getProjectRoot: getSessionProjectRoot,
+      getLiveTranscriptPath: (sessionId) =>
+        this.manager
+          .get?.(sessionId)
+          ?.requireConfig?.()
+          ?.getActiveSessionTranscriptPath?.(),
+      isTrusted: isWorkspaceTrusted,
+      stopTask: (sessionId, taskId) =>
+        this.manager.stopTask(
+          this.getCallContext(sessionId),
+          sessionId,
+          taskId,
+        ),
+    });
     const languageHandlers = createLanguageHandlers({
       isLive: (sessionId) => this.manager.isLive(sessionId),
       getPrimaryDirectory,
@@ -477,8 +530,15 @@ export class QwenAcpServer extends AcpServer {
                   name: skill.name,
                   description: skill.description,
                 })),
+            getWorkflowCatalog: (sessionId) =>
+              listSessionSavedWorkflows(sessionId, savedWorkflowHost),
           }),
       ],
+      [
+        SERVE_STATUS_EXT_METHODS.sessionSavedWorkflow,
+        (request) => handleSessionSavedWorkflow(request, savedWorkflowHost),
+      ],
+      ...this.sessionTasks.handlers(),
       [
         SERVE_CONTROL_EXT_METHODS.sessionTurnStatus,
         (request) =>
@@ -1243,6 +1303,7 @@ export class QwenAcpServer extends AcpServer {
     this.executingPromptIds.delete(key);
     this.turnLedger.clearSession(key);
     this.sessionStats.clearSession(key);
+    this.sessionTasks.cleanupSession(key);
     this.runtimeMcp.cleanupSession(key);
     this.options.updateMeta?.clearSession(key);
   }
