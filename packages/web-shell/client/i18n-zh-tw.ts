@@ -4194,6 +4194,26 @@ export const ZH_TW: Record<string, MessageValue> = {
   'goal.tokensOfBudget': (v) =>
     `已用 ${v?.used ?? 0} / ${v?.budget ?? 0} tokens`,
   'goals.title': '目標',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'goals.filterAll': '全部',
+        'goals.filterActive': '進行中',
+        'goals.attention': '需要處理',
+        'goals.search': '搜尋目標或工作階段',
+        'goals.allWorkspaces': '所有工作區',
+        'goals.sort': '目標排序',
+        'goals.newest': '最新建立優先',
+        'goals.budgetSort': '預算用量佔比最高優先',
+        'goals.reset': '重設篩選條件',
+        'goals.noMatches': '沒有符合篩選條件的目標。',
+        'goals.confirmClear': '確定清除此目標？將停止自主執行，保留對話紀錄。',
+        'goals.confirmRenew': '繼續時將重新授權一個自主執行的預算額度。',
+        'goals.renew': '授權並繼續',
+        'goals.details': '目標詳情',
+        'goals.blockedHint': '請開啟工作階段排除阻礙，再繼續執行。',
+        'goals.limitedHint': '請先在工作階段中查看受限原因，再決定是否重試。',
+      }),
   'goals.subtitle':
     '目標會讓所在會話持續工作，直到條件滿足。這裡只列出當前已載入的會話——目標只在會話執行時才會推進。',
   'goals.loading': '正在載入目標…',

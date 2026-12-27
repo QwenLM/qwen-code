@@ -39,7 +39,7 @@ interface MockGoal {
       checkpointStalls?: number;
       lastCheckpointFailure?: string;
       lastReason?: string;
-      limitKind?: 'evidence_catalog' | 'checkpoint_request';
+      limitKind?: 'evidence_catalog' | 'checkpoint_request' | 'turn_budget';
     };
   };
 }
@@ -673,6 +673,52 @@ describe('GoalsDialog', () => {
   const resumeButton = () =>
     document.querySelector('[aria-label="Resume goal"]');
 
+  it('requires a fresh confirmation after the budget revision changes', async () => {
+    const goal = stopped({
+      limitKind: 'turn_budget',
+      turnCount: 20,
+      turnBudget: 20,
+    });
+    await mount([goal]);
+    click(findButton('Authorize and resume'));
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(actions.controlGoal).not.toHaveBeenCalled();
+    actions.listGoals.mockResolvedValue({
+      goals: [stopped({ ...goal.snapshot.goal, revision: 2 })],
+      droppedCount: 0,
+    });
+    click(findButton('Refresh'));
+    await flush();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    click(findButton('Authorize and resume'));
+    click(document.querySelector('[data-slot="alert-dialog-action"]'));
+    await flush();
+    expect(actions.controlGoal).toHaveBeenCalledWith('sess-1', {
+      action: 'resume',
+      expectedGoalId: 'goal-1',
+      expectedRevision: 2,
+    });
+  });
+
+  it('warns at 80% and escalates at 95%', async () => {
+    await mount([
+      withSpend({
+        turnCount: 16,
+        turnBudget: 20,
+        tokensUsed: 95,
+        tokenBudget: 100,
+      }),
+    ]);
+    expect(
+      document.querySelector('[data-testid="goal-budget-turns"]')?.parentElement
+        ?.dataset.usage,
+    ).toBe('warning');
+    expect(
+      document.querySelector('[data-testid="goal-budget-tokens"]')
+        ?.parentElement?.dataset.usage,
+    ).toBe('critical');
+  });
+
   it('offers resume for an ordinary usage-limited stop', async () => {
     // Reverse control for the two tests below: operational stops carry prose
     // in `lastReason` too and the reducer resumes them, so the evidence gate
@@ -838,6 +884,7 @@ describe('GoalsDialog', () => {
     );
 
     click(document.querySelector('button[aria-label="Clear goal"]'));
+    click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
     expect(
       document.querySelector<HTMLButtonElement>(
@@ -897,6 +944,7 @@ describe('GoalsDialog', () => {
     );
 
     click(document.querySelector('button[aria-label="Clear goal"]'));
+    click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
     expect(
       document.querySelector<HTMLButtonElement>(
@@ -965,8 +1013,8 @@ describe('GoalsDialog', () => {
       'usage_limited',
       'complete',
     ] as const;
-    const tones = ['running', 'attention', 'attention', 'attention', 'done'];
-    // Distinct descending setAt values keep the merged list in this order.
+    const tones = ['attention', 'attention', 'running', 'attention', 'done'];
+    // Blocked and limited goals precede the other goals, then newest first.
     await mount(
       statuses.map((status, index) => {
         const goal = baseGoal({
@@ -990,11 +1038,12 @@ describe('GoalsDialog', () => {
     });
   });
 
-  it('clears a goal immediately and reloads the list', async () => {
+  it('clears a goal after confirmation and reloads the list', async () => {
     await mount([baseGoal()]);
     actions.listGoals.mockResolvedValue({ goals: [], droppedCount: 0 });
 
     click(document.querySelector('button[aria-label="Clear goal"]'));
+    click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
 
     expect(window.confirm).not.toHaveBeenCalled();
@@ -1006,14 +1055,13 @@ describe('GoalsDialog', () => {
     expect(document.body.textContent).toContain('No active goals');
   });
 
-  it('does not require confirmation to clear', async () => {
-    vi.mocked(window.confirm).mockReturnValue(false);
+  it('does not clear when confirmation is cancelled', async () => {
     await mount([baseGoal()]);
-
     click(document.querySelector('button[aria-label="Clear goal"]'));
+    click(findButton('Cancel'));
     await flush();
-
-    expect(actions.controlGoal).toHaveBeenCalled();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(actions.controlGoal).not.toHaveBeenCalled();
   });
 
   it('surfaces a clear failure through onError', async () => {
@@ -1022,6 +1070,7 @@ describe('GoalsDialog', () => {
     actions.controlGoal.mockRejectedValue(new Error('session is gone'));
 
     click(document.querySelector('button[aria-label="Clear goal"]'));
+    click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
 
     expect(onError).toHaveBeenCalled();
@@ -1064,6 +1113,7 @@ describe('GoalsDialog', () => {
     expect(clearButton()?.disabled).toBe(false);
 
     click(clearButton());
+    click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
 
     expect(actions.controlGoal).toHaveBeenCalledTimes(1);
@@ -1112,7 +1162,9 @@ describe('GoalsDialog', () => {
       );
 
     click(clear(0));
+    click(document.querySelector('[data-slot="alert-dialog-action"]'));
     click(clear(1));
+    click(document.querySelector('[data-slot="alert-dialog-action"]'));
     await flush();
     expect(actions.controlGoal).toHaveBeenCalledTimes(2);
     expect(clear(0)?.disabled).toBe(true);
@@ -1604,13 +1656,20 @@ describe('GoalsDialog multi-workspace', () => {
       workspaces: [primaryWs, secondaryWs],
       listGoalsByWorkspace: {
         '': {
-          goals: [baseGoal({ sessionId: 'p1', condition: 'primary goal' })],
+          goals: [
+            baseGoal({
+              sessionId: 'p1',
+              condition: 'primary goal',
+              setAt: 2000,
+            }),
+          ],
           droppedCount: 0,
         },
         'ws-2': {
           goals: [
             baseGoal({
               sessionId: 's1',
+              setAt: 1000,
               condition: 'secondary goal',
               displayName: 'sec-session',
             }),

@@ -8,12 +8,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildGoalControlRequest } from '../../utils/goalControlRequest';
 import { canResumeGoal } from '../../utils/goalGate';
 import {
+  GoalActionConfirm,
+  needsGoalAuthorization,
+} from '../GoalActionConfirm';
+import { useGoalFilters } from './GoalFilters';
+import {
   useWorkspaceActions,
   type DaemonGoal,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import {
   ArrowUpRight,
+  Ellipsis,
   MessageSquareText,
   Pause,
   Pencil,
@@ -45,6 +51,45 @@ import styles from './GoalsDialog.module.css';
 const RELOAD_INTERVAL_MS = 10_000;
 /** The elapsed-time column ticks independently of the refetch. */
 const TICK_INTERVAL_MS = 1000;
+
+function GoalObjective({ text }: { text: string }) {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || expanded) return;
+    const measure = () => setClipped(node.scrollHeight > node.clientHeight);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [expanded, text]);
+  return (
+    <div>
+      <div
+        ref={ref}
+        className={styles.cardTitle}
+        data-expanded={expanded}
+        title={text}
+      >
+        {text}
+      </div>
+      {clipped && (
+        <button
+          type="button"
+          className={styles.iconAction}
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {t(expanded ? 'common.collapse' : 'common.expand')}
+        </button>
+      )}
+    </div>
+  );
+}
 
 interface GoalBudgetBar {
   key: 'turns' | 'tokens' | 'time';
@@ -154,6 +199,32 @@ export function GoalsDialog({
     : undefined;
 
   const [goals, setGoals] = useState<DaemonGoal[] | null>(null);
+  const { filters, visibleGoals } = useGoalFilters(
+    goals ?? [],
+    workspaceDisplayLabel,
+  );
+  const [confirm, setConfirm] = useState<{
+    item: DaemonGoal;
+    action: 'clear' | 'resume';
+  } | null>(null);
+  const pending = confirm?.item.snapshot.goal;
+  const current =
+    confirm &&
+    goals?.find(
+      (item) =>
+        item.sessionId === confirm.item.sessionId &&
+        item.workspaceCwd === confirm.item.workspaceCwd,
+    )?.snapshot.goal;
+  const stale =
+    pending &&
+    (!current ||
+      current.goalId !== pending.goalId ||
+      current.revision !== pending.revision ||
+      current.status !== pending.status ||
+      current.limitKind !== pending.limitKind);
+  useEffect(() => {
+    if (stale) setConfirm(null);
+  }, [stale]);
   /** Sessions the daemon could not probe; their goals are missing from `goals`. */
   const [droppedCount, setDroppedCount] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -623,7 +694,25 @@ export function GoalsDialog({
         </div>
       )}
 
+      {confirm && pending && !stale && (
+        <GoalActionConfirm
+          goal={pending}
+          action={confirm.action}
+          onClose={() => setConfirm(null)}
+          onConfirm={() => {
+            setConfirm(null);
+            void control(confirm.item, confirm.action);
+          }}
+        />
+      )}
+      {goals && goals.length > 0 && filters}
+      {goals && goals.length > 0 && visibleGoals.length === 0 && (
+        <div role="status" className={styles.empty}>
+          {t('goals.noMatches')}
+        </div>
+      )}
       {goals !== null &&
+        droppedCount === 0 &&
         goals.length === 0 &&
         !loadError &&
         !showSkippedNotice && (
@@ -634,7 +723,7 @@ export function GoalsDialog({
           implicit role under `display: flex` in Safari. Without them a screen
           reader cannot announce "list, N items" or navigate goal by goal. */}
       <div className={styles.list} role="list">
-        {(goals ?? []).map((item) => {
+        {visibleGoals.map((item) => {
           const goal = item.snapshot.goal;
           if (!goal) return null;
           const busy = busySessionIds.has(item.sessionId);
@@ -646,6 +735,15 @@ export function GoalsDialog({
           const canPause = goal.status === 'active';
           // Shared with `GoalStatusStrip` so the two gates cannot drift apart.
           const canResume = canResumeGoal(goal);
+          const renew = needsGoalAuthorization(goal);
+          const resumeLabel = t(renew ? 'goals.renew' : 'goal.resume');
+          const hint = renew
+            ? 'goals.confirmRenew'
+            : goal.status === 'blocked'
+              ? 'goals.blockedHint'
+              : goal.status === 'usage_limited'
+                ? 'goals.limitedHint'
+                : null;
           const tokenLabel = getGoalTokenLabel(goal, t);
           const activeTimeMs = getGoalActiveTimeMs(item.snapshot, now);
           const tone = goalStatusTone(goal.status);
@@ -696,15 +794,26 @@ export function GoalsDialog({
           const hasBudgetBar = (key: GoalBudgetBar['key']) =>
             budgets.some((budget) => budget.key === key);
           return (
-            <div key={item.sessionId} className={styles.card} role="listitem">
+            <div
+              key={JSON.stringify([
+                item.workspaceCwd,
+                item.sessionId,
+                goal.goalId,
+              ])}
+              className={styles.card}
+              role="listitem"
+            >
               <div className={styles.cardHeader}>
                 <span
-                  className={`${styles.statusDot} ${item.snapshot.activity !== 'idle' ? styles.statusDotRunning : ''}`}
-                  aria-hidden="true"
-                />
-                <div className={styles.cardTitle} title={goal.objective}>
-                  {goal.objective}
-                </div>
+                  className={styles.statusPill}
+                  data-status={tone}
+                  data-testid="goal-status"
+                >
+                  {t(`goal.status.${goal.status}`)}
+                </span>
+                <span className={styles.meta} data-testid="goal-activity">
+                  {t(`goal.activity.${item.snapshot.activity}`)}
+                </span>
                 <div className={styles.cardMenu}>
                   {/* The transcript IS the goal's history, so opening the
                       session is the primary way to inspect a goal — give it
@@ -722,18 +831,6 @@ export function GoalsDialog({
                   >
                     <MessageSquareText size={15} aria-hidden="true" />
                   </button>
-                  {canEdit && (
-                    <button
-                      type="button"
-                      className={styles.iconAction}
-                      onClick={() => openEdit(item)}
-                      disabled={busy}
-                      title={t('goal.edit')}
-                      aria-label={t('goal.edit')}
-                    >
-                      <Pencil size={15} aria-hidden="true" />
-                    </button>
-                  )}
                   {canPause && (
                     <button
                       type="button"
@@ -750,27 +847,68 @@ export function GoalsDialog({
                     <button
                       type="button"
                       className={styles.iconAction}
-                      onClick={() => void control(item, 'resume')}
+                      onClick={() =>
+                        renew
+                          ? setConfirm({ item, action: 'resume' })
+                          : void control(item, 'resume')
+                      }
                       disabled={busy}
-                      title={t('goal.resume')}
-                      aria-label={t('goal.resume')}
+                      title={resumeLabel}
+                      aria-label={resumeLabel}
                     >
                       <Play size={15} aria-hidden="true" />
+                      {renew && resumeLabel}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className={styles.iconAction}
-                    onClick={() => void control(item, 'clear')}
-                    disabled={busy}
-                    title={t('goals.clear')}
-                    aria-label={t('goals.clear')}
+                  <details
+                    className={styles.more}
+                    onBlur={(event) => {
+                      if (!event.currentTarget.contains(event.relatedTarget))
+                        event.currentTarget.open = false;
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape' && event.currentTarget.open) {
+                        event.stopPropagation();
+                        event.currentTarget.open = false;
+                        event.currentTarget.querySelector('summary')?.focus();
+                      }
+                    }}
                   >
-                    <Trash2 size={15} aria-hidden="true" />
-                  </button>
+                    <summary
+                      className={styles.iconAction}
+                      aria-label={t('sidebar.moreActions')}
+                    >
+                      <Ellipsis size={16} aria-hidden="true" />
+                    </summary>
+                    <div className={styles.secondaryActions}>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          className={styles.iconAction}
+                          onClick={() => openEdit(item)}
+                          disabled={busy}
+                          aria-label={t('goal.edit')}
+                        >
+                          <Pencil size={15} aria-hidden="true" />
+                          {t('goal.edit')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={styles.iconAction}
+                        onClick={() => setConfirm({ item, action: 'clear' })}
+                        disabled={busy}
+                        aria-label={t('goals.clear')}
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                        {t('goals.clear')}
+                      </button>
+                    </div>
+                  </details>
                 </div>
               </div>
-
+              <GoalObjective text={goal.objective} />
+              {hint && <div className={styles.hint}>{t(hint)}</div>}
               {goal.lastReason && (
                 <div className={styles.cardReason}>
                   <span className={styles.reasonLabel}>
@@ -792,7 +930,17 @@ export function GoalsDialog({
                     const labelId = `${item.sessionId}-budget-${budget.key}-label`;
                     const valueId = `${item.sessionId}-budget-${budget.key}-value`;
                     return (
-                      <div key={budget.key} className={styles.budgetRow}>
+                      <div
+                        key={budget.key}
+                        className={styles.budgetRow}
+                        data-usage={
+                          budget.ratio >= 0.95
+                            ? 'critical'
+                            : budget.ratio >= 0.8
+                              ? 'warning'
+                              : undefined
+                        }
+                      >
                         <span className={styles.budgetLabel} id={labelId}>
                           {budget.label}
                         </span>
@@ -829,16 +977,6 @@ export function GoalsDialog({
                     />
                   </span>
                 )}
-                <span
-                  className={styles.statusPill}
-                  data-status={tone}
-                  data-testid="goal-status"
-                >
-                  {t(`goal.status.${goal.status}`)}
-                </span>
-                <span className={styles.meta} data-testid="goal-activity">
-                  {t(`goal.activity.${item.snapshot.activity}`)}
-                </span>
                 {/* An armed budget's figures live in its progress row above;
                     repeating them here would state the same fact twice. */}
                 {!hasBudgetBar('turns') && (

@@ -4356,6 +4356,28 @@ ${v.url}`
   'goals.notYetEvaluated': '未評価',
   'goals.openSessionHint': 'この目標のセッションを開く',
   'goals.viewAll': 'すべての目標を表示',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'goals.filterAll': 'すべて',
+        'goals.filterActive': '進行中',
+        'goals.attention': '要対応',
+        'goals.search': '目標またはセッションを検索',
+        'goals.allWorkspaces': 'すべてのワークスペース',
+        'goals.sort': '目標の並べ替え',
+        'goals.newest': '新しい順',
+        'goals.budgetSort': '予算使用率が高い順',
+        'goals.reset': '絞り込みをリセット',
+        'goals.noMatches': '条件に一致する目標はありません。',
+        'goals.confirmClear':
+          '目標をクリアしますか？自律的な続行を停止し、会話は保持します。',
+        'goals.confirmRenew': '再開すると、自律実行の予算枠を再度承認します。',
+        'goals.renew': '承認して再開',
+        'goals.details': '目標の詳細',
+        'goals.blockedHint':
+          'セッションを開いて問題を解決してから再開してください。',
+        'goals.limitedHint': '再試行の前にセッションで原因を確認してください。',
+      }),
   'goals.budget.turns': 'ターン数',
   'goals.budget.tokens': 'トークン',
   'goals.budget.time': 'アクティブ時間',

@@ -1,6 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { GoalSnapshotV2, GoalStatus } from '@qwen-code/sdk/daemon';
-import { GitBranch, Pause, Pencil, Play, Target, Trash2 } from 'lucide-react';
+import {
+  ChevronDown,
+  GitBranch,
+  Pause,
+  Pencil,
+  Play,
+  Target,
+  Trash2,
+} from 'lucide-react';
+import { GoalActionConfirm, needsGoalAuthorization } from './GoalActionConfirm';
 import { useI18n } from '../i18n';
 import { formatRuntime } from '../utils/formatRuntime';
 import { formatContextTokens } from '../utils/formatTokenCount';
@@ -111,7 +120,15 @@ export function getGoalTurnBudgetLabel(
   });
 }
 
-export function GoalStatusStrip({
+export function GoalStatusStrip(props: GoalStatusStripProps) {
+  const goal = props.snapshot.goal;
+  return hasVisibleGoal(goal) ? (
+    <VisibleGoalStrip key={goal.goalId} {...props} goal={goal} />
+  ) : null;
+}
+
+function VisibleGoalStrip({
+  goal,
   snapshot,
   busy = false,
   onEdit,
@@ -120,18 +137,25 @@ export function GoalStatusStrip({
   onClear,
   onOpenGoals,
   onOpenStages,
-}: GoalStatusStripProps) {
+}: GoalStatusStripProps & { goal: NonNullable<GoalSnapshotV2['goal']> }) {
   const { t } = useI18n();
-  const goal = snapshot.goal;
+  const detailsId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const [pending, setPending] = useState<{
+    action: 'clear' | 'resume';
+    revision: number;
+  } | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    if (goal?.status !== 'active') return;
+    if (!expanded || goal.status !== 'active') return;
+    setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), TICK_INTERVAL_MS);
     return () => window.clearInterval(id);
-  }, [goal?.status]);
+  }, [expanded, goal.status]);
 
-  if (!hasVisibleGoal(goal)) return null;
+  const renew = needsGoalAuthorization(goal);
+  const resumeLabel = t(renew ? 'goals.renew' : 'goal.resume');
 
   const canPause = goal.status === 'active';
   const canResume = canResumeGoal(goal);
@@ -144,47 +168,25 @@ export function GoalStatusStrip({
       data-testid="goal-status-strip"
       data-web-shell-goal-status=""
     >
-      <Target className={styles.target} size={17} aria-hidden="true" />
-      <div className={styles.summary}>
+      <button
+        type="button"
+        className={styles.summary}
+        aria-expanded={expanded}
+        aria-controls={detailsId}
+        title={t('goals.details')}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <ChevronDown className={styles.target} size={17} aria-hidden="true" />
         <span
           className={styles.status}
           data-status={goalStatusTone(goal.status)}
         >
           {t(`goal.status.${goal.status}`)}
         </span>
-        <span className={styles.activity}>
-          {t(`goal.activity.${snapshot.activity}`)}
-        </span>
         <span className={styles.objective} title={goal.objective}>
           {goal.objective}
         </span>
-        <span className={styles.separator} aria-hidden="true">
-          ·
-        </span>
-        <span className={styles.elapsed} data-testid="goal-active-elapsed">
-          {getGoalActiveTimeLabel(goal, getGoalActiveTimeMs(snapshot, now), t)}
-        </span>
-        {turnLabel ? (
-          <>
-            <span className={styles.separator} aria-hidden="true">
-              ·
-            </span>
-            <span className={styles.elapsed} data-testid="goal-active-turns">
-              {turnLabel}
-            </span>
-          </>
-        ) : null}
-        {tokenLabel ? (
-          <>
-            <span className={styles.separator} aria-hidden="true">
-              ·
-            </span>
-            <span className={styles.elapsed} data-testid="goal-active-tokens">
-              {tokenLabel}
-            </span>
-          </>
-        ) : null}
-      </div>
+      </button>
       <div className={styles.actions}>
         {onOpenStages && (
           <button
@@ -210,16 +212,6 @@ export function GoalStatusStrip({
             <Target size={16} aria-hidden="true" />
           </button>
         )}
-        <button
-          type="button"
-          className={styles.action}
-          onClick={onEdit}
-          disabled={busy}
-          title={t('goal.edit')}
-          aria-label={t('goal.edit')}
-        >
-          <Pencil size={16} aria-hidden="true" />
-        </button>
         {canPause && (
           <button
             type="button"
@@ -236,18 +228,59 @@ export function GoalStatusStrip({
           <button
             type="button"
             className={styles.action}
-            onClick={onResume}
+            onClick={
+              renew
+                ? () =>
+                    setPending({ action: 'resume', revision: goal.revision })
+                : onResume
+            }
             disabled={busy}
-            title={t('goal.resume')}
-            aria-label={t('goal.resume')}
+            title={resumeLabel}
+            aria-label={resumeLabel}
           >
             <Play size={16} aria-hidden="true" />
           </button>
         )}
+      </div>
+      <div id={detailsId} className={styles.details} hidden={!expanded}>
+        <div className={styles.text}>
+          {goal.objective}
+          {!canPause && goal.lastReason && (
+            <div className={styles.reason}>{goal.lastReason}</div>
+          )}
+        </div>
+        <div className={styles.activity}>
+          <span>{t(`goal.activity.${snapshot.activity}`)}</span>
+          <span data-testid="goal-active-elapsed">
+            {getGoalActiveTimeLabel(
+              goal,
+              getGoalActiveTimeMs(snapshot, now),
+              t,
+            )}
+          </span>
+          {turnLabel && (
+            <span data-testid="goal-active-turns">{turnLabel}</span>
+          )}
+          {tokenLabel && (
+            <span data-testid="goal-active-tokens">{tokenLabel}</span>
+          )}
+        </div>
         <button
           type="button"
           className={styles.action}
-          onClick={onClear}
+          onClick={onEdit}
+          disabled={busy}
+          title={t('goal.edit')}
+          aria-label={t('goal.edit')}
+        >
+          <Pencil size={16} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className={styles.action}
+          onClick={() =>
+            setPending({ action: 'clear', revision: goal.revision })
+          }
           disabled={busy}
           title={t('goals.clear')}
           aria-label={t('goals.clear')}
@@ -255,6 +288,17 @@ export function GoalStatusStrip({
           <Trash2 size={16} aria-hidden="true" />
         </button>
       </div>
+      {!busy &&
+        pending &&
+        pending.revision === goal.revision &&
+        (pending.action === 'clear' || renew) && (
+          <GoalActionConfirm
+            goal={goal}
+            action={pending.action}
+            onConfirm={pending.action === 'clear' ? onClear : onResume}
+            onClose={() => setPending(null)}
+          />
+        )}
     </div>
   );
 }

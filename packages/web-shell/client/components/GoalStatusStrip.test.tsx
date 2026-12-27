@@ -83,8 +83,50 @@ describe('GoalStatusStrip', () => {
     expect(strip?.hasAttribute('data-web-shell-goal-status')).toBe(true);
   });
 
+  function click(selector: string) {
+    act(() => document.querySelector<HTMLButtonElement>(selector)!.click());
+  }
+
+  it('reveals the stop reason and usage, resetting disclosure for another goal', () => {
+    const handlers = render('blocked', { lastReason: 'Needs input' });
+    const toggle = container.querySelector('button[aria-expanded]')!;
+    const details = document.getElementById(
+      toggle.getAttribute('aria-controls')!,
+    )!;
+    expect(details.hidden).toBe(true);
+    click('button[aria-expanded="false"]');
+    expect(details.hidden).toBe(false);
+    expect(details.textContent).toContain('Needs input');
+    expect(details.textContent).toContain('4s');
+    click('[aria-label="Resume goal"]');
+    expect(handlers.onResume).toHaveBeenCalledOnce();
+    render('active', { goalId: 'another' });
+    expect(
+      container.querySelector('button[aria-expanded="false"]'),
+    ).not.toBeNull();
+  });
+
+  it.each(['token_budget', 'time_budget', 'turn_budget'] as const)(
+    'confirms %s renewal and discards a stale confirmation',
+    (limitKind) => {
+      const first = render('usage_limited', { limitKind });
+      click('[aria-label="Authorize and resume"]');
+      expect(
+        document.querySelector('[role="alertdialog"]')?.textContent,
+      ).toContain('ship every surface');
+      expect(first.onResume).not.toHaveBeenCalled();
+      const next = render('usage_limited', { limitKind, revision: 3 });
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+      click('[aria-label="Authorize and resume"]');
+      click('[data-slot="alert-dialog-action"]');
+      expect(next.onResume).toHaveBeenCalledOnce();
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    },
+  );
+
   it('shows pause for an active Goal and wires actions', () => {
     const handlers = render('active');
+    click('button[aria-expanded="false"]');
     expect(container.textContent).toContain('In progress');
     expect(container.textContent).toContain('ship every surface');
 
@@ -102,6 +144,10 @@ describe('GoalStatusStrip', () => {
 
     expect(handlers.onEdit).toHaveBeenCalledOnce();
     expect(handlers.onPause).toHaveBeenCalledOnce();
+    click('[data-slot="alert-dialog-cancel"]');
+    expect(handlers.onClear).not.toHaveBeenCalled();
+    click('[aria-label="Clear goal"]');
+    click('[data-slot="alert-dialog-action"]');
     expect(handlers.onClear).toHaveBeenCalledOnce();
     expect(container.querySelector('[aria-label="Resume goal"]')).toBeNull();
   });
