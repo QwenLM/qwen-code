@@ -23,6 +23,7 @@ import {
 } from '../workspace-route-runtime.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { resolveFileScope } from './workspace-file-scope.js';
+import { readWorkspaceDirectories } from './workspace-directories.js';
 
 /**
  * Hard cap on entries returned from `GET /list`. The boundary probes
@@ -185,13 +186,81 @@ function routeName(req: Request, legacyRoute: string): string {
   return `${context.routePrefix}${legacyRoute.slice('GET '.length)}`;
 }
 
+/**
+ * Extra roots admitted for one read request, so `workspaceRelative`
+ * can tell a configured-directory path from a true escape. Keyed by
+ * request; entries die with it.
+ */
+const extraRootsByRequest = new WeakMap<Request, readonly string[]>();
+
+function hintMayEscapePrimary(hint: string, primary: string): boolean {
+  if (!path.isAbsolute(hint)) return hint.split(/[\\/]/).includes('..');
+  const rel = path.relative(primary, hint);
+  return (
+    rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)
+  );
+}
+
 function getFsFactory(
   req: Request,
   res: Response,
+  hint?: string,
 ): WorkspaceFileSystemFactory | null {
   const context = getWorkspaceRouteContext(req);
-  if (context)
-    return context.fileScope?.factory ?? context.runtime.routeFileSystemFactory;
+  if (context) {
+    const base =
+      context.fileScope?.factory ?? context.runtime.routeFileSystemFactory;
+    const { runtime } = context;
+    // Read routes also serve the workspace's configured extra
+    // directories (`context.includeDirectories`), matching agent
+    // tools. Only for a trusted, non-SSH workspace, only when the
+    // requested path could actually leave the primary root (so
+    // ordinary relative reads never pay a settings read), and never
+    // inside a worktree file scope, whose isolation stays intact.
+    // Write routes keep the primary-only factory.
+    if (
+      !hint ||
+      !runtime.trusted ||
+      runtime.routeFileSystemFactory.sshWorkspace ||
+      !hintMayEscapePrimary(hint, runtime.workspaceCwd)
+    ) {
+      return base;
+    }
+    if (context.fileScope) {
+      let primaryCwd: string;
+      try {
+        primaryCwd = canonicalizeWorkspace(runtime.workspaceCwd);
+      } catch {
+        return base;
+      }
+      if (context.fileScope.cwd !== primaryCwd) return base;
+    }
+    let extra: string[];
+    try {
+      extra = readWorkspaceDirectories(
+        runtime.workspaceCwd,
+        runtime.env.effectiveEnv ?? {},
+        runtime.trusted,
+      );
+    } catch (err) {
+      writeStderrLine(
+        `qwen serve: could not read extra workspace directories for ${runtime.workspaceCwd}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return base;
+    }
+    if (extra.length === 0) return base;
+    const widened = context.fileScope
+      ? runtime.routeFileSystemFactory.forFileScope?.(
+          context.fileScope.cwd,
+          extra,
+        )
+      : runtime.routeFileSystemFactory.forAdditionalRoots?.(extra);
+    if (!widened || widened === base) return base;
+    extraRootsByRequest.set(req, extra);
+    return widened;
+  }
   const factory = (req.app.locals as { fsFactory?: WorkspaceFileSystemFactory })
     .fsFactory;
   if (!factory) {
@@ -223,12 +292,12 @@ async function handleGetFile(
   deps: RegisterDeps,
 ): Promise<void> {
   const ROUTE = routeName(req, 'GET /file');
-  const factory = getFsFactory(req, res);
-  if (!factory) return;
   const clientId = deps.parseClientId(req, res);
   if (clientId === null) return;
   const queryPath = requireStringQuery(res, req.query['path'], 'path', ROUTE);
   if (queryPath === null) return;
+  const factory = getFsFactory(req, res, queryPath);
+  if (!factory) return;
   const maxBytes = parseIntInRange(req.query['maxBytes'], 1, 256 * 1024);
   if (maxBytes === null) {
     applyReadHeaders(res);
@@ -316,12 +385,12 @@ async function handleGetFileBytes(
   deps: RegisterDeps,
 ): Promise<void> {
   const ROUTE = routeName(req, 'GET /file/bytes');
-  const factory = getFsFactory(req, res);
-  if (!factory) return;
   const clientId = deps.parseClientId(req, res);
   if (clientId === null) return;
   const queryPath = requireStringQuery(res, req.query['path'], 'path', ROUTE);
   if (queryPath === null) return;
+  const factory = getFsFactory(req, res, queryPath);
+  if (!factory) return;
   const offset = parseIntInRange(
     req.query['offset'],
     0,
@@ -378,12 +447,12 @@ async function handleGetStat(
   deps: RegisterDeps,
 ): Promise<void> {
   const ROUTE = routeName(req, 'GET /stat');
-  const factory = getFsFactory(req, res);
-  if (!factory) return;
   const clientId = deps.parseClientId(req, res);
   if (clientId === null) return;
   const queryPath = requireStringQuery(res, req.query['path'], 'path', ROUTE);
   if (queryPath === null) return;
+  const factory = getFsFactory(req, res, queryPath);
+  if (!factory) return;
   const fs = factory.forRequest({
     originatorClientId: clientId ?? undefined,
     route: ROUTE,
@@ -410,12 +479,12 @@ async function handleGetList(
   deps: RegisterDeps,
 ): Promise<void> {
   const ROUTE = routeName(req, 'GET /list');
-  const factory = getFsFactory(req, res);
-  if (!factory) return;
   const clientId = deps.parseClientId(req, res);
   if (clientId === null) return;
   const queryPath = requireStringQuery(res, req.query['path'], 'path', ROUTE);
   if (queryPath === null) return;
+  const factory = getFsFactory(req, res, queryPath);
+  if (!factory) return;
   const includeIgnored = parseBoolFlag(req.query['includeIgnored']);
   const fs = factory.forRequest({
     originatorClientId: clientId ?? undefined,
@@ -452,8 +521,6 @@ async function handleGetGlob(
   deps: RegisterDeps,
 ): Promise<void> {
   const ROUTE = routeName(req, 'GET /glob');
-  const factory = getFsFactory(req, res);
-  if (!factory) return;
   const clientId = deps.parseClientId(req, res);
   if (clientId === null) return;
   const pattern = requireStringQuery(
@@ -481,6 +548,8 @@ async function handleGetGlob(
   const cwdRaw = req.query['cwd'];
   const cwdString =
     typeof cwdRaw === 'string' && cwdRaw.length > 0 ? cwdRaw : undefined;
+  const factory = getFsFactory(req, res, cwdString ?? pattern);
+  if (!factory) return;
   const fs = factory.forRequest({
     originatorClientId: clientId ?? undefined,
     route: ROUTE,
@@ -536,8 +605,9 @@ async function handleGetGlob(
 /**
  * Compute the workspace-relative form of a `ResolvedPath` for the
  * response payload. Missing `boundWorkspace` means the app was
- * misconfigured; never fall back to returning absolute filesystem
- * paths to clients.
+ * misconfigured. Paths inside a configured extra directory return
+ * their absolute canonical form instead (see below); no other
+ * absolute filesystem path reaches clients.
  *
  * Always emits POSIX-style separators so SDK consumers see the same
  * shape regardless of the daemon's platform — `path.relative` on
@@ -566,10 +636,22 @@ export function workspaceRelative(req: Request, resolved: string): string {
     }
   }
   if (isOutsideWorkspaceRelative(rel)) {
-    throw new FsError(
-      'path_outside_workspace',
-      'path resolved outside workspace',
-    );
+    // A path inside a configured extra directory has no primary-
+    // relative form a client could re-resolve, so return the absolute
+    // canonical path (the directories route already exposes these
+    // roots). Anything else outside stays rejected.
+    const extra = extraRootsByRequest.get(req) ?? [];
+    const inExtra = extra.some((root) => {
+      const extraRel = path.relative(root, resolved);
+      return !isOutsideWorkspaceRelative(extraRel);
+    });
+    if (!inExtra) {
+      throw new FsError(
+        'path_outside_workspace',
+        'path resolved outside workspace',
+      );
+    }
+    return path.sep === '/' ? resolved : resolved.split(path.sep).join('/');
   }
   if (rel === '') return '.';
   return path.sep === '/' ? rel : rel.split(path.sep).join('/');

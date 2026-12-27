@@ -6,7 +6,7 @@
 
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
-import { constants as fsConstants, promises as fsp } from 'node:fs';
+import { constants as fsConstants, promises as fsp, statSync } from 'node:fs';
 import * as path from 'node:path';
 import {
   Glob,
@@ -61,6 +61,7 @@ import {
   encodeTextCursor,
 } from './text-cursor.js';
 import {
+  canonicalizeWorkspace,
   canonicalizeWorkspaces,
   hasSuspiciousPathPattern,
   resolveWithinWorkspace,
@@ -526,7 +527,16 @@ export interface WorkspaceFileSystem {
 export interface WorkspaceFileSystemFactory {
   readonly sshWorkspace?: import('@qwen-code/qwen-code-core/services/ssh-workspace.js').SshWorkspace;
   forRequest(ctx: RequestContext): WorkspaceFileSystem;
-  forFileScope?(cwd: string): WorkspaceFileSystemFactory;
+  forFileScope?(
+    cwd: string,
+    additionalRoots?: readonly string[],
+  ): WorkspaceFileSystemFactory;
+  /**
+   * Same boundary plus extra roots (for example the workspace's
+   * configured `context.includeDirectories`). Optional so existing
+   * custom factories remain primary-only by default.
+   */
+  forAdditionalRoots?(roots: readonly string[]): WorkspaceFileSystemFactory;
   assertCanWrite(): void;
   /** Optional so existing custom factories remain workspace-only by default. */
   writeSameHostToolText?(
@@ -616,14 +626,60 @@ export function createWorkspaceFileSystemFactory(
   const pathLocks = deps.pathLocks ?? new PathMutexRegistry();
   const newFileMode: NewFileModePolicy = deps.newFileMode ?? 'owner';
 
+  const loadRoot = (workspace: string): WorkspaceRoot => ({
+    path: workspace,
+    ignore:
+      deps.ignore ??
+      loadIgnoreRules({
+        projectRoot: workspace,
+        useGitignore: true,
+        useQwenignore: true,
+        ...(deps.customIgnoreFiles !== undefined
+          ? { customIgnoreFiles: deps.customIgnoreFiles }
+          : {}),
+        ignoreDirs: [],
+      }),
+  });
+
+  // Extra roots are user-configured directories, so a stale or nested
+  // entry must never break (or silently widen) the primary boundary:
+  // keep only existing directories that neither contain nor sit inside
+  // a root already kept. A root inside the primary is already readable;
+  // a root containing the primary would change what relative paths mean.
+  const mergeAdditionalRoots = (
+    base: readonly string[],
+    additional: readonly string[],
+  ): string[] => {
+    const kept = [...base];
+    for (const entry of additional) {
+      let canonical: string;
+      try {
+        canonical = canonicalizeWorkspace(entry);
+        if (!statSync(canonical).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      if (
+        kept.some(
+          (root) =>
+            isWithinRoot(canonical, root) || isWithinRoot(root, canonical),
+        )
+      ) {
+        continue;
+      }
+      kept.push(canonical);
+    }
+    return kept;
+  };
+
   const forRequest = (
     ctx: RequestContext,
-    root?: WorkspaceRoot,
+    roots?: readonly WorkspaceRoot[],
   ): WorkspaceFileSystem =>
     new WorkspaceFileSystemImpl({
-      primaryWorkspace: root?.path ?? primaryWorkspace,
-      workspaces: root ? [root] : getWorkspaces(),
-      scoped: Boolean(root),
+      primaryWorkspace: roots?.[0]?.path ?? primaryWorkspace,
+      workspaces: roots ?? getWorkspaces(),
+      scoped: Boolean(roots),
       trusted: deps.trusted,
       audit,
       ctx,
@@ -633,31 +689,42 @@ export function createWorkspaceFileSystemFactory(
       newFileMode,
     });
 
-  return {
+  const derivedFactories = new Map<string, WorkspaceFileSystemFactory>();
+
+  const factory: WorkspaceFileSystemFactory = {
     assertCanWrite() {
       deps.generationGuard?.assertOpen();
       assertTrustedForIntent(deps.trusted, 'write');
     },
-    forRequest,
-    forFileScope(cwd) {
-      const root = {
-        path: cwd,
-        ignore:
-          deps.ignore ??
-          loadIgnoreRules({
-            projectRoot: cwd,
-            useGitignore: true,
-            useQwenignore: true,
-            ...(deps.customIgnoreFiles !== undefined
-              ? { customIgnoreFiles: deps.customIgnoreFiles }
-              : {}),
-            ignoreDirs: [],
-          }),
-      };
-      return {
-        assertCanWrite: this.assertCanWrite,
-        forRequest: (ctx) => forRequest(ctx, root),
-      };
+    forRequest: (ctx) => forRequest(ctx),
+    forFileScope(cwd, additionalRoots = []) {
+      const merged = mergeAdditionalRoots([cwd], additionalRoots);
+      const key = `scope\0${merged.join('\0')}`;
+      let scoped = derivedFactories.get(key);
+      if (!scoped) {
+        const roots = merged.map(loadRoot);
+        scoped = {
+          assertCanWrite: factory.assertCanWrite,
+          forRequest: (ctx) => forRequest(ctx, roots),
+        };
+        derivedFactories.set(key, scoped);
+      }
+      return scoped;
+    },
+    forAdditionalRoots(roots) {
+      const merged = mergeAdditionalRoots(boundWorkspaces, roots);
+      if (merged.length === boundWorkspaces.length) return factory;
+      const key = `roots\0${merged.join('\0')}`;
+      let derived = derivedFactories.get(key);
+      if (!derived) {
+        derived = createWorkspaceFileSystemFactory({
+          ...deps,
+          boundWorkspaces: merged,
+          pathLocks,
+        });
+        derivedFactories.set(key, derived);
+      }
+      return derived;
     },
     async writeSameHostToolText(ctx, request) {
       try {
@@ -711,6 +778,7 @@ export function createWorkspaceFileSystemFactory(
       }
     },
   };
+  return factory;
 }
 
 interface SameHostToolTextWriteDeps {
@@ -907,20 +975,34 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         this.deps.workspaces.map((workspace) => workspace.path),
         intent,
       );
-      if (
-        this.deps.scoped &&
-        (path.isAbsolute(input) ||
-          input.split(/[\\/]/).includes('..') ||
-          resolved !== path.resolve(this.deps.primaryWorkspace, input) ||
+      if (this.deps.scoped) {
+        // Primary paths keep the strict scoped shape: relative, no
+        // traversal, no symlink hop. An absolute path is admitted only
+        // inside an additional root (a configured extra directory),
+        // where `resolveWithinWorkspace` has already canonicalized it
+        // and rejected any symlink escaping that root. Checkout
+        // metadata stays off-limits under every root.
+        const containing = this.workspaceForPath(resolved as string);
+        const primaryRelative =
+          !path.isAbsolute(input) &&
+          !input.split(/[\\/]/).includes('..') &&
+          resolved === path.resolve(this.deps.primaryWorkspace, input);
+        const extraAbsolute =
+          path.isAbsolute(input) &&
+          containing !== undefined &&
+          containing.path !== this.deps.primaryWorkspace;
+        const metadata =
+          containing !== undefined &&
           path
-            .relative(this.deps.primaryWorkspace, resolved)
+            .relative(containing.path, resolved as string)
             .split(path.sep)
-            .some((part) => /^(\.git|\.qwen-session)$/i.test(part)))
-      ) {
-        throw new FsError(
-          'path_outside_workspace',
-          'Expected a relative path without symlinks or checkout metadata',
-        );
+            .some((part) => /^(\.git|\.qwen-session)$/i.test(part));
+        if (metadata || (!primaryRelative && !extraAbsolute)) {
+          throw new FsError(
+            'path_outside_workspace',
+            'Expected a relative path without symlinks or checkout metadata',
+          );
+        }
       }
       this.deps.generationGuard?.assertOpen();
       return resolved;
@@ -1148,14 +1230,17 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         // `resolve()` separately. Treating each child as
         // implicitly-resolved here would be a brand-cast bypass.
         const childAbs = path.join(p as string, d.name);
-        if (
-          this.deps.scoped &&
-          path
-            .relative(this.deps.primaryWorkspace, childAbs)
-            .split(path.sep)
-            .some((part) => /^(\.git|\.qwen-session)$/i.test(part))
-        )
-          continue;
+        if (this.deps.scoped) {
+          const containing = this.workspaceForPath(childAbs);
+          if (
+            containing &&
+            path
+              .relative(containing.path, childAbs)
+              .split(path.sep)
+              .some((part) => /^(\.git|\.qwen-session)$/i.test(part))
+          )
+            continue;
+        }
         const kind = kindFromStatLike(d);
         const verdict = this.ignoreVerdict(
           childAbs as ResolvedPath,

@@ -52,7 +52,7 @@ function resolveWorkspaceDirectory(
 }
 
 /** Extra directories persisted at workspace scope. */
-function readWorkspaceDirectories(
+export function readWorkspaceDirectories(
   workspaceCwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted: boolean,
