@@ -40,6 +40,7 @@ import type {
 } from '../overview/overview-model';
 import {
   FLEET_PROVIDER_FILTERS,
+  managedFleetActionKey,
   matchesManagedFleetFilter,
   matchesManagedFleetSearch,
   type FleetProviderFilter,
@@ -299,6 +300,7 @@ export const ManagedFleetSectionHeader = React.forwardRef<
 });
 
 export interface ManagedFleetPendingQueueProps {
+  readonly noMatches?: React.ReactElement;
   readonly items: readonly ManagedFleetPendingItem[];
   readonly searchQuery: string;
   readonly statusFilter: SessionOverviewFilter;
@@ -309,7 +311,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
   HTMLElement,
   ManagedFleetPendingQueueProps
 >(function ManagedFleetPendingQueue(
-  { items, searchQuery, statusFilter, onOpenSession },
+  { items, searchQuery, statusFilter, onOpenSession, noMatches },
   ref,
 ) {
   const { t } = useI18n();
@@ -332,7 +334,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
       )
     : items;
 
-  if (visible.length === 0) return null;
+  if (visible.length === 0) return noMatches ?? null;
 
   return (
     <section
@@ -354,7 +356,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
       <div className={styles.pendingQueueList}>
         {visible.map((item) => (
           <div
-            key={`${item.ownerSessionId}:${item.actionId}`}
+            key={managedFleetActionKey(item)}
             className={styles.pendingQueueItem}
             data-web-shell-managed-pending-item={item.actionId}
             data-web-shell-managed-pending-kind={item.kind}
