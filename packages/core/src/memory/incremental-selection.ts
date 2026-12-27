@@ -223,13 +223,17 @@ export function omitsQualification(
     .concat(following);
   for (const sentence of omitted) {
     const text = sentence.trim();
-    if (qualificationStart.test(text) || qualificationEnd.test(text)) {
+    const startsQualification = qualificationStart.test(text);
+    if (startsQualification || qualificationEnd.test(text)) {
       // “Unless ..., invoices are due ...” states its own policy. A detached
       // exception or one referring back to “it” still needs the preceding rule.
       const clause =
         /^(?:unless\b|only if\b|除非|只有)[^,，]+[,，]\s*(.+)/iu.exec(
-          text.trim(),
+          text,
         )?.[1];
+      // An unparsed consequence may qualify this rule or state a separate policy.
+      if (!clause && startsQualification && /[,，]\s*\S/u.test(text))
+        return 'needs_context';
       if (
         !clause ||
         /\b(?:it|them)\b|^(?:they|these|those|this|that|then)\b|^(?:则|才|该|这|其)/iu.test(

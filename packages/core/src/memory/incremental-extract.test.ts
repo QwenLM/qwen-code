@@ -582,6 +582,8 @@ describe('incremental memory extraction', () => {
     'Only if approved, switch to orange.',
     'Unless the release is cancelled, use green.',
     'Unless the release is cancelled, notify the team.',
+    'Except for holidays, use green.',
+    'Except for holidays, invoices are due on Monday.',
     'Only if explicitly approved, use green.',
     'Unless explicitly approved, use green.',
     '旧规则作废。',
@@ -594,7 +596,24 @@ describe('incremental memory extraction', () => {
     },
   );
 
-  it.each(['除非发布取消，改用绿色。', '除非发布取消，通知团队。'])(
+  it.each([
+    'However, taxis are exempt.',
+    'Except on international journeys, taxi fares are exempt.',
+    'Except for taxis, bank statements are sufficient.',
+  ])('preserves the full context of an expense policy: %s', async (next) => {
+    const fact = 'All expenses require receipts.';
+    mocks.predict.mockResolvedValueOnce({
+      changes: [{ ...change, fact, evidence: 'expenses require' }],
+    });
+    expect(await ask(fact + ' ' + next)).toBeUndefined();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    '除非发布取消，改用绿色。',
+    '除非发布取消，通知团队。',
+    '除了假期外，改用绿色。',
+  ])(
     'hands the entire batch to legacy for an ambiguous consequence: %s',
     async (next) => {
       const fact = '每次发布都必须使用蓝色检查单。';
