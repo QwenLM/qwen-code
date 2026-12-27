@@ -70,8 +70,11 @@ class SessionRecoveryServiceTest {
                 null);
         // The obligation projections the sealed-head proof reads. Empty by
         // default: a cleanly suspended Session owes nothing.
-        jdbc.execute("CREATE TABLE ma_turn (tenant_id VARCHAR, session_id VARCHAR, status VARCHAR,"
-                + " is_submission_attempted BOOLEAN, harness_event_epoch VARCHAR)");
+        jdbc.execute("CREATE TABLE ma_turn (id BIGINT AUTO_INCREMENT, tenant_id VARCHAR, session_id VARCHAR,"
+                + " turn_id VARCHAR, prompt_id VARCHAR, status VARCHAR, is_submission_attempted BOOLEAN,"
+                + " harness_event_epoch VARCHAR)");
+        jdbc.execute("CREATE TABLE ma_session_journal_tx (tenant_id VARCHAR, session_id VARCHAR,"
+                + " command_ref VARBINARY, command_id VARCHAR)");
         // The record and ref arms are keyed by (tenant_id, session_id), the
         // prefix every index on those tables leads with.
         jdbc.execute("CREATE TABLE ma_session_record (tenant_id VARCHAR, session_id VARCHAR,"
@@ -115,7 +118,7 @@ class SessionRecoveryServiceTest {
     @ValueSource(strings = {"'FAILED', TRUE, NULL", "'FAILED', FALSE, 'epoch'", "'COMPLETED', TRUE, 'epoch'"})
     void aFirstClaimTimeoutCannotHideAnEarlierPossibleSubmission(String earlier) {
         failBeforeAnyClaim();
-        jdbc.update("INSERT INTO ma_turn VALUES ('tenant', 'session', " + earlier + ")");
+        turnRow("earlier", earlier);
         var recovery = service.query("tenant", "actor", "session");
         assertThat(recovery.state()).isEqualTo("operator_required");
         assertThat(recovery.nextTurnAllowed()).isFalse();
@@ -889,9 +892,10 @@ class SessionRecoveryServiceTest {
         verify(harness).recheckRecoveryCleanup("tenant", "session", "private-prompt");
     }
 
-    @Test
-    void aCancellationBeforeAdmissionUsesSessionEvidenceAndKeepsItsPublicTurn() {
-        cancelBeforeAdmission();
+    @ParameterizedTest
+    @ValueSource(strings = {"CANCELLED", "FAILED"})
+    void aTurnThatEndedBeforeAdmissionUsesSessionEvidenceAndKeepsItsPublicTurn(String status) {
+        endBeforeAdmission(status);
         when(harness.inspectRecovery("tenant", "session", "private-prompt"))
                 .thenReturn(new RecoveryStatus("operator_required", "original_input_missing",
                         "private-prompt", false, false, false));
@@ -919,9 +923,10 @@ class SessionRecoveryServiceTest {
         verifyNoInteractions(coordinator);
     }
 
-    @Test
-    void cleanupRecheckAfterCancellationBeforeAdmissionUsesTheSettledHarnessPrompt() {
-        cancelBeforeAdmission();
+    @ParameterizedTest
+    @ValueSource(strings = {"CANCELLED", "FAILED"})
+    void cleanupRecheckAfterATurnEndedBeforeAdmissionUsesTheSettledHarnessPrompt(String status) {
+        endBeforeAdmission(status);
         var nativeStatus = new AtomicReference<>(new RecoveryStatus("cleanup_pending", "runtime_cleanup_pending",
                 "prior-prompt", true, true, false));
         when(harness.inspectRecovery("tenant", "session", null)).thenAnswer(call -> nativeStatus.get());
@@ -1007,11 +1012,11 @@ class SessionRecoveryServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource(value = {"CANCELLED,true,NONE", "CANCELLED,false,epoch", "FAILED,false,NONE"},
+    @CsvSource(value = {"CANCELLED,true,NONE", "CANCELLED,false,epoch", "FAILED,true,NONE", "FAILED,false,epoch"},
             nullValues = "NONE")
     void anyAdmissionMarkerKeepsTheEvidenceTargetedOnTheTurnsOwnPrompt(
             String status, boolean submissionAttempted, String epoch) {
-        jdbc.update("INSERT INTO ma_turn VALUES ('tenant', 'session', 'COMPLETED', TRUE, 'epoch')");
+        turnRow("prior", "'COMPLETED', TRUE, 'epoch'");
         var turn = new TurnRecord("tenant", "session", "turn", "private-prompt", List.of(),
                 "digest", status, submissionAttempted, epoch, null, null, null, 0, 0, 0, null,
                 null, null, 1, 2, 2L, 1);
@@ -1165,10 +1170,15 @@ class SessionRecoveryServiceTest {
         return turn;
     }
 
+    private void turnRow(String name, String state) {
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, status, is_submission_attempted,"
+                + " harness_event_epoch) VALUES ('tenant', 'session', ?, ?, " + state + ")", name + "-turn", name + "-prompt");
+    }
+
     // #22639: the first Turn failed on its claim deadline, so no Harness ever saw the Session.
     private void failBeforeAnyClaim() {
         jdbc.update("DELETE FROM ma_session_head");
-        jdbc.update("INSERT INTO ma_turn VALUES ('tenant', 'session', 'FAILED', FALSE, NULL)");
+        turnRow("private", "'FAILED', FALSE, NULL");
         when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(
                 new SessionRecord("tenant", "session", "qwen-code", "title", "ACTIVE",
                         null, null, 0, 0, 1, 1, null, 1));
@@ -1182,13 +1192,17 @@ class SessionRecoveryServiceTest {
     }
 
     private void cancelBeforeAdmission() {
-        jdbc.update("INSERT INTO ma_turn VALUES ('tenant', 'session', 'COMPLETED', TRUE, 'epoch')");
-        var cancelled = new TurnRecord("tenant", "session", "turn", "private-prompt", List.of(),
-                "digest", "CANCELLED", false, null, null, null, null, 0, 0, 0, null,
+        endBeforeAdmission("CANCELLED");
+    }
+
+    private void endBeforeAdmission(String status) {
+        turnRow("prior", "'COMPLETED', TRUE, 'epoch'");
+        var ended = new TurnRecord("tenant", "session", "turn", "private-prompt", List.of(),
+                "digest", status, false, null, null, null, null, 0, 0, 0, null,
                 null, null, 1, 2, 2L, 1);
         when(store.findLatestTurns("tenant", List.of("session"))).thenReturn(Map.of("session",
-                new TurnSummary("session", "turn", "CANCELLED", 1, 2L, null)));
-        when(store.findTurn("tenant", "session", "turn")).thenReturn(Optional.of(cancelled));
+                new TurnSummary("session", "turn", status, 1, 2L, null)));
+        when(store.findTurn("tenant", "session", "turn")).thenReturn(Optional.of(ended));
     }
 
     private static TurnRecord record(String turnId, String state, String code) {
