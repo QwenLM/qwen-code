@@ -127,6 +127,10 @@ import {
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
+import {
+  ManagedStandaloneWorkspaceBinding,
+  useManagedSessionHeaderWorkspaceDisplay,
+} from './ManagedSessionWorkspaceBadges';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
 import { useManagedGitHubPrs } from './use-managed-github-prs';
@@ -3021,6 +3025,7 @@ function ManagedSessionsContent({
   const {
     navigationSessions,
     workspaceLabelMap,
+    workspaceSearchLabels,
     handleKnownWorkspacesChange,
     managedWorkspaceFilterId,
   } = useManagedSidebarBridge({
@@ -3040,6 +3045,11 @@ function ManagedSessionsContent({
     onRetrySearch: retrySearch,
     onSearchScopeChange: setNavSearchScope,
     activeWorkspaceId: activeManagedWorkspaceId,
+  });
+  const headerWorkspaceDisplay = useManagedSessionHeaderWorkspaceDisplay({
+    summary,
+    workspaceLabelMap,
+    showManagedSessionHeader,
   });
 
   const navigation = (
@@ -3655,7 +3665,9 @@ function ManagedSessionsContent({
                   </span>
                 }
                 hideWorkspaceIcon={!showManagedSessionHeader}
-                workspaceName={summary.workspace?.workspaceId}
+                workspaceName={headerWorkspaceDisplay.workspaceName}
+                workspacePath={headerWorkspaceDisplay.workspacePath}
+                workspaceRemote={headerWorkspaceDisplay.workspaceRemote}
                 onOpenFiles={
                   panelFiles
                     ? () =>
@@ -3665,27 +3677,7 @@ function ManagedSessionsContent({
                         })
                     : undefined
                 }
-                location={
-                  showManagedSessionHeader
-                    ? (() => {
-                        const phaseLabel = `${t(`managed.phase.${summary.phase}`)}${
-                          summary.lifecycleStatus &&
-                          summary.lifecycleStatus !== 'active'
-                            ? ` · ${t(`managed.sessionState.${summary.lifecycleStatus}`)}`
-                            : ''
-                        }`;
-                        return (
-                          <Badge
-                            variant="secondary"
-                            className="min-w-0 max-w-full shrink"
-                            title={phaseLabel}
-                          >
-                            <span className="truncate">{phaseLabel}</span>
-                          </Badge>
-                        );
-                      })()
-                    : undefined
-                }
+                location={headerWorkspaceDisplay.location}
                 environmentOpen={taskPanelOpen}
                 environmentAvailable={Boolean(
                   provider.tasks &&
@@ -3850,23 +3842,11 @@ function ManagedSessionsContent({
               </span>
             ))}
           {summary?.workspace && !home && (
-            <div
+            <ManagedStandaloneWorkspaceBinding
+              summary={summary}
+              workspaceLabelMap={workspaceLabelMap}
               className={`rounded-md border px-3 py-2 text-sm ${pageStyles.standaloneSecondaryChrome} ${pendingApproval ? pageStyles.decisionActiveChrome : ''}`}
-              data-managed-workspace-binding
-            >
-              <p>
-                {t('managed.workspaceBound')}: {summary.workspace.workspaceId}
-              </p>
-              <p>
-                {t('managed.workspaceDirectory')}:{' '}
-                {summary.workspace.cwdRelative}
-              </p>
-              {!summary.capabilities.workspaceTurns && (
-                <p className="text-muted-foreground">
-                  {t('managed.workspaceExecutionUnavailable')}
-                </p>
-              )}
-            </div>
+            />
           )}
           {summary?.worktree &&
             (!home || summary.worktree.state !== 'ready') && (
@@ -5053,6 +5033,7 @@ function ManagedSessionsContent({
       searchTruncated={searchState.truncated}
       contentSearch={Boolean(provider.contentSearch || supportsContentSearch)}
       workspaceLabelMap={workspaceLabelMap}
+      workspaceSearchLabels={workspaceSearchLabels}
       archiveState={provider.lifecycle ? archiveState : undefined}
       onArchiveStateChange={provider.lifecycle ? setArchiveState : undefined}
       searchError={listError}

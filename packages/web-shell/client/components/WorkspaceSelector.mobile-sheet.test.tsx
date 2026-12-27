@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
+import { daemonWorkspacePresentation } from '../utils/workspace';
 import {
   MODEL_SHEET_QUERY,
   TOUCH_COMPOSER_QUERY,
@@ -96,6 +97,52 @@ function renderSelector(
 }
 
 describe('WorkspaceSelector mobile sheet edge cases', () => {
+  it.each(['desktop', 'mobile'])(
+    'shows the SSH destination but selects the daemon cwd on %s',
+    async (mode) => {
+      if (mode === 'mobile') mockCoarseSheetMedia();
+      else stubMedia(() => false);
+      const onSelectWorkspace = vi.fn();
+      const entry = {
+        cwd: '/anchor',
+        displayName: 'Production',
+        ssh: { host: 'alice@build-box', port: 2222, directory: '/srv/project' },
+      };
+      const { container: view } = renderSelector({
+        workspaces: [
+          {
+            id: 'prod',
+            cwd: entry.cwd,
+            primary: false,
+            trusted: true,
+            ...daemonWorkspacePresentation(entry, 'Local', 'This machine'),
+          },
+        ],
+        selectedWorkspaceCwd: entry.cwd,
+        onSelectWorkspace,
+      });
+      const trigger = view.querySelector('button')!;
+      await act(async () => {
+        if (mode === 'mobile') trigger.click();
+        else
+          trigger.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+          );
+      });
+      const item = document.querySelector<HTMLElement>(
+        '[role="menuitemradio"]',
+      )!;
+      expect(item.textContent).toContain('Production');
+      expect(item.textContent).toContain('alice@build-box');
+      expect(item.textContent).not.toContain('This machine');
+      expect(item.textContent).not.toContain('/anchor');
+      expect(item.title).toBe('alice@build-box:2222:/srv/project');
+      if (mode === 'mobile') expect(item.textContent).toContain('/srv/project');
+      await act(async () => item.click());
+      expect(onSelectWorkspace).toHaveBeenCalledWith('/anchor');
+    },
+  );
+
   it('sets touchAction pan-y on DrawerContent and prevents extra host rows from yanking focus back to the trigger', async () => {
     mockCoarseSheetMedia();
     const dialogInput = document.createElement('input');
