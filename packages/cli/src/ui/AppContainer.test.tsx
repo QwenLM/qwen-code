@@ -4313,11 +4313,8 @@ describe('AppContainer State Management', () => {
 
     // #11626: the one-shot worktree restore reminder (armed during --resume)
     // needs the same shell-mode guard as the recovered-agents notice.
-    it('keeps the worktree reminder across shell mode and drops it after session switch', async () => {
+    it('keeps the worktree reminder across shell mode and consumes it once in the same session', async () => {
       const mockQueueMessage = vi.fn();
-      const sessionSpy = vi
-        .spyOn(mockConfig, 'getSessionId')
-        .mockReturnValue('session-a');
       const startupNoticeSpy = vi
         .spyOn(mockConfig, 'consumePendingStartupWorktreeNotice')
         .mockReturnValue('The resumed session ran in worktree /tmp/wt-1.');
@@ -4388,15 +4385,68 @@ describe('AppContainer State Management', () => {
         false,
       );
 
+      capturedUIActions.handleFinalSubmit('follow up', {
+        submittedPrompt: 'follow up',
+      });
+      expect(mockQueueMessage).toHaveBeenNthCalledWith(
+        3,
+        'follow up',
+        false,
+        'follow up',
+        false,
+      );
+    });
+
+    it('drops the worktree reminder after a session switch while it is armed', async () => {
+      const mockQueueMessage = vi.fn();
+      const sessionSpy = vi
+        .spyOn(mockConfig, 'getSessionId')
+        .mockReturnValue('session-a');
+      const startupNoticeSpy = vi
+        .spyOn(mockConfig, 'consumePendingStartupWorktreeNotice')
+        .mockReturnValue('The resumed session ran in worktree /tmp/wt-1.');
+      mockedUseLlmStream.mockReturnValue({
+        streamingState: 'idle',
+        submitQuery: vi.fn(),
+        initError: null,
+        pendingHistoryItems: [],
+        thought: null,
+        cancelOngoingRequest: vi.fn(),
+        retryLastPrompt: vi.fn(),
+        streamingResponseLengthRef: { current: 0 },
+        isReceivingContent: false,
+      });
+      mockedUseMessageQueue.mockReturnValue({
+        removeGoalTurns: vi.fn().mockReturnValue([]),
+        messageQueue: [],
+        addMessage: mockQueueMessage,
+        clearQueue: vi.fn(),
+        getQueuedMessagesText: vi.fn().mockReturnValue(''),
+        popAllMessages: vi.fn().mockReturnValue(null),
+        drainQueue: vi.fn().mockReturnValue([]),
+        popNextTurn: vi.fn().mockReturnValue(null),
+      });
+
+      render(
+        <AppContainer
+          config={mockConfig}
+          settings={mockSettings}
+          version="1.0.0"
+          initializationResult={mockInitResult}
+        />,
+      );
+      await flushConfigInitialization();
+      expect(startupNoticeSpy).toHaveBeenCalled();
+
       // /clear and /branch switch to a new session id without remounting;
-      // the stale notice must not prefix the first prompt of the new session.
+      // the still-armed notice must not prefix the first prompt of the new session.
       sessionSpy.mockReturnValue('session-b');
       capturedUIActions.handleFinalSubmit('fresh prompt', {
         submittedPrompt: 'fresh prompt',
       });
 
       expect(mockQueueMessage).toHaveBeenNthCalledWith(
-        3,
+        1,
         'fresh prompt',
         false,
         'fresh prompt',
