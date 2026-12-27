@@ -4,9 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   promises as fsPromises,
@@ -21,11 +20,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runManagedWorkspaceGit } from './managed-workspace-git.js';
 import { readWorkspaceGit, type Query } from './workspace-git-read.js';
 
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+vi.mock('node:child_process', { spy: true });
 
 let root: string;
 function gitEnv(env: Record<string, string>, ...args: string[]) {
-  return execFileSync(REAL_GIT, args, {
+  return execFileSync('git', args, {
     cwd: root,
     encoding: 'utf8',
     input: undefined,
@@ -159,7 +158,7 @@ describe.skipIf(process.platform === 'win32')(
     it('paginates log by serialized byte budget while preserving hasMore', async () => {
       const tree = git('write-tree');
       let parent = git('rev-parse', 'HEAD');
-      for (let i = 0; i < 175; i++) {
+      for (let i = 0; i < 20; i++) {
         parent = git(
           '-c',
           'user.name=Test',
@@ -170,7 +169,7 @@ describe.skipIf(process.platform === 'win32')(
           '-p',
           parent,
           '-m',
-          `commit-${i}-` + 'x'.repeat(12_000),
+          `commit-${i}-` + 'x'.repeat(100_000),
         );
       }
       git('update-ref', 'refs/heads/main', parent);
@@ -180,7 +179,7 @@ describe.skipIf(process.platform === 'win32')(
       });
       if (first.operation !== 'log') throw new Error('unexpected operation');
       expect(first.data.entries.length).toBeGreaterThan(0);
-      expect(first.data.entries.length).toBeLessThan(175);
+      expect(first.data.entries.length).toBeLessThan(20);
       expect(first.data.hasMore).toBe(true);
       expect(serializedSize(first)).toBeLessThan(1_900_000);
       const second = await readWorkspaceGit(root, {
@@ -189,15 +188,16 @@ describe.skipIf(process.platform === 'win32')(
         limit: 200,
       });
       if (second.operation !== 'log') throw new Error('unexpected operation');
-      expect(second.data.entries[0]?.sha).not.toBe(
-        first.data.entries.at(-1)?.sha,
-      );
+      expect(second.data.hasMore).toBe(false);
+      expect(
+        [...first.data.entries, ...second.data.entries].map((e) => e.sha),
+      ).toEqual(git('rev-list', 'HEAD').split('\n'));
     });
 
     it('trims a single oversized commit subject into one Java-valid entry', async () => {
       const tree = git('write-tree');
       const sha = execFileSync(
-        REAL_GIT,
+        'git',
         ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit-tree', tree],
         {
           cwd: root,
@@ -213,44 +213,81 @@ describe.skipIf(process.platform === 'win32')(
       expect(serializedSize(r)).toBeLessThan(1_900_000);
     });
 
-    it('hard-kills SIGTERM-ignoring git and settles even if a grandchild holds stdout', async () => {
-      const fakeBin = join(root, 'fakebin');
-      const pidFile = join(root, 'bg.pid');
-      mkdirSync(fakeBin);
-      const script = `#!/bin/sh
+    it('drains log and patch output buffered at successful Git exit', async () => {
+      const real =
+        await vi.importActual<typeof import('node:child_process')>(
+          'node:child_process',
+        );
+      let delayed = 0;
+      vi.mocked(spawn).mockImplementation((cmd, args, opts) => {
+        const child = real.spawn(cmd, args, opts);
+        const out = child.stdout;
+        if (out && (args.includes('log') || args.includes('--src-prefix=a/'))) {
+          process.nextTick(() => out.pause());
+          child.once('exit', () => {
+            delayed++;
+            out.resume();
+          });
+        }
+        return child;
+      });
+      writeFileSync(join(root, 'base.txt'), 'changed\n');
+      expect(await readWorkspaceGit(root, { operation: 'log' })).toMatchObject({
+        data: { entries: [{ subject: 'commit' }] },
+      });
+      expect(
+        await readWorkspaceGit(root, {
+          operation: 'diffFile',
+          path: 'base.txt',
+        }),
+      ).toMatchObject({
+        data: { available: true, hunks: [{ lines: ['-base', '+changed'] }] },
+      });
+      expect(delayed).toBe(2);
+    });
+
+    it.each(['exit 0', "trap '' TERM; exec /bin/sleep 30"])(
+      'times out while a descendant holds stdout after %s',
+      async (action) => {
+        const fakeBin = join(root, 'fakebin');
+        const pidFile = join(root, 'bg.pid');
+        mkdirSync(fakeBin);
+        const script = `#!/bin/sh
+PATH=\${PATH#*:}
 for a in "$@"; do
   if [ "$a" = "status" ]; then
-    sleep 30 &
-    echo $! > "${pidFile}"
-    exec perl -e '$SIG{TERM}="IGNORE"; sleep 60'
+    /bin/sleep 30 &
+    echo $! > bg.pid
+    ${action}
   fi
 done
-exec "${REAL_GIT}" "$@"
+exec git "$@"
 `;
-      writeFileSync(join(fakeBin, 'git'), script);
-      chmodSync(join(fakeBin, 'git'), 0o755);
-      vi.stubEnv('PATH', `${fakeBin}:${process.env['PATH']}`);
-      const started = Date.now();
-      try {
-        await expect(
-          readWorkspaceGit(root, { operation: 'status' }),
-        ).rejects.toMatchObject({ code: 'workspace_git_unavailable' });
-      } finally {
-        vi.stubEnv('PATH', process.env['PATH']);
+        writeFileSync(join(fakeBin, 'git'), script, { mode: 0o755 });
+        vi.stubEnv('PATH', `${fakeBin}:${process.env['PATH']}`);
+        const started = Date.now();
         try {
-          process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL');
-        } catch {
-          // Background helper already exited.
+          await expect(
+            readWorkspaceGit(root, { operation: 'status' }, started + 2000),
+          ).rejects.toMatchObject({
+            code: 'workspace_git_unavailable',
+            cause: 'timeout',
+          });
+        } finally {
+          const pid = Number(readFileSync(pidFile, 'utf8'));
+          expect(pid).toBeGreaterThan(0);
+          process.kill(pid, 'SIGKILL');
         }
-      }
-      expect(Date.now() - started).toBeLessThan(12_000);
-    }, 20_000);
+        expect(Date.now() - started).toBeLessThan(12_000);
+      },
+      20_000,
+    );
 
     it('reads unborn branches containing U+2028 with hasHead false and unavailable reads', async () => {
       const u = join(root, 'unborn-u2028');
       mkdirSync(u);
       const branch = 'a\u2028b';
-      execFileSync(REAL_GIT, ['init', '-qb', branch], {
+      execFileSync('git', ['init', '-qb', branch], {
         cwd: u,
         env: { PATH: process.env['PATH'], HOME: u },
       });
@@ -282,16 +319,12 @@ exec "${REAL_GIT}" "$@"
     it('fails closed instead of returning a false terminal page when one entry cannot fit the log budget', async () => {
       const tree = git('write-tree');
       const mk = (parents: string[], authorName: string, subject: string) =>
-        execFileSync(
-          REAL_GIT,
-          ['hash-object', '-t', 'commit', '-w', '--stdin'],
-          {
-            cwd: root,
-            input: `tree ${tree}\n${parents.map((p) => 'parent ' + p).join('\n') + (parents.length ? '\n' : '')}author ${authorName} <a@b> 1700000000 +0000\ncommitter T <t@e> 1700000000 +0000\n\n${subject}\n`,
-            encoding: 'utf8',
-            env: { PATH: process.env['PATH'], HOME: root },
-          },
-        ).trim();
+        execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
+          cwd: root,
+          input: `tree ${tree}\n${parents.map((p) => 'parent ' + p).join('\n') + (parents.length ? '\n' : '')}author ${authorName} <a@b> 1700000000 +0000\ncommitter T <t@e> 1700000000 +0000\n\n${subject}\n`,
+          encoding: 'utf8',
+          env: { PATH: process.env['PATH'], HOME: root },
+        }).trim();
       const tip = git('rev-parse', 'HEAD');
       const huge = mk([tip], 'A'.repeat(2_200_000), 'huge-middle');
       const top = mk([huge], 'T', 'newest-normal');
