@@ -1570,6 +1570,10 @@ export async function runManagedLocalServe(
             workerManagement: {
               publicUrl: management!.publicUrl,
               managementToken: management!.managementToken,
+              ...(workerGatewayConfig.mode === 'external' &&
+              externalWorkspaceShellEnabled
+                ? { capabilitySyncSignal: shutdownAbort.signal }
+                : {}),
               tenantId,
               actorId,
               authorized: createPrimaryRuntimeCredentialGate(frontDoorToken),

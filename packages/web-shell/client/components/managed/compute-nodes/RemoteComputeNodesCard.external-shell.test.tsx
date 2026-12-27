@@ -251,6 +251,50 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
     expect(callout?.textContent).toContain('fg-shell/1');
   });
 
+  it('uses the returned isolation for a reused binding and clears the result on edits', async () => {
+    const node = makeNode();
+    const request = vi.fn<WorkerGatewayRequester>(async () =>
+      jsonResponse({
+        workspaceId: 'pw_existing',
+        nodeId: node.nodeId,
+        virtualMountRoot: '/personal/pw_existing',
+        isolationClass: 'session',
+      }),
+    );
+    await renderInShell(
+      <WorkerWorkspaceBindDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        node={node}
+        client={createWorkerGatewayClient({ request })}
+        externalShellEnabled={true}
+      />,
+    );
+    const option = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="group"] button'),
+    ).find((button) => button.textContent?.trim() === 'workspace')!;
+    await act(async () => option.click());
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[type=submit]')!
+        .click(),
+    );
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toMatchObject({
+      isolationClass: 'workspace',
+    });
+    const result = () =>
+      container.querySelector('[data-testid="workspace-created-result"]');
+    expect(result()?.textContent).toContain('pw_existing');
+    expect(option.getAttribute('aria-pressed')).toBe('false');
+    expect(
+      container.querySelector(
+        '[data-bind-workspace-execution-mode="files-and-shell"]',
+      ),
+    ).not.toBeNull();
+    await act(async () => option.click());
+    expect(result()).toBeNull();
+  });
+
   it('shows Files only with session-isolation hint for workspace-isolated bindings even when External Shell is enabled', async () => {
     const node = makeNode();
     const request: WorkerGatewayRequester = vi.fn(async (path) => {

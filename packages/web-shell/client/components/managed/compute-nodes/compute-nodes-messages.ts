@@ -194,7 +194,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
     'This external workspace session supports files and foreground Shell commands (approval required).',
   sessionModeExternalShellDisabled: 'External · Shell unavailable',
   sessionModeExternalShellDisabledTooltip:
-    'External Workspace Shell is disabled on this server; fresh turns are blocked until it is re-enabled.',
+    'This session cannot start a new turn while Shell is unavailable. Check the worker’s Shell capability and the server policy.',
   placementTitle: 'Placement preview',
   placementDescription:
     'Inspect how the gateway scores eligible nodes before scheduling a session.',
@@ -346,7 +346,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
     '此外部工作区会话支持文件操作与前台 Shell 命令（需审批）。',
   sessionModeExternalShellDisabled: '外部工作区 · Shell 不可用',
   sessionModeExternalShellDisabledTooltip:
-    '服务端已关闭外部工作区 Shell，重新开启前无法提交新回合。',
+    '当前会话无法使用 Shell，暂时无法提交新回合。请检查节点的 Shell 能力和服务端策略。',
   placementTitle: '容量选机预览',
   placementDescription:
     '在实际调度会话前预览网关对各候选节点的打分与过滤结果。',

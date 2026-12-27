@@ -95,11 +95,16 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
 
     // Slow pass (~180ms over 3 workspaces) with unchanged heartbeats every 20ms.
     updaterDelayMs = 60;
+    service.recordHeartbeat(auth, {
+      connectionId: 'hb-start',
+      capabilities: ['files/1'],
+      allowedRoots: ['/Users/alice/projects'],
+    });
     const hbTimer = setInterval(() => {
       try {
         service.recordHeartbeat(auth, {
           connectionId: `hb-${Date.now()}`,
-          capabilities: ['files/1', 'fg-shell/1'],
+          capabilities: ['files/1'],
           allowedRoots: ['/Users/alice/projects'],
         });
       } catch {
@@ -116,27 +121,20 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
       ]);
       await new Promise((r) => setTimeout(r, 120));
       const settledCount = updateCalls;
-      expect(settledCount - before).toBeLessThanOrEqual(6);
+      expect(settledCount - before).toBe(3);
       await new Promise((r) => setTimeout(r, 150));
       expect(updateCalls).toBe(settledCount);
 
       // Java failing updates: unchanged heartbeats must not keep loop spinning.
+      clearInterval(hbTimer);
       failUpdates = true;
-      service.recordHeartbeat(auth, {
-        connectionId: 'hb-force',
-        capabilities: ['files/1'],
-        allowedRoots: ['/Users/alice/projects'],
-      });
-      // Restore fg-shell/1 via heartbeat path without force flag by clearing synced via disconnect/reconnect heartbeat toggle:
       service.recordHeartbeat(auth, {
         connectionId: 'hb-fail',
         capabilities: ['files/1', 'fg-shell/1'],
         allowedRoots: ['/Users/alice/projects'],
       });
-      await new Promise((r) => setTimeout(r, 400));
-      const failSettled = updateCalls;
-      await new Promise((r) => setTimeout(r, 200));
-      expect(updateCalls - failSettled).toBeLessThanOrEqual(3);
+      await service.syncNodeShellCapabilities('tenant-1', enrolled.nodeId);
+      expect(updateCalls - settledCount).toBe(3);
     } finally {
       clearInterval(hbTimer);
     }
@@ -299,7 +297,14 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
       let inFlight = 0;
       let maxInFlight = 0;
       let holdNext = false;
-      let releaseCurrent: (() => void) | null = null;
+      let markEntered!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        markEntered = resolve;
+      });
+      let releaseCurrent!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseCurrent = resolve;
+      });
       const javaClient: JavaWorkspaceRegistrationClient = {
         registerExternalStorage: async () => ({}),
         materializeExternalWorkspace: async () => ({}),
@@ -309,9 +314,8 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
           try {
             if (holdNext) {
               holdNext = false;
-              await new Promise<void>((resolve) => {
-                releaseCurrent = resolve;
-              });
+              markEntered();
+              await gate;
             }
             javaCaps.set(
               input.tenantWorkspaceId,
@@ -367,10 +371,7 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
         displayName: 'WS2',
         isolationClass: 'session',
       });
-      for (let i = 0; i < 40 && !releaseCurrent; i += 1) {
-        await new Promise((r) => setTimeout(r, 5));
-      }
-      expect(releaseCurrent).not.toBeNull();
+      await entered;
       for (let i = 0; i < 8; i += 1) {
         service.recordHeartbeat(auth, {
           connectionId: `hb-${i}`,
@@ -383,7 +384,7 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
         capabilities: capsFor(finalShell),
         allowedRoots: ['/Users/alice/projects'],
       });
-      releaseCurrent?.();
+      releaseCurrent();
 
       await Promise.race([
         bindPromise,
@@ -414,6 +415,89 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
       expect(maxInFlight).toBe(1);
     },
   );
+
+  it('projects live capabilities without a Java client and retries a missing Java row after backfill', async () => {
+    const store = new SqliteGatewayStore(':memory:');
+    cleanups.push(() => store.close());
+    const options = {
+      store,
+      hasActiveStream: () => true,
+      relay: {
+        send: async () => ({
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ allowed: true, canonicalRoot: '/demo' }),
+        }),
+      } as unknown as RelayCoordinator,
+    };
+    const standalone = new WorkerService(options);
+    const tenantId = 'tenant-1';
+    const actorId = 'alice';
+    const token = standalone.createEnrollmentToken(tenantId, actorId, 'Mac');
+    const { deviceToken, nodeId } = standalone.enrollWithToken({
+      enrollmentToken: token.enrollmentToken,
+      platform: 'darwin',
+    });
+    const auth = standalone.authenticateBearerToken(deviceToken)!;
+    const heartbeat = {
+      connectionId: 'c1',
+      capabilities: ['files/1'],
+      allowedRoots: ['/demo'],
+    };
+    standalone.recordHeartbeat(auth, heartbeat);
+    const params = {
+      tenantId,
+      actorId,
+      nodeId,
+      path: '/demo',
+      isolationClass: 'session' as const,
+    };
+    const first = await standalone.registerWorkspace(params);
+    expect(first.foregroundShellSupported).toBe(false);
+    standalone.recordHeartbeat(auth, {
+      ...heartbeat,
+      capabilities: ['files/1', 'fg-shell/1'],
+    });
+    expect(
+      standalone.listWorkspaces(tenantId, actorId)[0]?.foregroundShellSupported,
+    ).toBe(true);
+    expect(
+      (await standalone.registerWorkspace(params)).foregroundShellSupported,
+    ).toBe(true);
+
+    let registered = false;
+    const calls: boolean[] = [];
+    const direct = new WorkerService({
+      ...options,
+      javaClient: {
+        registerExternalStorage: async () => ({}),
+        materializeExternalWorkspace: async () => ({}),
+        updateExternalStorageCapabilities: async (input) => {
+          calls.push(input.foregroundShellSupported);
+          if (!registered)
+            throw new GatewayError(
+              404,
+              'external_storage_not_found',
+              'missing',
+            );
+          return { updated: true };
+        },
+      },
+    });
+    direct.recordHeartbeat(auth, heartbeat);
+    await direct.syncNodeShellCapabilities(tenantId, nodeId);
+    expect(calls).toEqual([false]);
+    const rebound = await direct.registerWorkspace(params);
+    expect(rebound.workspaceId).toBe(first.workspaceId);
+    expect(rebound.foregroundShellSupported).toBeUndefined();
+    expect(calls).toEqual([false, false]);
+    registered = true;
+    direct.recordHeartbeat(auth, heartbeat);
+    await direct.syncNodeShellCapabilities(tenantId, nodeId);
+    expect(calls).toEqual([false, false, false]);
+    await direct.registerWorkspace(params);
+    expect(calls).toHaveLength(3);
+  });
 
   it('reports post-bind capability sync failure instead of silent success and recovers on retry', async () => {
     const store = new SqliteGatewayStore(':memory:');

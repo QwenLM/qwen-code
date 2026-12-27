@@ -1,6 +1,6 @@
 # Managed-Local 外部工作区 Shell 显式开启与有效能力展示
 
-[English](./managed-local-external-workspace-shell.md)
+[English](./managed-local-external-workspace-shell.md) | [简体中文](./managed-local-external-workspace-shell.zh-CN.md)
 
 ## 问题背景
 
@@ -39,8 +39,10 @@
   - 将不可变发布对象存储在 `<QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY>/tool-publications`（POSIX 下为 `0700` 属主独占目录），实现原子 `CREATE_NEW` 防覆盖写入、SHA-256 键哈希（`DigestUtils.sha256Hex`）、符号链接拒绝（`NOFOLLOW_LINKS`）、受保护读取及幂等物理删除。
   - `ManagedLocalConfiguration` 仍拒绝 `objectStorage.isEnabled()`（OSS）、`eventTransport.isEnabled()` 与 `sessionResourceGc.isEnabled()`，并在 `toolPublication.isEnabled()` 为 true 时追加 `requireLoopbackUrl(properties.getToolPublication().getServiceBaseUrl())` 校验。
 - **按工作区 Shell 能力动态同步与内置 `qwen-code` Profile 协商（`ExternalStorageRegistration`、`ExternalStorageRegistry`、`ExternalStorageRegistrationStore`、`ExternalStorageRegistrationController`、`ExternalWorkspaceEligibility`、`ExternalWorkspaceSessionPolicies`、`ManagedAgentService`）**：
-  - 在 `ExternalStorageRegistration.StorageAlias` 与 `RegisteredExternalStorage` 上增加可选布尔字段 `foregroundShellSupported`（缺省为 `null` 以完全兼容既有记录）；初始 `register-external` 请求体一律省略该字段以保证重试间幂等请求 digest 恒定；随后 `worker-gateway` 先将工作区写入本地存储，再运行并等待该节点的单飞能力同步完成（带工作区集合代际守卫，避免旧快照批次提前把节点标记为已同步），从而通过唯一串行写入方收敛该节点下所有工作区后再返回绑定结果。
-  - 新增内部运维接口 `POST /internal/managed-workspaces/v1/storage:update-capabilities`（路由归属：**persisted-workspace**，严格限定于匹配 `(tenantId, providerId, storageId)` 的 `REGISTERED` `EXTERNAL` 行），仅更新 `registration_json` 中的 `alias.foregroundShellSupported`，绝不修改不可变标识列（`physical_id`、`alias_path_hash`、`mount_root`、`registration_revision`）。`worker-gateway` 在节点重连/心跳（按节点串行化，同时对变更 `--no-shell` ↔ 开启 Shell 的既有与升级前工作区做收敛）及重复绑定时调用该接口；作为纵深防御，`provider-service.ts` 在 `/provision` 阶段若遇到面向缺少 `fg-shell/1` 节点的 `EXTERNAL_SHELL` 启动请求，也会直接 fail-closed 返回 `409 personal_worker_shell_disabled`。
+  - 初次注册时省略可选布尔字段 `foregroundShellSupported`，保持重试的请求摘要不变。Java 按 Personal Worker 的物理键和工作区 ID 格式（`pwk_` 后接 48 位小写十六进制数，`pw_` 后接 16 位）识别这类绑定，收到明确的 `true` 前仅允许文件工具。其他提供方保留缺省行为。
+  - 直连 Java 的网关按节点串行同步。同步期间新增绑定或节点能力变化会触发下一轮。404 允许 Serve 补建工作区，网关在下次心跳或重绑时重试。
+  - 没有 Java 客户端的网关在绑定结果和工作区列表中返回实时能力。Serve 在校验绑定后写入 Java。外置模式开启同源管理和 Shell 后，Serve 在启动时及每轮结束 10 秒后检查当前租户和用户可见的工作区，只同步变化或失败的记录，随服务退出停止。运维令牌仅用于回环地址。
+  - 新增内部运维接口 `POST /internal/managed-workspaces/v1/storage:update-capabilities`（路由归属：**persisted-workspace**，严格限定于匹配 `(tenantId, providerId, storageId)` 的 `REGISTERED` `EXTERNAL` 行），仅更新 `registration_json` 中的 `alias.foregroundShellSupported`，绝不修改不可变标识列（`physical_id`、`alias_path_hash`、`mount_root`、`registration_revision`）。直连 Java 的网关在节点重连/心跳（按节点串行化，同时对变更 `--no-shell` ↔ 开启 Shell 的既有与升级前工作区做收敛）及重复绑定时调用该接口；作为纵深防御，`provider-service.ts` 在 `/provision` 阶段若遇到面向缺少 `fg-shell/1` 节点的 `EXTERNAL_SHELL` 启动请求，也会直接 fail-closed 返回 `409 personal_worker_shell_disabled`。
   - `ExternalWorkspaceEligibility` 在 `foregroundShellSupported == false`、临时外部工作区或 `isolationClass == "workspace"` 时均拒绝 `EXTERNAL_SHELL`。
   - 当 `external == true`、`resolvedPin.digest() == null`（内置 `qwen-code`）且 `requested == null` 时，`ExternalWorkspaceSessionPolicies.creationPin` 仅在 `externalProfileAllowedOrRefuse(workspaces, binding, WorkspaceToolProfiles.EXTERNAL_SHELL)` 为 true 时选择 `WorkspaceToolProfiles.EXTERNAL_SHELL`，否则选择 `WorkspaceToolProfiles.EXTERNAL_FILES`。
   - 显式传入 `requestedToolProfile` 或已保存的 `AgentDefinition`（`resolvedPin.digest() != null`）均不被改写。
@@ -72,17 +74,18 @@
     - `externalShellEnabled === true` 且节点支持 `fg-shell/1`（会话隔离） → **文件 + Shell（需审批）**。
     - `externalShellEnabled === false` → **仅文件**（在 `RemoteComputeNodesCard` 节点行中同时提供悬浮提示与内联非悬浮说明，明确提示需开启 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true`）。
     - 节点未上报 `fg-shell/1` → **仅文件**（节点以 `--no-shell` 策略运行）。
-  - 在 `RemoteComputeNodesCard`（节点行及已绑定外部工作区列表，同时也嵌入在 Managed Local 运维卡片中）以及 `WorkerWorkspaceBindDialog` 绑定确认前同步呈现。
+  - 在 `RemoteComputeNodesCard`（节点行及已绑定外部工作区列表，同时也嵌入在 Managed Local 运维卡片中）以及 `WorkerWorkspaceBindDialog` 中同步呈现。重绑成功后按网关返回的隔离级别显示。
 - **会话能力展示（`managed-agent-provider.ts`、`java-managed-agent-provider.ts`、`ExternalWorkspaceExecutionBadge.tsx`、`ManagedSessionsPage.tsx`）**：
   - 在 `toSessionSummary` 中保留 `capabilities.foregroundShell`。
   - 在外部工作区会话（`workspace.filesSupported === false`）的嵌入态页头（`ChatContextHeader`）与独立态页头中显示清晰的双语能力标签：
     - `foregroundShell === true` → **文件 + Shell**（提示：外部工作区，执行远程 Shell 需审批）。
-    - `foregroundShell === false` → **Shell 不可用**（提示：服务端已关闭外部工作区 Shell，新回合被阻止）。
+    - `foregroundShell === false` → **Shell 不可用**（无法提交新回合，请检查节点能力和服务端策略）。
     - `foregroundShell === undefined` → **仅文件**（提示：外部工作区当前处于仅文件模式）。
 
 ## 安全与失败语义
 
 - 默认保持**关闭**（`externalShell = false`），既有部署不会隐式获得远程 Shell。
+- 升级前请备份数据库，并同时升级所有读取该库的服务。即使未开启 Shell，能力同步也会在 `registration_json` 中写入旧版无法识别的字段。仅回退服务版本可能导致这些工作区不可用。
 - `serve`、`daemon-managed` 与 Java `ManagedAgentProperties` 三处共同拒绝 `yolo` 审批模式，保证每条外部前台 Shell 命令都经过 `default` 或 `auto-edit` 审批。
 - 本地工具发布对象存储限定在 `<dataDirectory>/tool-publications`，执行严格键路径防穿越、原子创建不覆盖及回环发布 URL 校验；`managed-local` 仍禁止开启 OSS 对象存储。
 - 无法确认 `workerGateway.externalShellEnabled` 的旧版或外部网关按未知（`null`）处理，不误报已启用 Shell。
@@ -90,8 +93,9 @@
 ## 验收标准
 
 1. 默认 `serve --managed` 搭配 worker gateway 时，`external-workspace-shell-enabled` 与 `tool-publication.enabled` 均保持关闭，`/managed/local/ops/status` 返回 `workerGateway.externalShellEnabled: false`。
-2. 在未启用 worker gateway、缺少外部 provider URL/token 或审批模式为 `yolo` 时设置 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true`，启动阶段 fail-closed 并输出明确可操作的报错。
+2. 在未启用 worker gateway、外置模式缺少 provider URL/token 或审批模式为 `yolo` 时设置 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true`，启动阶段 fail-closed 并输出明确可操作的报错。
 3. 在启用 worker gateway 且审批模式为 `default` 或 `auto-edit` 时设置 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true`，向 Java 注入 `external-workspace-shell-enabled=true`、`tool-publication.enabled=true`、`object-storage.enabled=false` 与回环 `service-base-url`，并自动禁用 Spring AOT。
 4. `ManagedLocalConfiguration` 在 `tool-publication.enabled=true` 且 `object-storage.enabled=false` 时注册本地 `ToolPublicationObjectStore` Bean、校验回环 `service-base-url`，并继续拒绝 OSS `object-storage.enabled=true`。
 5. 在持久化外部工作区上以内置 `qwen-code` 创建会话且 `requestedToolProfile == null` 时，开启外部 Shell 后自动选用 `hosted-workspace-external-shell/1`；关闭、临时工作区、显式请求文件模式或固定定义均保持 `hosted-workspace-external-files/1`。
 6. Web Shell 在 `RemoteComputeNodesCard`、`WorkerWorkspaceBindDialog` 与 `ManagedSessionsPage` 中清晰区分并展示 **仅文件** 与 **文件 + Shell（需审批）**（及 Shell 不可用）状态。
+7. 直连和代注册路径均能在节点切换 `--no-shell` 后更新能力。首次 404 后补建的绑定在相同心跳下恢复同步。

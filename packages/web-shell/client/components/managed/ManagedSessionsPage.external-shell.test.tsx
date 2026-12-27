@@ -232,6 +232,42 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
     expect(filesSession.capabilities.foregroundShell).toBeUndefined();
   });
 
+  it.each([
+    ['en', 'worker’s Shell capability', 'server policy'],
+    ['zh-CN', '节点的 Shell 能力', '服务端策略'],
+  ] as const)(
+    'explains both possible causes of unavailable Shell in %s',
+    async (language, node, policy) => {
+      const summary = makeManagedSessionSummary('unavailable', {
+        workspace: {
+          workspaceId: 'pw_existing',
+          cwdRelative: '.',
+          contextRevision: 1,
+          filesSupported: false,
+        },
+        capabilities: {
+          canSend: false,
+          canCancel: false,
+          workspaceTurns: true,
+          foregroundShell: false,
+        },
+      });
+      await act(async () =>
+        root.render(
+          <ExternalWorkspaceExecutionBadge
+            summary={summary}
+            language={language}
+          />,
+        ),
+      );
+      const title = container
+        .querySelector('[data-managed-session-execution-mode]')
+        ?.getAttribute('title');
+      expect(title).toContain(node);
+      expect(title).toContain(policy);
+    },
+  );
+
   it('forwards ref directly to a native DOM span without React function-component ref warnings', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const ref = createRef<HTMLSpanElement>();

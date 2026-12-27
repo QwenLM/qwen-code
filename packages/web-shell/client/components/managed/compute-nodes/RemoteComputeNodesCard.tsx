@@ -635,7 +635,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                       {effectiveMode === 'files-only-server-disabled' && (
                         <p
                           data-testid={`compute-node-shell-cap-note-${node.nodeId}`}
-                          className="text-xs text-muted-foreground"
+                          className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
                         >
                           {copy.effectiveModeServerDisabledInline}
                         </p>

@@ -149,12 +149,8 @@ export class WorkerService {
   readonly #now: () => number;
   readonly #revocationListeners = new Set<RevocationListener>();
   readonly #syncedNodeShellCapability = new Map<string, boolean>();
-  readonly #activeNodeCapabilitySync = new Map<
-    string,
-    { token: symbol; readonly promise: Promise<boolean>; desired: boolean }
-  >();
-  readonly #dirtyNodeCapabilitySync = new Set<string>();
-  #workspaceUpsertGeneration = 0;
+  readonly #activeNodeCapabilitySync = new Map<string, Promise<boolean>>();
+  readonly #bindingsChanged = new Set<string>();
 
   constructor(options: WorkerServiceOptions) {
     this.#store = options.store;
@@ -730,151 +726,70 @@ export class WorkerService {
   #scheduleNodeShellCapabilitySync(
     tenantId: string,
     nodeId: string,
-    options?: { readonly force?: boolean },
   ): Promise<boolean> {
     const updater = this.#javaClient?.updateExternalStorageCapabilities;
-    if (!updater) {
-      return Promise.resolve(true);
-    }
+    if (!updater) return Promise.resolve(true);
+
     const key = `${tenantId}\0${nodeId}`;
-    const force = options?.force === true;
-    let initialDesired: boolean;
-    try {
-      const current = this.#store.findNodeById(tenantId, nodeId);
-      if (!current || current.status === 'REVOKED') {
-        this.#syncedNodeShellCapability.delete(key);
-        this.#dirtyNodeCapabilitySync.delete(key);
-        return Promise.resolve(false);
-      }
-      initialDesired = current.capabilities.includes('fg-shell/1');
-    } catch {
-      this.#syncedNodeShellCapability.delete(key);
-      this.#dirtyNodeCapabilitySync.delete(key);
-      return Promise.resolve(false);
-    }
-
     const active = this.#activeNodeCapabilitySync.get(key);
-    if (active) {
-      if (force || active.desired !== initialDesired) {
-        active.desired = initialDesired;
-        this.#dirtyNodeCapabilitySync.add(key);
-      }
-      return active.promise;
-    }
+    if (active) return active;
 
-    if (!force && this.#syncedNodeShellCapability.get(key) === initialDesired) {
-      return Promise.resolve(true);
-    }
-
-    this.#dirtyNodeCapabilitySync.add(key);
-    const token = Symbol('capability-sync');
-    const promise = Promise.resolve().then(() =>
-      this.#runNodeShellCapabilitySync(key, tenantId, nodeId, updater, token),
-    );
-    this.#activeNodeCapabilitySync.set(key, {
-      token,
-      promise,
-      desired: initialDesired,
-    });
-    return promise;
-  }
-
-  async #runNodeShellCapabilitySync(
-    key: string,
-    tenantId: string,
-    nodeId: string,
-    updater: NonNullable<
-      JavaWorkspaceRegistrationClient['updateExternalStorageCapabilities']
-    >,
-    token: symbol,
-  ): Promise<boolean> {
-    let lastRunOk = false;
-    try {
-      while (this.#dirtyNodeCapabilitySync.delete(key)) {
-        let latest: WorkerNodeRecord | null;
-        let workspaces: PersonalWorkspaceRecord[];
-        let passGeneration = this.#workspaceUpsertGeneration;
-        try {
-          latest = this.#store.findNodeById(tenantId, nodeId);
-          if (!latest || latest.status === 'REVOKED') {
-            lastRunOk = false;
+    const sync = Promise.resolve().then(async () => {
+      try {
+        for (;;) {
+          const node = this.#store.findNodeById(tenantId, nodeId);
+          if (!node || node.status === 'REVOKED') {
             this.#syncedNodeShellCapability.delete(key);
-            break;
+            return false;
           }
-          const desired = latest.capabilities.includes('fg-shell/1');
-          const activeEntry = this.#activeNodeCapabilitySync.get(key);
-          if (activeEntry) {
-            activeEntry.desired = desired;
+          const desired = node.capabilities.includes('fg-shell/1');
+          if (this.#syncedNodeShellCapability.get(key) === desired) return true;
+
+          this.#bindingsChanged.delete(key);
+          this.#syncedNodeShellCapability.delete(key);
+          let missing = false;
+          let failed = false;
+          for (const ws of this.#store.listWorkspacesByNode(tenantId, nodeId)) {
+            try {
+              await updater.call(this.#javaClient, {
+                tenantId,
+                providerId: this.#providerId,
+                tenantWorkspaceId: ws.workspaceId,
+                foregroundShellSupported: desired,
+                requestId: newRequestId(),
+              });
+            } catch (error) {
+              // Serve can backfill a missing registration after bind. Retry
+              // on the next heartbeat without spinning or caching success.
+              if (error instanceof GatewayError && error.status === 404) {
+                missing = true;
+              } else {
+                failed = true;
+              }
+            }
           }
-          if (this.#syncedNodeShellCapability.get(key) === desired) {
-            lastRunOk = true;
+          const latest = this.#store.findNodeById(tenantId, nodeId);
+          if (!latest || latest.status === 'REVOKED' || failed) return false;
+          if (
+            this.#bindingsChanged.has(key) ||
+            latest.capabilities.includes('fg-shell/1') !== desired
+          ) {
             continue;
           }
-          passGeneration = this.#workspaceUpsertGeneration;
-          workspaces = this.#store.listWorkspacesByNode(
-            latest.tenantId,
-            latest.nodeId,
-          );
-        } catch {
-          // Store may already be closed during gateway shutdown.
-          this.#syncedNodeShellCapability.delete(key);
-          this.#dirtyNodeCapabilitySync.delete(key);
-          lastRunOk = false;
-          break;
+          if (!missing) this.#syncedNodeShellCapability.set(key, desired);
+          return true;
         }
-        const desired = latest.capabilities.includes('fg-shell/1');
-        if (workspaces.length === 0) {
-          lastRunOk = true;
-          continue;
-        }
-        let allSynced = true;
-        for (const ws of workspaces) {
-          try {
-            await updater.call(this.#javaClient, {
-              tenantId: latest.tenantId,
-              providerId: this.#providerId,
-              tenantWorkspaceId: ws.workspaceId,
-              foregroundShellSupported: desired,
-              requestId: newRequestId(),
-            });
-          } catch (error) {
-            if (error instanceof GatewayError && error.status === 404) {
-              continue;
-            }
-            allSynced = false;
-          }
-        }
-        const unchangedWorkspaces =
-          passGeneration === this.#workspaceUpsertGeneration;
-        let endDesired = desired;
-        let canCache = unchangedWorkspaces;
-        try {
-          const afterNode = this.#store.findNodeById(tenantId, nodeId);
-          if (!afterNode || afterNode.status === 'REVOKED') {
-            canCache = false;
-          } else {
-            endDesired = afterNode.capabilities.includes('fg-shell/1');
-          }
-        } catch {
-          canCache = false;
-        }
-        lastRunOk = allSynced && canCache && endDesired === desired;
-        if (lastRunOk) {
-          this.#syncedNodeShellCapability.set(key, desired);
-          this.#dirtyNodeCapabilitySync.delete(key);
-        } else {
-          this.#syncedNodeShellCapability.delete(key);
-          if (allSynced && (!canCache || endDesired !== desired)) {
-            this.#dirtyNodeCapabilitySync.add(key);
-          }
-        }
-      }
-      return lastRunOk;
-    } finally {
-      if (this.#activeNodeCapabilitySync.get(key)?.token === token) {
+      } catch {
+        // Store may already be closed during gateway shutdown.
+        this.#syncedNodeShellCapability.delete(key);
+        return false;
+      } finally {
+        this.#bindingsChanged.delete(key);
         this.#activeNodeCapabilitySync.delete(key);
       }
-    }
+    });
+    this.#activeNodeCapabilitySync.set(key, sync);
+    return sync;
   }
 
   markConnectionOffline(
@@ -1187,21 +1102,7 @@ export class WorkerService {
       canonicalRoot,
     );
     if (existing) {
-      if (this.#javaClient?.updateExternalStorageCapabilities) {
-        const syncedOk = await this.#scheduleNodeShellCapabilitySync(
-          params.tenantId,
-          node.nodeId,
-          { force: true },
-        );
-        if (!syncedOk) {
-          throw new GatewayError(
-            502,
-            'capability_sync_failed',
-            'Workspace is bound, but syncing worker Shell capability to the server failed. Retry binding this directory to complete setup.',
-          );
-        }
-      }
-      return existing;
+      return this.#confirmWorkspaceBinding(existing);
     }
 
     const physicalKey = computePhysicalKey(
@@ -1271,32 +1172,49 @@ export class WorkerService {
       updatedAt: now,
     };
     this.#store.upsertWorkspace(record);
-    this.#workspaceUpsertGeneration += 1;
+    const key = `${params.tenantId}\0${node.nodeId}`;
+    this.#syncedNodeShellCapability.delete(key);
+    if (this.#activeNodeCapabilitySync.has(key)) this.#bindingsChanged.add(key);
+    return this.#confirmWorkspaceBinding(record);
+  }
 
-    if (this.#javaClient?.updateExternalStorageCapabilities) {
-      const key = `${params.tenantId}\0${node.nodeId}`;
-      this.#syncedNodeShellCapability.delete(key);
-      const syncedOk = await this.#scheduleNodeShellCapabilitySync(
-        params.tenantId,
-        node.nodeId,
-        {
-          force: true,
-        },
+  async #confirmWorkspaceBinding(
+    workspace: PersonalWorkspaceRecord,
+  ): Promise<PersonalWorkspaceRecord> {
+    if (
+      !(await this.#scheduleNodeShellCapabilitySync(
+        workspace.tenantId,
+        workspace.nodeId,
+      ))
+    ) {
+      throw new GatewayError(
+        502,
+        'capability_sync_failed',
+        'Workspace is bound, but syncing worker Shell capability to the server failed. Retry binding this directory to complete setup.',
       );
-      if (!syncedOk) {
-        throw new GatewayError(
-          502,
-          'capability_sync_failed',
-          'Workspace registered, but syncing worker Shell capability to the server failed. Retry binding this directory to complete setup.',
-        );
-      }
     }
-    return record;
+    return this.#workspaceForManagement(workspace);
+  }
+
+  #workspaceForManagement(
+    workspace: PersonalWorkspaceRecord,
+  ): PersonalWorkspaceRecord {
+    if (this.#javaClient?.updateExternalStorageCapabilities) return workspace;
+    const node = this.#store.findNodeById(workspace.tenantId, workspace.nodeId);
+    return {
+      ...workspace,
+      foregroundShellSupported:
+        node?.actorId === workspace.actorId &&
+        node.status === 'ACTIVE' &&
+        node.capabilities.includes('fg-shell/1'),
+    };
   }
 
   listWorkspaces(tenantId: string, actorId: string): PersonalWorkspaceRecord[] {
     requireActor(tenantId, actorId);
-    return this.#store.listWorkspacesByOwner(tenantId, actorId);
+    return this.#store
+      .listWorkspacesByOwner(tenantId, actorId)
+      .map((workspace) => this.#workspaceForManagement(workspace));
   }
 
   requireOwnedWorkspace(

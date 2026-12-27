@@ -249,6 +249,97 @@ it('rejects a workspace response that does not match the requested node and path
   }
 });
 
+const updateUrl = `${options.java.internalUrl}/internal/managed-workspaces/v1/storage:update-capabilities`;
+
+it('syncs standalone gateway capabilities after backfill and on rebind without changing the registration digest', async () => {
+  const standalone = { ...workspace, foregroundShellSupported: false };
+  upstream
+    .mockResolvedValueOnce(Response.json(standalone))
+    .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(Response.json({ updated: true }));
+  await createWorkspace().expect(200, standalone);
+  expect(
+    JSON.parse(String(upstream.mock.calls[2]?.[1]?.body)).alias,
+  ).not.toHaveProperty('foregroundShellSupported');
+  expect(upstream.mock.calls[5]?.[0]).toBe(updateUrl);
+  expect(JSON.parse(String(upstream.mock.calls[5]?.[1]?.body))).toEqual({
+    providerId: workspace.providerId,
+    tenantWorkspaceId: workspace.workspaceId,
+    foregroundShellSupported: false,
+    requestId: expect.any(String),
+  });
+  upstream
+    .mockResolvedValueOnce(
+      Response.json({ ...workspace, foregroundShellSupported: true }),
+    )
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(Response.json({}, { status: 500 }));
+  await createWorkspace().expect(502);
+  expect(upstream.mock.calls[8]?.[0]).toBe(updateUrl);
+  expect(
+    JSON.parse(String(upstream.mock.calls[8]?.[1]?.body))
+      .foregroundShellSupported,
+  ).toBe(true);
+});
+
+it('reconciles changed standalone capabilities, retries failures and stops at shutdown', async () => {
+  vi.useFakeTimers();
+  const shutdown = new AbortController();
+  let supported = true;
+  const updates: boolean[] = [];
+  const list = `${options.publicUrl}v1/personal-workers/workspaces`;
+  upstream.mockImplementation(async (url, init) => {
+    if (url === list) {
+      return Response.json({
+        workspaces: [{ ...workspace, foregroundShellSupported: supported }],
+      });
+    }
+    if (url === updateUrl) {
+      updates.push(JSON.parse(String(init?.body)).foregroundShellSupported);
+      return Response.json({}, { status: updates.length === 2 ? 500 : 200 });
+    }
+    return Response.json({ data: [workspace], hasMore: false });
+  });
+  try {
+    mountManagedLocalWorkerManagement(express(), {
+      ...options,
+      capabilitySyncSignal: shutdown.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updates).toEqual([true]);
+    expect(upstream.mock.calls[0]).toEqual([
+      list,
+      expect.objectContaining({
+        method: 'GET',
+        redirect: 'error',
+        headers: {
+          'X-Qwen-Tenant-Id': options.tenantId,
+          'X-Qwen-Actor-Id': options.actorId,
+          'X-Qwen-Management-Token': options.managementToken,
+        },
+      }),
+    ]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([true]);
+    supported = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(updates).toEqual([true, false, false]);
+    supported = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(updates).toEqual([true, false, false, true]);
+    shutdown.abort();
+    const calls = upstream.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(upstream).toHaveBeenCalledTimes(calls);
+  } finally {
+    shutdown.abort();
+    vi.useRealTimers();
+  }
+});
+
 it('backfills Java registration when only the Gateway record exists', async () => {
   upstream
     .mockResolvedValueOnce(Response.json(workspace))

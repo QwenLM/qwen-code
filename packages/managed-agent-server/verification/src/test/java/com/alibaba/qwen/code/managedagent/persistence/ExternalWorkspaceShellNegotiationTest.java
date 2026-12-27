@@ -141,6 +141,18 @@ class ExternalWorkspaceShellNegotiationTest {
     }
 
     @Test
+    void personalWorkerNeedsAnExplicitShellSignalAfterRegistration() {
+        String workspace = "pw_" + "a".repeat(16);
+        String root = "/personal/" + workspace;
+        for (Boolean supported : new Boolean[] {null, false, true}) {
+            var registration = new ExternalStorageRegistry.RegisteredExternalStorage(
+                    "custom-gateway", "pwk_" + "b".repeat(48), 1, workspace, root, root,
+                    null, "session", "alice", true, supported);
+            assertThat(registration.allowsForegroundShell()).isEqualTo(Boolean.TRUE.equals(supported));
+        }
+    }
+
+    @Test
     void noShellRegistrationDisallowsExternalShellWhileAdmittingExternalFiles() throws Exception {
         var mapper = new ObjectMapper();
         var noShellRegistration = new ExternalStorageRegistration(

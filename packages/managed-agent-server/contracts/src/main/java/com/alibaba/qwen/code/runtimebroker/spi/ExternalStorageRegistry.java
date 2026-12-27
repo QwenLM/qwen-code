@@ -128,7 +128,13 @@ public interface ExternalStorageRegistry {
         }
 
         public boolean allowsForegroundShell() {
-            return !Boolean.FALSE.equals(foregroundShellSupported);
+            if (foregroundShellSupported != null) {
+                return foregroundShellSupported;
+            }
+            // Personal Worker registration and the first capability update are separate writes.
+            // Other external providers retain their legacy default.
+            return !(physicalKey != null && physicalKey.matches("pwk_[0-9a-f]{48}")
+                    && tenantWorkspaceId.matches("pw_[0-9a-f]{16}"));
         }
 
         private static boolean actor(String value) {

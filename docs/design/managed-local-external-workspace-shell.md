@@ -1,6 +1,6 @@
 # Managed-Local External-Workspace Shell Opt-In & Effective Capabilities
 
-[中文](./managed-local-external-workspace-shell.zh-CN.md)
+[English](./managed-local-external-workspace-shell.md) | [简体中文](./managed-local-external-workspace-shell.zh-CN.md)
 
 ## Problem Statement
 
@@ -39,8 +39,10 @@ When a Personal Worker node connects to `qwen serve --managed` with `files/1`, `
   - Stores immutable publication objects under `<QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY>/tool-publications` (owner-only `0700` on POSIX), using atomic `CREATE_NEW` writes without overwrite, SHA-256 key hashing (`DigestUtils.sha256Hex`), symlink rejection (`NOFOLLOW_LINKS`), guarded reads, and idempotent physical deletion.
   - `ManagedLocalConfiguration` continues to reject `objectStorage.isEnabled()` (OSS), `eventTransport.isEnabled()`, and `sessionResourceGc.isEnabled()`, and additionally enforces `requireLoopbackUrl(properties.getToolPublication().getServiceBaseUrl())` whenever `toolPublication.isEnabled()` is true.
 - **Per-Workspace Shell Capability Sync & Built-in `qwen-code` Profile Selection (`ExternalStorageRegistration`, `ExternalStorageRegistry`, `ExternalStorageRegistrationStore`, `ExternalStorageRegistrationController`, `ExternalWorkspaceEligibility`, `ExternalWorkspaceSessionPolicies`, `ManagedAgentService`)**:
-  - Adds an optional `foregroundShellSupported` boolean to `ExternalStorageRegistration.StorageAlias` and `RegisteredExternalStorage` (omitted/`null` by default for full backward compatibility). Initial `register-external` bodies omit it so idempotency request digests never drift across retries; `worker-gateway` persists the workspace locally and then runs and awaits its single-flight per-node capability sync (with a workspace-set generation guard so an older-snapshot pass cannot mark the node synced early) before returning the bind result, converging all node workspaces through one serialized writer.
-  - Adds an internal operator route `POST /internal/managed-workspaces/v1/storage:update-capabilities` (route ownership: **persisted-workspace**, scoped strictly to `(tenantId, providerId, storageId)` on `REGISTERED` `EXTERNAL` rows) that updates **only** `alias.foregroundShellSupported` in `registration_json` without mutating immutable identity columns (`physical_id`, `alias_path_hash`, `mount_root`, `registration_revision`). `worker-gateway` invokes it serialized per node on reconnect/heartbeat (reconciling existing and pre-PR workspaces whenever a node toggles `--no-shell` ↔ shell-enabled) and on re-bind; as defense-in-depth, `provider-service.ts` also fails closed with `409 personal_worker_shell_disabled` on `/provision` if an `EXTERNAL_SHELL` boot targets a node currently lacking `fg-shell/1`.
+  - Initial registration omits the optional boolean `foregroundShellSupported` to keep retry digests stable. Java recognizes Personal Worker bindings by the physical key and workspace ID formats (`pwk_` plus 48 lowercase hex digits and `pw_` plus 16). They stay files-only until explicitly confirmed as `true`. Other providers retain their legacy default.
+  - Gateways connected to Java serialize updates per node. New bindings and capability changes during a pass trigger another pass. A 404 allows Serve to backfill the registration. The gateway retries on the next heartbeat or rebind.
+  - Gateways without a Java client return live capabilities on bind and workspace listing. Serve updates Java after confirming the binding. With external mode, same-origin management and Shell enabled, Serve checks workspaces visible to the current tenant and actor at startup and 10 seconds after each pass. It syncs only changed or failed entries and stops at shutdown. The operator token stays on loopback.
+  - Adds an internal operator route `POST /internal/managed-workspaces/v1/storage:update-capabilities` (route ownership: **persisted-workspace**, scoped strictly to `(tenantId, providerId, storageId)` on `REGISTERED` `EXTERNAL` rows) that updates **only** `alias.foregroundShellSupported` in `registration_json` without mutating immutable identity columns (`physical_id`, `alias_path_hash`, `mount_root`, `registration_revision`). A gateway with a Java client invokes it serialized per node on reconnect/heartbeat (reconciling existing and pre-PR workspaces whenever a node toggles `--no-shell` ↔ shell-enabled) and on re-bind; as defense-in-depth, `provider-service.ts` also fails closed with `409 personal_worker_shell_disabled` on `/provision` if an `EXTERNAL_SHELL` boot targets a node currently lacking `fg-shell/1`.
   - `ExternalWorkspaceEligibility` disallows `EXTERNAL_SHELL` when `foregroundShellSupported == false`, when the workspace is ephemeral, or when `isolationClass == "workspace"`.
   - When `external == true`, `resolvedPin.digest() == null` (built-in `qwen-code`), and `requested == null`, `ExternalWorkspaceSessionPolicies.creationPin` selects `WorkspaceToolProfiles.EXTERNAL_SHELL` if and only if `externalProfileAllowedOrRefuse(workspaces, binding, WorkspaceToolProfiles.EXTERNAL_SHELL)` is true; otherwise it selects `WorkspaceToolProfiles.EXTERNAL_FILES`.
   - Explicit `requestedToolProfile` values and stored `AgentDefinition` pins (`resolvedPin.digest() != null`) remain untouched.
@@ -72,17 +74,18 @@ When a Personal Worker node connects to `qwen serve --managed` with `files/1`, `
     - `externalShellEnabled === true` and node supports `fg-shell/1` (session isolation) → **Files + Shell (approval required)**.
     - `externalShellEnabled === false` → **Files only** (with both tooltip and concise inline non-hover reason hint on `RemoteComputeNodesCard` when a `fg-shell/1` node is capped by server opt-in).
     - Node lacks `fg-shell/1` → **Files only** (worker `--no-shell` policy).
-  - Displays this effective mode in `RemoteComputeNodesCard` (node rows and bound external workspaces list, which is also embedded in the Managed Local ops card) and inside `WorkerWorkspaceBindDialog` before binding.
+  - Displays this effective mode in `RemoteComputeNodesCard` (node rows and bound external workspaces list, which is also embedded in the Managed Local ops card) and inside `WorkerWorkspaceBindDialog`. A successful rebind uses the isolation class returned by the gateway.
 - **Session Capabilities (`managed-agent-provider.ts`, `java-managed-agent-provider.ts`, `ExternalWorkspaceExecutionBadge.tsx`, `ManagedSessionsPage.tsx`)**:
   - Preserves `capabilities.foregroundShell` on `ManagedAgentSessionSummary` in `toSessionSummary`.
   - Surfaces an explicit, localized capability badge on external-workspace sessions (`workspace.filesSupported === false`) in both home (`ChatContextHeader`) and standalone session headers:
     - `foregroundShell === true` → **Files + Shell** (tooltip: external workspace, approval required).
-    - `foregroundShell === false` → **Shell unavailable** (tooltip: external workspace Shell disabled on server; fresh turns blocked).
+    - `foregroundShell === false` → **Shell unavailable** (new turns blocked, check worker capability and server policy).
     - `foregroundShell === undefined` → **Files only** (tooltip: external workspace running in files-only mode).
 
 ## Security & Failure Semantics
 
 - Default remains **off** (`externalShell = false`): no deployment gains remote Shell implicitly.
+- Before upgrading, back up the catalog and upgrade all readers together. Older readers reject the new key in `registration_json` once a capability sync has run, even when Shell is disabled. A binary-only downgrade can make those workspaces unavailable.
 - `yolo` approval mode is strictly rejected in `serve`, `daemon-managed`, and Java `ManagedAgentProperties` alike; every external foreground Shell command requires `default` or `auto-edit` approval.
 - Local filesystem tool publication storage stays confined under `<dataDirectory>/tool-publications` with strict key sanitization, atomic create-without-overwrite, and loopback-only publication service URLs; OSS object storage remains disallowed in `managed-local`.
 - Unrecognized or older servers that omit `workerGateway.externalShellEnabled` are treated as unknown (`null`) rather than falsely claiming Shell is enabled.
@@ -90,8 +93,9 @@ When a Personal Worker node connects to `qwen serve --managed` with `files/1`, `
 ## Acceptance Criteria
 
 1. Default `serve --managed` with worker gateway keeps `external-workspace-shell-enabled` off, `tool-publication.enabled` off, and `/managed/local/ops/status` reports `workerGateway.externalShellEnabled: false`.
-2. Setting `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true` without worker gateway, without external provider URL/token, or with `approvalMode=yolo` fails closed with an actionable error.
+2. Setting `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true` without worker gateway, without provider URL/token in external mode, or with `approvalMode=yolo` fails closed with an actionable error.
 3. Setting `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true` with worker gateway enabled and `approvalMode` in `{"default", "auto-edit"}` wires Java with `external-workspace-shell-enabled=true`, `tool-publication.enabled=true`, `object-storage.enabled=false`, loopback `service-base-url`, and disables Spring AOT.
 4. `ManagedLocalConfiguration` provides a local `ToolPublicationObjectStore` when `tool-publication.enabled=true` and `object-storage.enabled=false`, enforces loopback `service-base-url`, and still rejects OSS `object-storage.enabled=true`.
 5. Built-in `qwen-code` session creation on a durable external workspace selects `hosted-workspace-external-shell/1` when external Shell is allowed and `requestedToolProfile == null`, and stays on `hosted-workspace-external-files/1` when disabled, ephemeral, explicitly requested as files, or pinned by a stored definition.
-6. Web Shell clearly displays effective **Files only** vs **Files + Shell (approval required)** in `RemoteComputeNodesCard`, `WorkerWorkspaceBindDialog`, and active external-workspace sessions in `ManagedSessionsPage`.
+6. Web Shell clearly displays effective **Files only** vs **Files + Shell (approval required)** in `RemoteComputeNodesCard`, `WorkerWorkspaceBindDialog`, and active external-workspace sessions in `ManagedSessionsPage`. It indicates when Shell is unavailable.
+7. Direct and delegated registration reflect changes to `--no-shell` on reconnect. A binding backfilled after a 404 recovers on an unchanged heartbeat.

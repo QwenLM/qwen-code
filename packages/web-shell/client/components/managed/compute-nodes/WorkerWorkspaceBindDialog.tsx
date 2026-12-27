@@ -197,6 +197,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
         currentNodeIdRef.current === requestNodeId &&
         currentPathRef.current === inputPathAtSubmit
       ) {
+        setIsolationClass(workspace.isolationClass);
         setCreatedWorkspace(workspace);
       }
     } catch (failure) {
@@ -285,7 +286,9 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                         {modeLabel}
                       </Badge>
                     </div>
-                    <p className="text-muted-foreground">{modeHint}</p>
+                    <p className="text-muted-foreground [overflow-wrap:anywhere]">
+                      {modeHint}
+                    </p>
                   </div>
                 );
               })()}
@@ -383,7 +386,13 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                         isolationClass === option ? 'default' : 'outline'
                       }
                       aria-pressed={isolationClass === option}
-                      onClick={() => setIsolationClass(option)}
+                      disabled={createBusy}
+                      onClick={() => {
+                        if (isolationClass !== option) {
+                          setCreatedWorkspace(null);
+                          setIsolationClass(option);
+                        }
+                      }}
                     >
                       {option === 'session'
                         ? copy.workspaceIsolationSession
