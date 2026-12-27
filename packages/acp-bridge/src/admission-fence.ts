@@ -17,6 +17,7 @@ export type GoalAdmissionBoundary = {
     owner: ModelTurnBoundaryOwner,
     abortSignal?: AbortSignal,
   ): Promise<void>;
+  goalTurnFenceTimeoutMs?: number;
 };
 
 export function goalTurnIdOf(
@@ -89,7 +90,7 @@ export async function admitGoalStart<
   const ready = boundary
     ? await waitForBoundaryFence(
         boundary,
-        timeoutMs,
+        boundary.goalTurnFenceTimeoutMs ?? timeoutMs,
         boundary.waitForGoalStart
           ? (signal) =>
               boundary.waitForGoalStart!(

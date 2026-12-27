@@ -1293,6 +1293,11 @@ describe('bridge session/set_model turn-boundary races', () => {
       );
     });
 
+    it('derives the Goal fence timeout from the configured model timeout', () => {
+      expect(new ModelTurnBoundary().goalTurnFenceTimeoutMs).toBe(11_000);
+      expect(new ModelTurnBoundary(30_000).goalTurnFenceTimeoutMs).toBe(31_000);
+    });
+
     it('publishes monotonic revisions and clears the id on cancel', async () => {
       const { boundary, owner, published } = setupLoggedBeta();
       expect(published).toHaveLength(1);

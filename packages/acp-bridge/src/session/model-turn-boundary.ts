@@ -77,6 +77,7 @@ async function waitForSettledPromise(
 }
 
 export class ModelTurnBoundary {
+  readonly goalTurnFenceTimeoutMs: number;
   private pending?: ModelTurnBoundaryPending;
   private takenPending?: ModelTurnBoundaryPending;
   private readonly pendingSeq = new WeakMap<ModelTurnBoundaryPending, number>();
@@ -87,6 +88,10 @@ export class ModelTurnBoundary {
   private revision = 0;
   private readonly applying = new Set<Promise<void>>();
   private readonly timedOutSwitchTargets = new Map<string, number>();
+
+  constructor(initializeTimeoutMs = 10_000) {
+    this.goalTurnFenceTimeoutMs = Math.max(11_000, initializeTimeoutMs + 1_000);
+  }
 
   snapshot() {
     const pending = this.pending;

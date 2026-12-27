@@ -7738,7 +7738,7 @@ export function createSessionControlPlane(
       settledMidTurnMessageIds: [],
       promotedMidTurnMessageIds: [],
       modelChangeQueue: Promise.resolve(),
-      modelBoundary: new boundary.ModelTurnBoundary(),
+      modelBoundary: new boundary.ModelTurnBoundary(initTimeoutMs),
       approvalModeQueue: Promise.resolve(),
       modelPublishGeneration: 0,
       approvalModePublishGeneration: 0,
