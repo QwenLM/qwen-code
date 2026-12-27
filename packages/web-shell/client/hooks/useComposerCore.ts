@@ -2152,7 +2152,11 @@ export function useComposerCore(
         !existing &&
         (switchedDraft ??
           (!viewRef.current && !isTouchComposer
-            ? loadComposerDraftData(key)
+            ? loadComposerDraftData(
+                key,
+                false,
+                persistFileReferencesRef.current,
+              )
             : null));
       const restoreCustom =
         stored && parser && canRestoreCustomDraftReferences(stored);
@@ -5095,6 +5099,8 @@ export function useComposerCore(
 
     const initialReferenceDraft = loadComposerDraftData(
       draftIdentityRef.current.storageKey,
+      false,
+      persistFileReferencesRef.current,
     );
     const initialDraft = initialReferenceDraft?.text ?? '';
     const state = EditorState.create({
@@ -5437,7 +5443,11 @@ export function useComposerCore(
       // is never persisted.
       if (wasBrowsingHistory || wasSearchingHistory) {
         const pendingDraft: StoredComposerReferenceDraft =
-          loadComposerDraftData(assignment.storageKey) ?? {
+          loadComposerDraftData(
+            assignment.storageKey,
+            false,
+            persistFileReferencesRef.current,
+          ) ?? {
             text: '',
             inlineTags: [],
             tags: [],

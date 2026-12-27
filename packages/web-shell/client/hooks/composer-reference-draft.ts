@@ -68,10 +68,13 @@ export function loadComposerDraftData(
       ) {
         return tune({
           ...saved,
-          ...normalizeDraftTags({
-            inlineTags: saved.inlineTags as InlineTagPlacement[],
-            tags: saved.tags as WebShellComposerTag[],
-          }),
+          ...normalizeDraftTags(
+            {
+              inlineTags: saved.inlineTags as InlineTagPlacement[],
+              tags: saved.tags as WebShellComposerTag[],
+            },
+            persistFileReferences,
+          ),
         });
       }
     }

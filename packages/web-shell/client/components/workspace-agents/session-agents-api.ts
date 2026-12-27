@@ -61,6 +61,16 @@ export interface SessionAgentsApi {
   ): () => void;
 }
 
+export function sessionAgentErrorMessage(
+  error: unknown,
+  codexUnavailable: string,
+): string {
+  if ((error as { code?: unknown } | null)?.code === 'codex_unavailable') {
+    return codexUnavailable;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function createSessionAgentsHttpApi(
   baseUrl: string,
   token: string | undefined,
@@ -85,10 +95,16 @@ export function createSessionAgentsHttpApi(
       message?: string;
     };
     if (!response.ok) {
-      throw new Error(
-        body.message ||
-          body.error ||
-          `Agent request failed (${response.status})`,
+      throw Object.assign(
+        new Error(
+          body.message ||
+            body.error ||
+            `Agent request failed (${response.status})`,
+        ),
+        {
+          status: response.status,
+          ...(body.error ? { code: body.error } : {}),
+        },
       );
     }
     return body;

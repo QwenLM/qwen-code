@@ -27,6 +27,7 @@ import { updateWorkspaceAgentsWithSquads } from '@qwen-code/qwen-code-core/agent
 import {
   generateAgentId,
   isAgentHostEnrollmentRefusal,
+  isAgentHostReplacementPending,
   isValidAgentName,
   issueAgentHostEnrollment,
   isValidId,
@@ -612,6 +613,10 @@ export function registerWorkspaceAgentRoutes(
           });
         res.json({ agentsMadeLocal: result.agentsMadeLocal });
       } catch (error) {
+        if (isAgentHostReplacementPending(error)) {
+          res.status(409).json({ error: (error as Error).message });
+          return;
+        }
         fail(res, error);
       }
     },

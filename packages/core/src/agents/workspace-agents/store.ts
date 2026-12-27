@@ -581,8 +581,18 @@ export async function readAgentHosts(
 function pendingAgentHostReplacementError(registry: AgentHostsFile): Error {
   const oldId = registry.enrollment?.supersedesHostId;
   const old = registry.hosts.find((host) => host.id === oldId);
-  return new Error(
-    `Retry the pending Agent Host replacement first: select "${old?.name ?? oldId}" (${oldId}) in Runtimes, choose Replace, generate a fresh join command and run it on the replacement machine. Link expiry does not cancel the pending replacement.`,
+  return Object.assign(
+    new Error(
+      `Retry the pending Agent Host replacement first: select "${old?.name ?? oldId}" (${oldId}) in Runtimes, choose Replace, generate a fresh join command and run it on the replacement machine. Link expiry does not cancel the pending replacement.`,
+    ),
+    { agentHostReplacementPending: true },
+  );
+}
+
+export function isAgentHostReplacementPending(error: unknown): boolean {
+  return (
+    (error as { agentHostReplacementPending?: unknown } | null | undefined)
+      ?.agentHostReplacementPending === true
   );
 }
 

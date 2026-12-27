@@ -32,7 +32,12 @@ import {
   sessionSendPath,
 } from './session-agents.js';
 
-const { orchestrator, getOrchestrator, ensureOrchestrator } = vi.hoisted(() => {
+const {
+  orchestrator,
+  getOrchestrator,
+  ensureOrchestrator,
+  disposeAllSessionAgentOrchestrators,
+} = vi.hoisted(() => {
   const orchestrator = {
     ready: vi.fn<() => Promise<void>>(async () => {}),
     snapshot: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(),
@@ -50,6 +55,9 @@ const { orchestrator, getOrchestrator, ensureOrchestrator } = vi.hoisted(() => {
     orchestrator,
     getOrchestrator: vi.fn<() => typeof orchestrator | undefined>(),
     ensureOrchestrator: vi.fn<(...args: unknown[]) => typeof orchestrator>(),
+    disposeAllSessionAgentOrchestrators: vi.fn<() => Promise<void>>(
+      async () => {},
+    ),
   };
 });
 
@@ -60,7 +68,7 @@ vi.mock('../session-agents/orchestrator.js', async (importOriginal) => ({
   getSessionAgentOrchestrator: getOrchestrator,
   ensureSessionAgentOrchestrator: ensureOrchestrator,
   disposeSessionAgentOrchestrator: vi.fn(async () => {}),
-  disposeAllSessionAgentOrchestrators: vi.fn(async () => {}),
+  disposeAllSessionAgentOrchestrators,
 }));
 
 vi.mock('../workspace-route-runtime.js', () => ({
@@ -118,6 +126,7 @@ function createApp(
     currentCwd?: string;
     env?: Record<string, string>;
     envFileReadFailed?: boolean;
+    sshWorkspace?: unknown;
   } = {},
 ) {
   const runtime = {
@@ -136,6 +145,9 @@ function createApp(
       getSessionCurrentCwd: () =>
         options.currentCwd ?? options.worktree ?? '/work/ws',
     },
+    ...(options.sshWorkspace
+      ? { routeFileSystemFactory: { sshWorkspace: options.sshWorkspace } }
+      : {}),
   } as unknown as WorkspaceRuntime;
   const registry = {
     list: () => [runtime],
@@ -169,13 +181,30 @@ function setup(options?: Parameters<typeof createApp>[0]) {
 
 describe('session agent routes', () => {
   it('returns the disposal promise from app teardown', async () => {
+    let release!: () => void;
+    disposeAllSessionAgentOrchestrators.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
     const app = createApp();
     const stop = app.locals['stopSessionAgentOrchestrators'] as
       | (() => Promise<void>)
       | undefined;
-    const pending = stop?.();
+    let settled = false;
+    const pending = stop?.().then(() => {
+      settled = true;
+    });
     expect(pending).toBeInstanceOf(Promise);
+    await vi.waitFor(() =>
+      expect(disposeAllSessionAgentOrchestrators).toHaveBeenCalledOnce(),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    release();
     await pending;
+    expect(settled).toBe(true);
   });
 
   it('brings up recovery for the local-only surface before any request', () => {
@@ -496,6 +525,35 @@ describe('session agent routes', () => {
     } finally {
       process.argv = args;
     }
+    expect(
+      canRunLocalCodex(
+        localReq,
+        {
+          ...runtime,
+          routeFileSystemFactory: {
+            sshWorkspace: { host: 'remote', directory: '/srv/project' },
+          },
+        } as unknown as WorkspaceRuntime,
+        true,
+        true,
+      ),
+    ).toBe(false);
+  });
+  it('refuses local Codex admission for SSH workspaces', async () => {
+    const app = await setup({
+      enabled: false,
+      local: true,
+      sshWorkspace: { host: 'remote', directory: '/srv/project' },
+    });
+    const info = await request(app).get(`${BASE}/codex`);
+    expect(info.status).toBe(403);
+    expect(info.body).toMatchObject({ error: 'codex_not_allowed' });
+    const submitted = await request(app)
+      .post(`${BASE}/codex`)
+      .send({ text: '@codex hi', clientMessageId: 'm1' });
+    expect(submitted.status).toBe(403);
+    expect(submitted.body).toMatchObject({ error: 'codex_not_allowed' });
+    expect(orchestrator.mention).not.toHaveBeenCalled();
   });
   it('keeps Codex controls usable after the session leaves the project root', async () => {
     const app = await setup({

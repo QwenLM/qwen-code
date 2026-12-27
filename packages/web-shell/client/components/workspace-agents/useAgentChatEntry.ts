@@ -15,6 +15,7 @@ import { createThreadsHttpApi } from './threads-api';
 import { programLabel } from './agents-view-logic';
 import {
   createSessionAgentsHttpApi,
+  sessionAgentErrorMessage,
   type SessionAgentsApi,
 } from './session-agents-api';
 import type { WorkspaceAgentSummaryView } from './ThreadsPage';
@@ -813,7 +814,7 @@ export function useAgentChatEntry({
           if (result?.squadError) onErrorRef.current(result.squadError);
         } catch (error) {
           onErrorRef.current(
-            error instanceof Error ? error.message : String(error),
+            sessionAgentErrorMessage(error, t('collab.codex.unavailable')),
           );
         } finally {
           // After the mention settles (or fails): releasing earlier would

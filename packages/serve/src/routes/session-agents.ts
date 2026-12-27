@@ -177,6 +177,7 @@ export function canRunLocalCodex(
   return (
     isLocalCodexRequest(req, allowLocalCodex, trustedLoopbackMode) &&
     runtime.trusted &&
+    !runtime.routeFileSystemFactory?.sshWorkspace &&
     !runtime.generationGuard?.closed &&
     !runtime.env.envFileReadFailed &&
     Boolean(env) &&
@@ -219,6 +220,7 @@ export function registerSessionAgentRoutes(
       owner.kind !== 'found' ||
       owner.runtime !== runtime ||
       !runtime.trusted ||
+      runtime.routeFileSystemFactory?.sshWorkspace ||
       runtime.generationGuard?.closed ||
       runtime.env.envFileReadFailed ||
       !env ||

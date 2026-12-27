@@ -1089,6 +1089,14 @@ describe('createServeApp', () => {
         .get('/capabilities')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(untrusted.body.workspaces[0]).not.toHaveProperty('localCodex');
+      runtime.trusted = true;
+      Object.assign(runtime.routeFileSystemFactory, {
+        sshWorkspace: { host: 'remote', directory: '/srv/project' },
+      });
+      const ssh = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(ssh.body.workspaces[0]).not.toHaveProperty('localCodex');
     });
 
     it('does not advertise local Codex when a loopback admission guard is active', async () => {

@@ -239,12 +239,20 @@ describe('built-in Codex', () => {
       signal: new AbortController().signal,
     });
     const tag = item!.composerTag!;
+    const commit = vi.fn();
+    let accepted: boolean | void;
     act(() => {
-      latestEntry.submit('@alice @codex hi', undefined, undefined, undefined, {
-        codexTags: [tag],
-      });
+      accepted = latestEntry.submit(
+        '@alice @codex hi',
+        undefined,
+        undefined,
+        commit,
+        { codexTags: [tag] },
+      );
     });
     await settle();
+    expect(accepted).toBe(false);
+    expect(commit).not.toHaveBeenCalled();
     expect(onError).toHaveBeenLastCalledWith(
       'collab.mention.rosterUnavailable',
     );
@@ -257,6 +265,44 @@ describe('built-in Codex', () => {
     });
     await settle();
     expect(mentionCodex).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('localizes a daemon Codex availability refusal', async () => {
+    const onError = vi.fn();
+    const onSubmit = vi.fn();
+    const mentionCodex = vi.fn().mockRejectedValue(
+      Object.assign(new Error('Install or update the local Codex CLI.'), {
+        code: 'codex_unavailable',
+      }),
+    );
+    createThreadsHttpApi.mockReturnValue({
+      listAgents: vi.fn().mockResolvedValue({ agents: [] }),
+    });
+    mount({
+      enabled: true,
+      api: {
+        ...sessionApi(),
+        codexAvailable: async () => ({ available: true }),
+        mentionCodex,
+      },
+      sessionId: 'chat',
+      ensureSession: async () => 'chat',
+      onSubmit,
+      onError,
+    });
+    const [item] = await latestEntry.providers[0]!.search({
+      query: 'codex',
+      signal: new AbortController().signal,
+    });
+    act(() => {
+      latestEntry.submit('@codex hi', undefined, undefined, undefined, {
+        codexTags: [item!.composerTag!],
+      });
+    });
+    await settle();
+    expect(mentionCodex).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenLastCalledWith('collab.codex.unavailable');
     expect(onSubmit).not.toHaveBeenCalled();
   });
 

@@ -508,6 +508,20 @@ it('answers 409 with retry guidance for a staged Host replacement', async () => 
       'Retry the pending Agent Host replacement first',
     ),
   });
+  for (const hostId of [old.host.id, replacement.host.id]) {
+    const removal = await request(await appFor(runtimeAt(workspaceCwd))).delete(
+      `/workspaces/workspace/agent/hosts/${hostId}`,
+    );
+    expect(removal.status).toBe(409);
+    expect(removal.body).toMatchObject({
+      error: expect.stringContaining(
+        'Retry the pending Agent Host replacement first',
+      ),
+    });
+    expect(
+      (await readAgentHosts(workspaceCwd)).some((host) => host.id === hostId),
+    ).toBe(true);
+  }
 });
 
 it('revokes a Host while recovery is unavailable without leaking details', async () => {
