@@ -351,6 +351,9 @@ for (const entry of [
   }) => {
     await page.setViewportSize({ width: 768, height: 844 });
     await go(page, entry.scenario);
+    await page
+      .locator('textarea[data-web-shell-composer-editor]')
+      .fill('Draft for action alignment');
     const button = page.locator(entry.selector);
     const label = button.locator('[class*="toolBtnText"]').first();
     await expect(label).toBeVisible();

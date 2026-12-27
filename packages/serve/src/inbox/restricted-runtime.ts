@@ -10,7 +10,7 @@ import { isAbsolute, sep } from 'node:path';
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
-import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
+import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { stripRuntimeSnapshotPrefix } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
 import { findCliEntryPath } from '../support/commands/channel/cli-entry-path.js';
 import {
@@ -286,7 +286,7 @@ export function createRestrictedModelSettingsReader(
 
 export function resolveRestrictedCliBundle(
   findEntry: () => string = findCliEntryPath,
-  isAot: () => boolean = () => aotBundleDir() !== undefined,
+  isAot: () => boolean = isCompiledBun,
   workspaceCwd?: string,
 ): string | undefined {
   if (isAot()) return undefined;

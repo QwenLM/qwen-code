@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { Application } from 'express';
+import type { Application, Request, Response } from 'express';
 import { minimatch } from 'minimatch';
 import {
   parseManagedExtensionApplyCommand,
@@ -26,6 +26,7 @@ import type { ManagedPackageContributions } from '@qwen-code/qwen-code-core/exte
 import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   authorizeManagedRuntime,
+  handleManagedRuntimeJsonError,
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
   type ManagedRuntimeRequestIdentity,
@@ -1121,7 +1122,7 @@ export function registerManagedExtensionRuntimeRoutes(
     managedRuntimeNoStore,
     authorizeManagedRuntime(identity),
     managedRuntimeJsonBody(64 * 1024),
-    async (req, res) => {
+    async (req: Request, res: Response) => {
       let digests: string[];
       let prematerialize: boolean;
       try {
@@ -1179,6 +1180,7 @@ export function registerManagedExtensionRuntimeRoutes(
         res.status(503).json({ code: 'managed_extension_probe_failed' });
       }
     },
+    handleManagedRuntimeJsonError,
   );
   app.put(
     MANAGED_EXTENSION_UPLOAD_ROUTE.path,
@@ -1200,7 +1202,7 @@ export function registerManagedExtensionRuntimeRoutes(
     managedRuntimeNoStore,
     authorizeManagedRuntime(identity),
     managedRuntimeJsonBody(512 * 1024),
-    async (req, res) => {
+    async (req: Request, res: Response) => {
       try {
         const body = req.body as Record<string, unknown>;
         if (
@@ -1372,6 +1374,7 @@ export function registerManagedExtensionRuntimeRoutes(
         });
       }
     },
+    handleManagedRuntimeJsonError,
   );
 }
 

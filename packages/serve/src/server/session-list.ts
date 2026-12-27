@@ -7,6 +7,16 @@
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
 import {
+  attachHarnessPreScanStamp,
+  clearHarnessDirStampsForTest,
+  commitHarnessSnapshotStamp,
+  deleteHarnessDirStampForScope,
+  isHarnessScopeStampFresh,
+  prepareHarnessListLookup,
+  propagateHarnessStamp,
+  readHarnessProjectDirStamp,
+} from './session-list-harness.js';
+import {
   GitWorktreeService,
   readWorktreeSessionMarker,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
@@ -479,11 +489,13 @@ export function invalidateWorkspaceSessionListCache(
   options: InvalidateWorkspaceSessionListCacheOptions,
 ): void {
   for (const archiveState of options.archiveStates) {
-    persistedSessionListCache.invalidate({
+    const scope = {
       runtimeBaseDir: options.runtimeBaseDir,
       workspaceCwd: options.workspaceCwd,
       archiveState,
-    });
+    };
+    deleteHarnessDirStampForScope(scope);
+    persistedSessionListCache.invalidate(scope);
   }
 }
 
@@ -519,6 +531,7 @@ export function getSessionListCacheClearEpoch(): number {
 
 export function clearPersistedSessionListCacheForTest(): void {
   sessionListCacheClearEpoch += 1;
+  clearHarnessDirStampsForTest();
   persistedSessionListCache.clear();
   clearOrganizationSnapshotCache();
   invalidatePromptTimeFlights();
@@ -530,12 +543,17 @@ export function getPersistedSessionListCacheVersions(
   return persistedSessionListCache.getCurrentVersions(scope);
 }
 
-export function peekFreshPersistedSessionListVersions(
+export async function peekFreshPersistedSessionListVersions(
   scope: PersistedSessionListScope,
   watchDir: string | undefined,
   signal?: AbortSignal,
   focusSessionIds?: readonly string[],
 ): Promise<PersistedSessionListFreshVersion | undefined> {
+  if (
+    !(await isHarnessScopeStampFresh(persistedSessionListCache, scope, signal))
+  ) {
+    return undefined;
+  }
   return persistedSessionListCache.peekFreshVersion(
     scope,
     watchDir,
@@ -2453,6 +2471,7 @@ async function refreshPersistedCatalogFiles(
     recencyInFlight: nextRecencyInFlight,
   };
   snapshotNonCanonicalFileNameToId.set(nextSnapshot, nextNonCanonical);
+  propagateHarnessStamp(current, nextSnapshot);
   return retryFilenames.size > 0
     ? { snapshot: nextSnapshot, retryFilenames }
     : nextSnapshot;
@@ -2465,6 +2484,14 @@ async function loadAllPersistedSummaries(
   signal: AbortSignal,
 ): Promise<PersistedSessionListSnapshot> {
   const scanStartedAt = performance.now();
+  signal.throwIfAborted();
+  const preScanHarnessStamp =
+    archiveState === 'active'
+      ? await readHarnessProjectDirStamp(
+          sessionService.getHarnessProjectDir(),
+          signal,
+        )
+      : undefined;
   signal.throwIfAborted();
   // Organized view needs global pin/group ordering before pagination; v1 keeps
   // the storage API unchanged and performs that merge in memory.
@@ -2567,6 +2594,7 @@ async function loadAllPersistedSummaries(
     ...(retryFilenames.size > 0 ? { retryFilenames } : {}),
   };
   snapshotNonCanonicalFileNameToId.set(snapshot, nonCanonicalByFileName);
+  attachHarnessPreScanStamp(snapshot, preScanHarnessStamp);
   return snapshot;
 }
 
@@ -2583,6 +2611,12 @@ async function listAllPersistedSummaries(
     workspaceCwd,
     archiveState,
   };
+  const harnessStamp = await prepareHarnessListLookup(
+    persistedSessionListCache,
+    scope,
+    sessionService.getHarnessProjectDir(),
+    readOptions.signal,
+  );
   const lookup = await persistedSessionListCache.lookup(
     scope,
     (loadSignal) =>
@@ -2607,13 +2641,15 @@ async function listAllPersistedSummaries(
         ),
     },
   );
-  return readCatalogSnapshot(
+  const snapshot = await readCatalogSnapshot(
     persistedSessionListCache,
     scope,
     lookup,
     queryKind,
     readOptions,
   );
+  commitHarnessSnapshotStamp(scope, snapshot.snapshotRef, harnessStamp);
+  return snapshot;
 }
 
 const cachedSummaryActivityTimes = new WeakMap<
