@@ -295,6 +295,55 @@ it('drops only a target whose next cursor repeats', async () => {
   expect(calls()).toHaveLength(2);
 });
 
+it('drops only a target whose next cursor exceeds 512 characters', async () => {
+  const { batch, calls } = setup(
+    {
+      results: [
+        {
+          ...a,
+          page: {
+            ...page,
+            data: [{ ...action, actionId: 'first-a' }],
+            hasMore: true,
+            nextCursor: 'x'.repeat(513),
+          },
+        },
+        {
+          ...b,
+          page: {
+            ...page,
+            data: [{ ...action, ...b, actionId: 'first-b' }],
+            hasMore: true,
+            nextCursor: 'next',
+          },
+        },
+      ],
+    },
+    {
+      results: [
+        {
+          ...b,
+          page: {
+            ...page,
+            data: [{ ...action, ...b, actionId: 'second-b' }],
+            hasMore: false,
+          },
+        },
+      ],
+    },
+  );
+  const result = await batch([a, b], request);
+  expect([...result.keys()]).toEqual(['b']);
+  expect(result.get('b')?.map((action) => action.actionId)).toEqual([
+    'first-b',
+    'second-b',
+  ]);
+  expect(calls()).toEqual([
+    ['actions/query-batch', { targets: [a, b], limit: 20 }],
+    ['actions/query-batch', { targets: [{ ...b, cursor: 'next' }], limit: 20 }],
+  ]);
+});
+
 it.each([
   { ...a, page: { ...page, data: null } },
   {
@@ -339,6 +388,7 @@ it.each([
   [{ ...first, nextCursor: null }, 'Invalid Action cursor'],
   [{ ...first, nextCursor: 7 }, 'Invalid Action cursor'],
   [{ ...first, nextCursor: '   ' }, 'Invalid Action cursor'],
+  [{ ...first, nextCursor: 'x'.repeat(513) }, 'Invalid Action cursor'],
   [
     { data: [{ ...action, sessionId: 'other' }], hasMore: false },
     'Invalid Action',

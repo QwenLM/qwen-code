@@ -347,7 +347,7 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
     }
     if (path === '/actions/query') {
       const sid = String(body['sessionId'] ?? '');
-      return respond({ data: pendingBySession[sid] ?? [] });
+      return respond({ data: pendingBySession[sid] ?? [], hasMore: false });
     }
     if (path === '/tasks/query') {
       const sid = String(body['sessionId'] ?? '');

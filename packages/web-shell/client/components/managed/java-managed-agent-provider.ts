@@ -2147,7 +2147,12 @@ function collectPendingPage(
   }
   if (!page.hasMore) return undefined;
   const cursor = page.nextCursor;
-  if (typeof cursor !== 'string' || !cursor.trim() || cursors.has(cursor)) {
+  if (
+    typeof cursor !== 'string' ||
+    !cursor.trim() ||
+    cursor.length > 512 ||
+    cursors.has(cursor)
+  ) {
     throw new Error('Invalid Action cursor');
   }
   cursors.add(cursor);
