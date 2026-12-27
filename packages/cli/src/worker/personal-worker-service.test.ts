@@ -438,9 +438,17 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
       }
       if (args[0] === 'print') {
         printChecks += 1;
-        return printChecks === 1
-          ? { status: 0, stdout: 'state = running\n', stderr: '' }
-          : { status: 113, stdout: '', stderr: 'Could not find service' };
+        if (printChecks === 1) {
+          return { status: 0, stdout: 'state = running\n', stderr: '' };
+        }
+        if (printChecks === 2) {
+          return { status: 113, stdout: '', stderr: 'Could not find service' };
+        }
+        return {
+          status: 0,
+          stdout: 'state = running\npid = 4321\n',
+          stderr: '',
+        };
       }
       if (args[0] === 'bootstrap') {
         bootstrapAttempts += 1;
@@ -470,7 +478,8 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
     const result = await installPersonalWorkerService({ env });
     expect(result.serviceName).toBe(LAUNCHD_LABEL);
     expect(await getInstalledWorkerConfigPath(env)).not.toBeUndefined();
-    expect(printChecks).toBe(2);
+    expect(printChecks).toBe(3);
+    expect(result.running).toBe(true);
     expect(bootstrapAttempts).toBe(2);
     expect(sleep).toHaveBeenCalledTimes(2);
 
