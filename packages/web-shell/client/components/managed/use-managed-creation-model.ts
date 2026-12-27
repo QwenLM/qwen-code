@@ -209,12 +209,14 @@ export function useManagedCreationModel(
       )) ??
     models.find((item) => item.agentId === fallback.agentId) ??
     models[0]!;
+  // Both the mobile sheet and the empty-session select ignore the active row.
+  const selectedModel = manualUnresolved ? '' : selectedPreset.key;
   return {
     availableModels: models,
     selectedPreset,
-    selectedModel: selectedPreset.key,
+    selectedModel,
     setSelectedModel: (key: string) => {
-      if (key === selectedPreset.key && !manualUnresolved) return;
+      if (key === selectedModel) return;
       select(key);
     },
     reasoningEffort: inherited?.reasoningEffort,

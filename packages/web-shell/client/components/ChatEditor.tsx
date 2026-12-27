@@ -363,6 +363,7 @@ interface ChatEditorProps {
   onTogglePlan?: () => void;
   sessionWorkflowEnabled?: boolean;
   currentModel?: string;
+  modelPlaceholder?: string;
   modelControlsDisabled?: boolean;
   gitBranch?: string;
   /** Service-owned Git control in the workspace row below the composer. */
@@ -1985,6 +1986,7 @@ export const ChatEditor = memo(
       planControlsDisabled = modeControlsDisabled,
       onTogglePlan,
       currentModel = '',
+      modelPlaceholder = '',
       modelControlsDisabled = false,
       gitBranch,
       gitContextControl,
@@ -3468,7 +3470,7 @@ export const ChatEditor = memo(
         (currentModel.startsWith('qwen-route:')
           ? ''
           : getModelDisplayName(currentModel)))
-      : '';
+      : modelPlaceholder;
     const { modelLabel, modelLabelReady } = resolveToolbarModelLabel({
       currentModelLabel: onConnectModel
         ? t('auth.connectModel')

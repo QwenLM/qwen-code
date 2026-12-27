@@ -823,7 +823,7 @@ export function WorkspaceBindingCreator({
     : selectedModel;
   const composerFooterModel = pending
     ? (pending.modelId ?? pending.agentId)
-    : (selectedPreset.modelId ?? selectedPreset.agentId);
+    : selectedModel && (selectedPreset.modelId ?? selectedPreset.agentId);
   const selectionModelHealthById = modelHealthById
     ? new Map([
         ...modelHealthById.entries(),
@@ -1809,7 +1809,9 @@ export function WorkspaceBindingCreator({
               </Select>
             </>
           )}
-          {(modelPresets.length > 0 || availableModels.length > 1) && (
+          {(modelPresets.length > 0 ||
+            availableModels.length > 1 ||
+            !selectedModel) && (
             <>
               <label className="block text-sm" htmlFor="managed-model-select">
                 {t('managed.modelPreset')}
@@ -1820,7 +1822,7 @@ export function WorkspaceBindingCreator({
                 disabled={busy}
               >
                 <SelectTrigger id="managed-model-select" className="w-full">
-                  <SelectValue />
+                  <SelectValue placeholder={t('model.select')} />
                 </SelectTrigger>
                 <SelectContent>
                   {availableModels.map((item) => (
@@ -2027,6 +2029,7 @@ export function WorkspaceBindingCreator({
               mobileControlsRow
               gitContextControl={worktreeControl}
               currentModel={editorCurrentModel}
+              modelPlaceholder={modelLoading ? undefined : t('model.notSet')}
               modelControlsDisabled={
                 busy || workspaceCreating || Boolean(pending) || modelLoading
               }

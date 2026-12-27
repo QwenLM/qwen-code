@@ -691,10 +691,20 @@ describe('Managed creation defaults', () => {
     expect(editor.modelControlsDisabled).toBe(false);
   });
 
-  it('blocks submission when a successful refresh drops the manual selection', async () => {
+  it('leaves the sole remaining model unselected until explicitly chosen', async () => {
     const { host, refresh } = subscribableHost();
     query.mockResolvedValueOnce({ models, user });
-    await render('one', true, host);
+    await render('one', true, {
+      ...host,
+      workspaceBinding: {
+        ...host.workspaceBinding!,
+        modelPresets: models.map(({ modelId, label }) => ({
+          modelId,
+          label,
+          agentId: binding.agentId,
+        })),
+      },
+    });
     await flush();
     await act(async () => editor.onSelectModel!(keyB));
     query.mockResolvedValueOnce({
@@ -704,14 +714,64 @@ describe('Managed creation defaults', () => {
     await act(async () => refresh());
     await flush();
     expect(alertText()).toContain('Channel unavailable — select another');
+    expect(editor.availableModels?.map((item) => item.id)).toEqual([keyA]);
+    expect(editor.currentModel).toBe('');
+    expect(editor.modelPlaceholder).toBe('(not set)');
     await send();
     expect(create).not.toHaveBeenCalled();
     await act(async () => editor.onSelectModel!(keyA));
+    expect(editor.currentModel).toBe(keyA);
+    expect(alertText()).toBe('');
+    getSession.mockResolvedValueOnce({
+      sessionId: 'session',
+      agentId: binding.agentId,
+      initialApprovalMode: 'default',
+      modelSelection: { modelId: 'a' },
+      workspace: { workspaceId: 'one', cwdRelative: '.' },
+    });
     await send();
     expect(create.mock.calls[0][0]).toMatchObject({
       modelId: 'a',
       workspaceId: 'one',
     });
+    expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
+    expect(onCreated).toHaveBeenCalledWith('session', 'one');
+  });
+
+  it('allows reselecting the server default on the empty-session form after the catalog empties', async () => {
+    const { host, refresh } = subscribableHost();
+    query.mockResolvedValueOnce({ models, user });
+    await render('one', true, { ...host, workspaceBinding: binding });
+    await flush();
+    async function chooseModel(label: string) {
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('#managed-model-select')!
+          .click(),
+      );
+      const option = [
+        ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ].find((item) => item.textContent === label);
+      expect(option).toBeDefined();
+      await act(async () => option!.click());
+    }
+    await chooseModel('B');
+    query.mockResolvedValueOnce({ models: [] });
+    await act(async () => refresh());
+    await flush();
+    const submit = container.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+    expect(submit.disabled).toBe(true);
+    expect(container.querySelector('#managed-model-select')?.textContent).toBe(
+      'Select Model',
+    );
+    await chooseModel('Server default model');
+    expect(submit.disabled).toBe(false);
+    await act(async () => submit.click());
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
+    expect(onCreated).toHaveBeenCalledWith('session', 'one');
   });
 
   it('blocks submission when a manual selection disappears from the last confirmed catalog until it is reselected', async () => {
