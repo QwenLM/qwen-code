@@ -759,6 +759,9 @@ function buildManagePrompt(
     mode: ctx.view.unavailableModels?.mode ?? ctx.view.settings.mode,
     workspaceIds: ctx.scopedWorkspaces,
     modelServiceId: ctx.view.settings.modelServiceId ?? null,
+    ...(ctx.view.unavailableModels
+      ? { unavailableModels: ctx.view.unavailableModels }
+      : {}),
     session: ctx.view.settings.session,
     limits: ctx.view.settings.limits,
     learning: resolveInboxAgentLearningSettings(ctx.view.settings),

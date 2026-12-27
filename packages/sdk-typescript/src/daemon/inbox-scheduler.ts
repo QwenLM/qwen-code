@@ -245,6 +245,7 @@ function createValidators() {
     view,
     strictView,
     isView,
+    isStrictView: strictViewCheck,
     isPolicy: policy,
     status,
     page,

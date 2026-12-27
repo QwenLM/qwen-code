@@ -68,6 +68,7 @@ function createHarness(options?: {
   completeModel?: InboxManageModelCompleter;
   modelServiceIds?: string[];
   proposalTtlMs?: number;
+  unavailableModels?: SettingsView['unavailableModels'];
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-manage-'));
   tempDirs.push(dir);
@@ -111,6 +112,9 @@ function createHarness(options?: {
       settings: state.settings,
       workspaceIds: [...state.visible],
       modelServiceIds: [...state.modelServiceIds],
+      ...(options?.unavailableModels
+        ? { unavailableModels: options.unavailableModels }
+        : {}),
     });
   const settingsService: Pick<InboxAgentSettingsService, 'current' | 'update'> =
     {
@@ -301,6 +305,20 @@ describe('createInboxManageAgent - manage phase', () => {
     expect(sentPrompt).not.toContain('ws-b');
     expect(sentPrompt).not.toContain('pol-b');
     expect(sentPrompt).not.toContain(h.ids.epB);
+  });
+
+  it('reports the saved mode and unavailable models in the management prompt', async () => {
+    const h = createHarness({
+      unavailableModels: {
+        mode: 'automatic',
+        executionModelServiceId: 'removed',
+      },
+    });
+    await h.agent.manage({ message: 'Status', workspaceId: 'ws-a' });
+    const prompt = h.prompts[0]!;
+    expect(prompt).toContain('"mode":"automatic"');
+    expect(prompt).toContain('"unavailableModels"');
+    expect(prompt).toContain('"executionModelServiceId":"removed"');
   });
 
   it('uses completeInboxDecision by default when completeModel is not injected', async () => {

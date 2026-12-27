@@ -254,7 +254,7 @@ test('narrow mobile Event Inbox opens in-panel overlay and preserves search stat
 });
 
 for (const width of [390, 1360]) {
-  test(`Inbox Agent ${width}: scheduler conflict, correction, preview and pause`, async ({
+  test(`@smoke Inbox Agent ${width}: scheduler conflict, correction, preview and pause`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -311,6 +311,7 @@ for (const width of [390, 1360]) {
     const patches: unknown[] = [];
     const filters: string[] = [];
     let savedWorkspaces = [...settings.workspaceIds];
+    let savedSettings = settings;
     let modelRemoved = false;
     let removedCaseRequests = 0;
     await page.route('**/daemon/inbox/agent/**', (route) => {
@@ -388,17 +389,20 @@ for (const width of [390, 1360]) {
               return route.fulfill({ status: 409, json: {} });
             if (patches.length === 3)
               return route.fulfill({ status: 400, json: {} });
+            savedSettings = structuredClone(payload.settings);
             savedWorkspaces = [...payload.settings.workspaceIds];
           }
           return reply({
             revision: 1 + patches.length,
             settings: patches.length
               ? {
-                  ...settings,
+                  ...savedSettings,
                   mode: 'off',
                   workspaceIds: savedWorkspaces,
                   instructions:
-                    patches.length === 2 ? 'Other tab' : settings.instructions,
+                    patches.length === 2
+                      ? 'Other tab'
+                      : savedSettings.instructions,
                 }
               : settings,
             workspaceIds: ['project', 'extra'],
@@ -696,6 +700,23 @@ for (const width of [390, 1360]) {
         ...settings,
         mode: 'off',
         workspaceIds: ['extra'],
+        instructions: 'invalid draft',
+        modelPools: [
+          {
+            id: 'tools',
+            name: 'Tools',
+            purpose: 'maintenance',
+            costTier: 'flash',
+            members: [
+              {
+                modelServiceId: 'model',
+                reasoningEffort: 'low',
+                enabled: true,
+              },
+              { modelServiceId: 'model', enabled: true },
+            ],
+          },
+        ],
         executionModelServiceId: 'removed',
       },
     });
