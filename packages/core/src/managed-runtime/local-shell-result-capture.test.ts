@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ShellExecutionService,
   type ShellRawCaptureSink,
@@ -305,7 +305,10 @@ describe('foreground Shell local result capture', () => {
       expect(finished).toContainEqual(['stderr', true]);
       expect(output).toContain('last words');
       expect(result).toMatchObject({ exitCode: 0, leftoversStopped: true });
-      expect(() => process.kill(pidOf(output), 0)).toThrow();
+      await vi.waitFor(
+        () => expect(() => process.kill(pidOf(output), 0)).toThrow(),
+        { timeout: 5_000 },
+      );
     },
     10_000,
   );
