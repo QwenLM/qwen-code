@@ -567,6 +567,10 @@
   background: var(--muted);
 }
 
+.cardDisabled .schedulePill {
+  background: var(--background);
+}
+
 .cardStatus {
   display: flex;
   flex-wrap: wrap;
@@ -857,7 +861,11 @@
   display: block;
 }
 
-.runsItem > span:first-child {
+.runDescription > span {
+  display: block;
+}
+
+.runDescription > span:first-child {
   color: var(--foreground);
 }
 
@@ -972,8 +980,8 @@
   }
 
   .iconAction {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: max(40px, calc(26px * var(--web-shell-font-scale, 1)));
+    min-height: max(40px, calc(26px * var(--web-shell-font-scale, 1)));
   }
 
   .toggle::before {

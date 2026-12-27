@@ -17,6 +17,7 @@ afterEach(cleanup);
 function status(
   runs: DaemonScheduledTask['runs'],
   lastOutcome?: NonNullable<DaemonScheduledTask['gateStatus']>['lastOutcome'],
+  gate: string | null = lastOutcome ? 'probe' : null,
 ) {
   const task: DaemonScheduledTask = {
     id: 't',
@@ -29,6 +30,7 @@ function status(
     lastFiredAt: 120000,
     nextRunAt: null,
     sessionId: 'bound',
+    gate,
     runs,
     gateStatus: lastOutcome && {
       lastOutcome,
@@ -85,4 +87,10 @@ it('reports only the latest trigger, not completion or a stale failure', () => {
   expect(status([{ at: 1, withheld: true }]).textContent).toBe('Skipped');
   expect(status([]).textContent).toBe('No trigger recorded');
   expect(status([], 'delivered').textContent).toBe('Gate delivered');
+});
+
+it('ignores leftover gateStatus when no gate is configured', () => {
+  const card = status([], 'failed', null);
+  expect(card.textContent).toBe('No trigger recorded');
+  expect(card.querySelector(`.${styles.warning}`)).toBeNull();
 });

@@ -21,7 +21,7 @@ export const initialFilters = {
 function lastFire(task: DaemonScheduledTask) {
   return Math.max(
     latestTaskRun(task.runs)?.at ?? -Infinity,
-    task.gateStatus?.lastAt ?? -Infinity,
+    task.gate ? (task.gateStatus?.lastAt ?? -Infinity) : -Infinity,
   );
 }
 

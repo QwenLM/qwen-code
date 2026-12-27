@@ -2866,7 +2866,12 @@ export function ScheduledTasksDialog({
                           key={run.runId ?? `${run.at}-${index}`}
                           className={styles.runsItem}
                         >
-                          <span id={descriptionId}>{describeRun(run, t)}</span>
+                          <span
+                            id={descriptionId}
+                            className={styles.runDescription}
+                          >
+                            {describeRun(run, t)}
+                          </span>
                           {run.sessionId && onOpenSession && (
                             <button
                               type="button"

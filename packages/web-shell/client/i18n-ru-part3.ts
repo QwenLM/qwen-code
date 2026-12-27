@@ -298,7 +298,7 @@ export const RU_PART3: Record<
   'scheduledTasks.list.feature': 'Возможность',
   'scheduledTasks.list.gate': 'Гейт',
   'scheduledTasks.list.webhook': 'Webhook',
-  'scheduledTasks.list.watch': 'PR Watch',
+  'scheduledTasks.list.watch': 'Наблюдение за PR',
   'scheduledTasks.list.created': 'Сначала новые',
   'scheduledTasks.list.next': 'Следующий запуск',
   'scheduledTasks.list.recent': 'Последний запуск',
@@ -311,7 +311,7 @@ export const RU_PART3: Record<
   'scheduledTasks.noTrigger': 'Нет записей о срабатывании',
   'scheduledTasks.dispatchFailed': 'Ошибка отправки · нет сеанса',
   'scheduledTasks.fallback': 'Переход к сеансу задачи',
-  'scheduledTasks.quiet': 'Проверка без вывода · запрос не отправлен',
+  'scheduledTasks.quiet': 'Тишина гейта · запрос не отправлен',
   'scheduledTasks.delivered': 'Проверка: запрос доставлен',
   'scheduledTasks.runDiag.withheld':
     'Пропущено. Проверьте предварительные условия.',

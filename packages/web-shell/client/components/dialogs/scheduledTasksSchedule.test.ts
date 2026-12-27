@@ -289,6 +289,7 @@ describe('describeLastRun', () => {
         t,
       ),
     ).toBe('scheduledTasks.never');
+    const checked = new Date(createdMinute + 180_000).toLocaleString();
     expect(
       describeLastRun(
         {
@@ -296,7 +297,7 @@ describe('describeLastRun', () => {
           lastFiredAt: createdMinute + 60_000,
           gate: './probe.sh',
           gateStatus: {
-            lastAt: createdMinute + 60_000,
+            lastAt: createdMinute + 180_000,
             lastOutcome: 'quiet',
             quietSinceDelivery: 1,
             consecutiveFailures: 0,
@@ -304,8 +305,8 @@ describe('describeLastRun', () => {
           runs: [],
         },
         t,
-      ).startsWith('scheduledTasks.lastChecked('),
-    ).toBe(true);
+      ),
+    ).toBe(`scheduledTasks.lastChecked(when=${checked})`);
   });
   it('uses the newest recorded run when runs are present', () => {
     const newest = new Date(createdMinute + 120_000).toLocaleString();
@@ -318,5 +319,25 @@ describe('describeLastRun', () => {
       t,
     );
     expect(label).toBe(`scheduledTasks.lastFired(when=${newest})`);
+  });
+  it('selects the later of a recorded run and a gate check', () => {
+    const runNewest = new Date(createdMinute + 240_000).toLocaleString();
+    expect(
+      describeLastRun(
+        {
+          createdAt: created,
+          lastFiredAt: createdMinute + 60_000,
+          gate: './probe.sh',
+          gateStatus: {
+            lastAt: createdMinute + 60_000,
+            lastOutcome: 'quiet',
+            quietSinceDelivery: 1,
+            consecutiveFailures: 0,
+          },
+          runs: [{ at: createdMinute + 240_000 }],
+        },
+        t,
+      ),
+    ).toBe(`scheduledTasks.lastChecked(when=${runNewest})`);
   });
 });

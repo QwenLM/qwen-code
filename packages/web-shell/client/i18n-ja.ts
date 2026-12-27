@@ -2435,7 +2435,7 @@ ${v.url}`
   'scheduledTasks.list.feature': '機能',
   'scheduledTasks.list.gate': 'ゲート',
   'scheduledTasks.list.webhook': 'Webhook',
-  'scheduledTasks.list.watch': 'PR ウォッチ',
+  'scheduledTasks.list.watch': 'PR 監視',
   'scheduledTasks.list.created': '新しい順',
   'scheduledTasks.list.next': '次回実行',
   'scheduledTasks.list.recent': '最近のトリガー',

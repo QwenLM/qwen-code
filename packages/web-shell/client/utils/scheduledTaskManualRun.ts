@@ -172,9 +172,8 @@ export async function runScheduledTaskManually(
       }
       return;
     }
-    // Checked before confirm() because confirm() blocks the main thread, so
-    // this predicate cannot go stale while the user decides. Applies to every
-    // mode so an unmounted dialog cannot still prompt or dispatch after refresh.
+    // current() already guards the caller before this synchronous confirm();
+    // repeat the cheap check here so both dispatch paths share the same gate.
     if (isDirectDispatchCurrent?.() === false) return;
     if (!fresh.recurring) {
       const name = fresh.name || fresh.id;
@@ -252,8 +251,10 @@ export async function runScheduledTaskManually(
         task.workspaceId,
         fresh.sessionId,
       );
-      if (current(false)) await reload();
-      if (!current(false)) {
+      if (current(false) && isDirectDispatchCurrent?.() !== false) {
+        await reload();
+      }
+      if (!current(false) || isDirectDispatchCurrent?.() === false) {
         // The server has already consumed the one-shot. Do not resume an old
         // owner's prompt and supersede a newer run, but never hide the loss.
         (onOneShotError ?? onError)(

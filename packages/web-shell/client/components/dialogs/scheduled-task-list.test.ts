@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { DaemonScheduledTask } from '../../daemon/workspace/types';
-import { needsTaskAttention } from './scheduled-task-attention';
+import { latestTaskRun, needsTaskAttention } from './scheduled-task-attention';
 import { initialFilters, selectScheduledTasks } from './scheduled-task-list';
 
 const task: DaemonScheduledTask = {
@@ -31,6 +31,7 @@ describe('needsTaskAttention', () => {
       expect(
         needsTaskAttention({
           ...task,
+          gate: './probe.sh',
           gateStatus: {
             lastOutcome,
             lastAt: 3,
@@ -68,6 +69,21 @@ describe('needsTaskAttention', () => {
       needsTaskAttention({ ...task, runs: [{ at: 2, gate: 'blocked' }] }),
     ).toBe(false);
     expect(needsTaskAttention(task)).toBe(false);
+    expect(
+      needsTaskAttention({
+        ...task,
+        gate: null,
+        gateStatus: {
+          lastOutcome: 'failed',
+          lastAt: 3,
+          quietSinceDelivery: 0,
+          consecutiveFailures: 1,
+        },
+      }),
+    ).toBe(false);
+  });
+  it('tolerates missing run history defensively', () => {
+    expect(latestTaskRun(undefined)).toBeUndefined();
   });
 });
 
@@ -202,5 +218,47 @@ describe('scheduled task list', () => {
       new Map(),
     ).visible;
     expect(visible.map((item) => item.id)).toEqual(['real', 'anchored']);
+  });
+  it('counts gate checks for recent sorting only when a gate is configured', () => {
+    const gated = {
+      ...task,
+      id: 'gated',
+      gate: './probe.sh',
+      gateStatus: {
+        lastAt: 12_000,
+        lastOutcome: 'quiet' as const,
+        quietSinceDelivery: 1,
+        consecutiveFailures: 0,
+      },
+      runs: [],
+    };
+    const staleGateStatus = {
+      ...task,
+      id: 'stale-gate-status',
+      gate: null,
+      gateStatus: {
+        lastAt: 99_000,
+        lastOutcome: 'failed' as const,
+        quietSinceDelivery: 0,
+        consecutiveFailures: 1,
+      },
+      runs: [],
+    };
+    const recorded = {
+      ...task,
+      id: 'recorded',
+      lastFiredAt: 1,
+      runs: [{ at: 11_000 }],
+    };
+    const visible = selectScheduledTasks(
+      [staleGateStatus, recorded, gated],
+      { ...initialFilters, sort: 'recent' },
+      new Map(),
+    ).visible;
+    expect(visible.map((item) => item.id)).toEqual([
+      'gated',
+      'recorded',
+      'stale-gate-status',
+    ]);
   });
 });

@@ -119,6 +119,10 @@ it('distinguishes failure from fallback even alongside a gate notice and routes 
   expect(runButtons[1].getAttribute('aria-label')).toContain(
     new Date(1000).toLocaleString(),
   );
+  const describedBy = runButtons[0].getAttribute('aria-describedby');
+  const description = describedBy ? document.getElementById(describedBy) : null;
+  expect(description?.querySelectorAll('span')).toHaveLength(2);
+  expect(description?.textContent).toContain('Fell back to the task session');
   fireEvent.click(runButtons[0]);
   fireEvent.click(runButtons[1]);
   expect(open.mock.calls).toEqual([

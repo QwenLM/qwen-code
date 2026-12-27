@@ -75,16 +75,17 @@ for (const mobile of [false, true]) {
       await expect(
         page.getByRole('button', { name: 'Run now' }).first(),
       ).toBeInViewport();
-      expect(
-        await page
-          .getByTitle(task.prompt.trim())
-          .first()
-          .evaluate(
-            (el) =>
-              el.clientHeight <=
-              parseFloat(getComputedStyle(el).lineHeight) + 1,
-          ),
-      ).toBe(true);
+      const promptPreview = page.getByTitle(task.prompt.trim()).first();
+      await expect(promptPreview).toBeVisible();
+      const previewMetrics = await promptPreview.evaluate((el) => ({
+        height: el.getBoundingClientRect().height,
+        clientHeight: el.clientHeight,
+        lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+      }));
+      expect(previewMetrics.height).toBeGreaterThan(0);
+      expect(previewMetrics.clientHeight).toBeLessThanOrEqual(
+        previewMetrics.lineHeight + 1,
+      );
       const more = page
         .getByRole('button', { name: 'More task actions' })
         .first();

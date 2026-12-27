@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { WEB_SHELL_LANGUAGES, getTranslator } from './i18n';
 
 const SCHEDULED_TASK_UI_KEYS = [
@@ -52,8 +52,21 @@ const SCHEDULED_TASK_UI_KEYS = [
 ];
 
 describe('scheduled tasks UI translations', () => {
-  it('exists and renders non-empty strings for every language', () => {
+  it('exists in every language catalog and interpolates variables', async () => {
+    const { lazyCatalogs } =
+      await vi.importActual<typeof import('./i18n-catalogs.js')>(
+        './i18n-catalogs.js',
+      );
     for (const language of WEB_SHELL_LANGUAGES) {
+      if (language !== 'en') {
+        const catalog = await lazyCatalogs.get(language)?.();
+        expect(
+          SCHEDULED_TASK_UI_KEYS.filter(
+            (key) => !catalog || !Object.hasOwn(catalog, key),
+          ),
+          `${language} missing keys`,
+        ).toEqual([]);
+      }
       const t = getTranslator(language);
       for (const key of SCHEDULED_TASK_UI_KEYS) {
         const value = String(
@@ -62,14 +75,28 @@ describe('scheduled tasks UI translations', () => {
         expect(value, `${language} ${key}`).not.toBe(key);
         expect(value.trim(), `${language} ${key}`).not.toBe('');
       }
+      expect(
+        String(t('scheduledTasks.confirmOneShot', { name: 'Task' })),
+      ).toContain('Task');
+      expect(
+        String(t('scheduledTasks.nextRunLocal', { when: 'Today' })),
+      ).toContain('Today');
+      expect(
+        String(t('scheduledTasks.dailyTriggers', { count: 24 })),
+      ).toContain('24');
     }
   });
 
-  it('keeps established zh-CN and zh-TW terminology', () => {
+  it('keeps established PR-watch, quiet and session terminology', () => {
     expect(getTranslator('zh-CN')('scheduledTasks.list.watch')).toBe('PR 监视');
     expect(getTranslator('zh-TW')('scheduledTasks.list.watch')).toBe('PR 監視');
+    expect(getTranslator('ja')('scheduledTasks.list.watch')).toBe('PR 監視');
+    expect(getTranslator('ru')('scheduledTasks.list.watch')).toBe(
+      'Наблюдение за PR',
+    );
     expect(getTranslator('zh-CN')('scheduledTasks.quiet')).toContain('安静');
     expect(getTranslator('zh-TW')('scheduledTasks.quiet')).toContain('安靜');
+    expect(getTranslator('ru')('scheduledTasks.quiet')).toContain('Тишина');
     expect(getTranslator('zh-TW')('scheduledTasks.dispatchFailed')).toContain(
       '會話',
     );

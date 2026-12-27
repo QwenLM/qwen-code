@@ -229,6 +229,38 @@ it('does not prompt or run a persistent one-shot after unmounting during refresh
   expect(onRunPrompt).not.toHaveBeenCalled();
 });
 
+it('does not resume a persistent one-shot prompt after unmounting during dispatch', async () => {
+  const oneShot = task({ name: 'Once in flight', recurring: false });
+  const dispatch = Promise.withResolvers<DaemonScheduledTask>();
+  actions.listScheduledTasks.mockResolvedValue([oneShot]);
+  actions.assertScheduledTaskOwnerSelection.mockResolvedValue(undefined);
+  actions.runScheduledTask.mockReturnValueOnce(dispatch.promise);
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const onRunPrompt = vi.fn();
+  const onError = vi.fn();
+
+  const { unmount } = render(
+    <WebShellPortalRootContext.Provider value={document.body}>
+      <I18nProvider language="en">
+        <ScheduledTasksDialog
+          onRunPrompt={onRunPrompt}
+          onCreateViaChat={vi.fn()}
+          onError={onError}
+        />
+      </I18nProvider>
+    </WebShellPortalRootContext.Provider>,
+  );
+
+  await screen.findByText('Once in flight');
+  fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+  await waitFor(() => expect(actions.runScheduledTask).toHaveBeenCalledOnce());
+  unmount();
+  await act(async () => dispatch.resolve(oneShot));
+
+  expect(onRunPrompt).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledOnce();
+});
+
 it('aligns attention filtering, card status, and sorted run diagnostics for out-of-order runs', async () => {
   const broken = task({
     id: 'broken',

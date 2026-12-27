@@ -25,6 +25,7 @@ const { actions, client } = vi.hoisted(() => ({
     createScheduledTask: vi.fn(),
     updateScheduledTask: vi.fn(),
     loadSkillsStatus: vi.fn(),
+    loadExtensionsStatus: vi.fn().mockResolvedValue({ extensions: [] }),
     listSessionGroups: vi
       .fn()
       .mockResolvedValue({ groups: [], colorOptions: ['blue'] }),
@@ -45,6 +46,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  client.workspaceByCwd.mockReset();
 });
 
 async function open(edit = false) {
@@ -231,23 +233,42 @@ it('queries MCP for the selected primary directory rather than the host conversa
 
 it('discards an in-flight primary picker and scopes subsequent references', async () => {
   const { workspace } = await open();
-  const pending = Promise.withResolvers<{ skills: unknown[] }>();
-  actions.loadSkillsStatus.mockReturnValueOnce(pending.promise);
-  const workspaceSkills = async () => ({
-    skills: [{ name: 'secondary-skill', modelInvocable: true }],
-  });
+  const primary = Promise.withResolvers<{ skills: unknown[] }>();
+  const secondary = Promise.withResolvers<{ skills: unknown[] }>();
+  actions.loadSkillsStatus.mockReturnValueOnce(primary.promise);
+  const workspaceSkills = vi.fn().mockReturnValueOnce(secondary.promise);
   client.workspaceByCwd.mockReturnValue({ workspaceSkills });
   const skills = screen.getByRole('button', { name: 'Skills' });
   fireEvent.click(skills);
   fireEvent.change(workspace, { target: { value: 'b' } });
-  await act(async () =>
-    pending.resolve({ skills: [{ name: 'stale', modelInvocable: true }] }),
-  );
-  expect(screen.queryByRole('listbox')).toBeNull();
   fireEvent.click(skills);
+  await act(async () =>
+    primary.resolve({ skills: [{ name: 'stale', modelInvocable: true }] }),
+  );
+  expect(screen.queryByText('stale')).toBeNull();
+  await act(async () =>
+    secondary.resolve({
+      skills: [{ name: 'secondary-skill', modelInvocable: true }],
+    }),
+  );
   await screen.findByText('secondary-skill');
   expect(client.workspaceByCwd).toHaveBeenCalledWith('/secondary');
   expect(actions.loadSkillsStatus).toHaveBeenCalledTimes(1);
+});
+
+it('routes secondary MCP by workspace and primary extensions through global actions', async () => {
+  const { workspace } = await open();
+  const runtimeMcp = vi.fn().mockResolvedValue({ servers: [] });
+  client.workspaceByCwd.mockReturnValue({ runtimeMcp });
+  fireEvent.change(workspace, { target: { value: 'b' } });
+  fireEvent.click(screen.getByRole('button', { name: 'MCP' }));
+  await waitFor(() => expect(runtimeMcp).toHaveBeenCalledOnce());
+  expect(client.workspaceByCwd).toHaveBeenCalledWith('/secondary');
+  fireEvent.change(workspace, { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Extensions' }));
+  await waitFor(() =>
+    expect(actions.loadExtensionsStatus).toHaveBeenCalledOnce(),
+  );
 });
 
 it('uses cached scoped skills and only enabled extensions for a secondary workspace', async () => {

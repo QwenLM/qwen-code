@@ -19,7 +19,7 @@ const outcomes = {
 export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
   const { t } = useI18n();
   const run = latestTaskRun(task.runs);
-  const gate = task.gateStatus?.lastOutcome;
+  const gate = task.gate ? task.gateStatus?.lastOutcome : undefined;
   return (
     <div className={styles.cardStatus}>
       {gate && (
