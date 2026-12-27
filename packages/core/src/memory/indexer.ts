@@ -535,14 +535,17 @@ const TRAILING_DESCRIPTION_CHAR_RE = /^[\p{P}\s`～⋯]$/u;
  * not fuzzy) so two genuinely different facts are never silently merged.
  */
 function normalizeDescription(description: string): string {
-  const text = description.toLowerCase().replace(/\s+/g, ' ').trim();
-  // Walked backwards rather than matched as an end-anchored class run: that
-  // shape backtracks quadratically when a long run fails to reach the end.
-  let end = text.length;
-  while (end > 0 && TRAILING_DESCRIPTION_CHAR_RE.test(text.charAt(end - 1))) {
-    end--;
+  // Walked backwards over code points rather than matched as an end-anchored
+  // class run: that shape backtracks quadratically when a long run fails to
+  // reach the end, and a code unit at a time would split the marks outside the
+  // basic multilingual plane.
+  const points = [...description.toLowerCase().replace(/\s+/g, ' ').trim()];
+  let last = points[points.length - 1];
+  while (last !== undefined && TRAILING_DESCRIPTION_CHAR_RE.test(last)) {
+    points.pop();
+    last = points[points.length - 1];
   }
-  return text.slice(0, end);
+  return points.join('');
 }
 
 interface TeamIndexGroup {

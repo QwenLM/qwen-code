@@ -39,13 +39,15 @@ describe('team index grouping by description', () => {
       .filter((line) => line.startsWith('- ')).length;
 
   // A few marks of each kind the class covers, written out here rather than
-  // read from the class, so that narrowing the class fails its rows; then
-  // runs, with and without spaces between the marks.
+  // read from the class, so that narrowing the class fails its rows; one from
+  // outside the basic multilingual plane; then runs, with and without spaces
+  // between the marks.
   const marks = [
     '.,;:!?)]}\'"`',
     '。，、；：！？）］｝」』】…．｡”’》〉',
     '（「“‘-—_»〙〕｠/@#',
     '～⋯',
+    '𑁇',
   ].flatMap((marks) => [...marks]);
   it.each([
     ...marks,
@@ -83,6 +85,12 @@ describe('team index grouping by description', () => {
 
   it('keeps descriptions apart when the words differ', () => {
     expect(entryCount('部署前检查清单。', '部署前检查事项')).toBe(2);
+  });
+
+  it('keeps descriptions apart when nothing but marks remains', () => {
+    // Nothing is left to group by, so each is keyed by its own path.
+    expect(entryCount('。', '。')).toBe(2);
+    expect(entryCount('。', '.')).toBe(2);
   });
 
   it('is not slowed by a long run of marks inside a description', () => {
