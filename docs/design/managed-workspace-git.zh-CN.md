@@ -59,7 +59,9 @@ type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 
 使用固定参数、字面路径、有界读取和干净环境；禁用可选锁、交互提示、惰性拉取、外部 diff、textconv、钩子和可执行过滤器。不安全配置直接拒绝，不执行辅助程序。父检出不得读取保留的 `.qwen-managed-worktrees` 内容。不接收密钥，不查询凭据。
 
-`diffFile` 只接受当前 `path`。读取端在已验证的检出内使用与 `diff` 相同的规则识别重命名。若发生重命名，按相同的路径和范围规则校验推导出的 `oldPath`，再将新旧两个字面路径传到 `git diff -M HEAD --` 之后。仅传新路径会让整个文件看起来都是新增内容。只返回请求文件的差异块。
+`diffFile` 只接受当前 `path`。读取端在已验证的检出内使用与 `diff` 相同的规则识别重命名。对 `path` 和推导出的 `oldPath` 统一使用 `workspaceFilePath` 校验，并额外拒绝 `.` 和盘符前缀。两个路径均不得含有控制字符、反斜杠或任意层级的私有路径段（`.git`、`.qwen-child-workspaces`、`.qwen-managed-*`）。来源路径不合法时，将这次重命名计入 `hiddenCount`，查询目标路径时返回差异块不可用。否则将新旧两个字面路径传到 `git diff -M HEAD --` 之后。仅传新路径会让整个文件看起来都是新增内容。只返回请求文件的差异块。
+
+复制前按 core 的 64 MiB 上限检查源索引，复制量不得超过已检查的大小，保留原索引时间戳至秒。索引超限或正在使用 split index 时返回 `workspace_git_unavailable`。即使禁用可选锁，Git 仍可能刷新共享索引的时间戳。
 
 ## B — 授权与 worker
 
