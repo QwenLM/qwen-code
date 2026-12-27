@@ -371,6 +371,29 @@ describe('managed workspace GitHub repository resolution guards', () => {
     });
   });
 
+  it.each(['mirror.git', 'mirrors/copy.git', './mirrors/copy.git'])(
+    'ignores local upstream %s in favor of GitHub origin',
+    async (mirror) => {
+      const ws = path.join(tmp, 'ws');
+      await initRepo(ws, 'https://github.com/org/app.git');
+      git(ws, 'remote', 'add', 'upstream', mirror);
+      expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+        kind: 'ok',
+        repo: 'github.com/org/app',
+      });
+    },
+  );
+
+  it('rejects a symlinked repository config', async () => {
+    const ws = path.join(tmp, 'ws');
+    await initRepo(ws, 'https://github.com/org/app.git');
+    const config = path.join(ws, '.git', 'config');
+    const external = path.join(tmp, 'external.cfg');
+    await fs.rename(config, external);
+    await fs.symlink(external, config);
+    expect(findGitRootWithin(ws, ws).escaped).toBe(true);
+  });
+
   it('honors worktree-scoped gh-resolved in a real linked worktree', async () => {
     const ws = path.join(tmp, 'ws');
     const mainDir = path.join(ws, 'main');
@@ -411,5 +434,25 @@ describe('managed workspace GitHub repository resolution guards', () => {
       kind: 'ok',
       repo: 'github.com/forkuer/repo',
     });
+
+    const external = path.join(tmp, 'external.cfg');
+    await fs.writeFile(external, '');
+    git(wtDir, 'config', '--worktree', 'include.path', external);
+    expect(await resolveRepo(check)).toEqual({ kind: 'unresolved' });
+
+    git(wtDir, 'config', '--worktree', '--unset', 'include.path');
+    const shared = path.join(mainDir, '.git', 'config');
+    await fs.rename(shared, external);
+    await fs.symlink(external, shared);
+    expect(findGitRootWithin(wtDir, ws).escaped).toBe(true);
+    await fs.unlink(shared);
+    await fs.rename(external, shared);
+    expect(findGitRootWithin(wtDir, ws).escaped).toBe(false);
+
+    const gitDir = git(wtDir, 'rev-parse', '--absolute-git-dir').trim();
+    const config = path.join(gitDir, 'config.worktree');
+    await fs.rename(config, external);
+    await fs.symlink(external, config);
+    expect(findGitRootWithin(wtDir, ws).escaped).toBe(true);
   });
 });

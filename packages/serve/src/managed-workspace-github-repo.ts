@@ -196,11 +196,13 @@ function isDotGitWithin(gitRootReal: string, boundaryReal: string): boolean {
       return false;
     }
   }
+  const isConfigFile = (dir: string, name: string) =>
+    fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.isFile() ??
+    true;
+  if (!isConfigFile(gitDirReal, 'config.worktree')) return false;
   const commonDirFile = path.join(gitDirReal, 'commondir');
-  try {
-    fs.lstatSync(commonDirFile);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  if (!fs.lstatSync(commonDirFile, { throwIfNoEntry: false })) {
+    return isConfigFile(gitDirReal, 'config');
   }
   const commonContent = readBoundedMetadataFile(commonDirFile);
   if (commonContent === undefined) {
@@ -211,7 +213,10 @@ function isDotGitWithin(gitRootReal: string, boundaryReal: string): boolean {
     return false;
   }
   const commonDirReal = fs.realpathSync(path.resolve(gitDirReal, commonRel));
-  return isPathWithin(commonDirReal, boundaryReal);
+  return (
+    isPathWithin(commonDirReal, boundaryReal) &&
+    isConfigFile(commonDirReal, 'config')
+  );
 }
 
 export function findGitRootWithin(
@@ -317,36 +322,16 @@ async function readLocalGitRemotes(
       });
       return stdout;
     } catch (error) {
-      // git config --get-regexp exits 1 when no remote.* key exists; other errors fail closed.
-      if ((error as { code?: unknown }).code === 1) return '';
-      return undefined;
-    }
-  };
-  const runWorktreeIncludes = async (): Promise<string | undefined> => {
-    try {
-      const { stdout } = await execFileAsync(
-        'git',
-        [
-          'config',
-          '--worktree',
-          '--no-includes',
-          '--name-only',
-          '--get-regexp',
-          '^(include|includeif)\\.',
-        ],
-        {
-          cwd: gitRoot,
-          env: env as NodeJS.ProcessEnv | undefined,
-          timeout: GIT_CONFIG_TIMEOUT_MS,
-        },
-      );
-      return stdout;
-    } catch (error) {
       const failure = error as { code?: unknown; stderr?: unknown };
-      if (failure.code === 1) return '';
+      // git config --get-regexp exits 1 for no matches.
+      if (failure.code === 1 && args.includes('--get-regexp')) return '';
+      // Git rejects --worktree with multiple working trees unless
+      // extensions.worktreeConfig is enabled. No worktree config applies then.
       if (
+        args.includes('--worktree') &&
         failure.code === 128 &&
         typeof failure.stderr === 'string' &&
+        failure.stderr.includes('--worktree') &&
         failure.stderr.includes('worktreeConfig')
       ) {
         return '';
@@ -362,15 +347,16 @@ async function readLocalGitRemotes(
       // Match `git remote -v`'s all-scope view so worktree-scoped pins are seen.
       runGit(['config', '-z', '--get-regexp', '^remote\\..*\\.gh-resolved$']),
       runGit(['config', '-z', '--name-only', '--get-regexp', '^remote\\.']),
-      runGit([
-        'config',
-        '--local',
-        '--no-includes',
-        '--name-only',
-        '--get-regexp',
-        '^(include|includeif)\\.',
-      ]),
-      runWorktreeIncludes(),
+      ...['--local', '--worktree'].map((scope) =>
+        runGit([
+          'config',
+          scope,
+          '--no-includes',
+          '--name-only',
+          '--get-regexp',
+          '^(include|includeif)\\.',
+        ]),
+      ),
     ]);
   if (
     remoteOut === undefined ||
@@ -511,6 +497,7 @@ export async function resolveVerifiedWorkspaceRepo(
       const url = entry.url ?? entry.pushUrl;
       if (!url || entry.ghResolved?.toLowerCase() === 'other') continue;
       // Local-path remotes have no host and are ignored by gh's target resolution.
+      if (!url.includes(':')) continue;
       if (/^(?:file:|[A-Za-z]:[\\/]|\/|\.\.?\/)/i.test(url)) continue;
       const target = parseRemoteTargetFromUrl(url);
       if (target) parsedByName.set(name, target);
