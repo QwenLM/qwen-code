@@ -776,8 +776,12 @@ async function readCallerSelection(
   });
 }
 
-async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
-  const assertCurrent = bridge.captureSessionApprovalModeGuard(sessionId);
+async function readApprovalMode(
+  bridge: AcpSessionBridge,
+  sessionId: string,
+  opts?: { allowIdleEviction?: boolean },
+) {
+  const assertCurrent = bridge.captureSessionApprovalModeGuard(sessionId, opts);
   const status = await bridge.getSessionContextStatus(sessionId);
   assertCurrent();
   const { modes } = status.state;
@@ -2203,7 +2207,9 @@ export function createSubSessionLauncher(
       (reusing || byPerson) && !remote && info.completion === 'sent';
     const localCallerApproval =
       localToolFollowUp || reportsLocalCompletion
-        ? await readApprovalMode(bridge, info.callerSessionId)
+        ? await readApprovalMode(bridge, info.callerSessionId, {
+            allowIdleEviction: true,
+          })
         : undefined;
     if (
       reportsLocalCompletion &&
@@ -4278,7 +4284,9 @@ export function createSubSessionLauncher(
     const isLocal = target.launcher === launcher;
     const callerApproval =
       !isLocal || requiresYolo || requiresAutoMode
-        ? await readApprovalMode(bridge, info.callerSessionId)
+        ? await readApprovalMode(bridge, info.callerSessionId, {
+            allowIdleEviction: true,
+          })
         : undefined;
     if (requiresYolo && callerApproval?.mode !== ApprovalMode.YOLO) {
       throw new Error('A named workspace requires one-time approval.');

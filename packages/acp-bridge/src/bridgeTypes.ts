@@ -3001,8 +3001,16 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
   ): Promise<ServeSessionContextStatus>;
 
-  /** Capture a guard for a live approval-mode read used by the daemon. */
-  captureSessionApprovalModeGuard(sessionId: string): () => void;
+  /**
+   * Capture a guard for a live approval-mode read used by the daemon.
+   * Pass `allowIdleEviction: true` for caller-side guards that must survive
+   * idle/detached eviction and same-mode reloads while a delegated prompt
+   * waits in another session's queue.
+   */
+  captureSessionApprovalModeGuard(
+    sessionId: string,
+    opts?: { allowIdleEviction?: boolean },
+  ): () => void;
 
   /** Read structured context-window usage for a live session. */
   getSessionContextUsageStatus(

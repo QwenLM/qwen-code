@@ -6,6 +6,7 @@
 
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { privateThreads } from './private-restricted-thread.js';
+import { createApprovalModeGuardTracker } from './approval-mode-guard.js';
 import { hydrateRestoredTitle } from './session-title-hydration.js';
 import {
   applyOptimisticInitialTitle,
@@ -4319,21 +4320,20 @@ export function createSessionControlPlane(
   }
 
   let workspaceChangeRevision = 0;
+  const approvalModeGuards = createApprovalModeGuardTracker<SessionEntry>({
+    hasLiveEntry: (id) => byId.has(id),
+    getLiveEntry: (id) => byId.get(id),
+    getChannelReload: (entry) => channelInfoForEntry(entry)?.approvalModeReload,
+    assertLiveEntry: (id, entry) =>
+      assertLivePromptEntry(id, entry).approvalModeReload,
+    assertBridgeActive: () => {
+      if (shuttingDown) throw new WorkspaceDrainingError(boundWorkspace ?? '');
+      assertRuntimeNotStopping();
+    },
+  });
 
-  // Track ACP settlement rather than the public timeout: a late settings
-  // reload can still change the approval mode used by a queued delegation.
-  async function trackApprovalModeReload<T>(
-    ci: ChannelInfo,
-    request: Promise<T>,
-  ): Promise<T> {
-    ci.approvalModeReload.generation++;
-    ci.approvalModeReload.inFlight++;
-    try {
-      return await request;
-    } finally {
-      ci.approvalModeReload.inFlight--;
-    }
-  }
+  const trackApprovalModeReload = <T>(ci: ChannelInfo, request: Promise<T>) =>
+    approvalModeGuards.trackReload(ci.approvalModeReload, request);
 
   /** Sends a change to every live channel of another engine; returns the ones that did not acknowledge it. */
   async function propagateWorkspaceChange(
@@ -5472,6 +5472,8 @@ export function createSessionControlPlane(
         touchActivity(sessEntry);
       }
       byId.delete(sid);
+      if (sessEntry.approvalModeRoundtripInFlight)
+        approvalModeGuards.recordAbortedRoundtrip(sid);
       sessionReaper.start();
       void sessEntry.attachments.close().catch((error) => {
         writeStderrLine(
@@ -6685,6 +6687,8 @@ export function createSessionControlPlane(
         if (succeeded) {
           void reconcileAfterRoundtrip(entry, 'approvalMode');
         } else {
+          if (byId.get(entry.sessionId) !== entry)
+            approvalModeGuards.recordAbortedRoundtrip(entry.sessionId);
           writeStderrLine(
             `[reconcile] session=${entry.sessionId} target=approvalMode action=skipped reason=roundtrip_failed`,
           );
@@ -7525,6 +7529,11 @@ export function createSessionControlPlane(
       payload.next === 'plan' ? payload.planExecutionMode : undefined;
     syncRestoreStateApprovalMode(entry, payload.next, entry.planExecutionMode);
     entry.approvalModePublishGeneration++;
+    approvalModeGuards.recordPublishedMode(
+      entry.sessionId,
+      payload.next,
+      entry.planExecutionMode,
+    );
     // See `publishModelSwitched`: `publish()` never throws, so no wrapper.
     entry.events.publish({
       type: 'approval_mode_changed',
@@ -8134,16 +8143,26 @@ export function createSessionControlPlane(
       );
     }
     const mode = resp.modes?.currentModeId;
-    if (typeof mode === 'string' && KNOWN_APPROVAL_MODES.has(mode)) {
-      entry.currentApprovalMode = mode;
-      const selected = resp.modes?._meta?.['planExecutionMode'];
-      entry.planExecutionMode =
-        mode === 'plan' &&
-        typeof selected === 'string' &&
-        selected !== 'plan' &&
-        KNOWN_APPROVAL_MODES.has(selected)
-          ? selected
-          : undefined;
+    const observedMode =
+      typeof mode === 'string' && KNOWN_APPROVAL_MODES.has(mode)
+        ? mode
+        : undefined;
+    const selected = resp.modes?._meta?.['planExecutionMode'];
+    const observedPlanExecutionMode =
+      observedMode === 'plan' &&
+      typeof selected === 'string' &&
+      selected !== 'plan' &&
+      KNOWN_APPROVAL_MODES.has(selected)
+        ? selected
+        : undefined;
+    approvalModeGuards.recordSeededMode(
+      entry.sessionId,
+      observedMode,
+      observedPlanExecutionMode,
+    );
+    if (observedMode !== undefined) {
+      entry.currentApprovalMode = observedMode;
+      entry.planExecutionMode = observedPlanExecutionMode;
     } else if (mode != null) {
       writeStderrLine(
         `[seed] session=${entry.sessionId} target=approvalMode action=dropped value=${JSON.stringify(mode)} reason=${typeof mode !== 'string' ? 'invalid_type' : 'unknown_mode'}`,
@@ -10224,9 +10243,12 @@ export function createSessionControlPlane(
     if (shuttingDown) throw new WorkspaceDrainingError(boundWorkspace ?? '');
     if (closeOpts?.cause !== 'workspace_runtime_stop')
       assertRuntimeNotStopping();
-    const entry = byId.get(sessionId);
-    if (!entry) throw new SessionNotFoundError(sessionId);
     const forDeletion = closeOpts?.forDeletion === true;
+    const entry = byId.get(sessionId);
+    if (!entry) {
+      if (forDeletion) approvalModeGuards.recordTermination(sessionId);
+      throw new SessionNotFoundError(sessionId);
+    }
     if (entry.closing && !(forDeletion && entry.deleteCloseUnconfirmed)) {
       throw new SessionNotFoundError(
         sessionId,
@@ -10426,6 +10448,9 @@ export function createSessionControlPlane(
       touchActivity(entry);
     }
     byId.delete(sessionId);
+    if (forDeletion) approvalModeGuards.recordTermination(sessionId);
+    if (entry.approvalModeRoundtripInFlight)
+      approvalModeGuards.recordAbortedRoundtrip(sessionId);
     sessionReaper.start();
     telemetry.metrics?.sessionLifecycle('close');
     emitSessionLifecycle({
@@ -15101,6 +15126,12 @@ export function createSessionControlPlane(
         });
       }
       const info = liveChannelInfo();
+      if (!info && !runtimeStop && !shuttingDown) {
+        approvalModeGuards.recordOfflineWorkspaceReload(
+          method === SERVE_CONTROL_EXT_METHODS.workspaceReload,
+          params,
+        );
+      }
       // A stopping runtime refuses workspace control as before, so nothing is
       // propagated and no engine is treated as unacknowledged.
       const change =
@@ -15352,27 +15383,8 @@ export function createSessionControlPlane(
       });
     },
 
-    captureSessionApprovalModeGuard(sessionId) {
-      const entry = byId.get(sessionId);
-      if (!entry) throw new SessionNotFoundError(sessionId);
-      const { approvalModeReload } = assertLivePromptEntry(sessionId, entry);
-      const reloadGeneration = approvalModeReload.generation;
-      const generation = entry.approvalModePublishGeneration;
-      const assertCurrent = () => {
-        assertLivePromptEntry(sessionId, entry);
-        if (
-          entry.approvalModeRoundtripInFlight ||
-          entry.approvalModePublishGeneration !== generation ||
-          approvalModeReload.inFlight > 0 ||
-          approvalModeReload.generation !== reloadGeneration
-        ) {
-          throw new Error(
-            'The session approval mode changed during delegation. Retry the launch.',
-          );
-        }
-      };
-      assertCurrent();
-      return assertCurrent;
+    captureSessionApprovalModeGuard(sessionId, guardOpts) {
+      return approvalModeGuards.captureGuard(sessionId, guardOpts);
     },
 
     async getSessionContextUsageStatus(sessionId, opts) {
@@ -18555,6 +18567,7 @@ export function createSessionControlPlane(
       if (entry.closing) {
         const closingChannel = channelInfoForEntry(entry);
         if (!closingChannel) return false;
+        approvalModeGuards.recordTermination(sessionId);
         await harness.killChannelWithLog(
           closingChannel.harness,
           `force kill closing session ${JSON.stringify(sessionId)}`,
@@ -18611,6 +18624,7 @@ export function createSessionControlPlane(
           return false;
         }
         if (ci) {
+          approvalModeGuards.recordTermination(sessionId);
           await harness.killChannelWithLog(
             ci.harness,
             `force kill session ${JSON.stringify(sessionId)}`,
@@ -18630,6 +18644,7 @@ export function createSessionControlPlane(
       // can't reattach to a session we're tearing down.
       if (defaultEntry === entry) defaultEntry = undefined;
       byId.delete(sessionId);
+      approvalModeGuards.recordTermination(sessionId);
       sessionReaper.start();
       telemetry.metrics?.sessionLifecycle('die');
       emitSessionLifecycle({
