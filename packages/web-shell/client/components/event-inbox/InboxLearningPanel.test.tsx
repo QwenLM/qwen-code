@@ -1550,25 +1550,28 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       </I18nProvider>,
     );
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
-    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
     expect(
-      (
-        within(card).getByRole('button', {
-          name: 'Accept',
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
+      (await screen.findByTestId('inbox-learning-write-blocked')).textContent,
+    ).toContain('Restore unavailable models in Settings');
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    const accept = within(card).getByRole('button', {
+      name: 'Accept',
+    }) as HTMLButtonElement;
+    expect(accept.disabled).toBe(true);
+    expect(accept.getAttribute('aria-describedby')).toBe(
+      'inbox-policy-write-blocked',
+    );
     fireEvent.click(
       within(card).getByRole('button', { name: 'Edit & accept' }),
     );
     const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
-    expect(
-      (
-        within(editor).getByRole('button', {
-          name: 'Confirm edited policy',
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
+    const confirm = within(editor).getByRole('button', {
+      name: 'Confirm edited policy',
+    }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(confirm.getAttribute('aria-describedby')).toBe(
+      'inbox-policy-write-blocked',
+    );
     fireEvent.click(within(editor).getByRole('button', { name: 'Cancel' }));
     fireEvent.click(
       within(card).getByRole('button', { name: 'Run S11 replay' }),

@@ -47,6 +47,22 @@ export function InboxManageBar({
   } | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const conversationIdRef = useRef(`inbox-manage-${Date.now().toString(36)}`);
+  const savedMode = view.unavailableModels?.mode ?? view.settings.mode;
+  const availableModels = new Set(view.modelServiceIds);
+  const policyWriteBlocked =
+    savedMode !== 'off' &&
+    (Boolean(view.unavailableModels) ||
+      (view.settings.modelPools ?? []).some((pool) =>
+        pool.members.some(
+          (member) => !availableModels.has(member.modelServiceId),
+        ),
+      ));
+  const blockedManageOperation =
+    policyWriteBlocked &&
+    reply?.kind === 'proposal' &&
+    (reply.proposal.operation === 'upsert_policy' ||
+      reply.proposal.operation === 'disable_policy' ||
+      reply.proposal.operation === 'rollback_policy');
 
   useEffect(() => () => controllerRef.current?.abort(), []);
 
@@ -236,12 +252,27 @@ export function InboxManageBar({
                   {new Date(reply.proposal.expiresAt).toLocaleTimeString()}
                 </p>
               </div>
+              {blockedManageOperation && (
+                <p
+                  id="inbox-manage-policy-write-blocked"
+                  role="status"
+                  className="text-[11px] text-muted-foreground"
+                  data-testid="inbox-manage-blocked"
+                >
+                  {label('repairModelsForPolicy')}
+                </p>
+              )}
               <div className={`${row} shrink-0 border-t pt-2`}>
                 <Button
                   type="button"
                   size="sm"
                   data-testid="inbox-manage-confirm"
-                  disabled={busy}
+                  aria-describedby={
+                    blockedManageOperation
+                      ? 'inbox-manage-policy-write-blocked'
+                      : undefined
+                  }
+                  disabled={busy || blockedManageOperation}
                   onClick={() =>
                     void applyProposal(
                       reply.proposal.id,

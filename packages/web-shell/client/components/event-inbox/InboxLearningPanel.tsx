@@ -641,13 +641,22 @@ export function InboxLearningPanel({
 
       {/* Proposals section */}
       <section className="min-w-0 space-y-2">
-        {poolMemberWriteBlocked && (
+        {policyWriteBlocked && (
           <p
+            id="inbox-policy-write-blocked"
             role="status"
             className="rounded-md bg-muted p-2"
-            data-testid="inbox-learning-pool-blocked"
+            data-testid={
+              poolMemberWriteBlocked
+                ? 'inbox-learning-pool-blocked'
+                : 'inbox-learning-write-blocked'
+            }
           >
-            {label('repairPoolMembers')}
+            {label(
+              poolMemberWriteBlocked
+                ? 'repairPoolMembers'
+                : 'repairModelsForPolicy',
+            )}
           </p>
         )}
         <div className={row}>
@@ -882,6 +891,11 @@ export function InboxLearningPanel({
                     <Button
                       type="button"
                       size="sm"
+                      aria-describedby={
+                        policyWriteBlocked
+                          ? 'inbox-policy-write-blocked'
+                          : undefined
+                      }
                       disabled={
                         busy ||
                         policyWriteBlocked ||
@@ -1036,6 +1050,12 @@ export function InboxLearningPanel({
                     <Button
                       type="button"
                       size="sm"
+                      aria-describedby={
+                        proposal.kind !== 'experience_candidate' &&
+                        policyWriteBlocked
+                          ? 'inbox-policy-write-blocked'
+                          : undefined
+                      }
                       disabled={
                         busy ||
                         (proposal.kind !== 'experience_candidate' &&
@@ -1192,6 +1212,11 @@ export function InboxLearningPanel({
                     type="button"
                     size="sm"
                     variant="outline"
+                    aria-describedby={
+                      policyWriteBlocked
+                        ? 'inbox-policy-write-blocked'
+                        : undefined
+                    }
                     disabled={busy || policyWriteBlocked}
                     onClick={() =>
                       void runAction(

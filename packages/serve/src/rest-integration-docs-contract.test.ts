@@ -181,7 +181,6 @@ function guideRouteRows(markdown: string): string[] {
     .filter(
       (line) =>
         line.startsWith('|') &&
-        !line.startsWith('| **') &&
         new RegExp('`' + ROUTE_METHODS + ' \\/').test(routeCell(line)),
     );
 }
@@ -786,7 +785,9 @@ describe('REST integration documentation contract', () => {
 
   it('points every guide flow command at the published server', () => {
     const guide = readFileSync(GUIDE, 'utf8');
-    const minimalFlow = guide.match(/## Minimal flow\n([\s\S]*?)\n## /)?.[1];
+    const minimalFlow = guide.match(
+      /## Minimal flow\n([\s\S]*?)\n## Operations/,
+    )?.[1];
     expect(minimalFlow).toBeTruthy();
     const flowCommands = [
       ...(minimalFlow ?? '').matchAll(/```bash\n([\s\S]*?)```/g),
