@@ -8,6 +8,7 @@ import type { ComposerSubmitMetadata } from '../../hooks/useComposerCore';
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -96,6 +97,19 @@ import { isManagedInitialApprovalMode } from './managed-agent-provider';
 import { managedRequestId } from './managed-session-storage';
 import { RemoteWorkspaceRegistration } from './RemoteWorkspaceRegistration';
 import {
+  formatWorkerGatewayError,
+  useComputeNodesMessages,
+} from './compute-nodes/compute-nodes-messages';
+import {
+  pathBasename,
+  PersonalWorkerDirectoryBrowser,
+} from './compute-nodes/PersonalWorkerDirectoryBrowser';
+import {
+  isWorkerGatewayClientError,
+  type WorkerGatewayNode,
+  type WorkspaceIsolationClass,
+} from './compute-nodes/worker-gateway-client';
+import {
   isManagedExtensionPins,
   type ManagedExtensionPin,
   type ManagedExtensionCatalog,
@@ -123,6 +137,23 @@ interface PendingWorkspace {
   sourceWorkspaceId?: string;
   cwdRelative?: string;
   localPath?: string;
+  personalWorkerNodeId?: string;
+  personalWorkerPath?: string;
+  personalWorkerIsolationClass?: WorkspaceIsolationClass;
+  personalWorkerNameIsDefault?: boolean;
+}
+
+const HOST_LOCATION_VALUE = '__managed_host__';
+
+function personalWorkerPathBasename(rawPath: string): string {
+  const candidate = pathBasename(rawPath)
+    .replace(/\p{Cc}/gu, '')
+    .trim()
+    .slice(0, 128)
+    .trim();
+  return !candidate || candidate === '/' || candidate === '\\'
+    ? 'Workspace'
+    : candidate;
 }
 
 function validWorkspaceName(value: string): boolean {
@@ -134,6 +165,10 @@ function readPendingWorkspace(key: string): PendingWorkspace | undefined {
     const value: unknown = JSON.parse(sessionStorage.getItem(key) ?? 'null');
     if (typeof value !== 'object' || !value) return undefined;
     const item = value as Record<string, unknown>;
+    const hasPersonalWorker =
+      item['personalWorkerNodeId'] !== undefined ||
+      item['personalWorkerPath'] !== undefined ||
+      item['personalWorkerIsolationClass'] !== undefined;
     if (
       typeof item['displayName'] === 'string' &&
       item['displayName'] === item['displayName'].trim() &&
@@ -150,6 +185,17 @@ function readPendingWorkspace(key: string): PendingWorkspace | undefined {
           item['localPath'].startsWith('/') &&
           item['sourceWorkspaceId'] === undefined &&
           item['cwdRelative'] === undefined)) &&
+      (!hasPersonalWorker ||
+        (typeof item['personalWorkerNodeId'] === 'string' &&
+          item['personalWorkerNodeId'].trim().length > 0 &&
+          typeof item['personalWorkerPath'] === 'string' &&
+          item['personalWorkerPath'].trim().length > 0 &&
+          item['sourceWorkspaceId'] === undefined &&
+          item['cwdRelative'] === undefined &&
+          item['localPath'] === undefined &&
+          (item['personalWorkerIsolationClass'] === undefined ||
+            item['personalWorkerIsolationClass'] === 'session' ||
+            item['personalWorkerIsolationClass'] === 'workspace'))) &&
       !('nodeId' in item) &&
       !('path' in item) &&
       !('operationId' in item)
@@ -160,6 +206,17 @@ function readPendingWorkspace(key: string): PendingWorkspace | undefined {
         sourceWorkspaceId: item['sourceWorkspaceId'] as string | undefined,
         cwdRelative: item['cwdRelative'] as string | undefined,
         localPath: item['localPath'] as string | undefined,
+        personalWorkerNodeId: item['personalWorkerNodeId'] as
+          | string
+          | undefined,
+        personalWorkerPath: item['personalWorkerPath'] as string | undefined,
+        personalWorkerIsolationClass: item['personalWorkerIsolationClass'] as
+          | WorkspaceIsolationClass
+          | undefined,
+        personalWorkerNameIsDefault:
+          typeof item['personalWorkerNameIsDefault'] === 'boolean'
+            ? item['personalWorkerNameIsDefault']
+            : undefined,
       };
     }
   } catch {
@@ -304,6 +361,7 @@ export function WorkspaceBindingCreator({
   alignManagedChatWithHost?: boolean;
 }) {
   const { t } = useI18n();
+  const computeCopy = useComputeNodesMessages();
   const { composerPlaceholders } = useWebShellCustomization();
   const recoveryText = useManagedRecoveryText();
   const worktreeText = useManagedWorktreeText();
@@ -321,9 +379,16 @@ export function WorkspaceBindingCreator({
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(
     Boolean(pendingWorkspace),
   );
-  const [workspaceName, setWorkspaceName] = useState(
-    pendingWorkspace?.displayName ?? '',
-  );
+  const [workspaceName, setWorkspaceName] = useState(() => {
+    if (!pendingWorkspace) return '';
+    const { displayName, personalWorkerPath, personalWorkerNameIsDefault } =
+      pendingWorkspace;
+    return personalWorkerPath &&
+      (personalWorkerNameIsDefault ??
+        displayName === personalWorkerPathBasename(personalWorkerPath))
+      ? ''
+      : displayName;
+  });
   const [workspaceCreating, setWorkspaceCreating] = useState(false);
   const workspaceCreatingRef = useRef(false);
   const [workspaceError, setWorkspaceError] = useState<string>();
@@ -335,6 +400,42 @@ export function WorkspaceBindingCreator({
     workspaceId?: string;
     root: string;
   }>();
+  const [personalWorkerNodes, setPersonalWorkerNodes] = useState<
+    readonly WorkerGatewayNode[]
+  >([]);
+  const [personalWorkersSupported, setPersonalWorkersSupported] =
+    useState(false);
+  const [personalWorkerNodesError, setPersonalWorkerNodesError] = useState<
+    string | undefined
+  >(undefined);
+  const [personalWorkerNodesRetry, setPersonalWorkerNodesRetry] = useState(0);
+  const [personalWorkerBrowsing, setPersonalWorkerBrowsing] = useState(false);
+  const personalWorkerBrowsingRef = useRef(false);
+  const handlePersonalWorkerBrowsingChange = useCallback(
+    (nextBusy: boolean) => {
+      personalWorkerBrowsingRef.current = nextBusy;
+      setPersonalWorkerBrowsing(nextBusy);
+    },
+    [],
+  );
+  const [workspaceLocation, setWorkspaceLocation] = useState<string>(
+    () => pendingWorkspace?.personalWorkerNodeId ?? HOST_LOCATION_VALUE,
+  );
+  const workspaceLocationRef = useRef(workspaceLocation);
+  workspaceLocationRef.current = workspaceLocation;
+  const personalWorkerLoadedSourceRef = useRef<{
+    personalWorker: NonNullable<
+      ManagedAgentProvider['workspaceBinding']
+    >['personalWorker'];
+    clientId: string;
+  } | null>(null);
+  const [personalWorkerPath, setPersonalWorkerPath] = useState<string>(
+    () => pendingWorkspace?.personalWorkerPath ?? '',
+  );
+  const [personalWorkerIsolation, setPersonalWorkerIsolation] =
+    useState<WorkspaceIsolationClass>(
+      () => pendingWorkspace?.personalWorkerIsolationClass ?? 'session',
+    );
   const [supportsApprovalModeSelection, setSupportsApprovalModeSelection] =
     useState(false);
   const [sessionOptions, setSessionOptions] = useState<
@@ -468,6 +569,111 @@ export function WorkspaceBindingCreator({
       setWorkspaceDialogOpen(true);
     }
   }, [workspaceCreationOpen]);
+
+  const hostWorkspaceCreationSupported = Boolean(
+    (canCreateWorkspace || canSelectDirectory || canImportLocalDirectory) &&
+      binding.createWorkspace,
+  );
+
+  useEffect(() => {
+    const personalWorker = binding.personalWorker;
+    if (!creationInteractive || !personalWorker) return;
+    const loaded = personalWorkerLoadedSourceRef.current;
+    const alreadyLoadedForSource =
+      loaded !== null &&
+      loaded.personalWorker === personalWorker &&
+      loaded.clientId === clientId;
+    if (!workspaceDialogOpen && alreadyLoadedForSource) return;
+    const abort = new AbortController();
+    void personalWorker
+      .listNodes({ clientId, signal: abort.signal })
+      .then((result) => {
+        if (abort.signal.aborted) return;
+        personalWorkerLoadedSourceRef.current = { personalWorker, clientId };
+        const activeNodes = result.nodes.filter(
+          (node) => node.status !== 'REVOKED',
+        );
+        setPersonalWorkerNodesError(undefined);
+        setPersonalWorkersSupported(result.supported && activeNodes.length > 0);
+        setPersonalWorkerNodes(activeNodes);
+        const currentLocation = workspaceLocationRef.current;
+        if (
+          currentLocation !== HOST_LOCATION_VALUE &&
+          !pendingWorkspaceRef.current?.personalWorkerNodeId &&
+          !activeNodes.some((node) => node.nodeId === currentLocation)
+        ) {
+          setWorkspaceLocation(HOST_LOCATION_VALUE);
+          setPersonalWorkerPath('');
+        }
+      })
+      .catch((failure: unknown) => {
+        if (abort.signal.aborted) return;
+        setPersonalWorkerNodesError(
+          formatWorkerGatewayError(failure, computeCopy),
+        );
+        setPersonalWorkersSupported(false);
+        setPersonalWorkerNodes([]);
+        if (!pendingWorkspaceRef.current?.personalWorkerNodeId) {
+          setWorkspaceLocation(HOST_LOCATION_VALUE);
+          setPersonalWorkerPath('');
+        }
+      });
+    return () => abort.abort();
+  }, [
+    binding.personalWorker,
+    clientId,
+    computeCopy,
+    creationInteractive,
+    personalWorkerNodesRetry,
+    workspaceDialogOpen,
+  ]);
+
+  useEffect(() => {
+    if (
+      loading ||
+      hostWorkspaceCreationSupported ||
+      pendingWorkspace ||
+      workspaceLocation !== HOST_LOCATION_VALUE ||
+      personalWorkerNodes.length === 0
+    ) {
+      return;
+    }
+    const preferred =
+      personalWorkerNodes.find(
+        (node) => node.online && node.status === 'ACTIVE',
+      ) ?? personalWorkerNodes[0];
+    if (!preferred) return;
+    setWorkspaceLocation(preferred.nodeId);
+    setPersonalWorkerPath(preferred.allowedRoots[0] ?? '');
+  }, [
+    hostWorkspaceCreationSupported,
+    loading,
+    pendingWorkspace,
+    personalWorkerNodes,
+    workspaceLocation,
+  ]);
+
+  const selectedPersonalWorkerNode =
+    workspaceLocation === HOST_LOCATION_VALUE
+      ? undefined
+      : personalWorkerNodes.find((node) => node.nodeId === workspaceLocation);
+  const isPersonalWorkerLocation = Boolean(selectedPersonalWorkerNode);
+
+  const handleWorkspaceLocationChange = useCallback(
+    (nextLocation: string) => {
+      setWorkspaceLocation(nextLocation);
+      setWorkspaceError(undefined);
+      if (nextLocation === HOST_LOCATION_VALUE) {
+        setPersonalWorkerPath('');
+        return;
+      }
+      const nextNode = personalWorkerNodes.find(
+        (node) => node.nodeId === nextLocation,
+      );
+      setPersonalWorkerPath(nextNode?.allowedRoots[0] ?? '');
+    },
+    [personalWorkerNodes],
+  );
 
   function openLocalWorkspace() {
     if (busy || workspaceCreatingRef.current || pendingWorkspaceRef.current)
@@ -1158,6 +1364,210 @@ export function WorkspaceBindingCreator({
     directory?: Omit<PendingWorkspace, 'idempotencyKey'>,
   ) {
     const abort = commandLifetime.current;
+    const isPersonalWorkerSubmission = pendingWorkspaceRef.current
+      ? Boolean(pendingWorkspaceRef.current.personalWorkerNodeId)
+      : !directory && isPersonalWorkerLocation;
+    if (isPersonalWorkerSubmission) {
+      if (
+        !creationInteractive ||
+        !abort ||
+        abort.signal.aborted ||
+        !binding.personalWorker ||
+        busy ||
+        pendingRef.current ||
+        personalWorkerBrowsingRef.current ||
+        workspaceCreatingRef.current
+      )
+        return;
+      let attempt = pendingWorkspaceRef.current;
+      const firstSubmission = !attempt;
+      let frozenThisCall = false;
+      if (!attempt) {
+        const node = selectedPersonalWorkerNode;
+        const cleanPath = personalWorkerPath;
+        if (cleanPath.length > 1024) {
+          setWorkspaceError(
+            computeCopy.workspaceProbeBlocked('path_exceeds_1024_characters'),
+          );
+          return;
+        }
+        if (
+          !node ||
+          !node.online ||
+          node.status !== 'ACTIVE' ||
+          !cleanPath.trim()
+        )
+          return;
+        workspaceCreatingRef.current = true;
+        setWorkspaceCreating(true);
+        setWorkspaceError(undefined);
+        try {
+          const probed = await binding.personalWorker.probeDirectory(
+            node.nodeId,
+            cleanPath,
+            { clientId, signal: abort.signal },
+          );
+          if (abort.signal.aborted) return;
+          const canonicalTarget = probed.canonicalPath ?? '';
+          if (
+            !probed.exists ||
+            !probed.isDirectory ||
+            !probed.allowed ||
+            !canonicalTarget ||
+            canonicalTarget.length > 1024
+          ) {
+            const reason =
+              canonicalTarget.length > 1024
+                ? 'path_too_long'
+                : probed.reason ||
+                  (!probed.exists
+                    ? 'not_found'
+                    : !probed.isDirectory
+                      ? 'not_a_directory'
+                      : 'local_policy_denied');
+            setWorkspaceError(computeCopy.workspaceProbeBlocked(reason));
+            return;
+          }
+          const displayName = (
+            workspaceName.trim() || personalWorkerPathBasename(canonicalTarget)
+          ).trim();
+          if (!validWorkspaceName(displayName)) {
+            setWorkspaceError(t('managed.newWorkspaceNameInvalid'));
+            return;
+          }
+          const nextAttempt: PendingWorkspace = {
+            displayName,
+            idempotencyKey: managedRequestId(),
+            personalWorkerNodeId: node.nodeId,
+            personalWorkerPath: canonicalTarget,
+            personalWorkerIsolationClass: personalWorkerIsolation,
+            personalWorkerNameIsDefault: !workspaceName.trim(),
+          };
+          try {
+            sessionStorage.setItem(
+              workspacePendingKey,
+              JSON.stringify(nextAttempt),
+            );
+          } catch {
+            setWorkspaceError(t('managed.workspaceStorageUnavailable'));
+            return;
+          }
+          pendingWorkspaceRef.current = nextAttempt;
+          setPendingWorkspace(nextAttempt);
+          setPersonalWorkerPath(canonicalTarget);
+          attempt = nextAttempt;
+          frozenThisCall = true;
+        } catch (failure) {
+          if (!abort.signal.aborted) {
+            setWorkspaceError(formatWorkerGatewayError(failure, computeCopy));
+          }
+          return;
+        } finally {
+          if (!frozenThisCall) {
+            workspaceCreatingRef.current = false;
+            if (!abort.signal.aborted) setWorkspaceCreating(false);
+          }
+        }
+      }
+      if (!attempt.personalWorkerNodeId || !attempt.personalWorkerPath) return;
+      const requestedIsolation =
+        attempt.personalWorkerIsolationClass ?? 'session';
+      workspaceCreatingRef.current = true;
+      setWorkspaceCreating(true);
+      setWorkspaceError(undefined);
+      try {
+        const registered = await binding.personalWorker.createWorkspace(
+          {
+            nodeId: attempt.personalWorkerNodeId,
+            path: attempt.personalWorkerPath,
+            displayName: attempt.displayName,
+            isolationClass: requestedIsolation,
+          },
+          {
+            clientId,
+            idempotencyKey: attempt.idempotencyKey,
+            signal: abort.signal,
+          },
+        );
+        if (abort.signal.aborted) return;
+        if (registered.isolationClass !== requestedIsolation) {
+          try {
+            sessionStorage.removeItem(workspacePendingKey);
+          } catch {
+            setWorkspaceError(t('managed.workspaceStorageUnavailable'));
+            return;
+          }
+          pendingWorkspaceRef.current = undefined;
+          setPendingWorkspace(undefined);
+          setWorkspaceError(
+            computeCopy.existingWorkspaceDifferentIsolation(
+              registered.isolationClass === 'workspace'
+                ? computeCopy.workspaceIsolationWorkspace
+                : computeCopy.workspaceIsolationSession,
+            ),
+          );
+          return;
+        }
+        const created = await binding.get(registered.workspaceId, {
+          clientId,
+          signal: abort.signal,
+        });
+        if (abort.signal.aborted) return;
+        if (
+          created.workspaceId !== registered.workspaceId ||
+          created.state !== 'active' ||
+          !created.canCreateSession
+        ) {
+          throw new Error(computeCopy.remoteDirectoryWorkspaceUnavailable);
+        }
+        setItems((current) => [
+          ...new Map(
+            [...current, created].map((item) => [item.workspaceId, item]),
+          ).values(),
+        ]);
+        setSelected(created.workspaceId);
+        setCwdRelative(created.defaultCwdRelative ?? '.');
+        cwdEdited.current = false;
+        pendingWorkspaceRef.current = undefined;
+        setPendingWorkspace(undefined);
+        try {
+          sessionStorage.removeItem(workspacePendingKey);
+        } catch {
+          // A retained receipt only replays the same completed creation.
+        }
+        setWorkspaceName('');
+        setWorkspaceLocation(HOST_LOCATION_VALUE);
+        setPersonalWorkerPath('');
+        setPersonalWorkerIsolation('session');
+        setWorkspaceDialogOpen(false);
+        onSelectWorkspace?.(created.workspaceId);
+        onWorkspaceCreated?.(created.workspaceId);
+        onWorkspaceCreationOpenChange?.(false);
+      } catch (failure) {
+        if (abort.signal.aborted) return;
+        if (
+          firstSubmission &&
+          isWorkerGatewayClientError(failure) &&
+          failure.status >= 400 &&
+          failure.status < 500 &&
+          failure.status !== 408 &&
+          failure.status !== 429
+        ) {
+          try {
+            sessionStorage.removeItem(workspacePendingKey);
+            pendingWorkspaceRef.current = undefined;
+            setPendingWorkspace(undefined);
+          } catch {
+            // Preserve the frozen operation if local persistence cannot change.
+          }
+        }
+        setWorkspaceError(formatWorkerGatewayError(failure, computeCopy));
+      } finally {
+        workspaceCreatingRef.current = false;
+        if (!abort.signal.aborted) setWorkspaceCreating(false);
+      }
+      return;
+    }
     if (
       !creationInteractive ||
       !abort ||
@@ -1286,9 +1696,38 @@ export function WorkspaceBindingCreator({
     if (!editor.current.getText().trim()) editor.current.setText(handoff.text);
     handoffApplied.current = true;
   }, [handoff, directInput, busy, pending]);
+  const personalWorkerBrowserClient = useMemo(
+    () =>
+      binding.personalWorker
+        ? {
+            listDirectory: (
+              nodeId: string,
+              path: string,
+              signal?: AbortSignal,
+            ) =>
+              binding.personalWorker!.listDirectory(nodeId, path, {
+                clientId,
+                signal,
+              }),
+            probeDirectory: (
+              nodeId: string,
+              path: string,
+              signal?: AbortSignal,
+            ) =>
+              binding.personalWorker!.probeDirectory(nodeId, path, {
+                clientId,
+                signal,
+              }),
+          }
+        : undefined,
+    [binding.personalWorker, clientId],
+  );
   const workspaceCreationSupported = Boolean(
-    (canCreateWorkspace || canSelectDirectory || canImportLocalDirectory) &&
-      binding.createWorkspace,
+    hostWorkspaceCreationSupported ||
+      (binding.personalWorker &&
+        (personalWorkersSupported ||
+          Boolean(personalWorkerNodesError) ||
+          Boolean(pendingWorkspace?.personalWorkerNodeId))),
   );
 
   async function browseDirectories() {
@@ -2300,7 +2739,7 @@ export function WorkspaceBindingCreator({
           }}
         >
           <form
-            className="space-y-4"
+            className="min-w-0 space-y-4"
             onSubmit={(event) => {
               event.preventDefault();
               void createWorkspace();
@@ -2323,7 +2762,106 @@ export function WorkspaceBindingCreator({
                 }
               />
             )}
-            {(canSelectDirectory || canImportLocalDirectory) &&
+            {personalWorkersSupported &&
+              personalWorkerNodes.length > 0 &&
+              (!pendingWorkspace?.personalWorkerNodeId ||
+                personalWorkerNodes.some(
+                  (node) =>
+                    node.nodeId === pendingWorkspace.personalWorkerNodeId,
+                )) && (
+                <div className="space-y-2">
+                  <label id="managed-workspace-location-label">
+                    {computeCopy.locationLabel}
+                  </label>
+                  <Select
+                    value={
+                      pendingWorkspace
+                        ? (pendingWorkspace.personalWorkerNodeId ??
+                          HOST_LOCATION_VALUE)
+                        : workspaceLocation
+                    }
+                    disabled={
+                      busy || workspaceCreating || Boolean(pendingWorkspace)
+                    }
+                    onValueChange={handleWorkspaceLocationChange}
+                  >
+                    <SelectTrigger
+                      aria-labelledby="managed-workspace-location-label"
+                      data-testid="managed-workspace-location-select"
+                      className="w-full min-w-0"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(hostWorkspaceCreationSupported ||
+                        Boolean(
+                          pendingWorkspace &&
+                            !pendingWorkspace.personalWorkerNodeId,
+                        )) && (
+                        <SelectItem value={HOST_LOCATION_VALUE}>
+                          {computeCopy.locationManagedHost}
+                        </SelectItem>
+                      )}
+                      {personalWorkerNodes.map((node) => {
+                        const statusLabel = !node.online
+                          ? computeCopy.statusOffline
+                          : node.draining
+                            ? computeCopy.statusDraining
+                            : computeCopy.statusOnline;
+                        return (
+                          <SelectItem key={node.nodeId} value={node.nodeId}>
+                            {computeCopy.locationNodeLabel(
+                              node.displayName || node.nodeId,
+                              node.platform,
+                              statusLabel,
+                            )}
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            {personalWorkerNodesError && !pendingWorkspace && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
+              >
+                <span>{personalWorkerNodesError}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={workspaceCreating}
+                  onClick={() => setPersonalWorkerNodesRetry((n) => n + 1)}
+                >
+                  {computeCopy.personalWorkerNodesRetryLabel}
+                </Button>
+              </div>
+            )}
+            {isPersonalWorkerLocation &&
+              selectedPersonalWorkerNode &&
+              personalWorkerBrowserClient &&
+              !pendingWorkspace && (
+                <PersonalWorkerDirectoryBrowser
+                  node={selectedPersonalWorkerNode}
+                  client={personalWorkerBrowserClient}
+                  path={personalWorkerPath}
+                  onPathChange={(nextPath) => {
+                    setPersonalWorkerPath(nextPath);
+                    setWorkspaceError(undefined);
+                  }}
+                  isolationClass={personalWorkerIsolation}
+                  onIsolationClassChange={(isolation) => {
+                    setPersonalWorkerIsolation(isolation);
+                    setWorkspaceError(undefined);
+                  }}
+                  onBrowsingChange={handlePersonalWorkerBrowsingChange}
+                  disabled={workspaceCreating}
+                />
+              )}
+            {!isPersonalWorkerLocation &&
+              (canSelectDirectory || canImportLocalDirectory) &&
               binding.directories &&
               !pendingWorkspace && (
                 <div className="space-y-2">
@@ -2374,10 +2912,13 @@ export function WorkspaceBindingCreator({
                 </div>
               )}
             {(pendingWorkspace?.sourceWorkspaceId ||
-              pendingWorkspace?.localPath) && (
+              pendingWorkspace?.localPath ||
+              pendingWorkspace?.personalWorkerPath) && (
               <p className="text-sm">
                 {t('managed.workspaceDirectory')}:{' '}
-                {pendingWorkspace.localPath ?? pendingWorkspace.cwdRelative}
+                {pendingWorkspace.personalWorkerPath ??
+                  pendingWorkspace.localPath ??
+                  pendingWorkspace.cwdRelative}
               </p>
             )}
             <div className="space-y-2">
@@ -2386,9 +2927,14 @@ export function WorkspaceBindingCreator({
               </label>
               <Input
                 id="managed-new-workspace-name"
-                value={workspaceName}
+                value={pendingWorkspace?.displayName ?? workspaceName}
                 disabled={workspaceCreating || Boolean(pendingWorkspace)}
                 maxLength={128}
+                placeholder={
+                  isPersonalWorkerLocation && personalWorkerPath.trim()
+                    ? personalWorkerPathBasename(personalWorkerPath.trim())
+                    : undefined
+                }
                 autoComplete="off"
                 onChange={(event) => {
                   setWorkspaceName(event.target.value);
@@ -2430,6 +2976,15 @@ export function WorkspaceBindingCreator({
                       pendingWorkspaceRef.current = undefined;
                       setPendingWorkspace(undefined);
                       setWorkspaceError(undefined);
+                      if (
+                        workspaceLocation !== HOST_LOCATION_VALUE &&
+                        !personalWorkerNodes.some(
+                          (node) => node.nodeId === workspaceLocation,
+                        )
+                      ) {
+                        setWorkspaceLocation(HOST_LOCATION_VALUE);
+                        setPersonalWorkerPath('');
+                      }
                     } catch {
                       setWorkspaceError(
                         t('managed.workspaceStorageUnavailable'),
@@ -2449,8 +3004,16 @@ export function WorkspaceBindingCreator({
                   busy ||
                   Boolean(pending) ||
                   (!pendingWorkspace &&
-                    (!canCreateWorkspace ||
-                      !validWorkspaceName(workspaceName.trim())))
+                    (isPersonalWorkerLocation
+                      ? personalWorkerBrowsing ||
+                        !selectedPersonalWorkerNode?.online ||
+                        selectedPersonalWorkerNode.status !== 'ACTIVE' ||
+                        !personalWorkerPath.trim() ||
+                        personalWorkerPath.length > 1024 ||
+                        (workspaceName.trim().length > 0 &&
+                          !validWorkspaceName(workspaceName.trim()))
+                      : !canCreateWorkspace ||
+                        !validWorkspaceName(workspaceName.trim())))
                 }
               >
                 {pendingWorkspace

@@ -3900,7 +3900,7 @@ export function registerHostedSessionOpenRoutes({
       // The registered Session now carries the owed lease itself; the
       // refusal-time record is discharged.
       refusedAdoptions.delete(sessionId);
-      if (session.takenUp) replacedWriters.delete(sessionId);
+      if (session.takenUp || !unsettled) replacedWriters.delete(sessionId);
       // The control plane waits for this push to bring the cancelled result.
       cancelledIngest?.continueIn(session);
       sendAttachment(res, sessionId, session, recovery);
