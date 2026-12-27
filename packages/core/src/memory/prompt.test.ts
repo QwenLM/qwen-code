@@ -1171,6 +1171,11 @@ describe('managed auto-memory prompt helpers', () => {
     expect(scenariosLine).toContain('double-quote every value');
     expect(example).not.toContain('starts with "#"');
     expect(MEMORY_METADATA_ITEM_BOUNDS).toContain('double-quote every');
+    // An unquoted `description: Rule: ...` is a YAML mapping error at any
+    // length, yet the lenient scanner still serves the file — so the example
+    // every writer prompt renders must show the description quoted.
+    expect(example).toMatch(/^description: "/m);
+    expect(MEMORY_METADATA_ITEM_BOUNDS).toContain('and description value');
   });
 
   it('carries the user and team tiers through the request-tail catalog', () => {

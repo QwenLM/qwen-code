@@ -9,6 +9,7 @@ import type { Config } from '../config/config.js';
 import {
   buildLegacyRelevantAutoMemoryPrompt,
   MAX_LEGACY_RECALL_PROMPT_CHARS,
+  MAX_RELEVANT_DOCS,
   resolveRelevantAutoMemoryPromptForQuery,
 } from './recall.js';
 import { selectRelevantAutoMemoryDocumentsByModel } from './relevanceSelector.js';
@@ -165,11 +166,14 @@ describe('buildLegacyRelevantAutoMemoryPrompt description and prompt budgets', (
   it('keeps every cap-sized doc of a default-limit legacy recall inside the budget', async () => {
     // No `limit`: the shipped legacy caller passes none, so this recall selects
     // at most MAX_RELEVANT_DOCS docs and the budget must still fit all of them.
-    const capSizedDocs = Array.from({ length: 5 }, (_, index) =>
+    // Derive the count from the constant, and age every doc past one day so the
+    // staleness note a real memory appends is inside the measured worst case.
+    const capSizedDocs = Array.from({ length: MAX_RELEVANT_DOCS }, (_, index) =>
       makeDoc(index + 1, {
         title: `Cap ${index + 1} ${'t'.repeat(MAX_MEMORY_TITLE_CHARS)}`,
         description: 'd'.repeat(MAX_MEMORY_DESCRIPTION_CHARS),
         body: `Cap body ${index + 1} ${'b'.repeat(2_400)}`,
+        mtimeMs: Date.now() - (30 + index) * 24 * 60 * 60 * 1000,
       }),
     );
     vi.mocked(scanAllAutoMemoryTopicDocuments).mockResolvedValue(capSizedDocs);

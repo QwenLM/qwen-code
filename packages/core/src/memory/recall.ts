@@ -36,7 +36,7 @@ import {
   type AutoMemoryTreeSnapshot,
 } from './tree.js';
 
-const MAX_RELEVANT_DOCS = 5;
+export const MAX_RELEVANT_DOCS = 5;
 /**
  * Upper bound on the deterministic fast result. Deliberately far below
  * MAX_RELEVANT_DOCS: this path has no model judgement behind it, so it takes
@@ -513,14 +513,14 @@ function formatLegacyRelevantAutoMemoryDoc(
 function renderLegacyRelevantAutoMemoryPrompt(
   docs: readonly ScannedAutoMemoryDocument[],
   charBudget = MAX_LEGACY_RECALL_PROMPT_CHARS,
-): { prompt: string; displayed: number; omitted: number } {
+): { prompt: string; displayed: number } {
   if (docs.length === 0) {
-    return { prompt: '', displayed: 0, omitted: 0 };
+    return { prompt: '', displayed: 0 };
   }
   const blocks = docs.map(formatLegacyRelevantAutoMemoryDoc);
   const fullPrompt = [LEGACY_RECALL_PROMPT_HEADER, ...blocks].join('\n');
   if (fullPrompt.length <= charBudget) {
-    return { prompt: fullPrompt, displayed: docs.length, omitted: 0 };
+    return { prompt: fullPrompt, displayed: docs.length };
   }
 
   const included: string[] = [];
@@ -538,8 +538,11 @@ function renderLegacyRelevantAutoMemoryPrompt(
   }
 
   const omitted = docs.length - included.length;
+  debugLogger.warn(
+    `Legacy recall prompt budget dropped ${omitted} of ${docs.length} selected memories (budget=${charBudget}, delivered=${included.length}).`,
+  );
   if (included.length === 0) {
-    return { prompt: '', displayed: 0, omitted };
+    return { prompt: '', displayed: 0 };
   }
   return {
     prompt: [
@@ -548,7 +551,6 @@ function renderLegacyRelevantAutoMemoryPrompt(
       formatLegacyOmittedNotice(omitted),
     ].join('\n'),
     displayed: included.length,
-    omitted,
   };
 }
 
