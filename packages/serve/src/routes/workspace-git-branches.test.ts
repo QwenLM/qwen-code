@@ -19,7 +19,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import {
-  gitPathSpellings,
+  redactKnownPaths,
   registerWorkspaceGitBranchRoutes,
   registerWorkspaceQualifiedGitBranchRoutes,
   sendGitError,
@@ -199,18 +199,38 @@ describe('workspace Git branch routes', () => {
   });
 });
 
-describe('gitPathSpellings', () => {
-  it("adds git's forward-slash spelling of a Windows path", () => {
-    expect(gitPathSpellings('C:\\Users\\Jane Doe\\repo', '\\')).toEqual([
-      'C:\\Users\\Jane Doe\\repo',
-      'C:/Users/Jane Doe/repo',
-    ]);
+describe('redactKnownPaths', () => {
+  it('redacts a Windows path that git prints with forward slashes', () => {
+    expect(
+      redactKnownPaths(
+        'could not lock config file C:/Users/Jane Doe/repo/.git/config',
+        ['C:\\Users\\Jane Doe\\repo'],
+        [],
+        '\\',
+      ),
+    ).toBe('could not lock config file <workspace>/.git/config');
   });
 
-  it('leaves a POSIX path alone, even with a backslash in a name', () => {
-    expect(gitPathSpellings('/srv/back\\slash', '/')).toEqual([
-      '/srv/back\\slash',
-    ]);
+  it('redacts a truncated Windows gitdir up to the end of its token', () => {
+    expect(
+      redactKnownPaths(
+        'not a git repository: C:/srv/main/.git/worktrees/linked (null)',
+        [],
+        ['C:\\srv\\main'],
+        '\\',
+      ),
+    ).toBe('not a git repository: <workspace> (null)');
+  });
+
+  it('keeps a backslash in a POSIX name as part of the name', () => {
+    expect(
+      redactKnownPaths(
+        '/srv/back/slash and /srv/back\\slash',
+        ['/srv/back\\slash'],
+        [],
+        '/',
+      ),
+    ).toBe('/srv/back/slash and <workspace>');
   });
 });
 
