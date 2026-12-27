@@ -161,4 +161,41 @@ describe('buildLegacyRelevantAutoMemoryPrompt description and prompt budgets', (
       }
     }
   });
+
+  it('keeps every cap-sized doc of a default-limit legacy recall inside the budget', async () => {
+    // No `limit`: the shipped legacy caller passes none, so this recall selects
+    // at most MAX_RELEVANT_DOCS docs and the budget must still fit all of them.
+    const capSizedDocs = Array.from({ length: 5 }, (_, index) =>
+      makeDoc(index + 1, {
+        title: `Cap ${index + 1} ${'t'.repeat(MAX_MEMORY_TITLE_CHARS)}`,
+        description: 'd'.repeat(MAX_MEMORY_DESCRIPTION_CHARS),
+        body: `Cap body ${index + 1} ${'b'.repeat(2_400)}`,
+      }),
+    );
+    vi.mocked(scanAllAutoMemoryTopicDocuments).mockResolvedValue(capSizedDocs);
+    vi.mocked(selectRelevantAutoMemoryDocumentsByModel).mockResolvedValue(
+      capSizedDocs,
+    );
+    const config = {
+      getManagedAutoMemoryEnabled: vi.fn().mockReturnValue(true),
+      getMemoryRecallMode: vi.fn().mockReturnValue('legacy'),
+      getTeamMemoryEnabled: vi.fn().mockReturnValue(false),
+      isTrustedFolder: vi.fn().mockReturnValue(true),
+    } as unknown as Config;
+
+    const result = await resolveRelevantAutoMemoryPromptForQuery(
+      '/tmp/project',
+      'Cap body',
+      { config },
+    );
+
+    expect(result.selectedDocs).toHaveLength(capSizedDocs.length);
+    for (const doc of capSizedDocs) {
+      expect(result.prompt).toContain(`(${doc.relativePath})`);
+    }
+    expect(result.prompt).not.toContain('omitted for prompt budget');
+    expect(result.prompt.length).toBeLessThanOrEqual(
+      MAX_LEGACY_RECALL_PROMPT_CHARS,
+    );
+  });
 });
