@@ -75,6 +75,7 @@ beforeEach(() => {
   vi.stubEnv('QWEN_CONFIG_DIR', undefined);
   vi.stubEnv('QWEN_CLI_HOME', undefined);
   vi.stubEnv('QWEN_CONFIG_DIR_NAME', undefined);
+  vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', '');
   resetServeFastPathHomeEnvBootstrapForTesting();
   vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
     stderr += String(chunk);

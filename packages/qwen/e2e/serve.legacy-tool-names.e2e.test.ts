@@ -89,7 +89,11 @@ async function startServeAndVerifySession(
   child.stdout.setEncoding('utf8').on('data', (d: string) => (output += d));
   child.stderr.setEncoding('utf8').on('data', (d: string) => (output += d));
   onTestFinished(() => {
-    if (child.exitCode === null && child.pid !== undefined) {
+    if (
+      child.exitCode === null &&
+      child.signalCode === null &&
+      child.pid !== undefined
+    ) {
       for (const pid of processTree(child.pid)) {
         try {
           process.kill(pid, 'SIGKILL');
@@ -101,7 +105,9 @@ async function startServeAndVerifySession(
     killGroup(child.pid);
   });
   const url = await until('the listener', () => {
-    if (child.exitCode !== null) throw new Error(`serve exited:\n${output}`);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`serve exited:\n${output}`);
+    }
     return /listening on (http:\S+)/.exec(output)?.[1];
   });
   const session = await until('POST /session', async () => {

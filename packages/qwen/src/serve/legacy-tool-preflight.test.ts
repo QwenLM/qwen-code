@@ -13,11 +13,16 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { ALL_BUILTIN_TOOL_NAMES } from '@qwen-code/core';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from '@qwen-code/serve/fast-path-settings.js';
-// Loaded here so that its cold import does not count against a test's timeout.
-import '../legacy-tool-settings.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { assertNoLegacyToolNamesForServe } from './legacy-tool-preflight.js';
+import { LEGACY_TOOL_ENTRIES } from '../legacy-tool-names.js';
+import { findLegacyToolNamesInSettings } from '../legacy-tool-settings.js';
+import {
+  FAST_GATE_BUILTIN_TOOL_NAMES,
+  assertNoLegacyToolNamesForServe,
+  mayContainLegacyToolName,
+} from './legacy-tool-preflight.js';
 
 const LEGACY_HOOK_SETTINGS = {
   hooks: {
@@ -49,6 +54,7 @@ describe('assertNoLegacyToolNamesForServe', () => {
     vi.stubEnv('QWEN_CONFIG_DIR_NAME', undefined);
     vi.stubEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', undefined);
     vi.stubEnv('QWEN_CODE_SYSTEM_DEFAULTS_PATH', undefined);
+    vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', '');
     resetServeFastPathHomeEnvBootstrapForTesting();
   });
 
@@ -141,6 +147,52 @@ describe('assertNoLegacyToolNamesForServe', () => {
     });
   });
 
+  it('checks every trusted workspace in a multi-workspace list after skipping clean or untrusted ones', async () => {
+    const cleanWorkspace = path.join(root, 'clean-workspace');
+    const untrustedWorkspace = path.join(root, 'untrusted-workspace');
+    const legacyWorkspace = path.join(root, 'legacy-workspace');
+    mkdirSync(path.join(cleanWorkspace, '.qwen'), { recursive: true });
+    mkdirSync(path.join(untrustedWorkspace, '.qwen'), { recursive: true });
+    mkdirSync(path.join(legacyWorkspace, '.qwen'), { recursive: true });
+
+    writeFileSync(
+      path.join(home, '.qwen', 'settings.json'),
+      JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+    );
+    writeFileSync(
+      path.join(home, '.qwen', 'trustedFolders.json'),
+      JSON.stringify({
+        [cleanWorkspace]: 'TRUST_FOLDER',
+        [untrustedWorkspace]: 'DO_NOT_TRUST',
+        [legacyWorkspace]: 'TRUST_FOLDER',
+      }),
+    );
+    writeFileSync(path.join(cleanWorkspace, '.qwen', 'settings.json'), '{}');
+    writeFileSync(
+      path.join(untrustedWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify(LEGACY_HOOK_SETTINGS),
+    );
+    const secondProjectSettings = path.join(
+      legacyWorkspace,
+      '.qwen',
+      'settings.json',
+    );
+    writeFileSync(secondProjectSettings, JSON.stringify(LEGACY_HOOK_SETTINGS));
+
+    await expect(
+      assertNoLegacyToolNamesForServe([
+        untrustedWorkspace,
+        cleanWorkspace,
+        legacyWorkspace,
+      ]),
+    ).rejects.toMatchObject({
+      exitCode: 52,
+      message: expect.stringContaining(
+        `project settings (${secondProjectSettings})`,
+      ),
+    });
+  });
+
   it('honors QWEN_HOME from user .env and QWEN_CONFIG_DIR without mutating process.env', async () => {
     const customQwenHome = path.join(root, 'custom-qwen-home');
     mkdirSync(customQwenHome, { recursive: true });
@@ -173,6 +225,63 @@ describe('assertNoLegacyToolNamesForServe', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('skips project and local layers when workspace is HOME or aliases user settings, matching SettingsService', async () => {
+    // 1. User config home moved to a clean dir, while leftover ~/.qwen has 0.28 names.
+    const cleanConfig = path.join(root, 'clean-config');
+    mkdirSync(cleanConfig, { recursive: true });
+    writeFileSync(path.join(cleanConfig, 'settings.json'), '{}');
+    writeFileSync(
+      path.join(home, '.qwen', 'settings.json'),
+      JSON.stringify(LEGACY_HOOK_SETTINGS),
+    );
+    writeFileSync(
+      path.join(home, '.qwen', 'settings.local.json'),
+      JSON.stringify(LEGACY_HOOK_SETTINGS),
+    );
+    vi.stubEnv('QWEN_CONFIG_DIR', cleanConfig);
+
+    const homeLink = path.join(root, 'home-link');
+    symlinkSync(home, homeLink);
+    await expect(
+      assertNoLegacyToolNamesForServe(home),
+    ).resolves.toBeUndefined();
+    await expect(
+      assertNoLegacyToolNamesForServe(homeLink),
+    ).resolves.toBeUndefined();
+
+    // 2. Default config dir: clean ~/.qwen/settings.json + legacy ~/.qwen/settings.local.json.
+    vi.stubEnv('QWEN_CONFIG_DIR', undefined);
+    writeFileSync(path.join(home, '.qwen', 'settings.json'), '{}');
+    await expect(
+      assertNoLegacyToolNamesForServe(home),
+    ).resolves.toBeUndefined();
+
+    // 3. QWEN_CLI_HOME moves the effective home directory (matching core homedir()).
+    const cliHome = path.join(root, 'cli-home');
+    mkdirSync(path.join(cliHome, '.qwen'), { recursive: true });
+    writeFileSync(path.join(cliHome, '.qwen', 'settings.json'), '{}');
+    writeFileSync(
+      path.join(cliHome, '.qwen', 'settings.local.json'),
+      JSON.stringify(LEGACY_HOOK_SETTINGS),
+    );
+    vi.stubEnv('QWEN_CLI_HOME', cliHome);
+    await expect(
+      assertNoLegacyToolNamesForServe(cliHome),
+    ).resolves.toBeUndefined();
+
+    // 4. User config dir explicitly pointed at a workspace's .qwen skips its local settings.
+    vi.stubEnv('QWEN_CLI_HOME', undefined);
+    writeFileSync(path.join(workspace, '.qwen', 'settings.json'), '{}');
+    writeFileSync(
+      path.join(workspace, '.qwen', 'settings.local.json'),
+      JSON.stringify(LEGACY_HOOK_SETTINGS),
+    );
+    vi.stubEnv('QWEN_CONFIG_DIR', path.join(workspace, '.qwen'));
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace),
+    ).resolves.toBeUndefined();
+  });
+
   it('deduplicates when workspace equals home (including via symlink) and ignores malformed JSON', async () => {
     const userSettingsPath = path.join(home, '.qwen', 'settings.json');
     writeFileSync(userSettingsPath, JSON.stringify(LEGACY_HOOK_SETTINGS));
@@ -192,6 +301,23 @@ describe('assertNoLegacyToolNamesForServe', () => {
     await expect(
       assertNoLegacyToolNamesForServe(workspace),
     ).resolves.toBeUndefined();
+  });
+
+  it('honors a valid QWEN_CONFIG_DIR_NAME for project settings', async () => {
+    const customProjectDir = path.join(workspace, 'mydir');
+    mkdirSync(customProjectDir, { recursive: true });
+    const projectSettingsPath = path.join(customProjectDir, 'settings.json');
+    writeFileSync(projectSettingsPath, JSON.stringify(LEGACY_HOOK_SETTINGS));
+    vi.stubEnv('QWEN_CONFIG_DIR_NAME', 'mydir');
+
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace),
+    ).rejects.toMatchObject({
+      exitCode: 52,
+      message: expect.stringContaining(
+        `project settings (${projectSettingsPath})`,
+      ),
+    });
   });
 
   it('honors QWEN_CONFIG_DIR from user .env and ignores unsafe QWEN_CONFIG_DIR_NAME', async () => {
@@ -227,5 +353,55 @@ describe('assertNoLegacyToolNamesForServe', () => {
     await expect(
       assertNoLegacyToolNamesForServe(workspace),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('mayContainLegacyToolName superset gate', () => {
+  it('uses only real builtin tool names so the gate remains a strict superset', () => {
+    const allBuiltins = new Set<string>(ALL_BUILTIN_TOOL_NAMES);
+    for (const tool of FAST_GATE_BUILTIN_TOOL_NAMES) {
+      expect(allBuiltins.has(tool)).toBe(true);
+    }
+  });
+
+  it('returns true whenever findLegacyToolNamesInSettings reports a problem, including removed tools and invalid regexes', () => {
+    const cases: unknown[] = [
+      ...LEGACY_TOOL_ENTRIES.flatMap(([name]) => [
+        { permissions: { deny: [name] } },
+        { hooks: { PreToolUse: [{ matcher: name, hooks: [] }] } },
+      ]),
+      { hooks: { PreToolUse: [{ matcher: 'save_memory', hooks: [] }] } },
+      { hooks: { PreToolUse: [{ matcher: 'read_file(', hooks: [] }] } },
+      { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [] }] } },
+      {
+        hooks: {
+          PreToolUse: [{ matcher: '^(run_shell_command|Bash)$', hooks: [] }],
+        },
+      },
+    ];
+
+    for (const settings of cases) {
+      if (findLegacyToolNamesInSettings(settings).length > 0) {
+        expect(mayContainLegacyToolName(settings)).toBe(true);
+      }
+    }
+  });
+
+  it('clears catch-all matchers like .* without triggering the full core import', () => {
+    expect(
+      mayContainLegacyToolName({
+        hooks: { PreToolUse: [{ matcher: '.*', hooks: [] }] },
+      }),
+    ).toBe(false);
+    expect(
+      mayContainLegacyToolName({
+        hooks: { PreToolUse: [{ matcher: 'save_memory', hooks: [] }] },
+      }),
+    ).toBe(true);
+    expect(
+      mayContainLegacyToolName({
+        hooks: { PreToolUse: [{ matcher: 'read_file(', hooks: [] }] },
+      }),
+    ).toBe(true);
   });
 });
