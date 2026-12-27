@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildSentCompletionNotification,
   linkedCompletionNotification,
+  subSessionName,
 } from './sub-session-completion-notification.js';
 
 describe('linkedCompletionNotification title handling', () => {
@@ -117,5 +118,41 @@ describe('linkedCompletionNotification title handling', () => {
       'Sub-session [worker (sub-1)](qwen-session://sub-1) failed (max tokens).',
     );
     expect(n.modelText).toContain('max_tokens');
+  });
+
+  it('collapses Unicode whitespace runs in subSessionName and its notification label', () => {
+    const cleaned = subSessionName('A\u00a0\u00a0B\u3000\tC');
+    expect(cleaned).toBe('A B C');
+    const n = buildSentCompletionNotification(
+      'sub-1',
+      cleaned,
+      'ok',
+      'end_turn',
+      undefined,
+      'sub-1',
+      undefined,
+      undefined,
+      undefined,
+      subSessionName('A\u00a0\u00a0B'),
+    );
+    expect(n.displayText).toBe(
+      'Sub-session [A B (sub-1)](qwen-session://sub-1) completed.',
+    );
+  });
+
+  it('does not split a surrogate pair at the 59-unit truncation cut', () => {
+    const title = 'a'.repeat(58) + '😀' + 'zzzz';
+    const cleaned = subSessionName(title);
+    expect(cleaned).toBe('a'.repeat(58) + '…');
+    expect(cleaned).toHaveLength(59);
+    const n = buildSentCompletionNotification(
+      'sub-1',
+      cleaned,
+      'ok',
+      'end_turn',
+    );
+    expect(n.displayText).toBe(
+      `Sub-session [${'a'.repeat(58)}… (sub-1)](qwen-session://sub-1) completed.`,
+    );
   });
 });

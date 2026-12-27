@@ -179,25 +179,34 @@ export function trimTrailingUrlPunctuation(
 
 // ── Markdown link regex shared between the React and ANSI renderers ──────
 
-const MD_LINK_LABEL_PART = /(?:\\.|[^[\]\\`]|`[^`]*`)/.source;
+const MD_LINK_LABEL_CHAR = /(?:\\.|[^[\]\\`]|`[^`]*`)/.source;
 
 // Keep the alternatives disjoint. A bracket pair followed by "(" starts
-// an inner link, which takes precedence over the surrounding label.
-function withLabelBrackets(inner: string): string {
-  return String.raw`(?:${MD_LINK_LABEL_PART}|\[${inner}*\](?!\())`;
+// an inner link, which takes precedence over the surrounding label. Each
+// level references the previous level once (non-bracket characters come from
+// MD_LINK_LABEL_CHAR) so source length grows linearly with the depth cap, and
+// no alternative can match a bare "[" or "]", keeping bracket matching
+// deterministic and linear in the input length.
+const MD_LINK_LABEL_BRACKET_LEVELS = 8;
+
+function buildLabelBody(levels: number): string {
+  let body = MD_LINK_LABEL_CHAR;
+  for (let level = 0; level < levels; level++) {
+    body = String.raw`(?:${MD_LINK_LABEL_CHAR}|\[${body}*\](?!\())`;
+  }
+  return body;
 }
 
-const MD_LINK_LABEL_BODY = withLabelBrackets(
-  withLabelBrackets(MD_LINK_LABEL_PART),
-);
+const MD_LINK_LABEL_BODY = buildLabelBody(MD_LINK_LABEL_BRACKET_LEVELS);
 const MD_LINK_URL_BODY = String.raw`(?:[^()]|\([^()]*\))*`;
 
 /**
  * Inline link pattern allowing one level of balanced parens in the URL
  * group so `[wiki](https://en.wikipedia.org/wiki/Foo_(bar))` isn't truncated
- * at the inner `)`, and two levels of balanced brackets, backslash escapes
- * and inline code spans inside the label. An odd number of backslashes
- * escapes the opening bracket. Shared by the React and ANSI renderers.
+ * at the inner `)`, and up to eight nested levels of balanced brackets,
+ * backslash escapes and inline code spans inside the label. An odd number of
+ * backslashes escapes the opening bracket. Shared by the React and ANSI
+ * renderers.
  */
 export const MD_LINK_PATTERN =
   String.raw`(?<!(?:^|[^\\])(?:\\\\)*\\)\[` +

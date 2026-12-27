@@ -1,0 +1,717 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createFileSubSessionTaskRegistry } from './sub-session-task-registry.js';
+import { SessionArchiveCoordinator } from './server/session-archive.js';
+import {
+  chunk,
+  type FakeEvent,
+  makeFakeBridge,
+  turnComplete,
+} from './__tests__/create-sub-session-fakes.js';
+
+vi.mock('./support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: () => {},
+}));
+
+const { createSubSessionLauncher } = await import('./create-sub-session.js');
+
+describe('sub-session completion outbox privacy and error title resolution', () => {
+  const WS = '/tmp/ws';
+  const WS_B = '/tmp/ws-b';
+  const servers: http.Server[] = [];
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    await Promise.all(
+      servers.splice(0).map(
+        (server) =>
+          new Promise<void>((resolve) => {
+            server.close(() => resolve());
+          }),
+      ),
+    );
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function makeTempRoot(tag: string): string {
+    const root = fs.mkdtempSync(path.join(tmpdir(), tag));
+    tempDirs.push(root);
+    return root;
+  }
+
+  async function listen(handler: http.RequestListener): Promise<string> {
+    const server = http.createServer(handler);
+    servers.push(server);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', () => resolve()),
+    );
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Failed to bind test HTTP server');
+    }
+    return `http://127.0.0.1:${address.port}`;
+  }
+
+  function loadFresh(runtimeBaseDir: string, parentId: string, cwd = WS) {
+    return createFileSubSessionTaskRegistry({
+      runtimeBaseDir,
+      workspaceCwd: cwd,
+    }).loadParent(parentId);
+  }
+
+  const bodyEvents =
+    (text: string) =>
+    (pid: string): FakeEvent[] => {
+      const chunkEvent: FakeEvent & { promptId: string } = {
+        v: 1,
+        type: 'session_update',
+        promptId: pid,
+        data: {
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { text },
+          },
+        },
+      };
+      return [chunkEvent, turnComplete(pid)];
+    };
+
+  function startGatedFake(opts?: {
+    resumable?: string[];
+    events?: (pid: string) => FakeEvent[];
+    unacked?: boolean;
+  }) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fake = makeFakeBridge({
+      defaultMode: 'yolo',
+      ...(opts?.resumable ? { resumable: opts.resumable } : {}),
+      ...(opts?.resumable
+        ? { restoredCallerParents: { [opts.resumable[0]!]: 'parent-1' } }
+        : {}),
+      events: opts?.events ?? bodyEvents('kept result body'),
+      ...(opts?.unacked !== false
+        ? { notificationAcks: Array.from({ length: 100 }, () => false) }
+        : {}),
+    });
+    const origSubscribe = fake.bridge.subscribeEvents.bind(fake.bridge);
+    const gatedChildId: string | undefined = opts?.resumable?.[0];
+    vi.spyOn(fake.bridge, 'subscribeEvents').mockImplementation(
+      (id, o) =>
+        (async function* () {
+          if (gatedChildId === undefined || id === gatedChildId) await gate;
+          yield* origSubscribe(id, o);
+        })() as ReturnType<typeof origSubscribe>,
+    );
+    const enqueueSpy = vi.spyOn(fake.bridge, 'enqueueBackgroundNotification');
+    return { fake, enqueueSpy, release };
+  }
+
+  function startRestarted(runtimeBaseDir: string) {
+    const fake = makeFakeBridge();
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir,
+      notifySentCompletion: true,
+    });
+    return { fake, launcher };
+  }
+
+  async function startLinkedServer(opts: {
+    remoteLabel?: string;
+    taskId?: string;
+  }) {
+    const childId = '12345678-0000-1111-2222-333333333333';
+    const binding = {
+      workspaceId: 'ws-b',
+      workspaceCwd: WS_B,
+      workspaceGeneration: 'gen-1',
+    };
+    const taskId = opts.taskId ?? childId;
+    const url = await listen((req, res) => {
+      if (req.url?.endsWith('/resolve')) {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            protocolVersion: 1,
+            supportsSessionFollowUp: true,
+            ...binding,
+          }),
+        );
+        return;
+      }
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.end(
+        `event: accepted\ndata: ${JSON.stringify({
+          sessionId: childId,
+          ...binding,
+          taskId,
+        })}\n\n` +
+          `event: completion\ndata: ${JSON.stringify({
+            notification: {
+              ...(opts.remoteLabel !== undefined
+                ? { label: opts.remoteLabel }
+                : {}),
+              modelText:
+                '<task-notification><task-id>x</task-id><status>completed</status><summary>s</summary><result>remote result</result></task-notification>',
+              status: 'completed',
+            },
+          })}\n\n` +
+          `event: settled\ndata: ${JSON.stringify({ status: 'completed' })}\n\n`,
+      );
+    });
+    return { url, childId, taskId };
+  }
+
+  it('redacts prompt-derived titles in unacknowledged local outbox envelopes only', async () => {
+    const root = makeTempRoot('ss-outbox-privacy-');
+    const childId = '12345678-0000-1111-2222-333333333333';
+    const secretTitle =
+      'SECRET_TOKEN_ABC123_confidential_prefix_for_prompt_derivation_tail_more';
+    const fake = makeFakeBridge({
+      defaultMode: 'yolo',
+      resumable: [childId],
+      restoredCallerParents: { [childId]: 'parent-1' },
+      events: bodyEvents('kept result body'),
+      notificationAcks: Array.from({ length: 100 }, () => false),
+    });
+    await fake.bridge.updateSessionMetadata(childId, {
+      displayName: secretTitle,
+      titleSource: 'auto',
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+      notifySentCompletion: true,
+    });
+    await launcher.launch({
+      callerSessionId: 'parent-1',
+      sessionId: childId,
+      prompt: 'follow up',
+      completion: 'sent',
+    });
+    await vi.waitFor(() =>
+      expect(loadFresh(root, 'parent-1').pendingNotifications).toHaveLength(1),
+    );
+    const snapshot = loadFresh(root, 'parent-1');
+    expect(snapshot.tasks[0]?.label).toBe('12345678');
+    const pending = snapshot.pendingNotifications[0]!.notification;
+    expect(pending).toMatchObject({
+      displayText: `Sub-session [12345678](qwen-session://${childId}) completed.`,
+      label: '12345678',
+    });
+    expect(pending.modelText).toContain(
+      '<summary>Sub-session &quot;12345678&quot; completed.</summary>',
+    );
+    expect(pending.modelText).toContain('kept result body');
+    expect(JSON.stringify(pending)).not.toContain('SECRET');
+    launcher.stop();
+
+    const restarted = startRestarted(root);
+    await vi.waitFor(() =>
+      expect(restarted.fake.notifications).toHaveLength(1),
+    );
+    expect(restarted.fake.notifications[0]!.notification.label).toBe(
+      '12345678',
+    );
+    expect(restarted.fake.notifications[0]!.notification.modelText).toContain(
+      '<result>kept result body</result>',
+    );
+    await vi.waitFor(() =>
+      expect(loadFresh(root, 'parent-1').pendingNotifications).toHaveLength(0),
+    );
+    restarted.launcher.stop();
+  });
+
+  it('keeps manual titles in unacknowledged local outbox envelopes', async () => {
+    const root = makeTempRoot('ss-outbox-manual-');
+    const childId = '12345678-0000-1111-2222-333333333333';
+    const fake = makeFakeBridge({
+      defaultMode: 'yolo',
+      resumable: [childId],
+      restoredCallerParents: { [childId]: 'parent-1' },
+      events: (pid) => [chunk('ok'), turnComplete(pid)],
+      notificationAcks: Array.from({ length: 100 }, () => false),
+    });
+    await fake.bridge.updateSessionMetadata(childId, {
+      displayName: 'Manual Title Kept',
+      titleSource: 'manual',
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+      notifySentCompletion: true,
+    });
+    await launcher.launch({
+      callerSessionId: 'parent-1',
+      sessionId: childId,
+      prompt: 'follow up',
+      completion: 'sent',
+    });
+    await vi.waitFor(() =>
+      expect(loadFresh(root, 'parent-1').pendingNotifications).toHaveLength(1),
+    );
+    const loaded = loadFresh(root, 'parent-1');
+    const pending = loaded.pendingNotifications[0]!.notification;
+    expect(pending.label).toBe('Manual Title Kept');
+    expect(pending.displayText).toContain('[Manual Title Kept (12345678)]');
+    expect(loaded.tasks[0]?.label).toBe('Manual Title Kept');
+    launcher.stop();
+  });
+
+  it('uses completion-time title provenance for outbox masking across mid-turn renames', async () => {
+    // (a) manual at launch -> auto prompt-derived mid-turn: must mask.
+    const rootA = makeTempRoot('ss-outbox-a2p-');
+    const childA = '11111111-0000-1111-2222-333333333333';
+    const gA = startGatedFake({ resumable: [childA] });
+    await gA.fake.bridge.updateSessionMetadata(childA, {
+      displayName: 'Initial Manual Title',
+      titleSource: 'manual',
+    });
+    const launcherA = createSubSessionLauncher({
+      getBridge: () => gA.fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir: rootA,
+      notifySentCompletion: true,
+    });
+    await launcherA.launch({
+      callerSessionId: 'parent-1',
+      sessionId: childA,
+      prompt: 'follow up a',
+      completion: 'sent',
+    });
+    await gA.fake.bridge.updateSessionMetadata(childA, {
+      displayName: 'SECRET_PROMPT_THREE_auto',
+      titleSource: 'auto',
+    });
+    gA.release();
+    await vi.waitFor(() =>
+      expect(loadFresh(rootA, 'parent-1').pendingNotifications).toHaveLength(1),
+    );
+    const liveA = gA.enqueueSpy.mock.calls[0]![1];
+    expect(liveA.label).toContain('SECRET_PROMPT_THREE');
+    const pendingA = loadFresh(rootA, 'parent-1').pendingNotifications[0]!
+      .notification;
+    expect(pendingA.label).toBe('11111111');
+    expect(JSON.stringify(pendingA)).not.toContain('SECRET');
+    launcherA.stop();
+
+    // (b) explicit name at launch -> child auto-titled mid-turn: must mask.
+    const rootB = makeTempRoot('ss-outbox-name-auto-');
+    const childB = '22222222-0000-1111-2222-333333333333';
+    const gB = startGatedFake({ resumable: [childB] });
+    const launcherB = createSubSessionLauncher({
+      getBridge: () => gB.fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir: rootB,
+      notifySentCompletion: true,
+    });
+    await launcherB.launch({
+      callerSessionId: 'parent-1',
+      sessionId: childB,
+      name: 'Explicit Agent Name',
+      prompt: 'follow up b',
+      completion: 'sent',
+    });
+    await gB.fake.bridge.updateSessionMetadata(childB, {
+      displayName: 'SECRET_CHILD_AUTOTITLE_xyz',
+      titleSource: 'auto',
+    });
+    gB.release();
+    await vi.waitFor(() =>
+      expect(loadFresh(rootB, 'parent-1').pendingNotifications).toHaveLength(1),
+    );
+    const liveB = gB.enqueueSpy.mock.calls[0]![1];
+    expect(liveB.label).toContain('SECRET_CHILD_AUTOTITLE');
+    const pendingB = loadFresh(rootB, 'parent-1').pendingNotifications[0]!
+      .notification;
+    expect(pendingB.label).toBe('22222222');
+    expect(JSON.stringify(pendingB)).not.toContain('SECRET');
+    launcherB.stop();
+
+    // (c) prompt-derived at launch -> manual mid-turn rename: keep manual title.
+    const rootC = makeTempRoot('ss-outbox-p2m-');
+    const childC = '33333333-0000-1111-2222-333333333333';
+    const gC = startGatedFake({ resumable: [childC] });
+    await gC.fake.bridge.updateSessionMetadata(childC, {
+      displayName: 'Prompt Derived Title',
+      titleSource: 'auto',
+    });
+    const launcherC = createSubSessionLauncher({
+      getBridge: () => gC.fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir: rootC,
+      notifySentCompletion: true,
+    });
+    await launcherC.launch({
+      callerSessionId: 'parent-1',
+      sessionId: childC,
+      prompt: 'follow up c',
+      completion: 'sent',
+    });
+    await gC.fake.bridge.updateSessionMetadata(childC, {
+      displayName: 'User Manual Title Secret-Free',
+      titleSource: 'manual',
+    });
+    gC.release();
+    await vi.waitFor(() =>
+      expect(loadFresh(rootC, 'parent-1').pendingNotifications).toHaveLength(1),
+    );
+    const pendingC = loadFresh(rootC, 'parent-1').pendingNotifications[0]!
+      .notification;
+    expect(pendingC.label).toBe('User Manual Title Secret-Free');
+    expect(pendingC.displayText).toContain(
+      '[User Manual Title Secret-Free (33333333)]',
+    );
+    launcherC.stop();
+
+    const restartedC = startRestarted(rootC);
+    await vi.waitFor(() =>
+      expect(restartedC.fake.notifications).toHaveLength(1),
+    );
+    expect(restartedC.fake.notifications[0]!.notification.label).toBe(
+      'User Manual Title Secret-Free',
+    );
+    restartedC.launcher.stop();
+
+    // (d) explicit name unchanged (auto-stamped summary) without rename: keep name.
+    const rootD = makeTempRoot('ss-outbox-explicit-name-');
+    const childD = '44444444-0000-1111-2222-333333333333';
+    const gD = startGatedFake({ resumable: [childD] });
+    const launcherD = createSubSessionLauncher({
+      getBridge: () => gD.fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir: rootD,
+      notifySentCompletion: true,
+    });
+    await launcherD.launch({
+      callerSessionId: 'parent-1',
+      sessionId: childD,
+      name: 'Named Worker Kept',
+      prompt: 'follow up d',
+      completion: 'sent',
+    });
+    await gD.fake.bridge.updateSessionMetadata(childD, {
+      displayName: 'Named Worker Kept',
+      titleSource: 'auto',
+    });
+    gD.release();
+    await vi.waitFor(() =>
+      expect(loadFresh(rootD, 'parent-1').pendingNotifications).toHaveLength(1),
+    );
+    expect(
+      loadFresh(rootD, 'parent-1').pendingNotifications[0]!.notification.label,
+    ).toBe('Named Worker Kept');
+    launcherD.stop();
+  });
+
+  it('redacts prompt-derived outbox copies on /send replies and preserves message context', async () => {
+    const root = makeTempRoot('ss-outbox-person-');
+    const childId = '55555555-0000-1111-2222-333333333333';
+    const fake = makeFakeBridge({
+      defaultMode: 'yolo',
+      resumable: [childId],
+      restoredCallerParents: { [childId]: 'parent-1' },
+      events: bodyEvents('person reply body'),
+      notificationAcks: Array.from({ length: 100 }, () => false),
+    });
+    await fake.bridge.updateSessionMetadata(childId, {
+      displayName: 'Preexisting Auto Title',
+      titleSource: 'auto',
+    });
+    const enqueueSpy = vi.spyOn(fake.bridge, 'enqueueBackgroundNotification');
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+      notifySentCompletion: true,
+    });
+    await launcher.launchForPerson({
+      callerSessionId: 'parent-1',
+      sessionId: childId,
+      prompt: 'please inspect SECRET_USER_MESSAGE_42',
+    });
+    await vi.waitFor(() =>
+      expect(loadFresh(root, 'parent-1').pendingNotifications).toHaveLength(1),
+    );
+    const live = enqueueSpy.mock.calls[0]![1];
+    expect(live.label).toBe('ws · Preexisting Auto Title');
+    expect(live.sentMessageContext).toBeTruthy();
+
+    const pending = loadFresh(root, 'parent-1').pendingNotifications[0]!
+      .notification;
+    expect(pending.label).toBe('55555555');
+    expect(pending.displayText).toBe(
+      `Session [55555555](qwen-session://${childId}?workspace=%2Ftmp%2Fws) replied (completed).`,
+    );
+    expect(pending.modelText).toBe(live.modelText);
+    expect(pending.modelText).toContain(
+      '<message>please inspect SECRET_USER_MESSAGE_42</message>',
+    );
+    expect(pending.sentMessageContext).toBe(live.sentMessageContext);
+    launcher.stop();
+  });
+
+  it('redacts linked outbox titles by remote label/fallback and preserves taskId and status', async () => {
+    const root = makeTempRoot('ss-linked-outbox-');
+    // Remote auto label with local explicit name: fail-closed redaction.
+    const s1 = await startLinkedServer({
+      remoteLabel: 'SECRET_REMOTE_PROMPT_TITLE',
+    });
+    const a1 = makeFakeBridge({
+      defaultMode: 'yolo',
+      notificationAcks: Array.from({ length: 100 }, () => false),
+    });
+    const l1 = createSubSessionLauncher({
+      getBridge: () => a1.bridge,
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+      isTrusted: () => true,
+      readDaemonLinks: () => [
+        { name: 'devbox', url: s1.url, secret: 'good-secret', createdAt: '' },
+      ],
+    });
+    await l1.launch({
+      name: 'Local Explicit Name',
+      prompt: 'SECRET_LOCAL_PROMPT do not persist',
+      completion: 'sent',
+      daemon: 'devbox',
+      workspace: WS_B,
+      workspaceGeneration: 'gen-1',
+      callerSessionId: 'caller',
+    });
+    // First stream completes with remote auto label + local name: must redact.
+    await vi.waitFor(() =>
+      expect(loadFresh(root, 'caller').pendingNotifications).toHaveLength(1),
+    );
+    const p1 = loadFresh(root, 'caller').pendingNotifications[0]!;
+    expect(p1.notification.label).toBe('12345678');
+    expect(JSON.stringify(p1.notification)).not.toContain('SECRET');
+    expect(p1.notification.modelText).toContain(
+      '<result>remote result</result>',
+    );
+    expect(p1.notification.status).toBe('completed');
+    l1.stop();
+
+    // Follow-up taskId distinct from sessionId with prompt-derived local label: redacted rebuild keeps taskId.
+    const root2 = makeTempRoot('ss-linked-followup-task-');
+    const followTaskId =
+      '12345678-0000-1111-2222-333333333333:67190e06-3013-4684-9879-c206491656bd';
+    const s2 = await startLinkedServer({
+      remoteLabel: '   ',
+      taskId: followTaskId,
+    });
+    const a2 = makeFakeBridge({
+      defaultMode: 'yolo',
+      notificationAcks: Array.from({ length: 100 }, () => false),
+    });
+    const l2 = createSubSessionLauncher({
+      getBridge: () => a2.bridge,
+      boundWorkspace: WS,
+      runtimeBaseDir: root2,
+      isTrusted: () => true,
+      readDaemonLinks: () => [
+        { name: 'devbox', url: s2.url, secret: 'good-secret', createdAt: '' },
+      ],
+    });
+    await l2.launch({
+      sessionId: s2.childId,
+      prompt: 'SECRET_LOCAL_FOLLOWUP_PROMPT',
+      completion: 'sent',
+      daemon: 'devbox',
+      workspace: WS_B,
+      workspaceGeneration: 'gen-1',
+      callerSessionId: 'caller2',
+    });
+    await vi.waitFor(() =>
+      expect(loadFresh(root2, 'caller2').pendingNotifications).toHaveLength(1),
+    );
+    const p2 = loadFresh(root2, 'caller2').pendingNotifications[0]!;
+    expect(p2.taskId).toBe(followTaskId);
+    expect(p2.notification.taskId).toBe(followTaskId);
+    expect(p2.notification.label).toBe('12345678');
+    expect(JSON.stringify(p2.notification)).not.toContain('SECRET');
+    expect(p2.notification.status).toBe('completed');
+    expect(p2.notification.modelText).toContain('<status>completed</status>');
+    l2.stop();
+
+    // Blank remote label with explicit local name: fallback keeps explicit name.
+    const root3 = makeTempRoot('ss-linked-fallback-label-');
+    const s3 = await startLinkedServer({ remoteLabel: '' });
+    const a3 = makeFakeBridge({
+      defaultMode: 'yolo',
+      notificationAcks: Array.from({ length: 100 }, () => false),
+    });
+    const l3 = createSubSessionLauncher({
+      getBridge: () => a3.bridge,
+      boundWorkspace: WS,
+      runtimeBaseDir: root3,
+      isTrusted: () => true,
+      readDaemonLinks: () => [
+        { name: 'devbox', url: s3.url, secret: 'good-secret', createdAt: '' },
+      ],
+    });
+    await l3.launch({
+      name: 'Local Explicit Name',
+      prompt: 'non-prompt local label',
+      completion: 'sent',
+      daemon: 'devbox',
+      workspace: WS_B,
+      workspaceGeneration: 'gen-1',
+      callerSessionId: 'caller3',
+    });
+    await vi.waitFor(() =>
+      expect(loadFresh(root3, 'caller3').pendingNotifications).toHaveLength(1),
+    );
+    const p3 = loadFresh(root3, 'caller3').pendingNotifications[0]!
+      .notification;
+    expect(p3.label).toBe('Local Explicit Name');
+    l3.stop();
+  });
+
+  it('keeps linked /send outbox message payload and short id titles', async () => {
+    const root = makeTempRoot('ss-linked-person-');
+    const s = await startLinkedServer({
+      remoteLabel: 'ws-b · SECRET_REMOTE_AUTO',
+    });
+    const a = makeFakeBridge({
+      defaultMode: 'yolo',
+      notificationAcks: Array.from({ length: 100 }, () => false),
+    });
+    const enqueueSpy = vi.spyOn(a.bridge, 'enqueueBackgroundNotification');
+    const launcher = createSubSessionLauncher({
+      getBridge: () => a.bridge,
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+      isTrusted: () => true,
+      readDaemonLinks: () => [
+        { name: 'devbox', url: s.url, secret: 'good-secret', createdAt: '' },
+      ],
+    });
+    await launcher.launchForPerson({
+      callerSessionId: 'caller-p',
+      prompt: 'please check linked build',
+      daemon: 'devbox',
+      workspace: WS_B,
+    });
+    await vi.waitFor(() =>
+      expect(loadFresh(root, 'caller-p').pendingNotifications).toHaveLength(1),
+    );
+    const pending = loadFresh(root, 'caller-p').pendingNotifications[0]!
+      .notification;
+    const live = enqueueSpy.mock.calls[0]![1];
+    expect(pending.label).toBe(s.childId.slice(0, 8));
+    expect(pending.displayText).toBe(
+      `Sub-session [${s.childId.slice(0, 8)}](qwen-remote-session://devbox/${s.childId}?workspace=ws-b&generation=gen-1) on daemon "devbox": completed.`,
+    );
+    expect(pending.modelText).toBe(live.modelText);
+    expect(pending.modelText).toContain(
+      '<message>please check linked build</message>',
+    );
+    expect(pending.modelText).toContain('<result>remote result</result>');
+    launcher.stop();
+  });
+
+  it('persists a redacted catch-branch envelope with the live-resolved title and error body', async () => {
+    const root = makeTempRoot('ss-catch-outbox-');
+    const childId = '48973a21-b574-4869-af3d-7e2ca6ab7e81';
+    const g = startGatedFake({
+      resumable: [childId],
+      events: (pid) => [
+        {
+          v: 1,
+          type: 'turn_complete',
+          data: { sessionId: '', stopReason: 123, promptId: pid },
+        },
+      ],
+    });
+    await g.fake.bridge.updateSessionMetadata(childId, {
+      displayName: 'Launch Label',
+      titleSource: 'manual',
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => g.fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+      notifySentCompletion: true,
+    });
+    await launcher.launch({
+      callerSessionId: 'parent-1',
+      sessionId: childId,
+      prompt: 'follow up',
+      completion: 'sent',
+    });
+    await g.fake.bridge.updateSessionMetadata(childId, {
+      displayName: 'SECRET_AUTO_LIVE_CATCH',
+      titleSource: 'auto',
+    });
+    g.release();
+
+    await vi.waitFor(() =>
+      expect(loadFresh(root, 'parent-1').pendingNotifications).toHaveLength(1),
+    );
+    expect(g.fake.notifications).toHaveLength(0);
+    const live = g.enqueueSpy.mock.calls[0]![1];
+    expect(live).toMatchObject({
+      status: 'failed',
+      label: 'SECRET_AUTO_LIVE_CATCH',
+    });
+    expect(live.modelText).toContain(
+      'boundedStopReason.replace is not a function',
+    );
+
+    const pending = loadFresh(root, 'parent-1').pendingNotifications[0]!
+      .notification;
+    expect(pending.status).toBe('failed');
+    expect(pending.label).toBe('48973a21');
+    expect(pending.displayText).toBe(
+      `Sub-session [48973a21](qwen-session://${childId}) failed (error).`,
+    );
+    expect(pending.modelText).toContain(
+      '<result>boundedStopReason.replace is not a function</result>',
+    );
+    expect(JSON.stringify(pending)).not.toContain('SECRET');
+    launcher.stop();
+
+    const restarted = startRestarted(root);
+    await vi.waitFor(() =>
+      expect(restarted.fake.notifications).toHaveLength(1),
+    );
+    expect(restarted.fake.notifications[0]!.notification).toMatchObject({
+      status: 'failed',
+      label: '48973a21',
+    });
+    expect(restarted.fake.notifications[0]!.notification.modelText).toContain(
+      'boundedStopReason.replace is not a function',
+    );
+    await vi.waitFor(() =>
+      expect(loadFresh(root, 'parent-1').pendingNotifications).toHaveLength(0),
+    );
+    restarted.launcher.stop();
+  });
+});

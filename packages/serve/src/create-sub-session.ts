@@ -3022,7 +3022,23 @@ export function createSubSessionLauncher(
           const completionLabel = byPerson
             ? `${basename(boundWorkspace)} · ${displayTitle ?? sessionId.slice(0, 8)}`
             : (displayTitle ?? label);
-          return { displayTitle, completionLabel };
+          // Gate outbox redaction on the title source at completion time, not
+          // the launch snapshot: mid-turn renames to manual titles stay
+          // readable after restart while newly minted auto titles never land
+          // in the persisted envelope.
+          let redactOutboxTitle: boolean;
+          if (byPerson) {
+            redactOutboxTitle =
+              displayTitle !== undefined && live?.titleSource !== 'manual';
+          } else if (liveTitle !== undefined) {
+            redactOutboxTitle = !(
+              live?.titleSource === 'manual' ||
+              (liveTitle === label && !promptDerivedLabel)
+            );
+          } else {
+            redactOutboxTitle = promptDerivedLabel;
+          }
+          return { displayTitle, completionLabel, redactOutboxTitle };
         };
         const linkWorkspace = remote || byPerson ? boundWorkspace : undefined;
         const personMessage = byPerson ? info.prompt : undefined;
@@ -3037,6 +3053,45 @@ export function createSubSessionLauncher(
         const sentRecord = byPerson
           ? sentMessageRecord(task, info.prompt)
           : undefined;
+        const buildCompletionNotifications = (
+          resultText: string,
+          stopReason: string,
+          titles: {
+            displayTitle?: string;
+            completionLabel: string;
+            redactOutboxTitle: boolean;
+          },
+        ) => {
+          const live = buildSentCompletionNotification(
+            sessionId,
+            titles.completionLabel,
+            resultText,
+            stopReason,
+            linkWorkspace,
+            completionTaskId,
+            personMessage,
+            fromSession,
+            sentRecord?.modelText,
+            titles.displayTitle,
+          );
+          // Outbox envelopes are persisted on disk until acknowledged. Live
+          // delivery still uses `live`; only the persisted copy is masked.
+          const persisted = titles.redactOutboxTitle
+            ? buildSentCompletionNotification(
+                sessionId,
+                sessionId.slice(0, 8),
+                resultText,
+                stopReason,
+                linkWorkspace,
+                completionTaskId,
+                personMessage,
+                fromSession,
+                sentRecord?.modelText,
+                undefined,
+              )
+            : live;
+          return { live, persisted };
+        };
         const releaseListed = listedReport?.reserveFirstTurn();
         const listed = report ?? (releaseListed ? listedReport : undefined);
         listed?.started(task, sentRecord);
@@ -3060,6 +3115,9 @@ export function createSubSessionLauncher(
             let result: string | undefined;
             let lostContact = false;
             let notification:
+              | ReturnType<typeof buildSentCompletionNotification>
+              | undefined;
+            let persistedNotification:
               | ReturnType<typeof buildSentCompletionNotification>
               | undefined;
             try {
@@ -3107,20 +3165,13 @@ export function createSubSessionLauncher(
                 result = completion.result;
                 lostContact = completion.lostContact === true;
                 if (notify) {
-                  const { displayTitle, completionLabel } =
-                    resolveCompletionTitles();
-                  notification = buildSentCompletionNotification(
-                    sessionId,
-                    completionLabel,
+                  const built = buildCompletionNotifications(
                     completion.result,
                     completion.stopReason,
-                    linkWorkspace,
-                    completionTaskId,
-                    personMessage,
-                    fromSession,
-                    sentRecord?.modelText,
-                    displayTitle,
+                    resolveCompletionTitles(),
                   );
+                  notification = built.live;
+                  persistedNotification = built.persisted;
                 }
               } catch (err) {
                 if (
@@ -3132,20 +3183,13 @@ export function createSubSessionLauncher(
                 if (!notify) return;
                 const message =
                   err instanceof Error ? err.message : String(err);
-                const { displayTitle, completionLabel } =
-                  resolveCompletionTitles();
-                notification = buildSentCompletionNotification(
-                  sessionId,
-                  completionLabel,
+                const built = buildCompletionNotifications(
                   message,
                   targetStopped() ? 'shutdown' : 'error',
-                  linkWorkspace,
-                  completionTaskId,
-                  personMessage,
-                  fromSession,
-                  sentRecord?.modelText,
-                  displayTitle,
+                  resolveCompletionTitles(),
                 );
+                notification = built.live;
+                persistedNotification = built.persisted;
               } finally {
                 if (!settled) {
                   settled = true;
@@ -3154,7 +3198,7 @@ export function createSubSessionLauncher(
                     result,
                     lostContact,
                     captureDeliveryMetadata,
-                    notification,
+                    persistedNotification,
                   );
                   releaseListed?.();
                   if (remote) {
@@ -3196,7 +3240,7 @@ export function createSubSessionLauncher(
                   result,
                   lostContact,
                   captureDeliveryMetadata,
-                  notification,
+                  persistedNotification,
                 );
                 releaseListed?.();
                 releaseReusedClient();
@@ -4528,21 +4572,45 @@ export function createSubSessionLauncher(
       ) => {
         if (sessionId === undefined || deliveredStatus !== undefined) return;
         linkedResult = readLinkedCompletionResult(remote?.['modelText']);
+        const resultText =
+          remote === undefined
+            ? lostContactNote
+            : (linkedResult ??
+              'The linked daemon did not provide a readable result.');
         const notification = linkedCompletionNotification(
           link.name,
           binding,
           sessionId,
           label,
           remote,
-          remote === undefined
-            ? lostContactNote
-            : (linkedResult ??
-                'The linked daemon did not provide a readable result.'),
+          resultText,
           taskId,
           byPerson ? local.prompt : undefined,
         );
         deliveredStatus = notification.status;
-        record?.pendingNotification?.(notification);
+        // Linked notifications carry no titleSource for remote.label: mask
+        // whenever a non-blank remote label (or prompt-derived local label)
+        // supplied the title, keeping local explicit `name` only as fallback.
+        // Person linked envelopes already use shortId titles.
+        const redactLinkedOutbox =
+          !byPerson &&
+          (subSessionName(
+            typeof remote?.['label'] === 'string' ? remote['label'] : '',
+          ) !== '' ||
+            !name);
+        const pendingCopy = redactLinkedOutbox
+          ? linkedCompletionNotification(
+              link.name,
+              binding,
+              sessionId,
+              sessionId.slice(0, 8),
+              remote === undefined ? undefined : { ...remote, label: '' },
+              resultText,
+              taskId,
+              undefined,
+            )
+          : notification;
+        record?.pendingNotification?.(pendingCopy);
         void deliverSentCompletion(
           bridge,
           boundWorkspace,
