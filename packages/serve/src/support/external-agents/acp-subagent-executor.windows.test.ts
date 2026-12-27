@@ -161,6 +161,24 @@ describe('Windows ACP spawn', () => {
     });
   });
 
+  it('only infers default extensions when PATHEXT is absent', async () => {
+    files.set('c:\\agent bin\\agent.exe', '');
+    files.set('c:\\agent bin\\agent.com', '');
+    vi.stubEnv('PATHEXT', '');
+    await expect(create('agent')).rejects.toThrow(
+      'Windows ACP command not found: agent',
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    expect(await windowsSpawn('agent.exe')).toEqual({
+      file: bin + '\\agent.exe',
+      argv: args,
+    });
+
+    await expect(
+      resolveWindowsAcpCommand({ command: 'agent', args }, cwd, { Path: bin }),
+    ).resolves.toEqual({ command: bin + '\\agent.COM', args });
+  });
+
   it('honors mixed-case Path and PathExt when a BAT precedes an EXE', async () => {
     files.set('c:\\agent bin\\agent.bat', npmLauncher('cli.js'));
     files.set('c:\\agent bin\\agent.exe', '');

@@ -22,8 +22,10 @@ separators and final `.` or `..` segments before looking up extensions so a
 directory cannot select a neighboring executable. For a bare name, search
 absolute directories on the sanitized child `PATH` in order. Never implicitly
 search the workspace. Honor the order of supported extensions in `PATHEXT`
-and skip extensionless shell scripts. Skip inaccessible directories and
-launchers that disappear or become inaccessible during a PATH search.
+and skip extensionless shell scripts. If `PATHEXT` is absent, try `.COM`, `.EXE`,
+`.BAT` and `.CMD` in that order. If it is empty, the command must include
+its extension. Skip inaccessible directories and launchers that disappear
+or become inaccessible during a PATH search.
 Report errors for explicit paths and the first readable launcher, including
 its target, so a broken launcher cannot silently select another installation.
 

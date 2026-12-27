@@ -154,8 +154,8 @@ export async function resolveWindowsAcpCommand(
   const extensions =
     EXECUTABLE.test(command) || LAUNCHER.test(command)
       ? ['']
-      : windowsPathExtensions(windowsEnv(env, 'PATHEXT') || undefined).filter(
-          (ext) => /^\.(?:exe|com|cmd|bat)$/i.test(ext),
+      : windowsPathExtensions(windowsEnv(env, 'PATHEXT')).filter((ext) =>
+          /^\.(?:exe|com|cmd|bat)$/i.test(ext),
         );
 
   for (const path of paths) {
