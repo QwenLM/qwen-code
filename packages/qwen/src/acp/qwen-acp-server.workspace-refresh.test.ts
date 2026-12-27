@@ -67,7 +67,7 @@ afterEach(async () => {
 });
 
 describe('QwenAcpServer workspace refresh control methods', () => {
-  it('wires workspace refresh methods and distinguishes invalid changes from unimplemented methods', async () => {
+  it('wires refresh methods and distinguishes invalid workspace changes from unknown methods', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-acp-refresh-'));
     const approvalsPath = path.join(dir, 'hookApprovals.json');
     const prevApprovalsPath = process.env['QWEN_CODE_HOOK_APPROVALS_PATH'];
