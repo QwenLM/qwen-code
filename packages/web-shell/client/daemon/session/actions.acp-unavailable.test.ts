@@ -6,8 +6,10 @@ import {
   createActionsHarness,
   createDeferred,
   createMockSession,
+  createModelRefreshHarness,
   reasoningConfigOptions,
   supportedCommandsStatus,
+  workspaceProvidersStatus,
 } from '../../test/daemon-session-actions';
 
 function commandInfo(name: string) {
@@ -163,5 +165,103 @@ describe('createDaemonSessionActions ACP -32601 unavailable degradation', () => 
 
     await h.actions.getGoal();
     expect(h.getConnection().goalReadOnly).toBeUndefined();
+  });
+
+  it('preserves session models, selection, and reasoning when refreshModels gets unavailable context', async () => {
+    const h = createModelRefreshHarness();
+    const initialContext = {
+      ...contextStatus('session-a'),
+      state: {
+        _meta: { authType: 'qwen-oauth' },
+        models: {
+          currentModelId: 'qwen3.8-max',
+          availableModels: [{ modelId: 'qwen3.8-max', name: 'Qwen 3.8 Max' }],
+        },
+      },
+    };
+    h.replaceConnection({
+      ...h.getConnection(),
+      currentModel: 'qwen3.8-max',
+      models: [{ id: 'qwen3.8-max', label: 'Qwen 3.8 Max' }],
+      contextWindow: 131_072,
+      context: initialContext,
+      reasoning: {
+        supported: true,
+        enabled: true,
+        effort: 'xhigh',
+        efforts: ['low', 'medium', 'xhigh'],
+      },
+    });
+    const providersWithoutAuthType = workspaceProvidersStatus('low');
+    h.workspace.workspaceProviders.mockResolvedValueOnce(
+      providersWithoutAuthType,
+    );
+    h.session.context.mockResolvedValueOnce({
+      ...contextStatus('session-a'),
+      state: { configOptions: [] },
+      unavailable: true,
+    });
+
+    await h.actions.refreshModels(undefined, {
+      reloadProviders: false,
+      observeConfig: false,
+    });
+
+    expect(h.getConnection()).toMatchObject({
+      providers: providersWithoutAuthType,
+      currentModel: 'qwen3.8-max',
+      contextWindow: 131_072,
+      context: initialContext,
+    });
+    expect(h.getConnection().models).toHaveLength(1);
+    expect(h.getConnection().models?.[0]?.id).toBe('qwen3.8-max');
+    expect(h.getConnection().reasoning?.effort).toBe('xhigh');
+
+    const providersWithAuthType = {
+      ...workspaceProvidersStatus('medium'),
+      current: { modelId: 'qwen3.8-max', authType: 'qwen-oauth' },
+    };
+    h.workspace.workspaceProviders.mockResolvedValueOnce(providersWithAuthType);
+    h.session.context.mockResolvedValueOnce({
+      ...contextStatus('session-a'),
+      state: { configOptions: [] },
+      unavailable: true,
+    });
+
+    await h.actions.refreshModels(undefined, {
+      reloadProviders: false,
+      observeConfig: false,
+    });
+
+    expect(h.getConnection()).toMatchObject({
+      providers: providersWithAuthType,
+      currentModel: 'qwen3.8-max',
+    });
+    expect(h.getConnection().models).toHaveLength(1);
+    expect(h.getConnection().reasoning?.effort).toBe('xhigh');
+  });
+
+  it('still clears models on genuine empty context when providers omit current.authType', async () => {
+    const h = createModelRefreshHarness();
+    h.replaceConnection({
+      ...h.getConnection(),
+      currentModel: 'qwen3.8-max',
+      models: [{ id: 'qwen3.8-max', label: 'Qwen 3.8 Max' }],
+    });
+    h.workspace.workspaceProviders.mockResolvedValueOnce(
+      workspaceProvidersStatus('low'),
+    );
+    h.session.context.mockResolvedValueOnce({
+      ...contextStatus('session-a'),
+      state: { configOptions: [] },
+    });
+
+    await h.actions.refreshModels(undefined, {
+      reloadProviders: false,
+      observeConfig: false,
+    });
+
+    expect(h.getConnection().models).toEqual([]);
+    expect(h.getConnection().currentModel).toBeUndefined();
   });
 });

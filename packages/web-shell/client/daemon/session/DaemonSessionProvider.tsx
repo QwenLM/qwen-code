@@ -4747,10 +4747,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     const next =
                       policyConfigCurrent?.() && isConfigOwner()
                         ? updated?.sessionId === activeSession.sessionId
-                          ? applyConfigOptions(
-                              current,
-                              updated.state.configOptions ?? [],
-                            )
+                          ? updated.unavailable
+                            ? current.workflowModeStatus === 'syncing'
+                              ? {
+                                  ...current,
+                                  workflowModeStatus: 'unknown' as const,
+                                }
+                              : current
+                            : applyConfigOptions(
+                                current,
+                                updated.state.configOptions ?? [],
+                              )
                           : configReadSettled
                             ? {
                                 ...current,
@@ -4759,6 +4766,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                             : current
                         : current;
                     return updated?.sessionId === activeSession.sessionId &&
+                      !updated.unavailable &&
                       generation ===
                         sessionRecoveryGenerationRef.current.get(activeSession)
                       ? {

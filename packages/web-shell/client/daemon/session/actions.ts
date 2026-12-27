@@ -92,6 +92,7 @@ import {
   resolveSwitchDisplayNameHint,
   selectGoalState,
   selectGoalStateFromRead,
+  applyUnavailableModelRefresh,
   applyUnavailableSessionContext,
 } from './mappers.js';
 import {
@@ -2719,10 +2720,12 @@ export function createDaemonSessionActions({
               'Unable to read the refreshed model list.',
           );
         }
-        const refreshed = mapSessionContextModels(status);
+        const refreshed = status.unavailable
+          ? undefined
+          : mapSessionContextModels(status);
         if (
           status.sessionId !== session.sessionId ||
-          (!refreshed && providers.current?.authType)
+          (!status.unavailable && !refreshed && providers.current?.authType)
         ) {
           throw new Error('Unable to read the refreshed session model list.');
         }
@@ -2739,56 +2742,59 @@ export function createDaemonSessionActions({
             ? refreshed?.currentModel
             : undefined;
         setConnection((current) =>
-          isCurrent(current) && canApplyConfigRead()
-            ? {
-                ...current,
-                providers,
-                models: models.models,
-                ...(readOnly && current.context
-                  ? {
-                      context: {
-                        ...current.context,
-                        state: {
-                          ...current.context.state,
-                          _meta: {
-                            ...current.context.state._meta,
-                            authType: status.state._meta?.['authType'],
+          !isCurrent(current) || !canApplyConfigRead()
+            ? current
+            : status.unavailable
+              ? applyUnavailableModelRefresh(current, providers, providerModels)
+              : {
+                  ...current,
+                  providers,
+                  models: models.models,
+                  ...(readOnly && current.context
+                    ? {
+                        context: {
+                          ...current.context,
+                          state: {
+                            ...current.context.state,
+                            _meta: {
+                              ...current.context.state._meta,
+                              authType: status.state._meta?.['authType'],
+                            },
+                            models: status.state.models,
                           },
-                          models: status.state.models,
                         },
-                      },
-                    }
-                  : {}),
-                contextWindow:
-                  models.models.find(
-                    (model) => model.id === current.currentModel,
-                  )?.contextWindow ?? current.contextWindow,
-                ...((readOnly ||
-                  (models.models.length === 0 &&
-                    !providers.current?.authType)) &&
-                priorModelMutation === modelMutationGeneration
-                  ? {
-                      currentModel,
-                      contextWindow:
-                        models.models.find((model) => model.id === currentModel)
-                          ?.contextWindow ??
-                        (current.currentModel === currentModel
-                          ? current.contextWindow
-                          : undefined),
-                      reasoning:
-                        current.currentModel === currentModel
-                          ? readOnly
-                            ? (mapReasoningControls(
-                                status.state.configOptions,
-                              ) ?? current.reasoning)
-                            : current.reasoning
-                          : undefined,
-                    }
-                  : {}),
-              }
-            : current,
+                      }
+                    : {}),
+                  contextWindow:
+                    models.models.find(
+                      (model) => model.id === current.currentModel,
+                    )?.contextWindow ?? current.contextWindow,
+                  ...((readOnly ||
+                    (models.models.length === 0 &&
+                      !providers.current?.authType)) &&
+                  priorModelMutation === modelMutationGeneration
+                    ? {
+                        currentModel,
+                        contextWindow:
+                          models.models.find(
+                            (model) => model.id === currentModel,
+                          )?.contextWindow ??
+                          (current.currentModel === currentModel
+                            ? current.contextWindow
+                            : undefined),
+                        reasoning:
+                          current.currentModel === currentModel
+                            ? readOnly
+                              ? (mapReasoningControls(
+                                  status.state.configOptions,
+                                ) ?? current.reasoning)
+                              : current.reasoning
+                            : undefined,
+                      }
+                    : {}),
+                },
         );
-        if (!readOnly && !modelCatalogWarning)
+        if (!status.unavailable && !readOnly && !modelCatalogWarning)
           checkSubscriptionSelection(models.models);
       } else {
         const providers = await workspace.workspaceProviders();

@@ -467,6 +467,20 @@ export function applyUnavailableSessionContext(
   };
 }
 
+export function applyUnavailableModelRefresh(
+  current: DaemonConnectionState,
+  providers: NonNullable<DaemonConnectionState['providers']>,
+  providerModels: DaemonModelInfo[],
+): DaemonConnectionState {
+  return {
+    ...current,
+    providers,
+    ...(current.models
+      ? { models: mergeModelMetadata(current.models, providerModels) }
+      : {}),
+  };
+}
+
 export function applySessionConfigContext(
   current: DaemonConnectionState,
   context: DaemonSessionContextStatus,
