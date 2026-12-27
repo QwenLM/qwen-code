@@ -35,6 +35,12 @@ const lstatFault = vi.hoisted<{ path: string | null }>(() => ({
   path: null,
 }));
 
+// Windows shape: path lstat reports dev 0 (NTFS) while the written
+// handle's stat reports the volume serial.
+const lstatDev = vi.hoisted<{ value: number | null }>(() => ({
+  value: null,
+}));
+
 // Simulates a path-based rename resolving inside a swapped directory: the
 // bytes land outside the session tree and no entry appears at `target`.
 const renameRedirect = vi.hoisted<{ directory: string | null }>(() => ({
@@ -120,7 +126,15 @@ vi.mock('node:fs/promises', async (importOriginal) => {
           mode: 0o755,
         } as Awaited<ReturnType<typeof actual.lstat>>;
       }
-      return actual.lstat(...args);
+      const stats = await actual.lstat(...args);
+      if (lstatDev.value !== null) {
+        return Object.assign(
+          Object.create(Object.getPrototypeOf(stats)),
+          stats,
+          { dev: lstatDev.value },
+        );
+      }
+      return stats;
     },
   };
 });
@@ -152,6 +166,7 @@ afterEach(async () => {
     await fs.rm(directory, { recursive: true, force: true });
   }
   temporaryDirectories.clear();
+  lstatDev.value = null;
   renameRedirect.directory = null;
   renameSwap.outside = null;
   directoryOpens.length = 0;
@@ -197,6 +212,15 @@ describe('managed session resource store', () => {
     expect(ref.schemaVersion).toBe(1);
     expect(ref.byteLength).toBe(content.byteLength);
     expect(ref.digest).toBe(createHash('sha256').update(content).digest('hex'));
+    expect(await store.read(ref)).toEqual(content);
+  });
+
+  it('publishes when path lstat reports dev 0 (Windows NTFS shape)', async () => {
+    const { store } = await createStore();
+    lstatDev.value = 0;
+    const content = Buffer.from('windows dev zero publish', 'utf8');
+    const ref = await store.publish('managed-input', content);
+    lstatDev.value = null;
     expect(await store.read(ref)).toEqual(content);
   });
 

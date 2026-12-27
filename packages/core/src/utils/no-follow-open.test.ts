@@ -249,9 +249,27 @@ describe('openNoFollow without O_NOFOLLOW (Windows flag set)', () => {
     expect(isSameFileIdentity({ dev: 9n, ino: 7n }, { dev: 0n, ino: 7n })).toBe(
       true,
     );
-    expect(isSameFileIdentity({ dev: 8n, ino: 7n }, { dev: 9n, ino: 7n })).toBe(
-      false,
-    );
+    expect(
+      isSameFileIdentity({ dev: 8n, ino: 7n }, { dev: 9n, ino: 7n }, 'linux'),
+    ).toBe(false);
+    // ReFS shape: path lstat reports a small non-zero dev (1794 observed
+    // on Windows Server 2025) that never equals the handle's volume
+    // serial, so on win32 dev cannot contradict an exact inode match —
+    // but an inode mismatch still refuses there.
+    expect(
+      isSameFileIdentity(
+        { dev: 1794n, ino: 7n },
+        { dev: 305419896n, ino: 7n },
+        'win32',
+      ),
+    ).toBe(true);
+    expect(
+      isSameFileIdentity(
+        { dev: 1794n, ino: 7n },
+        { dev: 305419896n, ino: 8n },
+        'win32',
+      ),
+    ).toBe(false);
     expect(isSameFileIdentity({ dev: 0n, ino: 7n }, { dev: 9n, ino: 8n })).toBe(
       false,
     );
@@ -283,28 +301,34 @@ describe('openNoFollow without O_NOFOLLOW (Windows flag set)', () => {
     );
   });
 
-  it('refuses when the device identity changes between lstat and open', async () => {
-    // dev half of the dev/ino identity re-check: inode numbers are unique
-    // only per-device, so a path swapped to a DIFFERENT device carrying a
-    // colliding inode (attacker-controlled second mount, bind mount) must
-    // still be refused. Mirrors the ino-mismatch variant with dev + 1.
-    const filePath = writeTempFile('payload');
-    // Pin BOTH sides to fixed non-zero devices: on Windows the real
-    // path-based lstat reports dev 0, which the predicate treats as
-    // unavailable, so mocking only fstat would accept instead of refuse.
-    const { openSyncFallback } = await importWithoutNoFollow((actual) => ({
-      lstatSync: ((...args: Parameters<typeof actual.lstatSync>) =>
-        perturbedStats(actual.lstatSync(args[0], { bigint: true }), {
-          dev: 8n,
-        })) as typeof actual.lstatSync,
-      fstatSync: ((fd: number) =>
-        perturbedStats(actual.fstatSync(fd, { bigint: true }), {
-          dev: 9n,
-        })) as typeof actual.fstatSync,
-    }));
+  it.skipIf(process.platform === 'win32')(
+    'refuses when the device identity changes between lstat and open',
+    async () => {
+      // dev half of the dev/ino identity re-check: inode numbers are unique
+      // only per-device, so a path swapped to a DIFFERENT device carrying a
+      // colliding inode (attacker-controlled second mount, bind mount) must
+      // still be refused. Mirrors the ino-mismatch variant with dev + 1.
+      // POSIX only: on Windows path/handle dev values are incomparable
+      // (0 on NTFS, 1794 on ReFS, volume serial from the handle), so the
+      // exact inode is the identity proof there.
+      const filePath = writeTempFile('payload');
+      // Pin BOTH sides to fixed non-zero devices: on Windows the real
+      // path-based lstat reports dev 0, which the predicate treats as
+      // unavailable, so mocking only fstat would accept instead of refuse.
+      const { openSyncFallback } = await importWithoutNoFollow((actual) => ({
+        lstatSync: ((...args: Parameters<typeof actual.lstatSync>) =>
+          perturbedStats(actual.lstatSync(args[0], { bigint: true }), {
+            dev: 8n,
+          })) as typeof actual.lstatSync,
+        fstatSync: ((fd: number) =>
+          perturbedStats(actual.fstatSync(fd, { bigint: true }), {
+            dev: 9n,
+          })) as typeof actual.fstatSync,
+      }));
 
-    expectThrowsCode(() => openSyncFallback(filePath), 'ELOOP');
-  });
+      expectThrowsCode(() => openSyncFallback(filePath), 'ELOOP');
+    },
+  );
 
   it('refuses an identity that differs only above 2^53 (NTFS file index)', async () => {
     // NTFS reports a 64-bit file index that Node rounds at the JS number

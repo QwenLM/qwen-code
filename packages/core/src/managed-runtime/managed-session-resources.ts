@@ -14,6 +14,10 @@ import {
   isUnverifiableIdentityError,
   openNoFollow,
 } from '../utils/no-follow-open.js';
+import {
+  hasVerifiableInode,
+  isSameFileIdentity,
+} from '../utils/file-identity.js';
 import { managedSessionResourceRoot } from '../utils/sessionStorageUtils.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
 import {
@@ -198,12 +202,18 @@ export class LocalManagedSessionResourceStore
         destination === undefined ||
         destination.isSymbolicLink() ||
         !destination.isDirectory() ||
-        destination.dev !== checkedDirectory.dev ||
-        destination.ino !== checkedDirectory.ino ||
+        // Path `lstat` and handle `stat` report incomparable `dev`
+        // values on Windows (0 on NTFS, 1794 on ReFS, volume serial from
+        // the handle), so identity goes through the shared predicate;
+        // inode 0 stays unverifiable rather than a refusal, as before.
+        (hasVerifiableInode(destination.ino) &&
+          hasVerifiableInode(checkedDirectory.ino) &&
+          !isSameFileIdentity(destination, checkedDirectory)) ||
         published === undefined ||
         !published.isFile() ||
-        published.dev !== written.dev ||
-        published.ino !== written.ino
+        (hasVerifiableInode(published.ino) &&
+          hasVerifiableInode(written.ino) &&
+          !isSameFileIdentity(published, written))
       ) {
         throw new ManagedSessionRecordError(
           `resource ${resourceId} was not published inside its session directory.`,
