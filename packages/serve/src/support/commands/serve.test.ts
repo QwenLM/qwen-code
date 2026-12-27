@@ -753,6 +753,29 @@ describe('serve rate limit env parsing', () => {
     expect(mockRunQwenServe).not.toHaveBeenCalled();
   });
 
+  it.each(['', '--backup-config=/private/config'])(
+    'keeps backup paths out of serve options and restart args: %s',
+    async (flag) => {
+      vi.stubEnv('QWEN_BACKUP_CONFIG', '/ignored');
+      try {
+        mockRunQwenServe.mockResolvedValueOnce({
+          url: 'http://127.0.0.1:4170/',
+          webShellMounted: false,
+        });
+        await startServeHandlerWithArgs(`--no-web ${flag}`);
+        const [options, deps] = mockRunQwenServe.mock.calls.at(-1)!;
+        expect(JSON.stringify(options)).not.toContain('/private/config');
+        expect(deps).toEqual(
+          flag
+            ? { backupConfigFile: '/private/config' }
+            : { updateRestartArgv: process.argv.slice(2) },
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it('passes decimal env values to runQwenServe', async () => {
     process.env['QWEN_SERVE_RATE_LIMIT_PROMPT'] = '11';
     process.env['QWEN_SERVE_RATE_LIMIT_MUTATION'] = ' 31 ';

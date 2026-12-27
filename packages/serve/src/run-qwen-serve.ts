@@ -15,6 +15,7 @@ import {
   type ServeExecutionSandboxProbe,
 } from './execution-sandbox/guards.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
+import type { BackupScheduler } from './backup/scheduler.js';
 import { createDesktopProjectBridgeOptions } from './desktop-project-bridge-options.js';
 import type { SettingScope } from '@qwen-code/settings/config/settings.js';
 import { randomUUID } from 'node:crypto';
@@ -1916,6 +1917,7 @@ function channelServiceStartingConflictError(): Error {
 }
 
 export interface RunQwenServeDeps {
+  backupConfigFile?: string;
   /** The application launcher owns signals when it supervises other services. */
   installSignalHandlers?: boolean;
   managedLocalWeb?: ManagedLocalWebOptions;
@@ -4001,6 +4003,14 @@ async function runQwenServeImpl(
     bootSettings,
     workspaceInputs,
   );
+  if (
+    deps.backupConfigFile !== undefined &&
+    (!isLoopbackAddress(bindHostname) ||
+      opts.profile === 'hosted-harness' ||
+      pinnedExecutionSandbox)
+  ) {
+    throw new Error('--backup-config requires a local unsandboxed daemon.');
+  }
   // Resolved here, outside the settings try/catch, so an invalid action
   // template refuses startup the way an invalid policy does: a typo that
   // silently disabled delivery would be worse than a loud failure. The
@@ -4750,6 +4760,15 @@ async function runQwenServeImpl(
     markRuntimeFailed = reject;
   });
   void runtimeReady.catch(() => {});
+  let backups: BackupScheduler | undefined;
+  let backupClosing = false;
+  const closeBackups = async () => {
+    backupClosing = true;
+    await backups?.close();
+  };
+  if (deps.backupConfigFile !== undefined) {
+    serveAppLifecycle.addAppDrain(closeBackups);
+  }
   const disposeDaemonEventLoopMonitor = (): void => {
     const monitors = [
       ['event loop monitor', daemonEventLoopMonitor],
@@ -9115,6 +9134,60 @@ async function runQwenServeImpl(
       buildRuntimeGlobalLayersSnapshot ?? runtimeBootSettings,
       daemonRuntimeBaseEnv,
     );
+    if (!backups && deps.backupConfigFile !== undefined) {
+      const globalSettings =
+        buildRuntimeGlobalLayersSnapshot ?? runtimeBootSettings;
+      if (!historyRuntimeBaseDir || !globalSettings) {
+        throw new Error('Cannot determine data roots for --backup-config');
+      }
+      const canonical = (dir: string) =>
+        fs.promises.realpath(dir).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+          return path.resolve(dir);
+        });
+      const roots = {
+        qwenHome: await canonical(core.Storage.getGlobalQwenDir()),
+        runtimeRoot: await canonical(historyRuntimeBaseDir),
+        managedRoot: deps.managedLocalWeb?.dataDirectory,
+        sessionRoot: await canonical(primarySessionRuntimeBaseDir),
+        memoryRoot: await canonical(
+          core.getMemoryBaseDir(
+            primarySessionRuntimeBaseDir,
+            runtimeEffectiveEnv,
+            boundWorkspace,
+          ),
+        ),
+      };
+      const { loadOwnerBackupTargets } = await import(
+        './backup/owner-config.js'
+      );
+      const { createBackupScheduler, protectedBackupRoots } = await import(
+        './backup/targets.js'
+      );
+      const targets = await loadOwnerBackupTargets(deps.backupConfigFile, [
+        ...workspaceInputs.map(({ cwd }) => cwd),
+        ...protectedBackupRoots(roots),
+      ]);
+      backups = createBackupScheduler(
+        targets,
+        roots,
+        (id, category) => {
+          daemonLog.warn(`Backup target ${id}: ${category}`);
+        },
+        globalSettings.system.settings.context?.fileName ??
+          globalSettings.user.settings.context?.fileName ??
+          globalSettings.systemDefaults.settings.context?.fileName,
+      );
+      if (backups.list().length !== targets.length) {
+        daemonLog.warn('Invalid or duplicate backup schedules disabled');
+      }
+      void runtimeReady.then(
+        () => {
+          if (!backupClosing) backups?.start();
+        },
+        () => {},
+      );
+    }
     const app = runtime.createServeApp(opts, () => actualPort, {
       readWatchEvidence: watchResult?.reconciler.evidence,
       ...getHostCapabilities(),
@@ -11322,6 +11395,7 @@ async function runQwenServeImpl(
           closePromise = new Promise<void>((res, rej) => {
             shuttingDown = true;
             hostDrainPending = true;
+            void closeBackups();
             liveDiscoveryShuttingDown = true;
             cancelLiveDiscoveryRetry();
             channelControlDraining = true;
