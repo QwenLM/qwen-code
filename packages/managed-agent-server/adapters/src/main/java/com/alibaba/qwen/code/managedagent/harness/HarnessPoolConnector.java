@@ -1132,7 +1132,7 @@ public class HarnessPoolConnector implements HarnessConnector {
                     Selected fresh = select(tenant, session, true);
                     var selectedCall = fresh.call();
                     var retry = new QwenHostedHarnessConnector.PoolCall(tenant, session, selectedCall.placement(),
-                            selectedCall.writerToken(), true);
+                            selectedCall.writerToken(), selectedCall.registeredWorkspaceId(), true);
                     target = new Selected(fresh.placement(), fresh.channel(), retry);
                     prepared = call(target, leaf -> leaf.prepareContextCompression(tenant, session, body));
                 } catch (RuntimeException error) {

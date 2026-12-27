@@ -399,7 +399,7 @@ class QwenHostedVanishedAttachmentReproductionTest {
         QwenHostedHarnessConnector connector = fixture("connector", client);
         connector.configureHolder("instance-a", client, null);
         var retry = new QwenHostedHarnessConnector.PoolCall("tenant-a", SESSION,
-                new HostedHarnessPlacement("instance-a", bootId, 2), "w".repeat(32), true);
+                new HostedHarnessPlacement("instance-a", bootId, 2), "w".repeat(32), null, true);
         Map<String, Object> body = Map.of("operationId", "op-1", "expectedCompactionRevision", 0);
         var refused = refusal(404, "hosted_session_not_found");
         when(client.compressContext(fresh, body)).thenThrow(refused);
