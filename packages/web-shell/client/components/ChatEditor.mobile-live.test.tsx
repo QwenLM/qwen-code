@@ -73,14 +73,16 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
       containerRef: createRef<HTMLDivElement>(),
       viewRef: { current: null },
       workspaceActionsRef: { current: undefined },
-      mobileComposer: {
-        textareaRef: createRef<HTMLTextAreaElement>(),
-        expandedTextareaRef: createRef<HTMLTextAreaElement>(),
-        value: '',
-        onChange: vi.fn(),
-        onBlur: vi.fn(),
-        placeholder: 'Ask anything',
-      },
+      mobileComposer: mediaQueryState.coarse
+        ? {
+            textareaRef: createRef<HTMLTextAreaElement>(),
+            expandedTextareaRef: createRef<HTMLTextAreaElement>(),
+            value: '',
+            onChange: vi.fn(),
+            onBlur: vi.fn(),
+            placeholder: 'Ask anything',
+          }
+        : undefined,
       focus: vi.fn(),
       submitText: vi.fn(),
       clearText: vi.fn(),
@@ -397,6 +399,11 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
         )!;
       try {
         h.renderProps();
+        expect(
+          Boolean(
+            h.container.querySelector('[data-web-shell-mobile-composer]'),
+          ),
+        ).toBe(touch);
         expect(submit().hidden).toBe(true);
         expect(h.getHideInactive()).toBe('false');
         h.renderProps({ continueAction: action });
@@ -424,10 +431,28 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
         composerCoreState.hasContent = false;
         h.renderProps({ continueAction: action });
         expect(play()).not.toBeNull();
-        h.renderProps({ isRunning: true, onCancel: vi.fn() });
+        const cancel = vi.fn();
+        h.renderProps({ isRunning: true, onCancel: cancel });
         expect(play()).toBeNull();
         expect(submit().hidden).toBe(false);
         expect(h.getHideInactive()).toBe('true');
+        const stop = submit();
+        const repeated = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        stop.dispatchEvent(repeated);
+        expect(repeated.defaultPrevented).toBe(true);
+        stop.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 2 }),
+        );
+        expect(cancel).not.toHaveBeenCalled();
+        stop.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 1 }),
+        );
+        expect(cancel).toHaveBeenCalledTimes(1);
       } finally {
         mediaQueryState.coarse = true;
         h.cleanup();

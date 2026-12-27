@@ -4937,6 +4937,12 @@ export const ChatEditor = memo(
               }
               data-web-shell-composer-submit={continueAction ? undefined : true}
               {...touchDownGuard}
+              onKeyDown={(e) => {
+                // Key auto-repeat must not activate the Stop button that replaces Play.
+                if (e.repeat && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault();
+                }
+              }}
               onClick={(e) => {
                 e.stopPropagation();
                 if (continueAction) {
@@ -4947,7 +4953,8 @@ export const ChatEditor = memo(
                   return;
                 }
                 if (stopAffordance) {
-                  onCancel?.();
+                  // Ignore the trailing activation of a multi-click/tap that began on Play/Send.
+                  if (e.detail <= 1) onCancel?.();
                   return;
                 }
                 core.submitText();

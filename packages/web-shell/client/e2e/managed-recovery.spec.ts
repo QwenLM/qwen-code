@@ -366,6 +366,9 @@ test('recovery evidence controls sending even after Java failure @smoke', async 
   const scenario = await installRecovery(page);
   const send = page.getByRole('button', { name: 'Send message', exact: true });
   await expect(send).toBeHidden();
+  await expect(page.locator('[data-web-shell-composer-continue]')).toHaveCount(
+    0,
+  );
   await expect(
     page.getByRole('region', { name: 'Session recovery' }),
   ).toHaveCount(0);
@@ -747,6 +750,9 @@ test('unresolved turn conflict blocks sending even when the message queue is ava
     exact: true,
   });
   await expect(send).toBeHidden();
+  await expect(page.locator('[data-web-shell-composer-continue]')).toHaveCount(
+    0,
+  );
   await expect(editor).toHaveAttribute('contenteditable', 'false');
   expect(
     scenario.writes.some((write) => write.path.endsWith('/turns/submit')),
@@ -816,6 +822,9 @@ test('refresh tracks the original cancel operation until cancellation is confirm
   await expect(
     page.getByRole('button', { name: 'Send message', exact: true }),
   ).toBeHidden();
+  await expect(page.locator('[data-web-shell-composer-continue]')).toHaveCount(
+    0,
+  );
   scenario.summary.activeTurn!.status = 'cancelled';
   scenario.summary.recovery = {
     state: 'ready',
@@ -937,6 +946,9 @@ for (const theme of ['light', 'dark'] as const) {
         await expect(error).toHaveCount(1);
         await expect(error.locator('../..')).toHaveClass(/error/);
         await expect(send).toBeHidden();
+        await expect(
+          page.locator('[data-web-shell-composer-continue]'),
+        ).toHaveCount(0);
       } else {
         await page
           .locator('[data-web-shell-composer-editor] .cm-content')

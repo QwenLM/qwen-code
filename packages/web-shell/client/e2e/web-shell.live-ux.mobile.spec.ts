@@ -388,9 +388,14 @@ test('S2: mobile composer exposes inline Live button on welcome and wide active 
   expect(runningRowCheck.scrollWidth).toBe(390);
 });
 
-test('Play resumes an interrupted turn without sending a draft', async ({
-  page,
-}, testInfo) => {
+async function installRecoverablePlay(
+  page: Page,
+  testInfo: TestInfo,
+): Promise<{
+  scenario: WebShellDaemonScenario;
+  daemon: MockDaemonController;
+  continuations: string[];
+}> {
   const { scenario, daemon } = await installLiveScenario(page, testInfo);
   await page.route('**/session/*/context', (route) =>
     route.fulfill({
@@ -404,9 +409,10 @@ test('Play resumes an interrupted turn without sending a draft', async ({
     }),
   );
   const continuations: string[] = [];
-  await page.route('**/session/*/continue', (route) => {
+  await page.route('**/session/*/continue', async (route) => {
     continuations.push(route.request().method());
-    return route.fulfill({
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await route.fulfill({
       json: {
         accepted: true,
         interruption: 'interrupted_prompt',
@@ -417,6 +423,19 @@ test('Play resumes an interrupted turn without sending a draft', async ({
     });
   });
   await openActiveSession(page, scenario, daemon);
+  return { scenario, daemon, continuations };
+}
+
+const cancelRequests = (daemon: MockDaemonController) =>
+  daemon.requests.filter((request) => request.path.endsWith('/cancel'));
+
+test('Play resumes an interrupted turn without sending a draft and keeps focus through held Enter @smoke', async ({
+  page,
+}, testInfo) => {
+  const { daemon, continuations } = await installRecoverablePlay(
+    page,
+    testInfo,
+  );
   const play = page.locator('[data-web-shell-composer-continue]');
   const input = page.locator(COMPOSER_TEXTAREA);
   await expect(play).toHaveAccessibleName('Continue execution');
@@ -430,11 +449,67 @@ test('Play resumes an interrupted turn without sending a draft', async ({
   await input.fill('');
   await expect(submit).toBeHidden();
   await play.focus();
-  await page.keyboard.press('Enter');
+  await page.keyboard.down('Enter');
   await expect(submit).toHaveAccessibleName('Stop');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
   await expect(submit).toBeFocused();
   expect(continuations).toEqual(['POST']);
+  expect(cancelRequests(daemon)).toHaveLength(0);
   expect(daemon.promptRequests()).toHaveLength(0);
+  await page.keyboard.press('Enter');
+  await expect.poll(() => cancelRequests(daemon).length).toBe(1);
+  expect(continuations).toEqual(['POST']);
+});
+
+test('the trailing click of a double-click on Play does not cancel @smoke', async ({
+  page,
+}, testInfo) => {
+  const { daemon, continuations } = await installRecoverablePlay(
+    page,
+    testInfo,
+  );
+  const play = page.locator('[data-web-shell-composer-continue]');
+  await expect(play).toBeVisible();
+  const box = (await play.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.click(x, y);
+  const submit = page.locator('[data-web-shell-composer-submit]');
+  await expect(submit).toHaveAccessibleName('Stop');
+  await page.mouse.move(x, y);
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.up({ clickCount: 2 });
+  await page.waitForTimeout(100);
+  expect(continuations).toEqual(['POST']);
+  expect(cancelRequests(daemon)).toHaveLength(0);
+  await submit.click();
+  await expect.poll(() => cancelRequests(daemon).length).toBe(1);
+  expect(continuations).toEqual(['POST']);
+});
+
+test('rapid double-tap on Play does not cancel the resumed turn @smoke', async ({
+  page,
+}, testInfo) => {
+  const { daemon, continuations } = await installRecoverablePlay(
+    page,
+    testInfo,
+  );
+  const play = page.locator('[data-web-shell-composer-continue]');
+  await expect(play).toBeVisible();
+  const box = (await play.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await play.tap();
+  const submit = page.locator('[data-web-shell-composer-submit]');
+  await expect(submit).toHaveAccessibleName('Stop');
+  await page.touchscreen.tap(x, y);
+  await page.waitForTimeout(100);
+  expect(continuations).toEqual(['POST']);
+  expect(cancelRequests(daemon)).toHaveLength(0);
+  await submit.tap();
+  await expect.poll(() => cancelRequests(daemon).length).toBe(1);
+  expect(continuations).toEqual(['POST']);
 });
 
 test('S4: phone navigation sheet promotes Live before Event Inbox only when Live is enabled', async ({
