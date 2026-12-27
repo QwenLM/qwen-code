@@ -20,6 +20,11 @@ import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
 import { ApprovalMode, type Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import {
+  getMemoryBaseDir,
+  getUserAutoMemoryRoot,
+  USER_AUTO_MEMORY_DIRNAME,
+} from '../memory/paths.js';
+import {
   getAllMemoryFilenames,
   LOCAL_CONTEXT_FILENAME,
 } from '../utils/memory-constants.js';
@@ -261,24 +266,70 @@ function matchesGlobalQwenSurface(normalizedPath: string): boolean {
   return false;
 }
 
+let userAutoMemoryRootsCacheKey: string | undefined;
+let userAutoMemoryRootsCache: string[] | undefined;
+
 /**
- * The user-level auto-memory store (`memories/` under the global Qwen dir)
- * is an agent-writable runtime store, like the project memory paths. Only
- * the global root is exempt: a project-local `.qwen/memories/` directory is
- * not a runtime store and stays protected.
+ * Normalized forms of the canonical user auto-memory root. The store lives
+ * under the runtime memory base (`QWEN_RUNTIME_DIR`,
+ * `advanced.runtimeOutputDir`, or the global Qwen dir by default), so the
+ * exemption must follow `getUserAutoMemoryRoot()` rather than assuming
+ * `~/.qwen/memories/`.
  */
-function isGlobalUserMemorySubpath(
-  normalizedPath: string,
-  segments: string[],
-  qwenSegmentIndex: number,
-  relativePath: string,
-): boolean {
-  if (!/^memories(?:\/|$)/.test(relativePath)) return false;
-  if (relativePath.split('/').includes('..')) return false;
-  const qwenRoot =
-    (normalizedPath.startsWith('/') ? '/' : '') +
-    segments.slice(0, qwenSegmentIndex + 1).join('/');
-  return getNormalizedGlobalQwenPrefixes().includes(qwenRoot);
+function getNormalizedUserAutoMemoryRoots(): string[] {
+  const memoryBaseDir = getMemoryBaseDir();
+  const userAutoMemoryRoot = getUserAutoMemoryRoot();
+  const cacheKey = `${memoryBaseDir}\0${userAutoMemoryRoot}`;
+  if (
+    userAutoMemoryRootsCacheKey === cacheKey &&
+    userAutoMemoryRootsCache !== undefined
+  ) {
+    return userAutoMemoryRootsCache;
+  }
+
+  const roots = new Set([userAutoMemoryRoot]);
+  // `path.join` collapses a UNC memory base's leading `//` on POSIX, so keep
+  // a string-built root that preserves it for prefix comparison.
+  const normalizedBase = normalizePathForAutoModePattern(memoryBaseDir);
+  if (normalizedBase.startsWith('//')) {
+    roots.add(
+      `${normalizedBase.replace(/\/+$/, '')}/${USER_AUTO_MEMORY_DIRNAME}`,
+    );
+  }
+  const candidates = new Set(roots);
+  for (const root of roots) {
+    candidates.add(path.resolve(root));
+    try {
+      candidates.add(fs.realpathSync.native(root));
+    } catch {
+      // The store may not exist yet; the raw path still matters.
+    }
+  }
+
+  const normalizedRoots = [...candidates].map((candidate) =>
+    normalizePathForAutoModePattern(candidate).replace(/\/+$/, ''),
+  );
+  userAutoMemoryRootsCacheKey = cacheKey;
+  userAutoMemoryRootsCache = normalizedRoots;
+  return normalizedRoots;
+}
+
+/**
+ * The user-level auto-memory store is an agent-writable runtime store, like
+ * the project memory paths. Only the canonical runtime store is exempt: a
+ * `.qwen/memories/` directory that is not the runtime store stays
+ * protected, as do traversal out of the store and nested `.qwen` config
+ * inside it.
+ */
+function isUserAutoMemorySubpath(normalizedPath: string): boolean {
+  if (normalizedPath.split('/').includes('..')) return false;
+  for (const root of getNormalizedUserAutoMemoryRoots()) {
+    if (normalizedPath === root) return true;
+    if (!normalizedPath.startsWith(`${root}/`)) continue;
+    const relativePath = normalizedPath.slice(root.length + 1);
+    return !relativePath.split('/').includes('.qwen');
+  }
+  return false;
 }
 
 function matchesDangerousPath(normalizedPath: string): boolean {
@@ -297,8 +348,7 @@ function matchesDangerousPath(normalizedPath: string): boolean {
     if (segment === '.qwen') {
       const relativePath = segments.slice(i + 1).join('/');
       if (isSafeProjectQwenSubpath(relativePath)) continue;
-      if (isGlobalUserMemorySubpath(normalizedPath, segments, i, relativePath))
-        continue;
+      if (isUserAutoMemorySubpath(normalizedPath)) continue;
     }
     return true;
   }
