@@ -15,7 +15,7 @@ import {
 import {
   buildGoalControlRequest,
   goalChangedSince,
-  goalIdentityChangedSince,
+  goalClearChangedSince,
 } from '../../utils/goalControlRequest';
 import { canResumeGoal, needsGoalAuthorization } from '../../utils/goalGate';
 import { focusIfFocusLost } from '../../utils/goalFocus';
@@ -125,7 +125,7 @@ function GoalCardMenu({
   goalLabel: string;
   canEdit: boolean;
   busy: boolean;
-  onEdit: () => void;
+  onEdit: (trigger: HTMLButtonElement | null) => void;
   onClear: (trigger: HTMLButtonElement | null) => void;
 }) {
   const { t } = useI18n();
@@ -144,7 +144,10 @@ function GoalCardMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className={styles.cardMenuContent}>
         {canEdit && (
-          <DropdownMenuItem disabled={busy} onSelect={onEdit}>
+          <DropdownMenuItem
+            disabled={busy}
+            onSelect={() => onEdit(triggerRef.current)}
+          >
             <Pencil size={15} aria-hidden="true" />
             {t('goal.edit')}
           </DropdownMenuItem>
@@ -274,6 +277,9 @@ export function GoalsDialog({
     goals ?? [],
     workspaceDisplayLabel,
   );
+  /** Sessions the daemon could not probe; their goals are missing from `goals`. */
+  const [droppedCount, setDroppedCount] = useState(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{
     item: DaemonGoal;
     action: 'clear' | 'resume';
@@ -287,18 +293,22 @@ export function GoalsDialog({
         item.sessionId === confirm.item.sessionId &&
         item.workspaceCwd === confirm.item.workspaceCwd,
     )?.snapshot.goal;
+  const listReliable =
+    droppedCount === 0 && loadError === null && !showSkippedNotice;
   const stale = pending
     ? confirm?.action === 'clear'
-      ? goalIdentityChangedSince(current, pending)
-      : goalChangedSince(current, pending)
+      ? current
+        ? goalClearChangedSince(current, pending)
+        : listReliable
+      : current
+        ? goalChangedSince(current, pending)
+        : listReliable
     : false;
-  /** Sessions the daemon could not probe; their goals are missing from `goals`. */
-  const [droppedCount, setDroppedCount] = useState(0);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [busySessionIds, setBusySessionIds] = useState<Set<string>>(
     () => new Set(),
   );
   const busySessionIdsRef = useRef<Set<string>>(new Set());
+  const editRestoreFocusRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [listFocusRequested, setListFocusRequested] = useState(false);
   useEffect(() => {
@@ -652,6 +662,7 @@ export function GoalsDialog({
             type="button"
             className={styles.primaryButton}
             onClick={() => {
+              editRestoreFocusRef.current = null;
               setCondition('');
               setEditingGoal(null);
               setFormError(null);
@@ -673,6 +684,7 @@ export function GoalsDialog({
           // would dismiss (or misattribute an error to) the next goal's form.
           dismissible={!submitting}
           onClose={resetForm}
+          modalRestoreFocusRef={editRestoreFocusRef}
         >
           <div className={styles.formFields}>
             {isMultiWorkspace && !editingGoal && (
@@ -958,7 +970,10 @@ export function GoalsDialog({
                     goalLabel={item.displayName || item.sessionId}
                     canEdit={canEdit}
                     busy={busy}
-                    onEdit={() => openEdit(item)}
+                    onEdit={(trigger) => {
+                      editRestoreFocusRef.current = trigger;
+                      openEdit(item);
+                    }}
                     onClear={(trigger) =>
                       setConfirm({
                         item,

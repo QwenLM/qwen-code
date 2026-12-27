@@ -28,6 +28,18 @@ export function focusIfFocusLost(
   }
 }
 
+function deepActiveElement(): Element | null {
+  let active: Element | null = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+function eventTarget(event: Event): EventTarget | null {
+  return (event.composedPath?.()[0] ?? event.target) as EventTarget | null;
+}
+
 /**
  * Restore focus to the host composer when a visible Goal strip disappears
  * while the user was actually working inside it. A background completion while
@@ -54,18 +66,20 @@ export function useGoalFocusFallback(
       );
       return strip?.dataset.goalId === goalId;
     };
-    focusedInStripRef.current = isOwnStrip(document.activeElement);
+    focusedInStripRef.current = isOwnStrip(deepActiveElement());
     const onFocusIn = (event: FocusEvent) => {
-      focusedInStripRef.current = isOwnStrip(event.target);
+      focusedInStripRef.current = isOwnStrip(eventTarget(event));
     };
     const onFocusOut = (event: FocusEvent) => {
-      if (event.relatedTarget == null) return;
-      focusedInStripRef.current = isOwnStrip(event.relatedTarget);
+      const oldTarget = eventTarget(event);
+      queueMicrotask(() => {
+        if (oldTarget instanceof Element && oldTarget.isConnected) {
+          focusedInStripRef.current = isOwnStrip(deepActiveElement());
+        }
+      });
     };
     const onPointerDown = (event: PointerEvent) => {
-      const target = (event.composedPath()[0] ??
-        event.target) as EventTarget | null;
-      if (!isOwnStrip(target)) focusedInStripRef.current = false;
+      if (!isOwnStrip(eventTarget(event))) focusedInStripRef.current = false;
     };
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('focusout', onFocusOut);

@@ -68,6 +68,39 @@ describe('useGoalFocusFallback', () => {
     expect(fallback).not.toHaveBeenCalled();
   });
 
+  it('does not restore focus after the focused strip control blurs to body', async () => {
+    const fallback = vi.fn();
+    render({ goalId: 'g1', status: 'active' }, fallback);
+    const button = container.querySelector<HTMLButtonElement>('#strip-button')!;
+    await act(async () => {
+      button.focus();
+      button.blur();
+      await Promise.resolve();
+    });
+    render({ goalId: 'g1', status: 'complete' }, fallback);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it('tracks focus inside a strip mounted in a shadow root', async () => {
+    const fallback = vi.fn();
+    render({ goalId: 'g1', status: 'active' }, fallback);
+    const host = document.body.appendChild(document.createElement('div'));
+    const shadow = host.attachShadow({ mode: 'open' });
+    const strip = document.createElement('div');
+    strip.dataset.testid = 'goal-status-strip';
+    strip.dataset.goalId = 'g1';
+    const button = document.createElement('button');
+    strip.appendChild(button);
+    shadow.appendChild(strip);
+    await act(async () => {
+      button.focus();
+      await Promise.resolve();
+    });
+    render({ goalId: 'g1', status: 'complete' }, fallback);
+    expect(fallback).toHaveBeenCalledOnce();
+    host.remove();
+  });
+
   it('does not restore focus after the user moved focus outside the strip', () => {
     const fallback = vi.fn();
     render({ goalId: 'g1', status: 'active' }, fallback);

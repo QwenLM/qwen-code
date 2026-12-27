@@ -34,6 +34,16 @@ export function goalIdentityChangedSince(
   );
 }
 
+export function goalClearChangedSince(
+  goal: GoalRecord | null | undefined,
+  expected: GoalControlExpectation,
+): boolean {
+  return (
+    goalIdentityChangedSince(goal, expected) ||
+    goal?.limitKind !== expected.limitKind
+  );
+}
+
 export function goalChangedSince(
   goal: GoalRecord | null | undefined,
   expected: GoalControlExpectation,
@@ -43,6 +53,16 @@ export function goalChangedSince(
     goal?.status !== expected.status ||
     goal?.limitKind !== expected.limitKind
   );
+}
+
+export function goalControlChangedSince(
+  action: GoalControlAction,
+  goal: GoalRecord | null | undefined,
+  expected: GoalControlExpectation,
+): boolean {
+  return action === 'clear'
+    ? goalClearChangedSince(goal, expected)
+    : goalChangedSince(goal, expected);
 }
 
 /**

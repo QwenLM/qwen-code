@@ -840,6 +840,39 @@ describe('GoalsDialog', () => {
     },
   );
 
+  it('closes a clear confirmation when limitKind changes', async () => {
+    const onError = vi.fn();
+    const goal = stopped({ limitKind: 'token_budget' });
+    await mount([goal], { onError });
+    await clickMoreAction('Clear goal');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    actions.listGoals.mockResolvedValue({
+      goals: [stopped({ ...goal.snapshot.goal, limitKind: 'turn_budget' })],
+      droppedCount: 0,
+    });
+    click(findButton('Refresh'));
+    await flush();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'The goal changed. Review it and try again.',
+      }),
+      'The goal changed. Review it and try again.',
+    );
+  });
+
+  it('keeps a confirmation open while the list is incomplete', async () => {
+    const onError = vi.fn();
+    await mount([baseGoal()], { onError });
+    await clickMoreAction('Clear goal');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    actions.listGoals.mockResolvedValue({ goals: [], droppedCount: 1 });
+    click(findButton('Refresh'));
+    await flush();
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('keeps a clear confirmation when only the goal status changes', async () => {
     const onError = vi.fn();
     await mount([baseGoal()], { onError });
@@ -1194,6 +1227,18 @@ describe('GoalsDialog', () => {
     statuses.forEach((_, index) => {
       expect(pills[index].getAttribute('data-status')).toBe(tones[index]);
     });
+  });
+
+  it('restores focus to More actions after cancelling an edit opened from its menu', async () => {
+    await mount([baseGoal()]);
+    const trigger = menuTrigger()!;
+    trigger.focus();
+    await openMore();
+    click(menuItem('Edit goal'));
+    expect(document.querySelector('textarea')).not.toBeNull();
+    click(findButton('Cancel'));
+    await flush();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('labels More actions with its goal and closes on Escape', async () => {

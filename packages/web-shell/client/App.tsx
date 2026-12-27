@@ -668,7 +668,7 @@ import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
 import { parseWebShellGoalCommand } from './utils/goalCondition';
 import {
   buildGoalControlRequest,
-  goalChangedSince,
+  goalControlChangedSince,
   type GoalControlExpectation,
 } from './utils/goalControlRequest';
 import { focusIfFocusLost, useGoalFocusFallback } from './utils/goalFocus';
@@ -22373,7 +22373,7 @@ export function App({
       try {
         const snapshot = await refreshGoal();
         const goal = snapshot.goal;
-        if (expected && goalChangedSince(goal, expected)) {
+        if (expected && goalControlChangedSince(action, goal, expected)) {
           throw new Error(t('goals.error.goalChanged'));
         }
         if (

@@ -18,7 +18,11 @@ import {
   hasVisibleGoal,
   needsGoalAuthorization,
 } from '../utils/goalGate';
-import type { GoalControlExpectation } from '../utils/goalControlRequest';
+import {
+  goalChangedSince,
+  goalClearChangedSince,
+  type GoalControlExpectation,
+} from '../utils/goalControlRequest';
 import { focusIfFocusLost } from '../utils/goalFocus';
 import styles from './GoalStatusStrip.module.css';
 
@@ -160,10 +164,9 @@ function VisibleGoalStrip({
 
   const pendingStale =
     pending &&
-    (pending.goalId !== goal.goalId ||
-      pending.revision !== goal.revision ||
-      pending.status !== goal.status ||
-      pending.limitKind !== goal.limitKind);
+    (pending.action === 'clear'
+      ? goalClearChangedSince(goal, pending)
+      : goalChangedSince(goal, pending));
   useEffect(() => {
     if (!pendingStale) return;
     setPending(null);

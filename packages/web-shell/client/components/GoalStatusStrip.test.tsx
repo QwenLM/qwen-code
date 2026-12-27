@@ -172,15 +172,13 @@ describe('GoalStatusStrip', () => {
     });
   });
 
-  it('discards a pending clear confirmation after a status change', () => {
+  it('keeps a pending clear confirmation when only the goal status changes', () => {
     render('active');
     click('button[aria-expanded="false"]');
     click('[aria-label="Clear goal"]');
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
     const paused = render('paused');
-    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
-    render('active');
-    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
     expect(paused.onClear).not.toHaveBeenCalled();
   });
 

@@ -149,7 +149,7 @@ import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import {
   buildGoalControlRequest,
-  goalChangedSince,
+  goalControlChangedSince,
   type GoalControlExpectation,
 } from '../utils/goalControlRequest';
 import { focusIfFocusLost, useGoalFocusFallback } from '../utils/goalFocus';
@@ -1187,7 +1187,7 @@ export function ChatPane({
       try {
         const snapshot = (await actions.getGoal()).snapshot;
         const goal = snapshot.goal;
-        if (expected && goalChangedSince(goal, expected)) {
+        if (expected && goalControlChangedSince(action, goal, expected)) {
           throw new Error(t('goals.error.goalChanged'));
         }
         if (

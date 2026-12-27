@@ -83,6 +83,114 @@ export interface SessionWorkflowInspectorProps {
   goalContext?: SessionWorkflowGoalContext;
 }
 
+function GoalEmptyInspector({
+  goalContext,
+  goal,
+}: {
+  goalContext: SessionWorkflowGoalContext;
+  goal: NonNullable<GoalSnapshotV2['goal']>;
+}) {
+  const { t } = useI18n();
+  const { requestResume, confirmDialog } = useGoalResumeConfirmation({
+    goal,
+    onResume: goalContext.onResume,
+    busy: goalContext.busy,
+  });
+  const isTurnRunning = Boolean(goalContext.isTurnRunning);
+  const canPause = Boolean(goal.status === 'active' && goalContext.onPause);
+  const canResume = Boolean(
+    !isTurnRunning && canResumeGoal(goal) && goalContext.onResume,
+  );
+  const goalBlockedUnacknowledged = Boolean(
+    goal.status === 'blocked' &&
+      !goalContext.blockedBannerAcknowledged &&
+      !isTurnRunning,
+  );
+  return (
+    <div
+      className={styles.inspector}
+      data-testid="workflow-inspector-goal-empty"
+    >
+      <section className={styles.summary}>
+        <div className={styles.goalHeader}>
+          <span
+            className={styles.goalStatusBadge}
+            data-status={
+              isTurnRunning ? 'running' : goalStatusTone(goal.status)
+            }
+            data-testid="workflow-goal-status"
+          >
+            {t(
+              isTurnRunning
+                ? 'goal.status.active'
+                : `goal.status.${goal.status}`,
+            )}
+          </span>
+          {(canPause || canResume) && (
+            <div className={styles.goalControls}>
+              {canPause && (
+                <button
+                  className={styles.goalControlButton}
+                  data-plan-interactive
+                  data-testid="workflow-goal-pause"
+                  disabled={goalContext.busy}
+                  onClick={goalContext.onPause}
+                  type="button"
+                >
+                  <PauseIcon aria-hidden="true" />
+                  {t('workflow.goal.pause')}
+                </button>
+              )}
+              {canResume && (
+                <button
+                  className={styles.goalPrimaryButton}
+                  data-plan-interactive
+                  data-testid="workflow-goal-resume"
+                  disabled={goalContext.busy}
+                  onClick={requestResume}
+                  type="button"
+                >
+                  <PlayIcon aria-hidden="true" />
+                  {t('workflow.goal.resume')}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        <p className={styles.goalObjective} title={goal.objective}>
+          {goal.objective}
+        </p>
+        {goalBlockedUnacknowledged && (
+          <div
+            className={styles.goalBlockedNotice}
+            data-testid="workflow-goal-attention"
+          >
+            <p>{goal.lastReason || t('goal.blocked')}</p>
+            {goalContext.onConfirmContinue && (
+              <button
+                className={styles.confirmContinueButton}
+                data-plan-interactive
+                data-testid="workflow-goal-confirm-continue"
+                disabled={goalContext.busy}
+                onClick={() =>
+                  goalContext.onConfirmContinue?.('', goal.lastReason)
+                }
+                type="button"
+              >
+                {t('workflow.goal.confirmContinue')}
+              </button>
+            )}
+          </div>
+        )}
+        <p className={styles.goalEmptyHint}>
+          {t('workflow.goal.emptyNoStages')}
+        </p>
+      </section>
+      {confirmDialog}
+    </div>
+  );
+}
+
 export function SessionWorkflowInspector({
   todos,
   tools,
@@ -108,11 +216,6 @@ export function SessionWorkflowInspector({
   const goal = goalContext?.snapshot?.goal ?? null;
   const goalComplete = goal?.status === 'complete';
   const stageDetails = goalContext?.stageDetails;
-  const { requestResume, confirmDialog } = useGoalResumeConfirmation({
-    goal,
-    onResume: goalContext?.onResume,
-    busy: goalContext?.busy,
-  });
 
   const attentionEntries = useMemo<SessionWorkflowAttentionEntry[]>(() => {
     if (!goalContext) {
@@ -198,99 +301,7 @@ export function SessionWorkflowInspector({
 
   if (todos.length === 0) {
     if (goalContext && goal) {
-      const isTurnRunning = Boolean(goalContext.isTurnRunning);
-      const canPause = Boolean(goal.status === 'active' && goalContext.onPause);
-      const canResume = Boolean(
-        !isTurnRunning && canResumeGoal(goal) && goalContext.onResume,
-      );
-      const goalBlockedUnacknowledged = Boolean(
-        goal.status === 'blocked' &&
-          !goalContext.blockedBannerAcknowledged &&
-          !isTurnRunning,
-      );
-      return (
-        <div
-          className={styles.inspector}
-          data-testid="workflow-inspector-goal-empty"
-        >
-          <section className={styles.summary}>
-            <div className={styles.goalHeader}>
-              <span
-                className={styles.goalStatusBadge}
-                data-status={
-                  isTurnRunning ? 'running' : goalStatusTone(goal.status)
-                }
-                data-testid="workflow-goal-status"
-              >
-                {t(
-                  isTurnRunning
-                    ? 'goal.status.active'
-                    : `goal.status.${goal.status}`,
-                )}
-              </span>
-              {(canPause || canResume) && (
-                <div className={styles.goalControls}>
-                  {canPause && (
-                    <button
-                      className={styles.goalControlButton}
-                      data-plan-interactive
-                      data-testid="workflow-goal-pause"
-                      disabled={goalContext.busy}
-                      onClick={goalContext.onPause}
-                      type="button"
-                    >
-                      <PauseIcon aria-hidden="true" />
-                      {t('workflow.goal.pause')}
-                    </button>
-                  )}
-                  {canResume && (
-                    <button
-                      className={styles.goalPrimaryButton}
-                      data-plan-interactive
-                      data-testid="workflow-goal-resume"
-                      disabled={goalContext.busy}
-                      onClick={requestResume}
-                      type="button"
-                    >
-                      <PlayIcon aria-hidden="true" />
-                      {t('workflow.goal.resume')}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-            <p className={styles.goalObjective} title={goal.objective}>
-              {goal.objective}
-            </p>
-            {goalBlockedUnacknowledged && (
-              <div
-                className={styles.goalBlockedNotice}
-                data-testid="workflow-goal-attention"
-              >
-                <p>{goal.lastReason || t('goal.blocked')}</p>
-                {goalContext.onConfirmContinue && (
-                  <button
-                    className={styles.confirmContinueButton}
-                    data-plan-interactive
-                    data-testid="workflow-goal-confirm-continue"
-                    disabled={goalContext.busy}
-                    onClick={() =>
-                      goalContext.onConfirmContinue?.('', goal.lastReason)
-                    }
-                    type="button"
-                  >
-                    {t('workflow.goal.confirmContinue')}
-                  </button>
-                )}
-              </div>
-            )}
-            <p className={styles.goalEmptyHint}>
-              {t('workflow.goal.emptyNoStages')}
-            </p>
-          </section>
-          {confirmDialog}
-        </div>
-      );
+      return <GoalEmptyInspector goalContext={goalContext} goal={goal} />;
     }
     return (
       <div className={styles.empty} data-testid="workflow-inspector-empty">
