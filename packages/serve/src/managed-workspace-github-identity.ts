@@ -21,6 +21,8 @@ function fields(value: unknown, names: string[]): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+class UnstableIdentityError extends Error {}
+
 function absolute(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -104,7 +106,7 @@ async function probe() {
   };
   const first = await readGitHubRepoIdentity(root, dirs, env);
   const second = await readGitHubRepoIdentity(root, dirs, env);
-  if (first.key !== second.key) throw new Error();
+  if (first.key !== second.key) throw new UnstableIdentityError();
   return first.key;
 }
 
@@ -114,6 +116,10 @@ try {
   process.stdout.write(
     `${JSON.stringify({ protocolVersion: 1, ok: true, result: { github } })}\n`,
   );
-} catch {
-  process.stdout.write('{"protocolVersion":1,"ok":false}\n');
+} catch (error) {
+  const envelope =
+    error instanceof UnstableIdentityError
+      ? { protocolVersion: 1, ok: false, code: 'unstable' }
+      : { protocolVersion: 1, ok: false };
+  process.stdout.write(`${JSON.stringify(envelope)}\n`);
 }

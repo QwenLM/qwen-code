@@ -315,9 +315,58 @@ class WorkspaceFileProcessTest {
                         assertThat(error.getStatusCode()).isEqualTo(409);
                     });
         }
+        Files.writeString(worker, "console.log('{\"protocolVersion\":1,\"ok\":false,\"code\":\"unstable\"}')");
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_github_unavailable");
+                    assertThat(error.getStatusCode()).isEqualTo(503);
+                    assertThat(error.isRetryable()).isTrue();
+                });
+        Files.writeString(worker, "console.log('{\"protocolVersion\":1,\"ok\":false,\"code\":\"unknown\"}')");
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_files_unsupported");
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                });
+        Files.writeString(worker, "console.log('{\"protocolVersion\":1,\"ok\":false}')");
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_github_unavailable");
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.isRetryable()).isFalse();
+                });
         Files.delete(worker);
         assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
                 .isInstanceOf(RuntimeBrokerException.class);
+    }
+
+    @Test
+
+    void listIdentityMapsRunnerFailureToLocalWorkspaceGithubUnavailable() throws Exception {
+        String node = nodePath();
+        Path entry = temp.resolve("cli.js");
+        Path worker = temp.resolve("managed-workspace-github-identity.mjs");
+        Files.writeString(entry, "");
+        Files.writeString(worker, "");
+        var request = Map.<String, Object>of("protocolVersion", 1, "operation", "probe", "nodeId", "local-files",
+                "stateDirectory", "/state", "root", "/workspace", "allowedRoots", List.of("/workspace"),
+                "localRootIdentity", Map.of("device", "1", "inode", "2"), "cwdRelative", ".",
+                "github", Map.of("protocolVersion", 1, "operation", "listIdentity"));
+        var help = new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1,
+                "capabilities", Map.of("workspaceGitHubListIdentity", 1))));
+        try (var runner = mockStatic(HostCommandRunner.class)) {
+            runner.when(() -> HostCommandRunner.probe(any(), any())).thenReturn(help);
+            runner.when(() -> HostCommandRunner.runGitIdentity(any(), any())).thenThrow(
+                    new RuntimeBrokerException(503, "ssh_runtime_unavailable",
+                            "SSH Runtime connection is unavailable.", true));
+            assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                        assertThat(error.getCode()).isEqualTo("workspace_github_unavailable");
+                        assertThat(error.getCode()).isNotEqualTo("ssh_runtime_unavailable");
+                        assertThat(error.getStatusCode()).isEqualTo(409);
+                        assertThat(error.isRetryable()).isFalse();
+                    });
+        }
     }
 
     @Test
@@ -373,6 +422,13 @@ class WorkspaceFileProcessTest {
         assertThat(live.exitCode()).isZero();
         assertThat(identity.exitCode()).isZero();
         assertThat(identity.stdout()).isEqualTo(live.stdout());
+            var keysRun = HostCommandRunner.runGitIdentity(
+                List.of(nodePath(), "-p", "Object.keys(process.env).sort().join(',')"), input);
+        assertThat(keysRun.exitCode()).isZero();
+        var allowedKeys = java.util.Set.of("path", "home", "systemroot");
+        for (String key : new String(keysRun.stdout(), java.nio.charset.StandardCharsets.UTF_8).trim().split(",")) {
+            assertThat(allowedKeys.contains(key.toLowerCase(java.util.Locale.ROOT))).as("env key %s", key).isTrue();
+        }
     }
 
     @Test

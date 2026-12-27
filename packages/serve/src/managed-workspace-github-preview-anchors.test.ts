@@ -1,3 +1,8 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,7 +23,7 @@ vi.mock('./managed-workspace-github-preview.js', async (importOriginal) => {
     >();
   return {
     ...original,
-    fetchManagedGitHubPreview: vi.fn(async () => {
+    fetchManagedGitHubGraphQL: vi.fn(async () => {
       hooks.duringFetch?.();
       return { kind: 'preview', rows: [], hasMore: false };
     }),
@@ -27,7 +32,9 @@ vi.mock('./managed-workspace-github-preview.js', async (importOriginal) => {
 
 const roots: string[] = [];
 function workspace() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-pr-anchors-'));
+  const root = fs.mkdtempSync(
+    path.join(fs.realpathSync(os.tmpdir()), 'qwen-pr-anchors-'),
+  );
   roots.push(root);
   execFileSync('git', ['init', '-q'], { cwd: root });
   execFileSync(

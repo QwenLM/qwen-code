@@ -68,7 +68,7 @@ class ManagedGitHubPrPreviewIsolationTest {
     }
 
     @Test
-    void timedOutDetailInvalidatesOnlyItsOwnHandle() {
+    void failedDetailInvalidatesOnlyItsOwnHandle() {
         stub();
         var first = service.read("tenant", "actor", summary(), false);
         var second = service.read("tenant", "actor", summary(), false);
