@@ -1,0 +1,198 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
+import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import { ScheduledTasksDialog } from './ScheduledTasksDialog';
+
+const actions = vi.hoisted(() => ({
+  listScheduledTasks: vi.fn(),
+  updateScheduledTask: vi.fn(),
+  deleteScheduledTask: vi.fn(),
+}));
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: () => ({ client: null }),
+  useWorkspaceActions: () => actions,
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+const WORKSPACES = [
+  {
+    id: 'ws-main',
+    cwd: '/repo/main',
+    displayName: 'Core',
+    primary: true,
+    trusted: true,
+  },
+  {
+    id: 'ws-pay',
+    cwd: '/repo/payments',
+    displayName: 'Payments',
+    primary: false,
+    trusted: true,
+  },
+];
+
+function task(overrides: Partial<DaemonScheduledTask>): DaemonScheduledTask {
+  return {
+    id: 'shared-id',
+    name: 'Audit',
+    prompt: 'Check status',
+    cron: '0 9 * * *',
+    recurring: true,
+    enabled: true,
+    createdAt: 1000,
+    lastFiredAt: null,
+    nextRunAt: null,
+    sessionId: 'sess-main',
+    runs: [],
+    ...overrides,
+  };
+}
+
+it('keeps same-id cross-workspace actions scoped after filtering and restores focus on keyboard clear', async () => {
+  const mainTask = task({
+    name: 'Core nightly',
+    sessionId: 'sess-main',
+    createdAt: 1000,
+  });
+  const payTask = task({
+    name: 'Payments nightly',
+    sessionId: 'sess-pay',
+    createdAt: 2000,
+    runs: [{ at: 1_700_000_200_000, sessionDispatchFailed: true }],
+  });
+  actions.listScheduledTasks.mockImplementation(async (wsId?: string) =>
+    wsId === undefined ? [mainTask] : wsId === 'ws-pay' ? [payTask] : [],
+  );
+  actions.updateScheduledTask.mockResolvedValue({
+    ...payTask,
+    enabled: false,
+  });
+  actions.deleteScheduledTask.mockResolvedValue(undefined);
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+  render(
+    <WebShellPortalRootContext.Provider value={document.body}>
+      <I18nProvider language="en">
+        <ScheduledTasksDialog
+          workspaces={WORKSPACES}
+          onRunPrompt={vi.fn()}
+          onCreateViaChat={vi.fn()}
+          onError={vi.fn()}
+        />
+      </I18nProvider>
+    </WebShellPortalRootContext.Provider>,
+  );
+
+  await screen.findByText('Payments nightly');
+  expect(screen.getByText('Core nightly')).toBeTruthy();
+
+  const search = screen.getByRole('searchbox', {
+    name: /Name, prompt, workspace or #PR/i,
+  });
+  fireEvent.change(search, { target: { value: 'Payments' } });
+
+  expect(screen.queryByText('Core nightly')).toBeNull();
+  expect(screen.getByText('Payments nightly')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('switch'));
+  await waitFor(() =>
+    expect(actions.updateScheduledTask).toHaveBeenCalledWith(
+      'shared-id',
+      { enabled: false },
+      'ws-pay',
+      'sess-pay',
+    ),
+  );
+
+  fireEvent.keyDown(screen.getByRole('button', { name: 'More task actions' }), {
+    key: 'Enter',
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+  await waitFor(() =>
+    expect(actions.deleteScheduledTask).toHaveBeenCalledWith(
+      'shared-id',
+      'ws-pay',
+      'sess-pay',
+    ),
+  );
+
+  fireEvent.change(search, { target: { value: 'no-such-task' } });
+  expect(screen.getByRole('status').textContent).toContain('No matching tasks');
+  const clear = screen.getByRole('button', { name: 'Clear filters' });
+  clear.focus();
+  fireEvent.click(clear);
+  expect(document.activeElement).toBe(search);
+  expect(screen.getByText('Core nightly')).toBeTruthy();
+});
+
+it('aligns attention filtering, card status, and sorted run diagnostics for out-of-order runs', async () => {
+  const broken = task({
+    id: 'broken',
+    name: 'Broken runner',
+    sessionId: 'sess-broken',
+    nextRunAt: Date.now() + 2 * 3_600_000,
+    runs: [
+      { at: 1_700_000_100_000, kind: 'scheduled' },
+      { at: 1_700_000_300_000, sessionDispatchFailed: true },
+      { at: 1_700_000_200_000, kind: 'manual' },
+    ],
+  });
+  const healthy = task({
+    id: 'healthy',
+    name: 'Healthy runner',
+    sessionId: 'sess-ok',
+    runs: [
+      { at: 1_700_000_300_000, kind: 'scheduled' },
+      { at: 1_700_000_100_000, sessionDispatchFailed: true },
+    ],
+  });
+  actions.listScheduledTasks.mockResolvedValue([broken, healthy]);
+
+  render(
+    <WebShellPortalRootContext.Provider value={document.body}>
+      <I18nProvider language="en">
+        <ScheduledTasksDialog
+          onRunPrompt={vi.fn()}
+          onCreateViaChat={vi.fn()}
+          onError={vi.fn()}
+        />
+      </I18nProvider>
+    </WebShellPortalRootContext.Provider>,
+  );
+
+  await screen.findByText('Broken runner');
+  fireEvent.click(screen.getByRole('button', { name: /Needs attention 1/i }));
+  expect(screen.queryByText('Healthy runner')).toBeNull();
+  expect(screen.getByText('Broken runner')).toBeTruthy();
+  expect(screen.getByText('Dispatch failed · no session')).toBeTruthy();
+  expect(screen.getByTestId('scheduled-task-next-run').textContent).toContain(
+    'browser local time',
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Run history (3)' }));
+  const items = within(screen.getByRole('list')).getAllByRole('listitem');
+  expect(items[0]?.textContent).toContain('New session failed, not dispatched');
+  expect(items[1]?.textContent).toContain('Manual');
+  expect(items[2]?.textContent).toContain('Scheduled');
+});

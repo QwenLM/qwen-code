@@ -1,0 +1,88 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { cleanup, render } from '@testing-library/react';
+import { afterEach, expect, it } from 'vitest';
+import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
+import { I18nProvider } from '../../i18n';
+import { ScheduledTaskStatus } from './ScheduledTaskStatus';
+import styles from './ScheduledTasksDialog.module.css';
+
+afterEach(cleanup);
+
+function status(
+  runs: DaemonScheduledTask['runs'],
+  lastOutcome?: NonNullable<DaemonScheduledTask['gateStatus']>['lastOutcome'],
+) {
+  const task: DaemonScheduledTask = {
+    id: 't',
+    name: null,
+    prompt: 'check',
+    enabled: true,
+    recurring: true,
+    cron: '* * * * *',
+    createdAt: 1,
+    lastFiredAt: 120000,
+    nextRunAt: null,
+    sessionId: 'bound',
+    runs,
+    gateStatus: lastOutcome && {
+      lastOutcome,
+      lastAt: 3,
+      consecutiveFailures: 0,
+      quietSinceDelivery: 0,
+    },
+  };
+  return render(
+    <I18nProvider language="en">
+      <ScheduledTaskStatus task={task} />
+    </I18nProvider>,
+  ).container;
+}
+
+const failed = { at: 1, sessionDispatchFailed: true };
+
+it.each(['failed', 'blocked'] as const)(
+  'shows gate %s and failed dispatch independently of the bound session',
+  (gate) => {
+    const card = status([failed], gate);
+    expect(
+      Array.from(
+        card.querySelectorAll(`.${styles.warning}`),
+        (el) => el.textContent,
+      ),
+    ).toEqual([`gate ${gate}`, 'Dispatch failed · no session']);
+  },
+);
+
+it('keeps fallback and quiet informational despite a historical gate failure', () => {
+  const card = status([{ ...failed, gate: 'failed', sessionId: 's' }], 'quiet');
+  expect(card.textContent).toContain('Gate quiet');
+  expect(card.textContent).toContain('Fell back to task session');
+  expect(card.querySelector(`.${styles.warning}`)).toBeNull();
+});
+
+it('does not hide a failed dispatch after a quiet check', () => {
+  expect(
+    status([failed], 'quiet').querySelector(`.${styles.warning}`)?.textContent,
+  ).toBe('Dispatch failed · no session');
+});
+
+it('reports only the latest trigger, not completion or a stale failure', () => {
+  expect(status([failed, { at: 2 }]).textContent).toBe('Triggered');
+  expect(status([{ at: 2 }, failed]).textContent).toBe('Triggered');
+  expect(
+    status([
+      { at: 1 },
+      { at: 3, sessionDispatchFailed: true },
+      { at: 2 },
+    ]).querySelector(`.${styles.warning}`)?.textContent,
+  ).toBe('Dispatch failed · no session');
+  expect(status([{ at: 1, withheld: true }]).textContent).toBe('skipped');
+  expect(status([]).textContent).toBe('No trigger recorded');
+  expect(status([], 'delivered').textContent).toBe('Gate delivered');
+});

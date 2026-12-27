@@ -1,0 +1,132 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
+import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import { ScheduledTasksDialog } from './ScheduledTasksDialog';
+
+const actions = vi.hoisted(() => ({ listScheduledTasks: vi.fn() }));
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: () => ({ client: null }),
+  useWorkspaceActions: () => actions,
+}));
+
+afterEach(cleanup);
+
+async function expand(overrides: Partial<DaemonScheduledTask>) {
+  const task: DaemonScheduledTask = {
+    id: 'daily',
+    name: 'Daily',
+    cron: '0 9 * * *',
+    prompt: 'Check',
+    enabled: true,
+    recurring: true,
+    createdAt: 1,
+    lastFiredAt: null,
+    nextRunAt: null,
+    sessionId: 'owner',
+    runs: [],
+    ...overrides,
+  };
+  actions.listScheduledTasks.mockResolvedValue([task]);
+  const open = vi.fn();
+  render(
+    <WebShellPortalRootContext.Provider value={document.body}>
+      <I18nProvider language="en">
+        <ScheduledTasksDialog
+          lockedWorkspace={{
+            id: 'other',
+            cwd: '/other',
+            primary: false,
+            trusted: true,
+            kind: 'ordinary',
+          }}
+          onRunPrompt={vi.fn()}
+          onCreateViaChat={vi.fn()}
+          onError={vi.fn()}
+          onOpenSession={open}
+        />
+      </I18nProvider>
+    </WebShellPortalRootContext.Provider>,
+  );
+  fireEvent.click(
+    await screen.findByRole('button', {
+      name: `Run history (${task.runs.length})`,
+    }),
+  );
+  return { open, rows: screen.getAllByRole('listitem') };
+}
+
+it('keeps fixed-session navigation alongside sorted trigger facts, never synthesizing quiet checks', async () => {
+  const { open, rows } = await expand({
+    gate: 'check',
+    gateStatus: {
+      lastAt: 5000,
+      lastOutcome: 'quiet',
+      quietSinceDelivery: 3,
+      consecutiveFailures: 0,
+    },
+    runs: [
+      { at: 3000, kind: 'manual', gate: 'delivered' },
+      { at: 1000, kind: 'catch-up', withheld: true },
+      { at: 4000, gate: 'blocked' },
+    ],
+  });
+  expect(rows).toHaveLength(3);
+  expect(rows[0].textContent).toContain(new Date(4000).toLocaleString());
+  expect(rows[0].textContent).toMatch(/Scheduled.*gate blocked.*permissions/);
+  expect(rows[1].textContent).toContain('Manual');
+  expect(rows[2].textContent).toMatch(/Catch-up.*Skipped.*preconditions/);
+  for (const row of rows)
+    expect(row.textContent).not.toMatch(/quiet|completed|webhook/i);
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('View conversation (3)'));
+  expect(open).toHaveBeenCalledWith('owner', '/other');
+});
+
+it('distinguishes failure from fallback even alongside a gate notice and routes by actual destination', async () => {
+  const { open, rows } = await expand({
+    sessionMode: 'per_run',
+    runs: [
+      { at: 1000, sessionId: 'child' },
+      { at: 2000, sessionDispatchFailed: true, sessionId: 'owner' },
+      { at: 3000, sessionDispatchFailed: true, gate: 'failed' },
+    ],
+  });
+  expect(rows[0].textContent).toMatch(
+    /gate failed.*command.*not dispatched.*model/,
+  );
+  expect(within(rows[0]).queryByRole('button')).toBeNull();
+  expect(rows[1].textContent).toContain('Fell back to the task session');
+  fireEvent.click(within(rows[1]).getByRole('button'));
+  fireEvent.click(within(rows[2]).getByRole('button'));
+  expect(open.mock.calls).toEqual([
+    ['owner', '/other'],
+    ['child', '/other'],
+  ]);
+});
+
+it('does not invent session links for unbound records with identical timestamps', async () => {
+  const { rows } = await expand({
+    sessionId: null,
+    runs: [
+      { at: 1000, runId: 'a' },
+      { at: 1000, runId: 'b', kind: 'manual' },
+    ],
+  });
+  expect(rows).toHaveLength(2);
+  expect(screen.queryByText('Open this run session')).toBeNull();
+  expect(screen.queryByText(/View conversation/)).toBeNull();
+});

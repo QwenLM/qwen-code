@@ -172,8 +172,17 @@ export async function runScheduledTaskManually(
       }
       return;
     }
+    if (
+      fresh.sessionMode === 'per_run' &&
+      isDirectDispatchCurrent?.() === false
+    )
+      return;
+    if (!fresh.recurring) {
+      const name = fresh.name || fresh.id;
+      if (!globalThis.confirm(t('scheduledTasks.confirmOneShot', { name })))
+        return;
+    }
     if (fresh.sessionMode === 'per_run') {
-      if (isDirectDispatchCurrent?.() === false) return;
       // The daemon dispatches a fresh child session and records it on this
       // run. Never also enqueue the prompt into the controller session.
       await actions.runScheduledTask(

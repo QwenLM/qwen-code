@@ -1146,7 +1146,11 @@ describe('useSessionScheduledTasks', () => {
     expect(latest?.tasks).toEqual([]);
   });
 
-  it('reports a consumed one-shot when its owner changes before prompt admission', async () => {
+  it('reports a consumed one-shot when its owner changes before prompt admission', async ({
+    onTestFinished,
+  }) => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    onTestFinished(() => confirm.mockRestore());
     const oneShot = durableTask({
       id: 'one-shot-owner',
       sessionId: 'session-1',
@@ -1649,7 +1653,11 @@ describe('useSessionScheduledTasks', () => {
     expect(latest?.tasks.map((item) => item.id)).toEqual(['task-b']);
   });
 
-  it('completes bound one-shot admission and recurring post-run refresh across same-session SDK reload', async () => {
+  it('completes bound one-shot admission and recurring post-run refresh across same-session SDK reload', async ({
+    onTestFinished,
+  }) => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    onTestFinished(() => confirm.mockRestore());
     const oneShot = durableTask({
       id: 'oneshot-reload',
       recurring: false,

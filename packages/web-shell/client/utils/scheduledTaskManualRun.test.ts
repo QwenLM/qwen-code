@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   createScheduledTaskCancellation,
@@ -56,6 +56,14 @@ function makeTask(
 }
 
 describe('runScheduledTaskManually owner matching', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => true),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
   it.each([
     [
       'a different session',

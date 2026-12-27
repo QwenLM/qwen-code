@@ -1,0 +1,24 @@
+import type {
+  DaemonScheduledTask,
+  DaemonScheduledTaskRun,
+} from '../../daemon/workspace/types';
+
+export function latestTaskRun(
+  runs: readonly DaemonScheduledTaskRun[],
+): DaemonScheduledTaskRun | undefined {
+  let latest: DaemonScheduledTaskRun | undefined;
+  for (const run of runs) {
+    if (!latest || run.at >= latest.at) latest = run;
+  }
+  return latest;
+}
+
+export function needsTaskAttention(task: DaemonScheduledTask): boolean {
+  const outcome = task.gateStatus?.lastOutcome;
+  const latest = latestTaskRun(task.runs);
+  return (
+    outcome === 'failed' ||
+    outcome === 'blocked' ||
+    (latest?.sessionDispatchFailed === true && !latest.sessionId)
+  );
+}

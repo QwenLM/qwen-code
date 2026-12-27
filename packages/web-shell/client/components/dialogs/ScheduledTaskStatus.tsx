@@ -1,0 +1,54 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
+import { useI18n } from '../../i18n';
+import { latestTaskRun } from './scheduled-task-attention';
+import styles from './ScheduledTasksDialog.module.css';
+
+const outcomes = {
+  failed: 'scheduledTasks.runKind.gateFailed',
+  blocked: 'scheduledTasks.runKind.gateBlocked',
+  quiet: 'scheduledTasks.quiet',
+  delivered: 'scheduledTasks.delivered',
+} as const;
+
+export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
+  const { t } = useI18n();
+  const run = latestTaskRun(task.runs);
+  const gate = task.gateStatus?.lastOutcome;
+  return (
+    <div className={styles.cardStatus}>
+      {gate && (
+        <span
+          className={
+            gate === 'failed' || gate === 'blocked' ? styles.warning : undefined
+          }
+        >
+          {t(outcomes[gate])}
+        </span>
+      )}
+      {run?.sessionDispatchFailed ? (
+        <span className={!run.sessionId ? styles.warning : undefined}>
+          {t(
+            run.sessionId
+              ? 'scheduledTasks.fallback'
+              : 'scheduledTasks.dispatchFailed',
+          )}
+        </span>
+      ) : (
+        !gate &&
+        t(
+          !run
+            ? 'scheduledTasks.noTrigger'
+            : run.withheld
+              ? 'scheduledTasks.runKind.withheld'
+              : 'scheduledTasks.triggered',
+        )
+      )}
+    </div>
+  );
+}
