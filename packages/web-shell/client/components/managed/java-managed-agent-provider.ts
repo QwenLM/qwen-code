@@ -5,6 +5,7 @@ import {
   JavaManagedAgentClient,
   JavaManagedAgentHttpError,
   type JavaAgentAction,
+  type JavaAgentActionPage,
   type JavaAgentSession,
   type JavaManagedAgentClientOptions,
 } from './java-managed-agent-client';
@@ -1147,7 +1148,8 @@ export function createJavaManagedAgentProvider(
     },
     actions: {
       async listPending(sessionId, request) {
-        const actions: ManagedAgentPendingAction[] = [];
+        request.signal?.throwIfAborted();
+        const actions = new Map<string, ManagedAgentPendingAction>();
         const cursors = new Set<string>();
         let cursor: string | undefined;
         do {
@@ -1160,20 +1162,92 @@ export function createJavaManagedAgentProvider(
             },
             request.signal,
           );
-          actions.push(...page.data.flatMap(toPendingAction));
-          cursor = page.hasMore ? (page.nextCursor ?? undefined) : undefined;
-          if (cursor && cursors.has(cursor))
-            throw new Error('Action cursor repeated');
-          if (cursor) cursors.add(cursor);
+          request.signal?.throwIfAborted();
+          cursor = collectPendingPage(
+            page,
+            {
+              sessionId,
+              ...(request.includeChildren ? { includeChildren: true } : {}),
+            },
+            cursors,
+            actions,
+          );
         } while (cursor && !request.signal?.aborted);
-        return [
-          ...new Map(
-            actions.map((action) => [
-              `${action.sessionId}:${action.actionId}`,
-              action,
-            ]),
-          ).values(),
-        ];
+        request.signal?.throwIfAborted();
+        return [...actions.values()];
+      },
+      async listPendingBatch(targets, { signal }) {
+        signal?.throwIfAborted();
+        const complete = new Map<string, ManagedAgentPendingAction[]>();
+        let pending = targets.map((target) => ({
+          target: { ...target, cursor: undefined as string | undefined },
+          cursors: new Set<string>(),
+          actions: new Map<string, ManagedAgentPendingAction>(),
+        }));
+        while (pending.length) {
+          signal?.throwIfAborted();
+          let results;
+          try {
+            ({ results } = await client.queryActionsBatch(
+              { targets: pending.map(({ target }) => target), limit: 20 },
+              signal,
+            ));
+            signal?.throwIfAborted();
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason ?? error;
+            if (error instanceof Error && error.name === 'AbortError')
+              throw error;
+            break;
+          }
+          if (
+            !Array.isArray(results) ||
+            results.length !== pending.length ||
+            results.some(
+              (result, i) => result?.sessionId !== pending[i]!.target.sessionId,
+            )
+          )
+            break;
+          const next: typeof pending = [];
+          for (const [i, result] of results.entries()) {
+            const state = pending[i]!;
+            const { target, cursors, actions } = state;
+            const { sessionId } = target;
+            try {
+              const single = 'error' in result;
+              if (
+                single &&
+                ('page' in result || result.error !== 'page_too_large')
+              )
+                continue;
+              do {
+                signal?.throwIfAborted();
+                const page = single
+                  ? await client.queryActions({ ...target, limit: 20 }, signal)
+                  : result.page;
+                signal?.throwIfAborted();
+                const nextCursor = collectPendingPage(
+                  page,
+                  target,
+                  cursors,
+                  actions,
+                );
+                if (nextCursor === undefined) {
+                  complete.set(sessionId, [...actions.values()]);
+                  break;
+                }
+                target.cursor = nextCursor;
+                if (!single) next.push(state);
+              } while (single);
+            } catch (error) {
+              if (signal?.aborted) throw signal.reason ?? error;
+              if (error instanceof Error && error.name === 'AbortError')
+                throw error;
+            }
+          }
+          pending = next;
+        }
+        signal?.throwIfAborted();
+        return complete;
       },
       async respond(action, response, command) {
         if ((action.kind === 'question') !== (typeof response !== 'string')) {
@@ -1927,6 +2001,9 @@ function toSessionSummary(
         ? { approvalModeChange: true }
         : {}),
       ...(session.capabilities?.actions === true ? { actions: true } : {}),
+      ...(session.capabilities?.actionQueryBatch === true
+        ? { actionQueryBatch: true }
+        : {}),
       ...(session.capabilities?.childAgents === true
         ? { childAgents: true }
         : {}),
@@ -2033,6 +2110,119 @@ function requireContextCompressionOperation(
   return operation;
 }
 
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isValidActionOption(option: unknown): boolean {
+  if (!option || typeof option !== 'object') return false;
+  const value = option as Record<string, unknown>;
+  return (
+    isNonBlankString(value['id']) &&
+    isNonBlankString(value['label']) &&
+    (value['description'] === undefined ||
+      typeof value['description'] === 'string') &&
+    (value['recommended'] === undefined ||
+      typeof value['recommended'] === 'boolean')
+  );
+}
+
+function isValidActionSource(source: unknown): boolean {
+  if (!source || typeof source !== 'object') return false;
+  const value = source as Record<string, unknown>;
+  const kind = value['kind'];
+  return (
+    typeof kind === 'string' &&
+    ['tool_call', 'automation_run', 'team_plan', 'user_operation'].includes(
+      kind,
+    ) &&
+    isNonBlankString(value['id'])
+  );
+}
+
+function collectPendingPage(
+  page: JavaAgentActionPage,
+  scope: { sessionId: string; includeChildren?: boolean },
+  cursors: Set<string>,
+  actions: Map<string, ManagedAgentPendingAction>,
+): string | undefined {
+  if (
+    !Array.isArray(page?.data) ||
+    page.data.length > 20 ||
+    typeof page.hasMore !== 'boolean'
+  ) {
+    throw new Error('Invalid Action page');
+  }
+  for (const action of page.data) {
+    if (
+      action?.state === 'decided' ||
+      action?.state === 'cancelled' ||
+      action?.state === 'expired'
+    ) {
+      continue;
+    }
+    if (
+      !isNonBlankString(action?.sessionId) ||
+      !isNonBlankString(action?.actionId) ||
+      (!scope.includeChildren && action.sessionId !== scope.sessionId) ||
+      (action.turnId !== undefined && !isNonBlankString(action.turnId)) ||
+      !isValidActionSource(action.source) ||
+      !['permission', 'question'].includes(action.kind) ||
+      !['requested', 'decided', 'cancelled', 'expired'].includes(
+        action.state,
+      ) ||
+      !Number.isFinite(action.createdAt) ||
+      !Number.isFinite(action.expiresAt) ||
+      !Number.isFinite(action.inputRevision) ||
+      !isNonBlankString(action.functionCallId) ||
+      !isNonBlankString(action.policyRevision) ||
+      !isNonBlankString(action.toolName) ||
+      (action.kind === 'question'
+        ? !Array.isArray(action.questions) ||
+          (action.state === 'requested' && action.questions.length === 0) ||
+          action.questions.some(
+            (question) =>
+              !question ||
+              !isNonBlankString(question.id) ||
+              !isNonBlankString(question.prompt) ||
+              typeof question.required !== 'boolean' ||
+              typeof question.multiple !== 'boolean' ||
+              typeof question.allowText !== 'boolean' ||
+              !Array.isArray(question.options) ||
+              question.options.length === 0 ||
+              question.options.some((option) => !isValidActionOption(option)),
+          )
+        : !Array.isArray(action.options) ||
+          action.options.length === 0 ||
+          action.options.some((option) => !isValidActionOption(option)) ||
+          ('inputPreview' in action &&
+            action.inputPreview !== undefined &&
+            (typeof action.inputPreview !== 'object' ||
+              action.inputPreview === null ||
+              typeof action.inputPreview.text !== 'string' ||
+              typeof action.inputPreview.truncated !== 'boolean' ||
+              !Number.isFinite(action.inputPreview.byteLength))))
+    ) {
+      throw new Error('Invalid Action');
+    }
+    for (const item of toPendingAction(action)) {
+      actions.set(`${item.sessionId}:${item.actionId}`, item);
+    }
+  }
+  if (!page.hasMore) return undefined;
+  const cursor = page.nextCursor;
+  if (
+    typeof cursor !== 'string' ||
+    !cursor.trim() ||
+    cursor.length > 512 ||
+    cursors.has(cursor)
+  ) {
+    throw new Error('Invalid Action cursor');
+  }
+  cursors.add(cursor);
+  return cursor;
+}
+
 function toPendingAction(action: JavaAgentAction): ManagedAgentPendingAction[] {
   if (action.state !== 'requested') return [];
   return [
@@ -2046,6 +2236,9 @@ function toPendingAction(action: JavaAgentAction): ManagedAgentPendingAction[] {
       policyRevision: action.policyRevision,
       createdAt: action.createdAt,
       expiresAt: action.expiresAt,
+      ...(action.responseFailureCode
+        ? { responseFailureCode: action.responseFailureCode }
+        : {}),
       ...(action.kind === 'question'
         ? { kind: 'question' as const, questions: action.questions }
         : {
