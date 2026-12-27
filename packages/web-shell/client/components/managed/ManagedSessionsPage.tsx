@@ -1543,6 +1543,7 @@ function ManagedSessionsContent({
     detail.summary ? detail.summary.capabilities.actions === true : undefined,
     detail.events,
     publicChildren,
+    !detail.summary && Boolean(detail.error || detail.stoppedReason),
   );
   const childApprovalSessions = useMemo(
     () =>
@@ -2992,6 +2993,7 @@ function ManagedSessionsContent({
   discardPendingRef.current = discardPending;
 
   function newSession() {
+    approvals.cancelInboxFocus();
     onSelectSession(undefined);
     setText('');
     setError(undefined);
@@ -3003,6 +3005,7 @@ function ManagedSessionsContent({
   }
 
   function openSession(id: string, targetWorkspaceId?: string) {
+    approvals.cancelInboxFocus();
     if (gateway) {
       setSidebarOpen(false);
       setTitleQuery(undefined);
@@ -3965,6 +3968,27 @@ function ManagedSessionsContent({
             <p className="text-xs text-muted-foreground">
               {t('managed.todo.loadedWindow')}
             </p>
+          )}
+          {approvals.inboxStatus && (
+            <div className="max-h-[30vh] shrink-0 overflow-y-auto px-3 py-2">
+              {approvals.inboxStatus === 'loading' ? (
+                <p role="status" className="text-sm">
+                  {t('common.loading')}
+                </p>
+              ) : (
+                <p role="alert" className="text-sm text-destructive">
+                  {t('sessionsOverview.fleet.inboxUnavailable')}
+                </p>
+              )}
+              {approvals.actions.length > 0 && (
+                <ManagedPendingActionsHeader
+                  actions={approvals.actions}
+                  selectedAction={undefined}
+                  sessionId={sessionId}
+                  onSelect={approvals.select}
+                />
+              )}
+            </div>
           )}
           {!sessionId && provider.workspaceBinding && pendingElsewhereBanner}
           {!(!sessionId && provider.workspaceBinding) && (
@@ -5025,7 +5049,12 @@ function ManagedSessionsContent({
           <ManagedPendingInbox
             provider={provider}
             clientId={clientId}
-            onOpenSession={openSession}
+            onOpenSession={(item) => {
+              if (item.ownerSessionId !== sessionId)
+                openSession(item.ownerSessionId);
+              else setSidebarOpen(false);
+              approvals.focusInboxAction(item);
+            }}
           />
         )
       }
