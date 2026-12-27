@@ -99,8 +99,19 @@ export function withoutRestoredSnapshots(
   let afterPreview = false;
   for (const line of remaining.split('\n')) {
     if (inPreview || (hasTablePreview(line) && !removed.has(line))) {
-      inPreview = !line.trimEnd().endsWith('}}');
+      const close = line.lastIndexOf('}}');
+      if (close < 0) {
+        inPreview = true;
+        afterPreview = true;
+        continue;
+      }
+      inPreview = false;
       afterPreview = true;
+      const tail = line.slice(close + 2).trim();
+      if (tail) {
+        afterPreview = false;
+        lines.push(tail);
+      }
       continue;
     }
     if (afterPreview && /^@\S+$/.test(line)) continue;

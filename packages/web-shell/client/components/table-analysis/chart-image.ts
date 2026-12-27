@@ -1,3 +1,4 @@
+import { triggerBlobDownload } from '../artifacts/artifact-download-utils';
 import type { WebShellLanguage } from '../../i18n-language';
 import type { ChartSample } from './chart-data';
 import { chartMessages } from './messages';
@@ -148,10 +149,5 @@ export function chartImage(
 }
 
 export function downloadChart(svg: string) {
-  const link = document.createElement('a');
-  link.download = 'chart.svg';
-  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-  link.href = url;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  triggerBlobDownload(new Blob([svg], { type: 'image/svg+xml' }), 'chart.svg');
 }
