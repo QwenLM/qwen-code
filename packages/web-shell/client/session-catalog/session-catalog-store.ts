@@ -678,7 +678,8 @@ export class SessionCatalogStore {
   }
   /**
    * Reads the cached page the caller's own session is listed on, scheduling
-   * nothing. The chat header derives stacked-sibling relations from it.
+   * nothing. The chat header derives stacked-sibling relations from the
+   * combined active, non-cursored pages for this workspace.
    *
    * A cache entry is one query, not one workspace: an archived section, a
    * cursored "load more", a `sourceType`-filtered side-task query and the
@@ -695,42 +696,39 @@ export class SessionCatalogStore {
   ): readonly DaemonSessionSummary[] {
     interface Ranked {
       sessions: readonly DaemonSessionSummary[];
-      /** A cursored entry is a continuation slice, never the listing head. */
-      head: boolean;
       healthy: boolean;
       commitSeq: number;
       updatedAt: number;
     }
     let best: Ranked | undefined;
+    const pages: Ranked[] = [];
     for (const entry of this.entries.values()) {
       if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      if ((entry.query.options?.archiveState ?? 'active') !== 'active')
+        continue;
       const page = entry.snapshot.page;
-      if (!page) continue;
+      if (!page || entry.query.options?.cursor !== undefined) continue;
       // A page can hold sessions from another workspace (the daemon merges
       // live runtime state), so keep only this workspace's rows.
       const sessions = page.sessions.filter(
         (session) =>
           !session.workspaceCwd || session.workspaceCwd === workspaceCwd,
       );
+      const candidate: Ranked = {
+        sessions,
+        healthy: entry.snapshot.error === undefined,
+        commitSeq: entry.lastCommittedSeq ?? 0,
+        updatedAt: entry.snapshot.updatedAt ?? 0,
+      };
+      pages.push(candidate);
       if (
         sessionId !== undefined &&
         !sessions.some((session) => session.sessionId === sessionId)
       ) {
         continue;
       }
-      const candidate: Ranked = {
-        sessions,
-        head: !entry.query.options?.cursor,
-        healthy: entry.snapshot.error === undefined,
-        commitSeq: entry.lastCommittedSeq ?? 0,
-        updatedAt: entry.snapshot.updatedAt ?? 0,
-      };
       if (!best) {
         best = candidate;
-        continue;
-      }
-      if (candidate.head !== best.head) {
-        if (candidate.head) best = candidate;
         continue;
       }
       if (candidate.sessions.length !== best.sessions.length) {
@@ -747,7 +745,17 @@ export class SessionCatalogStore {
         best = candidate;
       }
     }
-    const sessions = best?.sessions ?? [];
+    if (!best) return [];
+    const merged = new Map<string, DaemonSessionSummary>();
+    for (const session of best.sessions) {
+      merged.set(session.sessionId, session);
+    }
+    for (const page of pages) {
+      for (const session of page.sessions) {
+        merged.set(session.sessionId, session);
+      }
+    }
+    const sessions = [...merged.values()];
     if (
       sessions.length === 0 ||
       (this.deletedSessionIds.size === 0 &&

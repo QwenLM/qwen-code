@@ -6978,9 +6978,9 @@ export function WebShellSidebar({
         session.prs?.some((pr) => isExternalOpenUrl(pr.url)) ?? false;
       const worktreeLabel =
         session.worktree?.branch || session.worktree?.slug || undefined;
-      // Only child rows carry the pill: a stack marker must never add an
-      // indent level or a second line to a phone row that has none.
-      const stackInfo = tree?.depth === 1 ? tree.stack : undefined;
+      // Stack membership is independent of the session tree depth. A root row
+      // can still be part of a stack when its parent is outside the page.
+      const stackInfo = tree?.stack;
       const stackPositionLabel = stackInfo
         ? t('sidebar.sessionStackPosition', {
             position: stackInfo.stackPosition,

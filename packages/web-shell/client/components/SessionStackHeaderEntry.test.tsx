@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { fireEvent } from '@testing-library/dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
@@ -97,6 +98,77 @@ describe('SessionStackHeaderEntry', () => {
       await Promise.resolve();
     });
     expect(onOpen).toHaveBeenCalledWith('a', '/w', undefined);
+  });
+
+  it('offers every upstream when a session has multiple upstreams', async () => {
+    const client = stackedClient([
+      makeSession('a', { prs: [pr(101, 'feat/a')] }),
+      makeSession('b', { prs: [pr(102, 'feat/b')] }),
+      makeSession('c', {
+        dependsOnSessionIds: ['b', 'a'],
+        prs: [pr(103, 'feat/c')],
+      }),
+    ]);
+    await seedCatalog(client);
+    const onOpen = vi.fn();
+
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="c"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={onOpen}
+      />,
+    );
+
+    const pill = view.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-header-session-stack"]',
+    );
+    expect(pill?.textContent).toBe('3/3');
+    await act(async () => {
+      fireEvent.mouseDown(pill!);
+      fireEvent.click(pill!);
+      await Promise.resolve();
+    });
+    const items = [...document.querySelectorAll('[role="menuitem"]')];
+    expect(items.map((item) => item.textContent)).toEqual(['#101', '#102']);
+    act(() => (items[1] as HTMLElement).click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(onOpen).toHaveBeenCalledWith('b', '/w', undefined);
+  });
+
+  it('hides inaccessible upstreams from the multi-upstream menu', async () => {
+    const client = stackedClient([
+      makeSession('a', { prs: [pr(101, 'feat/a')] }),
+      makeSession('b', { prs: [pr(102, 'feat/b')] }),
+      makeSession('c', {
+        dependsOnSessionIds: ['b', 'a'],
+        prs: [pr(103, 'feat/c')],
+      }),
+    ]);
+    await seedCatalog(client);
+
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="c"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={[{ cwd: '/w', trusted: false }]}
+        onOpen={vi.fn()}
+      />,
+    );
+
+    expect(
+      view.querySelector('[data-testid="chat-header-session-stack-readonly"]'),
+    ).not.toBeNull();
+    expect(
+      view.querySelector('[data-testid="chat-header-session-stack"]'),
+    ).toBeNull();
   });
 
   it('renders nothing when the session is not stacked', async () => {

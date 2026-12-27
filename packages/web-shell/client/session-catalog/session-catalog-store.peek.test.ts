@@ -384,6 +384,37 @@ describe('SessionCatalogStore.peekWorkspaceSessions', () => {
     ).toEqual(['sess-open', 'sess-up']);
   });
 
+  it('combines active head pages so stacked members outside one page stay visible', async () => {
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(
+        async (_cwd: string, options?: { pageSize?: number }) => ({
+          sessions:
+            options?.pageSize === 1
+              ? [row('sess-open')]
+              : [row('sess-open'), row('sess-up')],
+          hasMore: false,
+          total: 2,
+        }),
+      ),
+    } as unknown as DaemonClient;
+    const store = new SessionCatalogStore(client);
+    await store.loadOnce(activePage, { fresh: true });
+    await store.loadOnce(
+      {
+        routeKind: 'legacy',
+        workspaceCwd: '/ws',
+        options: { pageSize: 1, archiveState: 'active' },
+      },
+      { fresh: true },
+    );
+
+    expect(
+      store
+        .peekWorkspaceSessions('/ws', 'sess-open')
+        .map((session) => session.sessionId),
+    ).toEqual(['sess-open', 'sess-up']);
+  });
+
   it('returns nothing when no cached page lists the session', async () => {
     const { store } = storeWithPages();
     await store.loadOnce(activePage, { fresh: true });
