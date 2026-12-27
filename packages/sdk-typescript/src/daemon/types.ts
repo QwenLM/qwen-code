@@ -264,6 +264,8 @@ export type GoalControlRequest =
 
 export interface GoalStateResponse {
   snapshot: GoalSnapshotV2;
+  /** True when read from persisted disk state because the live engine does not support goal methods. */
+  readOnly?: true;
 }
 
 export type DaemonSessionGoalStageStatus =
@@ -3686,6 +3688,8 @@ export interface DaemonSessionContextStatus {
     canContinue: boolean;
     cancellationConfirmationId?: string;
   };
+  /** True when the live ACP engine does not implement this status method. */
+  unavailable?: true;
 }
 
 export type DaemonWorkspaceSessionContext =
@@ -3809,6 +3813,8 @@ export interface DaemonSessionSupportedCommandsStatus {
   sessionId: string;
   availableCommands: DaemonAvailableCommand[];
   availableSkills: string[];
+  /** True when the live ACP engine does not implement this status method. */
+  unavailable?: true;
   /** Whether Workflow is available for this session. */
   workflowsEnabled?: boolean;
   workflowToolFeatures?: {

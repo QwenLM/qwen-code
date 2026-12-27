@@ -6650,7 +6650,10 @@ export function registerSessionRoutes(
       'GET /session/:id/goal',
       async (_req, res, sessionId, runtime) => {
         const goal = await sessionStatus(runtime).goal(sessionId);
-        res.status(200).json({ snapshot: goal.snapshot });
+        res.status(200).json({
+          snapshot: goal.snapshot,
+          ...(goal.readOnly ? { readOnly: true as const } : {}),
+        });
       },
     ),
   );

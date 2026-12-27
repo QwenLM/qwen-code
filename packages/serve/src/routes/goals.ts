@@ -195,7 +195,19 @@ async function respondWithGoals(
           // instead of counting a permanent capability gap as unreachable.
           if (!isAcpMethodNotFoundError(err)) throw err;
           if (!readPersistedGoal) return { session, snapshot: null };
-          const persisted = await readPersistedGoal(session.sessionId);
+          let persisted: Awaited<ReturnType<PersistedGoalReader>>;
+          try {
+            persisted = await readPersistedGoal(session.sessionId);
+          } catch (readErr) {
+            if (
+              readErr instanceof Error &&
+              readErr.name === 'SessionTranscriptSnapshotUnavailableError'
+            ) {
+              persisted = await readPersistedGoal(session.sessionId);
+            } else {
+              throw readErr;
+            }
+          }
           if (persisted === 'conflict') {
             return { session, snapshot: null, conflict: true };
           }

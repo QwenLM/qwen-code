@@ -8699,6 +8699,36 @@ describe('createDaemonSessionActions', () => {
     });
   });
 
+  it('preserves live commands and context when status endpoints return unavailable', async () => {
+    const session = createMockSession('s-1', 'c-1');
+    const cmd = {
+      ...supportedCommandsStatus('s-1'),
+      availableCommands: [],
+      availableSkills: [],
+      unavailable: true as const,
+    };
+    const ctx = { ...contextStatus('s-1'), unavailable: true as const };
+    session.supportedCommands.mockResolvedValueOnce(cmd);
+    session.context.mockResolvedValueOnce(ctx);
+    const live = {
+      commands: [commandInfo('live-cmd')],
+      skills: ['live-skill'],
+      workflowMode: 'on' as const,
+    };
+    const h = createActionsHarness({ session });
+    h.replaceConnection({
+      status: 'connected',
+      sessionId: 's-1',
+      clientId: 'c-1',
+      ...live,
+    });
+    await Promise.all([h.actions.refreshCommands(), h.actions.getContext()]);
+    expect(h.getConnection()).toMatchObject({
+      ...live,
+      supportedCommands: cmd,
+    });
+  });
+
   it('does not apply late context to a replacement attachment', async () => {
     const source = createMockSession('session-a', 'client-a');
     const target = createMockSession('session-a', 'client-b');

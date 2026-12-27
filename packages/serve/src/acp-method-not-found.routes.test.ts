@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { reduceGoalControl } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
+import { SessionTranscriptSnapshotUnavailableError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 import {
   SessionConflictError,
@@ -59,7 +60,11 @@ afterEach(async () => {
 async function seedPersistedSession(
   wsDir: string,
   sid: string,
-  opts: { withActiveGoal?: boolean; archiveDuplicate?: boolean } = {},
+  opts: {
+    withActiveGoal?: boolean;
+    objective?: string;
+    archiveDuplicate?: boolean;
+  } = {},
 ) {
   const chatsDir = path.join(new Storage(wsDir).getProjectDir(), 'chats');
   await fs.mkdir(chatsDir, { recursive: true });
@@ -80,7 +85,7 @@ async function seedPersistedSession(
     const goalRecord = reduceGoalControl(null, {
       request: {
         action: 'create',
-        objective: 'Keep tests green',
+        objective: opts.objective ?? 'Keep tests green',
       },
       now: 1_750_000_000_000,
       nextGoalId: 'goal-1',
@@ -176,6 +181,7 @@ describe('ACP -32601 goal persistence alignment', () => {
         .set('Host', HOST);
       expect(single.status).toBe(200);
       expect(single.body.snapshot?.goal?.objective).toBe('Keep tests green');
+      expect(single.body.readOnly).toBe(true);
 
       const listing = await request(app).get('/goals').set('Host', HOST);
       expect(listing.status).toBe(200);
@@ -274,6 +280,127 @@ describe('ACP -32601 goal persistence alignment', () => {
       condition: 'Active persisted goal',
       readOnly: true,
     });
+  });
+
+  it('retries persisted goal read once on SessionTranscriptSnapshotUnavailableError and scopes qualified /workspaces/:ws/goals', async () => {
+    const app = express();
+    const activeRecord = reduceGoalControl(null, {
+      request: { action: 'create', objective: 'Retryable race goal' },
+      now: 1_750_000_000_000,
+      nextGoalId: 'goal-race',
+      cursor: { recordId: 'u1' },
+    })!;
+    let readCalls = 0;
+    registerGoalsRoutes(app, {
+      boundWorkspace: WS_BOUND,
+      bridge: {
+        listWorkspaceSessions: () => [
+          {
+            sessionId: 's-race',
+            workspaceCwd: WS_BOUND,
+            createdAt: '2026-06-01T12:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
+          },
+        ],
+        getSessionGoal: async () => {
+          throw wireMethodNotFound('qwen/control/session/goal/get');
+        },
+      },
+      readPersistedGoal: async (sessionId) => {
+        readCalls += 1;
+        if (readCalls === 1) {
+          throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+        }
+        return { v: 2, goal: activeRecord, activity: 'idle' };
+      },
+    });
+    const retryRes = await request(app).get('/goals');
+    expect(retryRes.status).toBe(200);
+    expect(readCalls).toBe(2);
+    expect(retryRes.body.droppedCount).toBe(0);
+    expect(retryRes.body.goals).toHaveLength(1);
+    expect(retryRes.body.goals[0]).toMatchObject({
+      sessionId: 's-race',
+      condition: 'Retryable race goal',
+      readOnly: true,
+    });
+
+    const primaryDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'serve-acp-qgoals-pri-')),
+    );
+    const secondaryDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'serve-acp-qgoals-sec-')),
+    );
+    const sidPrimary = '44444444-5555-6666-7777-888888888881';
+    const sidSecondary = '44444444-5555-6666-7777-888888888882';
+    try {
+      await seedPersistedSession(primaryDir, sidPrimary, {
+        withActiveGoal: true,
+        objective: 'Primary-only goal',
+      });
+      await seedPersistedSession(secondaryDir, sidSecondary, {
+        withActiveGoal: true,
+        objective: 'Secondary-only goal',
+      });
+      const primaryBridge = fakeBridge({
+        getSessionGoalImpl: async () => {
+          throw wireMethodNotFound('qwen/control/session/goal/get');
+        },
+      });
+      const secondaryBridge = fakeBridge({
+        getSessionGoalImpl: async () => {
+          throw wireMethodNotFound('qwen/control/session/goal/get');
+        },
+      });
+      secondaryBridge.listWorkspaceSessions = () => [
+        {
+          sessionId: sidSecondary,
+          workspaceCwd: secondaryDir,
+          createdAt: '2026-06-01T12:00:00.000Z',
+          clientCount: 1,
+          hasActivePrompt: false,
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: false,
+          pendingInteractionCount: 0,
+          hasTurnError: false,
+        },
+      ];
+      const serveApp = createServeApp(
+        { ...baseOpts, workspace: primaryDir },
+        undefined,
+        {
+          workspaceRegistry: createWorkspaceRegistry([
+            makeWorkspaceRuntimeForTest({
+              workspaceId: 'primary-ws',
+              workspaceCwd: primaryDir,
+              primary: true,
+              bridge: primaryBridge,
+            }),
+            makeWorkspaceRuntimeForTest({
+              workspaceId: 'secondary-ws',
+              workspaceCwd: secondaryDir,
+              primary: false,
+              bridge: secondaryBridge as unknown as AcpSessionBridge,
+            }),
+          ]),
+        },
+      );
+      const qRes = await request(serveApp)
+        .get('/workspaces/secondary-ws/goals')
+        .set('Host', HOST);
+      expect(qRes.status).toBe(200);
+      expect(qRes.body.droppedCount).toBe(0);
+      expect(qRes.body.goals).toHaveLength(1);
+      expect(qRes.body.goals[0]).toMatchObject({
+        sessionId: sidSecondary,
+        condition: 'Secondary-only goal',
+        readOnly: true,
+      });
+    } finally {
+      await fs.rm(primaryDir, { recursive: true, force: true });
+      await fs.rm(secondaryDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -702,6 +829,44 @@ describe('ACP -32601 secondary route and helper branches', () => {
         tools: [],
       });
 
+      const qMcp = await request(app)
+        .get('/workspaces/secondary-ws/mcp')
+        .set('Host', HOST);
+      expect(qMcp.status).toBe(200);
+      expect(qMcp.body).toMatchObject({
+        workspaceCwd: secondaryDir,
+        initialized: false,
+        servers: [],
+      });
+
+      const qMcpTools = await request(app)
+        .get('/workspaces/secondary-ws/mcp/srv/tools')
+        .set('Host', HOST);
+      expect(qMcpTools.status).toBe(200);
+      expect(qMcpTools.body).toMatchObject({
+        workspaceCwd: secondaryDir,
+        serverName: 'srv',
+        initialized: false,
+        runtimeEpoch: 4,
+        acpChannelLive: false,
+        tools: [],
+        errors: [{ kind: 'mcp_tools', status: 'not_started' }],
+      });
+
+      const qMcpResources = await request(app)
+        .get('/workspaces/secondary-ws/mcp/srv/resources')
+        .set('Host', HOST);
+      expect(qMcpResources.status).toBe(200);
+      expect(qMcpResources.body).toMatchObject({
+        workspaceCwd: secondaryDir,
+        serverName: 'srv',
+        initialized: false,
+        runtimeEpoch: 4,
+        acpChannelLive: false,
+        resources: [],
+        errors: [{ kind: 'mcp_resources', status: 'not_started' }],
+      });
+
       const skills = await request(app)
         .get('/workspaces/secondary-ws/runtime/skills')
         .set('Host', HOST);
@@ -775,6 +940,90 @@ describe('ACP -32601 secondary route and helper branches', () => {
           }),
         }),
       );
+
+      const secDir = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'serve-acp-sw-qsetting-')),
+      );
+      try {
+        const secBridge = fakeBridge();
+        const secPublished: unknown[] = [];
+        secBridge.publishWorkspaceEvent = (event) => {
+          secPublished.push(event);
+        };
+        secBridge.invokeWorkspaceCommand = async (method, ..._args) => {
+          throw wireMethodNotFound(method);
+        };
+        const qPersist = vi.fn(
+          async (
+            targetWs: string,
+            _scope: unknown,
+            _key: string,
+            value: unknown,
+          ) => {
+            await fs.mkdir(path.join(targetWs, '.qwen'), { recursive: true });
+            await fs.writeFile(
+              path.join(targetWs, '.qwen', 'settings.json'),
+              JSON.stringify({ experimental: { sessionWorkflow: value } }),
+            );
+          },
+        );
+        const qApp = createServeApp(
+          { ...baseOpts, workspace: wsDir },
+          undefined,
+          {
+            persistSetting: qPersist,
+            workspaceRegistry: createWorkspaceRegistry([
+              makeWorkspaceRuntimeForTest({
+                workspaceId: 'primary-ws',
+                workspaceCwd: wsDir,
+                primary: true,
+                bridge: fakeBridge(),
+              }),
+              makeWorkspaceRuntimeForTest({
+                workspaceId: 'secondary-ws',
+                workspaceCwd: secDir,
+                primary: false,
+                bridge: secBridge as unknown as AcpSessionBridge,
+              }),
+            ]),
+          },
+        );
+        const qRes = await request(qApp)
+          .post('/workspaces/secondary-ws/settings')
+          .set('Host', HOST)
+          .set('Origin', ORIGIN)
+          .send({
+            scope: 'workspace',
+            key: 'experimental.sessionWorkflow',
+            value: true,
+          });
+        expect(qRes.status).toBe(200);
+        expect(qRes.body).toMatchObject({
+          key: 'experimental.sessionWorkflow',
+          scope: 'workspace',
+          value: true,
+          requiresRestart: true,
+        });
+        expect(qPersist).toHaveBeenCalledWith(
+          secDir,
+          'Workspace',
+          'experimental.sessionWorkflow',
+          true,
+          expect.any(Function),
+        );
+        expect(secPublished).toContainEqual(
+          expect.objectContaining({
+            type: 'settings_changed',
+            data: expect.objectContaining({
+              key: 'experimental.sessionWorkflow',
+              value: true,
+              scope: 'workspace',
+            }),
+          }),
+        );
+      } finally {
+        await fs.rm(secDir, { recursive: true, force: true });
+      }
     } finally {
       await fs.rm(wsDir, { recursive: true, force: true });
     }

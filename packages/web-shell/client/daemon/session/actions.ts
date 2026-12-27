@@ -472,6 +472,7 @@ export function getConnectionAfterSessionClear(
     delete next.tokenCount;
     delete next.contextSummaryCount;
     delete next.goalState;
+    delete next.goalReadOnly;
     delete next.freshEmptySession;
     delete next.restoredArtifacts;
     delete next.restoredArtifactsSessionId;
@@ -3706,13 +3707,20 @@ export function createDaemonSessionActions({
           'Refresh commands timed out',
         );
         if (sessionRef.current === session) {
-          const { commands, skills } = mapSupportedCommands(status);
-          setConnection((current) => ({
-            ...current,
-            commands,
-            skills,
-            supportedCommands: status,
-          }));
+          if (status.unavailable) {
+            setConnection((current) => ({
+              ...current,
+              supportedCommands: status,
+            }));
+          } else {
+            const { commands, skills } = mapSupportedCommands(status);
+            setConnection((current) => ({
+              ...current,
+              commands,
+              skills,
+              supportedCommands: status,
+            }));
+          }
         }
       } catch (error) {
         throw dispatchActionError(
@@ -3752,6 +3760,12 @@ export function createDaemonSessionActions({
           }
           if (context.sessionId !== session.sessionId)
             return { ...current, workflowModeStatus: 'unknown' };
+          if (context.unavailable) {
+            return {
+              ...current,
+              context: current.context ?? context,
+            };
+          }
           const currentMode = getModeFromSessionContext(context);
           return {
             ...applyConfigOptions(current, context.state.configOptions ?? []),

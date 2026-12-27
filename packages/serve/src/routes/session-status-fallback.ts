@@ -39,6 +39,7 @@ export function sessionStatus(runtime: WorkspaceRuntime) {
           sessionId,
           workspaceCwd: runtime.workspaceCwd,
           state: { configOptions: [] },
+          unavailable: true,
         }),
       );
     },
@@ -107,7 +108,13 @@ export function sessionStatus(runtime: WorkspaceRuntime) {
     ): Promise<ServeSessionSupportedCommandsStatus> {
       return fallbackOnAcpMethodNotFound(
         () => runtime.bridge.getSessionSupportedCommandsStatus(sessionId),
-        () => ({ v: 1, sessionId, availableCommands: [], availableSkills: [] }),
+        () => ({
+          v: 1,
+          sessionId,
+          availableCommands: [],
+          availableSkills: [],
+          unavailable: true,
+        }),
       );
     },
     tasks(
@@ -228,11 +235,13 @@ export function sessionStatus(runtime: WorkspaceRuntime) {
                     }
                   : null,
               snapshot: persisted,
+              readOnly: true,
             };
           }
           return {
             active: null,
             snapshot: { v: 2, goal: null, activity: 'idle' },
+            readOnly: true,
           };
         },
       );

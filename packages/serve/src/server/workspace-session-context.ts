@@ -100,6 +100,7 @@ export async function readWorkspaceSessionContext(
         sessionId,
         workspaceCwd: runtime.workspaceCwd,
         state: { configOptions: [] },
+        unavailable: true,
       };
     }
   }

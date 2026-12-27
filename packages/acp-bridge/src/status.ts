@@ -606,6 +606,8 @@ export interface ServeSessionContextStatus {
     configOptions?: unknown[] | null;
     [key: string]: unknown;
   };
+  /** True when the live ACP engine does not implement this status method (`-32601`). */
+  unavailable?: true;
 }
 
 /** Local category estimates are independent of the reported totalTokens. */
@@ -694,6 +696,8 @@ export interface ServeSessionSupportedCommandsStatus {
   sessionId: string;
   availableCommands: AvailableCommand[];
   availableSkills: string[];
+  /** True when the live ACP engine does not implement this status method (`-32601`). */
+  unavailable?: true;
   /** Whether Workflow is available for this session. */
   workflowsEnabled?: boolean;
   workflowToolFeatures?: {

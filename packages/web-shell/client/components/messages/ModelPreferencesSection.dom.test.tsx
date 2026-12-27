@@ -354,7 +354,7 @@ describe('WorkspaceModelDefaultsBridge', () => {
 
     input(editor, '170000');
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      'This change requires a restart to take effect.',
+      '1 modified · This change requires a restart to take effect.',
     );
   });
 

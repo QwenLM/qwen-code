@@ -466,6 +466,7 @@ describe('HTTP routes on ACP -32601', () => {
     expect(ctx.body).toMatchObject({
       sessionId,
       state: { configOptions: [] },
+      unavailable: true,
     });
 
     const usage = await get(`/session/${sessionId}/context-usage`);
@@ -489,6 +490,7 @@ describe('HTTP routes on ACP -32601', () => {
       sessionId,
       availableCommands: [],
       availableSkills: [],
+      unavailable: true,
     });
 
     const tasks = await get(`/session/${sessionId}/tasks`);
@@ -547,6 +549,7 @@ describe('HTTP routes on ACP -32601', () => {
     expect(goal.status).toBe(200);
     expect(goal.body).toEqual({
       snapshot: { v: 2, goal: null, activity: 'idle' },
+      readOnly: true,
     });
 
     const goals = await get('/goals');

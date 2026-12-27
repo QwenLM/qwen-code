@@ -4109,7 +4109,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 sessionRecoveryGenerationRef.current.get(activeSession) ===
                   recoveryGeneration;
               const nextContext =
-                configSnapshotCurrent && context
+                configSnapshotCurrent && context && !context.unavailable
                   ? context
                   : (current.context ??
                     (context?.recovery
@@ -4128,13 +4128,18 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               return {
                 ...current,
                 // Empty snapshots are authoritative too, unless a newer
-                // command list has already arrived on the stream.
+                // command list has already arrived on the stream or the engine
+                // marked the status method unavailable (`-32601`).
                 commands:
-                  commandsCurrent && supportedCommands !== undefined
+                  commandsCurrent &&
+                  supportedCommands !== undefined &&
+                  !supportedCommands.unavailable
                     ? commands
                     : current.commands,
                 skills:
-                  commandsCurrent && supportedCommands !== undefined
+                  commandsCurrent &&
+                  supportedCommands !== undefined &&
+                  !supportedCommands.unavailable
                     ? skills
                     : current.skills,
                 models:
@@ -4154,7 +4159,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   modeCurrent && currentMode !== undefined
                     ? getPlanExecutionMode(context)
                     : current.planExecutionMode,
-                ...(configSnapshotCurrent && context !== undefined
+                ...(configSnapshotCurrent &&
+                context !== undefined &&
+                !context.unavailable
                   ? isFreshEmptySession
                     ? mapWorkflowMode(context.state.configOptions ?? [])
                     : {
@@ -4163,7 +4170,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       }
                   : {}),
                 reasoning:
-                  modelCurrent && context !== undefined
+                  modelCurrent && context !== undefined && !context.unavailable
                     ? mapSessionContextReasoning(context)
                     : current.reasoning,
                 contextSummaryCount:

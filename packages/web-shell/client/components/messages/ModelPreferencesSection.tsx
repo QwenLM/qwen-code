@@ -336,7 +336,13 @@ export function useModelDefaults(
         ) : (
           <span role="status">
             {status?.restartRequired
-              ? t('settings.requiresRestart')
+              ? [
+                  changes.length &&
+                    t('settings.models.modified', { count: changes.length }),
+                  t('settings.requiresRestart'),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
               : status?.saved
                 ? t('settings.models.saved')
                 : [
