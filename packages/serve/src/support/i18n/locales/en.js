@@ -8,6 +8,24 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'Reads outside the workspace require manual approval in AUTO mode.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'Writes outside the workspace require manual approval in AUTO mode.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'Commands outside the workspace require manual approval in AUTO mode.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'Rewriting a commit requires manual approval in AUTO mode.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Auto mode previously blocked this exact action. Review it manually.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'Auto mode reached its session denial limit{{detail}}. Review it manually.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'Auto mode could not classify consecutive actions. Review this action manually.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.",
   'Media upload failed. No video generation request was sent.':
     'Media upload failed. No video generation request was sent.',
   'Video submission timed out.': 'Video submission timed out.',
