@@ -33,6 +33,32 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
+    @Test
+    void listIdentityRejectsSessionScopedAndNonLocalWorkspaces() {
+        var github = Map.<String, Object>of("protocolVersion", 1, "operation", "listIdentity");
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            assertThatThrownBy(() -> files.github("tenant", "actor", session("session"), github))
+                    .isInstanceOfSatisfying(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+
+            var remote = properties.getRuntimeBroker().getSsh();
+            remote.setEnabled(true);
+            remote.setNodes(List.of(new SshRuntimeSettings.Node("mac", "Mac", "mac", "/node", "/qwen.js", "/state",
+                    List.of("/work"), 33222, "0.25.1", List.of(new SshRuntimeSettings.Access("tenant", "actor")))));
+            registry.configureSsh(properties);
+            jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL', registration_json = ?", "{\"nodeId\":\"mac\"}");
+            try {
+                assertThatThrownBy(() -> files.github("tenant", "actor",
+                        new WorkspaceFileStore.Locator(null, workspace, "."), github))
+                        .isInstanceOfSatisfying(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException.class,
+                                error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+            } finally {
+                remote.setEnabled(false);
+            }
+            process.verifyNoInteractions();
+        }
+    }
+
     private WorkspaceFileStore.Locator session(String id) {
         var binding = files.scope("tenant", "actor", workspace, ".").binding();
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"

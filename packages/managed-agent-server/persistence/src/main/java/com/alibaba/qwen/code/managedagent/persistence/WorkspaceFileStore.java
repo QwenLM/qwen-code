@@ -362,6 +362,9 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     public Map<String, Object> github(String tenant, String actor, Locator locator, Map<String, Object> github) {
         boolean allowWorkspaceReader = locator.sessionId() == null;
         Scope before = readScope(tenant, actor, locator, allowWorkspaceReader);
+        if ("listIdentity".equals(github.get("operation")) && (!allowWorkspaceReader || !"LOCAL".equals(before.kind()))) {
+            throw LocalWorkspaceFiles.unsupported();
+        }
         if (!githubReads.tryAcquire()) {
             throw new ManagedAgentException(503, "workspace_files_busy", "GitHub access is busy; try again.");
         }

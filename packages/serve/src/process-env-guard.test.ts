@@ -485,6 +485,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/managed-workspace-github-identity.ts',
+    {
+      reason:
+        'The one-shot identity worker uses PATH to find Git and HOME to apply the same global url.*.insteadOf rules as workspace-token list requests.',
+      accesses: { 'key:HOME': 1, 'key:PATH': 1 },
+    },
+  ],
+  [
     'packages/serve/src/managed-workspace-github.ts',
     {
       reason:

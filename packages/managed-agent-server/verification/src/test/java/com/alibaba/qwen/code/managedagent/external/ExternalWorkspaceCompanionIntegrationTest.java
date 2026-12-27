@@ -236,7 +236,7 @@ class ExternalWorkspaceCompanionIntegrationTest {
                 "session", null, Boolean.TRUE))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        // Decode rejects unknown keys or wrong types.
+        // Decode rejects wrong types on known keys.
         assertThatThrownBy(() -> ExternalStorageRegistry.decodeRegistration(
                 "{\"identity\":{\"providerId\":\"worker-gateway\",\"physicalKey\":\"pk1\","
                         + "\"registrationRevision\":1},"
