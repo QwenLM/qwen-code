@@ -56,7 +56,6 @@ import {
   createWorktreeSessionMarker,
   createWorktreeSessionMarkerExclusive,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import { isLazyWorktreeSupportedPlatform } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import {
   SessionIdCaseConflictError,
   SessionStorageEntryError,
@@ -3099,24 +3098,12 @@ export function registerSessionRoutes(
         // Standby worktrees only serve the default detached-at-HEAD flow:
         // an explicit baseRef must not carry dirty state, and an explicit
         // branch name cannot come from the pool's slug-derived branch.
-        const lazyRefusal =
-          wtReq['lazy'] !== true
-            ? undefined
-            : Object.keys(wtReq).length !== 1
-              ? 'skipped:sole-property'
-              : !runtime.trusted
-                ? 'skipped:untrusted'
-                : !worktreeRootParsed.isDefault
-                  ? 'skipped:root'
-                  : source.sourceType !== 'default' ||
-                      source.sourceId !== undefined
-                    ? 'skipped:source'
-                    : runtime.routeFileSystemFactory.sshWorkspace
-                      ? 'skipped:ssh'
-                      : !isLazyWorktreeSupportedPlatform()
-                        ? 'skipped:platform'
-                        : undefined;
-        const lazy = wtReq['lazy'] === true && lazyRefusal === undefined;
+        const { lazy, refusal: lazyRefusal } = wtInit.resolveLazyRequest(
+          wtReq,
+          runtime,
+          worktreeRootParsed.isDefault,
+          source,
+        );
         const canUseStandby =
           !lazy &&
           worktreeStandbyPools !== undefined &&

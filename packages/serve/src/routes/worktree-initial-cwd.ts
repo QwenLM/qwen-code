@@ -14,6 +14,7 @@ import type {
   BridgeSpawnRequest,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { isLazyWorktreeSupportedPlatform } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
@@ -100,6 +101,36 @@ export async function resolveWorktreeCreateAllowedRoots(
     );
   }
   return allowedRoots;
+}
+
+export function resolveLazyRequest(
+  wtReq: Record<string, unknown>,
+  runtime: {
+    trusted: boolean;
+    routeFileSystemFactory: { sshWorkspace?: unknown };
+  },
+  rootIsDefault: boolean,
+  source: { sourceType?: string; sourceId?: string },
+): { lazy: boolean; refusal?: string } {
+  if (wtReq['lazy'] !== true) return { lazy: false };
+  const refusal =
+    Object.keys(wtReq).length !== 1
+      ? 'skipped:sole-property'
+      : !runtime.trusted
+        ? 'skipped:untrusted'
+        : !rootIsDefault
+          ? 'skipped:root'
+          : source.sourceType !== 'default' || source.sourceId !== undefined
+            ? 'skipped:source'
+            : runtime.routeFileSystemFactory.sshWorkspace
+              ? 'skipped:ssh'
+              : !isLazyWorktreeSupportedPlatform()
+                ? 'skipped:platform'
+                : undefined;
+  return {
+    lazy: refusal === undefined,
+    ...(refusal === undefined ? {} : { refusal }),
+  };
 }
 
 export function readWorktreeCheckoutDecision(
