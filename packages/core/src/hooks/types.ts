@@ -3,6 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import type { HookErrorType } from './hook-errors.js';
 import type { ChildProcess } from 'child_process';
 import type { Part, PartListUnion } from '@google/genai';
 import type { ToolArtifact } from '../tools/tools.js';
@@ -10,6 +11,8 @@ import type { TaskStatus } from '../agents/tasks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isCommandHookArgs } from '../utils/exec-hook-config.js';
 import { isHookIfRule } from './hook-if-rule.js';
+
+export type { HookErrorType } from './hook-errors.js';
 
 export {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
@@ -1601,6 +1604,7 @@ export function detectTodoChanges(
  * Hook execution result
  */
 export interface HookExecutionResult {
+  errorType?: HookErrorType;
   processReceipt?: {
     readonly ownerId: string;
     readonly scope: 'process_tree' | 'process_group';

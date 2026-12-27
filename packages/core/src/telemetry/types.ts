@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { HookErrorType } from '../hooks/hook-errors.js';
+import type { HookLifecycleOutcome } from './hook-lifecycle-contract.js';
 import {
   getToolOutputProvenance,
   measureToolOutput,
@@ -1261,6 +1263,8 @@ export class HookCallEvent implements BaseTelemetryEvent {
   duration_ms: number;
   success: boolean;
   error?: string;
+  outcome?: HookLifecycleOutcome;
+  error_type?: HookErrorType;
 
   constructor(
     hookEventName: string,
@@ -1274,6 +1278,8 @@ export class HookCallEvent implements BaseTelemetryEvent {
     stdout?: string,
     stderr?: string,
     error?: string,
+    outcome?: HookLifecycleOutcome,
+    errorType?: HookErrorType,
   ) {
     this['event.name'] = 'hook_call';
     this['event.timestamp'] = new Date().toISOString();
@@ -1288,6 +1294,8 @@ export class HookCallEvent implements BaseTelemetryEvent {
     this.duration_ms = durationMs;
     this.success = success;
     this.error = error;
+    this.outcome = outcome;
+    this.error_type = errorType;
   }
 }
 

@@ -143,6 +143,7 @@ describe('PromptHookRunner', () => {
 
       expect(result.success).toBe(true);
       expect(result.outcome).toBe('success');
+      expect(result.errorType).toBeUndefined();
       expect(result.output?.decision).toBe('allow');
       expect(mockGenerateContent).toHaveBeenCalled();
     });
@@ -154,6 +155,7 @@ describe('PromptHookRunner', () => {
 
       expect(result.success).toBe(false);
       expect(result.outcome).toBe('blocking');
+      expect(result.errorType).toBeUndefined();
       expect(result.output?.decision).toBe('block');
       expect(result.output?.reason).toBe('Security violation');
     });
@@ -244,13 +246,28 @@ describe('PromptHookRunner', () => {
       expect(result.output?.decision).toBe('allow');
     });
 
-    it('should handle invalid JSON response (fail-open)', async () => {
-      const result = await runWith('This is not JSON');
-
-      // Fail-open: invalid response defaults to allow
-      expect(result.success).toBe(true);
-      expect(result.output?.decision).toBe('allow');
+    it('attributes input serialization failure to execution', async () => {
+      const input = createMockInput();
+      Object.assign(input, { cycle: input });
+      expect(await run({}, input)).toMatchObject({
+        success: false,
+        errorType: 'execution_error',
+      });
+      expect(mockGenerateContent).not.toHaveBeenCalled();
     });
+
+    it.each(['This is not JSON', '{"ok":"no"}'])(
+      'fails open on invalid response %s',
+      async (text) => {
+        const result = await runWith(text);
+        expect(result.outcome).toBe('success');
+        expect(result.errorType).toBeUndefined();
+
+        // Fail-open: invalid response defaults to allow
+        expect(result.success).toBe(true);
+        expect(result.output?.decision).toBe('allow');
+      },
+    );
 
     it('should handle empty response', async () => {
       const result = await runWith('');
@@ -258,6 +275,7 @@ describe('PromptHookRunner', () => {
       // Empty response is treated as non-blocking error
       expect(result.success).toBe(false);
       expect(result.outcome).toBe('non_blocking_error');
+      expect(result.errorType).toBe('invalid_response');
       expect(result.output?.continue).toBe(true);
     });
 
@@ -273,10 +291,20 @@ describe('PromptHookRunner', () => {
 
       expect(result.success).toBe(false);
       expect(result.outcome).toBe('non_blocking_error');
+      expect(result.errorType).toBe('invalid_response');
       expect(result.output?.continue).toBe(true);
       expect(result.error?.message).toContain(
         'Response truncated due to token limit',
       );
+    });
+
+    it('attributes override resolution failure to the model', async () => {
+      mockResolveForModel.mockRejectedValueOnce(
+        new Error('Empty response from LLM'),
+      );
+      const result = await run({ model: 'override' });
+      expect(result.errorType).toBe('model_error');
+      expect(mockGenerateContent).not.toHaveBeenCalled();
     });
 
     it('should handle ContentGenerator not available', async () => {
@@ -290,6 +318,7 @@ describe('PromptHookRunner', () => {
 
       expect(result.success).toBe(false);
       expect(result.outcome).toBe('non_blocking_error');
+      expect(result.errorType).toBe('model_error');
       expect(result.error?.message).toContain('ContentGenerator not available');
     });
 
@@ -306,6 +335,7 @@ describe('PromptHookRunner', () => {
 
       expect(result.success).toBe(false);
       expect(result.outcome).toBe('timeout');
+      expect(result.errorType).toBe('timeout');
     });
 
     it('should time out while resolving an override model', async () => {
@@ -341,6 +371,7 @@ describe('PromptHookRunner', () => {
 
       expect(result.success).toBe(false);
       expect(result.outcome).toBe('cancelled');
+      expect(result.errorType).toBe('cancelled');
       expect(mockGenerateContent).not.toHaveBeenCalled();
     });
 
@@ -368,6 +399,7 @@ describe('PromptHookRunner', () => {
       // LLM errors are non-blocking (fail-open)
       expect(result.success).toBe(false);
       expect(result.outcome).toBe('non_blocking_error');
+      expect(result.errorType).toBe('model_error');
       expect(result.output?.continue).toBe(true);
     });
 
@@ -514,6 +546,7 @@ describe('PromptHookRunner', () => {
       const result = await execution;
 
       expect(result.outcome).toBe('cancelled');
+      expect(result.errorType).toBe('cancelled');
       expect(result.success).toBe(false);
     });
 
@@ -525,6 +558,7 @@ describe('PromptHookRunner', () => {
       const result = await run({}, {}, new AbortController().signal);
 
       expect(result.outcome).toBe('non_blocking_error');
+      expect(result.errorType).toBe('model_error');
     });
 
     it('reports a provider error that mentions a timeout as a failure, not a timeout', async () => {
@@ -533,6 +567,7 @@ describe('PromptHookRunner', () => {
       const result = await run();
 
       expect(result.outcome).toBe('non_blocking_error');
+      expect(result.errorType).toBe('model_error');
     });
   });
 

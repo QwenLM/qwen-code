@@ -73,7 +73,7 @@ import {
   type DebugLogger,
 } from '../../utils/debugLogger.js';
 import { safeJsonStringify } from '../../utils/safeJsonStringify.js';
-import { sanitizeHookName } from '../sanitize.js';
+import { resolveHookCallAttribution, sanitizeHookName } from '../sanitize.js';
 import { InstallationManager } from '../../config/installationManager.js';
 import { FixedDeque } from 'mnemonist';
 import { AuthType } from '../../core/contentGenerator.js';
@@ -1226,6 +1226,13 @@ export class QwenLogger {
       duration_ms: event.duration_ms,
       success: event.success ? 1 : 0,
       exit_code: event.exit_code,
+      ...(event.hook_type !== 'command'
+        ? resolveHookCallAttribution({
+            outcome: event.outcome,
+            errorType: event.error_type,
+            success: event.success,
+          })
+        : {}),
     };
 
     const rumEvent = this.createActionEvent(

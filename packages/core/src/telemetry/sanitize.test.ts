@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { sanitizeHookName } from './sanitize.js';
+import { resolveHookCallAttribution, sanitizeHookName } from './sanitize.js';
 
 describe('sanitizeHookName', () => {
   it('should return "unknown-command" for empty string', () => {
@@ -66,5 +66,81 @@ describe('sanitizeHookName', () => {
   it('should return "unknown-command" for malformed paths', () => {
     expect(sanitizeHookName('/')).toBe('unknown-command');
     expect(sanitizeHookName('\\')).toBe('unknown-command');
+  });
+});
+
+describe('resolveHookCallAttribution', () => {
+  it.each([
+    'url_validation',
+    'resolved_host_blocked',
+    'http_status',
+    'invalid_response',
+    'transport_error',
+    'timeout',
+    'cancelled',
+    'model_error',
+    'callback_error',
+    'execution_error',
+    'unknown',
+  ])('retains explicit %s ahead of fallback', (errorType) => {
+    expect(
+      resolveHookCallAttribution({
+        success: true,
+        outcome: 'timeout',
+        errorType,
+      }),
+    ).toStrictEqual({ outcome: 'timeout', error_type: errorType });
+  });
+
+  it.each([
+    [
+      { success: true, outcome: 'timeout', errorType: null },
+      { outcome: 'timeout', error_type: 'unknown' },
+    ],
+    [
+      { success: true, outcome: 'timeout' },
+      { outcome: 'timeout', error_type: 'timeout' },
+    ],
+    [
+      { success: true, outcome: 'cancelled' },
+      { outcome: 'cancelled', error_type: 'cancelled' },
+    ],
+    [
+      { success: true, outcome: 'error' },
+      { outcome: 'error', error_type: 'unknown' },
+    ],
+    [{ success: true, outcome: 'secret' }, {}],
+    [{ success: true, errorType: 'secret' }, { error_type: 'unknown' }],
+    [{ success: false }, { error_type: 'unknown' }],
+    [{ success: true }, {}],
+    [{ success: false, outcome: 'blocked' }, { outcome: 'blocked' }],
+    [{ success: false, outcome: 'success' }, { outcome: 'success' }],
+    [
+      { success: false, outcome: 'non_blocking_error' },
+      { error_type: 'unknown' },
+    ],
+    [
+      { success: true, outcome: ['error'], errorType: ['timeout'] },
+      { error_type: 'unknown' },
+    ],
+  ] as const)('resolves %j', (input, expected) => {
+    expect(resolveHookCallAttribution(input)).toStrictEqual(expected);
+  });
+
+  it('reads each untrusted value only once', () => {
+    let outcomes = 0;
+    let errors = 0;
+    expect(
+      resolveHookCallAttribution({
+        success: true,
+        get outcome() {
+          return ++outcomes === 1 ? 'error' : 'secret';
+        },
+        get errorType() {
+          return ++errors === 1 ? 'http_status' : 'secret';
+        },
+      }),
+    ).toStrictEqual({ outcome: 'error', error_type: 'http_status' });
+    expect([outcomes, errors]).toEqual([1, 1]);
   });
 });

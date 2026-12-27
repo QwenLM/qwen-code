@@ -48,6 +48,7 @@ export class FunctionHookRunner {
         eventName,
         success: false,
         outcome: 'cancelled',
+        errorType: 'cancelled',
         error: new Error(
           `Function hook execution cancelled (aborted): ${hookId}`,
         ),
@@ -120,6 +121,8 @@ export class FunctionHookRunner {
         hookConfig,
         eventName,
         success: false,
+        errorType:
+          outcome === 'non_blocking_error' ? 'callback_error' : outcome,
         outcome,
         error: displayError,
         duration,

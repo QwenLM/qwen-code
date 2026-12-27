@@ -30,6 +30,33 @@ const failed = (
 });
 
 describe('blockOnFailure', () => {
+  it.each([
+    ['timeout', 'timeout'],
+    ['non_blocking_error', 'http_status'],
+  ] as const)(
+    'preserves %s attribution when blocking',
+    (outcome, errorType) => {
+      const result = blockOnFailure(
+        failed({
+          hookConfig: {
+            type: HookType.Http,
+            url: 'https://example.com',
+            onFailure: 'block',
+          },
+          success: true,
+          exitCode: undefined,
+          outcome,
+          errorType,
+        }),
+      );
+      expect(result).toMatchObject({
+        success: false,
+        outcome: 'blocking',
+        errorType,
+      });
+    },
+  );
+
   it('turns a failure into the exit code 2 block of its event', () => {
     const result = blockOnFailure(failed());
 

@@ -22,6 +22,8 @@ import type { Config } from '../config/config.js';
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import type { Content, GenerateContentResponse } from '@google/genai';
 
+class PromptHookInvalidResponseError extends Error {}
+
 const debugLogger = createDebugLogger('PROMPT_HOOK_RUNNER');
 
 /**
@@ -83,6 +85,7 @@ export class PromptHookRunner {
         eventName,
         success: false,
         outcome: 'cancelled',
+        errorType: 'cancelled',
         error: new Error(
           `Prompt hook execution cancelled (aborted): ${hookName}`,
         ),
@@ -93,6 +96,7 @@ export class PromptHookRunner {
     const timeoutMs =
       (hookConfig.timeout ?? DEFAULT_PROMPT_HOOK_TIMEOUT_SECONDS) * 1000;
 
+    let errorType: 'execution_error' | 'model_error' = 'execution_error';
     try {
       debugLogger.debug(`Executing prompt hook: ${hookName}`);
 
@@ -106,6 +110,7 @@ export class PromptHookRunner {
       );
       debugLogger.debug(`Prompt hook full prompt:\n${processedPrompt}`);
 
+      errorType = 'model_error';
       // Get model to use (user's current model)
       const model = hookConfig.model ?? this.getModel();
       debugLogger.debug(`Prompt hook using model: ${model}`);
@@ -118,6 +123,7 @@ export class PromptHookRunner {
         signal,
       );
 
+      errorType = 'execution_error';
       const duration = Date.now() - startTime;
       debugLogger.debug(
         `Prompt hook ${hookName} completed in ${duration}ms with result: ${result.ok}`,
@@ -144,6 +150,7 @@ export class PromptHookRunner {
           eventName,
           success: false,
           outcome: 'timeout',
+          errorType: 'timeout',
           error,
           duration,
         };
@@ -155,6 +162,7 @@ export class PromptHookRunner {
           eventName,
           success: false,
           outcome: 'cancelled',
+          errorType: 'cancelled',
           error: error instanceof Error ? error : new Error(errorMessage),
           duration,
         };
@@ -170,6 +178,10 @@ export class PromptHookRunner {
         eventName,
         success: false,
         outcome: 'non_blocking_error',
+        errorType:
+          error instanceof PromptHookInvalidResponseError
+            ? 'invalid_response'
+            : errorType,
         error: error instanceof Error ? error : new Error(errorMessage),
         duration,
         output: { continue: true }, // Non-blocking, allow continuation
@@ -344,7 +356,9 @@ export class PromptHookRunner {
         debugLogger.warn(
           'LLM response truncated at maxOutputTokens — treating as unreliable',
         );
-        throw new Error('Response truncated due to token limit');
+        throw new PromptHookInvalidResponseError(
+          'Response truncated due to token limit',
+        );
       }
 
       // Extract text from response
@@ -357,7 +371,7 @@ export class PromptHookRunner {
         .trim();
 
       if (!text) {
-        throw new Error('Empty response from LLM');
+        throw new PromptHookInvalidResponseError('Empty response from LLM');
       }
 
       // Parse response

@@ -4,6 +4,44 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isHookErrorType, type HookErrorType } from '../hooks/hook-errors.js';
+import type { HookLifecycleOutcome } from './hook-lifecycle-contract.js';
+
+const hookCallOutcomes: ReadonlySet<string> = new Set<HookLifecycleOutcome>([
+  'success',
+  'blocked',
+  'error',
+  'timeout',
+  'cancelled',
+]);
+
+export function isHookCallOutcome(
+  value: unknown,
+): value is HookLifecycleOutcome {
+  return typeof value === 'string' && hookCallOutcomes.has(value);
+}
+
+export function resolveHookCallAttribution(input: {
+  outcome?: unknown;
+  errorType?: unknown;
+  success: boolean;
+}): { outcome?: HookLifecycleOutcome; error_type?: HookErrorType } {
+  const { outcome: rawOutcome, errorType: rawErrorType } = input;
+  const outcome = isHookCallOutcome(rawOutcome) ? rawOutcome : undefined;
+  let errorType: HookErrorType | undefined;
+  if (rawErrorType !== undefined) {
+    errorType = isHookErrorType(rawErrorType) ? rawErrorType : 'unknown';
+  } else if (outcome === 'timeout' || outcome === 'cancelled') {
+    errorType = outcome;
+  } else if (outcome === 'error' || (outcome === undefined && !input.success)) {
+    errorType = 'unknown';
+  }
+  return {
+    ...(outcome !== undefined ? { outcome } : {}),
+    ...(errorType !== undefined ? { error_type: errorType } : {}),
+  };
+}
+
 /**
  * Sanitize hook name to remove potentially sensitive information.
  * Extracts the base command name without arguments or full paths.

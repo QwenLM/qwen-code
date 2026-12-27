@@ -162,6 +162,7 @@ export class HttpHookRunner {
         eventName,
         success: false,
         outcome: 'cancelled',
+        errorType: 'cancelled',
         error: new Error(`HTTP hook execution cancelled (aborted): ${hookId}`),
         duration: 0,
       };
@@ -200,6 +201,7 @@ export class HttpHookRunner {
           eventName,
           success: false,
           outcome: 'non_blocking_error',
+          errorType: 'url_validation',
           error: new Error(`URL validation failed: ${validation.reason}`),
           duration: Date.now() - startTime,
         };
@@ -218,6 +220,7 @@ export class HttpHookRunner {
           eventName,
           success: true,
           outcome: 'cancelled',
+          errorType: 'cancelled',
           error: new HookAbortError('HTTP hook execution aborted'),
           output: { continue: true },
           duration: Date.now() - startTime,
@@ -229,6 +232,7 @@ export class HttpHookRunner {
           eventName,
           success: false,
           outcome: 'non_blocking_error',
+          errorType: 'resolved_host_blocked',
           error: new Error(hostValidation.error),
           duration: Date.now() - startTime,
         };
@@ -291,6 +295,7 @@ export class HttpHookRunner {
             eventName,
             success: true,
             outcome: 'non_blocking_error',
+            errorType: 'http_status',
             error: new Error(`HTTP hook returned ${response.status}`),
             output: { continue: true },
             duration: Date.now() - startTime,
@@ -310,6 +315,7 @@ export class HttpHookRunner {
             eventName,
             success: true,
             outcome: 'non_blocking_error',
+            errorType: 'invalid_response',
             error: new Error('HTTP hook response is not valid JSON'),
             output: { continue: true },
             duration,
@@ -352,6 +358,7 @@ export class HttpHookRunner {
             eventName,
             success: true,
             outcome: cancelled ? 'cancelled' : 'timeout',
+            errorType: cancelled ? 'cancelled' : 'timeout',
             error: cancelled
               ? new HookAbortError('HTTP hook execution aborted')
               : new HookTimeoutError(`HTTP hook timed out after ${timeout}ms`),
@@ -369,6 +376,7 @@ export class HttpHookRunner {
           eventName,
           success: true,
           outcome: 'non_blocking_error',
+          errorType: 'transport_error',
           error:
             fetchError instanceof Error
               ? fetchError
@@ -391,6 +399,7 @@ export class HttpHookRunner {
         eventName,
         success: false,
         outcome: 'non_blocking_error',
+        errorType: 'execution_error',
         error: error instanceof Error ? error : new Error(errorMessage),
         duration,
       };
