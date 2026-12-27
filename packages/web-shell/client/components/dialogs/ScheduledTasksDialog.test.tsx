@@ -767,13 +767,11 @@ describe('ScheduledTasksDialog editing', () => {
       expect(action?.querySelector('svg')).not.toBeNull();
       expect(action?.textContent?.trim()).toBe('');
     }
-    expect(
-      document
-        .querySelector(
-          '[title="Each run gets a clean context and its own conversation."]',
-        )
-        ?.querySelector('svg'),
-    ).not.toBeNull();
+    const sessionMode = document.querySelector(
+      '[title="Each run gets a clean context and its own conversation."]',
+    );
+    expect(sessionMode).not.toBeNull();
+    expect(sessionMode?.querySelector('svg')).not.toBeNull();
   });
   it('keeps the prompt placeholder outside the editable textbox', async () => {
     await mount([]);

@@ -2582,6 +2582,7 @@ export function ScheduledTasksDialog({
                   .join('; ')}`
               : undefined;
           const busy = busyId === taskKey(task);
+          const taskRuns = task.runs ?? [];
           return (
             <div
               key={taskKey(task)}
@@ -2828,14 +2829,14 @@ export function ScheduledTasksDialog({
                       }
                       title={t('scheduledTasks.viewHistoryHint')}
                     >
-                      {task.runs.length > 0
+                      {taskRuns.length > 0
                         ? t('scheduledTasks.viewHistory', {
-                            count: task.runs.length,
+                            count: taskRuns.length,
                           })
                         : t('scheduledTasks.viewHistoryEmpty')}
                     </button>
                   )}
-                {task.runs.length > 0 && (
+                {taskRuns.length > 0 && (
                   <button
                     type="button"
                     className={styles.runsToggle}
@@ -2847,18 +2848,18 @@ export function ScheduledTasksDialog({
                     }
                   >
                     {t('scheduledTasks.runHistory', {
-                      count: task.runs.length,
+                      count: taskRuns.length,
                     })}
                   </button>
                 )}
               </div>
 
-              {expandedRunsId === taskKey(task) && task.runs.length > 0 && (
+              {expandedRunsId === taskKey(task) && taskRuns.length > 0 && (
                 <ul className={styles.runsList}>
-                  {task.runs
+                  {taskRuns
                     .map((run, index) => ({ run, index }))
                     .sort((a, b) => b.run.at - a.run.at || b.index - a.index)
-                    .map(({ run, index }) => {
+                    .map(({ run, index }, position) => {
                       const descriptionId = `scheduled-run-${taskKey(task)}-${index}`;
                       const when = safeLocaleString(run.at);
                       return (
@@ -2883,7 +2884,7 @@ export function ScheduledTasksDialog({
                                 )
                               }
                               title={t('scheduledTasks.openRunSession')}
-                              aria-label={`${t('scheduledTasks.openRunSession')}: ${when}`}
+                              aria-label={`${t('scheduledTasks.openRunSession')}: ${when} (#${position + 1})`}
                               aria-describedby={descriptionId}
                             >
                               {t('scheduledTasks.openRunSession')}

@@ -309,10 +309,10 @@ export const RU_PART3: Record<
   'scheduledTasks.more': 'Другие действия с задачей',
   'scheduledTasks.triggered': 'Задача сработала',
   'scheduledTasks.noTrigger': 'Нет записей о срабатывании',
-  'scheduledTasks.dispatchFailed': 'Ошибка отправки · нет сеанса',
-  'scheduledTasks.fallback': 'Переход к сеансу задачи',
+  'scheduledTasks.dispatchFailed': 'Ошибка отправки · нет сессии',
+  'scheduledTasks.fallback': 'Переход к сессии задачи',
   'scheduledTasks.quiet': 'Тишина гейта · запрос не отправлен',
-  'scheduledTasks.delivered': 'Проверка: запрос доставлен',
+  'scheduledTasks.delivered': 'Гейт доставил запрос',
   'scheduledTasks.runDiag.withheld':
     'Пропущено. Проверьте предварительные условия.',
   'scheduledTasks.runDiag.gateFailed':

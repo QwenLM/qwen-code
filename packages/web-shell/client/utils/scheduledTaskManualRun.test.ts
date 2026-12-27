@@ -701,6 +701,65 @@ describe('runScheduledTaskManually owner matching', () => {
     expect(onRunPrompt).not.toHaveBeenCalled();
   });
 
+  it('does not run refusal callbacks after the caller is gone during owner selection', async () => {
+    const task = makeTask({ recurring: false });
+    let directCurrent = true;
+    const actions = {
+      listScheduledTasks: vi.fn().mockResolvedValue([task]),
+      runScheduledTask: vi.fn().mockResolvedValue(task),
+      assertScheduledTaskOwnerSelection: vi.fn(async () => {
+        directCurrent = false;
+      }),
+    };
+    const onOverloadRefused = vi.fn();
+    const onError = vi.fn();
+    const onRunPrompt = vi.fn();
+
+    await runScheduledTaskManually(task, actions, onRunPrompt, (key) => key, {
+      reload: vi.fn(),
+      onError,
+      isCurrent: () => true,
+      isDirectDispatchCurrent: () => directCurrent,
+      shouldRefuseManualRun: () => true,
+      onOverloadRefused,
+      isStale: () => false,
+    });
+
+    expect(onOverloadRefused).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(actions.runScheduledTask).not.toHaveBeenCalled();
+    expect(onRunPrompt).not.toHaveBeenCalled();
+  });
+
+  it('reports a consumed one-shot instead of resuming its prompt when unmounted during reload', async () => {
+    const task = makeTask({ recurring: false });
+    let directCurrent = true;
+    const actions = {
+      listScheduledTasks: vi.fn().mockResolvedValue([task]),
+      runScheduledTask: vi.fn().mockResolvedValue(task),
+      assertScheduledTaskOwnerSelection: vi.fn().mockResolvedValue(undefined),
+    };
+    const reload = vi.fn(async () => {
+      directCurrent = false;
+    });
+    const onRunPrompt = vi.fn();
+    const onError = vi.fn();
+    const onOneShotError = vi.fn();
+
+    await runScheduledTaskManually(task, actions, onRunPrompt, (key) => key, {
+      reload,
+      onError,
+      onOneShotError,
+      isCurrent: () => true,
+      isDirectDispatchCurrent: () => directCurrent,
+      isStale: () => false,
+    });
+
+    expect(reload).toHaveBeenCalledOnce();
+    expect(onOneShotError).toHaveBeenCalledOnce();
+    expect(onRunPrompt).not.toHaveBeenCalled();
+  });
+
   it.each([
     { ownerRemainsCurrent: true, expectedRuns: 1, expectedPrompts: 1 },
     { ownerRemainsCurrent: false, expectedRuns: 0, expectedPrompts: 0 },

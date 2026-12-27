@@ -16,6 +16,7 @@ import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk'
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { ScheduledTasksDialog } from './ScheduledTasksDialog';
+import styles from './ScheduledTasksDialog.module.css';
 
 const actions = vi.hoisted(() => ({ listScheduledTasks: vi.fn() }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -121,6 +122,7 @@ it('distinguishes failure from fallback even alongside a gate notice and routes 
   );
   const describedBy = runButtons[0].getAttribute('aria-describedby');
   const description = describedBy ? document.getElementById(describedBy) : null;
+  expect(description?.classList.contains(styles.runDescription)).toBe(true);
   expect(description?.querySelectorAll('span')).toHaveLength(2);
   expect(description?.textContent).toContain('Fell back to the task session');
   fireEvent.click(runButtons[0]);
@@ -142,4 +144,24 @@ it('does not invent session links for unbound records with identical timestamps'
   expect(rows).toHaveLength(2);
   expect(screen.queryByText('Open this run session')).toBeNull();
   expect(screen.queryByText(/View conversation/)).toBeNull();
+});
+
+it('distinguishes same-timestamp session links by accessible name', async () => {
+  const { rows } = await expand({
+    sessionMode: 'per_run',
+    runs: [
+      { at: 1000, runId: 'a', sessionId: 'child-a' },
+      { at: 1000, runId: 'b', sessionId: 'child-b' },
+    ],
+  });
+  const buttons = rows.map((row) => within(row).getByRole('button'));
+  expect(buttons).toHaveLength(2);
+  expect(buttons[0].getAttribute('aria-label')).not.toBe(
+    buttons[1].getAttribute('aria-label'),
+  );
+  for (const button of buttons) {
+    expect(button.getAttribute('aria-label')).toContain(
+      new Date(1000).toLocaleString(),
+    );
+  }
 });

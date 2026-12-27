@@ -94,3 +94,36 @@ it('ignores leftover gateStatus when no gate is configured', () => {
   expect(card.textContent).toBe('No trigger recorded');
   expect(card.querySelector(`.${styles.warning}`)).toBeNull();
 });
+
+it('falls back to legacy lastFiredAt when runs is absent but keeps [] as no trigger', () => {
+  const baseTask: DaemonScheduledTask = {
+    id: 'legacy',
+    name: null,
+    prompt: 'check',
+    enabled: true,
+    recurring: true,
+    cron: '* * * * *',
+    createdAt: 1,
+    lastFiredAt: 120000,
+    nextRunAt: null,
+    sessionId: 'bound',
+    runs: [],
+  };
+  const legacy = render(
+    <I18nProvider language="en">
+      <ScheduledTaskStatus
+        task={
+          { ...baseTask, runs: undefined } as unknown as DaemonScheduledTask
+        }
+      />
+    </I18nProvider>,
+  );
+  expect(legacy.container.textContent).toBe('Triggered');
+  legacy.unmount();
+  const normalized = render(
+    <I18nProvider language="en">
+      <ScheduledTaskStatus task={baseTask} />
+    </I18nProvider>,
+  );
+  expect(normalized.container.textContent).toBe('No trigger recorded');
+});

@@ -6,7 +6,8 @@
 
 import type { DaemonScheduledTask } from '../../daemon/workspace/types';
 import { parseAutofixPrTick } from '../../utils/autofixPrWatches';
-import { latestTaskRun, needsTaskAttention } from './scheduled-task-attention';
+import { latestActivityAt } from './scheduled-task-activity';
+import { needsTaskAttention } from './scheduled-task-attention';
 
 export const initialFilters = {
   search: '',
@@ -19,10 +20,7 @@ export const initialFilters = {
 };
 
 function lastFire(task: DaemonScheduledTask) {
-  return Math.max(
-    latestTaskRun(task.runs)?.at ?? -Infinity,
-    task.gate ? (task.gateStatus?.lastAt ?? -Infinity) : -Infinity,
-  );
+  return latestActivityAt(task) ?? -Infinity;
 }
 
 export function selectScheduledTasks(

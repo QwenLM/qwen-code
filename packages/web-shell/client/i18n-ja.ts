@@ -2448,7 +2448,7 @@ ${v.url}`
   'scheduledTasks.noTrigger': 'トリガー記録なし',
   'scheduledTasks.dispatchFailed': '送信失敗 · セッションなし',
   'scheduledTasks.fallback': 'タスクのセッションにフォールバック',
-  'scheduledTasks.quiet': 'ゲートは静穏 · プロンプト未送信',
+  'scheduledTasks.quiet': 'ゲート静音 · プロンプト未送信',
   'scheduledTasks.delivered': 'ゲートから送信済み',
   'scheduledTasks.runDiag.withheld':
     'スキップしました。前提条件を確認してください。',

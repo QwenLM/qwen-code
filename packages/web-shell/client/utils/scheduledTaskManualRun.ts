@@ -146,7 +146,8 @@ export async function runScheduledTaskManually(
     if (fresh) {
       effectiveRecurring = fresh.recurring;
     }
-    if (!current(fresh?.recurring)) return;
+    if (!current(fresh?.recurring) || isDirectDispatchCurrent?.() === false)
+      return;
     if (!fresh || !fresh.enabled) {
       await Promise.resolve(reload()).catch(() => {});
       if (!current()) return;
@@ -157,7 +158,8 @@ export async function runScheduledTaskManually(
       return;
     }
     await actions.assertScheduledTaskOwnerSelection(fresh.sessionId);
-    if (!current(fresh.recurring)) return;
+    if (!current(fresh.recurring) || isDirectDispatchCurrent?.() === false)
+      return;
     // Check before consuming a one-shot or recording a per-run attempt.
     // The App predicate reads refs so overload that engaged during refresh or
     // capability checks is caught before mutating the daemon task state.

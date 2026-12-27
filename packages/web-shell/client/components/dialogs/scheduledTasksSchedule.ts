@@ -11,6 +11,8 @@
  * SDK task type so they can be unit-tested in isolation.
  */
 
+import { latestActivityAt } from './scheduled-task-activity.js';
+
 export type Frequency =
   | 'daily'
   | 'weekdays'
@@ -279,22 +281,7 @@ export function describeLastRun(
   },
   t: TranslateFn,
 ): string {
-  const createdMinute = task.createdAt - (task.createdAt % 60_000);
-  let lastAt: number | null = null;
-  if (task.runs !== undefined) {
-    for (const run of task.runs) {
-      if (lastAt === null || run.at > lastAt) lastAt = run.at;
-    }
-    if (
-      task.gate &&
-      task.gateStatus &&
-      (lastAt === null || task.gateStatus.lastAt > lastAt)
-    ) {
-      lastAt = task.gateStatus.lastAt;
-    }
-  } else if (task.lastFiredAt !== null && task.lastFiredAt > createdMinute) {
-    lastAt = task.lastFiredAt;
-  }
+  const lastAt = latestActivityAt(task);
   if (lastAt === null) {
     return t('scheduledTasks.never');
   }

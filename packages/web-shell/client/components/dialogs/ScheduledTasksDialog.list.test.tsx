@@ -193,6 +193,31 @@ it('restores focus to the card More button after closing Edit opened from the me
   await waitFor(() => expect(document.activeElement).toBe(more));
 });
 
+it('renders legacy tasks without run history defensively', async () => {
+  actions.listScheduledTasks.mockResolvedValue([
+    {
+      ...task({ name: 'Legacy task', lastFiredAt: 120_000 }),
+      runs: undefined,
+    } as unknown as DaemonScheduledTask,
+  ]);
+
+  render(
+    <WebShellPortalRootContext.Provider value={document.body}>
+      <I18nProvider language="en">
+        <ScheduledTasksDialog
+          onRunPrompt={vi.fn()}
+          onCreateViaChat={vi.fn()}
+          onError={vi.fn()}
+        />
+      </I18nProvider>
+    </WebShellPortalRootContext.Provider>,
+  );
+
+  await screen.findByText('Legacy task');
+  expect(screen.getByText('Triggered')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Run history/ })).toBeNull();
+});
+
 it('does not prompt or run a persistent one-shot after unmounting during refresh', async () => {
   const oneShot = task({ name: 'Once', recurring: false });
   const pending = Promise.withResolvers<DaemonScheduledTask[]>();

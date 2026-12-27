@@ -68,22 +68,30 @@ describe('scheduled tasks UI translations', () => {
         ).toEqual([]);
       }
       const t = getTranslator(language);
+      const en = getTranslator('en');
       for (const key of SCHEDULED_TASK_UI_KEYS) {
-        const value = String(
-          t(key, { name: 'Task', when: 'Today', count: 24 }),
-        );
+        const vars = { name: 'Task', when: 'Today', count: 24 };
+        const value = String(t(key, vars));
         expect(value, `${language} ${key}`).not.toBe(key);
         expect(value.trim(), `${language} ${key}`).not.toBe('');
+        if (language !== 'en' && key !== 'scheduledTasks.list.webhook') {
+          expect(value, `${language} ${key} should be translated`).not.toBe(
+            String(en(key, vars)),
+          );
+        }
       }
-      expect(
-        String(t('scheduledTasks.confirmOneShot', { name: 'Task' })),
-      ).toContain('Task');
-      expect(
-        String(t('scheduledTasks.nextRunLocal', { when: 'Today' })),
-      ).toContain('Today');
-      expect(
-        String(t('scheduledTasks.dailyTriggers', { count: 24 })),
-      ).toContain('24');
+      for (const [key, vars] of [
+        ['scheduledTasks.confirmOneShot', { name: 'Task' }],
+        ['scheduledTasks.nextRunLocal', { when: 'Today' }],
+        ['scheduledTasks.dailyTriggers', { count: 24 }],
+      ] as const) {
+        const text = t(key, vars);
+        expect(typeof text, `${language} ${key}`).toBe('string');
+        expect(String(text), `${language} ${key}`).not.toContain('undefined');
+        for (const value of Object.values(vars)) {
+          expect(String(text), `${language} ${key}`).toContain(String(value));
+        }
+      }
     }
   });
 
@@ -96,10 +104,15 @@ describe('scheduled tasks UI translations', () => {
     );
     expect(getTranslator('zh-CN')('scheduledTasks.quiet')).toContain('安静');
     expect(getTranslator('zh-TW')('scheduledTasks.quiet')).toContain('安靜');
+    expect(getTranslator('ja')('scheduledTasks.quiet')).toContain('静音');
     expect(getTranslator('ru')('scheduledTasks.quiet')).toContain('Тишина');
     expect(getTranslator('zh-TW')('scheduledTasks.dispatchFailed')).toContain(
       '會話',
     );
+    expect(getTranslator('ru')('scheduledTasks.dispatchFailed')).toContain(
+      'сессии',
+    );
+    expect(getTranslator('ru')('scheduledTasks.delivered')).toContain('Гейт');
     expect(
       getTranslator('zh-TW')('scheduledTasks.confirmOneShot', { name: 'Task' }),
     ).toContain('任務');

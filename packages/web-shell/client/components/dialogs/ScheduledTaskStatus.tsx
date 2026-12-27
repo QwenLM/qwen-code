@@ -6,6 +6,7 @@
 
 import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
+import { latestActivityAt } from './scheduled-task-activity';
 import { latestTaskRun } from './scheduled-task-attention';
 import styles from './ScheduledTasksDialog.module.css';
 
@@ -20,6 +21,7 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
   const { t } = useI18n();
   const run = latestTaskRun(task.runs);
   const gate = task.gate ? task.gateStatus?.lastOutcome : undefined;
+  const hasActivity = latestActivityAt(task) !== null;
   return (
     <div className={styles.cardStatus}>
       {gate && (
@@ -43,7 +45,9 @@ export function ScheduledTaskStatus({ task }: { task: DaemonScheduledTask }) {
         !gate &&
         t(
           !run
-            ? 'scheduledTasks.noTrigger'
+            ? hasActivity
+              ? 'scheduledTasks.triggered'
+              : 'scheduledTasks.noTrigger'
             : run.withheld
               ? 'scheduledTasks.runKind.withheld'
               : 'scheduledTasks.triggered',
