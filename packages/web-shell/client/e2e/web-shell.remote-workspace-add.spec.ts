@@ -499,11 +499,11 @@ test.describe('phone folder browser', () => {
     const options = dialog.getByRole('option');
     await expect(options).toHaveCount(folders.length);
 
-    await expect(path).toBeFocused();
     const fullscreen = dialog.getByRole('button', {
       name: 'Fullscreen',
       exact: true,
     });
+    await expect(fullscreen).toBeFocused();
     expect((await fullscreen.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
     // Check geometry before a tap can scroll the dialog to its target.
@@ -540,6 +540,8 @@ test.describe('phone folder browser', () => {
       expect(row.y + row.height).toBeLessThanOrEqual(box.y + box.height);
     };
     await expectRowInList(options.nth(2));
+    await path.tap();
+    await expect(path).toBeFocused();
     // Scrolling under a stationary mouse must not change keyboard selection.
     await options.nth(1).hover();
     await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true');

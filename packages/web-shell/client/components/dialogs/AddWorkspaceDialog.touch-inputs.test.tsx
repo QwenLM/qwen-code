@@ -97,6 +97,9 @@ describe('AddWorkspaceDialog touch input sizing', () => {
           }}
         />,
       );
+      expect(document.activeElement).toBe(
+        document.querySelector('button[aria-label="Fullscreen"]'),
+      );
       for (const id of ['#add-workspace-path', '#add-workspace-display-name']) {
         const input = document.querySelector<HTMLInputElement>(id)!;
         expect(input.className).toContain('md:text-base');
@@ -168,6 +171,9 @@ describe('AddWorkspaceDialog touch input sizing', () => {
           displayNameEnabled
           gitClone={{ start: vi.fn(), poll: vi.fn(), cancel: vi.fn() }}
         />,
+      );
+      expect(document.activeElement).toBe(
+        document.querySelector('#add-workspace-path'),
       );
       for (const id of ['#add-workspace-path', '#add-workspace-display-name']) {
         const tokens = document

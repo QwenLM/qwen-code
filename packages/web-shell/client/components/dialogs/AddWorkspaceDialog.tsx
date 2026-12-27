@@ -326,8 +326,10 @@ export function AddWorkspaceDialog({
   }, [cancelPicker, onClose]);
 
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+    // In browse mode DialogShell owns initial focus. On iOS, focusing the
+    // path before a tap can leave it focused without a software keyboard.
+    if (!browseDirectories) inputRef.current?.focus();
+  }, [browseDirectories]);
 
   const cancelBlurDismiss = useCallback(() => {
     if (blurTimeoutRef.current !== undefined) {
@@ -1061,7 +1063,9 @@ export function AddWorkspaceDialog({
       title={title ?? t('sidebar.addWorkspaceTitle')}
       size="md"
       allowFullscreen={browseDirectories}
-      initialFocusRef={browseDirectories ? inputRef : undefined}
+      initialFocusRef={
+        browseDirectories && !coarsePointer ? inputRef : undefined
+      }
       headerButtonClassName={
         browseDirectories ? touchIconButtonClass : undefined
       }
