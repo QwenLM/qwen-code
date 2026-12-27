@@ -6442,19 +6442,37 @@ describe('createDaemonSessionActions', () => {
     },
   );
 
-  it.each(['sendPrompt', 'submitPrompt'] as const)(
-    'does not upload or submit when %s cannot classify attachments',
-    async (method) => {
+  it.each([
+    { method: 'sendPrompt' as const, mode: 'reject' as const },
+    { method: 'submitPrompt' as const, mode: 'reject' as const },
+    { method: 'sendPrompt' as const, mode: 'unavailable' as const },
+    { method: 'submitPrompt' as const, mode: 'unavailable' as const },
+  ])(
+    'does not upload or submit when %s cannot classify attachments ($mode)',
+    async ({ method, mode }) => {
       const session = createMockSession('session-a');
-      session.supportedCommands.mockRejectedValueOnce(
-        new Error('commands unavailable'),
-      );
+      if (mode === 'reject') {
+        session.supportedCommands.mockRejectedValueOnce(
+          new Error('commands unavailable'),
+        );
+      } else {
+        session.supportedCommands.mockResolvedValueOnce({
+          ...supportedCommandsStatus('session-a'),
+          availableCommands: [],
+          availableSkills: [],
+          unavailable: true,
+        });
+      }
       const { actions, store } = createActionsHarness({ session });
       await expect(
         actions[method]('/review this diff', {
           images: [{ data: 'AQID', mimeType: 'image/png' }],
         }),
-      ).rejects.toThrow('commands unavailable');
+      ).rejects.toThrow(
+        mode === 'reject'
+          ? 'commands unavailable'
+          : /command metadata is unavailable/i,
+      );
       expect(session.uploadAttachment).not.toHaveBeenCalled();
       expect(session.submitPrompt).not.toHaveBeenCalled();
       expect(store.appendLocalUserMessage).not.toHaveBeenCalled();

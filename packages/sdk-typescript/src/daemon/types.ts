@@ -264,6 +264,8 @@ export type GoalControlRequest =
 
 export interface GoalStateResponse {
   snapshot: GoalSnapshotV2;
+  /** True when read from persisted disk state because the live engine does not support goal methods. */
+  readOnly?: true;
 }
 
 export type DaemonSessionGoalStageStatus =
@@ -3696,6 +3698,8 @@ export interface DaemonSessionContextStatus {
     canContinue: boolean;
     cancellationConfirmationId?: string;
   };
+  /** True when the live ACP engine does not implement this status method. */
+  unavailable?: true;
 }
 
 export type DaemonWorkspaceSessionContext =
@@ -3795,6 +3799,7 @@ export interface DaemonSessionContextUsageStatus {
   v: 1;
   sessionId: string;
   workspaceCwd: string;
+  unavailable?: boolean;
   /**
    * Stable workspace root the session was admitted under. Unlike
    * `workspaceCwd` (the live target dir, which moves when a session enters a
@@ -3819,6 +3824,8 @@ export interface DaemonSessionSupportedCommandsStatus {
   sessionId: string;
   availableCommands: DaemonAvailableCommand[];
   availableSkills: string[];
+  /** True when the live ACP engine does not implement this status method. */
+  unavailable?: true;
   /** Whether Workflow is available for this session. */
   workflowsEnabled?: boolean;
   workflowToolFeatures?: {
@@ -4384,6 +4391,7 @@ export interface DaemonSessionStatsStatus {
   v: 1;
   sessionId: string;
   workspaceCwd: string;
+  unavailable?: boolean;
   sessionStartTimeMs: number;
   durationMs: number;
   promptCount: number;
@@ -4896,6 +4904,8 @@ export interface DaemonModelPreferenceRow {
 export interface DaemonModelPreferences {
   workspaceWritable: boolean;
   models: DaemonModelPreferenceRow[];
+  /** The write persisted, but live reload was unsupported: restart to apply. */
+  requiresRestart?: boolean;
 }
 
 export interface DaemonModelPreferencesPatch {

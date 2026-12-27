@@ -5496,8 +5496,10 @@ matching the existing JSON BTW result. The initial snapshot can be empty. `done`
 comments are sent every 15 seconds. An answer is limited to 1 MiB of UTF-8 text;
 exceeding it produces `btw_failed`. The daemon ends generation after five minutes
 with `btw_timeout`; child and bridge cleanup deadlines allow another five and ten
-seconds respectively. Explicit cancellation produces `btw_cancelled`; other
-upstream failures produce `btw_failed`.
+seconds respectively. Explicit cancellation produces `btw_cancelled`; if the resolved ACP engine does
+not implement the streaming generation extension method
+(`qwen/control/session/generation/start`), the stream ends with non-retryable
+`not_implemented`; other upstream failures produce `btw_failed`.
 
 HTTP disconnection only detaches the subscriber. Reconnect with the same
 `requestId`, question and client identity and `resume: true` to receive the latest
