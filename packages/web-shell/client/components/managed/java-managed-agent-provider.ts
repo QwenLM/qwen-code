@@ -2073,6 +2073,36 @@ function requireContextCompressionOperation(
   return operation;
 }
 
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isValidActionOption(option: unknown): boolean {
+  if (!option || typeof option !== 'object') return false;
+  const value = option as Record<string, unknown>;
+  return (
+    isNonBlankString(value['id']) &&
+    isNonBlankString(value['label']) &&
+    (value['description'] === undefined ||
+      typeof value['description'] === 'string') &&
+    (value['recommended'] === undefined ||
+      typeof value['recommended'] === 'boolean')
+  );
+}
+
+function isValidActionSource(source: unknown): boolean {
+  if (!source || typeof source !== 'object') return false;
+  const value = source as Record<string, unknown>;
+  const kind = value['kind'];
+  return (
+    typeof kind === 'string' &&
+    ['tool_call', 'automation_run', 'team_plan', 'user_operation'].includes(
+      kind,
+    ) &&
+    isNonBlankString(value['id'])
+  );
+}
+
 function collectPendingPage(
   page: JavaAgentActionPage,
   scope: { sessionId: string; includeChildren?: boolean },
@@ -2088,11 +2118,10 @@ function collectPendingPage(
   }
   for (const action of page.data) {
     if (
-      typeof action?.sessionId !== 'string' ||
-      !action.sessionId.trim() ||
-      typeof action?.actionId !== 'string' ||
-      !action.actionId.trim() ||
+      !isNonBlankString(action?.sessionId) ||
+      !isNonBlankString(action?.actionId) ||
       (!scope.includeChildren && action.sessionId !== scope.sessionId) ||
+      !isValidActionSource(action.source) ||
       !['permission', 'question'].includes(action.kind) ||
       !['requested', 'decided', 'cancelled', 'expired'].includes(
         action.state,
@@ -2100,37 +2129,25 @@ function collectPendingPage(
       !Number.isFinite(action.createdAt) ||
       !Number.isFinite(action.expiresAt) ||
       !Number.isFinite(action.inputRevision) ||
-      typeof action.functionCallId !== 'string' ||
-      !action.functionCallId.trim() ||
-      typeof action.policyRevision !== 'string' ||
-      !action.policyRevision.trim() ||
-      typeof action.toolName !== 'string' ||
+      !isNonBlankString(action.functionCallId) ||
+      !isNonBlankString(action.policyRevision) ||
+      !isNonBlankString(action.toolName) ||
       (action.kind === 'question'
         ? !Array.isArray(action.questions) ||
           (action.state === 'requested' && action.questions.length === 0) ||
           action.questions.some(
             (question) =>
               !question ||
-              typeof question.id !== 'string' ||
-              typeof question.prompt !== 'string' ||
+              !isNonBlankString(question.id) ||
+              !isNonBlankString(question.prompt) ||
               typeof question.required !== 'boolean' ||
               typeof question.multiple !== 'boolean' ||
               typeof question.allowText !== 'boolean' ||
               !Array.isArray(question.options) ||
-              question.options.some(
-                (option) =>
-                  !option ||
-                  typeof option.id !== 'string' ||
-                  typeof option.label !== 'string',
-              ),
+              question.options.some((option) => !isValidActionOption(option)),
           )
         : !Array.isArray(action.options) ||
-          action.options.some(
-            (option) =>
-              !option ||
-              typeof option.id !== 'string' ||
-              typeof option.label !== 'string',
-          ) ||
+          action.options.some((option) => !isValidActionOption(option)) ||
           ('inputPreview' in action &&
             action.inputPreview !== undefined &&
             (typeof action.inputPreview !== 'object' ||
