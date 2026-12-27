@@ -67,6 +67,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
+import { handleShadowMenuKeyDown } from '../ui/shadow-menu';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import {
@@ -344,40 +345,6 @@ function preventMenuTriggerDismiss(
   if (trigger && event.detail.originalEvent.composedPath().includes(trigger)) {
     event.preventDefault();
   }
-}
-
-function handleShadowToolbarMenuKeyDown(
-  event: ReactKeyboardEvent<HTMLDivElement>,
-) {
-  const menu = event.currentTarget;
-  if (
-    event.defaultPrevented ||
-    event.altKey ||
-    event.ctrlKey ||
-    event.metaKey ||
-    event.shiftKey ||
-    !(menu.getRootNode() instanceof ShadowRoot) ||
-    !['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageUp', 'PageDown'].includes(
-      event.key,
-    )
-  )
-    return;
-  // Radix's focus search skips items because document.activeElement stays the host.
-  const items = Array.from(
-    menu.querySelectorAll<HTMLElement>('[role^="menuitem"]'),
-  );
-  const current = items.findIndex(
-    (item) => item === getShadowAwareActiveElement(menu),
-  );
-  const next =
-    event.key === 'Home' || event.key === 'PageUp'
-      ? 0
-      : event.key === 'End' || event.key === 'PageDown'
-        ? items.length - 1
-        : current + (event.key === 'ArrowDown' ? 1 : -1);
-  event.preventDefault();
-  event.stopPropagation();
-  items[Math.max(0, Math.min(items.length - 1, next))]?.focus();
 }
 
 function hasNativeSelection(): boolean {
@@ -1016,7 +983,7 @@ function CustomFilterSection({
             <DropdownMenuContent
               data-markdown-table-filter-owner={overlayId}
               className="z-[calc(var(--web-shell-popover-z-index,1000)+1)]"
-              onKeyDownCapture={handleShadowToolbarMenuKeyDown}
+              onKeyDownCapture={handleShadowMenuKeyDown}
               onInteractOutside={(event) =>
                 preventMenuTriggerDismiss(event, operatorRef.current)
               }
@@ -1086,7 +1053,7 @@ function CustomFilterSection({
             <DropdownMenuContent
               data-markdown-table-filter-owner={overlayId}
               className="z-[calc(var(--web-shell-popover-z-index,1000)+1)]"
-              onKeyDownCapture={handleShadowToolbarMenuKeyDown}
+              onKeyDownCapture={handleShadowMenuKeyDown}
               onInteractOutside={(event) =>
                 preventMenuTriggerDismiss(event, operatorRef.current)
               }
@@ -4121,7 +4088,7 @@ export function EnhancedTable({
               className={styles.toolbarMenu}
               data-density-menu={tableId}
               aria-label={t('markdownTable.densityLabel')}
-              onKeyDownCapture={handleShadowToolbarMenuKeyDown}
+              onKeyDownCapture={handleShadowMenuKeyDown}
               onInteractOutside={(event) =>
                 preventMenuTriggerDismiss(event, densityButtonRef.current)
               }
@@ -4229,7 +4196,7 @@ export function EnhancedTable({
                   event.preventDefault();
                 }
               }}
-              onKeyDownCapture={handleShadowToolbarMenuKeyDown}
+              onKeyDownCapture={handleShadowMenuKeyDown}
               onInteractOutside={(event) =>
                 preventMenuTriggerDismiss(event, copyButtonRef.current)
               }
