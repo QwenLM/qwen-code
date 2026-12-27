@@ -23,7 +23,6 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   InboxAgentSettingsError,
-  resolveInboxAgentSettings,
   type InboxAgentSettingsService,
   type SettingsView,
 } from './agent-settings.js';
@@ -273,91 +272,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
         executionModelServiceId: 'removed',
       }),
     );
-  });
-  it('keeps pending proposals across a temporary model stop and restores decisions when routes return', async () => {
-    const h = createHarness();
-    h.addEpisodes(3, dismissTurn);
-    const [proposal] = (await h.service.mine()).created;
-    expect(proposal).toBeDefined();
-    const before = readFileSync(h.file, 'utf8');
-    const saved = h.settingsService.current();
-    const stop = vi.spyOn(h.settingsService, 'current').mockReturnValue({
-      ...saved,
-      settings: {
-        ...saved.settings,
-        mode: 'off',
-        modelServiceId: undefined,
-      },
-      modelServiceIds: ['other-model'],
-      unavailableModels: {
-        mode: saved.settings.mode,
-        modelServiceId: 'model-1',
-      },
-    });
-    expect(
-      h.service.list().items.find((p) => p.id === proposal!.id)?.status,
-    ).toBe('pending');
-    expect(readFileSync(h.file, 'utf8')).toBe(before);
-    await expect(h.service.mine()).resolves.toMatchObject({
-      skippedExisting: 1,
-    });
-    expect(h.service.get(proposal!.id).status).toBe('pending');
-    expect(readFileSync(h.file, 'utf8')).toBe(before);
-    stop.mockRestore();
-    const decided = h.service.decide(proposal!.id, {
-      settingsRevision: saved.revision,
-      choice: 'accept',
-    });
-    expect(decided.proposal.status).toBe('accepted');
-  });
-  it('scores proposal confirmation against the effective replay baseline', async () => {
-    const h = createHarness();
-    h.addEpisodes(3, dismissTurn);
-    const [proposal] = (await h.service.mine()).created;
-    expect(proposal).toBeDefined();
-    const draft = proposal!.draftPolicy!;
-    const savedView = h.settingsService.current();
-    const effective = resolveInboxAgentSettings(savedView.settings, [
-      'other-model',
-    ]).settings;
-    const candidate = {
-      ...savedView.settings,
-      policies:
-        proposal!.kind === 'create_policy'
-          ? [...savedView.settings.policies, structuredClone(draft)]
-          : savedView.settings.policies.map((p) =>
-              p.id === proposal!.targetPolicyId ? structuredClone(draft) : p,
-            ),
-    };
-    const report = replayInboxPolicies({
-      baselineSettings: effective,
-      candidateSettings: candidate,
-      episodes: h.episodeStore.list({
-        workspaceId: proposal!.workspaceId,
-        limit: 'all',
-      }).items,
-      authorizedWorkspaceIds: [proposal!.workspaceId],
-      workspaceIds: [proposal!.workspaceId],
-      now: h.state.nowMs,
-    });
-    expect(report.id).not.toBe(proposal!.replaySummary.id);
-    const stop = vi.spyOn(h.settingsService, 'current').mockReturnValue({
-      ...savedView,
-      settings: {
-        ...savedView.settings,
-        mode: 'off',
-        modelServiceId: undefined,
-      },
-      modelServiceIds: ['other-model'],
-      unavailableModels: { mode: 'assist', modelServiceId: 'model-1' },
-    });
-    const decided = h.service.decide(proposal!.id, {
-      settingsRevision: savedView.revision,
-      choice: 'accept',
-      expectedReplayId: report.id,
-    });
-    expect(decided.proposal.status).toBe('accepted');
-    stop.mockRestore();
   });
   it('supports snooze -> expiry auto-wake -> CAS accept (editedPolicy) -> rollback preserving concurrent edits', async () => {
     const h = createHarness();

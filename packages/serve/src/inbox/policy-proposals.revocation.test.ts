@@ -1,0 +1,238 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  DEFAULT_INBOX_AGENT_LEARNING,
+  DEFAULT_INBOX_AGENT_SETTINGS,
+  inboxAgentSettingsSchema,
+  type InboxAgentSettings,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  InboxAgentSettingsError,
+  resolveInboxAgentSettings,
+  type InboxAgentSettingsService,
+  type SettingsView,
+} from './agent-settings.js';
+import {
+  createInboxEpisodeStore,
+  type InboxEpisodeInput,
+} from './episode-store.js';
+import { createInboxExperienceStore } from './experience-store.js';
+import { replayInboxPolicies } from './policy-replay.js';
+import {
+  createInboxPolicyProposalService,
+  resolveInboxProposalsFilePath,
+} from './policy-proposals.js';
+
+const dismissTurn: Omit<
+  InboxEpisodeInput,
+  'correlationKey' | 'recordedAt' | 'source'
+> = {
+  workspaceId: 'ws-a',
+  eventKind: 'turn_completed',
+  prSignals: [],
+  sessionOwnership: 'developer',
+  hadActiveWatch: false,
+  proposedAction: 'dismiss_event',
+  humanAction: 'accept',
+  outcome: 'completed',
+  summary: 'Dismiss turn',
+};
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function makeSettings(
+  overrides: Partial<InboxAgentSettings> = {},
+): InboxAgentSettings {
+  return {
+    ...DEFAULT_INBOX_AGENT_SETTINGS,
+    mode: 'assist',
+    modelServiceId: 'model-1',
+    workspaceIds: ['ws-a'],
+    policies: [],
+    learning: {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+      minPatternSupport: 3,
+      minAgreementRate: 0.75,
+    },
+    ...overrides,
+  };
+}
+
+function createHarness() {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-proposal-revoc-'));
+  tempDirs.push(dir);
+  const state = {
+    nowMs: Date.parse('2026-12-22T12:00:00.000Z'),
+    revision: 10,
+    settings: makeSettings(),
+    visible: new Set(['ws-a']),
+  };
+  const isVisible = (ws: string) => state.visible.has(ws);
+  const episodeStore = createInboxEpisodeStore({
+    file: join(dir, 'agent.episodes.json'),
+    visible: isVisible,
+    learning: () =>
+      state.settings.learning ?? { ...DEFAULT_INBOX_AGENT_LEARNING },
+    now: () => state.nowMs,
+  });
+  const experienceStore = createInboxExperienceStore({
+    file: join(dir, 'agent.experience.json'),
+    isWorkspaceAuthorized: isVisible,
+    now: () => state.nowMs,
+  });
+  const settingsService: Pick<InboxAgentSettingsService, 'current' | 'update'> =
+    {
+      current(): SettingsView {
+        return structuredClone({
+          revision: state.revision,
+          settings: state.settings,
+          workspaceIds: [...state.visible],
+          modelServiceIds: ['model-1'],
+        });
+      },
+      update(input: unknown): SettingsView {
+        const req = input as { revision: number; settings: InboxAgentSettings };
+        const parsed = inboxAgentSettingsSchema.safeParse(req.settings);
+        if (!parsed.success)
+          throw new InboxAgentSettingsError(400, 'Invalid settings');
+        if (req.revision !== state.revision) {
+          throw new InboxAgentSettingsError(
+            409,
+            'Inbox Agent settings changed',
+          );
+        }
+        state.settings = structuredClone(parsed.data);
+        state.revision++;
+        return structuredClone({
+          revision: state.revision,
+          settings: state.settings,
+          workspaceIds: [...state.visible],
+          modelServiceIds: ['model-1'],
+        });
+      },
+    };
+  const file = resolveInboxProposalsFilePath(join(dir, 'agent.audit.json'));
+  const service = createInboxPolicyProposalService({
+    file,
+    isWorkspaceVisible: isVisible,
+    episodeStore,
+    settingsService,
+    experienceStore,
+    now: () => state.nowMs,
+  });
+  function addEpisodes(count: number) {
+    for (let i = 0; i < count; i++) {
+      episodeStore.append({
+        source: 'live',
+        correlationKey: `l-${i}`,
+        recordedAt: state.nowMs - 60_000 + i * 1_000,
+        ...dismissTurn,
+      });
+    }
+  }
+  return { file, state, episodeStore, settingsService, service, addEpisodes };
+}
+
+describe('Policy proposal model revocation boundaries', () => {
+  it('keeps pending proposals across a temporary model stop and restores decisions when routes return', async () => {
+    const h = createHarness();
+    h.addEpisodes(3);
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal).toBeDefined();
+    const before = readFileSync(h.file, 'utf8');
+    const saved = h.settingsService.current();
+    const stop = vi.spyOn(h.settingsService, 'current').mockReturnValue({
+      ...saved,
+      settings: {
+        ...saved.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+      modelServiceIds: ['other-model'],
+      unavailableModels: {
+        mode: saved.settings.mode,
+        modelServiceId: 'model-1',
+      },
+    });
+    expect(
+      h.service.list().items.find((p) => p.id === proposal!.id)?.status,
+    ).toBe('pending');
+    expect(readFileSync(h.file, 'utf8')).toBe(before);
+    await expect(h.service.mine()).resolves.toMatchObject({
+      skippedExisting: 1,
+    });
+    expect(h.service.get(proposal!.id).status).toBe('pending');
+    expect(readFileSync(h.file, 'utf8')).toBe(before);
+    stop.mockRestore();
+    const decided = h.service.decide(proposal!.id, {
+      settingsRevision: saved.revision,
+      choice: 'accept',
+      expectedReplayId: proposal!.replaySummary.id!,
+    });
+    expect(decided.proposal.status).toBe('accepted');
+  });
+
+  it('scores proposal confirmation against the effective replay baseline', async () => {
+    const h = createHarness();
+    h.addEpisodes(3);
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal).toBeDefined();
+    const draft = proposal!.draftPolicy!;
+    const savedView = h.settingsService.current();
+    const effective = resolveInboxAgentSettings(savedView.settings, [
+      'other-model',
+    ]).settings;
+    const candidate = {
+      ...savedView.settings,
+      policies:
+        proposal!.kind === 'create_policy'
+          ? [...savedView.settings.policies, structuredClone(draft)]
+          : savedView.settings.policies.map((p) =>
+              p.id === proposal!.targetPolicyId ? structuredClone(draft) : p,
+            ),
+    };
+    const report = replayInboxPolicies({
+      baselineSettings: effective,
+      candidateSettings: candidate,
+      episodes: h.episodeStore.list({
+        workspaceId: proposal!.workspaceId,
+        limit: 'all',
+      }).items,
+      authorizedWorkspaceIds: [proposal!.workspaceId],
+      workspaceIds: [proposal!.workspaceId],
+      now: h.state.nowMs,
+    });
+    expect(report.id).not.toBe(proposal!.replaySummary.id);
+    const stop = vi.spyOn(h.settingsService, 'current').mockReturnValue({
+      ...savedView,
+      settings: {
+        ...savedView.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+      modelServiceIds: ['other-model'],
+      unavailableModels: { mode: 'assist', modelServiceId: 'model-1' },
+    });
+    const decided = h.service.decide(proposal!.id, {
+      settingsRevision: savedView.revision,
+      choice: 'accept',
+      expectedReplayId: report.id,
+    });
+    expect(decided.proposal.status).toBe('accepted');
+    stop.mockRestore();
+  });
+});
