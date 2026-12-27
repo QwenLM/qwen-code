@@ -177,15 +177,82 @@ it('rejects unsafe checkout config and active split indexes', async () => {
   expect((await changes()).files).toEqual([]);
 });
 
-it('rejects an invalid rename source as well as an invalid destination', async () => {
-  const invalid = 'bad\nname';
-  git('mv', 'edited', invalid);
-  await expect(changes()).rejects.toMatchObject({ status: 409 });
-  git('commit', '-qm', 'invalid path');
-  ctx.baseCommit = git('rev-parse', 'HEAD');
-  git('mv', invalid, 'edited');
-  await expect(changes()).rejects.toMatchObject({ status: 409 });
-});
+it.skipIf(process.platform === 'win32')(
+  'rejects an invalid rename source as well as an invalid destination',
+  async () => {
+    const invalid = 'bad\nname';
+    git('mv', 'edited', invalid);
+    await expect(changes()).rejects.toMatchObject({ status: 409 });
+    git('commit', '-qm', 'invalid path');
+    ctx.baseCommit = git('rev-parse', 'HEAD');
+    git('mv', invalid, 'edited');
+    await expect(changes()).rejects.toMatchObject({ status: 409 });
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'supports file-to-directory and directory-to-file replacements',
+  async () => {
+    mkdirSync(join(dir, 'folder'));
+    write('folder/inner', 'inner bytes\n');
+    git('add', '.');
+    git('commit', '-qm', 'base directory');
+    ctx.baseCommit = git('rev-parse', 'HEAD');
+
+    const clean = mkdtempSync(join(tmpdir(), 'g6-df-clean-'));
+    git('worktree', 'add', '--quiet', '--detach', clean, ctx.baseCommit);
+    try {
+      rmSync(join(dir, 'edited'));
+      mkdirSync(join(dir, 'edited'));
+      write('edited/child', 'child bytes\n');
+      rmSync(join(dir, 'folder'), { recursive: true });
+      write('folder', 'folder replacement\n');
+      const beforeIndex = readFileSync(join(dir, '.git/index'));
+      const head = git('rev-parse', 'HEAD');
+
+      const listed = await changes();
+      const output = await patch(listed.snapshot);
+      if (output.operation !== 'patch') throw new Error();
+      const patchFile = join(clean, 'session.patch');
+      writeFileSync(patchFile, output.data.patch);
+      git('-C', clean, 'apply', '--check', patchFile);
+      git('-C', clean, 'apply', patchFile);
+      rmSync(patchFile);
+      git('-C', clean, 'add', '-A');
+      expect(git('-C', clean, 'ls-files').split('\n').sort()).toEqual(
+        [
+          '.gitignore',
+          'cancel',
+          'edited/child',
+          'folder',
+          'gone',
+          'old name',
+        ].sort(),
+      );
+      expect(readFileSync(join(clean, 'edited/child'), 'utf8')).toBe(
+        'child bytes\n',
+      );
+      expect(readFileSync(join(clean, 'folder'), 'utf8')).toBe(
+        'folder replacement\n',
+      );
+      expect(readFileSync(join(dir, '.git/index'))).toEqual(beforeIndex);
+      expect(git('rev-parse', 'HEAD')).toBe(head);
+
+      rmSync(join(dir, 'edited/child'));
+      expect((await changes()).files).toContainEqual({
+        path: 'edited',
+        status: 'D',
+      });
+      mkdirSync(join(dir, 'edited', '.git'));
+      await expect(changes()).rejects.toMatchObject({ status: 409 });
+      rmSync(join(dir, 'edited', '.git'), { recursive: true });
+      execFileSync('mkfifo', [join(dir, 'edited', 'pipe')]);
+      await expect(changes()).rejects.toMatchObject({ status: 409 });
+    } finally {
+      rmSync(clean, { recursive: true, force: true });
+    }
+  },
+);
 
 it('accepts exactly 2 MiB of serialized UTF-8 and rejects one more byte without truncation', async () => {
   const size = 2 * 1024 * 1024;
@@ -399,11 +466,14 @@ it('rejects missing index, oversized files and cancelled reads', async () => {
   await expect(changes()).rejects.toMatchObject({ status: 409 });
 });
 
-it('does not follow links or export incomplete coverage', async () => {
-  expect((await changes()).files).toEqual([]);
-  symlinkSync('.git/config', join(dir, 'link'));
-  await expect(changes()).rejects.toMatchObject({ status: 409 });
-  rmSync(join(dir, 'link'));
-  git('init', '-q', 'nested');
-  await expect(changes()).rejects.toMatchObject({ status: 409 });
-});
+it.skipIf(process.platform === 'win32')(
+  'does not follow links or export incomplete coverage',
+  async () => {
+    expect((await changes()).files).toEqual([]);
+    symlinkSync('.git/config', join(dir, 'link'));
+    await expect(changes()).rejects.toMatchObject({ status: 409 });
+    rmSync(join(dir, 'link'));
+    git('init', '-q', 'nested');
+    await expect(changes()).rejects.toMatchObject({ status: 409 });
+  },
+);

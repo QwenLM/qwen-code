@@ -6,6 +6,7 @@ import {
   mkdir,
   mkdtemp,
   open,
+  readdir,
   realpath,
   rm,
   writeFile,
@@ -63,7 +64,7 @@ function unavailable(): never {
 
 function statIfPresent(path: string) {
   return lstat(path).catch((e: NodeJS.ErrnoException) =>
-    e.code === 'ENOENT' ? null : unavailable(),
+    e.code === 'ENOENT' || e.code === 'ENOTDIR' ? null : unavailable(),
   );
 }
 
@@ -262,14 +263,27 @@ async function inspect(
       }
       if (pos !== blobs.length) unavailable();
     }
-    for (const path of paths) {
+    let skippedDirEntries = 0;
+    async function checkSkippedDirectory(path: string) {
+      signal.throwIfAborted();
+      for (const name of await readdir(path)) {
+        skippedDirEntries += 1;
+        if (name.toLowerCase() === '.git' || skippedDirEntries > 10000)
+          unavailable();
+        const entry = join(path, name);
+        const info = await lstat(entry);
+        if (info.isDirectory()) await checkSkippedDirectory(entry);
+        else if (!info.isFile()) unavailable();
+      }
+    }
+    currentPaths: for (const path of paths) {
       signal.throwIfAborted();
       const file = join(root, path);
       let parent = root;
       for (const part of path.split('/').slice(0, -1)) {
         parent = join(parent, part);
         const directory = await statIfPresent(parent);
-        if (!directory) break;
+        if (!directory || directory.isFile()) continue currentPaths;
         if (
           !directory.isDirectory() ||
           (await statIfPresent(join(parent, '.git')))
@@ -278,6 +292,10 @@ async function inspect(
       }
       const stat = await statIfPresent(file);
       if (!stat) continue;
+      if (stat.isDirectory()) {
+        await checkSkippedDirectory(file);
+        continue;
+      }
       remaining -= stat.size;
       if (
         !stat.isFile() ||
@@ -385,7 +403,12 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
     try {
       output = await inspect({ ...ctx, signal, root }, temp, input);
     } finally {
-      await rm(temp, { recursive: true, force: true });
+      await rm(temp, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 50,
+      }).catch(() => {});
     }
   } catch (error) {
     if (error instanceof PatchTooLarge) throw error;
