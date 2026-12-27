@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { GoalSnapshotV2, GoalStatus } from '@qwen-code/sdk/daemon';
 import {
   ChevronDown,
@@ -14,6 +14,8 @@ import { useI18n } from '../i18n';
 import { formatRuntime } from '../utils/formatRuntime';
 import { formatContextTokens } from '../utils/formatTokenCount';
 import { canResumeGoal } from '../utils/goalGate';
+import type { GoalControlExpectation } from '../utils/goalControlRequest';
+import { focusIfFocusLost } from '../utils/goalFocus';
 import styles from './GoalStatusStrip.module.css';
 
 const TICK_INTERVAL_MS = 1000;
@@ -51,8 +53,8 @@ export interface GoalStatusStripProps {
   busy?: boolean;
   onEdit: () => void;
   onPause: () => void;
-  onResume: (expected?: { goalId: string; revision: number }) => void;
-  onClear: (expected?: { goalId: string; revision: number }) => void;
+  onResume: (expected?: GoalControlExpectation) => void;
+  onClear: (expected?: GoalControlExpectation) => void;
   /** Open the Goals page listing every goal. Absent on surfaces where that
    * page is unavailable — the affordance then does not render. */
   onOpenGoals?: () => void;
@@ -140,6 +142,8 @@ function VisibleGoalStrip({
 }: GoalStatusStripProps & { goal: NonNullable<GoalSnapshotV2['goal']> }) {
   const { t } = useI18n();
   const detailsId = useId();
+  const summaryRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusRef = useRef(false);
   const [expanded, setExpanded] = useState(false);
   const [pending, setPending] = useState<{
     action: 'clear' | 'resume';
@@ -164,8 +168,15 @@ function VisibleGoalStrip({
       pending.status !== goal.status ||
       pending.limitKind !== goal.limitKind);
   useEffect(() => {
-    if (pendingStale) setPending(null);
+    if (!pendingStale) return;
+    setPending(null);
+    focusIfFocusLost(() => summaryRef.current?.focus());
   }, [pendingStale]);
+  useEffect(() => {
+    if (!restoreFocusRef.current || busy) return;
+    restoreFocusRef.current = false;
+    focusIfFocusLost(() => summaryRef.current?.focus());
+  }, [busy, goal.status, goal.revision]);
 
   const renew = needsGoalAuthorization(goal);
   const resumeLabel = t(renew ? 'goals.renew' : 'goal.resume');
@@ -191,6 +202,7 @@ function VisibleGoalStrip({
       data-web-shell-goal-status=""
     >
       <button
+        ref={summaryRef}
         type="button"
         className={styles.summary}
         aria-expanded={expanded}
@@ -313,9 +325,12 @@ function VisibleGoalStrip({
             goal={goal}
             action={pending.action}
             onConfirm={() => {
-              const expected = {
+              restoreFocusRef.current = true;
+              const expected: GoalControlExpectation = {
                 goalId: pending.goalId,
                 revision: pending.revision,
+                status: pending.status,
+                limitKind: pending.limitKind,
               };
               if (pending.action === 'clear') onClear(expected);
               else onResume(expected);

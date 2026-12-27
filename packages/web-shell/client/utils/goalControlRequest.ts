@@ -18,6 +18,25 @@ export type GoalControlAction =
   | 'resume'
   | 'clear';
 
+export interface GoalControlExpectation {
+  goalId: string;
+  revision: number;
+  status: GoalRecord['status'];
+  limitKind?: GoalRecord['limitKind'];
+}
+
+export function goalChangedSince(
+  goal: GoalRecord | null | undefined,
+  expected: GoalControlExpectation,
+): boolean {
+  return (
+    goal?.goalId !== expected.goalId ||
+    goal?.revision !== expected.revision ||
+    goal?.status !== expected.status ||
+    goal?.limitKind !== expected.limitKind
+  );
+}
+
 /**
  * Build the versioned control request for `action` against the goal the daemon
  * just reported.

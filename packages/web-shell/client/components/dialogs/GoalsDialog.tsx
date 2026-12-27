@@ -14,6 +14,7 @@ import {
 } from 'react';
 import { buildGoalControlRequest } from '../../utils/goalControlRequest';
 import { canResumeGoal } from '../../utils/goalGate';
+import { focusIfFocusLost } from '../../utils/goalFocus';
 import {
   GoalActionConfirm,
   needsGoalAuthorization,
@@ -63,6 +64,11 @@ function GoalObjective({ text }: { text: string }) {
   const { t } = useI18n();
   const contentId = useId();
   const [expanded, setExpanded] = useState(false);
+  const objectivePreview = text.replace(/\s+/g, ' ').trim();
+  const accessibleObjective =
+    objectivePreview.length > 80
+      ? `${objectivePreview.slice(0, 80)}…`
+      : objectivePreview;
   const [clipped, setClipped] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -92,6 +98,7 @@ function GoalObjective({ text }: { text: string }) {
           className={styles.iconAction}
           aria-expanded={expanded}
           aria-controls={contentId}
+          aria-label={`${t(expanded ? 'common.collapse' : 'common.expand')}: ${accessibleObjective}`}
           onClick={() => setExpanded(!expanded)}
         >
           {t(expanded ? 'common.collapse' : 'common.expand')}
@@ -326,6 +333,7 @@ export function GoalsDialog({
   );
   const busySessionIdsRef = useRef<Set<string>>(new Set());
   const listRef = useRef<HTMLDivElement>(null);
+  const [listFocusRequested, setListFocusRequested] = useState(false);
 
   const [showForm, setShowForm] = useState(false);
   const [editingGoal, setEditingGoal] = useState<DaemonGoal | null>(null);
@@ -385,6 +393,11 @@ export function GoalsDialog({
       mountedRef.current = false;
     };
   }, []);
+  useEffect(() => {
+    if (!listFocusRequested) return;
+    setListFocusRequested(false);
+    focusIfFocusLost(() => listRef.current?.focus());
+  }, [listFocusRequested]);
 
   const reload = useCallback(async () => {
     const seq = ++reloadSeqRef.current;
@@ -630,9 +643,7 @@ export function GoalsDialog({
           }),
         );
         await reload();
-        if (action === 'clear' && mountedRef.current) {
-          listRef.current?.focus();
-        }
+        if (mountedRef.current) setListFocusRequested(true);
       } catch (err) {
         await reload();
         onError(err, t(`goals.error.${action}Failed`));

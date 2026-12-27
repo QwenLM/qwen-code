@@ -666,7 +666,12 @@ import {
 } from './utils/autofixPrWatches';
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
 import { parseWebShellGoalCommand } from './utils/goalCondition';
-import { buildGoalControlRequest } from './utils/goalControlRequest';
+import {
+  buildGoalControlRequest,
+  goalChangedSince,
+  type GoalControlExpectation,
+} from './utils/goalControlRequest';
+import { focusIfFocusLost } from './utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
@@ -22356,7 +22361,7 @@ export function App({
     async (
       action: 'create' | 'replace' | 'edit' | 'pause' | 'resume' | 'clear',
       objective?: string,
-      expected?: { goalId: string; revision: number },
+      expected?: GoalControlExpectation,
     ) => {
       const busyOwner = sessionOwnerGuard.capture();
       const busySessionId = connectionRef.current.sessionId;
@@ -22367,11 +22372,7 @@ export function App({
       try {
         const snapshot = await refreshGoal();
         const goal = snapshot.goal;
-        if (
-          expected &&
-          (goal?.goalId !== expected.goalId ||
-            goal?.revision !== expected.revision)
-        ) {
+        if (expected && goalChangedSince(goal, expected)) {
           throw new Error(t('goals.error.goalChanged'));
         }
         if (
@@ -22891,15 +22892,29 @@ export function App({
   const runGoalControl = useCallback(
     (
       action: 'pause' | 'resume' | 'clear',
-      expected?: { goalId: string; revision: number },
+      expected?: GoalControlExpectation,
     ) => {
-      void controlCurrentGoal(action, undefined, expected).catch(
-        (error: unknown) => {
+      const owner = sessionOwnerGuard.capture();
+      void controlCurrentGoal(action, undefined, expected)
+        .then(() => {
+          if (
+            action !== 'clear' ||
+            !expected ||
+            !owner.isCurrent() ||
+            isCoarsePointerDevice()
+          ) {
+            return;
+          }
+          focusIfFocusLost(
+            () => editorRef.current?.focus(),
+            '[data-testid="goal-status-strip"]',
+          );
+        })
+        .catch((error: unknown) => {
           reportError(error, t(`goals.error.${action}Failed`));
-        },
-      );
+        });
     },
-    [controlCurrentGoal, reportError, t],
+    [controlCurrentGoal, reportError, sessionOwnerGuard, t],
   );
 
   const goalStagesWorkflow = useGoalStagesWorkflow({

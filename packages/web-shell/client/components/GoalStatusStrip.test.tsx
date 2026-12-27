@@ -124,6 +124,8 @@ describe('GoalStatusStrip', () => {
       expect(next.onResume).toHaveBeenCalledWith({
         goalId: 'goal-1',
         revision: 3,
+        status: 'usage_limited',
+        limitKind,
       });
       expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     },
@@ -144,6 +146,8 @@ describe('GoalStatusStrip', () => {
     expect(current.onResume).toHaveBeenCalledWith({
       goalId: 'goal-1',
       revision: 2,
+      status: 'usage_limited',
+      limitKind: 'turn_budget',
     });
   });
 
@@ -187,8 +191,20 @@ describe('GoalStatusStrip', () => {
     expect(handlers.onClear).toHaveBeenCalledWith({
       goalId: 'goal-1',
       revision: 2,
+      status: 'active',
+      limitKind: undefined,
     });
     expect(container.querySelector('[aria-label="Resume goal"]')).toBeNull();
+  });
+
+  it('focuses the summary when a confirmed control removes its trigger', () => {
+    render('usage_limited', { limitKind: 'token_budget' });
+    click('[aria-label="Authorize and resume"]');
+    click('[data-slot="alert-dialog-action"]');
+    render('active');
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
   });
 
   it('shows resume for recoverable stopped states and hides completed Goals', () => {

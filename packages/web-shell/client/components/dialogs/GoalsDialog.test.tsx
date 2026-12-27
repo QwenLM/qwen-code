@@ -1097,6 +1097,33 @@ describe('GoalsDialog', () => {
     );
   });
 
+  it('keeps focus on a control the user moves to while clear is in flight', async () => {
+    const other = baseGoal({ sessionId: 'sess-2', condition: 'keep me' });
+    await mount([baseGoal(), other]);
+    let finish: (() => void) | undefined;
+    actions.controlGoal.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({ snapshot: { v: 2, activity: 'idle', goal: null } });
+        }),
+    );
+    click(document.querySelector('button[aria-label="Clear goal"]'));
+    click(document.querySelector('[data-slot="alert-dialog-action"]'));
+    const search = document.querySelector<HTMLInputElement>('input')!;
+    search.focus();
+    actions.listGoals.mockResolvedValue({
+      goals: [other],
+      droppedCount: 0,
+    });
+    await act(async () => {
+      finish?.();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(document.activeElement).toBe(search);
+  });
+
   it('does not clear when confirmation is cancelled', async () => {
     await mount([baseGoal()]);
     click(document.querySelector('button[aria-label="Clear goal"]'));
