@@ -36,6 +36,7 @@ export function TableAnalysisPanel({
   onClose,
   onCloseAutoFocus,
   children,
+  scope,
 }: {
   destination: HTMLElement | 'drawer';
   preview: boolean;
@@ -46,6 +47,7 @@ export function TableAnalysisPanel({
   onClose: () => void;
   onCloseAutoFocus: (event: Event) => void;
   children: ReactNode;
+  scope?: ReactNode;
 }) {
   const { language, isRtl, t } = useI18n();
   const title = chartMessages[language].panel;
@@ -149,7 +151,12 @@ export function TableAnalysisPanel({
         className="min-h-0 flex-1 overflow-auto overscroll-contain p-3"
         data-vaul-no-drag=""
       >
-        <ColumnProfile sample={sample} />
+        {scope && (
+          <div className="mb-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+            {scope}
+          </div>
+        )}
+        <ColumnProfile sample={sample} defaultOpen={!!scope} />
         {children}
       </div>
     </section>
