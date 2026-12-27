@@ -144,20 +144,22 @@ export default function ManagedStandaloneSettings({
                 {supported && matches('readAloud') && <ReadAloudSettingsRow />}
               </>
             )}
-            {provider.modelPreferences &&
-              (managedCardVisible || managedCardMounted) && (
-                <div className={managedCardVisible ? undefined : 'hidden'}>
-                  <ManagedModelPreferences
-                    provider={provider}
-                    query={query}
-                    hidden={!managedCardVisible}
-                  />
-                </div>
-              )}
           </FieldGroup>
-          <p className="hidden p-4 text-muted-foreground peer-empty:block">
-            {query ? t('settings.search.noResults') : t('model.none')}
-          </p>
+          {provider.modelPreferences &&
+            (managedCardVisible || managedCardMounted) && (
+              <div className={managedCardVisible ? undefined : 'hidden'}>
+                <ManagedModelPreferences
+                  provider={provider}
+                  query={query}
+                  hidden={!managedCardVisible}
+                />
+              </div>
+            )}
+          {!managedCardVisible && (
+            <p className="hidden p-4 text-muted-foreground peer-empty:block">
+              {query ? t('settings.search.noResults') : t('model.none')}
+            </p>
+          )}
         </div>
       </div>
     </>

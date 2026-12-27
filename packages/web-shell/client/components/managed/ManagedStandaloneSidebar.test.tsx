@@ -381,6 +381,37 @@ it('keeps the unsaved Managed draft mounted while switching language hides searc
   ).toBe(true);
 });
 
+it('clears the hidden Managed draft when discarding from another category', async () => {
+  const dialog = await openModelSettings();
+  await selectModelSetting(dialog, 'Other Model');
+  expect(
+    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
+  ).not.toBeNull();
+  const uiTab = Array.from(
+    dialog.querySelectorAll<HTMLButtonElement>('nav button'),
+  ).find((button) => button.textContent?.startsWith('UI'))!;
+  await act(async () => uiTab.click());
+  const alert = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  await act(async () =>
+    Array.from(alert.querySelectorAll('button'))
+      .find((button) => button.textContent === 'Discard changes')!
+      .click(),
+  );
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  const modelTab = Array.from(
+    dialog.querySelectorAll<HTMLButtonElement>('nav button'),
+  ).find((button) => button.textContent?.startsWith('Model'))!;
+  await act(async () => modelTab.click());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(
+    dialog.querySelector('[role="combobox"][aria-label="New session model"]')
+      ?.textContent,
+  ).toContain('Managed Model');
+  expect(
+    dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
+  ).toBeNull();
+});
+
 async function openModelSettings() {
   await boot();
   await act(async () =>

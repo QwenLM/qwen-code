@@ -46,7 +46,12 @@ import { RootErrorFallback } from './components/RootErrorFallback';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { StandaloneContext } from './config/standalone';
 import { FontScaleProvider } from './typography/font-scale-context';
-import { useI18n, languageDirection, type WebShellLanguage } from './i18n';
+import {
+  getTranslator,
+  useI18n,
+  languageDirection,
+  type WebShellLanguage,
+} from './i18n';
 import {
   BrowserAppearanceContext,
   useBrowserAppearance,
@@ -518,7 +523,6 @@ function ManagedGatewaySurface({
   enableDeploymentUpgrade?: boolean;
   language: WebShellLanguage;
 }) {
-  const { t } = useI18n();
   const [sessionId, setSessionId] = useState(selectedGatewaySession);
   const provider = useMemo(
     () => createJavaManagedAgentProvider(options),
@@ -528,6 +532,7 @@ function ManagedGatewaySurface({
   const { enabled: careMode } = useCareMode();
   const [chosenLanguage, setChosenLanguage] = useState<WebShellLanguage>();
   const activeLanguage = chosenLanguage ?? language;
+  const t = getTranslator(activeLanguage);
   useEffect(() => {
     paintDocument(browser.theme, browser.appearance, careMode);
   }, [browser.theme, browser.appearance, careMode]);

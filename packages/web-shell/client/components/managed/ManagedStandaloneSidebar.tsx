@@ -151,6 +151,7 @@ export function ManagedStandaloneSidebar({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsReset, setSettingsReset] = useState(0);
   const setSettingsDraftDirty = useCallback((dirty: boolean) => {
     setSettingsDirty(dirty);
   }, []);
@@ -159,6 +160,7 @@ export function ManagedStandaloneSidebar({
   }, []);
   const discardSettingsDraft = useCallback(() => {
     setSettingsDirty(false);
+    setSettingsReset((value) => value + 1);
   }, []);
   const {
     dialogOpen: settingsDiscardOpen,
@@ -175,13 +177,15 @@ export function ManagedStandaloneSidebar({
       dirty: settingsDirty,
       setDirty: setSettingsDraftDirty,
       setSaving: setSettingsDraftSaving,
+      resetToken: settingsReset,
       guardNavigation: guardSettingsNavigation,
     }),
     [
-      settingsDirty,
+      guardSettingsNavigation,
       setSettingsDraftDirty,
       setSettingsDraftSaving,
-      guardSettingsNavigation,
+      settingsDirty,
+      settingsReset,
     ],
   );
   const settingsButton = useRef<HTMLButtonElement>(null);

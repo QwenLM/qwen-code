@@ -1574,7 +1574,9 @@ export function WorkspaceBindingCreator({
       )}
       {loading && <p role="status">{t('managed.loading')}</p>}
       {loadSessionOptions &&
-        (!pending || Boolean(provider.modelPreferences)) &&
+        (!pending ||
+          Boolean(provider.modelPreferences) ||
+          pendingModelOptionsPending) &&
         optionsLoading && (
           <p role="status">
             {t(
@@ -1585,7 +1587,9 @@ export function WorkspaceBindingCreator({
           </p>
         )}
       {loadSessionOptions &&
-        (!pending || Boolean(provider.modelPreferences)) &&
+        (!pending ||
+          Boolean(provider.modelPreferences) ||
+          pendingModelOptionsPending) &&
         optionsError && (
           <div className="flex items-center gap-2 text-sm">
             <p role="alert" className="text-destructive">

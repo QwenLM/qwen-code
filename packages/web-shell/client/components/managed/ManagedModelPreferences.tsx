@@ -52,8 +52,6 @@ export function ManagedModelPreferences({
   );
 }
 
-const DEFAULT_MODEL_OPTION = '__server_default__';
-
 function sameSelection(
   a: ManagedModelDefault | undefined,
   b: ManagedModelDefault | undefined,
@@ -93,11 +91,27 @@ function Preferences({
   const setDraftDirty = draftController?.setDirty;
   const setSavingDraft = draftController?.setSaving;
   const resetToken = draftController?.resetToken;
+  const dismissedStaleKeyRef = useRef<string | undefined>(undefined);
+  const localForStale = workspaceId ? snapshot?.workspace : snapshot?.user;
+  const staleLocalModel = localForStale?.reasoningEffort
+    ? snapshot?.models.find((item) => item.modelId === localForStale.modelId)
+    : undefined;
+  const staleLocalKey =
+    localForStale?.reasoningEffort &&
+    staleLocalModel &&
+    !staleLocalModel.reasoningEfforts?.includes(localForStale.reasoningEffort)
+      ? `${workspaceId}:${localForStale.modelId}:${localForStale.reasoningEffort}`
+      : undefined;
+  const staleLocalKeyRef = useRef(staleLocalKey);
+  staleLocalKeyRef.current = staleLocalKey;
   useEffect(() => {
     setDraftDirty?.(Boolean(draft));
   }, [draft, setDraftDirty]);
   useEffect(() => {
     if (resetToken === undefined) return;
+    if (staleLocalKeyRef.current) {
+      dismissedStaleKeyRef.current = staleLocalKeyRef.current;
+    }
     setDraft(undefined);
     setStatus((current) => (current === 'error' ? 'ready' : current));
   }, [resetToken]);
@@ -179,20 +193,12 @@ function Preferences({
     return () => controller.abort();
   }, [api, workspaceId, retry]);
   useEffect(() => {
-    if (!snapshot || draft !== undefined) return;
+    if (!snapshot || draft !== undefined || !staleLocalKey) return;
+    if (dismissedStaleKeyRef.current === staleLocalKey) return;
     const local = workspaceId ? snapshot.workspace : snapshot.user;
-    const effective = local ?? snapshot.user;
-    if (!effective?.reasoningEffort) return;
-    const targetModel = snapshot.models.find(
-      (item) => item.modelId === effective.modelId,
-    );
-    if (
-      targetModel &&
-      !targetModel.reasoningEfforts?.includes(effective.reasoningEffort)
-    ) {
-      setDraft({ modelId: effective.modelId });
-    }
-  }, [draft, snapshot, workspaceId]);
+    if (!local) return;
+    setDraft({ modelId: local.modelId });
+  }, [draft, snapshot, staleLocalKey, workspaceId]);
 
   if (status === 'unsupported') {
     return (
@@ -218,6 +224,10 @@ function Preferences({
     model?.reasoningEfforts?.includes(selected.reasoningEffort)
       ? selected.reasoningEffort
       : undefined;
+  let defaultOptionValue = '__server_default__';
+  while (snapshot?.models.some((item) => item.modelId === defaultOptionValue)) {
+    defaultOptionValue += '_';
+  }
   const saving = status === 'saving';
   async function save(selection?: ManagedModelDefault) {
     setSavingDraft?.(true);
@@ -309,7 +319,7 @@ function Preferences({
                     ariaLabel={t('settings.label.serve.newSessionModel')}
                     disabled={saving}
                     value={
-                      model?.modelId ?? (effective ? '' : DEFAULT_MODEL_OPTION)
+                      model?.modelId ?? (effective ? '' : defaultOptionValue)
                     }
                     placeholder={
                       selected
@@ -321,7 +331,7 @@ function Preferences({
                         ? []
                         : [
                             {
-                              value: DEFAULT_MODEL_OPTION,
+                              value: defaultOptionValue,
                               label: t('managed.modelDefault'),
                             },
                           ]),
@@ -331,7 +341,7 @@ function Preferences({
                       })),
                     ]}
                     onChange={(modelId) => {
-                      if (modelId === DEFAULT_MODEL_OPTION) {
+                      if (modelId === defaultOptionValue) {
                         setDraft(undefined);
                         setStatus('ready');
                         return;

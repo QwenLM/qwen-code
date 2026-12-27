@@ -219,6 +219,40 @@ it('clears an unsupported stored reasoning effort when the model is selected', a
   expect(bodies).toEqual([{ selection: { modelId: 'a' } }]);
 });
 
+it('does not create a workspace draft for an inherited stale user effort', async () => {
+  const writes: unknown[] = [];
+  const limited = [{ modelId: 'a', label: 'Alpha', reasoningEfforts: ['low'] }];
+  await mount(async (url, init) => {
+    if (String(url).endsWith('/workspaces/query'))
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: [
+          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
+        ],
+      });
+    if (String(url).endsWith('/model-preferences/update')) {
+      writes.push(JSON.parse(String(init?.body ?? '{}')));
+      return Response.json({ models: limited, user });
+    }
+    return Response.json({
+      models: limited,
+      user: { modelId: 'a', reasoningEffort: 'max' },
+    });
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await choose(0, 'Workspace · Project');
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const save = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Save',
+  )!;
+  expect(save.disabled).toBe(true);
+  expect(writes).toEqual([]);
+});
+
 it('offers a server-default option to clear a draft when no layer exists', async () => {
   await mount(async (url) => {
     if (String(url).endsWith('/workspaces/query'))

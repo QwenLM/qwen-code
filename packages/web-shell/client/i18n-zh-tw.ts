@@ -269,6 +269,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.conversation': '託管會話內容',
   'managed.new': '新建託管任務',
   'managed.refresh': '重新整理',
+  'managed.settingsLoadFailed': '無法載入設定。請重新整理頁面後再試。',
   'managed.empty': '暫無託管任務。',
   'managed.loading': '載入中…',
   'managed.toolDetails.inputTooLarge': '參數過大，無法顯示。',

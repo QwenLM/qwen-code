@@ -12769,13 +12769,19 @@ export function App({
   );
   const requestSplitWithIds = useCallback(
     (ids: string[]) => {
-      if (externalSplitControlled) {
-        onSplitSessionIdsChangeRef.current?.(ids);
-      } else {
+      if (!externalSplitControlled) {
         openSplitView(ids);
+        return;
       }
+      const onChange = onSplitSessionIdsChangeRef.current;
+      if (!onChange) return;
+      if (!ids.some(Boolean)) {
+        onChange(ids);
+        return;
+      }
+      guardLeave(() => onChange(ids));
     },
-    [externalSplitControlled, openSplitView],
+    [externalSplitControlled, guardLeave, openSplitView],
   );
   const requestOpenSplitView = useCallback(() => {
     if (!projectFeaturesAvailable) return;
@@ -12786,9 +12792,19 @@ export function App({
     if (!workspaceContextActive && splitSessionIds.length === 0) return;
     const requested =
       splitSessionIds.length > 0 ? splitSessionIds : splitSeedIds();
-    onSplitSessionIdsChangeRef.current?.(requested);
+    if (requested.length === 0) return;
+    const onChange = onSplitSessionIdsChangeRef.current;
+    if (!onChange) return;
+    const controlledIds = (externalSplitSessionIds ?? []).filter(Boolean);
+    if (areSessionIdsEqual(requested, controlledIds)) {
+      openSplitView(requested);
+      return;
+    }
+    guardLeave(() => onChange(requested));
   }, [
     externalSplitControlled,
+    externalSplitSessionIds,
+    guardLeave,
     openSplitView,
     splitSeedIds,
     splitSessionIds,
@@ -12843,18 +12859,39 @@ export function App({
       }
       const kept = result.kept;
       if (kept.length > 0) {
-        runPanelChange(null, () => {
-          setSplitSessionIds((previous) =>
-            areSessionIdsEqual(previous, kept) ? previous : kept,
-          );
+        const previousPaneIds = splitSessionIdsRef.current;
+        if (
+          areSessionIdsEqual(kept, previousPaneIds) &&
+          mainViewRef.current === 'split'
+        ) {
           if (!areSessionIdsEqual(requested, kept)) {
             onSplitSessionIdsChangeRef.current?.(kept);
           }
-          setActivePanel((previous) => (previous === null ? previous : null));
-          setMainView((previous) =>
-            previous === 'split' ? previous : 'split',
-          );
-        });
+          return;
+        }
+        runPanelChange(
+          null,
+          () => {
+            setSplitSessionIds((previous) =>
+              areSessionIdsEqual(previous, kept) ? previous : kept,
+            );
+            if (!areSessionIdsEqual(requested, kept)) {
+              onSplitSessionIdsChangeRef.current?.(kept);
+            }
+            setActivePanel((previous) => (previous === null ? previous : null));
+            setMainView((previous) =>
+              previous === 'split' ? previous : 'split',
+            );
+          },
+          () => {
+            if (
+              !areSessionIdsEqual(requested, previousPaneIds) &&
+              onSplitSessionIdsChangeRef.current
+            ) {
+              onSplitSessionIdsChangeRef.current(previousPaneIds);
+            }
+          },
+        );
       } else {
         setSplitSessionIds((previous) =>
           areSessionIdsEqual(previous, kept) ? previous : kept,
@@ -13287,8 +13324,12 @@ export function App({
   // approvals count — pendingToolApproval/pendingAskUserApproval already gate on
   // canActOnPendingApproval, so a non-owner in a shared session isn't yanked out
   // of Settings by someone else's prompt.
+  const approvalClosePanelRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!approvalOverlayActive) return;
+    if (!approvalOverlayActive) {
+      approvalClosePanelRef.current = null;
+      return;
+    }
     // The approval overlay renders in the chat footer; dismiss anything layered
     // over it so it's visible and actionable instead of trapped behind a
     // backdrop — the panel itself and any DialogShell sub-dialog opened from it
@@ -13297,7 +13338,16 @@ export function App({
     // auto-approve a tool call they never saw (handleSetMode auto-approves
     // pendingApprovalRef.current).
     if (activePanel) {
-      runPanelChange(null, () => setActivePanel(null));
+      if (approvalClosePanelRef.current !== activePanel) {
+        approvalClosePanelRef.current = activePanel;
+        runPanelChange(
+          null,
+          () => setActivePanel(null),
+          () => pushToast('warning', t('approval.closeSettingsToRespond')),
+        );
+      }
+    } else {
+      approvalClosePanelRef.current = null;
     }
     if (modelDialogMode) setModelDialogMode(null);
     if (showApprovalModeDialog) setShowApprovalModeDialog(false);
@@ -13333,6 +13383,8 @@ export function App({
     showApprovalModeDialog,
     mainView,
     artifactPanelFullscreen,
+    pushToast,
+    t,
   ]);
   // Whether each approval overlay is the topmost (visible, uncovered) one. The
   // overlay components consume this as `keyboardActive`: when it flips true — on
@@ -20370,16 +20422,7 @@ export function App({
 
   const handleSidebarBranchSession = useCallback(
     async (sessionId: string, workspaceCwd: string) => {
-      const currentConnection = connectionRef.current;
-      const isCurrentSessionBranch =
-        workspaceContextActive &&
-        currentConnection.sessionId === sessionId &&
-        currentConnection.workspaceCwd === workspaceCwd;
-      if (
-        !isCurrentSessionBranch &&
-        overloadPausedRef.current &&
-        !managedModeRef.current
-      ) {
+      if (overloadPausedRef.current && !managedModeRef.current) {
         pushToast(
           'warning',
           overloadDetailRef.current ?? t('sidebar.overloadPaused'),
