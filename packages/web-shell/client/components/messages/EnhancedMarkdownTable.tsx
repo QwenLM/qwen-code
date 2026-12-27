@@ -2121,8 +2121,6 @@ export function EnhancedTable({
   );
   const copiedVisibleGenRef = useRef(0);
   const copiedSelectionGenRef = useRef(0);
-  const copiedSelectionActiveRef = useRef(false);
-  const copiedSelectionPendingRef = useRef(0);
   const copiedCellDialogGenRef = useRef(0);
   const mountedRef = useRef(true);
   const [shell, setShell] = useState<HTMLDivElement | null>(null);
@@ -2194,8 +2192,6 @@ export function EnhancedTable({
   }, []);
 
   const resetCopiedSelection = useCallback(() => {
-    if (!copiedSelectionActiveRef.current) return;
-    copiedSelectionActiveRef.current = false;
     copiedSelectionGenRef.current += 1;
     if (copiedSelectionTimerRef.current) {
       clearTimeout(copiedSelectionTimerRef.current);
@@ -2519,7 +2515,6 @@ export function EnhancedTable({
   ]);
 
   useEffect(() => {
-    if (!copiedSelectionActiveRef.current) return;
     resetCopiedSelection();
   }, [resetCopiedSelection, selection]);
 
@@ -3722,29 +3717,21 @@ export function EnhancedTable({
       orderedVisibleColumnIndexes,
     );
     if (!text) return;
-    copiedSelectionActiveRef.current = true;
-    copiedSelectionPendingRef.current += 1;
     const copyGeneration = copiedSelectionGenRef.current;
     void writeClipboardText(text)
       .then(() => {
-        copiedSelectionPendingRef.current -= 1;
         if (!mountedRef.current) return;
         if (copiedSelectionGenRef.current !== copyGeneration) return;
         if (copiedSelectionTimerRef.current) {
           clearTimeout(copiedSelectionTimerRef.current);
         }
         setCopiedSelection(true);
-        copiedSelectionTimerRef.current = setTimeout(() => {
-          if (copiedSelectionPendingRef.current === 0) {
-            copiedSelectionActiveRef.current = false;
-          }
-          setCopiedSelection(false);
-        }, 2000);
+        copiedSelectionTimerRef.current = setTimeout(
+          () => setCopiedSelection(false),
+          2000,
+        );
       })
-      .catch((error) => {
-        copiedSelectionPendingRef.current -= 1;
-        warnClipboardWriteFailure(error);
-      });
+      .catch(warnClipboardWriteFailure);
   };
 
   const copyVisible = (text: string) => {
