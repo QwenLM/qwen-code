@@ -464,6 +464,58 @@ public class ExternalStorageRegistrationTest {
     }
 
     @Test
+    public void updateExternalStorageCapabilitiesToleratesUnknownOptionalAliasKeys() throws Exception {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        String select = "SELECT registration_json FROM ma_storage"
+                + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'";
+        String update = "UPDATE ma_storage SET registration_json = ?"
+                + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'";
+
+        // A newer build sharing the catalog wrote an extra optional alias key.
+        var root = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
+                jdbc.queryForObject(select, String.class));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) root.get("alias"))
+                .put("futureOptionalSetting", true);
+        jdbc.update(update, json.writeValueAsString(root));
+
+        // The locked re-read reconciles and rewrites the row without a 503.
+        assertThat(store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true).updated())
+                .isTrue();
+        // The no-op pre-read tolerates the newer key too (re-added after the rewrite).
+        root = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
+                jdbc.queryForObject(select, String.class));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) root.get("alias"))
+                .put("futureOptionalSetting", true);
+        jdbc.update(update, json.writeValueAsString(root));
+        assertThat(store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true).updated())
+                .isFalse();
+
+        // A wrong-typed known key is still rejected, not silently ignored.
+        root = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
+                jdbc.queryForObject(select, String.class));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) root.get("alias"))
+                .put("foregroundShellSupported", "yes");
+        jdbc.update(update, json.writeValueAsString(root));
+        assertThatThrownBy(() -> store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                });
+
+        // A missing required alias key is still rejected.
+        root = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
+                jdbc.queryForObject(select, String.class));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) root.get("alias")).remove("mountRoot");
+        jdbc.update(update, json.writeValueAsString(root));
+        assertThatThrownBy(() -> store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                });
+    }
+
+    @Test
     public void updateExternalStorageCapabilitiesNoOpTakesNoPlacementLockOrTransaction() {
         store.registerExternalStorage("tenant", "key",
                 registration("provider", "volume", "workspace", "/aliases/one"));

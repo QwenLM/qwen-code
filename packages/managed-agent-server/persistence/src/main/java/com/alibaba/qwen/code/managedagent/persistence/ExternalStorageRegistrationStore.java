@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptS
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
@@ -36,9 +37,13 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
     private static final int LOOKUP_BATCH = 500;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
-    // Strict parsing (duplicate/unknown/trailing rejection) lives at the controller
-    // boundary; this mapper only encodes/decodes payloads this store produced itself.
-    private final ObjectMapper json = new ObjectMapper();
+    // Strict parsing (duplicate/unknown/trailing rejection) of operator requests
+    // lives at the controller boundary. This mapper encodes/decodes payloads the
+    // store produced itself, and tolerates unknown optional alias keys written by
+    // newer builds — mirroring ExternalStorageRegistry.decodeRegistration — so a
+    // capability update never wedges binds on a row this build can still read.
+    private final ObjectMapper json = new ObjectMapper()
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
 
     public ExternalStorageRegistrationStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager) {
         this.jdbc = jdbc;

@@ -29,6 +29,32 @@ final class ManagedLocalToolPublicationObjectStore implements ToolPublicationObj
     ManagedLocalToolPublicationObjectStore(Path root) {
         this.root = Objects.requireNonNull(root, "root").toAbsolutePath().normalize();
         validateConfiguration();
+        requireHardLinkSupport();
+    }
+
+    // Publication is atomic only via Files.createLink, so fail fast at startup on
+    // a filesystem without hard links (FAT/FUSE/SMB) instead of per Shell command.
+    private void requireHardLinkSupport() {
+        Path probe = root.resolve(".tmp-" + UUID.randomUUID());
+        Path link = root.resolve(".tmp-" + UUID.randomUUID());
+        try {
+            Files.createFile(probe);
+            Files.createLink(link, probe);
+        } catch (IOException | UnsupportedOperationException error) {
+            throw new IllegalStateException(
+                    "Managed local tool publication directory does not support hard links: " + root, error);
+        } finally {
+            try {
+                Files.deleteIfExists(link);
+            } catch (IOException ignored) {
+                // Reclaimed after the deletion grace on a later startup.
+            }
+            try {
+                Files.deleteIfExists(probe);
+            } catch (IOException ignored) {
+                // Reclaimed after the deletion grace on a later startup.
+            }
+        }
     }
 
     @Override

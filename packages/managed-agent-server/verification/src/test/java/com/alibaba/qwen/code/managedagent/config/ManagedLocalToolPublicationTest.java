@@ -50,14 +50,30 @@ class ManagedLocalToolPublicationTest {
     void unsupportedHardLinksFailWithoutPublishingOrLeavingStagingFiles(@TempDir Path temp) throws Exception {
         try (var zip = FileSystems.newFileSystem(temp.resolve("objects.zip"), Map.of("create", "true"))) {
             Path root = Files.createDirectory(zip.getPath("/objects"));
-            var store = new ManagedLocalToolPublicationObjectStore(root);
-            assertThatThrownBy(() -> store.putIfAbsent("key", new byte[]{1, 2, 3}))
-                    .isInstanceOf(ToolPublicationStorageException.class)
+            // Hard links are required for atomic publication, so an unsupported
+            // filesystem fails fast at startup rather than per Shell command.
+            assertThatThrownBy(() -> new ManagedLocalToolPublicationObjectStore(root))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("hard links")
                     .hasCauseInstanceOf(UnsupportedOperationException.class);
             try (var files = Files.list(root)) {
                 assertThat(files).isEmpty();
             }
         }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void deletionGraceRejectsNullAndNegativeBeforeTouchingStagingFiles(@TempDir Path root) throws Exception {
+        var store = new ManagedLocalToolPublicationObjectStore(root);
+        Path fresh = Files.createFile(root.resolve(".tmp-" + UUID.randomUUID()));
+        assertThatThrownBy(() -> store.removeStaleStagingFiles(null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("nonnegative");
+        assertThatThrownBy(() -> store.removeStaleStagingFiles(Duration.ofSeconds(-1)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("nonnegative");
+        assertThat(fresh).exists();
     }
 
     @Test
