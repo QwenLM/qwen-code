@@ -13,7 +13,7 @@ export function channelsError(): Error {
 
 export function hasConfiguredChannels(
   bootChannels: unknown,
-  startupWorkspaces: readonly { workspaceCwd: string }[],
+  startupWorkspaces: ReadonlyArray<{ workspaceCwd: string }>,
   loadChannels: (workspaceCwd: string) => unknown,
 ): boolean {
   const requested = (raw: unknown): boolean =>
