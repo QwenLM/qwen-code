@@ -1697,6 +1697,12 @@ describe('daemon log redaction escape boundaries', () => {
       ),
     ).toBe('authorization: [REDACTED]');
     expect(
+      redactDaemonLogText(String.raw`Bearer\u0009 standaloneUnicodeTabSecret`),
+    ).toBe(String.raw`Bearer\u0009 [REDACTED]`);
+    expect(
+      redactDaemonLogText(String.raw`Basic\u0020 standaloneUnicodeSpaceSecret`),
+    ).toBe(String.raw`Basic\u0020 [REDACTED]`);
+    expect(
       redactDaemonLogText(String.raw`{"password\":\"mixedQuoteKeySecret\"}`),
     ).not.toContain('mixedQuoteKeySecret');
     expect(

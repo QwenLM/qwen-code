@@ -55,7 +55,7 @@ const ESCAPED_QUOTED_VALUE =
 const BEARER_OR_BASIC_RE =
   /\b(Bearer|Basic)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9._~+/=:-]*:[A-Za-z0-9._~+/=:-]+)/gi;
 const STANDALONE_BEARER_QUOTED_PREFIX_RE =
-  /\b(?:Bearer|Basic)((?:[ \t]|\\+[tnrf])*)/gi;
+  /\b(?:Bearer|Basic)((?:[ \t]|\\+[tnrf]|\\+u000[9aAdD]|\\+u0020)*)/gi;
 const BEARER_UNQUOTED_TOKEN_RE = /[A-Za-z0-9._~+/=:-]+/y;
 // Bounded scheme length (RFC 3986 schemes are short) keeps worst-case matching
 // linear. The username charset excludes ':' while the greedy password charset

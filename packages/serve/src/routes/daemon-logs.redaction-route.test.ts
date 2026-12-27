@@ -719,6 +719,8 @@ describe('daemon log route redaction matrix', () => {
       String.raw`authorization: AWS4-HMAC-SHA256\\t routeAwsDoubleBsSpaceSecret`,
       String.raw`authorization: Bearer\u0009 routeBearerUnicodeTabSpaceSecret status=200`,
       String.raw`headers="authorization: OAuth\r routeQuotedOAuthCrSecret" status=200`,
+      String.raw`Bearer\u0009 routeStandaloneUnicodeTabSecret`,
+      String.raw`Basic\u0020 routeStandaloneUnicodeSpaceSecret`,
     ];
     await fs.writeFile(
       logPath,
@@ -762,6 +764,8 @@ describe('daemon log route redaction matrix', () => {
       'routeAwsDoubleBsSpaceSecret',
       'routeBearerUnicodeTabSpaceSecret',
       'routeQuotedOAuthCrSecret',
+      'routeStandaloneUnicodeTabSecret',
+      'routeStandaloneUnicodeSpaceSecret',
     ]) {
       expect(combined).not.toContain(secret);
       const probe = await fetch(
