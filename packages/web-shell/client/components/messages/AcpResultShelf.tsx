@@ -116,7 +116,12 @@ export function AcpResultShelf({
       if (reveal.getVersion() === version) reveal.cancel(callId);
     };
   }, [callId, reveal, jump]);
-  if (!entries.length) return null;
+  if (!entries.length) {
+    if (view.sessionId !== sessionId || !view.history) {
+      setView({ sessionId, history: true });
+    }
+    return null;
+  }
   const m = shelfMessages[language];
   return (
     <details

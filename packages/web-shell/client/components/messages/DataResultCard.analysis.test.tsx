@@ -183,7 +183,7 @@ it('escapes prompt-routing tokens when appending SQL', async () => {
     columns: [{ name: 'n', type: 'int' }],
     rows: [[1]],
     truncated: false,
-    displaySql: 'SELECT @alice FROM t',
+    displaySql: 'SELECT @alice FROM t WHERE qty >= 10 AND qty <> 11',
   };
   await h.render(
     <SqlDraftSession.Provider value="live">
@@ -201,7 +201,9 @@ it('escapes prompt-routing tokens when appending SQL', async () => {
     (button) => button.textContent === 'Draft explanation request',
   )!;
   await act(async () => draft.click());
-  expect(text).toContain('SELECT \\u0040alice FROM t');
+  expect(text).toContain(
+    'SELECT \\u0040alice FROM t WHERE qty >= 10 AND qty <> 11',
+  );
   expect(text).not.toContain('@alice');
 });
 

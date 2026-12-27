@@ -100,9 +100,12 @@ function SessionResults({
   const [a, b] = selected.map((key) =>
     viewItems.find((item) => item.stateKey === key),
   );
-  const pair = a && b ? JSON.stringify([a.id, b.id]) : '';
+  const pair = a && b ? JSON.stringify([a.stateKey, b.stateKey]) : '';
+  if (comparison.pair && comparison.pair !== pair) {
+    setComparison({ pair: '', keys: ['', ''], fields: new Map() });
+  }
   const activeComparison =
-    comparison.pair === pair
+    pair && comparison.pair === pair
       ? comparison
       : {
           pair,

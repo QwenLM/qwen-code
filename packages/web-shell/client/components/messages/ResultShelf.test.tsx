@@ -378,6 +378,44 @@ it('hides the comparison hint when it cannot be acted on', () => {
   expect(host.textContent).not.toContain('Select two results');
 });
 
+it('clears comparison mappings when a selected result is replaced in place', () => {
+  render();
+  click(checks()[0]);
+  click(checks()[1]);
+  select(0, '0');
+  select(1, '1');
+  select(2, '0');
+  expect(host.textContent).toContain('Changed: 1');
+  render([
+    a,
+    {
+      ...b,
+      result: {
+        ...b.result,
+        columns: b.result.columns.map((column, index) =>
+          index === 0 ? { ...column, name: 'price' } : column,
+        ),
+      },
+    },
+    c,
+  ]);
+  expect(host.querySelector('select')).toBeNull();
+  click(checks()[1]);
+  expect(
+    [...host.querySelectorAll<HTMLSelectElement>('select')].map(
+      (element) => element.value,
+    ),
+  ).toEqual(['', '']);
+  expect(host.textContent).not.toContain('Changed:');
+  click(checks()[1]);
+  click(checks()[1]);
+  expect(
+    [...host.querySelectorAll<HTMLSelectElement>('select')].map(
+      (element) => element.value,
+    ),
+  ).toEqual(['', '']);
+});
+
 it('localizes wire tool names in analysis history', () => {
   act(() =>
     root.render(
@@ -392,4 +430,54 @@ it('localizes wire tool names in analysis history', () => {
     ),
   );
   expect(host.querySelector('li')?.textContent).toContain('运行命令');
+});
+
+it('resets the disclosure summary when results disappear and return', () => {
+  const tool = (callId: string): ACPToolCall => ({
+    callId,
+    toolName: 'query',
+    status: 'completed',
+    content: [
+      {
+        type: 'content',
+        content: {
+          type: 'text',
+          text: 'data-result/v1 {"columns":[{"name":"n","type":"int"}],"rows":[[1]],"truncated":false}',
+        },
+      },
+    ],
+  });
+  const list = {
+    current: {
+      scrollToMessage: vi.fn(() => true),
+      scrollToBottom: vi.fn(),
+    },
+  };
+  const show = (tools: ACPToolCall[]) =>
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <AcpResultShelf
+            sessionId="s"
+            list={list}
+            messages={[{ id: 'msg', role: 'tool_group', tools }]}
+          />
+        </I18nProvider>,
+      ),
+    );
+  show([tool('a')]);
+  click(host.querySelector('summary')!);
+  click(
+    [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === 'Session results',
+    )!,
+  );
+  expect(host.querySelector('summary')!.textContent).toContain(
+    'Session results',
+  );
+  show([]);
+  show([tool('a')]);
+  expect(host.querySelector('summary')!.textContent).toContain(
+    'Analysis history',
+  );
 });

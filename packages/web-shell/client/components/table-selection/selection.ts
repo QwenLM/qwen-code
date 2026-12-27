@@ -70,6 +70,14 @@ export function escapePromptText(text: string): string {
   });
 }
 
+// SQL drafts keep normal operators and parameters; only @ can divert an agent.
+export function escapeSqlPromptText(text: string): string {
+  return text.replace(/[@\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => {
+    if (c === '\n' || c === '\t' || c === '\r') return c;
+    return `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`;
+  });
+}
+
 export function selectionRevision(parts: readonly unknown[]): string {
   return JSON.stringify(
     parts.map((part) => {

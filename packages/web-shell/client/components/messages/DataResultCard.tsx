@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { serializeRowsAsTsv } from '../artifacts/delimited-table-parser';
 import { resultSelection } from '../table-selection/result';
-import { escapePromptText } from '../table-selection/selection';
+import { escapeSqlPromptText } from '../table-selection/selection';
 import {
   TableSelectionAction,
   useTableComposer,
@@ -183,9 +183,9 @@ function CardSql({ result }: { result: DataResult }) {
             const separator = text.indexOf('\n\n');
             const safeText =
               separator < 0
-                ? escapePromptText(text)
+                ? escapeSqlPromptText(text)
                 : text.slice(0, separator + 2) +
-                  escapePromptText(text.slice(separator + 2));
+                  escapeSqlPromptText(text.slice(separator + 2));
             editor.insertText(
               (original && !original.endsWith('\n') ? '\n' : '') + safeText,
               { position: 'end', suppressSessionSuggestion: true },
