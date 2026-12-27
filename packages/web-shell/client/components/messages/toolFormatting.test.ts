@@ -510,6 +510,28 @@ describe('toolFormatting', () => {
     ).toBe('Found 12 matches (truncated)');
   });
 
+  it.each([
+    'Search incomplete',
+    'Error: Search incomplete',
+    'Found 1 match (incomplete)',
+    'Found 2 matches (truncated, incomplete)',
+  ])('keeps the incomplete grep summary %s above the content', (summary) => {
+    expect(
+      getToolResultSummary(
+        tool({
+          toolName: 'grep_search',
+          rawOutput: summary,
+          content: [
+            {
+              type: 'content',
+              content: { type: 'text', text: 'Search coverage was partial.' },
+            },
+          ],
+        }),
+      ),
+    ).toBe(summary);
+  });
+
   it('keeps empty grep_search returnDisplay summaries unchanged', () => {
     expect(
       getToolResultSummary(

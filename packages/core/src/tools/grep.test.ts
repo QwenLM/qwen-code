@@ -1133,6 +1133,9 @@ describe('GrepTool', () => {
             'L1: needle valid',
           );
           expect(result.resultFilePaths).toEqual([valid]);
+          expect(String(result.llmContent).split('\n')).toContain(
+            'File (non-UTF-8, hex): ' + raw.toString('hex'),
+          );
           expect(fileReadCache.check(await fs.stat(valid)).state).toBe('fresh');
           expect(result.codeModeData).toEqual({
             matches: [{ path: valid, line: 1, text: 'needle valid' }],
@@ -1144,6 +1147,18 @@ describe('GrepTool', () => {
                 cmd === 'git' && (args as string[])[4] === 'ls-files',
             ),
           ).toHaveLength(1);
+          await fs.writeFile(absolute(raw), 'needle raw\nneedle second\n');
+          stubGit([raw], { grep });
+          const limited = await run({
+            pattern: 'NEEDLE',
+            glob: '*.txt',
+            limit: 1,
+          });
+          expectContent(
+            limited,
+            'File (non-UTF-8, hex): ' + raw.toString('hex'),
+          );
+          expect(limited.llmContent).toContain('[1 line truncated] ...');
         },
       );
 
@@ -1227,45 +1242,58 @@ describe('GrepTool', () => {
         }
       });
 
-      it('continues after a raw open fails and identifies the partial result', async () => {
-        const other = Buffer.from('other\xfe.txt', 'latin1');
-        await fs.writeFile(absolute(raw), 'needle unavailable');
-        await fs.writeFile(absolute(other), 'needle raw');
-        await fs.writeFile(
-          path.join(tempRootDir, 'sub/b.txt'),
-          'needle ordinary',
-        );
-        stubGit([raw, other, 'sub/b.txt']);
-        const open = fs.open;
-        const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
-          const file = args[0];
-          if (Buffer.isBuffer(file) && file.subarray(-raw.length).equals(raw)) {
-            throw Object.assign(new Error('permission denied'), {
-              code: 'EACCES',
+      it.each([
+        ['real', '*.txt', 'EACCES'],
+        ['fail', '**/*.txt', 'ENOENT'],
+      ] as const)(
+        'continues after a raw open fails in %s mode',
+        async (grep, glob, code) => {
+          const other = Buffer.from('other\xfe.txt', 'latin1');
+          await fs.writeFile(absolute(raw), 'needle unavailable');
+          await fs.writeFile(absolute(other), 'needle raw');
+          await fs.writeFile(
+            path.join(tempRootDir, 'sub/b.txt'),
+            'needle ordinary',
+          );
+          stubGit([raw, other, 'sub/b.txt'], { grep });
+          const open = fs.open;
+          const spy = vi
+            .spyOn(fs, 'open')
+            .mockImplementation(async (...args) => {
+              const file = args[0];
+              if (
+                Buffer.isBuffer(file) &&
+                file.subarray(-raw.length).equals(raw)
+              ) {
+                throw Object.assign(new Error('permission denied'), {
+                  code,
+                });
+              }
+              return open(...args);
             });
+          try {
+            const result = await run({ pattern: 'needle', glob });
+            expect(result.returnDisplay).toBe('Found 2 matches (incomplete)');
+            expectContent(
+              result,
+              'L1: needle ordinary',
+              'L1: needle raw',
+              '\n---\n[Search did not complete: Some files could not be searched.]',
+            );
+            expect(grepArgv()).toHaveLength(grep === 'real' ? 2 : 1);
+            const missing = await run({ pattern: 'absent', glob });
+            expect(missing.returnDisplay).toBe('Search incomplete');
+            expect(missing.llmContent).toContain(
+              'Search did not complete for pattern',
+            );
+            expect(missing.llmContent).not.toContain(
+              'No matches found for pattern',
+            );
+          } finally {
+            spy.mockRestore();
           }
-          return open(...args);
-        });
-        try {
-          const result = await run({ pattern: 'needle', glob: '*.txt' });
-          expect(result.returnDisplay).toBe('Found 2 matches (incomplete)');
-          expectContent(
-            result,
-            'L1: needle ordinary',
-            'L1: needle raw',
-            'Search incomplete',
-          );
-          expect(grepArgv()).toHaveLength(2);
-          const missing = await run({ pattern: 'absent', glob: '*.txt' });
-          expect(missing.returnDisplay).toBe('Search incomplete');
-          expect(missing.llmContent).toContain('Search incomplete');
-          expect(missing.llmContent).not.toContain(
-            'No matches found for pattern',
-          );
-        } finally {
-          spy.mockRestore();
-        }
-      });
+        },
+      );
 
       it.each(['real', 'fail'] as const)(
         'excludes raw paths under an ignored directory (%s)',
@@ -1292,7 +1320,12 @@ describe('GrepTool', () => {
         },
       );
 
-      it.each(['root', 'subdirectory', 'non-Linux subdirectory'])(
+      it.each([
+        'root',
+        'subdirectory',
+        'non-Linux root',
+        'non-Linux subdirectory',
+      ])(
         'rejects a %s replaced by a symlink after the listing',
         async (level) => {
           const outside = await fs.mkdtemp(
@@ -1305,7 +1338,8 @@ describe('GrepTool', () => {
             Buffer.concat([Buffer.from(outside + '/'), raw]),
             'needle outside',
           );
-          const atRoot = level === 'root';
+          const atRoot = level.endsWith('root');
+          const simulatedPlatform = level.startsWith('non-Linux');
           stubGit(atRoot ? [raw] : ['fileA.txt', nested]);
           const swapDirectory = async () => {
             await fs.rename(directory, path.join(tempRootDir, 'moved'));
@@ -1315,11 +1349,14 @@ describe('GrepTool', () => {
           const spy = vi.spyOn(fs, 'open');
           const lstat = fs.lstat;
           const listing = vi.spyOn(fs, 'lstat');
-          if (level === 'non-Linux subdirectory') {
+          if (simulatedPlatform) {
             listing.mockImplementation(async (...args) => {
               const stat = await lstat(...args);
               const file = args[0];
-              if (Buffer.isBuffer(file) && file.equals(absolute(nested))) {
+              if (
+                Buffer.isBuffer(file) &&
+                file.subarray(-raw.length).equals(raw)
+              ) {
                 await swapDirectory();
               }
               return stat;
@@ -1335,16 +1372,14 @@ describe('GrepTool', () => {
             'platform',
           )!;
           try {
-            if (level === 'non-Linux subdirectory') {
+            if (simulatedPlatform) {
               Object.defineProperty(process, 'platform', { value: 'darwin' });
             }
             const result = await run({
               pattern: 'hello|needle',
               path: atRoot ? directory + '/' : undefined,
             });
-            expect(
-              level === 'non-Linux subdirectory' ? listing : spy,
-            ).toHaveBeenCalled();
+            expect(simulatedPlatform ? listing : spy).toHaveBeenCalled();
             expect(result.returnDisplay).toBe(
               atRoot ? 'Search incomplete' : 'Found 1 match (incomplete)',
             );

@@ -39,6 +39,7 @@ import {
 } from '../code-mode/tool-call-runtime.js';
 
 const debugLogger = createDebugLogger('GREP');
+const RAW_PATH_LABEL = 'File (non-UTF-8, hex):';
 
 // --- Interfaces ---
 
@@ -138,17 +139,20 @@ async function isRegularGitFile(
 async function openRawFile(cwd: string, file: Buffer, signal: AbortSignal) {
   const flags =
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  // A trailing slash or /. would make the kernel follow a final symlink.
+  const root = cwd.replace(/(?:\/\.?)+$/, '') || '/';
   if (process.platform !== 'linux') {
-    if (file.includes('/') && !(await isRegularGitFile(cwd, file))) {
+    if (
+      !(await fsPromises.lstat(root)).isDirectory() ||
+      (file.includes('/') && !(await isRegularGitFile(root, file)))
+    ) {
       throw new Error('Unsafe Git path');
     }
-    return fsPromises.open(rawAbsolutePath(cwd, file), flags);
+    return fsPromises.open(rawAbsolutePath(root, file), flags);
   }
 
   const dirFlags =
     constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-  // A trailing slash or /. would make the kernel follow a final symlink.
-  const root = cwd.replace(/(?:\/\.?)+$/, '') || '/';
   let directory = await fsPromises.open(root, dirFlags);
   try {
     const anchor = await fsPromises
@@ -519,11 +523,9 @@ class GrepToolInvocation extends BaseToolInvocation<
       // Check if we have any matches
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
       const incompleteSearch = searchIncomplete;
-      const incompleteNotice =
-        'Search incomplete. Some files could not be searched.';
       if (rawMatches.length === 0) {
         const noMatchMsg = searchIncomplete
-          ? incompleteNotice
+          ? `Search did not complete for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}. Some files could not be searched.`
           : `No matches found for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}.`;
         return {
           llmContent: noMatchMsg,
@@ -589,7 +591,7 @@ class GrepToolInvocation extends BaseToolInvocation<
 
       for (const [key, group] of matchesByFile) {
         const label = key.startsWith('\0')
-          ? 'File (non-UTF-8, hex): ' + key.slice(1)
+          ? RAW_PATH_LABEL + ' ' + key.slice(1)
           : 'File: ' + key;
         if (!appendChunk(label + '\n')) break;
         let stopRendering = false;
@@ -620,14 +622,13 @@ class GrepToolInvocation extends BaseToolInvocation<
           (line) =>
             line.trim() &&
             !line.startsWith('File:') &&
-            !line.startsWith('File (non-UTF-8, hex):') &&
+            !line.startsWith(RAW_PATH_LABEL) &&
             !line.startsWith('---'),
         );
       const includedLines = finalLines.length;
 
       // Build result
       let llmContent = header + grepOutput;
-      if (incompleteSearch) llmContent += '\n' + incompleteNotice;
 
       // Add truncation notice if needed
       if (truncatedByLineLimit || truncatedByCharLimit) {
@@ -635,12 +636,19 @@ class GrepToolInvocation extends BaseToolInvocation<
         llmContent += ` [${omittedMatches} ${omittedMatches === 1 ? 'line' : 'lines'} truncated] ...`;
       }
 
-      // Build display message
-      let displayMessage = `Found ${totalMatches} ${matchTerm}`;
-      if (incompleteSearch) displayMessage += ' (incomplete)';
-      if (truncatedByLineLimit || truncatedByCharLimit) {
-        displayMessage += ` (truncated)`;
+      if (incompleteSearch) {
+        if (!llmContent.endsWith('\n---\n')) llmContent += '\n---\n';
+        llmContent +=
+          '[Search did not complete: Some files could not be searched.]';
       }
+
+      // Use the same summary qualifiers as RipGrepTool.
+      let displayMessage = `Found ${totalMatches} ${matchTerm}`;
+      const displayTags: string[] = [];
+      if (truncatedByLineLimit || truncatedByCharLimit)
+        displayTags.push('truncated');
+      if (incompleteSearch) displayTags.push('incomplete');
+      if (displayTags.length) displayMessage += ` (${displayTags.join(', ')})`;
 
       const resultFilePaths = Array.from(visiblePaths);
       await recordGrepResultFileReads(this.config, resultFilePaths);

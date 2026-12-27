@@ -967,8 +967,18 @@ function stripToolTitlePrefix(toolName: string, title: string): string | null {
 }
 
 function parseGrepSummary(text: string): string | null {
-  if (text === 'No matches found') return text;
-  if (/^Found \d+ match(?:es)?(?: \(truncated\))?$/.test(text)) return text;
+  if (
+    text === 'No matches found' ||
+    text === 'Search incomplete' ||
+    text === 'Error: Search incomplete'
+  )
+    return text;
+  if (
+    /^Found \d+ match(?:es)?(?: \((?:truncated(?:, incomplete)?|incomplete)\))?$/.test(
+      text,
+    )
+  )
+    return text;
   return null;
 }
 
