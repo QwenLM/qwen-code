@@ -69,6 +69,14 @@ function mount(
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  renderTurn(sessionId, turnId, onHostRate);
+}
+
+function renderTurn(
+  sessionId: string,
+  turnId: string,
+  onHostRate?: (call: HostCall) => void,
+): void {
   act(() => {
     root.render(
       <I18nProvider language="en">
@@ -335,13 +343,7 @@ describe('useAssistantFeedback through the answer footer', () => {
 
       writeAssistantFeedbackStore({});
       writeAssistantFeedbackStore({ 'session-1': { 'turn-1': 'up' } });
-      act(() => {
-        root.render(
-          <I18nProvider language="en">
-            <Transcript sessionId="session-1" turnId="turn-2" />
-          </I18nProvider>,
-        );
-      });
+      renderTurn('session-1', 'turn-2');
       act(() => button('Satisfied')?.click());
       expect(readAssistantFeedbackStore()).toEqual({
         'session-1': { 'turn-1': 'up', 'turn-2': 'up' },
@@ -392,27 +394,34 @@ describe('useAssistantFeedback through the answer footer', () => {
     }
   });
 
+  it('keeps both marks in the pane when storage cannot be read', () => {
+    writeAssistantFeedbackStore({ 'session-0': { 'turn-a': 'up' } });
+    mount('session-0', undefined, 'turn-b');
+    try {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const set = vi.spyOn(Storage.prototype, 'setItem');
+      vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+        throw new Error('unavailable');
+      });
+      act(() => button('Not satisfied')?.click());
+      expect(isLit('Not satisfied')).toBe(true);
+      renderTurn('session-0', 'turn-a');
+      expect(isLit('Satisfied')).toBe(true);
+      expect(set).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
+
   it('adopts the persisted store after a successful write', () => {
     writeAssistantFeedbackStore({ 'session-0': { 'turn-a': 'up' } });
     mount('session-0', undefined, 'turn-a');
     try {
       expect(isLit('Satisfied')).toBe(true);
       writeAssistantFeedbackStore({});
-      act(() => {
-        root.render(
-          <I18nProvider language="en">
-            <Transcript sessionId="session-0" turnId="turn-b" />
-          </I18nProvider>,
-        );
-      });
+      renderTurn('session-0', 'turn-b');
       act(() => button('Not satisfied')?.click());
-      act(() => {
-        root.render(
-          <I18nProvider language="en">
-            <Transcript sessionId="session-0" turnId="turn-a" />
-          </I18nProvider>,
-        );
-      });
+      renderTurn('session-0', 'turn-a');
 
       expect(isLit('Satisfied')).toBe(false);
       expect(readAssistantFeedbackStore()).toEqual({

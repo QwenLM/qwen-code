@@ -100,11 +100,12 @@ view.
 - Clearing the last mark of a session removes that session's entry.
 
 Storage is best effort. A click updates the visible mark and notifies the host
-even when storage is unavailable. If a read throws, the pane updates only its
-local state and skips the write. If a write fails, the pane can show the new
-choice until the next successful read or a reload. Saving that choice requires
-another explicit edit of that turn. A malformed or unknown version reads as
-an empty store.
+even when storage is unavailable. If a read throws, the pane keeps its other
+marks, applies the click locally and skips the write. The console warning
+contains no feedback data. If a write fails, the pane can show the new choice
+until the next successful read or a reload. Saving that choice requires
+another explicit edit of that turn. A malformed payload or an unknown version
+reads as an empty store. The next click writes a fresh v1 payload.
 
 ### Turn identity
 
@@ -249,14 +250,16 @@ Unit tests:
   attachment and image placeholders, an unknown prompt), and the notification
   helper's throw containment. The storage cases also cover a failed switch
   followed by a clear and a repeated rating in another tab, consecutive
-  failures, delayed clear and removal events, and unreadable storage.
+  failures, delayed clear and removal events, read errors and the first save
+  over malformed data or an unknown version.
 - `adapters/transcriptToMessages.test.ts`: the prompt-id pass stamps the messages
   built from stamped blocks, and invents no id for a block that has none.
 - `hooks/useAssistantFeedback.test.tsx`: marks immediately without a host
   handler, notifies with `previousRating`, clears on a repeat click, restores the
   mark after a remount, and keeps marks per session. Mounted panes preserve
   unrelated edits and deletions. The tests cover eviction, local feedback on
-  a failed write and adoption of the current store on the next click.
+  a failed write, preservation of earlier marks on a failed read and adoption
+  of the current store on the next successful read.
 - `build-artifact.test.ts` checks that the read-only transcript using
   `hooks/useAssistantFeedback.transcript-stub.ts` omits the storage key.
   The interactive bundle still includes feedback persistence.

@@ -160,25 +160,23 @@ function loadFeedback(): AssistantFeedbackStore | undefined {
   try {
     raw = window.localStorage.getItem(ASSISTANT_FEEDBACK_STORAGE_KEY);
   } catch {
+    console.warn('[web-shell] failed to read assistant feedback');
     return undefined;
   }
-  return keepMostRecentSessions(parseFeedbackStore(raw) ?? {});
+  return keepMostRecentSessions(parseFeedbackStore(raw));
 }
 
-function parseFeedbackStore(
-  raw: string | null,
-): AssistantFeedbackStore | undefined {
-  if (!raw) return undefined;
+function parseFeedbackStore(raw: string | null): AssistantFeedbackStore {
+  if (!raw) return {};
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return undefined;
+    return {};
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-    return undefined;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
   const { v, ...sessions } = parsed as Record<string, unknown>;
-  if (v !== undefined && v !== STORAGE_VERSION) return undefined;
+  if (v !== undefined && v !== STORAGE_VERSION) return {};
 
   const store: AssistantFeedbackStore = {};
   for (const [sessionId, value] of Object.entries(sessions)) {
@@ -208,31 +206,27 @@ export function saveAssistantFeedbackRating(
   turnId: string,
   rating: AssistantFeedbackRating | null,
   local: AssistantFeedbackStore = {},
-): { store: AssistantFeedbackStore; persisted: boolean } {
+): AssistantFeedbackStore {
   const latest = loadFeedback();
   const store = keepMostRecentSessions(
     setAssistantFeedbackRating(latest ?? local, sessionId, turnId, rating),
   );
   // If storage was unreadable, only update the pane. Its snapshot may be stale.
-  return {
-    store,
-    persisted: latest !== undefined && writeAssistantFeedbackStore(store),
-  };
+  if (latest !== undefined) writeAssistantFeedbackStore(store);
+  return store;
 }
 
 export function writeAssistantFeedbackStore(
   store: AssistantFeedbackStore,
-): boolean {
-  if (typeof window === 'undefined') return false;
+): void {
+  if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(
       ASSISTANT_FEEDBACK_STORAGE_KEY,
       JSON.stringify({ v: STORAGE_VERSION, ...keepMostRecentSessions(store) }),
     );
-    return true;
   } catch (error) {
     console.warn('[web-shell] failed to persist assistant feedback:', error);
-    return false;
   }
 }
 

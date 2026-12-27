@@ -73,6 +73,7 @@ describe('readAssistantFeedbackStore', () => {
   });
 
   it('survives a localStorage that refuses to be read', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const getItem = vi
       .spyOn(Storage.prototype, 'getItem')
       .mockImplementation(() => {
@@ -122,10 +123,7 @@ describe('saveAssistantFeedbackRating', () => {
   it('does not retry a failed switch over a later identical rating', () => {
     writeAssistantFeedbackStore({ s: { t: 'up' } });
     failNextWrite();
-    expect(save('s', 't', 'down')).toEqual({
-      persisted: false,
-      store: { s: { t: 'down' } },
-    });
+    expect(save('s', 't', 'down')).toEqual({ s: { t: 'down' } });
     expect(readAssistantFeedbackStore()).toEqual({ s: { t: 'up' } });
 
     // A second tab cleared t and deliberately chose up again.
@@ -139,10 +137,8 @@ describe('saveAssistantFeedbackRating', () => {
     writeAssistantFeedbackStore({ s: { keep: 'up' } });
     for (const mark of ['up', 'down'] as const) {
       failNextWrite();
-      expect(save('s', 'a', mark)).toEqual({
-        persisted: false,
-        store: { s: { keep: 'up', a: mark } },
-      });
+      expect(save('s', 'a', mark)).toEqual({ s: { keep: 'up', a: mark } });
+      expect(readAssistantFeedbackStore()).toEqual({ s: { keep: 'up' } });
     }
     save('s', 'b', 'up');
     expect(readAssistantFeedbackStore()).toEqual({
@@ -152,7 +148,8 @@ describe('saveAssistantFeedbackRating', () => {
 
   it('clears an absent turn without persisting an earlier failed edit', () => {
     failNextWrite();
-    expect(save('s', 'u', 'up').persisted).toBe(false);
+    expect(save('s', 'u', 'up')).toEqual({ s: { u: 'up' } });
+    expect(localStorage.getItem(key)).toBeNull();
     save('s', 'turn-a', null);
     expect(readAssistantFeedbackStore()).toEqual({});
 
@@ -179,7 +176,8 @@ describe('saveAssistantFeedbackRating', () => {
         });
         if (!delayed) window.dispatchEvent(event);
         failNextWrite();
-        expect(save('s', 'b', 'down').persisted).toBe(false);
+        expect(save('s', 'b', 'down')).toEqual({ s: { b: 'down' } });
+        expect(localStorage.getItem(key)).toBeNull();
         if (delayed) window.dispatchEvent(event);
         save('s', 'c', 'up');
         expect(readAssistantFeedbackStore()).toEqual({ s: { c: 'up' } });
@@ -187,7 +185,22 @@ describe('saveAssistantFeedbackRating', () => {
     },
   );
 
+  it.each(['not json', JSON.stringify({ v: 99, s: { t: 'up' } })])(
+    'saves the next click as v1 over an invalid payload %s',
+    (raw) => {
+      localStorage.setItem(key, raw);
+      save('s', 'fresh', 'down', { s: { stale: 'up' } });
+      const expected = { s: { fresh: 'down' } };
+      expect(readAssistantFeedbackStore()).toEqual(expected);
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+        v: 1,
+        ...expected,
+      });
+    },
+  );
+
   it('does not replace unreadable storage with a pane snapshot', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     writeAssistantFeedbackStore({ other: { keep: 'up' } });
     const set = vi.spyOn(Storage.prototype, 'setItem');
     vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
@@ -195,10 +208,13 @@ describe('saveAssistantFeedbackRating', () => {
     });
     const local = { s: { old: 'up' } } as const;
     expect(save('s', 'b', 'down', local)).toEqual({
-      persisted: false,
-      store: { s: { old: 'up', b: 'down' } },
+      s: { old: 'up', b: 'down' },
     });
     expect(set).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      '[web-shell] failed to read assistant feedback',
+    );
     save('s', 'c', 'up', local);
     expect(readAssistantFeedbackStore()).toEqual({
       other: { keep: 'up' },
@@ -214,7 +230,7 @@ describe('saveAssistantFeedbackRating', () => {
     );
     save('new', 'turn', 'up');
     expect(readAssistantFeedbackStore()['session-0']).toBeUndefined();
-    const { store } = save('session-0', 'fresh', 'down');
+    const store = save('session-0', 'fresh', 'down');
     expect(store['session-0']).toEqual({ fresh: 'down' });
     expect(Object.keys(store)).toHaveLength(MAX_ASSISTANT_FEEDBACK_SESSIONS);
     expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ v: 1, ...store });

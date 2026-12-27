@@ -43,7 +43,7 @@ export function useAssistantFeedback(
         rating,
         storeRef.current,
       );
-      setStore(next.store);
+      setStore(next);
     },
     [sessionId],
   );
