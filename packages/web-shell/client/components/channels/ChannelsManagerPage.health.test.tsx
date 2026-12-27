@@ -436,6 +436,7 @@ it('shares one bounded journal and displays only the newest qualifying times per
   expect(card('partial').textContent).toContain(
     'No matching send/receive or poll records',
   );
+  expect(card('partial').textContent).not.toContain('in recent log window');
   events.mockReturnValue({
     data: {
       truncated: false,
