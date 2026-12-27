@@ -134,6 +134,7 @@ import {
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
+import { resolveManagedGitSession } from './managed-git-session';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 import {
   ManagedStandaloneWorkspaceBinding,
@@ -1258,27 +1259,7 @@ function ManagedSessionsContent({
       const target =
         lifecycleSummaries.find((s) => s.sessionId === id) ??
         unfilteredSessions.find((s) => s.sessionId === id);
-      const listed = gitCatalog.get(id);
-      if (!listed) return target;
-      const tree = listed.worktree;
-      const detail = target?.worktree;
-      if (
-        !tree ||
-        !detail ||
-        tree.id !== detail.id ||
-        tree.sessionId !== detail.sessionId ||
-        tree.workspaceId !== detail.workspaceId ||
-        tree.cwdRelative !== detail.cwdRelative ||
-        tree.baseCommit !== detail.baseCommit ||
-        tree.revision !== detail.revision ||
-        detail.gitInspect !== true ||
-        detail.state !== 'ready' ||
-        target.workspace?.workspaceId !== tree.workspaceId ||
-        target.workspace.cwdRelative !== tree.cwdRelative ||
-        (target.workspace.state && target.workspace.state !== 'ready')
-      )
-        return undefined;
-      return listed;
+      return resolveManagedGitSession(target, gitCatalog.get(id));
     },
   });
   const lifecycle = useManagedSessionLifecycle(
