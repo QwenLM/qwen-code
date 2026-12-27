@@ -6447,7 +6447,7 @@ export function WebShellSidebar({
               }),
               kind: 'open' as const,
               run: () => {
-                void autofixPrCtx.openWatch(entry);
+                void autofixPrCtx.openWatch(entry).catch(() => undefined);
               },
             },
           ];

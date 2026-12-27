@@ -532,6 +532,33 @@ it('defers palette action activation while a navigation guard is active', async 
   }
 });
 
+it('runs non-navigating language actions without asking the guard', async () => {
+  const change = vi.fn();
+  const guard = vi.fn();
+  const unregister = registerUnsavedNavigationGuard(guard);
+  try {
+    await render({
+      commandPalette: {
+        commands: [],
+        languageAction: { label: 'Language', change },
+      },
+    });
+    await type('language');
+    const row = portal.querySelector<HTMLElement>(
+      '[data-palette-item-id="action:language:ja"]',
+    );
+    expect(row).not.toBeNull();
+    await act(async () => {
+      row!.click();
+    });
+    expect(change).toHaveBeenCalledWith('ja');
+    expect(guard).not.toHaveBeenCalled();
+    expect(props.onClose).toHaveBeenCalledOnce();
+  } finally {
+    unregister();
+  }
+});
+
 it('resets the highlight to the first result when the query changes', async () => {
   await render();
   await key('ArrowDown');

@@ -569,11 +569,16 @@ export function SessionSearchDialog({
     (item: LocalPaletteItem, forceExecute = false) => {
       if (item.kind === 'action') {
         if (item.disabled) return;
-        runNavigationWithGuard(() => {
+        const activate = () => {
           recordUsage(item.id);
           onClose();
           item.run();
-        });
+        };
+        if (item.navigates === false) {
+          activate();
+        } else {
+          runNavigationWithGuard(activate);
+        }
         return;
       }
       if (item.kind === 'setting') {

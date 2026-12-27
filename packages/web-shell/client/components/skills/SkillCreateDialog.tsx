@@ -37,6 +37,7 @@ import { Textarea } from '../ui/textarea';
 const VALID_SKILL_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const MAX_SKILL_NAME_LENGTH = 256;
 const MAX_SKILL_DESCRIPTION_LENGTH = 1024;
+const MAX_SKILL_BODY_BYTES = 1024 * 1024 - 4096;
 
 function createErrorMessage(
   error: unknown,
@@ -57,8 +58,21 @@ function createErrorMessage(
   if (code === 'invalid_skill_name') {
     return t('skills.install.error.invalidName');
   }
-  if (code === 'invalid_skill_description') {
+  if (
+    code === 'invalid_skill_description' ||
+    code === 'skill_description_too_long'
+  ) {
     return t('skills.create.error.invalidDescription');
+  }
+  if (code === 'skill_file_too_large') {
+    return t('skills.files.tooLargeNotice');
+  }
+  if (
+    code === 'invalid_skill_manifest' ||
+    code === 'invalid_skill_file_content' ||
+    code === 'skill_file_binary'
+  ) {
+    return t('skills.create.error.invalidManifest');
   }
   if (code === 'untrusted_workspace') {
     return t('skills.install.error.untrusted');
@@ -123,6 +137,14 @@ export function SkillCreateDialog({
     }
     if (trimmedDescription.length > MAX_SKILL_DESCRIPTION_LENGTH) {
       setError(t('skills.create.error.invalidDescription'));
+      return;
+    }
+    if (new TextEncoder().encode(body).length > MAX_SKILL_BODY_BYTES) {
+      setError(t('skills.files.tooLargeNotice'));
+      return;
+    }
+    if (body.includes('\0')) {
+      setError(t('skills.create.error.invalidManifest'));
       return;
     }
 
@@ -222,6 +244,7 @@ export function SkillCreateDialog({
               </span>
               <Textarea
                 value={body}
+                maxLength={MAX_SKILL_BODY_BYTES}
                 onChange={(event) => {
                   setBody(event.target.value);
                   setError(null);

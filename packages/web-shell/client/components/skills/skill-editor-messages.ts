@@ -34,6 +34,8 @@ export const SKILL_EDITOR_MESSAGES_EN: Record<string, MessageEntry> = {
     'Use at most 256 characters for the skill name.',
   'skills.create.error.invalidDescription':
     'Enter a description of 1 to 1024 characters without control characters.',
+  'skills.create.error.invalidManifest':
+    'Enter valid skill instructions without control characters or binary content.',
   'skills.create.error.alreadyExists':
     'A skill with this name already exists in the selected scope.',
   'skills.create.shadowed': (v) =>
@@ -101,7 +103,7 @@ export const SKILL_EDITOR_MESSAGES_ZH: Record<string, MessageEntry> = {
   'skills.create.name': '技能名称',
   'skills.create.namePlaceholder': '例如：code-review',
   'skills.create.descriptionLabel': '描述',
-  'skills.create.descriptionPlaceholder': '说明该技能帮助代理完成的任务',
+  'skills.create.descriptionPlaceholder': '说明该技能帮助智能体完成的任务',
   'skills.create.bodyLabel': '说明内容（可选）',
   'skills.create.bodyPlaceholder':
     '可选：填写在 YAML 元数据之后的 Markdown 正文…',
@@ -113,6 +115,8 @@ export const SKILL_EDITOR_MESSAGES_ZH: Record<string, MessageEntry> = {
   'skills.create.error.nameTooLong': '技能名称最多 256 个字符。',
   'skills.create.error.invalidDescription':
     '请输入 1 至 1024 个字符的描述，且不能包含控制字符。',
+  'skills.create.error.invalidManifest':
+    '请输入不含控制字符或二进制内容的有效技能说明。',
   'skills.create.error.alreadyExists': '所选范围内已存在同名技能。',
   'skills.create.shadowed': (v) =>
     `技能“${v?.['name'] ?? ''}”已创建，但被同名的高优先级技能遮蔽。`,
@@ -177,7 +181,7 @@ export const SKILL_EDITOR_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'skills.create.name': '技能名稱',
   'skills.create.namePlaceholder': '例如：code-review',
   'skills.create.descriptionLabel': '說明',
-  'skills.create.descriptionPlaceholder': '說明此技能協助代理完成的任務',
+  'skills.create.descriptionPlaceholder': '說明此技能協助智慧體完成的任務',
   'skills.create.bodyLabel': '說明內容（選填）',
   'skills.create.bodyPlaceholder':
     '選填：填寫於 YAML 中繼資料之後的 Markdown 正文…',
@@ -189,6 +193,8 @@ export const SKILL_EDITOR_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'skills.create.error.nameTooLong': '技能名稱最多 256 個字元。',
   'skills.create.error.invalidDescription':
     '請輸入 1 至 1024 個字元的說明，且不能包含控制字元。',
+  'skills.create.error.invalidManifest':
+    '請輸入不含控制字元或二進位內容的有效技能說明。',
   'skills.create.error.alreadyExists': '所選範圍內已存在同名技能。',
   'skills.create.shadowed': (v) =>
     `技能“${v?.['name'] ?? ''}”已建立，但被同名的高優先順序技能遮蔽。`,
@@ -266,6 +272,8 @@ export const SKILL_EDITOR_MESSAGES_RU: Record<string, MessageEntry> = {
     'Имя навыка должно содержать не более 256 символов.',
   'skills.create.error.invalidDescription':
     'Введите описание длиной от 1 до 1024 символов без управляющих символов.',
+  'skills.create.error.invalidManifest':
+    'Введите корректные инструкции навыка без управляющих символов и двоичных данных.',
   'skills.create.error.alreadyExists':
     'Навык с таким именем уже существует в выбранной области.',
   'skills.create.shadowed': (v) =>
@@ -345,6 +353,8 @@ export const SKILL_EDITOR_MESSAGES_AR: Record<string, MessageEntry> = {
   'skills.create.error.nameTooLong': 'يجب ألا يتجاوز اسم المهارة 256 حرفًا.',
   'skills.create.error.invalidDescription':
     'أدخل وصفًا من 1 إلى 1024 حرفًا دون أحرف تحكم.',
+  'skills.create.error.invalidManifest':
+    'أدخل تعليمات صالحة للمهارة دون أحرف تحكم أو محتوى ثنائي.',
   'skills.create.error.alreadyExists':
     'توجد مهارة بهذا الاسم بالفعل في النطاق المحدد.',
   'skills.create.shadowed': (v) =>
@@ -426,6 +436,8 @@ export const SKILL_EDITOR_MESSAGES_JA: Record<string, MessageEntry> = {
     'スキル名は 256 文字以内で入力してください。',
   'skills.create.error.invalidDescription':
     '説明は制御文字を含まない 1〜1024 文字で入力してください。',
+  'skills.create.error.invalidManifest':
+    '制御文字やバイナリ内容を含まない有効なスキル手順を入力してください。',
   'skills.create.error.alreadyExists':
     '選択したスコープに同じ名前のスキルがすでに存在します。',
   'skills.create.shadowed': (v) =>

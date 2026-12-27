@@ -124,6 +124,7 @@ function makeAppPaletteArgs(
     onOpenSettingTarget: vi.fn(),
     projectFeaturesAvailable: true,
     setPluginInitialTab: vi.fn(),
+    setPluginWorkspaceCwd: vi.fn(),
     setPluginNavigationRequest: vi.fn(),
     openPanel: vi.fn(),
     onOpenTokenUsage: vi.fn(),

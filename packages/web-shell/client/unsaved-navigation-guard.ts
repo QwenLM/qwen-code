@@ -85,3 +85,30 @@ export function continueGuardedNavigation(proceed: () => void): void {
     bypassDepth -= 1;
   }
 }
+
+export function withNavigationGuard<Args extends unknown[]>(
+  proceed: (...args: Args) => void,
+): (...args: Args) => void {
+  return (...args) => {
+    runNavigationWithGuard(() => proceed(...args));
+  };
+}
+
+export function withNavigationGuardAsync<Args extends unknown[]>(
+  proceed: (...args: Args) => Promise<void>,
+): (...args: Args) => Promise<void> {
+  return (...args) => runNavigationWithGuardAsync(() => proceed(...args));
+}
+
+export async function runGuardedCreateSession<T>(
+  proceed: () => Promise<T>,
+): Promise<T | false> {
+  try {
+    return await runNavigationWithGuardAsync(proceed);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return false;
+    }
+    throw error;
+  }
+}

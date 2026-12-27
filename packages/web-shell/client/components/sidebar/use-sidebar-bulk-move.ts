@@ -26,6 +26,7 @@ import {
   type SessionMoveTarget,
 } from '../../utils/session-move-targets';
 import { requestToast } from '../ToastHost';
+import { continueGuardedNavigation } from '../../unsaved-navigation-guard';
 
 export interface SidebarBulkMoveCandidate {
   readonly sessions: readonly DaemonSessionSummary[];
@@ -203,12 +204,14 @@ export async function executeSidebarSingleMove(params: {
         !current.currentSessionId) &&
       (!releaseSource || releaseSource(true))
     ) {
-      current.handleLoadSession(
-        startingId,
-        result.workspaceCwd,
-        undefined,
-        releaseSource ? 'replace' : undefined,
-      );
+      continueGuardedNavigation(() => {
+        current.handleLoadSession(
+          startingId,
+          result.workspaceCwd,
+          undefined,
+          releaseSource ? 'replace' : undefined,
+        );
+      });
     }
   } catch (err) {
     setMoveCandidate(session);
@@ -444,12 +447,14 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
                 !current.currentSessionId) &&
               (!releaseSource || releaseSource(true))
             ) {
-              current.handleLoadSession(
-                startingId,
-                result.workspaceCwd,
-                undefined,
-                releaseSource ? 'replace' : undefined,
-              );
+              continueGuardedNavigation(() => {
+                current.handleLoadSession(
+                  startingId,
+                  result.workspaceCwd,
+                  undefined,
+                  releaseSource ? 'replace' : undefined,
+                );
+              });
             }
           } catch (err) {
             failed.add(session);

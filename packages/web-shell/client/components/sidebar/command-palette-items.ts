@@ -144,6 +144,7 @@ export interface PaletteActionItem {
   keywords: readonly string[];
   defaultPriority: number;
   disabled?: boolean;
+  navigates?: boolean;
   icon: CommandPaletteIconName;
   run: () => void;
 }
@@ -638,6 +639,7 @@ export function buildActionAndCommandPaletteItems(
           language,
         ],
         defaultPriority: 10,
+        navigates: false,
         icon: 'settings',
         run: () => languageAction.change(language),
       });

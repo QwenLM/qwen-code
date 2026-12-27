@@ -353,6 +353,10 @@ export function SkillsManagerPage({
   }, [displayedSkills, t]);
 
   useEffect(() => {
+    if (editorDirty) pendingCreatedSkillRef.current = null;
+  }, [editorDirty]);
+
+  useEffect(() => {
     setSkillSourceInfo(null);
     setRefreshOpen(false);
     setEditorDirty(false);
@@ -464,6 +468,8 @@ export function SkillsManagerPage({
         pendingCreatedSkillRef.current = null;
         setListNotice(t('skills.create.shadowed', { name: result.skillName }));
       }
+    } else {
+      pendingCreatedSkillRef.current = null;
     }
     return result;
   }
@@ -1088,10 +1094,14 @@ export function SkillsManagerPage({
                 tabIndex={0}
                 aria-label={skill.name}
                 className="cursor-pointer transition-colors hover:bg-accent/30 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-                onClick={() => setSelectedName(skill.name)}
+                onClick={() => {
+                  pendingCreatedSkillRef.current = null;
+                  setSelectedName(skill.name);
+                }}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
+                    pendingCreatedSkillRef.current = null;
                     setSelectedName(skill.name);
                   }
                 }}

@@ -5,7 +5,14 @@ import {
   continueGuardedNavigation,
   registerUnsavedNavigationGuard,
 } from './unsaved-navigation-guard';
-import { flush, renderApp, testState } from './test/app-fixture';
+import {
+  flush,
+  mockSessionActions,
+  mockWorkspace,
+  mockWorkspaceActions,
+  renderApp,
+  testState,
+} from './test/app-fixture';
 
 describe('App Plugins sidebar navigation', () => {
   it('restarts the Plugins manager when the sidebar Plugins entry is clicked again', async () => {
@@ -110,6 +117,69 @@ describe('App Plugins sidebar navigation', () => {
       });
       await flush();
       expect(panel()).toBeNull();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('keeps the session unchanged while the guard holds an Autofix watch open', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      workspaceCwd: '/tmp/project',
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    };
+    mockWorkspaceActions.listScheduledTasks.mockResolvedValue([
+      {
+        id: 'task-1',
+        name: 'watch',
+        enabled: true,
+        sessionId: 'sess-1',
+        prompt: 'Run /autofix-pr tick acme/widgets#42 --task feedc0ffee12',
+      },
+    ]);
+    renderApp();
+    await flush();
+    const openWatch = (
+      testState.autofixCtx as {
+        openWatch?: (entry: unknown) => Promise<void>;
+      } | null
+    )?.openWatch;
+    expect(openWatch).toBeTypeOf('function');
+    const entry = {
+      workspaceKey: '',
+      watch: {
+        pr: 42,
+        repo: 'acme/widgets',
+        url: 'https://github.com/acme/widgets/pull/42',
+        session: 'sess-1',
+        ended: null,
+        watch: { task: 'feedc0ffee12' },
+      },
+    };
+    const guarded: Array<() => void> = [];
+    const unregister = registerUnsavedNavigationGuard((proceed) => {
+      guarded.push(proceed);
+    });
+    try {
+      const pending = openWatch!(entry).then(
+        () => 'done',
+        (error) => error,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(guarded).toHaveLength(1);
+      expect(mockWorkspaceActions.listScheduledTasks).not.toHaveBeenCalled();
+      expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
+      await act(async () => {
+        continueGuardedNavigation(guarded[0]!);
+        await flush();
+      });
+      expect(mockWorkspaceActions.listScheduledTasks).toHaveBeenCalled();
+      await expect(pending).resolves.toBe('done');
     } finally {
       unregister();
     }

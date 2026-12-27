@@ -99,18 +99,6 @@ export interface SharedSkillFilesRouteHelpers {
   reconcileSkills: (
     runtimes: readonly WorkspaceRuntime[],
   ) => 'deferred' | 'reconciling';
-  rejectSingularWorkspaceScope: (
-    scope: WorkspaceSkillScope,
-    res: Response,
-  ) => boolean;
-  rejectQualifiedGlobalScope: (
-    scope: WorkspaceSkillScope,
-    res: Response,
-  ) => boolean;
-  requireRuntimeCoordinator: (
-    runtime: WorkspaceRuntime,
-    res: Response,
-  ) => WorkspaceRuntimeCoordinator | null;
 }
 
 export interface RegisterSingularSkillFilesRoutesDeps
@@ -124,12 +112,24 @@ export interface RegisterSingularSkillFilesRoutesDeps
     request: WorkspaceSkillInstallRequest,
     options?: WorkspaceSkillInstallOptions,
   ) => Promise<WorkspaceSkillMutationResult>;
+  rejectSingularWorkspaceScope: (
+    scope: WorkspaceSkillScope,
+    res: Response,
+  ) => boolean;
 }
 
 export interface RegisterQualifiedSkillFilesRoutesDeps
   extends SharedSkillFilesRouteHelpers {
   workspaceRegistry: WorkspaceRegistry;
   invalidateSkillsConfigStatus: (workspaceCwd: string) => void;
+  rejectQualifiedGlobalScope: (
+    scope: WorkspaceSkillScope,
+    res: Response,
+  ) => boolean;
+  requireRuntimeCoordinator: (
+    runtime: WorkspaceRuntime,
+    res: Response,
+  ) => WorkspaceRuntimeCoordinator | null;
 }
 
 function parseSkillNameParam(req: Request, res: Response): string | undefined {

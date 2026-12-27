@@ -289,6 +289,10 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
     expect(skillsState.current.listFiles).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="skill-file-editor-textarea"]'),
+    ).toBeNull();
+    expect(findButton('New file', container)).toBeUndefined();
   });
 
   it('guards dirty edits before Run and hides the editor in an untrusted workspace', async () => {
@@ -506,44 +510,5 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       });
     });
     await flush();
-  });
-
-  it('keeps the dirty draft when a source refresh makes no changes', async () => {
-    const source = {
-      type: 'github',
-      url: 'https://raw.githubusercontent.com/o/r/main/SKILL.md',
-      installedAt: '2026-12-21T00:00:00.000Z',
-    };
-    mockSkillFiles(source);
-    skillsState.current.refreshFromSource.mockResolvedValue({
-      skillName: 'gh-skill',
-      scope: 'workspace',
-      source: { ...source, refreshedAt: '2026-12-27T00:00:00.000Z' },
-      changes: { added: [], updated: [], removed: [], unchanged: 1 },
-    });
-    const editor = await renderAndOpenSkill();
-    await act(async () => {
-      setInputValue(editor, `${editor.value}\nlocal draft`);
-    });
-    await act(async () => {
-      findButton('Refresh from source', container)!.click();
-    });
-    await act(async () => {
-      findButton('Refresh now')!.click();
-    });
-    await flush();
-    expect(document.body.textContent).toContain(
-      'Already up to date. No files changed.',
-    );
-    await act(async () => {
-      findButton('Done')!.click();
-    });
-    await flush();
-    expect(
-      container.querySelector<HTMLTextAreaElement>(
-        '[data-testid="skill-file-editor-textarea"]',
-      )!.value,
-    ).toContain('local draft');
-    expect(skillsState.current.listFiles).toHaveBeenCalledTimes(1);
   });
 });

@@ -163,10 +163,55 @@ export function SkillFileTree({
     });
   }, [tree]);
 
+  useEffect(() => {
+    if (!selectedPath || !selectedPath.includes('/')) return;
+    const ancestors: string[] = [];
+    let cursor = selectedPath;
+    while (cursor.includes('/')) {
+      cursor = cursor.slice(0, cursor.lastIndexOf('/'));
+      ancestors.push(cursor);
+    }
+    setCollapsedDirs((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set(prev);
+      for (const dir of ancestors) {
+        if (next.delete(dir)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [selectedPath]);
+
   const visiblePaths = useMemo(
     () => collectVisiblePaths(tree, collapsedDirs),
     [tree, collapsedDirs],
   );
+  const previousVisiblePathsRef = useRef<string[]>(visiblePaths);
+  useEffect(() => {
+    const previousPaths = previousVisiblePathsRef.current;
+    previousVisiblePathsRef.current = visiblePaths;
+    if (
+      !focusedPath ||
+      !previousPaths.includes(focusedPath) ||
+      visiblePaths.includes(focusedPath)
+    ) {
+      return;
+    }
+    const fallbackPath =
+      selectedPath && visiblePaths.includes(selectedPath)
+        ? selectedPath
+        : visiblePaths.includes('SKILL.md')
+          ? 'SKILL.md'
+          : visiblePaths[0];
+    if (!fallbackPath) return;
+    const target = Array.from(
+      treeRef.current?.querySelectorAll<HTMLElement>(
+        '[data-skill-tree-path]',
+      ) ?? [],
+    ).find((element) => element.dataset.skillTreePath === fallbackPath);
+    target?.focus();
+    setFocusedPath(fallbackPath);
+  }, [focusedPath, selectedPath, visiblePaths]);
   const tabbablePath =
     focusedPath && visiblePaths.includes(focusedPath)
       ? focusedPath
@@ -205,6 +250,12 @@ export function SkillFileTree({
       if (target.getAttribute('aria-expanded') === 'true') {
         event.preventDefault();
         target.click();
+      }
+    } else if (event.key === 'Delete' || event.key === 'Backspace') {
+      const path = target.getAttribute('data-skill-tree-path');
+      if (path && path !== 'SKILL.md' && writable && onRequestDelete) {
+        event.preventDefault();
+        onRequestDelete(path);
       }
     }
   }
@@ -308,9 +359,11 @@ export function SkillFileTree({
         {canDelete ? (
           <button
             type="button"
+            tabIndex={-1}
             aria-label={`${t('skills.files.deleteFile')}: ${node.path}`}
             title={t('skills.files.deleteFile')}
             className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none group-hover:opacity-100 [@media(hover:none),(pointer:coarse)]:opacity-100 max-md:size-9"
+            onFocus={() => setFocusedPath(node.path)}
             onClick={(event) => {
               event.stopPropagation();
               onRequestDelete?.(node.path);

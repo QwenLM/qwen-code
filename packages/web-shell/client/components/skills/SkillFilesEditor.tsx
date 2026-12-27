@@ -97,6 +97,9 @@ function validateNewRelativePath(
         !segment ||
         segment === '.' ||
         segment === '..' ||
+        /^\.{3,}$/.test(segment) ||
+        /[.\s]+$/.test(segment) ||
+        /(^|\.)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)/i.test(segment) ||
         lower === SOURCE_METADATA_FILENAME ||
         lower === '.git' ||
         lower === '__macosx' ||
@@ -110,9 +113,6 @@ function validateNewRelativePath(
   }
   const normalized = segments.join('/');
   const normalizedLower = normalized.toLowerCase();
-  if (normalizedLower === 'skill.md') {
-    return 'invalid';
-  }
   for (const existing of existingFiles) {
     const existingLower = existing.path.toLowerCase();
     if (
@@ -122,6 +122,9 @@ function validateNewRelativePath(
     ) {
       return 'exists';
     }
+  }
+  if (normalizedLower === 'skill.md') {
+    return 'invalid';
   }
   return 'ok';
 }
@@ -217,6 +220,7 @@ export function SkillFilesEditor({
   const savedFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const editorRootRef = useRef<HTMLDivElement>(null);
 
   const isDirty =
     writable &&
@@ -697,327 +701,372 @@ export function SkillFilesEditor({
     }
   };
 
-  return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
-        <div className="flex items-center gap-2">
-          <CardTitle className="text-sm">{t('skills.files.title')}</CardTitle>
-          {!listLoading && !writable && !listError ? (
-            <Badge variant="outline" className="gap-1 text-xs font-normal">
-              <LockIcon className="size-3" />
-              {t('skills.files.readOnly')}
-            </Badge>
-          ) : null}
-        </div>
-        {writable && !listError ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={listLoading || addingFile || saving || deletingFile}
-            onClick={handleOpenNewFile}
-          >
-            <FilePlus2Icon data-icon="inline-start" />
-            {t('skills.files.newFile')}
-          </Button>
-        ) : null}
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        {listError ? (
-          <Alert variant="destructive">
-            <AlertCircleIcon />
-            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-              <span>{listError}</span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setListRetryNonce((value) => value + 1)}
-              >
-                {t('common.retry')}
-              </Button>
-            </AlertDescription>
-          </Alert>
-        ) : null}
+  const restoreEditorFocus = (preferredPath?: string | null) => {
+    const root = editorRootRef.current;
+    if (!root) return;
+    const items = Array.from(
+      root.querySelectorAll<HTMLElement>('[role="tree"] [role="treeitem"]'),
+    );
+    const target =
+      (preferredPath &&
+        items.find(
+          (item) => item.getAttribute('data-skill-tree-path') === preferredPath,
+        )) ||
+      (selectedPathRef.current &&
+        items.find(
+          (item) =>
+            item.getAttribute('data-skill-tree-path') ===
+            selectedPathRef.current,
+        )) ||
+      items[0];
+    (target ?? root.querySelector<HTMLElement>('[role="tree"]'))?.focus();
+  };
 
-        {listLoading ? (
-          <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
-            <Spinner />
-            <span>{t('skills.files.loading')}</span>
+  return (
+    <div ref={editorRootRef} className="contents">
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
+          <div className="flex items-center gap-2">
+            <CardTitle className="text-sm">{t('skills.files.title')}</CardTitle>
+            {!listLoading && !writable && !listError ? (
+              <Badge variant="outline" className="gap-1 text-xs font-normal">
+                <LockIcon className="size-3" />
+                {t('skills.files.readOnly')}
+              </Badge>
+            ) : null}
           </div>
-        ) : listError ? null : files.length === 0 ? (
-          <p className="py-6 text-xs text-muted-foreground">
-            {t('skills.files.empty')}
-          </p>
-        ) : (
-          <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
-            <div className="flex min-w-0 flex-col gap-2 rounded-lg border bg-muted/20 p-2">
-              {creatingFile ? (
-                <div className="flex flex-col gap-1.5 border-b pb-2">
-                  <Input
-                    value={newFilePath}
-                    onChange={(event) => {
-                      setNewFilePath(event.target.value);
-                      setNewFileError(null);
-                    }}
-                    onKeyDown={(event) => {
-                      if (addingFile) return;
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        void handleCreateFile();
-                      } else if (event.key === 'Escape') {
-                        setCreatingFile(false);
-                        setNewFilePath('');
-                        setNewFileError(null);
-                      }
-                    }}
-                    placeholder={t('skills.files.newFilePlaceholder')}
-                    aria-label={t('skills.files.newFile')}
-                    disabled={addingFile}
-                    className="h-8 text-xs"
-                    autoFocus
-                  />
-                  {newFileError ? (
-                    <p className="text-xs text-destructive">{newFileError}</p>
-                  ) : null}
-                  <div className="flex justify-end gap-1.5">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={addingFile}
-                      onClick={() => {
-                        setCreatingFile(false);
-                        setNewFilePath('');
+          {writable && !listError ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={listLoading || addingFile || saving || deletingFile}
+              onClick={handleOpenNewFile}
+            >
+              <FilePlus2Icon data-icon="inline-start" />
+              {t('skills.files.newFile')}
+            </Button>
+          ) : null}
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          {listError ? (
+            <Alert variant="destructive">
+              <AlertCircleIcon />
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                <span>{listError}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setListRetryNonce((value) => value + 1)}
+                >
+                  {t('common.retry')}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {listLoading ? (
+            <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
+              <Spinner />
+              <span>{t('skills.files.loading')}</span>
+            </div>
+          ) : listError ? null : files.length === 0 ? (
+            <p className="py-6 text-xs text-muted-foreground">
+              {t('skills.files.empty')}
+            </p>
+          ) : (
+            <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
+              <div className="flex min-w-0 flex-col gap-2 rounded-lg border bg-muted/20 p-2">
+                {creatingFile ? (
+                  <div className="flex flex-col gap-1.5 border-b pb-2">
+                    <Input
+                      value={newFilePath}
+                      onChange={(event) => {
+                        setNewFilePath(event.target.value);
                         setNewFileError(null);
                       }}
-                    >
-                      {t('common.cancel')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={addingFile || saving || !newFilePath.trim()}
-                      onClick={() => void handleCreateFile()}
-                    >
-                      {addingFile ? <Spinner data-icon="inline-start" /> : null}
-                      {t('skills.files.add')}
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-              <div className="max-h-[420px] overflow-y-auto">
-                <SkillFileTree
-                  files={files}
-                  selectedPath={selectedPath}
-                  dirtyPath={isDirty ? selectedPath : null}
-                  writable={writable}
-                  onSelect={handleSelectPath}
-                  onRequestDelete={
-                    writable && !saving && !addingFile
-                      ? (path) => setDeleteTargetPath(path)
-                      : undefined
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="flex min-w-0 flex-col gap-2">
-              {selectedPath ? (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <code className="truncate font-mono text-xs text-foreground">
-                        {selectedPath}
-                      </code>
-                      {isDirty ? (
-                        <Badge variant="secondary" className="text-xs">
-                          {t('skills.files.modified')}
-                        </Badge>
-                      ) : savedFeedback ? (
-                        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                          <CheckIcon className="size-3.5" />
-                          {t('skills.files.saved')}
-                        </span>
-                      ) : null}
-                    </div>
-                    {writable ? (
-                      <div className="flex items-center gap-1.5">
-                        {selectedPath !== 'SKILL.md' ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={saving || deletingFile || addingFile}
-                            onClick={() => setDeleteTargetPath(selectedPath)}
-                          >
-                            <Trash2Icon data-icon="inline-start" />
-                            {t('skills.files.deleteFile')}
-                          </Button>
-                        ) : null}
-                        {isDirty ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={saving}
-                            onClick={() => {
-                              setDraftContent(savedContent);
-                              setSaveError(null);
-                            }}
-                          >
-                            <RotateCcwIcon data-icon="inline-start" />
-                            {t('skills.files.discard')}
-                          </Button>
-                        ) : null}
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={!isDirty || saving || addingFile}
-                          onClick={() => void handleSave()}
-                        >
-                          {saving ? (
-                            <Spinner data-icon="inline-start" />
-                          ) : (
-                            <SaveIcon data-icon="inline-start" />
-                          )}
-                          {saving
-                            ? t('skills.files.saving')
-                            : t('skills.files.save')}
-                        </Button>
+                      onKeyDown={(event) => {
+                        if (addingFile) return;
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          void handleCreateFile();
+                        } else if (event.key === 'Escape') {
+                          setCreatingFile(false);
+                          setNewFilePath('');
+                          setNewFileError(null);
+                        }
+                      }}
+                      placeholder={t('skills.files.newFilePlaceholder')}
+                      aria-label={t('skills.files.newFile')}
+                      aria-describedby={
+                        newFileError ? 'skill-new-file-error' : undefined
+                      }
+                      disabled={addingFile}
+                      className="h-8 text-xs"
+                      autoFocus
+                    />
+                    {newFileError ? (
+                      <div id="skill-new-file-error">
+                        <Alert variant="destructive">
+                          <AlertCircleIcon />
+                          <AlertDescription>{newFileError}</AlertDescription>
+                        </Alert>
                       </div>
                     ) : null}
-                  </div>
-
-                  {saveError ? (
-                    <Alert variant="destructive">
-                      <AlertCircleIcon />
-                      <AlertDescription className="whitespace-pre-wrap">
-                        {saveError}
-                      </AlertDescription>
-                    </Alert>
-                  ) : null}
-
-                  {fileLoading ? (
-                    <div className="flex min-h-[280px] items-center justify-center gap-2 rounded-lg border text-xs text-muted-foreground">
-                      <Spinner />
-                      <span>{t('skills.files.loadingFile')}</span>
+                    <div className="flex justify-end gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={addingFile}
+                        onClick={() => {
+                          setCreatingFile(false);
+                          setNewFilePath('');
+                          setNewFileError(null);
+                        }}
+                      >
+                        {t('common.cancel')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={addingFile || saving || !newFilePath.trim()}
+                        onClick={() => void handleCreateFile()}
+                      >
+                        {addingFile ? (
+                          <Spinner data-icon="inline-start" />
+                        ) : null}
+                        {t('skills.files.add')}
+                      </Button>
                     </div>
-                  ) : fileLoadError ? (
-                    <Alert variant="destructive">
-                      <AlertCircleIcon />
-                      <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                        <span>{fileLoadError}</span>
-                        {selectedEntry ? (
+                  </div>
+                ) : null}
+                <div className="max-h-[420px] overflow-y-auto">
+                  <SkillFileTree
+                    files={files}
+                    selectedPath={selectedPath}
+                    dirtyPath={isDirty ? selectedPath : null}
+                    writable={writable}
+                    onSelect={handleSelectPath}
+                    onRequestDelete={
+                      writable && !saving && !addingFile
+                        ? (path) => setDeleteTargetPath(path)
+                        : undefined
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="flex min-w-0 flex-col gap-2">
+                {selectedPath ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <code className="truncate font-mono text-xs text-foreground">
+                          {selectedPath}
+                        </code>
+                        {isDirty ? (
+                          <Badge variant="secondary" className="text-xs">
+                            {t('skills.files.modified')}
+                          </Badge>
+                        ) : savedFeedback ? (
+                          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                            <CheckIcon className="size-3.5" />
+                            {t('skills.files.saved')}
+                          </span>
+                        ) : null}
+                      </div>
+                      {writable ? (
+                        <div className="flex items-center gap-1.5">
+                          {selectedPath !== 'SKILL.md' ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={saving || deletingFile || addingFile}
+                              onClick={() => setDeleteTargetPath(selectedPath)}
+                            >
+                              <Trash2Icon data-icon="inline-start" />
+                              {t('skills.files.deleteFile')}
+                            </Button>
+                          ) : null}
+                          {isDirty ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={saving}
+                              onClick={() => {
+                                setDraftContent(savedContent);
+                                setSaveError(null);
+                              }}
+                            >
+                              <RotateCcwIcon data-icon="inline-start" />
+                              {t('skills.files.discard')}
+                            </Button>
+                          ) : null}
                           <Button
                             type="button"
-                            variant="outline"
                             size="sm"
-                            onClick={() => void loadFileContent(selectedEntry)}
+                            disabled={!isDirty || saving || addingFile}
+                            onClick={() => void handleSave()}
                           >
-                            {t('common.retry')}
+                            {saving ? (
+                              <Spinner data-icon="inline-start" />
+                            ) : (
+                              <SaveIcon data-icon="inline-start" />
+                            )}
+                            {saving
+                              ? t('skills.files.saving')
+                              : t('skills.files.save')}
                           </Button>
-                        ) : null}
-                      </AlertDescription>
-                    </Alert>
-                  ) : uneditableReason ? (
-                    <div className="flex min-h-[200px] items-center justify-center rounded-lg border bg-muted/20 p-6 text-center text-xs text-muted-foreground">
-                      {uneditableReason === 'binary'
-                        ? t('skills.files.binaryNotice')
-                        : t('skills.files.tooLargeNotice')}
+                        </div>
+                      ) : null}
                     </div>
-                  ) : (
-                    <textarea
-                      value={draftContent}
-                      onChange={(event) => {
-                        if (!writable) return;
-                        setDraftContent(event.target.value);
-                        setSavedFeedback(false);
-                      }}
-                      onKeyDown={handleEditorKeyDown}
-                      readOnly={!writable || addingFile}
-                      spellCheck={false}
-                      aria-label={selectedEntry?.path ?? selectedPath}
-                      data-testid="skill-file-editor-textarea"
-                      className="min-h-[340px] w-full resize-y rounded-lg border border-input bg-background p-3 font-mono text-xs leading-relaxed text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 read-only:bg-muted/30 read-only:text-muted-foreground"
-                    />
-                  )}
-                </>
-              ) : (
-                <div className="flex min-h-[240px] items-center justify-center rounded-lg border text-xs text-muted-foreground">
-                  {t('skills.files.selectPrompt')}
-                </div>
-              )}
+
+                    {saveError ? (
+                      <Alert variant="destructive">
+                        <AlertCircleIcon />
+                        <AlertDescription className="whitespace-pre-wrap">
+                          {saveError}
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
+
+                    {fileLoading ? (
+                      <div className="flex min-h-[280px] items-center justify-center gap-2 rounded-lg border text-xs text-muted-foreground">
+                        <Spinner />
+                        <span>{t('skills.files.loadingFile')}</span>
+                      </div>
+                    ) : fileLoadError ? (
+                      <Alert variant="destructive">
+                        <AlertCircleIcon />
+                        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                          <span>{fileLoadError}</span>
+                          {selectedEntry ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                void loadFileContent(selectedEntry)
+                              }
+                            >
+                              {t('common.retry')}
+                            </Button>
+                          ) : null}
+                        </AlertDescription>
+                      </Alert>
+                    ) : uneditableReason ? (
+                      <div className="flex min-h-[200px] items-center justify-center rounded-lg border bg-muted/20 p-6 text-center text-xs text-muted-foreground">
+                        {uneditableReason === 'binary'
+                          ? t('skills.files.binaryNotice')
+                          : t('skills.files.tooLargeNotice')}
+                      </div>
+                    ) : (
+                      <textarea
+                        value={draftContent}
+                        onChange={(event) => {
+                          if (!writable) return;
+                          setDraftContent(event.target.value);
+                          setSavedFeedback(false);
+                        }}
+                        onKeyDown={handleEditorKeyDown}
+                        readOnly={!writable || addingFile}
+                        spellCheck={false}
+                        aria-label={selectedEntry?.path ?? selectedPath}
+                        data-testid="skill-file-editor-textarea"
+                        className="min-h-[340px] w-full resize-y rounded-lg border border-input bg-background p-3 font-mono text-xs leading-relaxed text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 read-only:bg-muted/30 read-only:text-muted-foreground"
+                      />
+                    )}
+                  </>
+                ) : (
+                  <div className="flex min-h-[240px] items-center justify-center rounded-lg border text-xs text-muted-foreground">
+                    {t('skills.files.selectPrompt')}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        <AlertDialog
-          open={deleteTargetPath !== null}
-          onOpenChange={(open) => {
-            if (!open && deletingFile) return;
-            if (!open) setDeleteTargetPath(null);
-          }}
-        >
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {t('skills.files.deleteConfirmTitle')}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                {t('skills.files.deleteConfirmDescription', {
-                  path: deleteTargetPath ?? '',
-                })}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel disabled={deletingFile}>
-                {t('common.cancel')}
-              </AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                disabled={deletingFile || saving || addingFile}
-                onClick={(event) => {
-                  event.preventDefault();
-                  void handleConfirmDeleteFile();
-                }}
-              >
-                {deletingFile ? <Spinner data-icon="inline-start" /> : null}
-                {t('skills.files.deleteFile')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+          <AlertDialog
+            open={deleteTargetPath !== null}
+            onOpenChange={(open) => {
+              if (!open && deletingFile) return;
+              if (!open) setDeleteTargetPath(null);
+            }}
+          >
+            <AlertDialogContent
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                restoreEditorFocus(deleteTargetPath);
+              }}
+            >
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {t('skills.files.deleteConfirmTitle')}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {t('skills.files.deleteConfirmDescription', {
+                    path: deleteTargetPath ?? '',
+                  })}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={deletingFile}>
+                  {t('common.cancel')}
+                </AlertDialogCancel>
+                <AlertDialogAction
+                  variant="destructive"
+                  disabled={deletingFile || saving || addingFile}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void handleConfirmDeleteFile();
+                  }}
+                >
+                  {deletingFile ? <Spinner data-icon="inline-start" /> : null}
+                  {t('skills.files.deleteFile')}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
 
-        <AlertDialog
-          open={pendingAction !== null}
-          onOpenChange={(open) => {
-            if (!open) setPendingAction(null);
-          }}
-        >
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {t('skills.files.unsavedTitle')}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                {t('skills.files.unsavedDescription')}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>
-                {t('skills.files.unsavedStay')}
-              </AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={confirmPendingAction}
-              >
-                {t('skills.files.unsavedDiscard')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      </CardContent>
-    </Card>
+          <AlertDialog
+            open={pendingAction !== null}
+            onOpenChange={(open) => {
+              if (!open) setPendingAction(null);
+            }}
+          >
+            <AlertDialogContent
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                restoreEditorFocus();
+              }}
+            >
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {t('skills.files.unsavedTitle')}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {t('skills.files.unsavedDescription')}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>
+                  {t('skills.files.unsavedStay')}
+                </AlertDialogCancel>
+                <AlertDialogAction
+                  variant="destructive"
+                  onClick={confirmPendingAction}
+                >
+                  {t('skills.files.unsavedDiscard')}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </CardContent>
+      </Card>
+    </div>
   );
 }
