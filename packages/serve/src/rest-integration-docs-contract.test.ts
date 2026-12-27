@@ -174,13 +174,9 @@ function routeCell(row: string): string {
   return row.split('|')[1] ?? '';
 }
 
-function guideSection(markdown: string, heading: string): string {
-  return markdown.split(`\n## ${heading}\n`)[1]?.split('\n## ')[0] ?? '';
-}
-
 /** Table rows whose Route column names at least one backticked route. */
 function guideRouteRows(markdown: string): string[] {
-  return guideSection(markdown, 'The routes an integration actually uses')
+  return markdown
     .split('\n')
     .filter(
       (line) =>
@@ -789,9 +785,13 @@ describe('REST integration documentation contract', () => {
 
   it('points every guide flow command at the published server', () => {
     const guide = readFileSync(GUIDE, 'utf8');
-    const minimalFlow = guideSection(guide, 'Minimal flow');
+    const minimalFlow = guide.match(
+      /## Minimal flow\n([\s\S]*?)\n## Operations/,
+    )?.[1];
     expect(minimalFlow).toBeTruthy();
-    const flowCommands = [...minimalFlow.matchAll(/```bash\n([\s\S]*?)```/g)]
+    const flowCommands = [
+      ...(minimalFlow ?? '').matchAll(/```bash\n([\s\S]*?)```/g),
+    ]
       .map((match) => match[1])
       .filter((block) => /\bcurl\s+-/.test(block));
     expect(flowCommands).toHaveLength(5);

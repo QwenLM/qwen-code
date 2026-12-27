@@ -1326,6 +1326,28 @@ export const ZH: Messages = {
   'approval.explanationThinking': '思考中…',
   'approval.explanationFailed': '解释失败',
   'approval.reExplain': '重新解释',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'approval.autoMode.external_read':
+          '在自动模式下，读取工作区外的文件需要手动批准。',
+        'approval.autoMode.external_write':
+          '在自动模式下，写入工作区外的文件需要手动批准。',
+        'approval.autoMode.external_directory':
+          '在自动模式下，在工作区外执行命令需要手动批准。',
+        'approval.autoMode.safety_check':
+          '在自动模式下，改写提交需要手动批准。',
+        'approval.autoMode.classifier_blocked_retry':
+          '自动模式之前已拦截过此操作。请手动审核。',
+        'approval.autoMode.consecutive_block': (vars) =>
+          `自动模式连续拒绝此操作的次数已达上限${vars?.['detail'] ?? ''}。请手动审核。`,
+        'approval.autoMode.total_denial': (vars) =>
+          `自动模式在本次会话中的拒绝次数已达上限${vars?.['detail'] ?? ''}。请手动审核。`,
+        'approval.autoMode.consecutive_unavailable':
+          '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
+        'approval.autoMode.classifier_unavailable': (vars) =>
+          `自动模式无法判断此操作是否安全${vars?.['detail'] ?? ''}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。`,
+      }),
   'approval.option.allowOnce': '允许一次',
   'approval.option.approvalScopes': '同意选项',
   'approval.option.allowOnceAndSwitchToDefault': '允许一次并切换到默认模式',
@@ -2485,9 +2507,9 @@ export const ZH: Messages = {
       } satisfies Messages)),
   'autofixPrWatches.title': 'PR 监视',
   'autofixPrWatches.description':
-    '查看绑定会话、Verify 和 Autofix 监听及近期 GitHub Channel 事件。监听不等于正在执行。',
+    '查看绑定会话、Verify 和 Autofix 监视及近期 GitHub Channel 事件。监视不等于正在执行。',
   'prLinks.bound': '已绑定',
-  'prLinks.verify': 'Verify 监听',
+  'prLinks.verify': 'Verify 监视',
   'prLinks.unknown': '未知',
   'prLinks.partial': '部分 PR 关联或 Channel 历史不可用。',
   'prLinks.threads': '未解决评审线程',
@@ -2508,6 +2530,7 @@ export const ZH: Messages = {
   'prLinks.state.paused': '已暂停',
   'prLinks.state.closed': '已关闭',
   'prLinks.state.merged': '已合并',
+  'prLinks.state.disabled': '已禁用',
   'autofixPrWatches.rowKind': '自动修复',
   'autofixPrWatches.empty':
     '还没有 /autofix-pr 监视。在会话里运行 /autofix-pr <PR> 即可开始。',
@@ -2525,10 +2548,10 @@ export const ZH: Messages = {
   'autofixPrWatches.phase.watching': '监视中',
   'autofixPrWatches.phase.idle': '最近没有检查',
   'autofixPrWatches.health.initializing': '首轮检查中',
-  'autofixPrWatches.health.watching': '正常看守',
+  'autofixPrWatches.health.watching': '正常监视',
   'autofixPrWatches.health.fixing': '修复中',
-  'autofixPrWatches.health.stalled': '看守中断',
-  'autofixPrWatches.health.degraded': '看守降级',
+  'autofixPrWatches.health.stalled': '监视中断',
+  'autofixPrWatches.health.degraded': '监视降级',
   'autofixPrWatches.health.needs_human': '需要人工处理',
   'autofixPrWatches.health.paused': '已暂停',
   'autofixPrWatches.health.completed': '已完成',

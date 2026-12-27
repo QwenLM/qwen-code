@@ -4576,6 +4576,7 @@ export class CoreToolScheduler {
                   autoModeFallback = {
                     reason: outcome.reason,
                     message: outcome.message,
+                    detail: outcome.detail,
                   };
                   debugLogger.warn(
                     `Auto mode fallback to manual approval (${outcome.reason}): ` +
@@ -4658,6 +4659,7 @@ export class CoreToolScheduler {
                 confirmationDetails,
                 autoModeFallback.reason,
                 autoModeFallback.message,
+                autoModeFallback.detail,
               );
             }
 
@@ -9617,6 +9619,7 @@ export class CoreToolScheduler {
                 const autoModeFallback: AutoModeFallbackConfirmation = {
                   reason: outcome.reason,
                   message: outcome.message,
+                  detail: outcome.detail,
                 };
                 this.setStatusInternal(
                   pendingTool.request.callId,
@@ -9625,6 +9628,7 @@ export class CoreToolScheduler {
                     pendingTool.confirmationDetails,
                     autoModeFallback.reason,
                     autoModeFallback.message,
+                    autoModeFallback.detail,
                   ),
                 );
               }
