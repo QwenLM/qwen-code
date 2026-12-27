@@ -128,12 +128,8 @@ import {
   type ManagedSidebarSnapshot,
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
-import {
-  ManagedWorkspaceNavigation,
-  type ManagedGitTarget,
-} from './ManagedWorkspaceNavigation';
-import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
-import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
+import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
+import { useManagedGitDialog } from './use-managed-git-dialog';
 import {
   ManagedStandaloneWorkspaceBinding,
   useManagedSessionHeaderWorkspaceDisplay,
@@ -189,7 +185,7 @@ import { useManagedTaskCancel } from './use-managed-task-cancel';
 import { ComposerUsageStats } from '../ComposerUsageStats';
 import { TodoFullList } from '../messages/TodoView';
 import { getLatestSuccessfulTodos } from '../../utils/todos';
-import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import { useWebShellPortalRoot } from '../../portalRoot';
 import type {
   ManagedAgentProvider,
@@ -806,34 +802,12 @@ function ManagedSessionsContent({
     session: ManagedAgentSessionSummary;
     action: ManagedLifecycleAction;
   }>();
-  const [gitDialog, setGitDialog] = useState<{
-    provider: ManagedAgentProvider;
-    target: ManagedGitTarget;
-    trigger: HTMLButtonElement | null;
-  }>();
-  const openGit =
-    interactive && provider.workspaceGit
-      ? (target: ManagedGitTarget, trigger: HTMLButtonElement | null) =>
-          setGitDialog({ provider, target, trigger })
-      : undefined;
-  function closeGit() {
-    const trigger = gitDialog?.trigger;
-    setGitDialog(undefined);
-    if (!trigger) return;
-    requestAnimationFrame(() => {
-      if (
-        trigger.isConnected &&
-        !trigger.matches(':disabled') &&
-        isFocusUnclaimed(trigger.getRootNode())
-      ) {
-        trigger.focus({ preventScroll: true });
-      }
-    });
-  }
-  useEffect(
-    () => setGitDialog(undefined),
-    [provider, workspaceId, sessionId, interactive],
-  );
+  const { openGit, gitDialog } = useManagedGitDialog({
+    provider,
+    workspaceId,
+    sessionId,
+    interactive,
+  });
   const [hooksOwner, setHooksOwner] = useState<{
     provider: ManagedAgentProvider;
     session: ManagedAgentSessionSummary;
@@ -3594,22 +3568,7 @@ function ManagedSessionsContent({
           }}
         />
       )}
-      {interactive &&
-        gitDialog?.provider === provider &&
-        provider.workspaceGit &&
-        ('credentialsFor' in gitDialog.target ? (
-          <ManagedGitCredentialsDialog
-            client={provider.workspaceGit}
-            workspaceId={gitDialog.target.credentialsFor}
-            onClose={closeGit}
-          />
-        ) : (
-          <ManagedWorkspaceGitDialog
-            client={provider.workspaceGit}
-            locator={gitDialog.target}
-            onClose={closeGit}
-          />
-        ))}
+      {gitDialog}
       {hooksOwner?.provider === provider && provider.hooks && (
         <ManagedSessionHooksDialog
           key={hooksOwner.session.sessionId}
