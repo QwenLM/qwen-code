@@ -180,6 +180,7 @@ function isDotGitWithin(gitRootReal: string, boundaryReal: string): boolean {
   if (!isPathWithin(dotGitReal, boundaryReal)) {
     return false;
   }
+  let gitDirReal = dotGitReal;
   if (fs.lstatSync(dotGitReal).isFile()) {
     const content = readBoundedMetadataFile(dotGitReal);
     if (content === undefined) {
@@ -190,29 +191,27 @@ function isDotGitWithin(gitRootReal: string, boundaryReal: string): boolean {
       return false;
     }
     const resolvedGitDir = path.resolve(gitRootReal, gitDirTarget);
-    const gitDirReal = fs.realpathSync(resolvedGitDir);
+    gitDirReal = fs.realpathSync(resolvedGitDir);
     if (!isPathWithin(gitDirReal, boundaryReal)) {
       return false;
     }
-    const commonDirFile = path.join(gitDirReal, 'commondir');
-    if (fs.existsSync(commonDirFile)) {
-      const commonContent = readBoundedMetadataFile(commonDirFile);
-      if (commonContent === undefined) {
-        return false;
-      }
-      const commonRel = readSinglePathFile(commonContent);
-      if (commonRel === undefined) {
-        return false;
-      }
-      const commonDirReal = fs.realpathSync(
-        path.resolve(gitDirReal, commonRel),
-      );
-      if (!isPathWithin(commonDirReal, boundaryReal)) {
-        return false;
-      }
-    }
   }
-  return true;
+  const commonDirFile = path.join(gitDirReal, 'commondir');
+  try {
+    fs.lstatSync(commonDirFile);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+  const commonContent = readBoundedMetadataFile(commonDirFile);
+  if (commonContent === undefined) {
+    return false;
+  }
+  const commonRel = readSinglePathFile(commonContent);
+  if (commonRel === undefined) {
+    return false;
+  }
+  const commonDirReal = fs.realpathSync(path.resolve(gitDirReal, commonRel));
+  return isPathWithin(commonDirReal, boundaryReal);
 }
 
 export function findGitRootWithin(
@@ -316,47 +315,74 @@ async function readLocalGitRemotes(
       return undefined;
     }
   };
-  const [remoteOut, resolvedOut] = await Promise.all([
+  const [remoteOut, resolvedOut, namesOut] = await Promise.all([
     // `git remote -v` reports the effective fetch URL after url.*.insteadOf
     // rewriting, which is what gh's own remote resolution sees.
     runGit(['remote', '-v']),
-    runGit([
-      'config',
-      '--local',
-      '--get-regexp',
-      '^remote\\..*\\.gh-resolved$',
-    ]),
+    // Match `git remote -v`'s all-scope view so worktree-scoped pins are seen.
+    runGit(['config', '-z', '--get-regexp', '^remote\\..*\\.gh-resolved$']),
+    runGit(['config', '-z', '--name-only', '--get-regexp', '^remote\\.']),
   ]);
-  if (remoteOut === undefined || resolvedOut === undefined) return undefined;
-  const remotes = new Map<string, { url?: string; ghResolved?: string }>();
-  for (const line of resolvedOut.split(/\r?\n/)) {
-    if (!line) continue;
-    const space = line.indexOf(' ');
-    if (space <= 0) continue;
-    const key = line.slice(0, space);
-    const val = line.slice(space + 1).trim();
-    if (!val || !key.startsWith('remote.') || !key.endsWith('.gh-resolved')) {
-      continue;
-    }
-    const name = key.slice('remote.'.length, -'.gh-resolved'.length);
-    if (!name) continue;
-    const entry = remotes.get(name) ?? {};
-    entry.ghResolved = val;
-    remotes.set(name, entry);
+  if (
+    remoteOut === undefined ||
+    resolvedOut === undefined ||
+    namesOut === undefined
+  ) {
+    return undefined;
   }
-  for (const line of remoteOut.split(/\r?\n/)) {
+  const remoteNames = new Set<string>();
+  if (namesOut) {
+    if (!namesOut.endsWith('\0')) return undefined;
+    for (const key of namesOut.split('\0').slice(0, -1)) {
+      const dot = key.lastIndexOf('.');
+      if (!key.startsWith('remote.') || dot <= 'remote.'.length) {
+        return undefined;
+      }
+      remoteNames.add(key.slice('remote.'.length, dot));
+    }
+  }
+  const remotes = new Map<string, { url?: string; ghResolved?: string }>();
+  if (resolvedOut) {
+    if (!resolvedOut.endsWith('\0')) return undefined;
+    for (const record of resolvedOut.split('\0').slice(0, -1)) {
+      const nl = record.indexOf('\n');
+      if (nl <= 0) return undefined;
+      const key = record.slice(0, nl);
+      const val = record.slice(nl + 1);
+      if (!key.startsWith('remote.') || !key.endsWith('.gh-resolved') || !val) {
+        return undefined;
+      }
+      const name = key.slice('remote.'.length, -'.gh-resolved'.length);
+      if (!name || !remoteNames.has(name)) return undefined;
+      const entry = remotes.get(name) ?? {};
+      if (entry.ghResolved !== undefined) return undefined;
+      entry.ghResolved = val;
+      remotes.set(name, entry);
+    }
+  }
+  const fetchSeen = new Set<string>();
+  const remoteLines = remoteOut
+    ? remoteOut.endsWith('\n')
+      ? remoteOut.slice(0, -1).split('\n')
+      : undefined
+    : [];
+  if (!remoteLines) return undefined;
+  for (const line of remoteLines) {
     const tab = line.indexOf('\t');
-    if (tab <= 0) continue;
+    if (tab <= 0) return undefined;
     const name = line.slice(0, tab);
+    if (!remoteNames.has(name)) return undefined;
+    const rest = line.slice(tab + 1);
+    if (rest === '') continue;
     // Partial clones append ` [<filter>]` to the fetch line, e.g. `(fetch) [blob:none]`.
-    const match = /^(.*) \((fetch|push)\)(?: \[[^\]]*\])?$/.exec(
-      line.slice(tab + 1),
-    );
-    if (!name || !match?.[1] || match[2] !== 'fetch') continue;
+    const match = /^(.*) \((fetch|push)\)(?: \[[^\]]*\])?$/.exec(rest);
+    if (!match?.[1]) return undefined;
+    if (match[2] !== 'fetch') continue;
     const url = match[1].trim();
-    if (!url) continue;
+    if (!url || fetchSeen.has(name)) return undefined;
+    fetchSeen.add(name);
     const entry = remotes.get(name) ?? {};
-    if (!entry.url) entry.url = url;
+    entry.url = url;
     remotes.set(name, entry);
   }
   return remotes;
@@ -386,7 +412,10 @@ export async function resolveVerifiedWorkspaceRepo(
     target?: ParsedRemoteTarget;
   }> = [];
   for (const [name, entry] of remotes) {
-    if (entry.ghResolved !== undefined) {
+    if (
+      entry.ghResolved !== undefined &&
+      entry.ghResolved.toLowerCase() !== 'other'
+    ) {
       ghResolvedEntries.push({
         name,
         target: parseGhResolvedTarget(entry.ghResolved, entry.url),
@@ -412,7 +441,7 @@ export async function resolveVerifiedWorkspaceRepo(
   if (!selected) {
     const parsedByName = new Map<string, ParsedRemoteTarget>();
     for (const [name, entry] of remotes) {
-      if (!entry.url) continue;
+      if (!entry.url || entry.ghResolved?.toLowerCase() === 'other') continue;
       const target = parseRemoteTargetFromUrl(entry.url);
       if (target) parsedByName.set(name, target);
     }
