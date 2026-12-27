@@ -202,4 +202,35 @@ describe('workflow Goal resume confirmation', () => {
       container.querySelector('[data-testid="workflow-focus-fallback"]'),
     );
   });
+
+  it('focuses the empty inspector when an external clear removes the goal under a confirmation', () => {
+    const render = (snapshot: GoalSnapshotV2) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionWorkflowInspector
+              todos={[]}
+              tools={[]}
+              tasks={[]}
+              artifacts={[]}
+              onSelectedTodoIdChange={vi.fn()}
+              onExpandGraph={vi.fn()}
+              onOpenSubagent={vi.fn()}
+              goalContext={{ snapshot, onResume: vi.fn() }}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    render(limitedSnapshot(2));
+    click('[data-testid="workflow-goal-resume"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    render({ ...limitedSnapshot(3), goal: null });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-testid="workflow-inspector-empty"]'),
+    );
+  });
 });

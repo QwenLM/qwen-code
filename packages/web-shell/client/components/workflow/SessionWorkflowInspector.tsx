@@ -17,6 +17,7 @@ import type { ACPToolCall, Message, TodoItem } from '../../adapters/types';
 import { useI18n } from '../../i18n';
 import type { GoalControlExpectation } from '../../utils/goalControlRequest';
 import { canResumeGoal } from '../../utils/goalGate';
+import { focusIfFocusLost } from '../../utils/goalFocus';
 import { goalStatusTone } from '../GoalStatusStrip';
 import { artifactDisplayName } from '../artifacts/artifactUtils';
 import { getSubagentDetailsUnavailableReason } from '../messages/toolFormatting';
@@ -223,6 +224,15 @@ export function SessionWorkflowInspector({
   const goal = goalContext?.snapshot?.goal ?? null;
   const goalComplete = goal?.status === 'complete';
   const stageDetails = goalContext?.stageDetails;
+  const emptyViewRef = useRef<HTMLDivElement>(null);
+  const previousGoalRef = useRef(Boolean(goal));
+  useEffect(() => {
+    const hadGoal = previousGoalRef.current;
+    previousGoalRef.current = Boolean(goal);
+    if (hadGoal && !goal && todos.length === 0) {
+      focusIfFocusLost(() => emptyViewRef.current?.focus());
+    }
+  }, [goal, todos.length]);
 
   const attentionEntries = useMemo<SessionWorkflowAttentionEntry[]>(() => {
     if (!goalContext) {
@@ -311,7 +321,12 @@ export function SessionWorkflowInspector({
       return <GoalEmptyInspector goalContext={goalContext} goal={goal} />;
     }
     return (
-      <div className={styles.empty} data-testid="workflow-inspector-empty">
+      <div
+        ref={emptyViewRef}
+        className={styles.empty}
+        data-testid="workflow-inspector-empty"
+        tabIndex={-1}
+      >
         <GitBranchIcon aria-hidden="true" />
         <strong>{t('workflow.empty.title')}</strong>
         <p>{t('workflow.empty.copy')}</p>
