@@ -670,16 +670,19 @@ command, delivery row, claim or lease. The same key replays the recorded outcome
 with the replay flag set; changed content or a different Session conflicts. After
 the transaction commits, the request sends one best-effort journal notification
 carrying the committed revision, so the Harness watermark orders concurrent and
-late notifications and a lost reply is replayed without another write. A failed
-notification (Harness unavailable, generation mismatch, sealed journal, transport
-error) is logged and never fails the rename: the journal copy lags until a later
-rename carries a higher revision, the same divergence the system already tolerates
-for auto titles. The notification is sent only when the Harness advertises title
-protocol version 1 and is skipped otherwise; a rename is no longer refused before
-admission for an unavailable or unsupported Harness. The `rename` capability
-advertisement stays Harness-bound (available and fenced-title support) by design:
-it reports whether the journal copy can stay in sync, not whether the SQL rename
-can succeed. Because rename holds no delivery, it blocks neither close, archive,
+late notifications and a lost reply is replayed without another write. It reaches
+only a Harness that currently holds the Session: without one it is skipped, and
+the rename never asks a Harness to claim the Session. A failed notification
+(Harness unavailable, generation mismatch, sealed journal, transport error) is
+logged and never fails the rename. After a failed or skipped notification the
+journal copy lags until a later rename reaches the Harness, the same divergence
+the system already tolerates for auto titles. The notification is sent only when
+the Harness advertises title protocol version 1 and is skipped otherwise; a
+rename is no longer refused before admission for an unavailable or unsupported
+Harness. The `rename` capability advertisement stays Harness-bound (available
+and fenced-title support) by design: it reports whether the journal copy can
+stay in sync, not whether the SQL rename can succeed. Because rename holds no
+delivery, it blocks neither close, archive,
 delete and cwd changes nor workspace migration, and no recovery worker redelivers
 or reconciles a title. A same-key retry settles a leftover `PENDING` or `FAILED`
 `RENAME_SESSION` receipt from a pre-upgrade binary under a new revision. Until

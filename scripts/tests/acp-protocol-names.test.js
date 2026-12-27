@@ -77,6 +77,9 @@ const OUTSIDE_THE_CONTRACT = {
   'packages/cli/src/acp-integration/ssh-workspace-guards.ts': [
     'qwen/settings/getCore',
   ],
+  'packages/qwen/src/acp/ext/workspace-mcp-control.ts': [
+    'qwen/control/workspace/mcp/manage:approve',
+  ],
   'packages/vscode-ide-companion/src/services/acpConnection.ts': [
     '_qwencode/slash_command',
   ],
