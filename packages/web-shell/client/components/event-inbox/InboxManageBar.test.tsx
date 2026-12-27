@@ -11,6 +11,7 @@ import type {
   DaemonClient,
   DaemonInboxAgentSettingsView,
   DaemonInboxManageOperation,
+  DaemonInboxReplayReport,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { InboxManageBar } from './InboxManageBar';
@@ -50,6 +51,7 @@ afterEach(cleanup);
 function renderBar(
   view: DaemonInboxAgentSettingsView,
   operation: DaemonInboxManageOperation,
+  replayReport?: DaemonInboxReplayReport,
 ) {
   const apply = vi.fn().mockResolvedValue({ applied: true });
   const client = {
@@ -62,6 +64,7 @@ function renderBar(
           operation,
           summary: 'Change',
           diffPreview: '',
+          ...(replayReport ? { replayReport } : {}),
           expiresAt: Date.now() + 60_000,
         },
       }),
@@ -132,6 +135,43 @@ describe('InboxManageBar write gating', () => {
       expect(screen.queryByTestId('inbox-manage-blocked')).toBeNull();
     },
   );
+
+  it('blocks policy apply_proposal when replay metadata identifies policy writes', async () => {
+    renderBar(suspendedView, 'apply_proposal', {
+      id: 'rep-1',
+      corpusDigest: 'a'.repeat(64),
+      workspaceIds: ['alpha'],
+      sampleCount: 1,
+      matchedCount: 1,
+      eligibleCount: 1,
+      agreementRate: 1,
+      exactActionMatchCount: 1,
+      falsePositiveCount: 0,
+      conflictCount: 0,
+      estimatedHumanDelta: 0,
+      estimatedCallsSaved: 0,
+      modeShiftCounts: {
+        toOff: 0,
+        toObserve: 0,
+        toAssist: 0,
+        toAutomatic: 0,
+        unchanged: 1,
+      },
+      samples: [],
+      computedAt: Date.now(),
+    } as DaemonInboxReplayReport);
+    await ask();
+    const confirm = screen.getByTestId(
+      'inbox-manage-confirm',
+    ) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(confirm.getAttribute('aria-describedby')).toBe(
+      'inbox-manage-policy-write-blocked',
+    );
+    expect(screen.getByTestId('inbox-manage-blocked').textContent).toContain(
+      'Restore unavailable models in Settings',
+    );
+  });
 
   it('blocks policy writes when only a saved pool member is unavailable', async () => {
     const view = {

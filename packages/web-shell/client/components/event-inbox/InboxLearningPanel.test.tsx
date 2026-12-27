@@ -1730,8 +1730,16 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       ).disabled,
     ).toBe(true);
   });
-  it('allows paused policy confirmation and replays the saved execution model', async () => {
-    const { client, inboxLearning } = createMockClient();
+  it('allows paused policy confirmation for an in-budget policy and replays the saved execution model', async () => {
+    const pausedProposal = {
+      ...pendingProposal,
+      draftPolicy: { ...pendingProposal.draftPolicy!, mode: 'off' as const },
+    };
+    const { client, inboxLearning } = createMockClient({
+      listInboxProposals: vi
+        .fn()
+        .mockResolvedValue({ items: [pausedProposal] }),
+    });
     vi.mocked(inboxLearning.replayInboxPolicy).mockResolvedValue({
       ...sampleReplay,
       falsePositiveCount: 0,
@@ -1793,11 +1801,82 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
           settingsRevision: 4,
           choice: 'accept',
           expectedReplayId: sampleReplay.id,
-          editedPolicy: expect.objectContaining({ id: 'p1' }),
+          editedPolicy: expect.objectContaining({ id: 'p1', mode: 'off' }),
         }),
         expect.any(AbortSignal),
       );
     });
+  });
+  it('blocks policy confirmation and rollback above the saved global mode', async () => {
+    const { client } = createMockClient({
+      listInboxProposals: vi
+        .fn()
+        .mockImplementation(async (query?: { status?: string }) => ({
+          items:
+            query?.status === 'accepted'
+              ? [acceptedProposal]
+              : [pendingProposal],
+        })),
+    });
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      revision: 4,
+      settings: {
+        ...baseView.settings,
+        mode: 'off',
+        modelServiceId: undefined,
+      },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    const accept = within(card).getByRole('button', {
+      name: 'Accept',
+    }) as HTMLButtonElement;
+    expect(accept.disabled).toBe(true);
+    expect(accept.getAttribute('aria-describedby')).toBe(
+      'inbox-policy-mode-blocked-prop-1',
+    );
+    expect(
+      screen.getByTestId('inbox-policy-mode-blocked-prop-1').textContent,
+    ).toContain('exceeds the saved global mode');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    const confirm = within(editor).getByRole('button', {
+      name: 'Confirm edited policy',
+    }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(confirm.getAttribute('aria-describedby')).toBe(
+      'inbox-policy-mode-blocked-prop-1',
+    );
+    fireEvent.click(within(editor).getByRole('button', { name: 'Cancel' }));
+    fireEvent.change(screen.getByLabelText('Proposal status'), {
+      target: { value: 'accepted' },
+    });
+    const acceptedCard = await screen.findByTestId(
+      'inbox-proposal-card-prop-2',
+    );
+    const rollback = within(acceptedCard).getByRole('button', {
+      name: 'Rollback',
+    }) as HTMLButtonElement;
+    expect(rollback.disabled).toBe(true);
+    expect(rollback.getAttribute('aria-describedby')).toBe(
+      'inbox-policy-mode-blocked-prop-2',
+    );
+    expect(
+      screen.getByTestId('inbox-policy-mode-blocked-prop-2').textContent,
+    ).toContain('exceeds the saved global mode');
   });
   it('preserves an edited draft after replay conflict while the proposal stays pending', async () => {
     const { client, inboxLearning } = createMockClient();

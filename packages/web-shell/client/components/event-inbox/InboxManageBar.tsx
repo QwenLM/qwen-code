@@ -62,7 +62,9 @@ export function InboxManageBar({
     reply?.kind === 'proposal' &&
     (reply.proposal.operation === 'upsert_policy' ||
       reply.proposal.operation === 'disable_policy' ||
-      reply.proposal.operation === 'rollback_policy');
+      reply.proposal.operation === 'rollback_policy' ||
+      (reply.proposal.operation === 'apply_proposal' &&
+        reply.proposal.replayReport !== undefined));
 
   useEffect(() => () => controllerRef.current?.abort(), []);
 
