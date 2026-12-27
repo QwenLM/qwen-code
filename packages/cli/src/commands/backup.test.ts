@@ -141,6 +141,20 @@ it('round trips only offline Managed H2 and separates restore modes', async () =
   await expect(run('create', '--to', target)).rejects.toThrow('settings.json');
   vi.stubEnv('QWEN_RUNTIME_DIR', '');
   await expect(run(...create)).rejects.toThrow('settings.json');
+  await fs.writeFile(
+    path.join(home, 'settings.json'),
+    JSON.stringify({
+      advanced: { runtimeOutputDir: runtime },
+      context: { fileName: 'nested/context.md' },
+    }),
+  );
+  await expect(run('create', '--to', target)).rejects.toThrow(
+    'Unsupported context.fileName',
+  );
+  await expect(run(...create)).resolves.toMatchObject({
+    fileCount: 4,
+    excluded: ['context', 'memories', 'sessions'],
+  });
   vi.stubEnv('QWEN_RUNTIME_DIR', runtime);
   const snapshot = await run(...create);
   expect(snapshot).toMatchObject({
