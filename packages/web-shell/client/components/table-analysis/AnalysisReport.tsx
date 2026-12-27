@@ -87,7 +87,7 @@ function reportDocument(
  </style></head><body><h1>${title}</h1>${table && !chart ? `<p>${escape(scope)}</p>` : ''}${note ? `<h2>${conclusion}</h2><p>${escape(note)}</p>` : ''}${chart ? `<h2>${chartLabel}</h2><div dir="ltr" class="scroll">${chart}</div>` : ''}${grid}</body></html>`;
 }
 
-export function AnalysisReport({
+export function useAnalysisReport({
   source,
   sample,
   snapshot,

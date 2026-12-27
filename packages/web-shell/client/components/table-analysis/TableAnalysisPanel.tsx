@@ -22,7 +22,7 @@ import { RIGHT_PANEL_DRAWER_WIDTH_CLASSES } from '../right-panel/RightPanelShell
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import type { ChartSample } from './chart-data';
-import { AnalysisReport } from './AnalysisReport';
+import { useAnalysisReport } from './AnalysisReport';
 import type { TableSelection } from '../table-selection/selection';
 import { ColumnProfile } from './ColumnProfile';
 import { chartMessages } from './messages';
@@ -69,6 +69,14 @@ export function TableAnalysisPanel({
   const drawer = destination === 'drawer';
   const insideDrawer =
     !drawer && preview && !!destination.closest('[data-slot="drawer-content"]');
+  // Keep the draft on the panel when resizing replaces the dock portal with a drawer.
+  const report = useAnalysisReport({
+    sample,
+    source,
+    snapshot,
+    canReport,
+    onInvalidate,
+  });
   const sectionRef = useRef<HTMLElement>(null);
   const closeHandlerRef = useRef(onClose);
   closeHandlerRef.current = onClose;
@@ -176,13 +184,7 @@ export function TableAnalysisPanel({
         )}
         <ColumnProfile sample={sample} defaultOpen={!!scope} />
         {children}
-        <AnalysisReport
-          sample={sample}
-          source={source}
-          snapshot={snapshot}
-          canReport={canReport}
-          onInvalidate={onInvalidate}
-        />
+        {report}
       </div>
     </section>
   );
