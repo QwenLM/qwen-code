@@ -206,28 +206,23 @@ async function withRawFile<T>(
   }
 }
 
-// grep ignores --include on stdin. Match the basename or a path suffix.
+// GNU grep matches --include against the operand and each slash-delimited
+// suffix. Use NUL (impossible in a filename) as a literal separator so
+// minimatch treats each suffix as a single segment and wildcards can cross '/'.
 function matchesGrepInclude(file: Buffer, glob: string): boolean {
   const name = decodeAnsiCBytes(Array.from(file));
-  const include = {
-    dot: true,
-    nonegate: true,
-    nocomment: true,
-    nobrace: true,
-    noext: true,
-    noglobstar: true,
-  };
-  if (!glob.includes('/')) return minimatch(path.basename(name), glob, include);
-  // GNU grep's leading **/ requires a directory, at any depth.
-  if (glob.startsWith('**/')) {
-    return (
-      name.includes('/') &&
-      minimatch(name, glob, { ...include, noglobstar: false })
-    );
-  }
-  return name
-    .split('/')
-    .some((_, i, parts) => minimatch(parts.slice(i).join('/'), glob, include));
+  const pattern = glob.replaceAll('/', '\0');
+  const parts = name.split('/');
+  return parts.some((_, i) =>
+    minimatch(parts.slice(i).join('\0'), pattern, {
+      dot: true,
+      nonegate: true,
+      nocomment: true,
+      nobrace: true,
+      noext: true,
+      noglobstar: true,
+    }),
+  );
 }
 
 /**
@@ -400,7 +395,18 @@ async function grepOverFileList(
   await flush();
   for (const file of rawFiles) {
     if (glob && !matchesGrepInclude(file, glob)) continue;
-    await withRawFile(cwd, file, signal, (handle) => flush(file, handle.fd));
+    let opened = false;
+    try {
+      await withRawFile(cwd, file, signal, (handle) => {
+        opened = true;
+        return flush(file, handle.fd);
+      });
+    } catch (error) {
+      // Engine errors (such as an unsupported pattern) still trigger JS
+      // recovery. One unavailable file must not discard a successful batch.
+      if (signal.aborted || opened) throw error;
+      incomplete = true;
+    }
   }
   return { matches, incomplete };
 }
@@ -512,11 +518,18 @@ class GrepToolInvocation extends BaseToolInvocation<
 
       // Check if we have any matches
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
+      const incompleteSearch = searchIncomplete;
+      const incompleteNotice =
+        'Search incomplete. Some files could not be searched.';
       if (rawMatches.length === 0) {
-        const noMatchMsg = `No matches found for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}.`;
+        const noMatchMsg = searchIncomplete
+          ? incompleteNotice
+          : `No matches found for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}.`;
         return {
           llmContent: noMatchMsg,
-          returnDisplay: `No matches found`,
+          returnDisplay: incompleteSearch
+            ? 'Search incomplete'
+            : 'No matches found',
           ...(codeMode && {
             codeModeData: { matches: [], truncated: searchIncomplete },
           }),
@@ -614,6 +627,7 @@ class GrepToolInvocation extends BaseToolInvocation<
 
       // Build result
       let llmContent = header + grepOutput;
+      if (incompleteSearch) llmContent += '\n' + incompleteNotice;
 
       // Add truncation notice if needed
       if (truncatedByLineLimit || truncatedByCharLimit) {
@@ -623,6 +637,7 @@ class GrepToolInvocation extends BaseToolInvocation<
 
       // Build display message
       let displayMessage = `Found ${totalMatches} ${matchTerm}`;
+      if (incompleteSearch) displayMessage += ' (incomplete)';
       if (truncatedByLineLimit || truncatedByCharLimit) {
         displayMessage += ` (truncated)`;
       }
@@ -911,7 +926,7 @@ class GrepToolInvocation extends BaseToolInvocation<
       const corpus = grepAvailable
         ? await gitAwareFileList(absolutePath, options.signal)
         : null;
-      if (grepAvailable && corpus) {
+      if (corpus) {
         strategyUsed = 'system grep';
         const excludedDirs = new Set(commonExcludes);
         // Strategy 3 hands the same list to globStream as `ignore:`, so drop the
@@ -1111,8 +1126,13 @@ class GrepToolInvocation extends BaseToolInvocation<
           });
         } catch (readError: unknown) {
           options.signal.throwIfAborted();
-          // Ignore errors like permission denied or file gone during read
-          if (!isNodeError(readError) || readError.code !== 'ENOENT') {
+          // A vanished ordinary file is already outside the current search.
+          // A failed raw-byte read leaves coverage of the Git listing incomplete.
+          if (
+            Buffer.isBuffer(file) ||
+            !isNodeError(readError) ||
+            readError.code !== 'ENOENT'
+          ) {
             incomplete = true;
             debugLogger.debug(
               `GrepLogic: Could not read/process ${matchKey(file)}: ${getErrorMessage(

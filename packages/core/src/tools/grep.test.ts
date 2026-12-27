@@ -472,7 +472,9 @@ describe('GrepTool', () => {
             'utf8',
           );
           expect(result.codeModeData).toEqual({ matches: [], truncated });
-          expect(result.returnDisplay).toBe('No matches found');
+          expect(result.returnDisplay).toBe(
+            truncated ? 'Search incomplete' : 'No matches found',
+          );
         } finally {
           unreadable.mockRestore();
         }
@@ -1203,7 +1205,94 @@ describe('GrepTool', () => {
         },
       );
 
-      it.each(['root', 'subdirectory'])(
+      it('matches GNU grep suffix globs at every depth for raw paths', async () => {
+        const entries = [
+          ['src/sub/', 'needle direct'],
+          ['src/lib/deep/sub/', 'needle nested'],
+          ['sub/', 'needle root'],
+        ] as const;
+        const corpus: Buffer[] = [];
+        for (const [dir, line] of entries) {
+          await fs.mkdir(path.join(tempRootDir, dir), { recursive: true });
+          const file = Buffer.concat([Buffer.from(dir), raw]);
+          await fs.writeFile(absolute(file), line);
+          corpus.push(file);
+        }
+        stubGit(corpus);
+        for (const glob of ['src/**/*.txt', '**/sub/*.txt', 'src*.txt']) {
+          const result = await run({ pattern: 'needle', glob });
+          expect(result.returnDisplay).toBe('Found 2 matches');
+          expectContent(result, 'L1: needle direct', 'L1: needle nested');
+          expect(result.llmContent).not.toContain('L1: needle root');
+        }
+      });
+
+      it('continues after a raw open fails and identifies the partial result', async () => {
+        const other = Buffer.from('other\xfe.txt', 'latin1');
+        await fs.writeFile(absolute(raw), 'needle unavailable');
+        await fs.writeFile(absolute(other), 'needle raw');
+        await fs.writeFile(
+          path.join(tempRootDir, 'sub/b.txt'),
+          'needle ordinary',
+        );
+        stubGit([raw, other, 'sub/b.txt']);
+        const open = fs.open;
+        const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+          const file = args[0];
+          if (Buffer.isBuffer(file) && file.subarray(-raw.length).equals(raw)) {
+            throw Object.assign(new Error('permission denied'), {
+              code: 'EACCES',
+            });
+          }
+          return open(...args);
+        });
+        try {
+          const result = await run({ pattern: 'needle', glob: '*.txt' });
+          expect(result.returnDisplay).toBe('Found 2 matches (incomplete)');
+          expectContent(
+            result,
+            'L1: needle ordinary',
+            'L1: needle raw',
+            'Search incomplete',
+          );
+          expect(grepArgv()).toHaveLength(2);
+          const missing = await run({ pattern: 'absent', glob: '*.txt' });
+          expect(missing.returnDisplay).toBe('Search incomplete');
+          expect(missing.llmContent).toContain('Search incomplete');
+          expect(missing.llmContent).not.toContain(
+            'No matches found for pattern',
+          );
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it.each(['real', 'fail'] as const)(
+        'excludes raw paths under an ignored directory (%s)',
+        async (grep) => {
+          const excluded = Buffer.concat([Buffer.from('node_modules/'), raw]);
+          await fs.mkdir(path.join(tempRootDir, 'node_modules'));
+          await fs.writeFile(absolute(excluded), 'hello excluded');
+          await fs.writeFile(absolute(raw), 'hello raw');
+          const exclusions = vi
+            .spyOn(mockConfig, 'getFileExclusions')
+            .mockReturnValue({
+              getGlobExcludes: () => ['**/node_modules/**'],
+            } as ReturnType<Config['getFileExclusions']>);
+          try {
+            stubGit([excluded, raw, 'fileA.txt'], { grep });
+            const result = await new GrepTool(mockConfig)
+              .build({ pattern: 'hello' })
+              .execute(abortSignal);
+            expectContent(result, 'L1: hello world', 'L1: hello raw');
+            expect(result.llmContent).not.toContain('L1: hello excluded');
+          } finally {
+            exclusions.mockRestore();
+          }
+        },
+      );
+
+      it.each(['root', 'subdirectory', 'non-Linux subdirectory'])(
         'rejects a %s replaced by a symlink after the listing',
         async (level) => {
           const outside = await fs.mkdtemp(
@@ -1218,26 +1307,52 @@ describe('GrepTool', () => {
           );
           const atRoot = level === 'root';
           stubGit(atRoot ? [raw] : ['fileA.txt', nested]);
+          const swapDirectory = async () => {
+            await fs.rename(directory, path.join(tempRootDir, 'moved'));
+            await fs.symlink(outside, directory);
+          };
           const open = fs.open;
-          const spy = vi
-            .spyOn(fs, 'open')
-            .mockImplementationOnce(async (...args) => {
-              await fs.rename(directory, path.join(tempRootDir, 'moved'));
-              await fs.symlink(outside, directory);
+          const spy = vi.spyOn(fs, 'open');
+          const lstat = fs.lstat;
+          const listing = vi.spyOn(fs, 'lstat');
+          if (level === 'non-Linux subdirectory') {
+            listing.mockImplementation(async (...args) => {
+              const stat = await lstat(...args);
+              const file = args[0];
+              if (Buffer.isBuffer(file) && file.equals(absolute(nested))) {
+                await swapDirectory();
+              }
+              return stat;
+            });
+          } else {
+            spy.mockImplementationOnce(async (...args) => {
+              await swapDirectory();
               return open(...args);
             });
+          }
+          const platform = Object.getOwnPropertyDescriptor(
+            process,
+            'platform',
+          )!;
           try {
+            if (level === 'non-Linux subdirectory') {
+              Object.defineProperty(process, 'platform', { value: 'darwin' });
+            }
             const result = await run({
               pattern: 'hello|needle',
               path: atRoot ? directory + '/' : undefined,
             });
-            expect(spy).toHaveBeenCalled();
+            expect(
+              level === 'non-Linux subdirectory' ? listing : spy,
+            ).toHaveBeenCalled();
             expect(result.returnDisplay).toBe(
-              atRoot ? 'No matches found' : 'Found 1 match',
+              atRoot ? 'Search incomplete' : 'Found 1 match (incomplete)',
             );
             if (!atRoot) expectContent(result, 'L1: hello world');
             expect(result.llmContent).not.toContain('needle outside');
           } finally {
+            Object.defineProperty(process, 'platform', platform);
+            listing.mockRestore();
             spy.mockRestore();
             await fs.rm(outside, { recursive: true, force: true });
           }
