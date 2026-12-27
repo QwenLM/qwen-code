@@ -123,6 +123,7 @@ export const AR: Messages = {
   ...GOAL_STAGES_MESSAGES_AR,
   ...TEAM_PANEL_MESSAGES_AR,
   ...NEW_SESSION_POLICY_MESSAGES_AR,
+  'language.set': 'تغيير لغة الواجهة',
   'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentFromParent': (v) => `الجلسة الأصل · ${v?.session ?? ''}`,

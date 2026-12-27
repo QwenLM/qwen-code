@@ -49,6 +49,7 @@ import {
   waitForDaemonTokenMessage,
 } from './config/daemon';
 import {
+  browserLanguage,
   languageDirection,
   loadLanguage,
   normalizeLanguage,
@@ -269,7 +270,7 @@ export function StandaloneApp({
     getInitialLanguage(),
   );
   const [documentLanguage, setDocumentLanguage] = useState<WebShellLanguage>(
-    () => language ?? normalizeLanguage(navigator.language),
+    () => language ?? browserLanguage(),
   );
   const [navigationBasePath] = useState(() =>
     inferStandaloneBasePath(window.location.pathname),
@@ -545,8 +546,7 @@ async function main() {
     document.documentElement.hasAttribute('data-web-shell-unsupported-browser')
   )
     return;
-  const bootLanguage =
-    getInitialLanguage() ?? normalizeLanguage(navigator.language);
+  const bootLanguage = getInitialLanguage() ?? browserLanguage();
   const localeReady = loadLanguage(bootLanguage);
   const pairing = MANAGED_APP
     ? undefined
@@ -567,16 +567,22 @@ async function main() {
   // the recovered app renders below a full-viewport "failed to load" screen.
   container?.querySelector('[data-boot-fallback]')?.remove();
 
-  ReactDOM.createRoot(container!).render(
-    <React.StrictMode>
+  function Boot() {
+    const [language, setLanguage] = useState(bootLanguage);
+    return (
       <StandaloneAuth
         baseUrl={baseUrl}
         initialToken={daemonToken}
         pairingFailed={Boolean(pairing?.failed)}
-        // The auth gate renders before settings are reachable, so it keeps
-        // the browser-locale default; the app itself now receives "no
-        // opinion" (undefined) and lets the daemon's settings win.
-        language={bootLanguage}
+        language={language}
+        onLanguageChange={(next) => {
+          setLanguage(next);
+          storeLanguage(next);
+          const url = new URL(window.location.href);
+          url.searchParams.delete('language');
+          url.searchParams.delete('lang');
+          window.history.replaceState(window.history.state, '', url);
+        }}
         initialAddress={REQUESTED_DAEMON_TARGET || baseUrl}
         theme={resolveMode(readMode())}
         appearance={readAppearance()}
@@ -585,7 +591,7 @@ async function main() {
       >
         {(token) =>
           MANAGED_APP ? (
-            <ManagedStandaloneApp daemonToken={token} language={bootLanguage}>
+            <ManagedStandaloneApp daemonToken={token} language={language}>
               {(managedAgentProvider, enableDeploymentUpgrade) => (
                 <StandaloneApp
                   enableDeploymentUpgrade={enableDeploymentUpgrade}
@@ -604,6 +610,11 @@ async function main() {
           )
         }
       </StandaloneAuth>
+    );
+  }
+  ReactDOM.createRoot(container!).render(
+    <React.StrictMode>
+      <Boot />
     </React.StrictMode>,
   );
 }

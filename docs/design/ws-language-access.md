@@ -1,0 +1,18 @@
+# Web Shell language access
+
+[English](ws-language-access.md) | [简体中文](ws-language-access.zh-CN.md)
+
+## Problem
+
+Settings is hard to find in an unfamiliar language. The connection screen precedes Settings and the first browser locale may not be supported.
+
+## Design
+
+- S1: Pair a native language selector with the sidebar theme control, including phone navigation. Use native names and the existing user UI language handler in App. Respect hidden settings and write restrictions.
+- S2: In i18n, main and App, try browser preferences in order before falling back to English. Detection is not a saved choice. Preserve URL, host, stored and daemon preferences.
+- S3: Offer one command palette action per language using the same handler and visibility rules.
+- S4: Let StandaloneAuth change language before connection. Save an explicit browser preference without contacting the daemon or restarting authentication.
+
+## Acceptance
+
+Verify desktop and phone selection, keyboard search, refresh, RTL, unsupported first locale, explicit overrides and retained form input. Never change assistant output language or send a chat message. No protocol changes or open questions.

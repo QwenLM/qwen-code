@@ -15,6 +15,25 @@ import {
   canAutoExecuteCommand,
 } from './command-palette-items';
 
+it('switches UI language directly from a native-name action only when enabled', () => {
+  const change = vi.fn();
+  const pt = createPaletteTranslator('en');
+  const items = buildActionAndCommandPaletteItems(
+    { languageAction: { label: 'Set UI language', change } },
+    [],
+    pt,
+  );
+  const japanese = items.find((item) => item.title.includes('日本語'));
+  expect(japanese?.kind).toBe('action');
+  if (japanese?.kind === 'action') japanese.run();
+  expect(change).toHaveBeenCalledWith('ja');
+  expect(
+    buildActionAndCommandPaletteItems({}, [], pt).some((item) =>
+      item.id.startsWith('action:language:'),
+    ),
+  ).toBe(false);
+});
+
 function makeSetting(
   overrides: Partial<DaemonSettingDescriptor> & {
     key: string;

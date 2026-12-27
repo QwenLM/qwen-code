@@ -9,6 +9,7 @@ import {
   isRtlLanguage,
   languageDirection,
   languageLabel,
+  browserLanguage,
   languageSettingToWebShellLanguage,
   normalizeLanguage,
 } from './i18n';
@@ -189,6 +190,22 @@ const OUTBOUND_CHANNEL_KEYS = [
 ].map((suffix) => `channels.${suffix}`);
 
 describe('web-shell i18n catalog', () => {
+  it.each([
+    ['zh-Hant-HK', 'zh-TW'],
+    ['en-GB', 'en'],
+    ['de', 'ja'],
+  ])('negotiates fr, %s, ja without skipping English', (second, expected) => {
+    vi.stubGlobal('navigator', {
+      language: 'fr',
+      languages: ['fr', second, 'ja'],
+    });
+    try {
+      expect(browserLanguage()).toBe(expected);
+      expect(languageSettingToWebShellLanguage('auto')).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('counts operations in compact summaries without changing expanded labels', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');
