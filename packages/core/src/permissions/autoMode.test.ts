@@ -627,6 +627,65 @@ describe('isAutoModeProtectedWritePath', () => {
     }
   });
 
+  it('forces review for shell writes through a store alias then dotdot', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-shell-'));
+    const home = vi.spyOn(os, 'homedir').mockReturnValue(tmp);
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      const store = path.join(tmp, '.qwen', 'memories');
+      fs.mkdirSync(path.join(tmp, '.qwen', 'skills'), { recursive: true });
+      fs.mkdirSync(store, { recursive: true });
+      fs.symlinkSync(
+        path.join(tmp, '.qwen', 'skills'),
+        path.join(store, 'alias'),
+        'junction',
+      );
+      // Kernel order: alias -> .qwen/skills, then `..` lands in `.qwen`,
+      // so each spelling overwrites .qwen/settings.json. Lexically
+      // collapsing `alias/..` in shell path resolution would classify
+      // them as exempt store writes instead.
+      for (const [command, cwd] of [
+        ['printf x > ~/.qwen/memories/alias/../settings.json', '/repo'],
+        ['printf x > .qwen/memories/alias/../settings.json', tmp],
+        ['cd ~/.qwen/memories/alias/.. && printf x > settings.json', '/repo'],
+      ] as const) {
+        expect(
+          shouldForceAutoModeReviewForAllow(
+            { toolName: ToolNames.SHELL, command, cwd },
+            cwd,
+          ),
+        ).toBe(true);
+      }
+      // A plain store write through the same spellings stays exempt,
+      // including `./` and `//` spellings of the store path.
+      expect(
+        shouldForceAutoModeReviewForAllow(
+          {
+            toolName: ToolNames.SHELL,
+            command: 'printf x > ~/.qwen/memories/user/role.md',
+            cwd: '/repo',
+          },
+          '/repo',
+        ),
+      ).toBe(false);
+      expect(isAutoModeProtectedWritePath(`${store}/./user/role.md`)).toBe(
+        false,
+      );
+      expect(
+        isAutoModeProtectedWritePath(`${tmp}//.qwen//memories//user/role.md`),
+      ).toBe(false);
+      expect(isAutoModeProtectedWritePath(`${tmp}/.qwen/./settings.json`)).toBe(
+        true,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      home.mockRestore();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('protects credential and extension surfaces under a relocated QWEN_HOME', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-home-'));
     const qwenHome = path.join(tmp, 'qwenhome');

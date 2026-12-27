@@ -488,7 +488,12 @@ function resolveSymlinkChainSync(filePath: string): string {
       // Concatenate without lexical normalization, mirroring the async
       // variant: a `..` after an intermediate symlink in the target
       // must resolve in kernel order, not collapse lexically.
-      const parentDir = fsSync.realpathSync(path.dirname(current));
+      // Native realpath resolves in kernel order; the JS variant
+      // lexically collapses a `..` after a symlink component in
+      // `current` (second hop), defeating the concatenation below.
+      const parentDir = (fsSync.realpathSync.native ?? fsSync.realpathSync)(
+        path.dirname(current),
+      );
       current = parentDir + path.sep + linkTarget;
     }
   }

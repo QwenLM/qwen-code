@@ -500,6 +500,24 @@ describe('atomicWriteFileSync', () => {
     },
   );
 
+  itPosix('should resolve a second symlink hop in kernel order', () => {
+    // store/sub -> elsewhere/skills, store/x.md -> sub/../link2,
+    // elsewhere/link2 -> real.txt. Kernel order lands on
+    // elsewhere/real.txt. Resolving the second hop's parent with
+    // the JS fs.realpathSync lexically collapses `sub/..` and
+    // writes a stray store/real.txt instead.
+    fsSync.mkdirSync(tmp('store'));
+    fsSync.mkdirSync(tmp('elsewhere', 'skills'), { recursive: true });
+    fsSync.symlinkSync(tmp('elsewhere', 'skills'), tmp('store', 'sub'));
+    fsSync.symlinkSync('sub/../link2', tmp('store', 'x.md'));
+    fsSync.symlinkSync('real.txt', tmp('elsewhere', 'link2'));
+
+    atomicWriteFileSync(tmp('store', 'x.md'), 'v');
+
+    expect(read(tmp('elsewhere', 'real.txt'))).toBe('v');
+    expect(fsSync.existsSync(tmp('store', 'real.txt'))).toBe(false);
+  });
+
   it('should write through a broken symlink without replacing it', () => {
     const realFile = tmp('target.txt');
     const linkFile = tmp('broken-link.txt');

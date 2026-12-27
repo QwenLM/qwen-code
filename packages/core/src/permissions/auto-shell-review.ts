@@ -1437,14 +1437,27 @@ function expandHomePrefix(candidate: string): string {
   if (candidate === '~' || candidate === '$HOME' || candidate === '${HOME}') {
     return home;
   }
+  // Concatenate, never path.join: join lexically collapses a `..` after
+  // a symlink component (`$HOME/.qwen/memories/alias/../settings.json`
+  // with alias -> .qwen/skills) before classification, while the kernel
+  // resolves the symlink first and lands in `.qwen`.
+  const prefix = `${home.replace(/[\\/]+$/, '')}${path.sep}`;
+  // Collapse `.`/empty segments only; keep `..` spelled (see above).
+  const expand = (suffix: string): string =>
+    suffix === '.'
+      ? home
+      : `${prefix}${suffix
+          .replace(/\/{2,}/g, '/')
+          .replace(/^\.\//, '')
+          .replace(/\/\.(?=\/|$)/g, '')}`;
   if (candidate.startsWith('~/')) {
-    return path.join(home, candidate.slice(2));
+    return expand(candidate.slice(2));
   }
   if (candidate.startsWith('$HOME/')) {
-    return path.join(home, candidate.slice('$HOME/'.length));
+    return expand(candidate.slice('$HOME/'.length));
   }
   if (candidate.startsWith('${HOME}/')) {
-    return path.join(home, candidate.slice('${HOME}/'.length));
+    return expand(candidate.slice('${HOME}/'.length));
   }
   return candidate;
 }
@@ -1548,11 +1561,17 @@ function containsProtectedPathFragment(
   }
   for (const candidate of candidates) {
     const expanded = expandHomePrefix(candidate);
+    // No lexical normalization/join here either: collapsing a `..`
+    // after a symlink component would hide the kernel target from
+    // classification (see expandHomePrefix).
     const resolved = /^[A-Za-z]:[\\/]/.test(expanded)
       ? path.win32.normalize(expanded).replaceAll('\\', '/')
-      : path.isAbsolute(expanded)
+      : path.isAbsolute(expanded) || !cwd
         ? expanded
-        : path.join(cwd, expanded);
+        : `${cwd.replace(/[\\/]+$/, '')}${path.sep}${expanded
+            .replace(/\/{2,}/g, '/')
+            .replace(/^\.\//, '')
+            .replace(/\/\.(?=\/|$)/g, '')}`;
     if (isProtectedWritePath(resolved)) return true;
   }
   return false;

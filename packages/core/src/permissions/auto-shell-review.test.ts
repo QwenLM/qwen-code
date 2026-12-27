@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -658,6 +659,47 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
       }
     },
   );
+
+  it('reviews $HOME writes through a store alias then dotdot', async () => {
+    const tmp = fsSync.mkdtempSync(path.join(os.tmpdir(), 'auto-shell-'));
+    const home = vi.spyOn(os, 'homedir').mockReturnValue(tmp);
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      const store = path.join(tmp, '.qwen', 'memories');
+      fsSync.mkdirSync(path.join(tmp, '.qwen', 'skills'), {
+        recursive: true,
+      });
+      fsSync.mkdirSync(store, { recursive: true });
+      fsSync.symlinkSync(
+        path.join(tmp, '.qwen', 'skills'),
+        path.join(store, 'alias'),
+        'junction',
+      );
+      // Kernel order lands in .qwen/settings.json; expanding $HOME with
+      // path.join would lexically collapse `alias/..` into the exempt
+      // store and skip review.
+      for (const command of [
+        'printf x > $HOME/.qwen/memories/alias/../settings.json',
+        'printf x > ${HOME}/.qwen/memories/alias/../settings.json',
+      ]) {
+        expect(await review(command, { cwd: tmp })).toEqual({
+          shouldReview: true,
+          reason: 'protected_path',
+        });
+      }
+      expect(
+        await review('printf x > $HOME/.qwen/memories/user/role.md', {
+          cwd: tmp,
+        }),
+      ).toEqual({ shouldReview: false, reason: 'no_match' });
+    } finally {
+      vi.unstubAllEnvs();
+      home.mockRestore();
+      fsSync.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 
   it.each([
     ['cat ./notes*.txt', true],

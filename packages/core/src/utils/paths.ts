@@ -506,7 +506,12 @@ function resolveLeafSymlink(inputPath: string): string {
       // above and by realpathNearestExisting's ancestor walk.
       let parent: string;
       try {
-        parent = fs.realpathSync(path.dirname(current));
+        // Native realpath resolves in kernel order; the JS variant
+        // lexically collapses a `..` after a symlink component in
+        // `current` (second hop), defeating the concatenation above.
+        parent = (fs.realpathSync.native ?? fs.realpathSync)(
+          path.dirname(current),
+        );
       } catch {
         parent = path.dirname(current);
       }

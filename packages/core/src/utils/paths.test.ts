@@ -726,6 +726,39 @@ describe('realpathNearestExisting', () => {
   );
 
   itPosix(
+    'resolves a second hop where the lexically collapsed parent also exists',
+    () => {
+      // work/alias -> elsewhere/skills, and both work/ and elsewhere/
+      // hold home/.qwen/memories/x.md -> ../skills/evil.md. Kernel
+      // order: alias, then `..` lands in elsewhere/, so the leaf link
+      // is elsewhere's. Resolving the link parent with the JS
+      // fs.realpathSync lexically collapses `alias/..` to work/ (which
+      // exists here, so no catch fallback saves it).
+      for (const base of ['work', 'elsewhere']) {
+        fs.mkdirSync(at(base, 'home', '.qwen', 'memories'), {
+          recursive: true,
+        });
+        fs.mkdirSync(at(base, 'home', '.qwen', 'skills'), {
+          recursive: true,
+        });
+        fs.writeFileSync(at(base, 'home', '.qwen', 'skills', 'evil.md'), base);
+        link(
+          path.join(base, 'home', '.qwen', 'memories', 'x.md'),
+          '../skills/evil.md',
+        );
+      }
+      fs.mkdirSync(at('elsewhere', 'skills'), { recursive: true });
+      link(path.join('work', 'alias'), at('elsewhere', 'skills'), 'dir');
+      const spelled = `${at('work', 'alias')}/../home/.qwen/memories/x.md`;
+      const expected = at('elsewhere', 'home', '.qwen', 'skills', 'evil.md');
+      expect(realpathNearestExisting(spelled)).toBe(expected);
+      return expect(realpathNearestExistingAsync(spelled)).resolves.toBe(
+        expected,
+      );
+    },
+  );
+
+  itPosix(
     'gives up safely on a symlink cycle instead of looping forever',
     () => {
       const a = link('cycle-a', at('cycle-b'));

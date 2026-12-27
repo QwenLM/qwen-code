@@ -255,7 +255,9 @@ describe('extractShellOperations', () => {
     [
       'redirect: a quoted pipe plus .. cannot climb out of a denied path',
       'echo \'{}\' >"|/../".qwen/settings.json',
-      [write(SETTINGS)],
+      // Spelled `..` preserved for kernel-order classification; the
+      // `.qwen/settings.json` suffix still classifies as protected.
+      [write(`${CWD}/|/../.qwen/settings.json`)],
     ],
     // The other spellings: a single-quoted `|` keeps `|x/` in the resolved
     // path, and a quoted word ending in `>` must not turn the plain redirect
@@ -268,7 +270,7 @@ describe('extractShellOperations', () => {
     [
       'redirect: a quoted word before the redirect does not invent a clobber',
       'echo hi \'>\'>"|/../".qwen/settings.json',
-      [write(SETTINGS)],
+      [write(`${CWD}/|/../.qwen/settings.json`)],
     ],
     [
       'curl: extracts domain',
@@ -948,7 +950,7 @@ describe('extractShellOperationsAcrossCommand', () => {
     [
       'marks all file ops after dynamic `cd` as cwd-unknown',
       'cd "$QWEN_HOME" && echo hi > ../settings.json',
-      [uncertainWrite('/settings.json')],
+      [uncertainWrite('/repo/../settings.json')],
     ],
     [
       'clears cwd-unknown after an absolute static `cd`',
@@ -1346,7 +1348,9 @@ describe('ANSI-C wrapper payloads', () => {
     [String.raw`cat $'\c?'`, [read('/repo/\x7f')]],
     [String.raw`cat $'\x3e'/etc/passwd`, [read('/repo/>/etc/passwd')]],
     ['echo hi ">"/tmp/x', []],
-    ["echo hi >'>'x/../settings.json", [write('/repo/settings.json')]],
+    // The spelled `..` is preserved (not lexically collapsed) so the
+    // classifier can resolve it in kernel order after any symlink.
+    ["echo hi >'>'x/../settings.json", [write('/repo/>x/../settings.json')]],
   ] as const)(
     'keeps decoded bytes and operators distinct: %s',
     (command, expected) => {

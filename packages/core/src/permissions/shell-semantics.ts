@@ -364,12 +364,25 @@ function trimShellSyntax(token: string, bare: string): string {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Collapse `.` and empty segments, which the kernel resolves the same
+ * way, but keep every `..` spelled: collapsing `alias/..` lexically
+ * would hide the symlink the kernel follows first.
+ */
+function collapseDotAndEmptySegments(p: string): string {
+  const unc = p.startsWith('//') && !p.startsWith('///');
+  let out = p.replace(/\/{2,}/g, '/').replace(/\/\.(?=\/|$)/g, '');
+  if (out === '') out = '/';
+  return unc ? `/${out}` : out;
+}
+
+/**
  * Resolve a path argument to an absolute POSIX-style path.
  * Handles `~` home-directory expansion and relative paths.
  *
  * Always returns paths with forward-slash separators so that the resolved
  * paths are consistent across platforms and compatible with picomatch / the
- * permission rule matching system.
+ * permission rule matching system. A spelled `..` is preserved so
+ * classification can resolve it in kernel order after any symlink.
  */
 function resolvePath(p: string, cwd: string, bare?: string): string {
   // Normalize inputs to forward slashes for consistent cross-platform handling
@@ -383,14 +396,23 @@ function resolvePath(p: string, cwd: string, bare?: string): string {
   if (tildeIsBare && (normP === '~' || normP.startsWith('~/'))) {
     const homeDir = os.homedir().replace(/\\/g, '/');
     const rest = normP.slice(1); // '' or '/some/path'
-    // nodePath.posix.join handles the rest correctly:
-    // join('C:/Users/foo', '/.ssh/id_rsa') → 'C:/Users/foo/.ssh/id_rsa'
-    return rest ? nodePath.posix.join(homeDir, rest) : homeDir;
+    // Concatenate, never posix.join: join lexically collapses a `..`
+    // after a symlink component (`~/.qwen/memories/alias/../settings.json`
+    // with alias -> .qwen/skills), so classification would see the exempt
+    // store path while the kernel lands in `.qwen`. The spelled `..` must
+    // reach the classifier's kernel-order candidates, matching the
+    // absolute branch below.
+    return rest
+      ? collapseDotAndEmptySegments(`${homeDir.replace(/\/+$/, '')}${rest}`)
+      : homeDir;
   }
   if (isShellAbsolutePath(normP)) {
     return normP;
   }
-  return nodePath.posix.join(normCwd, normP);
+  if (!normP) return normCwd;
+  if (!normCwd) return normP;
+  // Concatenate for the same kernel-order reason as the tilde branch.
+  return collapseDotAndEmptySegments(`${normCwd.replace(/\/+$/, '')}/${normP}`);
 }
 
 function isShellAbsolutePath(p: string): boolean {
@@ -799,9 +821,12 @@ function targetDirectoryWrites(
 ): ShellOperation[] {
   return sources.map((source) => ({
     virtualTool: 'write_file',
-    filePath: nodePath.posix.join(
-      targetDir,
-      nodePath.posix.basename(source.replace(/\\/g, '/')),
+    // Concatenate: posix.join would lexically collapse a `..` after a
+    // symlink component in targetDir before classification.
+    filePath: collapseDotAndEmptySegments(
+      `${targetDir.replace(/\/+$/, '')}/${nodePath.posix.basename(
+        source.replace(/\\/g, '/'),
+      )}`,
     ),
   }));
 }

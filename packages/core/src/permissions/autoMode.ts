@@ -389,14 +389,28 @@ function isExemptResolvedStoreRoot(resolvedRoot: string): boolean {
 }
 
 /**
+ * Collapse `.` and empty segments (`./`, `//`) so those spellings of a
+ * store path match the root like the plain spelling. `..` is left alone:
+ * it can cross a symlink, so only kernel-order resolution may collapse it.
+ */
+function collapseDotAndEmptySegments(normalizedPath: string): string {
+  const segments = normalizedPath
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.');
+  const joined = segments.join('/');
+  return normalizedPath.startsWith('/') ? `/${joined}` : joined;
+}
+
+/**
  * The user-level auto-memory store is an agent-writable runtime store, like
  * the project memory paths. Only the canonical runtime store is exempt: a
  * `.qwen/memories/` directory that is not the runtime store stays
  * protected, as do traversal out of the store and nested `.qwen` config
  * inside it.
  */
-function matchesUserAutoMemoryRoot(normalizedPath: string): boolean {
-  if (normalizedPath.split('/').includes('..')) return false;
+function matchesUserAutoMemoryRoot(rawNormalizedPath: string): boolean {
+  if (rawNormalizedPath.split('/').includes('..')) return false;
+  const normalizedPath = collapseDotAndEmptySegments(rawNormalizedPath);
   const underRoot = (root: string): boolean | undefined => {
     if (normalizedPath === root) return true;
     if (!normalizedPath.startsWith(`${root}/`)) return undefined;
@@ -428,10 +442,11 @@ function matchesUserAutoMemoryRoot(normalizedPath: string): boolean {
 }
 
 function isUserAutoMemorySubpath(
-  normalizedPath: string,
+  rawNormalizedPath: string,
   spelledThroughStore: boolean,
 ): boolean {
-  if (matchesUserAutoMemoryRoot(normalizedPath)) return true;
+  if (matchesUserAutoMemoryRoot(rawNormalizedPath)) return true;
+  const normalizedPath = collapseDotAndEmptySegments(rawNormalizedPath);
   if (!spelledThroughStore) return false;
   // The write was spelled through the store, but resolving it landed
   // outside the spelled root: the store root is a symlink, or a link
