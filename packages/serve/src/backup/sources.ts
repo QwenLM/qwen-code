@@ -5,18 +5,17 @@
  */
 
 import { createHash } from 'node:crypto';
-import { constants, type BigIntStats } from 'node:fs';
-import {
-  type FileHandle,
-  lstat,
-  open,
-  opendir,
-  realpath,
-} from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
+import { type FileHandle, lstat, opendir, realpath } from 'node:fs/promises';
 import { isAbsolute, join, parse, resolve } from 'node:path';
+import { openNoFollow } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { hasVerifiableInode } from '@qwen-code/qwen-code-core/utils/file-identity.js';
 import type { BackupStreamFile } from './engine.js';
-import { isSessionBackupPath, scanSession } from './session-snapshot.js';
+import {
+  isReservedBackupSegment,
+  isSessionBackupPath,
+  scanSession,
+} from './session-snapshot.js';
 
 export { isSessionBackupPath };
 
@@ -131,7 +130,7 @@ async function* scan(
         Buffer.byteLength(part) > 255 ||
         /[<>:"\\|?*\uFFFD]|[. ]$/u.test(part) ||
         Array.from(part).some((c) => c.charCodeAt(0) < 32) ||
-        /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)/i.test(part)
+        isReservedBackupSegment(part)
       ) {
         throw new Error('Invalid backup path');
       }
@@ -152,15 +151,12 @@ async function* scan(
     if ((await realpath(physical)) !== physical) {
       throw new Error('Backup source path changed');
     }
-    const file = await open(
-      physical,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
+    const file = await openNoFollow(physical, { nonBlocking: true });
     try {
       const opened = await file.stat(statOptions);
-      // Before the first read there is no prefix digest to distinguish a
-      // rewrite plus growth from an append.
-      checkIdentity(stat, opened);
+      // Pass 2 re-hashes [0, length), so growth only passes once the original
+      // prefix digest is proven unchanged; rewrites between passes still fail.
+      checkIdentity(stat, opened, session);
       const length = Number(stat.size);
       let size = length;
       let stable = opened;
@@ -170,7 +166,7 @@ async function* scan(
         if (prefix === undefined) return;
         size = prefix;
         stable = await file.stat(statOptions);
-        checkIdentity(opened, stable);
+        checkIdentity(opened, stable, session);
         reserve();
       }
       let complete = false;

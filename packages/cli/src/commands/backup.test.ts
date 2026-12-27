@@ -828,3 +828,75 @@ it.runIf(process.platform !== 'win32')(
     await expect(run('create', '--to', target)).rejects.toThrow('key file');
   },
 );
+
+it('gives distinct diagnostic causes for failed validations without exposing key bytes', async () => {
+  await run('init', '--to', target);
+  const { snapshotId } = await run('create', '--to', target);
+  const keyBytes = await fs.readFile(key);
+  const originalKey = key;
+  const messages: string[] = [];
+  const capture = async (promise: Promise<unknown>) => {
+    try {
+      await promise;
+    } catch (error) {
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).cause).toBeInstanceOf(Error);
+      const msg = error instanceof Error ? error.message : String(error);
+      messages.push(msg);
+      return msg;
+    }
+    throw new Error('Expected command to fail');
+  };
+
+  try {
+    expect(
+      await capture(
+        run(
+          'restore',
+          snapshotId,
+          '--from',
+          target,
+          '--to',
+          path.join(runtime, 'out'),
+        ),
+      ),
+    ).toContain('overlaps protected root');
+
+    const hard = path.join(root, 'hard-key');
+    await fs.link(key, hard);
+    expect(await capture(run('list', '--from', target))).toContain(
+      'exactly one link',
+    );
+    await fs.unlink(hard);
+
+    if (process.platform !== 'win32') {
+      await fs.chmod(key, 0o644);
+      expect(await capture(run('list', '--from', target))).toContain(
+        'group or other permissions',
+      );
+      await fs.chmod(key, 0o600);
+
+      const linkKey = path.join(root, 'linked-key');
+      await fs.symlink(key, linkKey);
+      key = linkKey;
+      expect(await capture(run('list', '--from', target))).toContain('symlink');
+      key = originalKey;
+    }
+
+    key = path.join(root, 'absent-key');
+    expect(await capture(run('list', '--from', target))).toContain('missing');
+
+    key = path.join(root, 'short-key');
+    await fs.writeFile(key, Buffer.alloc(31, 7), { mode: 0o600 });
+    expect(await capture(run('list', '--from', target))).toContain(
+      'exactly 32 bytes',
+    );
+  } finally {
+    key = originalKey;
+    await fs.chmod(key, 0o600).catch(() => {});
+  }
+  expect(new Set(messages).size).toBe(messages.length);
+  for (const msg of messages) {
+    expect(msg).not.toContain(keyBytes.toString('hex'));
+  }
+});

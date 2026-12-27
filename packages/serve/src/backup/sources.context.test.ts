@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import nodeFs from 'node:fs';
 import {
   mkdtemp,
   mkdir,
@@ -17,12 +18,23 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { openNoFollow } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { streamBackupFiles } from './sources.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
   return { ...fs, open: vi.fn(fs.open) };
 });
+
+vi.mock('@qwen-code/qwen-code-core/noFollowOpen', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/noFollowOpen')
+    >();
+  return { ...actual, openNoFollow: vi.fn(actual.openNoFollow) };
+});
+
+const realNodeFsOpen = nodeFs.promises.open;
 
 let base: string;
 let qwenHome: string;
@@ -32,6 +44,7 @@ const line = `${JSON.stringify({ sessionId, uuid: 'u1', parentUuid: null, timest
 const transcript = `projects/demo/chats/${sessionId}.jsonl`;
 
 beforeEach(async () => {
+  nodeFs.promises.open = open;
   base = await mkdtemp(join(await realpath(tmpdir()), 'backup-context-'));
   qwenHome = join(base, 'home');
   runtimeRoot = join(base, 'runtime');
@@ -40,7 +53,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  nodeFs.promises.open = realNodeFsOpen;
   vi.mocked(open).mockReset();
+  vi.mocked(openNoFollow).mockClear();
   await rm(base, { recursive: true, force: true });
 });
 
@@ -174,5 +189,20 @@ it('collects all configured context names without a 16-name cap', async () => {
   const files = await collect(names);
   expect(files.filter((f) => f.source === 'global').map((f) => f.path)).toEqual(
     names,
+  );
+});
+
+it('opens every source through core openNoFollow with nonBlocking', async () => {
+  await put(qwenHome, 'QWEN.md', 'ctx');
+  await put(runtimeRoot, 'memories/topic.md', 'mem');
+  const files = await collect();
+  expect(files).toHaveLength(2);
+  expect(vi.mocked(openNoFollow)).toHaveBeenCalledWith(
+    join(qwenHome, 'QWEN.md'),
+    { nonBlocking: true },
+  );
+  expect(vi.mocked(openNoFollow)).toHaveBeenCalledWith(
+    join(runtimeRoot, 'memories/topic.md'),
+    { nonBlocking: true },
   );
 });

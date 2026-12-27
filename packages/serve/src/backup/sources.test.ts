@@ -5,6 +5,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import nodeFs from 'node:fs';
 import { DirectoryBackupStorage } from './directory.js';
 import { BackupService } from './engine.js';
 import {
@@ -27,6 +28,7 @@ import { isManagedExecutionTranscriptSync } from '@qwen-code/qwen-code-core/util
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { isReservedBackupSegment } from './session-snapshot.js';
 import { isSessionBackupPath, streamBackupFiles } from './sources.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -34,11 +36,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return { ...fs, open: vi.fn(fs.open), lstat: vi.fn(fs.lstat) };
 });
 
+const realNodeFsOpen = nodeFs.promises.open;
+
 let base: string;
 let qwenHome: string;
 let runtimeRoot: string;
 
 beforeEach(async () => {
+  nodeFs.promises.open = open;
   base = await mkdtemp(join(await realpath(tmpdir()), 'backup-sources-'));
   qwenHome = join(base, 'home');
   runtimeRoot = join(base, 'runtime');
@@ -47,6 +52,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  nodeFs.promises.open = realNodeFsOpen;
   vi.mocked(open).mockReset();
   vi.mocked(lstat).mockReset();
   await rm(base, { recursive: true, force: true });
@@ -280,17 +286,30 @@ it('rechecks already streamed roots before completing the snapshot', async () =>
   expect(consumed).toEqual(['user-memory', 'sessions']);
 });
 
-it('rejects a valid rewritten and grown transcript before the first open', async () => {
-  const path = await put(runtimeRoot, transcript, line);
-  const fs =
-    await vi.importActual<typeof import('node:fs/promises')>(
-      'node:fs/promises',
-    );
-  vi.mocked(open).mockImplementationOnce(async (...args) => {
-    await writeFile(path, line.replace('你好', '再见') + line);
-    return fs.open(...args);
-  });
-  await expect(withSessions()).rejects.toThrow('Backup source changed');
+it.runIf(process.platform !== 'win32')(
+  'captures the original prefix when a valid record is appended before the first open',
+  async () => {
+    const path = await put(runtimeRoot, transcript, line);
+    const fs =
+      await vi.importActual<typeof import('node:fs/promises')>(
+        'node:fs/promises',
+      );
+    vi.mocked(open).mockImplementationOnce(async (...args) => {
+      await appendFile(path, line);
+      return fs.open(...args);
+    });
+    expect((await withSessions())[0].data).toEqual(Buffer.from(line));
+  },
+);
+
+it('shares one Windows reserved-segment rule with session paths', () => {
+  expect(isReservedBackupSegment('com1')).toBe(true);
+  expect(isReservedBackupSegment('lpt9')).toBe(true);
+  expect(isReservedBackupSegment('normal')).toBe(false);
+  expect(
+    isSessionBackupPath(`projects/com1/chats/${'d'.repeat(32)}.jsonl`),
+  ).toBe(false);
+  expect(isSessionBackupPath(transcript)).toBe(true);
 });
 
 it('includes only opted-in runtime transcripts and preserves archive paths', async () => {
@@ -424,7 +443,36 @@ async function changeAfterRead(
   });
 }
 
-it('rejects a rewrite with growth between opening and reading the first prefix', async () => {
+it.runIf(process.platform !== 'win32')(
+  'publishes a consistent prefix when a rewrite completes before pass 1 reads',
+  async () => {
+    const path = await put(runtimeRoot, transcript, line);
+    const fs =
+      await vi.importActual<typeof import('node:fs/promises')>(
+        'node:fs/promises',
+      );
+    vi.mocked(open).mockImplementationOnce(async (...args) => {
+      const file = await fs.open(...args);
+      const stat = file.stat.bind(file);
+      vi.spyOn(file, 'stat').mockImplementationOnce(async () => {
+        const opened = await stat({ bigint: true });
+        await writeFile(path, line.replace('你好', '再见') + line);
+        return opened;
+      });
+      return file;
+    });
+    expect((await withSessions())[0].data).toEqual(
+      Buffer.from(line.replace('你好', '再见')),
+    );
+  },
+);
+
+it('captures the original prefix when growth lands during pass-1 finalization', async () => {
+  await changeAfterRead((path) => appendFile(path, line));
+  expect((await withSessions())[0].data).toEqual(Buffer.from(line));
+});
+
+it('captures the original prefix when a writer appends mid-pass-1 reading', async () => {
   const path = await put(runtimeRoot, transcript, line);
   const fs =
     await vi.importActual<typeof import('node:fs/promises')>(
@@ -432,20 +480,15 @@ it('rejects a rewrite with growth between opening and reading the first prefix',
     );
   vi.mocked(open).mockImplementationOnce(async (...args) => {
     const file = await fs.open(...args);
-    const stat = file.stat.bind(file);
-    vi.spyOn(file, 'stat').mockImplementationOnce(async () => {
-      const opened = await stat({ bigint: true });
-      await writeFile(path, line.replace('你好', '再见') + line);
-      return opened;
+    const read = file.read.bind(file);
+    vi.spyOn(file, 'read').mockImplementationOnce(async (...readArgs) => {
+      const result = await read(...readArgs);
+      await appendFile(path, line);
+      return result;
     });
     return file;
   });
-  await expect(withSessions()).rejects.toThrow('Backup source changed');
-});
-
-it('rejects growth before the first digest is stable', async () => {
-  await changeAfterRead((path) => appendFile(path, line));
-  await expect(withSessions()).rejects.toThrow('Backup source changed');
+  expect((await withSessions())[0].data).toEqual(Buffer.from(line));
 });
 
 it('captures the original boundary when a writer appends after the first digest is stable', async () => {

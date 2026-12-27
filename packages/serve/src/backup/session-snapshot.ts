@@ -5,16 +5,23 @@
  */
 
 import type { Hash } from 'node:crypto';
+import {
+  RECORD_TYPES,
+  type TranscriptRecordType,
+} from '@qwen-code/qwen-code-core/transcriptRecords';
 import { isManagedFirstRecord } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
 
 const sessionPath =
   /^projects\/[A-Za-z0-9-]{1,255}\/chats\/(?:archive\/)?([0-9a-fA-F-]{32,36})\.jsonl$/;
 
+export function isReservedBackupSegment(part: string): boolean {
+  return /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)/i.test(part);
+}
+
 export function isSessionBackupPath(path: string): boolean {
-  return (
-    sessionPath.test(path) &&
-    !/^projects\/(con|prn|aux|nul|com[1-9]|lpt[1-9])\//i.test(path)
-  );
+  if (!sessionPath.test(path)) return false;
+  const project = path.split('/')[1];
+  return project !== undefined && !isReservedBackupSegment(project);
 }
 
 // Only an error at EOF can be an interrupted append. V8 reports either an
@@ -79,7 +86,7 @@ export async function scanSession(
       (record['version'] !== undefined &&
         typeof record['version'] !== 'string') ||
       typeof record['type'] !== 'string' ||
-      !['user', 'assistant', 'tool_result', 'system'].includes(record['type'])
+      !RECORD_TYPES.has(record['type'] as TranscriptRecordType)
     ) {
       throw new Error('Invalid session record');
     }

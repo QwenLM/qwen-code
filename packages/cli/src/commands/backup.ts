@@ -42,7 +42,8 @@ async function sourceRoots(action: Options['action']) {
     settings,
     process.env,
   );
-  if (!runtimeDir) throw new Error();
+  if (!runtimeDir)
+    throw new Error('Runtime output directory is not configured');
   const canonical = (dir: string) =>
     realpath(dir).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
@@ -77,9 +78,14 @@ function contextFileNames(raw: unknown): {
 
 async function outsideRoots(file: string, roots: string[]) {
   if (!path.isAbsolute(file) || file.split(path.sep).includes('..'))
-    throw new Error();
+    throw new Error(
+      `Path must be absolute and contain no ".." segments: ${file}`,
+    );
   const parent = await realpath(path.dirname(file));
-  if (path.relative(parent, path.dirname(file))) throw new Error();
+  if (path.relative(parent, path.dirname(file)))
+    throw new Error(
+      `Parent directory resolves through a symlink rather than a canonical path: ${file}`,
+    );
   for (const root of roots) {
     const resolved = await realpath(root).catch(
       (error: NodeJS.ErrnoException) => {
@@ -94,7 +100,7 @@ async function outsideRoots(file: string, roots: string[]) {
         !rel.startsWith(`..${path.sep}`) &&
         !path.isAbsolute(rel)
       )
-        throw new Error();
+        throw new Error(`Path ${file} overlaps protected root ${root}`);
     }
   }
 }
@@ -102,15 +108,22 @@ async function outsideRoots(file: string, roots: string[]) {
 async function privateFile(file: string, roots: string[]) {
   await outsideRoots(file, roots);
   const opened = await openNoFollowRegularFileForRead(file);
-  if (!opened.ok) throw new Error();
+  if (!opened.ok)
+    throw new Error(`Key file failed no-follow open (${opened.kind}): ${file}`);
   const { handle, stat } = opened;
   try {
-    if (
-      stat.nlink !== 1 ||
-      stat.size > 65536 ||
-      (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
-    )
-      throw new Error();
+    if (stat.nlink !== 1)
+      throw new Error(
+        `Key file must have exactly one link (nlink=${stat.nlink}): ${file}`,
+      );
+    if (stat.size > 65536)
+      throw new Error(
+        `Key file exceeds 65536 bytes (${stat.size} bytes): ${file}`,
+      );
+    if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
+      throw new Error(
+        `Key file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
+      );
     return await handle.readFile();
   } finally {
     await handle.close();
@@ -118,7 +131,12 @@ async function privateFile(file: string, roots: string[]) {
 }
 
 async function generateKey(file: string, roots: string[], key: Buffer) {
-  if (!process.geteuid || path.resolve(file) !== file) throw new Error();
+  if (!process.geteuid)
+    throw new Error('Key generation requires a POSIX environment');
+  if (path.resolve(file) !== file)
+    throw new Error(
+      `Key generation requires a canonical absolute key-file path: ${file}`,
+    );
   await outsideRoots(file, roots);
   const handle = await open(file, 'wx', 0o600);
   const created = await handle.stat();
@@ -133,7 +151,9 @@ async function generateKey(file: string, roots: string[], key: Buffer) {
       (stat.mode & 0o777) !== 0o600 ||
       (await realpath(file)) !== file
     )
-      throw new Error();
+      throw new Error(
+        `Generated key file failed ownership, link-count or permission checks: ${file}`,
+      );
     await handle.writeFile(key);
     await handle.sync();
     const saved = await lstat(file);
@@ -144,7 +164,9 @@ async function generateKey(file: string, roots: string[], key: Buffer) {
       saved.size !== key.length ||
       saved.mode !== stat.mode
     )
-      throw new Error();
+      throw new Error(
+        `Generated key file changed identity or metadata during write: ${file}`,
+      );
     written = true;
   } finally {
     await handle.close();
@@ -195,11 +217,17 @@ async function run(options: Options) {
   try {
     if (
       typeof repositoryId !== 'string' ||
-      !/^[0-9a-f]{32}$/.test(repositoryId) ||
-      typeof target !== 'string'
+      !/^[0-9a-f]{32}$/.test(repositoryId)
     )
-      throw new Error();
-    if (!path.isAbsolute(target)) throw new Error();
+      throw new Error(
+        'Repository ID must be 32 lowercase hexadecimal characters',
+      );
+    if (typeof target !== 'string')
+      throw new Error('Repository directory argument is required');
+    if (!path.isAbsolute(target))
+      throw new Error(
+        `Repository directory must be an absolute path: ${target}`,
+      );
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const { roots: sources, settings } = await sourceRoots(action);
     // Both destination checks resolve each root. The collector follows this
@@ -220,7 +248,10 @@ async function run(options: Options) {
       : await privateFile(keyFile, excluded);
     let service: BackupService;
     try {
-      if (key.length !== 32) throw new Error();
+      if (key.length !== 32)
+        throw new Error(
+          `Recovery key must be exactly 32 bytes (got ${key.length} bytes)`,
+        );
       if (generate) {
         step =
           'create a new private key file outside data and backup directories';
@@ -299,7 +330,9 @@ async function run(options: Options) {
                     /^imported-project-memory\/[0-9a-f]{64}\//.test(path)))
               )
             )
-              throw new Error();
+              throw new Error(
+                `Snapshot entry is not an allowed backup path (${source}): ${path}`,
+              );
             fileCount++;
             restoredSources.add(source);
             yield file;
@@ -326,7 +359,7 @@ async function run(options: Options) {
   } catch (cause) {
     const detail =
       cause instanceof Error && cause.message ? ` (${cause.message})` : '';
-    throw new Error(`Backup failed to ${step}.${detail}`);
+    throw new Error(`Backup failed to ${step}.${detail}`, { cause });
   }
 }
 
