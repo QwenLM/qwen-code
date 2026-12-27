@@ -5,6 +5,7 @@
  */
 
 import { expect, test, type Page, type TestInfo } from './utils/test';
+import { submitLocalCommand } from './visuals/harness';
 
 test('moves the default radio when selecting from welcome settings', async ({
   page,
@@ -37,7 +38,7 @@ import {
 async function openModelSettings(
   page: Page,
   testInfo: TestInfo,
-  welcome = false,
+  welcome: boolean | 'harness' = false,
 ) {
   const scenario = createWebShellDaemonScenario({
     settings: {
@@ -46,6 +47,7 @@ async function openModelSettings(
           ['fastModel', 'Fast Model'],
           ['advisorModel', 'Advisor Model'],
           ['imageModel', 'Image Model'],
+          ['videoModel', 'Video Model'],
           ['voiceModel', 'Voice Model'],
         ] as const
       ).map(([key, label]) => ({
@@ -220,9 +222,13 @@ async function openModelSettings(
       await daemon.sendEvent({ v: 1, type: 'settings_changed', data: changed });
   });
   await page.goto(
-    welcome ? '/' : `/session/${encodeURIComponent(scenario.sessionId)}`,
+    welcome === 'harness'
+      ? `/e2e/settings-harness.html?sessionId=${encodeURIComponent(scenario.sessionId)}`
+      : welcome
+        ? '/'
+        : `/session/${encodeURIComponent(scenario.sessionId)}`,
   );
-  if (!welcome) {
+  if (welcome !== true) {
     const connection = await daemon.sse.waitForConnection(scenario.sessionId);
     await daemon.sendEvent(
       replayCompleteEvent({ sessionId: connection.sessionId }),
@@ -236,10 +242,14 @@ async function openModelSettings(
       .getByRole('button', { name: 'Main navigation', exact: true })
       .click();
   }
-  await page
-    .getByRole('button', { name: 'Settings', exact: true })
-    .first()
-    .click();
+  if (welcome === 'harness') {
+    await submitLocalCommand(page, '/settings');
+  } else {
+    await page
+      .getByRole('button', { name: 'Settings', exact: true })
+      .first()
+      .click();
+  }
   await page
     .getByRole('navigation', { name: 'Settings' })
     .getByRole('button', { name: /^Model/ })
@@ -588,6 +598,151 @@ function roleSetting(page: Page, name: string) {
     .locator('button:not([data-reset-setting])');
 }
 
+test('revoking add permission closes auxiliary setup and keeps existing choices available', async ({
+  page,
+}, testInfo) => {
+  await openModelSettings(page, testInfo, 'harness');
+  await roleSetting(page, 'Image Model').click();
+  const add = page.getByRole('button', { name: 'Add Image Model' });
+  await add.click();
+  await expect(
+    page
+      .getByRole('dialog', { name: 'Add Image Model' })
+      .getByLabel('Base URL', { exact: true }),
+  ).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new CustomEvent('model-management-change', {
+        detail: { allowAdd: false },
+      }),
+    ),
+  );
+  await expect(
+    page.getByRole('listbox', { name: 'Set Image Model' }),
+  ).toBeVisible();
+  await expect(add).toHaveCount(0);
+  await expect(
+    page.getByRole('option', { name: /Image endpoint/ }),
+  ).toHaveCount(2);
+});
+
+test('adds video from an empty picker and binds the selected protocol and endpoint', async ({
+  page,
+}, testInfo) => {
+  const { daemon } = await openModelSettings(page, testInfo);
+  const baseUrl = 'https://videos.example';
+  const modelId = 'custom-video';
+  const videoModel = `openai:${modelId}\0${baseUrl}`;
+  const requests: DaemonAuthProviderInstallRequest[] = [];
+  await page.route('**/models?scene=video', (route) =>
+    route.fulfill({
+      json: {
+        models: requests.length
+          ? [
+              {
+                authType: 'openai',
+                modelId,
+                baseUrl: `${baseUrl}/`,
+                videoModel,
+              },
+            ]
+          : [],
+      },
+    }),
+  );
+  await page.route('**/workspace/auth/provider', async (route) => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({
+      json: {
+        authType: 'openai',
+        modelId: 'current-chat',
+        baseUrl: 'https://chat.example/v1',
+      },
+    });
+  });
+  await roleSetting(page, 'Video Model').click();
+  const add = page.getByRole('button', { name: 'Add Video Model' });
+  await add.click();
+  await page
+    .getByRole('dialog', { name: 'Add Video Model' })
+    .getByRole('button', { name: 'cancel', exact: true })
+    .click();
+  await expect(add).toBeVisible();
+  expect(requests).toHaveLength(0);
+  await add.click();
+  const dialog = page.getByRole('dialog', { name: 'Add Video Model' });
+  await expect(dialog.getByRole('combobox')).toHaveCount(1);
+  const baseUrlInput = dialog.getByLabel('Base URL', { exact: true });
+  await expect(baseUrlInput).toHaveAccessibleDescription(/video-synthesis/);
+  await dialog.getByRole('combobox', { name: 'Video protocol' }).click();
+  await page.getByRole('option', { name: 'OpenAI-compatible Videos' }).click();
+  await expect(baseUrlInput).toHaveAccessibleDescription(/without \/videos/);
+  await baseUrlInput.fill(baseUrl);
+  await dialog.getByLabel('API Key', { exact: true }).fill('dummy-key');
+  await dialog.getByLabel('Model IDs', { exact: true }).fill(modelId);
+  await reviewConfiguration(page);
+  await dialog.getByRole('button', { name: 'Save and use' }).click();
+  await expect
+    .poll(() =>
+      daemon.requests
+        .filter((r) => r.method === 'POST' && r.path === '/workspace/settings')
+        .map((r) => r.body),
+    )
+    .toContainEqual({
+      scope: 'workspace',
+      key: 'videoModel',
+      value: videoModel,
+    });
+  expect(requests).toMatchObject([
+    {
+      modelIds: [modelId],
+      baseUrl,
+      advancedConfig: { purpose: 'video', videoProtocol: 'openai-videos' },
+    },
+  ]);
+  expect(daemon.modelRequests()).toHaveLength(0);
+});
+
+test('leaves a batch of image models for manual selection after a failed save and retry', async ({
+  page,
+}, testInfo) => {
+  const { daemon } = await openModelSettings(page, testInfo);
+  let attempts = 0;
+  await page.route('**/workspace/auth/provider', async (route) => {
+    attempts++;
+    await route.fulfill(
+      attempts === 1
+        ? { status: 400, json: { error: 'Retry setup' } }
+        : { json: { authType: 'openai' } },
+    );
+  });
+  await roleSetting(page, 'Image Model').click();
+  await page.getByRole('button', { name: 'Add Image Model' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add Image Model' });
+  await expect(dialog.getByRole('combobox')).toHaveCount(0);
+  await dialog
+    .getByLabel('Base URL', { exact: true })
+    .fill('https://images-one.example/v1');
+  await dialog.getByLabel('API Key', { exact: true }).fill('dummy-key');
+  await dialog
+    .getByLabel('Model IDs', { exact: true })
+    .fill('image-model, another');
+  await reviewConfiguration(page);
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await save.click();
+  await expect(dialog.getByRole('alert')).toContainText('Retry setup');
+  await save.click();
+  await expect(
+    page.getByRole('listbox', { name: 'Set Image Model' }),
+  ).toBeVisible();
+  expect(attempts).toBe(2);
+  expect(
+    daemon.requests.filter(
+      (r) => r.method === 'POST' && r.path === '/workspace/settings',
+    ),
+  ).toHaveLength(0);
+});
+
 test('retries role configurations after closing and reopening a failed picker', async ({
   page,
 }, testInfo) => {
@@ -654,7 +809,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
       value: 'openai:configured-test-model\0https://second.example/v1',
     });
   await roleSetting(page, 'Advisor Model').click();
-  await advisor.getByRole('option', { name: /Use main model/ }).click();
+  await advisor.getByRole('option', { name: /Disabled/ }).click();
   await expect
     .poll(() =>
       daemon.requests
@@ -713,7 +868,10 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
 
   await roleSetting(page, 'Voice Model').click();
   const voices = page.getByRole('listbox', { name: 'Set Voice Model' });
-  await expect(voices.getByRole('option')).toHaveCount(2);
+  // The voice picker now offers a Disabled default row alongside the two ASR
+  // routes, matching the advisor and image pickers.
+  await expect(voices.getByRole('option')).toHaveCount(3);
+  await expect(voices.getByRole('option', { name: /Disabled/ })).toHaveCount(1);
   await voices
     .getByRole('option', { name: /qwen3-asr-flash-realtime/ })
     .click();

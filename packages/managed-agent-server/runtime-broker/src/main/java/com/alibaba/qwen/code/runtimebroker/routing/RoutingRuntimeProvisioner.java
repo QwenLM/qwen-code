@@ -96,6 +96,15 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public CompletionStage<ProvisionedRuntime> provisionAttested(
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        return provider(request).provisionAttested(request, seed).thenApply(provisioned ->
+                provisioned == null ? null
+                        : new ProvisionedRuntime(remember(request, provisioned.lease()),
+                                provisioned.attestation()));
+    }
+
+    @Override
     public CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
             RuntimeProvisionSeed seed, RuntimeResourceHandle knownHandle) {
         requireHandleKind(request, knownHandle);
@@ -158,7 +167,7 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
 
     @Override
     public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
-        return provider(request).confirm(request, lease);
+        return provider(request).confirm(request, lease).thenRun(() -> remember(request, lease));
     }
 
     @Override

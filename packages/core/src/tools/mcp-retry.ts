@@ -66,7 +66,7 @@ export function isTransientNetworkError(error: unknown): boolean {
 
   const message = getErrorMessage(error);
 
-  if (message.includes('401') || message.includes('403')) return false;
+  if (/(^|\D)40[13](\D|$)/.test(message)) return false;
 
   for (const transientCode of TRANSIENT_ERROR_CODES) {
     if (message.includes(transientCode)) return true;

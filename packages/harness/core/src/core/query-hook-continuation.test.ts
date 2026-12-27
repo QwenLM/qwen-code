@@ -37,7 +37,6 @@ function makeState(): QueryRuntimeState {
     messages: [historyMessage, assistantMessage],
     turnCount: 1,
     stopHookActive: false,
-    maxOutputTokensRecoveryCount: 0,
     malformedToolUseRetryCount: 0,
     hasAttemptedReactiveCompact: false,
     autoCompactTracking: { consecutiveFailures: 0 },
@@ -48,6 +47,7 @@ function makeState(): QueryRuntimeState {
       },
     ],
     preProjectedMessageCount: 1,
+    preProjectedProjectInstructionRemainingBytes: { agentsMd: 500, rules: 250 },
   };
 }
 
@@ -77,6 +77,9 @@ describe('query-hook-continuation', () => {
     expect(resolution.nextState?.messages).toHaveLength(1);
     expect(resolution.nextState?.preProjectedMessages).toBeUndefined();
     expect(resolution.nextState?.preProjectedMessageCount).toBeUndefined();
+    expect(
+      resolution.nextState?.preProjectedProjectInstructionRemainingBytes,
+    ).toBeUndefined();
   });
 
   it('keeps hook continuation messages out of rewind candidates', () => {

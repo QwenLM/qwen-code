@@ -40,9 +40,9 @@ export function isTaskNotificationEnvelope(text: string): boolean {
  * requiring bare envelopes only would miss every notification delivered while
  * plan mode / an output style / an active todo chain had a reminder attached.
  *
- * `excludeTextPart`'s any-part semantics cannot substitute here: a mid-turn
- * notification drain merges envelope parts into a GENUINE user message, and
- * that mixed entry must keep its rewind ordinal.
+ * Every part has to match: a mid-turn notification drain merges envelope parts
+ * into a GENUINE user message, and that mixed entry must keep its rewind
+ * ordinal.
  */
 export function isDeliveredNotificationTurn(content: Content): boolean {
   let sawEnvelope = false;
@@ -100,15 +100,6 @@ export interface ApiUserPromptOptions {
   excludeClearedMediaPlaceholders?: boolean;
 
   /**
-   * Exclude entries carrying a text part this predicate accepts.
-   *
-   * ACP rewind passes its todo-stop-guard classifier: the guard's synthetic
-   * continuation prompts are injected as user entries but are not turns a
-   * client can rewind to, so counting them would shift every ordinal.
-   */
-  excludeTextPart?: (text: string) => boolean;
-
-  /**
    * Exclude delivered background-notification turns: user entries whose text
    * parts are all per-turn `<system-reminder>`s or `<task-notification>`
    * envelopes, with at least one envelope (#9608).
@@ -164,19 +155,6 @@ export function isApiUserPrompt(
   if (
     options?.excludeTaskNotifications &&
     isDeliveredNotificationTurn(content)
-  ) {
-    return false;
-  }
-
-  const excludeTextPart = options?.excludeTextPart;
-  if (
-    excludeTextPart &&
-    content.parts.some(
-      (part) =>
-        'text' in part &&
-        typeof part.text === 'string' &&
-        excludeTextPart(part.text),
-    )
   ) {
     return false;
   }

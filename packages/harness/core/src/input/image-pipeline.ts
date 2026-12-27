@@ -555,11 +555,27 @@ export async function processPastedImages(
   // 3. Await disk paths (should be done or nearly done by now)
   const storedImagePaths = await storePromise;
 
-  // Patch in storedPaths and re-generate metadata
-  const patchedResults = resizeResults.map((r, i) => {
+  // Keep the original path for display if saving failed. Only saved files
+  // get a path relative to the session directory on the image block.
+  const patchedResults = resizeResults.map((result, i) => {
     const img = imageEntries[i];
-    const storedPath = storedImagePaths.get(img.id) ?? img.sourcePath;
-    return { ...r, sourcePath: storedPath };
+    const storedPath = storedImagePaths.get(img.id);
+    const { block } = result;
+    return {
+      ...result,
+      sourcePath: storedPath ?? img.sourcePath,
+      // 把保存后的相对路径记到图片块里。主模型看不了图时，后续可以用这个路径
+      // 找到已经保存的图片，避免重复存盘。
+      block: storedPath && block.source.type === 'base64'
+        ? {
+            ...block,
+            source: {
+              ...block.source,
+              sourcePath: path.relative(sessionImagesDir, storedPath),
+            },
+          }
+        : block,
+    };
   });
 
   // 4. Sort by orderedIds if provided

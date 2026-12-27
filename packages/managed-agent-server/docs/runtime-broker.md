@@ -332,11 +332,11 @@ a catalog that lists Workspaces and resolves a Session's Workspace selection
 to one resolved Workspace or one typed error, the lexical rule for a
 Session's working directory, and `ContextBinding` with its `contextDigest`.
 The TypeScript implementation in
-`packages/cli/src/serve/managed-workspace-binding.ts` produces the same
+`packages/serve/src/managed-workspace-binding.ts` produces the same
 normalized directories and digests; both run the shared fixtures in
-`packages/cli/src/serve/contracts/managed-workspace-binding-v1.fixtures.json`.
+`packages/serve/src/contracts/managed-workspace-binding-v1.fixtures.json`.
 The fixtures of the `managed-context/1` envelope,
-`packages/cli/src/serve/contracts/managed-context-v1.fixtures.json`, carry
+`packages/serve/src/contracts/managed-context-v1.fixtures.json`, carry
 context digests computed with the same encoding, and
 `ManagedContextEnvelopeConformanceTest` recomputes them; see
 [Managed Context Envelope](../../../docs/design/2026-09-25-managed-context-envelope.md).

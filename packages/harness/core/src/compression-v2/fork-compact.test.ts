@@ -28,12 +28,18 @@ import {
 import { ClientError } from '../client/clientError.js';
 import { EmptyAssistantCompletionError } from '../model-request/empty-assistant-completion.js';
 import { CustomProviderAccessError } from '../config/custom-provider-access.js';
-import { CustomProviderRegistry } from '../provider/custom/registry.js';
+import { buildChatCompletionsStreamReq } from '../provider/transport/impl/chat-completions-factory/request/chatCompletionsStreamReqFactory.js';
 import { buildResponsesStreamReq } from '../provider/transport/impl/responses-factory/request/responsesStreamReqFactory.js';
 import { RESULT_ERROR_CODES } from '../utils/resultErrorCode.js';
 import { createEmptyCompressionPipelineState } from './state-store.js';
 import { runForkCompact, runPartialForkCompact } from './fork-compact.js';
 import { makeAssistant, makeUser } from './test-helpers.js';
+import { createAttachmentMessage } from '../attachments/factory.js';
+import { QueuedCommandAttachment } from '../attachments/models/command-attachments.js';
+import {
+  FileAttachment,
+  ImageFileAttachment,
+} from '../attachments/models/file-attachments.js';
 import type { AssistantMessage, Message } from './message-types.js';
 import type { CompressionStageContext } from './types.js';
 
@@ -155,27 +161,24 @@ function createTenMessageContext(): CompressionStageContext {
 
 describe('fork compact requests', () => {
   const gpt = 'gpt-6.2-sol';
+  const responsesProtocol = 'openai-responses';
 
   it.each([
-    ['personal', 'full', gpt, undefined, undefined],
-    ['enterprise direct', 'partial', `openai/${gpt}`, 'client_direct', undefined],
-    ['enterprise proxy', 'full', gpt, 'server_proxy', 'none'],
+    ['personal', 'full', gpt, responsesProtocol, undefined],
+    ['personal', 'full', 'qwen4-max', 'openai', undefined],
+    ['personal', 'partial', 'qwen4-max', responsesProtocol, undefined],
+    [
+      'enterprise direct',
+      'partial',
+      `openai/${gpt}`,
+      responsesProtocol,
+      'client_direct',
+    ],
+    ['enterprise proxy', 'full', gpt, responsesProtocol, 'server_proxy'],
   ] as const)(
-    'preserves the parent Responses tools and applies the tool choice for %s BYOK in %s compaction',
-    async (_, mode, modelId, connectionMode, toolChoice) => {
+    'preserves the parent tools and omits tool_choice for %s BYOK in %s compaction (%s via %s)',
+    async (_, mode, modelId, protocol, connectionMode) => {
       const context = createContext();
-      if (!connectionMode) {
-        const registry = new CustomProviderRegistry();
-        registry.replace({
-          gateway: {
-            protocol: 'openai-responses',
-            baseUrl: 'https://models.example.com/v1',
-            apiKey: 'test-key',
-            model: modelId,
-          },
-        });
-        context.input.config.getCustomProviderRegistry = () => registry;
-      }
       const key = connectionMode ? modelId : `gateway/${modelId}`;
       const selection = testProviderModelResolution(key);
       context.input.modelResolution = {
@@ -186,7 +189,7 @@ describe('fork compact requests', () => {
             ? {
                 connection: {
                   model: modelId,
-                  format: 'openai-responses',
+                  format: protocol,
                   connectionMode,
                 },
               }
@@ -220,24 +223,26 @@ describe('fork compact requests', () => {
       }
 
       const request = vi.mocked(runForkedAgent).mock.lastCall![0];
-      const parentBody = buildResponsesStreamReq({
+      const buildRequest =
+        protocol === 'openai'
+          ? buildChatCompletionsStreamReq
+          : buildResponsesStreamReq;
+      const parentBody = buildRequest({
         resolution: context.input.modelResolution,
         prompt: { messages: [], tools },
       });
-      const compactBody = buildResponsesStreamReq({
+      const compactBody = buildRequest({
         resolution: request.compactSelection!,
         prompt: {
           messages: [],
-          tools: request.toolRegistry?.getSchema(),
+          tools: await request.toolRegistry?.getSchema(),
           toolChoice: request.toolChoice,
         },
       });
+      expect(parentBody.tools).toHaveLength(tools.length);
       expect(compactBody.tools).toEqual(parentBody.tools);
-      if (toolChoice === undefined) {
-        expect(compactBody).not.toHaveProperty('tool_choice');
-      } else {
-        expect(compactBody.tool_choice).toBe(toolChoice);
-      }
+      expect(request).not.toHaveProperty('toolChoice');
+      expect(compactBody).not.toHaveProperty('tool_choice');
       expect(request).toMatchObject({
         executionDisabled: true,
         maxTurns: 1,
@@ -273,7 +278,7 @@ describe('fork compact requests', () => {
       expect(request.model).toBe('qmodel_38max');
       expect(request.prompt).toContain('Output only the <summary> block.');
       expect(request.prompt).not.toContain('<analysis>');
-      expect(request.toolChoice).toBe('none');
+      expect(request).not.toHaveProperty('toolChoice');
       expect(request.maxTurns).toBe(1);
     },
   );
@@ -304,7 +309,120 @@ describe('fork compact requests', () => {
     vi.unstubAllEnvs();
   });
 
-  it('summarizes M1-M8 without sending the preserved M9/M10 tool pair to the fork', async () => {
+  it.each(['auto', 'reactive'] as const)(
+    'keeps an already submitted prompt and its attachments out of a single-response %s summary',
+    async (trigger) => {
+      const context = createContext();
+      context.input.trigger = trigger;
+      const attachment = createAttachmentMessage(
+        new QueuedCommandAttachment({
+          type: 'queued_command',
+          commandMode: 'prompt',
+          prompt: 'Extra instructions',
+        }),
+      );
+      const history = [...context.workingHistory, attachment];
+      context.workingHistory = context.fullHistory = history;
+      vi.mocked(runForkedAgent).mockResolvedValueOnce({
+        messages: [],
+        totalUsage: cloneUsage(),
+        textContent: '<summary>Prior task</summary>',
+      } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+      const result = await runForkCompact(context);
+
+      const input = JSON.stringify(
+        vi.mocked(runForkedAgent).mock.calls[0]![0].forkContextMessages,
+      );
+      expect(input).toContain('Investigate compact failures.');
+      expect(input).not.toContain('Continue.');
+      expect(input).not.toContain('Extra instructions');
+      expect(result.newHistory).toHaveLength(4);
+      expect(result.newHistory?.slice(-2)).toEqual(history.slice(-2));
+      expect(result.newHistory?.[0]).toMatchObject({
+        compactMetadata: {
+          messagesSummarized: 2,
+          preservedSegment: {
+            messageUuids: history.slice(-2).map((m) => m.uuid),
+          },
+        },
+      });
+      expect(JSON.stringify(result.newHistory?.[1])).not.toContain(
+        'Pick up the last task',
+      );
+    },
+  );
+
+  it.each([
+    ['auto', 'prompt', false],
+    ['reactive', 'prompt', false],
+    ['auto', 'task-notification', false],
+    ['auto', 'prompt', true],
+    ['reactive', 'prompt', true],
+  ] as const)(
+    '%s compact resumes after a mid-turn %s unless a new turn follows (new turn: %s)',
+    async (trigger, commandMode, newTurn) => {
+      const context = createTenMessageContext();
+      context.input.trigger = trigger;
+      const command = createAttachmentMessage(
+        new QueuedCommandAttachment({
+          type: 'queued_command',
+          commandMode,
+          prompt: 'Queued content',
+        }),
+      );
+      const history = [...context.workingHistory, command];
+      if (newTurn) history.push(makeUser('Stop and explain the results.'));
+      context.workingHistory = context.fullHistory = history;
+      vi.mocked(runForkedAgent).mockResolvedValueOnce({
+        messages: [],
+        totalUsage: cloneUsage(),
+        textContent: '<summary>Tools completed</summary>',
+      } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+      const result = await runForkCompact(context);
+
+      const input = JSON.stringify(
+        vi.mocked(runForkedAgent).mock.calls[0]![0].forkContextMessages,
+      );
+      const summary = JSON.stringify(result.newHistory?.[1]);
+      expect(summary.includes('Pick up the last task')).toBe(!newTurn);
+      if (commandMode === 'prompt')
+        expect(input).not.toContain('Queued content');
+      expect(input).not.toContain('Stop and explain the results.');
+      // Preserve the tool pair, the queued message and any subsequent prompt.
+      expect(result.newHistory?.slice(2)).toEqual(history.slice(8));
+    },
+  );
+
+  it('summarizes the prefix without resending the retained tool pair on reactive recovery', async () => {
+    const context = createTenMessageContext();
+    context.input.trigger = 'reactive';
+    vi.mocked(runForkedAgent).mockResolvedValueOnce({
+      messages: [],
+      totalUsage: cloneUsage(),
+      textContent: '<summary>calculator checked</summary>',
+    } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+    const result = await runForkCompact(context);
+
+    const fork = vi.mocked(runForkedAgent).mock.calls[0]![0];
+    const input = JSON.stringify(fork.forkContextMessages);
+    expect(input).toContain('M1:');
+    expect(input).toContain('M8:');
+    expect(input).not.toContain('read-2');
+    expect(result.newHistory?.slice(-2)).toEqual(
+      context.workingHistory.slice(-2),
+    );
+    expect(result.newHistory?.[0]).toMatchObject({
+      compactMetadata: { trigger: 'manual', messagesSummarized: 8 },
+    });
+    expect(JSON.stringify(result.newHistory?.[1])).toContain(
+      'Pick up the last task',
+    );
+  });
+
+  it('includes a small text-only preserved M9/M10 tail in the summary fork and keeps M9/M10 verbatim', async () => {
     const context = createTenMessageContext();
     vi.mocked(runForkedAgent).mockResolvedValueOnce({
       messages: [],
@@ -319,14 +437,71 @@ describe('fork compact requests', () => {
     const forkContext =
       vi.mocked(runForkedAgent).mock.calls[0]![0].forkContextMessages;
     const serialized = JSON.stringify(forkContext);
+    for (let index = 1; index <= 10; index++) {
+      expect(serialized).toContain(`M${index}:`);
+    }
+    expect(serialized).toContain('read-2');
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result.newHistory).toHaveLength(4);
+    expect(result.newHistory![0]).toMatchObject({
+      type: 'system',
+      subtype: 'compact_boundary',
+      compactMetadata: { messagesSummarized: 10 },
+    });
+    expect(result.newHistory![1]).toMatchObject({
+      type: 'user',
+      isCompactSummary: true,
+      message: {
+        content: [
+          expect.objectContaining({ type: 'text' }),
+          {
+            type: 'text',
+            text: 'The messages after this summary are the most recent messages from before compaction, kept verbatim for exact details.',
+          },
+        ],
+      },
+    });
+    expect(result.newHistory![2]).toBe(context.workingHistory[8]);
+    expect(result.newHistory![3]).toBe(context.workingHistory[9]);
+  });
+
+  it('excludes an oversized or image-bearing preserved tail from the summary fork and uses the unseen reminder', async () => {
+    const context = createTenMessageContext();
+    context.input.promptTokenCount = 10_000;
+    context.workingHistory = [
+      ...context.workingHistory.slice(0, 9),
+      makeUser([
+        {
+          type: 'tool_result',
+          tool_use_id: 'read-2',
+          content: [
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/png', data: 'AAAA' },
+            },
+          ],
+        },
+      ]),
+    ];
+    vi.mocked(runForkedAgent).mockResolvedValueOnce({
+      messages: [],
+      totalUsage: cloneUsage(),
+      textContent:
+        '<analysis>ok</analysis><summary>calculator checked</summary>',
+    } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+    const result = await runForkCompact(context);
+
+    expect(runForkedAgent).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify(
+      vi.mocked(runForkedAgent).mock.calls[0]![0].forkContextMessages,
+    );
     for (let index = 1; index <= 8; index++) {
       expect(serialized).toContain(`M${index}:`);
     }
     expect(serialized).not.toContain('M9:');
-    expect(serialized).not.toContain('M10:');
     expect(serialized).not.toContain('read-2');
     expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
-    expect(result.newHistory).toHaveLength(4);
     expect(result.newHistory![0]).toMatchObject({
       type: 'system',
       subtype: 'compact_boundary',
@@ -335,9 +510,352 @@ describe('fork compact requests', () => {
     expect(result.newHistory![1]).toMatchObject({
       type: 'user',
       isCompactSummary: true,
+      message: {
+        content: [
+          expect.objectContaining({ type: 'text' }),
+          {
+            type: 'text',
+            text: 'The messages after this summary are the most recent messages from before compaction, kept verbatim. The summary was written without seeing them, so something it says has not happened yet may already have happened in them.',
+          },
+        ],
+      },
     });
     expect(result.newHistory![2]).toBe(context.workingHistory[8]);
     expect(result.newHistory![3]).toBe(context.workingHistory[9]);
+  });
+
+  it('excludes a preserved tail containing an image attachment from the summary fork', async () => {
+    const context = createTenMessageContext();
+    context.input.promptTokenCount = 10_000;
+    const imageAttachment = createAttachmentMessage(
+      new ImageFileAttachment({
+        type: 'image_file',
+        filename: '/tmp/screenshot.png',
+        displayPath: '/tmp/screenshot.png',
+        mediaType: 'image/png',
+        base64: 'AAAA',
+        originalSize: 1024,
+      }),
+    );
+    context.workingHistory = [...context.workingHistory, imageAttachment];
+    vi.mocked(runForkedAgent).mockResolvedValueOnce({
+      messages: [],
+      totalUsage: cloneUsage(),
+      textContent: '<summary>summarized without tail image attachment</summary>',
+    } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+    const result = await runForkCompact(context);
+
+    expect(runForkedAgent).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify(
+      vi.mocked(runForkedAgent).mock.calls[0]![0].forkContextMessages,
+    );
+    for (let index = 1; index <= 8; index++) {
+      expect(serialized).toContain(`M${index}:`);
+    }
+    expect(serialized).not.toContain('M9:');
+    expect(serialized).not.toContain('M10:');
+    expect(serialized).not.toContain('/tmp/screenshot.png');
+    expect(serialized).not.toContain('"type":"image"');
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result.newHistory![0]).toMatchObject({
+      compactMetadata: { messagesSummarized: 8 },
+    });
+    expect(JSON.stringify(result.newHistory![1])).toContain(
+      'The summary was written without seeing them',
+    );
+    expect(result.newHistory!.slice(2)).toEqual(
+      context.workingHistory.slice(8),
+    );
+  });
+
+  it('excludes a preserved tail containing an oversized text attachment from the summary fork', async () => {
+    const context = createTenMessageContext();
+    context.input.promptTokenCount = 200_000;
+    const largeAttachment = createAttachmentMessage(
+      new FileAttachment({
+        type: 'file',
+        filename: '/tmp/large-output.txt',
+        displayPath: '/tmp/large-output.txt',
+        content: 'A'.repeat(360_000),
+        truncated: false,
+      }),
+    );
+    context.workingHistory = [...context.workingHistory, largeAttachment];
+    vi.mocked(runForkedAgent).mockResolvedValueOnce({
+      messages: [],
+      totalUsage: cloneUsage(),
+      textContent: '<summary>summarized without oversized tail attachment</summary>',
+    } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+    const result = await runForkCompact(context);
+
+    expect(runForkedAgent).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify(
+      vi.mocked(runForkedAgent).mock.calls[0]![0].forkContextMessages,
+    );
+    for (let index = 1; index <= 8; index++) {
+      expect(serialized).toContain(`M${index}:`);
+    }
+    expect(serialized).not.toContain('M9:');
+    expect(serialized).not.toContain('M10:');
+    expect(serialized).not.toContain('/tmp/large-output.txt');
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result.newHistory![0]).toMatchObject({
+      compactMetadata: { messagesSummarized: 8 },
+    });
+    expect(JSON.stringify(result.newHistory![1])).toContain(
+      'The summary was written without seeing them',
+    );
+    expect(result.newHistory!.slice(2)).toEqual(
+      context.workingHistory.slice(8),
+    );
+  });
+
+  it('drops the small preserved tail first on PTL before truncating older messages and records trace recovery', async () => {
+    const context = createTenMessageContext();
+    const trace = createRequestTrace();
+    context.input.requestTrace = trace.trace;
+    vi.mocked(runForkedAgent)
+      .mockRejectedValueOnce(ptlError('prompt is too long: 205000 tokens'))
+      .mockResolvedValueOnce({
+        messages: [],
+        totalUsage: cloneUsage(),
+        textContent: '<summary>recovered without tail</summary>',
+      } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+    const result = await runForkCompact(context);
+
+    expect(runForkedAgent).toHaveBeenCalledTimes(2);
+    const firstSerialized = JSON.stringify(
+      vi.mocked(runForkedAgent).mock.calls[0]![0].forkContextMessages,
+    );
+    const secondSerialized = JSON.stringify(
+      vi.mocked(runForkedAgent).mock.calls[1]![0].forkContextMessages,
+    );
+    expect(firstSerialized).toContain('M9:');
+    expect(secondSerialized).toContain('M1:');
+    expect(secondSerialized).toContain('M8:');
+    expect(secondSerialized).not.toContain('M9:');
+    expect(trace.recordRecovery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recovery_type: 'ptl',
+        action: 'drop_preserved_tail',
+        outcome: 'ready',
+        will_retry: true,
+        from_fork_index: 1,
+        next_fork_index: 2,
+        failure_reason: 'prompt_too_long',
+        before_messages: 10,
+        remaining_messages: 8,
+        dropped_messages: 2,
+      }),
+    );
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result.newHistory![0]).toMatchObject({
+      compactMetadata: { messagesSummarized: 8 },
+    });
+    expect(JSON.stringify(result.newHistory![1])).toContain(
+      'The summary was written without seeing them',
+    );
+  });
+
+  it('drops the small preserved tail before stripping inline media without duplicate attempts', async () => {
+    const context = createTenMessageContext();
+    context.input.promptTokenCount = 50_000;
+    context.workingHistory = [
+      makeUser([
+        { type: 'text', text: 'M1: inspect the calculator without editing it' },
+        {
+          type: 'image',
+          source: { type: 'base64', media_type: 'image/png', data: 'AAAA' },
+        },
+      ]),
+      ...context.workingHistory.slice(1),
+    ];
+    vi.mocked(runForkedAgent)
+      .mockRejectedValueOnce(ptlError('prompt is too long: 205000 tokens'))
+      .mockRejectedValueOnce(ptlError('prompt is too long: 201000 tokens'))
+      .mockResolvedValueOnce({
+        messages: [],
+        totalUsage: cloneUsage(),
+        textContent: '<summary>recovered without tail or inline media</summary>',
+      } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+    const result = await runForkCompact(context);
+
+    expect(runForkedAgent).toHaveBeenCalledTimes(3);
+    const call1 = JSON.stringify(
+      vi.mocked(runForkedAgent).mock.calls[0]![0].forkContextMessages,
+    );
+    const call2 = JSON.stringify(
+      vi.mocked(runForkedAgent).mock.calls[1]![0].forkContextMessages,
+    );
+    const call3 = JSON.stringify(
+      vi.mocked(runForkedAgent).mock.calls[2]![0].forkContextMessages,
+    );
+    expect(call1).toContain('M9:');
+    expect(call1).toContain('"type":"image"');
+    expect(call2).not.toContain('M9:');
+    expect(call2).toContain('"type":"image"');
+    expect(call3).not.toContain('M9:');
+    expect(call3).not.toContain('"type":"image"');
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result.newHistory![0]).toMatchObject({
+      compactMetadata: { messagesSummarized: 8 },
+    });
+  });
+
+  it('retries once with toolChoice=none and format reminder when the first fork attempt emits tool_use without text', async () => {
+    const context = createContext();
+    const trace = createRequestTrace();
+    context.input.requestTrace = trace.trace;
+    vi.mocked(runForkedAgent)
+      .mockResolvedValueOnce({
+        messages: [
+          makeAssistant([
+            { type: 'tool_use', id: 'tu-1', name: 'Read', input: {} },
+          ]),
+        ],
+        totalUsage: cloneUsage(),
+        textContent: '',
+      } as Awaited<ReturnType<typeof runForkedAgent>>)
+      .mockResolvedValueOnce({
+        messages: [],
+        totalUsage: cloneUsage(),
+        textContent: '<summary>fallback summary succeeded</summary>',
+      } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+    const result = await runForkCompact(context);
+
+    expect(runForkedAgent).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(runForkedAgent).mock.calls[0]![0]).not.toHaveProperty(
+      'toolChoice',
+    );
+    expect(vi.mocked(runForkedAgent).mock.calls[1]![0].toolChoice).toBe('none');
+    expect(vi.mocked(runForkedAgent).mock.calls[1]![0].prompt).toContain(
+      'with the summary inside <summary></summary> tags',
+    );
+    expect(trace.recordRecovery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recovery_type: 'summary_format',
+        failure_reason: 'empty_summary',
+      }),
+    );
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result.compactSummary).toBe('Summary:\nfallback summary succeeded');
+  });
+
+  it('accepts plain text without <summary> tags on the first attempt without retrying', async () => {
+    const context = createContext();
+    const trace = createRequestTrace();
+    context.input.requestTrace = trace.trace;
+    vi.mocked(runForkedAgent).mockResolvedValueOnce({
+      messages: [],
+      totalUsage: cloneUsage(),
+      textContent: 'I will continue editing the file next.',
+    } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+    const result = await runForkCompact(context);
+
+    expect(runForkedAgent).toHaveBeenCalledOnce();
+    expect(vi.mocked(runForkedAgent).mock.calls[0]![0]).not.toHaveProperty(
+      'toolChoice',
+    );
+    expect(trace.recordRecovery).not.toHaveBeenCalled();
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result.summaryParseReason).toBe('summary_parse_plain');
+    expect(result.compactSummary).toBe('I will continue editing the file next.');
+  });
+
+  it('caps summary_format recovery at 2 requests when tool_use retry returns plain text', async () => {
+    const context = createContext();
+    vi.mocked(runForkedAgent)
+      .mockResolvedValueOnce({
+        messages: [
+          makeAssistant([
+            { type: 'tool_use', id: 'tu-1', name: 'Read', input: {} },
+          ]),
+        ],
+        totalUsage: cloneUsage(),
+        textContent: '',
+      } as Awaited<ReturnType<typeof runForkedAgent>>)
+      .mockResolvedValueOnce({
+        messages: [],
+        totalUsage: cloneUsage(),
+        textContent: 'Plain summary without tags after tool fallback.',
+      } as Awaited<ReturnType<typeof runForkedAgent>>);
+
+    const result = await runForkCompact(context);
+
+    expect(runForkedAgent).toHaveBeenCalledTimes(2);
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result.summaryParseReason).toBe('summary_parse_plain');
+    expect(result.compactSummary).toBe(
+      'Plain summary without tags after tool fallback.',
+    );
+  });
+
+  it.each([
+    ['quota_exhausted', () => createQuotaError()],
+    [
+      'auth_error',
+      () =>
+        new ModelInferenceError('unauthorized', {
+          kind: 'auth',
+          status: 401,
+          phase: 'before_output',
+        }),
+    ],
+    [
+      'prompt_too_long',
+      () => ptlError('prompt is too long: 205000 tokens exceeds limit 200000'),
+    ],
+  ] as const)(
+    'propagates %s thrown by the empty-summary retry instead of swallowing it',
+    async (expectedReason, createRetryError) => {
+      const context = createContext();
+      // Single-message history so PTL retry cannot truncate further and surfaces directly.
+      context.workingHistory = [context.workingHistory[0]!];
+      context.input.history = context.workingHistory;
+      context.fullHistory = context.workingHistory;
+      vi.mocked(runForkedAgent)
+        .mockResolvedValueOnce({
+          messages: [
+            makeAssistant([
+              { type: 'tool_use', id: 'tu-1', name: 'Read', input: {} },
+            ]),
+          ],
+          totalUsage: cloneUsage(),
+          textContent: '',
+        } as Awaited<ReturnType<typeof runForkedAgent>>)
+        .mockRejectedValueOnce(createRetryError());
+
+      const result = await runForkCompact(context);
+
+      expect(runForkedAgent).toHaveBeenCalledTimes(2);
+      expect(result.newHistory).toBeNull();
+      expect(result.info.compressionStatus).toBe(
+        CompressionStatus.COMPRESSION_FAILED_MODEL_REQUEST,
+      );
+      expect(result.info.failureReason).toBe(expectedReason);
+    },
+  );
+
+  it('rethrows cancellation thrown by the empty-summary retry', async () => {
+    const abortError = Object.assign(new Error('Operation cancelled by user'), {
+      name: 'AbortError',
+    });
+    vi.mocked(runForkedAgent)
+      .mockResolvedValueOnce({
+        messages: [],
+        totalUsage: cloneUsage(),
+        textContent: '',
+      } as Awaited<ReturnType<typeof runForkedAgent>>)
+      .mockRejectedValueOnce(abortError);
+
+    await expect(runForkCompact(createContext())).rejects.toBe(abortError);
+    expect(runForkedAgent).toHaveBeenCalledTimes(2);
   });
 
   it('preserves every assistant block and both tool results in the latest response group', async () => {
@@ -404,16 +922,16 @@ describe('fork compact requests', () => {
       vi.mocked(runForkedAgent).mock.calls[0]![0].forkContextMessages,
     );
     expect(serialized).toContain('M8:');
-    expect(serialized).not.toContain('latest response explanation');
-    expect(serialized).not.toContain('read-2');
-    expect(serialized).not.toContain('bash-2');
+    expect(serialized).toContain('latest response explanation');
+    expect(serialized).toContain('read-2');
+    expect(serialized).toContain('bash-2');
     expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
     expect(result.newHistory).toHaveLength(2 + preserved.length);
     preserved.forEach((message, index) => {
       expect(result.newHistory![index + 2]).toBe(message);
     });
     expect(result.newHistory![0]).toMatchObject({
-      compactMetadata: { messagesSummarized: 8 },
+      compactMetadata: { messagesSummarized: 8 + preserved.length },
     });
   });
 
@@ -454,6 +972,19 @@ describe('fork compact requests', () => {
     async ({ value, preserved }) => {
       vi.stubEnv('QODER_SEGMENTED_COMPACTION', value);
       const context = createTenMessageContext();
+      // Keep the preserved tail above SMALL_TAIL_SUMMARY_MAX_TOKENS (8_000) so
+      // this test exercises the excluded-tail segmentation path directly.
+      context.input.promptTokenCount = 50_000;
+      context.workingHistory = [
+        ...context.workingHistory.slice(0, 9),
+        makeUser([
+          {
+            type: 'tool_result',
+            tool_use_id: 'read-2',
+            content: `M10: ${'x'.repeat(36_000)}`,
+          },
+        ]),
+      ];
       vi.mocked(runForkedAgent).mockResolvedValueOnce({
         messages: [],
         totalUsage: cloneUsage(),
@@ -514,6 +1045,17 @@ describe('fork compact requests', () => {
     for (const [call, enabled] of [false, true, false].entries()) {
       vi.stubEnv('QODER_SEGMENTED_COMPACTION', String(enabled));
       const context = createTenMessageContext();
+      context.input.promptTokenCount = 50_000;
+      context.workingHistory = [
+        ...context.workingHistory.slice(0, 9),
+        makeUser([
+          {
+            type: 'tool_result',
+            tool_use_id: 'read-2',
+            content: `M10: ${'x'.repeat(36_000)}`,
+          },
+        ]),
+      ];
 
       const result = await runForkCompact(context);
 
@@ -556,12 +1098,10 @@ describe('fork compact requests', () => {
       vi.mocked(runForkedAgent).mock.calls[0]?.[0].forkContextMessages;
     expect(JSON.stringify(forkContext)).toContain('exact SDK-aware prefix');
     expect(JSON.stringify(forkContext)).not.toContain('stale native memory');
-    expect(getMemoryContextManager).not.toHaveBeenCalled();
     expect(getUserContext).not.toHaveBeenCalled();
     expect(runForkedAgent).toHaveBeenCalledWith(
       expect.objectContaining({
         systemPrompt: context.input.systemPrompt,
-        toolChoice: 'none',
       }),
     );
     const compactPrompt = vi.mocked(runForkedAgent).mock.calls[0]?.[0].prompt;
@@ -601,7 +1141,6 @@ describe('fork compact requests', () => {
       2,
     );
     expect(serializedForkContext).not.toContain('main-session-only memory');
-    expect(getMemoryContextManager).not.toHaveBeenCalled();
     expect(getUserContext).not.toHaveBeenCalled();
   });
 
@@ -753,7 +1292,7 @@ describe('fork compact requests', () => {
   });
 
   it('keeps empty model output on the existing empty-summary status', async () => {
-    vi.mocked(runForkedAgent).mockResolvedValueOnce({
+    vi.mocked(runForkedAgent).mockResolvedValue({
       messages: [],
       totalUsage: { input_tokens: 0, output_tokens: 0 },
       textContent: '',
@@ -761,6 +1300,7 @@ describe('fork compact requests', () => {
 
     const result = await runForkCompact(createContext());
 
+    expect(runForkedAgent).toHaveBeenCalledTimes(2);
     expect(result.newHistory).toBeNull();
     expect(result.info.compressionStatus).toBe(
       CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
@@ -819,7 +1359,7 @@ describe('fork compact requests', () => {
 
   describe.each(['full', 'partial'] as const)('%s summary cleanup', (mode) => {
     async function compact(textContent: string) {
-      vi.mocked(runForkedAgent).mockResolvedValueOnce({
+      vi.mocked(runForkedAgent).mockResolvedValue({
         messages: [],
         totalUsage: { input_tokens: 0, output_tokens: 0 },
         textContent,
@@ -1374,10 +1914,10 @@ describe('fork compact requests', () => {
     expect(params).toMatchObject({
       sessionId: 'root-session-main',
       sessionScopeId: 'session-main',
-      toolChoice: 'none',
       skipCacheWrite: true,
     });
     for (const field of [
+      'toolChoice',
       'customModelOverride',
       'generation',
       'thinkingBudget',
@@ -1586,7 +2126,7 @@ describe('fork compact requests', () => {
   });
 
   it('classifies empty fork output as an empty summary', async () => {
-    vi.mocked(runForkedAgent).mockImplementationOnce(
+    vi.mocked(runForkedAgent).mockImplementation(
       async () =>
         ({
           messages: [],
@@ -1597,6 +2137,7 @@ describe('fork compact requests', () => {
 
     const result = await runForkCompact(createContext());
 
+    expect(runForkedAgent).toHaveBeenCalledTimes(2);
     expect(result.newHistory).toBeNull();
     expect(result.info.compressionStatus).toBe(
       CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,

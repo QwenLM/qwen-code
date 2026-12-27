@@ -37,6 +37,38 @@ export const BACKGROUND_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'bgStatus.subagent.abandoning': 'Abandoning…',
   'bgStatus.subagent.abandonFailed': 'Could not abandon paused agent.',
 };
+export const BACKGROUND_STATUS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'bgStatus.sidebar.bgOnlyShort': 'BG',
+  'bgStatus.sidebar.bgOnlyAria':
+    'メインチャット待機中 · バックグラウンドタスク実行中',
+  'bgStatus.sidebar.concurrentShort': '+BG',
+  'bgStatus.sidebar.concurrentAria': 'バックグラウンドタスクも実行中',
+  'bgStatus.details.lastChat': (v) => `前回のチャット · ${v?.time ?? ''}`,
+  'bgStatus.details.mainChatIdle': 'メインチャット待機中',
+  'bgStatus.composer.backgroundIdleTag': 'BG',
+  'bgStatus.composer.backgroundIdleAria':
+    'メインチャット待機中 · バックグラウンドタスク実行中',
+  'bgStatus.composer.stopAria': (v) => `停止: ${v?.label ?? ''}`,
+  'bgStatus.composer.cancelConfirmAria': '停止の確認をキャンセル',
+  'bgStatus.composer.stopping': '停止中…',
+  'bgStatus.composer.stopFailed': 'タスクを停止できませんでした。',
+  'bgStatus.shellCard.fallback': (v) =>
+    `バックグラウンドシェル · ${v?.id ?? ''}`,
+  'bgStatus.shellCard.openDetails': '出力とコントロールを開く',
+  'bgStatus.shellCard.opening': '開いています…',
+  'bgStatus.shellCard.unavailable': 'ライブシェルの詳細は利用できません',
+  'bgStatus.shellCard.idLabel': 'ID',
+  'bgStatus.subagent.blocking': 'ブロック中',
+  'bgStatus.subagent.blockingAria': '実行中のターンをブロックしています',
+  'bgStatus.subagent.locateInChat': 'チャット内の該当箇所に移動',
+  'bgStatus.subagent.tokensBreakdown': (v) =>
+    `${v?.total ?? ''} トークン(入力 ${v?.input ?? ''} · 出力 ${v?.output ?? ''}${v?.cached ? ` · キャッシュ ${v.cached}` : ''})`,
+  'bgStatus.subagent.pausedFallback':
+    'このサブエージェントは一時停止中で、自動的には再開できません。',
+  'bgStatus.subagent.abandoning': '破棄中…',
+  'bgStatus.subagent.abandonFailed':
+    '一時停止中のエージェントを破棄できませんでした。',
+};
 
 export const BACKGROUND_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'bgStatus.sidebar.bgOnlyShort': '后台',

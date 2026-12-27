@@ -131,6 +131,59 @@ describe('background results that arrive during a prompt', () => {
   });
 });
 
+// MCP Events notices come from a task that is still running; plain monitor
+// pulses stay dropped in ACP.
+describe('MCP Events notices', () => {
+  setupSessionTests();
+
+  it('delivers one turn per subscription with its newest notice and holds the next one', async () => {
+    mockMonitorRegistry.getAll.mockReturnValue([
+      {
+        id: 'sub',
+        description: 'new issues',
+        droppedLines: 0,
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      },
+      { id: 'tail', description: 'tail logs', droppedLines: 0 },
+    ]);
+    const notify = (monitorId: string, text: string) =>
+      (mockMonitorRegistry.setNotificationCallback.mock.calls[0][0] as Notify)(
+        text,
+        text,
+        { monitorId, status: 'running', eventCount: 1 },
+      );
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        notify('sub', 'EVENTS_1');
+        notify('tail', 'PULSE');
+        notify('sub', 'EVENTS_2');
+        return completedText('Initial response');
+      })
+      .mockImplementation(async () => completedText('Read them'));
+
+    await expect(start()).resolves.toEqual({ stopReason: 'end_turn' });
+    await vi.waitFor(() =>
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2),
+    );
+    const messages = () =>
+      vi
+        .mocked(mockChat.sendMessageStream)
+        .mock.calls.slice(1)
+        .map(([, request]) => JSON.stringify(request.message));
+    expect(messages()).toEqual([expect.stringContaining('EVENTS_2')]);
+
+    notify('sub', 'EVENTS_3');
+    // Without the interval gate the next turn would start at once.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(
+      (session as unknown as { notificationQueue: unknown[] })
+        .notificationQueue,
+    ).toHaveLength(1);
+  });
+});
+
 // A notice the client fails to show loses only the notice: what its turn took
 // still reaches the model and the session record.
 describe('a notification turn whose notice fails to display', () => {

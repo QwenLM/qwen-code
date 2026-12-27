@@ -7,7 +7,7 @@ import type {
   LiveHostAction as DaemonHostAction,
   LiveHostHello as DaemonHostHello,
   LiveStatus as DaemonLiveStatus,
-} from '../../../../cli/src/serve/live/types.ts';
+} from '../../../../serve/src/live/types.ts';
 import {
   LIVE_HOST_BUNDLE_ID,
   MAX_CONTROL_FRAME_BYTES,
@@ -122,7 +122,7 @@ const PROTOCOL_TYPE_PARITY: {
 };
 
 const DAEMON_PROTOCOL_TYPES_URL = new URL(
-  '../../../../cli/src/serve/live/types.ts',
+  '../../../../serve/src/live/types.ts',
   import.meta.url,
 );
 

@@ -1145,8 +1145,48 @@ tr:hover .frozenCell.selectedCell {
   cursor: text;
 }
 
+.toolbar:has([data-table-add]) {
+  gap: 3px;
+  padding-inline: 6px;
+}
+
+.toolbar .selectionCopyButton svg {
+  display: none;
+}
+
+[data-table-add] ~ .selectionStatsSecondary {
+  flex: 1 1 72px;
+}
+
 @supports (container-type: inline-size) {
+  @container table-toolbar (max-width: 900px) {
+    .toolbar [data-table-add],
+    .toolbar [data-web-shell-table-chart-trigger],
+    [data-table-add] ~ .selectionStats .selectionCopyButton {
+      width: 28px;
+      height: 28px;
+      padding-inline: 0;
+    }
+
+    [data-table-add] ~ .selectionStats .selectionCopyButton svg {
+      display: block;
+    }
+
+    .toolbar [data-table-add] > span,
+    .toolbar [data-web-shell-table-chart-trigger] > span,
+    [data-table-add] ~ .selectionStats .selectionCopyButton span {
+      display: none;
+    }
+  }
+
+  @container table-toolbar (max-width: 420px) {
+    .summary:has(~ [data-table-add] ~ .selectionStats) {
+      display: none;
+    }
+  }
+
   @container table-toolbar (max-width: 720px) {
+    [data-table-add] ~ .selectionStats > .selectionMetric:not(:first-child),
     .selectionStatsSecondary {
       display: none;
     }
@@ -1181,19 +1221,22 @@ tr:hover .frozenCell.selectedCell {
 
   @container table-toolbar (max-width: 500px) {
     /* A focused field must survive the collapse: hiding it would drop focus to
-       <body>. `:has()` is inside the Web Shell browser floor (see App.module.css). */
-    .tableSearch:not(.tableSearchExpanded):not(
-        :has(.tableSearchField:focus-within)
-      )
-      .tableSearchToggle {
+       <body>. Use positive-override cascade rather than `:not(:has(...))` to
+       avoid Blink negated-:has() ancestor invalidation across the tree. */
+    .tableSearch:not(.tableSearchExpanded) .tableSearchToggle {
       display: inline-flex;
     }
 
-    .tableSearch:not(.tableSearchExpanded):not(
-        :has(.tableSearchField:focus-within)
-      )
-      .tableSearchField {
+    .tableSearch:not(.tableSearchExpanded) .tableSearchField {
       display: none;
+    }
+
+    .tableSearch:has(.tableSearchField:focus-within) .tableSearchToggle {
+      display: none;
+    }
+
+    .tableSearch:has(.tableSearchField:focus-within) .tableSearchField {
+      display: inline-flex;
     }
 
     .tableSearchExpanded .tableSearchField,
@@ -1241,6 +1284,15 @@ tr:hover .frozenCell.selectedCell {
   .toolbar {
     gap: 4px;
     padding-inline: 8px;
+  }
+}
+
+/* The chart trigger shares the 28px icon budget; tighten gaps only for
+   toolbars that have it so the existing row summary and trailing copy fit. */
+@media (max-width: 420px) {
+  .toolbar:has([data-web-shell-table-chart-trigger]) {
+    gap: 1px;
+    padding-inline: 4px;
   }
 }
 

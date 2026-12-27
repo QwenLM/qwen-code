@@ -54,6 +54,9 @@ export interface LoadedPlugin {
   /** Absolute path to the plugin root directory */
   path: string;
 
+  /** Workspace owning this project/local plugin, even if its installation is shared. */
+  projectDirectory?: string;
+
   /** Host-supplied file provenance; Core does not infer host storage policy. */
   readonly resourceOrigin?: {
     readonly root: string;
@@ -108,6 +111,12 @@ export interface LoadedPlugin {
   /** Additional skill paths declared in manifest */
   skillsPaths?: string[];
 
+  /** Conventional rules/ directory, used when the manifest omits rules. */
+  rulesPath?: string;
+
+  /** Rule files or directories declared in the manifest. */
+  rulesPaths?: string[];
+
   /** Path to conventional output-styles/ directory (if exists) */
   outputStylesPath?: string;
 
@@ -149,6 +158,7 @@ export type PluginComponent =
   | 'commands'
   | 'agents'
   | 'skills'
+  | 'rules'
   | 'hooks'
   | 'mcp-servers'
   | 'output-styles'

@@ -65,6 +65,7 @@ import {
 import { getAutoMemoryConsolidationLockPath } from './paths.js';
 import { ensureAutoMemoryScaffold } from './store.js';
 import { runAutoMemoryExtract } from './extract.js';
+import { extractionStatements } from './extraction-statements.js';
 import {
   measureDreamCompaction,
   type DreamCompactionPlan,
@@ -77,6 +78,7 @@ import {
 import {
   EXTRACT_CADENCE_MAX_PENDING_ENTRIES,
   EXTRACT_TAIL_ENTRIES,
+  getExtractTimeoutMs,
   getExtractNoopSkipTurns,
 } from './extract-cadence.js';
 import {
@@ -710,6 +712,8 @@ export class MemoryManager {
     {
       projectRoot: string;
       armed: boolean;
+      projectMemoryOwner?: ProjectMemoryOwner;
+      timer?: NodeJS.Timeout;
       skips: number;
       lastExtractedLength: number;
       /**
@@ -1233,6 +1237,14 @@ export class MemoryManager {
     const owner =
       params.projectMemoryOwner ?? params.config?.getProjectMemoryOwner?.();
     if (owner) params = { ...params, projectMemoryOwner: owner };
+    const prior = this.extractCadence.get(params.sessionId);
+    if (
+      prior &&
+      (prior.projectRoot !== params.projectRoot ||
+        !isDeepStrictEqual(prior.projectMemoryOwner, owner))
+    ) {
+      this.discardExtractCadence(params.sessionId);
+    }
     const wroteUserMemory = latestHistoryWritesToUserMemory(params.history);
     if (
       historyWritesToMemory(
@@ -1279,6 +1291,7 @@ export class MemoryManager {
       } as never;
     }
 
+    // 后续提取可能失败或被内存压力跳过，只有覆盖或丢弃快照时才能撤销原定的补提取。
     if (!options.bypassCadence && this.shouldSkipForCadence(params)) {
       const record = makeTaskRecord(
         'extract',
@@ -1288,7 +1301,9 @@ export class MemoryManager {
       this.storeWith(record, {
         status: 'skipped',
         progressText:
-          'Skipped: the last extraction saved nothing and recent turns still fit its window.',
+          getExtractNoopSkipTurns() === 0
+            ? 'Pending: combining recent turns for memory extraction.'
+            : 'Skipped: the last extraction saved nothing and recent turns still fit its window.',
         metadata: {
           skippedReason: 'cadence',
           historyLength: params.history.length,
@@ -1327,7 +1342,7 @@ export class MemoryManager {
       cadenceNow?.pending !== undefined &&
       params.history.length < cadenceNow.pending.history.length
     ) {
-      delete cadenceNow.pending;
+      this.invalidatePendingExtract(params.sessionId);
     }
 
     if (
@@ -1434,23 +1449,21 @@ export class MemoryManager {
   }
 
   /**
-   * #13004: skip this turn's extraction only when the previous run for the
-   * session engaged with memory and saved nothing, the skip budget is not
-   * spent, every unprocessed entry still fits the next run's history tail as
-   * measured at skip time, and the prompt is
-   * below the compaction warning. A skip records the turn as pending for
-   * {@link flushPendingExtract} and leaves the cursor untouched.
+   * 默认在完成提取后合并一个普通回合。已有的空操作调度实验只在此前
+   * 读取过记忆且未写入时，按指定回合数暂存。两者均受上下文和内存限制，
+   * 暂存不推进游标，关闭会话时由 {@link flushPendingExtract} 处理。
    * Arming requires a completed run, so a skip can overlap this session's own
    * extraction when that run is a trailing request with older history, and also
    * when it is a direct run whose own gate returned false (see
    * {@link recordCadenceOutcome}).
    */
   private shouldSkipForCadence(params: ScheduleExtractParams): boolean {
-    const budget = getExtractNoopSkipTurns();
+    const noopTurns = getExtractNoopSkipTurns();
+    const budget = noopTurns || 1;
     const state = this.extractCadence.get(params.sessionId);
-    if (budget === 0 || !state?.armed || state.skips >= budget) return false;
+    if (!state?.armed || state.skips >= budget) return false;
     // The pressure gate lives in `runExtract`, so a pressured turn can never
-    // fork. Recording it as a cadence skip would spend the experiment's budget
+    // fork. Recording it as a cadence skip would spend the skip budget
     // and park a snapshot on a turn that was never eligible to extract; let the
     // request through so `runExtract` records `memory_pressure` instead.
     if (this.isUnderMemoryPressure(params.config)) return false;
@@ -1473,6 +1486,32 @@ export class MemoryManager {
       pendingEntries > EXTRACT_CADENCE_MAX_PENDING_ENTRIES
     ) {
       return false;
+    }
+    if (noopTurns === 0) {
+      const pending = extractionStatements(params.history.slice(pendingFrom));
+      if (
+        pending.some((text) =>
+          /\b(?:remember|forget|always|never|correction|actually|instead|from now on)\b|记住|记下|更正|纠正|以后|长期|今后|改为|改成|永久|固定|约定|忘掉/iu.test(
+            text,
+          ),
+        )
+      )
+        return false;
+      // 首次提取建立游标。后续普通回合借用现有快照和关闭时的补提取路径。
+      const sessionId = params.sessionId;
+      const timer = setTimeout(() => {
+        const current = this.extractCadence.get(sessionId);
+        if (current?.timer !== timer || !current.pending) return;
+        delete current.timer;
+        void this.flushPendingExtract(
+          sessionId,
+          getExtractTimeoutMs(
+            current.pending.config?.getMemoryAgentTimeoutMinutes?.(),
+          ),
+        );
+      }, 30_000);
+      timer.unref();
+      state.timer = timer;
     }
     state.skips += 1;
     state.pending = this.stampExtractSeq({
@@ -1513,14 +1552,10 @@ export class MemoryManager {
         runSeq > this.seqOfExtractParams(covered.pending) &&
         (result.cursor.processedOffset ?? 0) >= covered.pending.history.length
       ) {
-        delete covered.pending;
+        this.invalidatePendingExtract(params.sessionId);
       }
     }
     if (startEpoch !== this.cadenceDiscardEpoch) return;
-    if (getExtractNoopSkipTurns() === 0) {
-      this.extractCadence.delete(params.sessionId);
-      return;
-    }
     // A run that never forked because the runtime was under memory pressure
     // says nothing about the cadence: keep the arm and its remaining budget for
     // the next unpressured turn instead of taking the failed/unconsumed branch
@@ -1577,8 +1612,11 @@ export class MemoryManager {
       runSeq < this.seqOfExtractParams(previous);
     this.extractCadence.set(params.sessionId, {
       projectRoot: params.projectRoot,
+      projectMemoryOwner: params.projectMemoryOwner,
       armed:
-        result.extractorEngaged === true && result.touchedTopics.length === 0,
+        getExtractNoopSkipTurns() === 0 ||
+        (result.extractorEngaged === true && result.touchedTopics.length === 0),
+      ...(carry && carried?.timer && { timer: carried.timer }),
       skips: carry ? (carried?.skips ?? 0) : 0,
       lastExtractedLength: params.history.length,
       lastSettledSeq: runSeq,
@@ -1600,7 +1638,7 @@ export class MemoryManager {
   /**
    * Runs one extraction for turns the cadence skipped, before an ACP session
    * close discards them. Other boundaries (compaction, `/clear`, `/resume`,
-   * `/branch`, process exit) do not flush: the experiment accepts losing up to
+   * `/branch`, process exit) do not flush: these boundaries can lose up to
    * N skipped turns there. The extraction reads the session's cache-safe
    * params and checks the live session id, so the caller awaits it while the
    * session is still current.
@@ -1621,7 +1659,7 @@ export class MemoryManager {
    */
   async flushPendingExtract(
     sessionId: string,
-    timeoutMs: number,
+    timeoutMs: number | undefined,
   ): Promise<boolean> {
     const pending = this.extractCadence.get(sessionId)?.pending;
     if (!pending) return true;
@@ -1630,7 +1668,8 @@ export class MemoryManager {
     // answer describes turns this caller did not ask about.
     let entry = this.extractFlushRuns.get(sessionId);
     if (!entry || entry.pending !== pending) {
-      const deadline = Date.now() + timeoutMs;
+      const deadline =
+        timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
       const run = this.runPendingExtractFlush(sessionId, pending, deadline);
       entry = { pending, run };
       this.extractFlushRuns.set(sessionId, entry);
@@ -1641,6 +1680,7 @@ export class MemoryManager {
         }
       });
     }
+    if (timeoutMs === undefined) return entry.run;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -1668,7 +1708,10 @@ export class MemoryManager {
    */
   discardExtractCadence(...sessionIds: string[]): void {
     this.cadenceDiscardEpoch += 1;
-    for (const sessionId of sessionIds) this.extractCadence.delete(sessionId);
+    for (const sessionId of sessionIds) {
+      clearTimeout(this.extractCadence.get(sessionId)?.timer);
+      this.extractCadence.delete(sessionId);
+    }
   }
 
   /**
@@ -1694,6 +1737,8 @@ export class MemoryManager {
     ) {
       return;
     }
+    clearTimeout(state.timer);
+    delete state.timer;
     delete state.pending;
   }
 
@@ -1708,19 +1753,20 @@ export class MemoryManager {
   private async runPendingExtractFlush(
     sessionId: string,
     pending: ScheduleExtractParams,
-    deadline: number,
+    deadline: number | undefined,
   ): Promise<boolean> {
     // The deadline cancels the run, not only the wait: a budget that expires
     // mid-fork aborts the extraction instead of letting it run against a
     // Config the close path has since torn down. Abandoned outcomes resolve
     // false below and leave the entry pending for a later boundary.
     const controller = new AbortController();
-    const killer = setTimeout(
-      () => {
-        controller.abort();
-      },
-      Math.max(0, deadline - Date.now()),
-    );
+    const killer =
+      deadline === undefined
+        ? undefined
+        : setTimeout(
+            () => controller.abort(),
+            Math.max(0, deadline - Date.now()),
+          );
     try {
       // This session's own in-flight or trailing extraction may hold the
       // slot, and so can a run recorded for a session this Config has since
@@ -1771,7 +1817,7 @@ export class MemoryManager {
       // its boundary must not fork an extraction the close path has already
       // torn the Config down under. Leave the snapshot pending so a later
       // boundary can retry the turns.
-      if (Date.now() >= deadline) {
+      if (deadline !== undefined && Date.now() >= deadline) {
         // The loss is real at a close, where no later boundary comes: say so
         // rather than returning false silently.
         const owedTurns = pending.skippedHistory?.length ?? 0;
@@ -1890,6 +1936,27 @@ export class MemoryManager {
     );
   }
 
+  private pendingEntriesForExtract(
+    params: ScheduleExtractParams,
+  ): number | undefined {
+    if (params.flushReplay) {
+      return params.skippedFrom !== undefined
+        ? Math.max(0, params.history.length - params.skippedFrom)
+        : params.skippedHistory?.length;
+    }
+    const cadence = this.extractCadence.get(params.sessionId);
+    const pending = cadence?.pending;
+    if (
+      !pending ||
+      pending.projectRoot !== params.projectRoot ||
+      this.seqOfExtractParams(params) <= this.seqOfExtractParams(pending)
+    ) {
+      return undefined;
+    }
+    const base = pending.skippedFrom ?? cadence.lastExtractedLength;
+    return Math.max(0, params.history.length - base);
+  }
+
   private async runExtract(
     taskId: string,
     params: ScheduleExtractParams,
@@ -1928,6 +1995,8 @@ export class MemoryManager {
 
     const t0 = Date.now();
     const cadenceEpoch = queuedEpoch ?? this.cadenceDiscardEpoch;
+    const trigger = params.flushReplay ? 'flush' : 'auto';
+    const pendingEntries = this.pendingEntriesForExtract(params);
     try {
       // Memory-pressure gate. Checked inside try so the finally block
       // always runs — activeExtracts is cleaned up
@@ -1943,12 +2012,15 @@ export class MemoryManager {
           logMemoryExtract(
             params.config,
             new MemoryExtractEvent({
-              trigger: 'auto',
+              trigger,
               status: 'skipped',
               skipped_reason: 'memory_pressure',
               patches_count: 0,
               touched_topics: [],
               duration_ms: 0,
+              ...(pendingEntries !== undefined
+                ? { pending_entries: pendingEntries }
+                : {}),
             }),
           );
         }
@@ -1993,12 +2065,15 @@ export class MemoryManager {
         logMemoryExtract(
           params.config,
           new MemoryExtractEvent({
-            trigger: 'auto',
+            trigger,
             status,
             ...(skippedReason ? { skipped_reason: skippedReason } : {}),
             patches_count: result.touchedTopics.length,
             touched_topics: result.touchedTopics,
             duration_ms: durationMs,
+            ...(pendingEntries !== undefined
+              ? { pending_entries: pendingEntries }
+              : {}),
           }),
         );
       }
@@ -2014,11 +2089,14 @@ export class MemoryManager {
         logMemoryExtract(
           params.config,
           new MemoryExtractEvent({
-            trigger: 'auto',
+            trigger,
             status: 'failed',
             patches_count: 0,
             touched_topics: [],
             duration_ms: durationMs,
+            ...(pendingEntries !== undefined
+              ? { pending_entries: pendingEntries }
+              : {}),
           }),
         );
       }
@@ -3391,6 +3469,7 @@ export class MemoryManager {
   resetExtractStateForTests(): void {
     MemoryManager.activeExtracts.clear();
     MemoryManager.extractQueued.clear();
+    for (const entry of this.extractCadence.values()) clearTimeout(entry.timer);
     this.extractCadence.clear();
     this.extractFlushRuns.clear();
     // Bump (never re-zero) the discard epoch: a run that started before the

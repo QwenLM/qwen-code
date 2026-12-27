@@ -14,9 +14,7 @@ import type { SessionWriterLease } from './session-writer-lease.js';
 import {
   appendFencedSessionTelemetrySidecarRecord,
   filterActiveTelemetrySidecarRecords,
-  hasSessionTelemetrySidecar,
   mergeTelemetryRecordsIntoMessages,
-  probeSessionTelemetrySidecar,
   pruneSessionTelemetrySidecar,
   readSessionTelemetrySidecarRecords,
   selectPageTelemetrySidecarRecords,
@@ -78,7 +76,6 @@ describe('session telemetry sidecar', () => {
     expect(lease.assertOwnedAndUnchanged).toHaveBeenCalledTimes(2);
     const loaded = await readSessionTelemetrySidecarRecords(sidecarPath);
     expect(loaded.map((item) => item.uuid)).toEqual(['t1', 't2']);
-    expect(hasSessionTelemetrySidecar(path.join(dir, 's1.jsonl'))).toBe(true);
     expect(
       sessionTelemetrySidecarPathForTranscript(path.join(dir, 's1.jsonl')),
     ).toBe(sidecarPath);
@@ -175,60 +172,4 @@ describe('session telemetry sidecar', () => {
     const loaded = await readSessionTelemetrySidecarRecords(sidecarPath);
     expect(loaded.map((item) => item.uuid)).toEqual(['t1']);
   });
-
-  it('probes regular files, missing paths, and directories at the sidecar path', async () => {
-    const dir = await makeTempDir();
-
-    const missingTranscript = path.join(dir, 'missing.jsonl');
-    expect(probeSessionTelemetrySidecar(missingTranscript)).toEqual({
-      exists: false,
-      mtimeMs: undefined,
-    });
-
-    const regularTranscript = path.join(dir, 'regular.jsonl');
-    const regularSidecar =
-      sessionTelemetrySidecarPathForTranscript(regularTranscript);
-    fs.writeFileSync(regularSidecar, '{}\n');
-    const expectedMtimeMs = fs.lstatSync(regularSidecar).mtimeMs;
-    const regularProbe = probeSessionTelemetrySidecar(regularTranscript);
-    expect(regularProbe.exists).toBe(true);
-    expect(Number.isFinite(regularProbe.mtimeMs)).toBe(true);
-    expect(regularProbe.mtimeMs).toBe(expectedMtimeMs);
-
-    const dirTranscript = path.join(dir, 'dir-sidecar.jsonl');
-    fs.mkdirSync(sessionTelemetrySidecarPathForTranscript(dirTranscript));
-    expect(probeSessionTelemetrySidecar(dirTranscript)).toEqual({
-      exists: true,
-      mtimeMs: undefined,
-    });
-  });
-
-  it.skipIf(process.platform === 'win32')(
-    'probes valid and dangling symlinks at the sidecar path',
-    async () => {
-      const dir = await makeTempDir();
-      const target = path.join(dir, 'target.json');
-      fs.writeFileSync(target, '{}\n');
-
-      const validLinkTranscript = path.join(dir, 'valid-link.jsonl');
-      fs.symlinkSync(
-        target,
-        sessionTelemetrySidecarPathForTranscript(validLinkTranscript),
-      );
-      expect(probeSessionTelemetrySidecar(validLinkTranscript)).toEqual({
-        exists: true,
-        mtimeMs: undefined,
-      });
-
-      const danglingLinkTranscript = path.join(dir, 'dangling-link.jsonl');
-      fs.symlinkSync(
-        path.join(dir, 'nonexistent-target.json'),
-        sessionTelemetrySidecarPathForTranscript(danglingLinkTranscript),
-      );
-      expect(probeSessionTelemetrySidecar(danglingLinkTranscript)).toEqual({
-        exists: false,
-        mtimeMs: undefined,
-      });
-    },
-  );
 });

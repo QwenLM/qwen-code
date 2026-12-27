@@ -23,25 +23,10 @@ import {
   migrationFiles,
   migrationVersion,
 } from './flyway-migration-utils.js';
-import { escapeWorkflowCommand } from './release-script-utils.js';
-
-// A `::error::` command's data is runner-DECODED when the downloadable log
-// is rendered, so escaping only CR/LF/% is not enough: the decode restores
-// them exactly where the main-red consumer parses, and a directory or file
-// name can carry a whole forged `::error::` line — a second flyway identity
-// — or the `: N migrations claim version M: ` phrase that suppresses the
-// genuine one from the same line. Nothing outside a migration path's real
-// alphabet may reach the command data: every other byte becomes %XX first,
-// with the shared helper's escape on top, so no decode pass can turn the
-// text back into control bytes or pattern-shaped phrases.
-const boundWorkflowPath = (text) =>
-  escapeWorkflowCommand(
-    String(text).replace(
-      /[^A-Za-z0-9._/-]/g,
-      (char) =>
-        `%${char.codePointAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
-    ),
-  );
+import {
+  boundWorkflowPath,
+  escapeWorkflowCommand,
+} from './release-script-utils.js';
 
 const modules = [...new Set(process.argv.slice(2))];
 if (modules.length === 0) {

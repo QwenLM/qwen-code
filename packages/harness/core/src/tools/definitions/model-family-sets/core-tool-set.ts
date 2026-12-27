@@ -177,12 +177,16 @@ export const CORE_TOOL_SET: CoreToolSet = {
         [READ_FILE_PARAM_OFFSET]: {
           description:
             'The line number to start reading from. Only provide if the file is too large to read at once',
-          type: 'number',
+          type: 'integer',
+          minimum: 0,
+          maximum: Number.MAX_SAFE_INTEGER,
         },
         [READ_FILE_PARAM_LIMIT]: {
           description:
             'The number of lines to read. Only provide if the file is too large to read at once.',
-          type: 'number',
+          type: 'integer',
+          minimum: 1,
+          maximum: Number.MAX_SAFE_INTEGER,
         },
         [READ_FILE_PARAM_PAGES]: {
           description:

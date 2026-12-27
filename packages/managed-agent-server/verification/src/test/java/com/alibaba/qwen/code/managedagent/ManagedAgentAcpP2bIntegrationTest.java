@@ -95,7 +95,7 @@ class ManagedAgentAcpP2bIntegrationTest {
         SessionRecord record = mock(SessionRecord.class);
         when(record.lastSequence()).thenReturn(0L);
         when(sessions.requireReadableSession(TENANT, ACTOR, SESSION)).thenReturn(record);
-        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), anyInt()))
+        when(sessions.sessionEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), anyInt()))
                 .thenAnswer(ignored -> new PublicList<>("list", List.of(), false, null));
         when(sessions.createWorkspaceSession(eq(TENANT), eq(ACTOR), anyString(), eq("qwen-code"),
                 isNull(), isNull(), isNull(), eq(List.of()), eq(new WorkspaceSelection("ws-1", "."))))

@@ -466,6 +466,46 @@ describe('fresh empty session hydration & in-flight deduplication', () => {
     vi.clearAllMocks();
   });
 
+  it('marks replayed frames so an attached session issues one turn-index GET', async () => {
+    const queue = createEventQueue();
+    const { session } = createMockSession('sess-replay-flag', {
+      attached: true,
+      queue,
+    });
+    // A resumed stream replays frames after this cursor.
+    session.lastEventId = 7;
+    sdkMocks.load.mockResolvedValueOnce(session);
+
+    await act(async () => {
+      root.render(
+        <DaemonWorkspaceProvider baseUrl="http://daemon.test">
+          <DaemonSessionProvider
+            baseUrl="http://daemon.test"
+            workspaceCwd="/mock-workspace"
+            sessionId="sess-replay-flag"
+            autoConnect
+          >
+            <HydrationProbe onUpdate={() => {}} />
+          </DaemonSessionProvider>
+        </DaemonWorkspaceProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(session.getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    queue.push({ id: 8, v: 1, type: 'session_update', data: {} });
+    queue.push({ id: 9, v: 1, type: 'turn_complete', data: {} });
+    await flushMicrotasks();
+    // Replayed turn frames must not each fire their own refresh.
+    expect(session.getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    queue.push({ id: 10, v: 1, type: 'replay_complete', data: {} });
+    await flushMicrotasks();
+    // One unified refresh for the whole replay batch.
+    expect(session.getTurnIndexPage).toHaveBeenCalledTimes(2);
+    queue.end();
+  });
+
   it('skips redundant empty-state GETs on freshly created sessions vs existing attached sessions', async () => {
     const freshQueue = createEventQueue();
     const { session: freshSession } = createMockSession('sess-fresh', {

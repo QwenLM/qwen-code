@@ -93,9 +93,10 @@ describe('SettingsMessage compactionModel row', () => {
     );
 
     const valueButton = Array.from(container.querySelectorAll('button')).find(
-      (el) => el.textContent?.trim() === 'openai:qwen-plus',
+      (el) => el.textContent?.trim() === 'qwen-plus',
     );
     expect(valueButton).toBeDefined();
+    expect(valueButton?.getAttribute('title')).toBe('openai:qwen-plus');
 
     const resetButton = container.querySelector<HTMLButtonElement>(
       '[data-reset-setting="compactionModel"]',

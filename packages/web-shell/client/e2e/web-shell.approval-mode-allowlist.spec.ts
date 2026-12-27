@@ -131,7 +131,7 @@ test('workspace settings filter the dropdown, dialog, and cycle @smoke', async (
   await expectCycle(page, daemon, ['auto', 'default']);
 });
 
-test('host overrides settings and preserves an excluded current mode @smoke', async ({
+test('host overrides settings and preserves an excluded current mode', async ({
   page,
 }, info) => {
   const daemon = await openShell(page, info, {
@@ -147,7 +147,7 @@ test('host overrides settings and preserves an excluded current mode @smoke', as
   await expectCycle(page, daemon, ['default', 'yolo', 'default']);
 });
 
-test('empty host override disables selection and cycling @smoke', async ({
+test('empty host override disables selection and cycling', async ({
   page,
 }, info) => {
   const daemon = await openShell(page, info, {
@@ -165,7 +165,7 @@ test('empty host override disables selection and cycling @smoke', async ({
   expect(modeRequests(daemon)).toHaveLength(0);
 });
 
-test('singleton current mode does not submit a redundant request @smoke', async ({
+test('singleton current mode does not submit a redundant request', async ({
   page,
 }, info) => {
   const daemon = await openShell(page, info, { host: ['default'] });
@@ -176,7 +176,7 @@ test('singleton current mode does not submit a redundant request @smoke', async 
   expect(modeRequests(daemon)).toHaveLength(0);
 });
 
-test('empty allowlist keeps Plan independently dismissible @smoke', async ({
+test('empty allowlist keeps Plan independently dismissible', async ({
   page,
 }, info) => {
   const daemon = await openShell(page, info, { host: [], currentMode: 'plan' });
@@ -190,7 +190,7 @@ test('empty allowlist keeps Plan independently dismissible @smoke', async ({
   await expect(page.locator('[data-web-shell-plan-chip]')).toHaveCount(0);
 });
 
-test('Plan menu keeps its checked state visible in forced colors @smoke', async ({
+test('Plan menu keeps its checked state visible in forced colors', async ({
   page,
 }, info) => {
   await page.emulateMedia({ forcedColors: 'active' });
@@ -224,9 +224,7 @@ test('Plan menu keeps its checked state visible in forced colors @smoke', async 
   await plan.screenshot({ path: info.outputPath('plan-forced-unchecked.png') });
 });
 
-test('dynamic host changes update an open picker @smoke', async ({
-  page,
-}, info) => {
+test('dynamic host changes update an open picker', async ({ page }, info) => {
   const daemon = await openShell(page, info);
   await page.locator(modeButton).click();
   await expect(page.locator(menuOptions)).toHaveCount(4);
@@ -263,7 +261,7 @@ test('dynamic host changes update an open picker @smoke', async ({
   expect(modeRequests(daemon)[0].body).toMatchObject({ mode: 'yolo' });
 });
 
-test('emptying the allowlist under an open picker hands focus to the composer @smoke', async ({
+test('emptying the allowlist under an open picker hands focus to the composer', async ({
   page,
 }, info) => {
   await openShell(page, info);
@@ -283,7 +281,7 @@ test('emptying the allowlist under an open picker hands focus to the composer @s
   ).toBeFocused();
 });
 
-test('host allowlist applies to both split pane dropdowns @smoke', async ({
+test('host allowlist applies to both split pane dropdowns', async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -311,7 +309,7 @@ test('host allowlist applies to both split pane dropdowns @smoke', async ({
   }
 });
 
-test('host allowlist applies to an actual side-task panel @smoke', async ({
+test('host allowlist applies to an actual side-task panel', async ({
   page,
 }, info) => {
   const daemon = await openShell(page, info, {
@@ -329,7 +327,7 @@ test('host allowlist applies to an actual side-task panel @smoke', async ({
 });
 
 for (const split of [false, true]) {
-  test(`secondary workspace reads its scoped settings route in ${split ? 'split' : 'main'} view @smoke`, async ({
+  test(`secondary workspace reads its scoped settings route in ${split ? 'split' : 'main'} view`, async ({
     page,
   }, info) => {
     const primary = '/tmp/approval-primary';

@@ -498,8 +498,13 @@ describe('DaemonSessionClient', () => {
   });
 
   it('binds Goal reads and controls to the session and client identity', async () => {
-    const { fetch, calls } = recordingFetch(() =>
-      jsonResponse(200, { snapshot: GOAL_SNAPSHOT }),
+    const { fetch, calls } = recordingFetch((req) =>
+      jsonResponse(
+        200,
+        req.url.includes('/goal-stages')
+          ? { stages: [] }
+          : { snapshot: GOAL_SNAPSHOT },
+      ),
     );
     const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
     const session = new DaemonSessionClient({
@@ -521,16 +526,28 @@ describe('DaemonSessionClient', () => {
     await expect(session.controlGoal(request)).resolves.toEqual({
       snapshot: GOAL_SNAPSHOT,
     });
+    await expect(session.goalStages()).resolves.toEqual({ stages: [] });
+    await expect(
+      session.acknowledgeGoalStage({ stageId: '1', pendingAction: 'Confirm' }),
+    ).resolves.toEqual({ stages: [] });
 
     expect(calls.map(({ url, method }) => ({ url, method }))).toEqual([
       { url: 'http://daemon/session/s-1/goal', method: 'GET' },
       { url: 'http://daemon/session/s-1/goal', method: 'POST' },
+      { url: 'http://daemon/session/s-1/goal-stages', method: 'GET' },
+      { url: 'http://daemon/session/s-1/goal-stages/ack', method: 'POST' },
     ]);
     expect(calls.map((call) => call.headers['x-qwen-client-id'])).toEqual([
       'client-1',
       'client-1',
+      'client-1',
+      'client-1',
     ]);
     expect(JSON.parse(calls[1]!.body!)).toEqual(request);
+    expect(JSON.parse(calls[3]!.body!)).toEqual({
+      stageId: '1',
+      pendingAction: 'Confirm',
+    });
   });
 
   it('creates or attaches a daemon session and exposes session metadata', async () => {

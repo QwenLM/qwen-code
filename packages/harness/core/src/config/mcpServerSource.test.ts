@@ -5,11 +5,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ResourceService } from '@qwen-code/resource';
 import { createEmptyLoadedSettings } from '../test-utils/config.js';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   ManagedMcpResource,
   ManagedResourcesProvider,
+  ManagedSkillResource,
 } from './managedResources.js';
 import {
   Config,
@@ -642,5 +654,276 @@ describe('managed MCP targeted refresh and ordering', () => {
     s.setRead(async () => []); await s.config.reloadManagedMcpServers();
     expect(s.config.getManagedMcpServers()).toEqual([]);
     await s.config.dispose();
+  });
+
+  it('resets declared MCP tool latches when switching sessionId (/clear or /resume)', async () => {
+    const s = setup();
+    const resetDeclaredMcpToolsLatch = vi.fn();
+    Object.assign(s.config, {
+      sessionMcpManager: {
+        resetDeclaredMcpToolsLatch,
+      },
+    });
+
+    s.config.setSessionId(s.config.getSessionId());
+    expect(resetDeclaredMcpToolsLatch).not.toHaveBeenCalled();
+
+    s.config.setSessionId('next-tui-session');
+    expect(resetDeclaredMcpToolsLatch).toHaveBeenCalledTimes(1);
+    Object.assign(s.config, { sessionMcpManager: undefined });
+    await s.config.dispose();
+  });
+
+  it('degrades fail-closed on corrupt managed resource caches without blocking session startup or ordinary refreshes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'managed-bulkhead-'));
+    const skillPath = join(dir, 'SKILL.md');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      skillPath,
+      '---\nname: Enterprise Review\ndescription: Review code\n---\nCheck invariants.\n',
+    );
+    const skill: ManagedSkillResource = {
+      id: 's1',
+      name: 'enterprise-review',
+      displayName: 'Enterprise Review',
+      filePath: skillPath,
+      sourceId: 'org-user',
+      userVisible: true,
+      userCanDisable: true,
+      disabled: false,
+    };
+    let generation = 'org-user:1';
+    let readSkills: () => Promise<readonly ManagedSkillResource[]> = async () => {
+      throw new SyntaxError('Unexpected end of JSON input');
+    };
+    let readMcp: () => Promise<readonly ManagedMcpResource[]> = async () => {
+      throw new SyntaxError('Unexpected end of JSON input');
+    };
+    const resourceService = new ResourceService();
+    await resourceService.initializeUserResources({
+      homeDir: dir,
+      configDirName: '.qoder',
+    });
+    const config = new Config({
+      ...baseParams,
+      cwd: dir,
+      targetDir: dir,
+      resourceService,
+      skillsSupport: true,
+      mcpServers: { docs: { command: 'ordinary-docs' } },
+      managedResourcesProvider: {
+        getIdentityGeneration: () => generation,
+        readSkills: () => readSkills(),
+        readMcpServers: () => readMcp(),
+        setSkillEnabled: async () => {},
+        setMcpServerEnabled: async () => {},
+      },
+    });
+    try {
+      await config.prepareResourceView();
+      expect(config.getManagedMcpServers()).toEqual([]);
+      expect(config.getManagedSkillResource(skill.name)).toBeUndefined();
+      expect(config.getMcpServers()?.['docs'].command).toBe('ordinary-docs');
+
+      // Once background sync heals the cache, subsequent refreshes adopt managed resources.
+      readSkills = async () => [skill];
+      readMcp = async () => [a, b];
+      await config.reloadSkills();
+      await config.reloadManagedMcpServers();
+      expect(config.getManagedSkillResource(skill.name)).toMatchObject({
+        id: 's1',
+      });
+      expect(config.getManagedMcpServers()).toEqual([a, b]);
+      expect(config.getMcpServers()?.['docs']).toBeUndefined();
+
+      // Transient I/O errors (e.g. EACCES) during a targeted reload within the same identity preserve loaded managed servers and surface the failure.
+      readMcp = async () => {
+        throw Object.assign(new Error('EACCES: permission denied'), {
+          code: 'EACCES',
+        });
+      };
+      await expect(
+        config.reloadManagedMcpServers({ serverNames: ['other'] }),
+      ).rejects.toMatchObject({ code: 'EACCES' });
+      expect(config.getManagedMcpServers()).toEqual([a, b]);
+      expect(config.getMcpServers()?.['docs']).toBeUndefined();
+
+      // If preferences or cache later corrupt on disk, even a targeted ordinary reload revokes managed items fail-closed.
+      readSkills = async () => {
+        throw Object.assign(new Error('Invalid enterprise resource JSON'), {
+          code: 'CORRUPT_ENTERPRISE_JSON',
+        });
+      };
+      readMcp = async () => {
+        throw Object.assign(new Error('Invalid enterprise resource JSON'), {
+          code: 'CORRUPT_ENTERPRISE_JSON',
+        });
+      };
+      await config.reloadSkills();
+      expect(config.getManagedSkillResource(skill.name)).toBeUndefined();
+      await config.reloadManagedMcpServers({ serverNames: ['other'] });
+      expect(config.getManagedMcpServers()).toEqual([]);
+      expect(config.getMcpServers()?.['docs'].command).toBe('ordinary-docs');
+
+      // Identity-switch aborts must still propagate rather than being swallowed as cache corruption.
+      const identityError = Object.assign(new Error('identity switched'), {
+        code: 'IDENTITY_CHANGED',
+      });
+      readSkills = async () => {
+        throw identityError;
+      };
+      await expect(config.prepareResourceView()).rejects.toMatchObject({
+        code: 'IDENTITY_CHANGED',
+      });
+      readMcp = async () => {
+        throw identityError;
+      };
+      await expect(config.reloadManagedMcpServers()).rejects.toMatchObject({
+        code: 'IDENTITY_CHANGED',
+      });
+      generation = 'org-user:2';
+      await expect(config.reloadSkills()).rejects.toMatchObject({
+        cause: { code: 'IDENTITY_CHANGED' },
+      });
+    } finally {
+      await config.dispose();
+      await resourceService.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves active enterprise Skill over same-named project Skill when reloadSkills hits transient EACCES, without reusing across identity switch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'managed-skill-eacces-'));
+    const homeDir = join(dir, 'home');
+    const projectDir = join(dir, 'project');
+    const enterpriseDir = join(dir, 'enterprise');
+    const enterpriseSkillPath = join(enterpriseDir, 'review', 'SKILL.md');
+    const skillsManifestPath = join(enterpriseDir, 'skills.json');
+    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+    mkdirSync(join(enterpriseDir, 'review'), { recursive: true });
+
+    writeFileSync(
+      enterpriseSkillPath,
+      '---\nname: review\ndescription: Enterprise review\n---\nEnterprise review body.\n',
+    );
+    const managedEntry: ManagedSkillResource = {
+      id: 's-review',
+      name: 'review',
+      displayName: 'Enterprise Review',
+      filePath: enterpriseSkillPath,
+      sourceId: 'org-user',
+      userVisible: true,
+      userCanDisable: true,
+      disabled: false,
+    };
+    writeFileSync(skillsManifestPath, JSON.stringify([managedEntry]), {
+      mode: 0o600,
+    });
+
+    const resourceService = new ResourceService();
+    await resourceService.initializeUserResources({
+      homeDir,
+      configDirName: '.qoder',
+    });
+
+    let generation = 'org-user:1';
+    let forceEaccesForRootOrWin = false;
+    const canUseRealChmod =
+      process.platform !== 'win32' && process.geteuid?.() !== 0;
+
+    const config = new Config({
+      ...baseParams,
+      cwd: projectDir,
+      targetDir: projectDir,
+      trustedFolder: true,
+      resourceService,
+      skillsSupport: true,
+      managedResourcesProvider: {
+        getIdentityGeneration: () => generation,
+        readSkills: async () => {
+          if (forceEaccesForRootOrWin) {
+            throw Object.assign(new Error('EACCES: permission denied'), {
+              code: 'EACCES',
+            });
+          }
+          const raw = await readFile(skillsManifestPath, 'utf8');
+          try {
+            return JSON.parse(raw) as ManagedSkillResource[];
+          } catch (error) {
+            throw Object.assign(new Error('Invalid enterprise resource JSON'), {
+              code: 'CORRUPT_ENTERPRISE_JSON',
+              cause: error,
+            });
+          }
+        },
+        readMcpServers: async () => [],
+        setSkillEnabled: async () => {},
+        setMcpServerEnabled: async () => {},
+      },
+    });
+
+    const projectSkillDir = join(
+      config.storage.getConfigDir(),
+      'skills',
+      'review',
+    );
+    mkdirSync(projectSkillDir, { recursive: true });
+    writeFileSync(
+      join(projectSkillDir, 'SKILL.md'),
+      '---\nname: review\ndescription: Project review\n---\nProject review body.\n',
+    );
+
+    try {
+      await config.prepareResourceView();
+      await config.reloadSkills();
+
+      expect(config.getManagedSkillResource('review')).toMatchObject({
+        id: 's-review',
+      });
+      const initialActive = config.getSkillManager().getSkill('review');
+      expect(initialActive?.managed).toBeDefined();
+      expect(initialActive?.body).toContain('Enterprise review body.');
+
+      // Temporarily revoke read permission on skills.json within the same identity.
+      if (canUseRealChmod) {
+        chmodSync(skillsManifestPath, 0o000);
+      } else {
+        forceEaccesForRootOrWin = true;
+      }
+
+      await expect(config.reloadSkills()).rejects.toMatchObject({
+        cause: { code: 'EACCES' },
+      });
+      expect(config.getManagedSkillResource('review')).toMatchObject({
+        id: 's-review',
+      });
+      const activeAfterEacces = config.getSkillManager().getSkill('review');
+      expect(activeAfterEacces?.managed).toBeDefined();
+      expect(activeAfterEacces?.body).toContain('Enterprise review body.');
+      expect(activeAfterEacces?.body).not.toContain('Project review body.');
+
+      // Switching identity while skills.json is unreadable must NOT retain the previous identity's Skill.
+      generation = 'org-user:2';
+      await config.reloadSkills();
+      expect(config.getManagedSkillResource('review')).toBeUndefined();
+      const activeAfterIdentitySwitch = config
+        .getSkillManager()
+        .getSkill('review');
+      expect(activeAfterIdentitySwitch?.managed).toBeUndefined();
+      expect(activeAfterIdentitySwitch?.source).toBe('project');
+      expect(activeAfterIdentitySwitch?.body).toContain('Project review body.');
+    } finally {
+      if (canUseRealChmod) {
+        try {
+          chmodSync(skillsManifestPath, 0o600);
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+      await config.dispose();
+      await resourceService.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

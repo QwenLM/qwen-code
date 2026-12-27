@@ -1495,6 +1495,7 @@ describe('VoiceButton', () => {
       mocks.onFinal?.('Must not leak to session 2');
     });
     renderWith({ collapsed: false, sessionKey: 'session-2' });
+    await flush();
     expect(onInsert).not.toHaveBeenCalled();
 
     // 6) Suppresses the review card while capture is still active (transcribing, kills M2).
@@ -1545,6 +1546,7 @@ describe('VoiceButton', () => {
       mocks.onFinal?.('Late final from session 2');
     });
     renderWith({ collapsed: true, sessionKey: 'session-3' });
+    await flush();
     expect(
       slot.querySelector('[data-web-shell-collapsed-voice-review]'),
     ).toBeNull();
@@ -1735,6 +1737,9 @@ describe('VoiceButton', () => {
       statusRevision: { user: 5, workspace: 0 },
     });
     const pendingFlush = voiceRef.current!.flush();
+    mocks.workspace.client.workspaceVoice.mockResolvedValueOnce(
+      voiceStatus(true, '/tmp/other-workspace', 'tap'),
+    );
     renderWith({
       collapsed: true,
       sessionKey: 'session-4',

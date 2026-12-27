@@ -12,7 +12,11 @@ import type {
 } from './DaemonTransport.js';
 import { composeAbortSignals } from './acpTransportUtils.js';
 import { DaemonTransportClosedError } from './DaemonTransport.js';
-import { parseSseStream } from './sse.js';
+import {
+  DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
+  normalizeSseReadIdleTimeoutMs,
+  parseSseStream,
+} from './sse.js';
 import {
   assertEventStream,
   createRestSseMultiplexer,
@@ -41,7 +45,7 @@ export class RestSseTransport implements DaemonTransport {
   private readonly _fetch: typeof globalThis.fetch;
   private readonly activeSseRequests = new Set<AbortController>();
   private readonly multiplexerOptions?: RestSseMultiplexerOptions;
-  private multiplexer: RestSseMultiplexer | undefined;
+  private readonly multiplexers = new Map<number, RestSseMultiplexer>();
   private multiplexEnabled = false;
   private _disposed = false;
 
@@ -62,12 +66,40 @@ export class RestSseTransport implements DaemonTransport {
     this.multiplexerOptions = multiplexerOptions;
   }
 
+  private getMultiplexer(readIdleTimeoutMs: number): RestSseMultiplexer {
+    let mux = this.multiplexers.get(readIdleTimeoutMs);
+    if (!mux) {
+      const created = createRestSseMultiplexer(
+        this.baseUrl,
+        this.token,
+        this._fetch,
+        {
+          ...this.multiplexerOptions,
+          sseReadIdleTimeoutMs: readIdleTimeoutMs,
+          onIdleClose: () => {
+            if (this.multiplexers.get(readIdleTimeoutMs) === created) {
+              this.multiplexers.delete(readIdleTimeoutMs);
+            }
+            this.multiplexerOptions?.onIdleClose?.();
+          },
+        },
+      );
+      this.multiplexers.set(readIdleTimeoutMs, created);
+      mux = created;
+    }
+    return mux;
+  }
+
   setMultiplexEnabled(enabled: boolean): void {
     this.multiplexEnabled = enabled;
     if (enabled) {
-      this.multiplexer?.resetAvailability();
+      for (const mux of this.multiplexers.values()) {
+        mux.resetAvailability();
+      }
     } else {
-      this.multiplexer?.closeStream();
+      for (const mux of this.multiplexers.values()) {
+        mux.closeStream();
+      }
     }
   }
 
@@ -103,24 +135,44 @@ export class RestSseTransport implements DaemonTransport {
       throw new DaemonTransportClosedError();
     }
 
-    let degradedFromMux = false;
-    if (this.multiplexEnabled && !this.multiplexer?.isUnavailable) {
-      const mux =
-        this.multiplexer ??
-        (this.multiplexer = createRestSseMultiplexer(
-          this.baseUrl,
-          this.token,
-          this._fetch,
-          this.multiplexerOptions,
-        ));
-      try {
-        yield* mux.subscribe(sessionId, opts);
-        return;
-      } catch (err) {
-        if (!(err instanceof SseMultiplexUnavailableError)) {
-          throw err;
+    const defaultIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
+      this.multiplexerOptions?.sseReadIdleTimeoutMs,
+      DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
+    );
+    const readIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
+      opts.sseReadIdleTimeoutMs,
+      defaultIdleTimeoutMs,
+    );
+
+    const hasWorkspaceSelector =
+      typeof opts.workspaceCwd === 'string' &&
+      opts.workspaceCwd.trim().length > 0;
+    let degradedMux: RestSseMultiplexer | undefined;
+    // Isolate distinct watchdog timeout policies onto separate multiplexed
+    // connections rather than falling back to per-session GET /events, which
+    // lacks the `workspace` selector supported by multiplex subscription POSTs.
+    // Scope transient unavailability strictly to the failing bucket's mux so
+    // one bucket's connect failure never strips workspace routing from healthy
+    // buckets, and refuse legacy fallback entirely whenever an explicit
+    // `workspaceCwd` selector must be preserved.
+    if (this.multiplexEnabled) {
+      const mux = this.getMultiplexer(readIdleTimeoutMs);
+      if (!mux.isUnavailable) {
+        try {
+          yield* mux.subscribe(sessionId, opts);
+          return;
+        } catch (err) {
+          if (!(err instanceof SseMultiplexUnavailableError)) {
+            throw err;
+          }
+          if (hasWorkspaceSelector) {
+            mux.resetAvailability();
+            throw err;
+          }
+          degradedMux = mux;
         }
-        degradedFromMux = true;
+      } else if (hasWorkspaceSelector) {
+        throw new SseMultiplexUnavailableError();
       }
     }
 
@@ -187,23 +239,25 @@ export class RestSseTransport implements DaemonTransport {
       );
 
       let res: Response;
+      let sseBody: ReadableStream<Uint8Array>;
       try {
-        res = await this._fetch(url, { headers, signal: fetchSignal });
-      } catch (err) {
-        // Both mux and legacy failed at the network layer (e.g. daemon restart);
-        // do not permanently disable multiplexing once connectivity returns.
-        if (degradedFromMux && !fetchSignal.aborted && err instanceof TypeError)
-          this.multiplexer?.resetAvailability();
-        throw err;
+        try {
+          res = await this._fetch(url, { headers, signal: fetchSignal });
+        } finally {
+          if (connectTimer !== undefined) clearTimeout(connectTimer);
+        }
+
+        if (!res.ok) {
+          throw await toHttpError(res, 'GET /session/:id/events');
+        }
+
+        sseBody = await assertEventStream(res, 'GET /session/:id/events');
       } finally {
-        if (connectTimer !== undefined) clearTimeout(connectTimer);
+        // Release the degraded bucket's temporary unavailable mark as soon as
+        // the fallback handshake settles (success, HTTP error, framing error,
+        // or abort) so no bucket is ever stranded off multiplexing.
+        degradedMux?.resetAvailability();
       }
-
-      if (!res.ok) {
-        throw await toHttpError(res, 'GET /session/:id/events');
-      }
-
-      const sseBody = await assertEventStream(res, 'GET /session/:id/events');
 
       const responseStreamId = res.headers.get('x-qwen-sse-stream-id');
       opts.onSseStreamAccepted?.(
@@ -219,11 +273,11 @@ export class RestSseTransport implements DaemonTransport {
         opts.onEpoch?.(responseEpoch);
       }
 
-      // A successful legacy handshake lets future subscriptions retry mux
-      // without interrupting an already healthy legacy stream.
-      if (degradedFromMux) this.multiplexer?.resetAvailability();
       opts.onEventStreamReady?.();
-      yield* parseSseStream(sseBody, fetchSignal);
+      yield* parseSseStream(sseBody, fetchSignal, {
+        readIdleTimeoutMs,
+        onActivity: opts.onActivity,
+      });
     } finally {
       requestCtrl.abort();
       this.activeSseRequests.delete(requestCtrl);
@@ -233,7 +287,10 @@ export class RestSseTransport implements DaemonTransport {
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
-    this.multiplexer?.dispose();
+    for (const mux of this.multiplexers.values()) {
+      mux.dispose();
+    }
+    this.multiplexers.clear();
     for (const requestCtrl of this.activeSseRequests) {
       requestCtrl.abort();
     }
