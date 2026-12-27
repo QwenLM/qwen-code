@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useEffect, useState } from 'react';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   cleanupMounted,
@@ -46,6 +46,14 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     return input;
+  }
+
+  // The reset control stays mounted while its request is in flight so a
+  // rejected write can roll the draft back, so busy is observed as disabled.
+  function resetBusy(container: HTMLElement, key: string): boolean | undefined {
+    return container.querySelector<HTMLButtonElement>(
+      `[data-reset-setting="${key}"]`,
+    )?.disabled;
   }
 
   function multiCategorySettings(): DaemonSettingDescriptor[] {
@@ -97,10 +105,32 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     ];
   }
 
+  // A workspace-writable Daemon row whose override lives only in User. The
+  // user-only serve.maxSessions row is hidden on the Workspace tab, so this
+  // sibling keeps the cross-scope provenance badge observable there.
+  function daemonInheritedSetting(): DaemonSettingDescriptor {
+    return {
+      key: 'policy.permissionStrategy',
+      type: 'enum',
+      label: 'Permission Mediation Policy',
+      category: 'Daemon',
+      requiresRestart: false,
+      default: 'first-responder',
+      options: [
+        { value: 'first-responder', label: 'First Responder' },
+        { value: 'designated', label: 'Designated Originator' },
+      ],
+      values: { effective: 'designated', user: 'designated' },
+    };
+  }
+
   it('searches across categories by label, description, key, enum option, and browser-local setting, supports clear and Escape', () => {
     const container = renderPanel(makeState(multiCategorySettings(), vi.fn()));
 
-    // Match by raw schema key across categories.
+    // Match by raw schema key across categories. serve.maxSessions is user-only,
+    // so the probe runs on the User tab where every fixture row is visible and
+    // the negative assertions below stay meaningful.
+    clickUserTab(container);
     setSearchValue(container, 'maxSessions');
     expect(container.textContent).toContain('1 matching setting');
     expect(container.textContent).toContain('Max Live Sessions');
@@ -121,6 +151,15 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     setSearchValue(container, 'chatWidth');
     expect(container.textContent).toContain('Chat width');
     expect(container.textContent).toContain('This browser');
+
+    // Match by browser-local font-size setting (English & Chinese search terms).
+    setSearchValue(container, 'font size');
+    expect(container.textContent).toContain('Font size');
+    expect(
+      container.querySelector('[data-web-shell-font-scale-preview]'),
+    ).not.toBeNull();
+    setSearchValue(container, '字号');
+    expect(container.textContent).toContain('Font size');
 
     // Match by theme option label when ui.theme is present.
     const themeContainer = renderPanel(
@@ -255,7 +294,11 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       values: { effective: 'English', user: 'English' },
     };
     const state = makeState(
-      [...multiCategorySettings(), readOnlyOutputLang],
+      [
+        ...multiCategorySettings(),
+        readOnlyOutputLang,
+        daemonInheritedSetting(),
+      ],
       vi.fn(),
       undefined,
       unsetValue,
@@ -287,7 +330,8 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     ).toBeNull();
     expect(container.textContent).toContain('Default');
 
-    // Workspace tab: serve.maxSessions is overridden only in User -> shows Inherited from User.
+    // Workspace tab: the user-only serve.maxSessions row is hidden, while the
+    // workspace-writable Daemon row overridden only in User shows Inherited from User.
     const daemonNavWs = Array.from(
       container.querySelectorAll<HTMLButtonElement>('nav button'),
     ).find((b) => b.textContent?.includes('Daemon'));
@@ -576,6 +620,7 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
         writableScopes: ['user'],
         values: { effective: 12, workspace: 6, user: 12 },
       },
+      daemonInheritedSetting(),
     ];
     const container = renderPanel(
       makeState(restricted, vi.fn(), undefined, unsetValue),
@@ -583,11 +628,12 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
 
     // Workspace tab: serve.maxSessions is user-only, so a stale workspace entry
     // must not count in Modified-only, must not claim a Workspace override, and
-    // must not expose a broken Reset button.
+    // must not expose a broken Reset button. The row itself is hidden; the
+    // provenance badge is observed on its workspace-writable Daemon sibling.
     const filterButton = container.querySelector<HTMLButtonElement>(
       '[data-filter-modified-only]',
     );
-    expect(filterButton?.textContent).toContain('0');
+    expect(filterButton?.textContent).toContain('Modified only0');
     expect(
       container.querySelector('[data-reset-setting="serve.maxSessions"]'),
     ).toBeNull();
@@ -598,10 +644,11 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       '(Also modified in User)',
     );
 
-    // User tab: serve.maxSessions is writable at user scope -> counted and resettable,
-    // and must not falsely report the stripped workspace entry as "(Also modified in Workspace)".
+    // User tab: both rows carry a User override -> counted (the stripped
+    // workspace entry adds nothing), and serve.maxSessions is resettable there.
+    // Neither may report the stripped workspace entry as "(Also modified in Workspace)".
     clickUserTab(container);
-    expect(filterButton?.textContent).toContain('1');
+    expect(filterButton?.textContent).toContain('Modified only2');
     expect(container.querySelector('section')?.textContent).not.toContain(
       '(Also modified in Workspace)',
     );
@@ -746,20 +793,12 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
 
     // Start both resets concurrently: both rows must stay busy simultaneously.
     act(() => alphaReset!.click());
-    expect(
-      container.querySelector('[data-reset-setting="general.alpha"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-reset-setting="general.beta"]'),
-    ).not.toBeNull();
+    expect(resetBusy(container, 'general.alpha')).toBe(true);
+    expect(resetBusy(container, 'general.beta')).toBe(false);
 
     act(() => betaReset!.click());
-    expect(
-      container.querySelector('[data-reset-setting="general.alpha"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-reset-setting="general.beta"]'),
-    ).toBeNull();
+    expect(resetBusy(container, 'general.alpha')).toBe(true);
+    expect(resetBusy(container, 'general.beta')).toBe(true);
     expect(unsetValue).toHaveBeenCalledTimes(2);
 
     // Settling alpha must leave beta busy (not clear beta's spinner).
@@ -773,12 +812,8 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(
-      container.querySelector('[data-reset-setting="general.alpha"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-reset-setting="general.beta"]'),
-    ).toBeNull();
+    expect(resetBusy(container, 'general.alpha')).toBe(false);
+    expect(resetBusy(container, 'general.beta')).toBe(true);
 
     await act(async () => {
       resolveSecond({
@@ -790,9 +825,7 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(
-      container.querySelector('[data-reset-setting="general.beta"]'),
-    ).not.toBeNull();
+    expect(resetBusy(container, 'general.beta')).toBe(false);
   });
 
   it('suppresses a duplicate reset for the same key while its request is in flight', async () => {
@@ -836,18 +869,14 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       '[data-reset-setting="general.cleanupPeriodDays"]',
     );
     expect(reset).not.toBeNull();
-    // Two activations in the same batch reach the handler before React swaps
-    // the control for a spinner, so only the in-flight key guard can dedupe them.
+    // Two activations in the same batch reach the handler before React can
+    // disable the control, so only the in-flight key guard can dedupe them.
     act(() => {
       reset!.click();
       reset!.click();
     });
     expect(unsetValue).toHaveBeenCalledTimes(1);
-    expect(
-      container.querySelector(
-        '[data-reset-setting="general.cleanupPeriodDays"]',
-      ),
-    ).toBeNull();
+    expect(resetBusy(container, 'general.cleanupPeriodDays')).toBe(true);
 
     await act(async () => {
       resolveReset({
@@ -860,11 +889,7 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       await Promise.resolve();
     });
     expect(unsetValue).toHaveBeenCalledTimes(1);
-    expect(
-      container.querySelector(
-        '[data-reset-setting="general.cleanupPeriodDays"]',
-      ),
-    ).not.toBeNull();
+    expect(resetBusy(container, 'general.cleanupPeriodDays')).toBe(false);
   });
 
   it('counts only rows visible in the active scope in the category nav badge', () => {
@@ -921,5 +946,175 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     expect(
       container.querySelectorAll('section [data-slot="field"]').length,
     ).toBe(1);
+  });
+
+  it('searches workspace Codex diagnostics and hides the action on the User tab', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: () => Promise.resolve(JSON.stringify({ active: false })),
+      }),
+    );
+    try {
+      const container = renderPanel(
+        makeState(multiCategorySettings(), vi.fn()),
+        {
+          initialCategory: 'Daemon',
+          codexDiagnostics: (
+            <div data-testid="codex-diagnostics">Codex diagnostics fixture</div>
+          ),
+        },
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const card = () =>
+        container.querySelector('[data-testid="codex-diagnostics"]');
+      const slot = () =>
+        container.querySelector('[data-codex-diagnostics-slot]');
+      const cardVisible = () => {
+        const element = slot();
+        return !!element && !!card() && !element.classList.contains('hidden');
+      };
+      const section = container.querySelector('section');
+      expect(cardVisible()).toBe(true);
+
+      setSearchValue(container, 'Codex CLI');
+      expect(section?.querySelector('[role="status"]')?.textContent).toBe(
+        '1 matching setting',
+      );
+      expect(cardVisible()).toBe(true);
+
+      setSearchValue(container, 'Test connection');
+      expect(cardVisible()).toBe(true);
+
+      setSearchValue(container, 'zzzz');
+      expect(card()).not.toBeNull();
+      expect(cardVisible()).toBe(false);
+      expect(section?.textContent).toContain('No settings match');
+
+      setSearchValue(container, '');
+      clickUserTab(container);
+      expect(slot()).toBeNull();
+      expect(card()).toBeNull();
+      setSearchValue(container, 'Codex CLI');
+      expect(card()).toBeNull();
+      expect(section?.querySelector('[role="status"]')?.textContent).toBe(
+        '0 matching settings',
+      );
+      expect(section?.textContent).toContain('No settings match');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps a running Codex diagnostics probe mounted when search clears', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: () => Promise.resolve(JSON.stringify({ active: false })),
+      }),
+    );
+    try {
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      let mounts = 0;
+      function StatefulProbe() {
+        const [status, setStatus] = useState<'idle' | 'busy' | 'done'>('idle');
+        useEffect(() => {
+          mounts += 1;
+        }, []);
+        return (
+          <div>
+            <span data-testid="codex-probe-state">{status}</span>
+            <button
+              type="button"
+              disabled={status === 'busy'}
+              onClick={() => {
+                setStatus('busy');
+                void pending.then(() => setStatus('done'));
+              }}
+            >
+              Test connection
+            </button>
+          </div>
+        );
+      }
+      const container = renderPanel(
+        makeState(multiCategorySettings(), vi.fn()),
+        {
+          initialCategory: 'Daemon',
+          codexDiagnostics: <StatefulProbe />,
+        },
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      setSearchValue(container, 'Codex CLI');
+      const probeButton = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('button'),
+        ).find((el) => el.textContent === 'Test connection')!;
+      const probeState = () =>
+        container.querySelector('[data-testid="codex-probe-state"]')
+          ?.textContent;
+      const probeVisible = () => {
+        const slot = container.querySelector('[data-codex-diagnostics-slot]');
+        return !!slot && !slot.classList.contains('hidden');
+      };
+      const toggleModifiedOnly = () => {
+        const toggle = container.querySelector<HTMLButtonElement>(
+          '[data-filter-modified-only]',
+        );
+        expect(toggle).not.toBeNull();
+        act(() => toggle!.click());
+      };
+
+      expect(probeState()).toBe('idle');
+      expect(probeVisible()).toBe(true);
+      act(() => probeButton().click());
+      expect(probeState()).toBe('busy');
+      expect(probeButton().disabled).toBe(true);
+
+      setSearchValue(container, 'zzzz');
+      expect(probeVisible()).toBe(false);
+      expect(probeState()).toBe('busy');
+      expect(probeButton().disabled).toBe(true);
+      expect(mounts).toBe(1);
+
+      setSearchValue(container, 'Codex CLI');
+      expect(probeVisible()).toBe(true);
+      expect(probeState()).toBe('busy');
+      setSearchValue(container, '');
+      expect(probeVisible()).toBe(true);
+      expect(probeState()).toBe('busy');
+      toggleModifiedOnly();
+      expect(probeVisible()).toBe(false);
+      expect(probeState()).toBe('busy');
+      expect(mounts).toBe(1);
+      toggleModifiedOnly();
+      expect(probeVisible()).toBe(true);
+      expect(probeState()).toBe('busy');
+      expect(mounts).toBe(1);
+
+      await act(async () => {
+        finish();
+        await pending;
+        await Promise.resolve();
+      });
+      expect(probeState()).toBe('done');
+      expect(probeButton().disabled).toBe(false);
+      expect(mounts).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

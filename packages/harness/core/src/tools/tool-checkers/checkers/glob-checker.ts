@@ -13,7 +13,10 @@
  * keeps its own entry so every checker is a standalone file.
  */
 
-import { checkReadToolInput, logCheckedPaths } from '../file-check-flow.js';
+import {
+  checkReadToolInputAsync,
+  logCheckedPathsAsync,
+} from '../file-check-flow.js';
 import type { HostToolChecker } from '../rule-precedence.js';
 import { stringField } from '../content-checkers.js';
 import { GLOB_TOOL_NAME } from '../../tool-names.js';
@@ -32,11 +35,14 @@ export function createGlobToolChecker(
   internalPaths: InternalPathDeps = qwenInternalPathDeps,
 ): HostToolChecker {
   return {
-    check: (input, context) => {
+    check: async (input, context) => {
       const ctx = {
         ...context,
         internalPaths:
-          context.internalPaths ?? internalPaths.resolve({ cwd: context.cwd }),
+          context.internalPaths ??
+          (internalPaths.resolveAsync
+            ? await internalPaths.resolveAsync({ cwd: context.cwd })
+            : internalPaths.resolve({ cwd: context.cwd })),
       };
       // Glob patterns can name filesystem locations. Grep patterns are content
       // regular expressions, so this check belongs only to Glob.
@@ -63,7 +69,7 @@ export function createGlobToolChecker(
           stringField(input, 'pattern'),
         ),
       };
-      logCheckedPaths(
+      const resolved = await logCheckedPathsAsync(
         GLOB_TOOL_NAME,
         input,
         ctx,
@@ -71,7 +77,7 @@ export function createGlobToolChecker(
         'path',
         resolvedInput.path,
       );
-      return checkReadToolInput(resolvedInput, ctx);
+      return checkReadToolInputAsync(resolvedInput, ctx, resolved);
     },
   };
 }

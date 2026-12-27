@@ -22,6 +22,7 @@ import javax.sql.DataSource;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.util.List;
 import java.util.UUID;
@@ -45,14 +46,15 @@ class WorkspaceCreationStoreTest {
     protected JdbcManagedWorkspaceRegistry registry;
 
     protected DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:create-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:create-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() throws Exception {
         source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         properties = new ManagedAgentProperties();
         properties.getRuntimeBroker().setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());
@@ -424,6 +426,74 @@ class WorkspaceCreationStoreTest {
                         .selection(new WorkspaceSelection(created.workspaceId(), created.defaultCwdRelative()))
                         .build()));
         assertThat(admitted.sessionId()).isNotBlank();
+    }
+
+    @Test
+    void importsPlainDirectoryBesidePrivateStateWithoutRegisteringItsParent() throws Exception {
+        properties.getRuntimeBroker().setLocalDirectoryImportEnabled(true);
+        Path project = Files.createDirectory(temp.resolve("Work")).toRealPath();
+        var created = importProject(project, "work");
+        String storage = storage(created.workspaceId());
+        assertThat(created.defaultCwdRelative()).isEqualTo(".");
+        assertThat(new WorkspaceCreationRoots(jdbc, properties).resolve("tenant", storage, false)).isEqualTo(project);
+        guard.verify(new ContextBinding("tenant", created.workspaceId(), 1, storage, ".", "config", 1));
+        assertThat(importProject(project, "work")).isEqualTo(created);
+        assertThatThrownBy(() -> importProject(project.getParent(), "parent"))
+                .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+        for (boolean gitFile : List.of(false, true)) {
+            Path worktree = Files.createDirectory(temp.resolve("git-worktree-" + gitFile)).toRealPath();
+            if (gitFile) {
+                Files.writeString(worktree.resolve(".git"), "gitdir: /elsewhere\n");
+            } else {
+                Files.createDirectory(worktree.resolve(".git"));
+            }
+            assertThatThrownBy(() -> importProject(worktree, "worktree-" + gitFile))
+                    .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+            Path child = Files.createDirectory(worktree.resolve("sub")).toRealPath();
+            assertThatThrownBy(() -> importProject(child, "worktree-child-" + gitFile))
+                    .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+        }
+    }
+
+    @Test
+    void importsWritableProjectBesidePrivateStateInsideReadOnlyParent() throws Exception {
+        properties.getRuntimeBroker().setLocalDirectoryImportEnabled(true);
+        Path parent = Files.createDirectory(temp.resolve("parent")).toRealPath();
+        Path project = Files.createDirectory(parent.resolve("Work")).toRealPath();
+        Path second = Files.createDirectory(parent.resolve("Work2")).toRealPath();
+        Path readOnlyProject = Files.createDirectory(parent.resolve("ReadOnlyWork")).toRealPath();
+        Path privateRuntime = Files.createDirectory(parent.resolve("runtime"));
+        Path privateCreated = Files.createDirectory(parent.resolve("created"));
+        properties.getRuntimeBroker().setStateDirectory(privateRuntime.toString());
+        properties.getRuntimeBroker().setWorkspaceCreationRoot(privateCreated.toString());
+        Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(parent));
+            var created = importProject(project, "work");
+            assertThat(created.defaultCwdRelative()).isEqualTo(".");
+            assertThat(new WorkspaceCreationRoots(jdbc, properties)
+                    .resolve("tenant", storage(created.workspaceId()), false)).isEqualTo(project);
+
+            Path otherState = Files.createDirectory(temp.resolve("other-state")).toRealPath();
+            Path otherCreated = Files.createDirectory(temp.resolve("other-created")).toRealPath();
+            properties.getRuntimeBroker().setStateDirectory(otherState.toString());
+            properties.getRuntimeBroker().setWorkspaceCreationRoot(otherCreated.toString());
+            assertThatThrownBy(() -> importProject(second, "public-parent"))
+                    .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+
+            properties.getRuntimeBroker().setStateDirectory(privateRuntime.toString());
+            properties.getRuntimeBroker().setWorkspaceCreationRoot(privateCreated.toString());
+            Files.setPosixFilePermissions(readOnlyProject, PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(readOnlyProject));
+                assertThatThrownBy(() -> importProject(readOnlyProject, "readonly-project"))
+                        .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+            } finally {
+                Files.setPosixFilePermissions(readOnlyProject, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+        } finally {
+            Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
     }
 
     @Test

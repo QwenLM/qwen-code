@@ -100,14 +100,14 @@ vi.mock('@opentui/react', async () => {
 vi.mock('@opentui/react/jsx-runtime', () => mocks.buildJsxRuntime());
 vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
 
-import {
-  ToolConfirmationOutcome,
-  type Config,
-  type ToolCallConfirmationDetails,
-  type ToolConfirmationPayload,
-  type ToolExecuteConfirmationDetails,
-  type ToolPlanConfirmationDetails,
+import type {
+  Config,
+  ToolCallConfirmationDetails,
+  ToolConfirmationPayload,
+  ToolExecuteConfirmationDetails,
+  ToolPlanConfirmationDetails,
 } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   buildConfirmationPrompt,
   OpenTuiProjectHooksApprovalDialog,

@@ -74,6 +74,12 @@ export const enStatus = {
   'status.transcript.view': 'Press {shortcut} to view detailed transcript',
   'status.transcript.showing':
     'Showing detailed transcript · {shortcut} to return',
+  'status.transcript.showAll': '{shortcut} to show all',
+  'status.transcript.collapse': '{shortcut} to collapse',
+  'status.transcript.truncated':
+    'Showing latest {visible} of {total} items · {shortcut} to show all',
+  'status.transcript.preCompressionHidden':
+    'Earlier messages before compaction hidden ({count}) · Press {shortcut} to view full transcript',
   'status.exitWarning': 'Press {shortcut} again to exit',
   'status.permission.mode.default': 'Default',
   'status.permission.mode.acceptEdits': 'Accept Edits',

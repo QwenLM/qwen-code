@@ -21,11 +21,8 @@ import { act, useReducer, useRef } from 'react';
 import { render } from 'ink-testing-library';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
-import {
-  ExtensionUpdateState,
-  type Config,
-  type Extension,
-} from '@qwen-code/qwen-code-core';
+import type { Config, Extension } from '@qwen-code/qwen-code-core';
+import { ExtensionUpdateState } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import { KeypressProvider } from '../../../contexts/KeypressContext.js';
 import {
   extensionUpdatesReducer,
@@ -33,6 +30,12 @@ import {
 } from '../../../state/extensions.js';
 import type { StatusMessage } from '../ExtensionsManagerDialog.js';
 import { ExtensionActionsView } from './ExtensionActionsView.js';
+
+const mockCheckForExtensionUpdate = vi.hoisted(() => vi.fn());
+
+vi.mock('@qwen-code/qwen-code-core/extension/github.js', () => ({
+  checkForExtensionUpdate: mockCheckForExtensionUpdate,
+}));
 
 const ARROW_DOWN = '\u001B[B';
 const ARROW_UP = '\u001B[A';
@@ -57,6 +60,7 @@ function createManager() {
   return {
     isFavorite: vi.fn(() => false),
     getExtensionScope: vi.fn(() => 'user' as const),
+    getExtensionsForUpdate: vi.fn((): Extension[] => []),
     updateExtension: vi.fn(),
     disableExtension: vi.fn(async () => ({ warnings: [] })),
   };
@@ -474,4 +478,64 @@ describe('ExtensionActionsView update flow', () => {
       await waitFor(() => expect(lastFrame()).not.toContain('Update Now'));
     },
   );
+
+  // A workspace running a versioned slot shadows the global primary, and the
+  // primary is the only copy that can be updated in place. Both actions must
+  // target it, or the user is told the extension "does not support update
+  // checks" for an update that is in fact available.
+  describe('shadowed global primary', () => {
+    const primary = { ...extension, id: 'primary-id' };
+
+    function managerWithPrimary() {
+      const manager = createManager();
+      manager.getExtensionsForUpdate.mockReturnValue([primary]);
+      return manager;
+    }
+
+    it('checks the primary rather than the slot on display', async () => {
+      const manager = managerWithPrimary();
+      mockCheckForExtensionUpdate.mockResolvedValue(
+        ExtensionUpdateState.UPDATE_AVAILABLE,
+      );
+      const statuses: Array<StatusMessage | null> = [];
+      const { lastFrame, stdin } = renderDetail(manager, (status) =>
+        statuses.push(status),
+      );
+
+      await waitFor(() => expect(lastFrame()).toContain('Mark for Update'));
+      for (let i = 0; i < 3; i++) stdin.write(ARROW_DOWN);
+      stdin.write('\r');
+
+      await waitFor(() =>
+        expect(mockCheckForExtensionUpdate).toHaveBeenCalledWith(
+          primary,
+          manager,
+        ),
+      );
+      await waitFor(() =>
+        expect(statuses).toContainEqual({
+          type: 'info',
+          text: 'Update available for "demo".',
+        }),
+      );
+    });
+
+    it('updates the primary rather than the slot on display', async () => {
+      const manager = managerWithPrimary();
+      manager.updateExtension.mockResolvedValue({ warnings: [] });
+      const { lastFrame, stdin } = renderDetail(manager);
+
+      await selectUpdateNow(stdin, lastFrame);
+
+      await waitFor(() =>
+        expect(manager.updateExtension).toHaveBeenCalledWith(
+          primary,
+          ExtensionUpdateState.UPDATE_AVAILABLE,
+          expect.any(Function),
+          true,
+          expect.any(AbortSignal),
+        ),
+      );
+    });
+  });
 });

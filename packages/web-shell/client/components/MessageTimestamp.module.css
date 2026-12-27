@@ -55,7 +55,10 @@
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 1px 4px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   white-space: nowrap;
   pointer-events: none;
@@ -92,7 +95,10 @@
   background: var(--background);
   border-radius: 4px;
   padding: 1px 4px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   white-space: nowrap;
   pointer-events: none;
@@ -104,7 +110,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-top: -22px;
+  margin-top: calc(-22px * var(--web-shell-font-scale, 1));
   margin-inline-end: 4px;
   z-index: 5;
   opacity: 0;

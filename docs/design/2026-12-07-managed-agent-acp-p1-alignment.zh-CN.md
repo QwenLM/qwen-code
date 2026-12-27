@@ -30,7 +30,7 @@ P0 阶段已补齐 Managed Agent Server `/acp` 的核心标准方法、多模态
    - 经由控制流路由，接受 `{ requestId, sessionId?, outcome, answers? }`（同时支持权限审批与结构化提问 Action）；`sessionId` 优先取 `params.sessionId` 或请求头，缺失时遍历当前连接处于 `TRACKING` 状态的绑定查找归属会话，复用与标准 `session/request_permission` 应答相同的决策校验与 CAS 去重逻辑。
    - 成功返回 `{}`，失败返回兼容 Daemon 的 `data.httpStatus`（`400` 参数/选项非法、`403` 会话未绑定到当前连接、`404` Action 不存在或已结束、`409` 重复/已处理）。
 4. **`usage_update` 投影**：
-   - 在 `turn.completed` 时尽力查询 `ManagedSessionDiagnosticsService.context(...)`；当存在与当前结束 Turn 匹配且未过期的上下文用量（`inputTokens >= 0` 且 `contextWindowSize > 0`）时，在 `seq * 100 + 0` 发出 `{ sessionUpdate: "usage_update", used, size }`，紧随其后在 `seq * 100 + 1` 发出 Prompt 终态回复；不可用时保持终态回复在 `seq * 100 + 0`。
+   - 在 `turn.completed` 时尽力查询 `ManagedSessionDiagnosticsService.context(...)`；当存在与当前结束 Turn 匹配且未过期的上下文用量（`inputTokens >= 0` 且 `contextWindowSize > 0`）时，在 `seq * 100 + 0` 发出 `{ sessionUpdate: "usage_update", used, size }`，其后在 `seq * 100 + 2` 发出 Prompt 终态回复；不可用时省略该帧，终态回复的槽位不变（`seq * 100 + 1` 见[单轮用量](2026-12-24-managed-turn-usage-and-duration.zh-CN.md)）。
 5. **多路复用 `/acp` WebSocket 升级（`ws://.../acp`）**：
    - 在 `/acp` 注册 Spring WebSocket 处理器，与 HTTP/SSE 共存（`@GetMapping(value = "/acp", produces = MediaType.TEXT_EVENT_STREAM_VALUE, headers = "!Sec-WebSocket-Key")`），复用既有 `TenantContextFilter` 与 `SignatureAuthFilter` 鉴权。
    - 要求首帧必须为 `initialize`（30 秒超时，握手阶段受 128 全局 / 32 单租户的 pre-initialize 额度约束），复用 SQL 控制流与会话流泵将控制回复、会话事件及审批请求串行推送到同一 WebSocket 连接，并通过协议层 `Ping` 保活及时探测断连对端；拒绝二进制帧（关闭码 `1003`）；断连时关闭 SQL 连接并停止全部本地泵。

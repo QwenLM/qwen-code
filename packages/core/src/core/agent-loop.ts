@@ -11,7 +11,6 @@ import { goalToolResultProvenance } from '../goals/goal-tool-result-provenance.j
 import { findPlanModeEntryBatchBoundaryIndex } from './plan-mode-entry-policy.js';
 import { finalizeToolResponses } from '../tools/tool-response-finalizer.js';
 import type { ToolResultDisplay } from '../tools/tools.js';
-import { SendMessageType } from './client.js';
 import type { LlmClient, SendMessageOptions } from './client.js';
 import {
   CoreToolScheduler,
@@ -297,15 +296,6 @@ export interface AgentLoopOptions {
   /** Let an active tool batch finish normally even past the cancellation cap. */
   waitForCancelledToolBatch?: boolean;
   /**
-   * Run the loop on the event-bus implementation instead of the procedural
-   * one. Opt-in; the two are behaviorally equivalent, except that a run
-   * whose signal aborted ends as `cancelled` once it has not settled within
-   * a cap, except when the host requires tool settlement.
-   * After a run ends at the cap the host hears nothing further. See
-   * docs/design/2026-11-11-event-bus-agent-loop.md.
-   */
-  useEventBus?: boolean;
-  /**
    * Opt-in/opt-out override for speculative streaming tool dispatch on the
    * event-bus kernel (`experimental.streamingToolDispatch`).
    * - `false` forces the normal end-of-stream batch path (e.g. finite headless
@@ -330,60 +320,16 @@ export interface AgentLoopOptions {
  * The agent loop: send a request, stream the reply, run the requested tools
  * as one batch, send their results back, and repeat until the model stops
  * calling tools. The Stop hook, steering and next-speaker continuations run
- * inside `LlmClient.sendMessageStream`.
+ * inside `LlmClient.sendMessageStream`. The loop runs on the event-bus
+ * kernel: a run whose signal aborted ends as `cancelled` once it has not
+ * settled within a cap, unless the host requires tool settlement, and the
+ * host hears nothing further after that. See
+ * docs/design/2026-11-11-event-bus-agent-loop.md.
  */
 export async function runAgentLoop(
   options: AgentLoopOptions,
 ): Promise<AgentLoopResult> {
-  if (options.useEventBus) {
-    return runAgentLoopOnBus(options);
-  }
-  const { client, config, signal, host = {} } = options;
-  const duplicates = options.duplicates ?? defaultDuplicates(client);
-  const executor =
-    options.executor ??
-    createSchedulerExecutor(config, options.scheduler, options.runtimeView);
-  let round = options.first;
-  for (let index = 0; ; index++) {
-    const rounds = index + 1;
-    host.onRoundStart?.(index, round.promptId);
-    const {
-      turn,
-      calls,
-      stop: modelStop,
-    } = await runModelRound(client, round, signal, host);
-    const hostStop = await host.onRoundEnd?.(index, {
-      calls,
-      ...(modelStop ? { stop: modelStop } : {}),
-    });
-    const stop = modelStop ?? hostStop;
-    if (stop) return { reason: stop, rounds, turn };
-    if (calls.length === 0) return { reason: 'completed', rounds, turn };
-
-    const batch = await runToolBatch(
-      calls,
-      batchOptions(options, duplicates, executor),
-    );
-    const { parts, responses, hookStopReason } = batch;
-    if (batch.stop) {
-      return {
-        reason: batch.stop,
-        rounds,
-        turn,
-        parts,
-        responses,
-        ...(hookStopReason !== undefined ? { hookStopReason } : {}),
-      };
-    }
-    if (options.maxRounds !== undefined && rounds >= options.maxRounds) {
-      return { reason: 'next_round', rounds, turn, parts, responses };
-    }
-    round = host.nextRound?.(rounds, parts, responses) ?? {
-      parts,
-      promptId: round.promptId,
-      options: { type: SendMessageType.ToolResult },
-    };
-  }
+  return runAgentLoopOnBus(options);
 }
 
 /** Provider replay bookkeeping seeded from the session's history. */
@@ -458,11 +404,10 @@ export async function runModelRound(
   stop?: AgentLoopStopReason;
   attempt?: number;
 }> {
-  // Execution marker: with QWEN_DEBUG_LOG_FILE on, this line proves a round
-  // ran on the shared agent loop rather than a surface's legacy loop. The
-  // wording is deliberately distinct from the TUI surfaces' own "model round
-  // on the shared agent loop" marker so the TUI parity's count of that marker
-  // is not doubled by this one.
+  // Execution marker: with QWEN_DEBUG_LOG_FILE on, the integration suites
+  // count the rounds by this line. The wording is deliberately distinct from
+  // the TUI surfaces' own "model round on the shared agent loop" marker so the
+  // TUI parity's count of that marker is not doubled by this one.
   debugLogger.debug('runModelRound on the shared agent loop');
   const calls: ToolCallRequestInfo[] = [];
   let stop: AgentLoopStopReason | undefined;
@@ -600,8 +545,8 @@ export interface ToolBatchResult {
 
 /**
  * One tool batch of the loop: duplicates, selection, one executor run, the
- * results in request order, finalized and recorded. A surface that still
- * runs its own model loop calls it directly.
+ * results in request order, finalized and recorded. The kernel's Tool
+ * handler runs it for each batch the model asks for.
  */
 export async function runToolBatch(
   calls: ToolCallRequestInfo[],
@@ -915,7 +860,10 @@ function skippedResponse(
   };
 }
 
-/** One `CoreToolScheduler` for the whole batch. */
+/**
+ * One `CoreToolScheduler` for the whole batch. Validation retry counts carry
+ * over from batch to batch, as a long-lived scheduler keeps them.
+ */
 export function createSchedulerExecutor(
   config: Config,
   options: Partial<SchedulerOptions> &
@@ -926,6 +874,7 @@ export function createSchedulerExecutor(
     getPendingToolSettlement,
     onToolResultFullTurnModel,
     onManagedRuntimeOutcomeUnknown,
+    validationRetryCounts = new Map<string, number>(),
     ...schedulerOptions
   } = options;
   return {
@@ -944,6 +893,7 @@ export function createSchedulerExecutor(
           onEditorClose: () => {},
           ...schedulerOptions,
           config,
+          validationRetryCounts,
           ...(onManagedRuntimeOutcomeUnknown && {
             onManagedRuntimeOutcomeUnknown: (error, callId) => {
               managedBatchFailed = true;

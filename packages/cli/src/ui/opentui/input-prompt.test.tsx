@@ -33,8 +33,11 @@ import { tmpdir } from 'node:os';
 import { execFile, execFileSync } from 'child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ApprovalMode, Storage, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { t } from '../../i18n/index.js';
+import { catalogDeferred } from '../../test-utils/opentui-catalog.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   logoutCommand,
@@ -122,7 +125,8 @@ const mocks = vi.hoisted(() => {
           options: { beforeLaunch: () => void; preferredEditor?: string },
         ) => string
       >(),
-    readClipboardText: vi.fn<() => Promise<string | null>>(),
+    readClipboardText:
+      vi.fn<typeof import('../utils/clipboardUtils.js').readClipboardText>(),
     clipboardHasImage:
       vi.fn<(onUnavailable?: () => void) => Promise<boolean>>(),
     saveClipboardImage: vi.fn<() => Promise<string | null>>(),
@@ -462,7 +466,7 @@ vi.mock('./live-session.js', () => ({
   },
 }));
 vi.mock('../utils/clipboardUtils.js', () => ({
-  readClipboardText: () => mocks.state.readClipboardText(),
+  readClipboardText: mocks.state.readClipboardText,
   clipboardHasImage: (onUnavailable?: () => void) =>
     mocks.state.clipboardHasImage(onUnavailable),
   saveClipboardImage: () => mocks.state.saveClipboardImage(),
@@ -3501,7 +3505,7 @@ describe('composer admission and attachment ownership', () => {
       ['/tmp/claimed.png'],
       expect.objectContaining({
         displayText: 'workflow recalled',
-        submittedPrompt: 'workflow recalled',
+        submittedPrompt: undefined,
         humanInput: undefined,
         hasUnknownInput: true,
       }),
@@ -3548,6 +3552,7 @@ describe('composer admission and attachment ownership', () => {
       expect.objectContaining({
         hasUnknownInput: true,
         humanInput: undefined,
+        submittedPrompt: undefined,
         restoredDraft: expect.objectContaining({
           modelText: 'unknown recalled\n\nknown successor',
           displayText: 'unknown recalled\n\nknown successor',
@@ -3933,7 +3938,7 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
         'expanded value',
         undefined,
         {
-          submittedPrompt: hasItem ? 'expanded value' : '@owned.txt',
+          submittedPrompt: hasItem ? undefined : '@owned.txt',
           deferUntilIdle: false,
           displayText: 'expanded value',
           humanInput: undefined,
@@ -4011,7 +4016,7 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
         await pressKey('return');
       }
       expect(onSubmit).toHaveBeenCalledExactlyOnceWith('identical', undefined, {
-        submittedPrompt: 'identical',
+        submittedPrompt: undefined,
         deferUntilIdle: false,
         displayText: 'identical',
         humanInput: undefined,
@@ -4170,7 +4175,7 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
     expect(onSubmit).not.toHaveBeenCalled();
     await pressKey('return');
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith('OLDER', undefined, {
-      submittedPrompt: 'OLDER',
+      submittedPrompt: undefined,
       deferUntilIdle: false,
       displayText: 'OLDER',
       humanInput: undefined,
@@ -4394,7 +4399,7 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
       expect(onSubmit).not.toHaveBeenCalled();
       await pressKey('return');
       expect(onSubmit).toHaveBeenCalledExactlyOnceWith(displayText, undefined, {
-        submittedPrompt: recalled === null ? '@owned.txt' : displayText,
+        submittedPrompt: recalled === null ? '@owned.txt' : undefined,
         deferUntilIdle: false,
         displayText,
         humanInput: recalled === null ? { text: displayText } : undefined,
@@ -4854,7 +4859,7 @@ describe('Vim composer ownership', () => {
         expect(clipboard).toHaveBeenCalled();
         await pressKey('return');
         expect(onSubmit).toHaveBeenCalledExactlyOnceWith(text, undefined, {
-          submittedPrompt: pasted ? text : '@owned.txt',
+          submittedPrompt: pasted ? undefined : '@owned.txt',
           deferUntilIdle: false,
           displayText: text,
           humanInput: pasted ? undefined : { text: 'typed' },
@@ -5377,6 +5382,34 @@ describe('clipboard model framing and raw source through the actual composer', (
           displayText: body,
         }),
       );
+    },
+  );
+
+  it.each(['active', 'unmounted'] as const)(
+    'handles a delayed oversized clipboard warning when the prompt is %s',
+    async (state) => {
+      const onNotice = vi.fn();
+      const warning = 'Clipboard text is too large';
+      const read = catalogDeferred<void>();
+      const { clipboardHasImage, readClipboardText } = mocks.state;
+      clipboardHasImage.mockResolvedValueOnce(false);
+      readClipboardText.mockImplementationOnce(async (onTooLarge) => {
+        await read.promise;
+        onTooLarge?.(warning);
+        return null;
+      });
+
+      const { unmount } = renderPrompt({ onNotice });
+      await pressKey('v', true);
+      await waitFor(() => expect(readClipboardText).toHaveBeenCalledOnce());
+      if (state === 'unmounted') unmount();
+      await act(async () => read.resolve());
+
+      if (state === 'active') {
+        expect(onNotice).toHaveBeenCalledExactlyOnceWith(warning);
+      } else {
+        expect(onNotice).not.toHaveBeenCalled();
+      }
     },
   );
 

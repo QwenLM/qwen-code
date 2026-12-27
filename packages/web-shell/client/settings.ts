@@ -1,5 +1,6 @@
 /** Stable presentation aliases; schema paths are private implementation details. */
 export const OUTPUT_LANGUAGE_SETTING_KEY = 'general.outputLanguage';
+export const PR_WATCH_ACTIONS_SETTING_KEY = 'serve.sessionPrWatch.actions';
 
 const SETTING_KEYS = {
   'setting:auto-update': 'general.enableAutoUpdate',
@@ -22,6 +23,12 @@ const SETTING_KEYS = {
   'setting:review-approach-rounds': 'review.approachRounds',
   'setting:timestamps': 'output.showTimestamps',
   'setting:theme': 'ui.theme',
+  'setting:brand-name': 'ui.brand.name',
+  'setting:brand-logo-path': 'ui.brand.logoPath',
+  'setting:hide-tips': 'ui.hideTips',
+  'setting:allowed-approval-modes': 'ui.allowedApprovalModes',
+  'setting:reasoning-effort': 'model.reasoningEffort',
+  'setting:worktree-default-for-new-sessions': 'worktree.defaultForNewSessions',
   'setting:workflow-keyword-trigger': 'ui.disableWorkflowKeywordTrigger',
   'setting:status-in-title': 'ui.showStatusInTitle',
   'setting:response-speed': 'ui.showResponseTokensPerSecond',
@@ -32,8 +39,16 @@ const SETTING_KEYS = {
   'setting:sidebar-pr-watches': 'ui.sidebar.showPrWatches',
   'setting:sidebar-goals': 'ui.sidebar.showGoals',
   'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
+  'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
+  'setting:model-health': 'ui.showModelHealth',
+  'setting:model-channels': 'ui.showModelChannels',
   'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
+  'setting:new-session-model': 'serve.newSessionModel',
+  'setting:sub-session-model': 'serve.subSessionModel',
+  'setting:new-session-effort': 'serve.newSessionEffort',
+  'setting:sub-session-effort': 'serve.subSessionEffort',
   'setting:fast-model': 'fastModel',
+  'setting:compaction-model': 'compactionModel',
   'setting:advisor-model': 'advisorModel',
   'setting:advisor-session-call-limit': 'advisorMaxUses',
   'setting:vision-model': 'visionModel',
@@ -42,6 +57,7 @@ const SETTING_KEYS = {
   'setting:respect-git-ignore': 'context.fileFiltering.respectGitIgnore',
   'setting:respect-qwen-ignore': 'context.fileFiltering.respectQwenIgnore',
   'setting:fuzzy-file-search': 'context.fileFiltering.enableFuzzySearch',
+  'setting:auto-compact-threshold': 'context.autoCompactThreshold',
   'setting:code-mode-only': 'tools.mode',
   'setting:web-search': 'tools.webSearch.enabled',
   'setting:web-search-model': 'tools.webSearch.model',
@@ -59,11 +75,14 @@ const SETTING_KEYS = {
   'setting:workflow-name-only': 'tools.workflowNameOnly',
   'setting:permission-strategy': 'policy.permissionStrategy',
   'setting:max-sessions': 'serve.maxSessions',
+  'setting:pr-watch-actions': 'serve.sessionPrWatch.actions',
   'setting:model-proposed-goals': 'goals.modelProposed',
   'setting:arena-artifacts': 'agents.arena.preserveArtifacts',
   'setting:worktree-root': 'worktree.root',
   'setting:worktree-retention': 'worktree.maxRetained',
+  'setting:worktree-clean-archived': 'worktree.cleanArchived',
   'setting:session-workflow': 'experimental.sessionWorkflow',
+  'setting:goal-stages': 'experimental.goalStages',
   'setting:generated-ui': 'experimental.generatedUi',
   'setting:scheduled-tasks': 'experimental.cron',
   'setting:session-writer-lease': 'experimental.sessionWriterLease',
@@ -73,19 +92,35 @@ const SETTING_KEYS = {
   'setting:artifacts': 'experimental.artifact',
   'setting:tool-use-summaries': 'experimental.emitToolUseSummaries',
   'setting:mods': 'experimental.mods',
-  'setting:unified-agent-loop': 'experimental.unifiedAgentLoop',
-  'setting:event-bus-agent-loop': 'experimental.eventBusAgentLoop',
   'setting:streaming-tool-dispatch': 'experimental.streamingToolDispatch',
   'setting:model-availability-tracking':
     'experimental.modelAvailabilityTracking',
   'setting:voice-model': 'voiceModel',
+  'setting:dictation-enabled': 'general.voice.enabled',
+  'setting:dictation-mode': 'general.voice.mode',
+  'setting:dictation-language': 'general.voice.language',
   'setting:image-model': 'imageModel',
+  'setting:video-model': 'videoModel',
 } as const;
+
+export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
+
+export const DICTATION_SETTINGS: ReadonlySet<string> = new Set([
+  SETTING_KEYS['setting:dictation-enabled'],
+  SETTING_KEYS['setting:dictation-mode'],
+  SETTING_KEYS['setting:dictation-language'],
+]);
 
 const BUILTIN_IDS = [
   'builtin:chat-width',
+  'builtin:chat-noise-mode',
+  'builtin:font-size',
+  'builtin:appearance',
+  'builtin:care-mode',
   'builtin:arrow-key-history',
   'builtin:browser-notifications',
+  'builtin:read-aloud',
+  'builtin:markdown-selection-actions',
   'builtin:live-setup',
   'builtin:local-control',
   'builtin:connections',

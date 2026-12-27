@@ -22,7 +22,11 @@ import {
 import { ManagedSessionWorktrees } from './ManagedSessionWorktrees';
 import { ManagedWorktreePopover } from './ManagedWorktreePopover';
 import { ChatEditor } from '../ChatEditor';
-import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
+import type { WebShellModelRouteHealth } from '../model-health';
+import type {
+  WorkspaceSelectorMenuItem,
+  WorkspaceSelectorOption,
+} from '../WorkspaceSelector';
 import { HostLabel } from '../workspaces/HostLabel';
 import { WelcomeHeader, type WelcomeHeaderProps } from '../WelcomeHeader';
 import {
@@ -59,7 +63,6 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import { Input } from '../ui/input';
-import { DropdownMenuItem, DropdownMenuSeparator } from '../ui/dropdown-menu';
 import {
   Select,
   SelectContent,
@@ -246,6 +249,8 @@ export function WorkspaceBindingCreator({
   renderWelcomeFooter,
   renderComposerFooter,
   alignManagedChatWithHost = false,
+  modelHealthById,
+  onRefreshModelHealth,
 }: {
   provider: ManagedAgentProvider;
   workspaceCreationOpen?: boolean;
@@ -290,6 +295,8 @@ export function WorkspaceBindingCreator({
    * footer the session view shows.
    */
   renderComposerFooter?: ComposerFooterRenderer;
+  modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
+  onRefreshModelHealth?: () => void;
   /**
    * Mirrors the managed composer: aligned hosts get the ordinary placeholder,
    * not the managed-only prompt copy.
@@ -1963,6 +1970,8 @@ export function WorkspaceBindingCreator({
                 id: item.modelId ?? item.agentId,
                 label: item.label,
               }))}
+              modelHealthById={modelHealthById}
+              onRefreshModelHealth={onRefreshModelHealth}
               onSelectModel={(id) => {
                 if (!busy && !encoding.current && !pendingRef.current)
                   setSelectedModel(id);
@@ -1976,15 +1985,15 @@ export function WorkspaceBindingCreator({
               }))}
               selectedWorkspaceCwd={pending?.workspaceId ?? selected}
               workspaceSelectorAlwaysVisible
-              workspaceMenuItems={
-                <>
-                  {onSelectDaemonWorkspace &&
-                    daemonWorkspaces?.map((item) => (
-                      <DropdownMenuItem
-                        key={item.id}
-                        disabled={!item.trusted || Boolean(pendingWorkspace)}
-                        title={item.cwd}
-                        onSelect={() => {
+              workspaceMenuItems={[
+                ...(onSelectDaemonWorkspace
+                  ? (daemonWorkspaces ?? []).map<WorkspaceSelectorMenuItem>(
+                      (item) => ({
+                        key: item.id,
+                        disabled: !item.trusted || Boolean(pendingWorkspace),
+                        title: item.cwd,
+                        searchText: `${item.label}\n${item.cwd}`,
+                        onSelect: () => {
                           if (
                             interactive &&
                             !creationOnly &&
@@ -1998,54 +2007,60 @@ export function WorkspaceBindingCreator({
                             item.trusted
                           )
                             onSelectDaemonWorkspace(item);
-                        }}
-                      >
-                        {item.label}
-                        {item.hostOrigin &&
-                          item.hostOrigin !== window.location.origin && (
-                            <span className="ms-auto flex items-center gap-1.5 text-muted-foreground">
-                              <HostLabel origin={item.hostOrigin} />
-                            </span>
-                          )}
-                      </DropdownMenuItem>
-                    ))}
-                  {onSelectDaemonWorkspace &&
-                    Boolean(daemonWorkspaces?.length) && (
-                      <DropdownMenuSeparator />
-                    )}
-                  <DropdownMenuItem
-                    disabled={
-                      !supported ||
-                      !items.some(
-                        (item) =>
-                          item.workspaceId === selected &&
-                          item.canCreateSession,
-                      )
-                    }
-                    onSelect={() => setCwdDraft(cwdRelative)}
-                  >
-                    {t('managed.workspaceWorkingDirectory')}
-                  </DropdownMenuItem>
-                  {canImportLocalDirectory && binding.directories && (
-                    <DropdownMenuItem
-                      disabled={Boolean(pendingWorkspace)}
-                      onSelect={() => void browseDirectories()}
-                    >
-                      {t('managed.workspaceChooseDirectory')}
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem
-                    onSelect={() => setRevision((value) => value + 1)}
-                  >
-                    {t('managed.refresh')}
-                  </DropdownMenuItem>
-                  {nextCursor && (
-                    <DropdownMenuItem onSelect={() => void loadMore()}>
-                      {t('managed.more')}
-                    </DropdownMenuItem>
-                  )}
-                </>
-              }
+                        },
+                        label: (
+                          <>
+                            {item.label}
+                            {item.hostOrigin &&
+                              item.hostOrigin !== window.location.origin && (
+                                <span className="ms-auto flex items-center gap-1.5 text-muted-foreground">
+                                  <HostLabel origin={item.hostOrigin} />
+                                </span>
+                              )}
+                          </>
+                        ),
+                      }),
+                    )
+                  : []),
+                ...(onSelectDaemonWorkspace && Boolean(daemonWorkspaces?.length)
+                  ? [{ kind: 'separator' as const, key: 'daemon-separator' }]
+                  : []),
+                {
+                  key: 'working-directory',
+                  disabled:
+                    !supported ||
+                    !items.some(
+                      (item) =>
+                        item.workspaceId === selected && item.canCreateSession,
+                    ),
+                  onSelect: () => setCwdDraft(cwdRelative),
+                  label: t('managed.workspaceWorkingDirectory'),
+                },
+                ...(canImportLocalDirectory && binding.directories
+                  ? [
+                      {
+                        key: 'choose-directory',
+                        disabled: Boolean(pendingWorkspace),
+                        onSelect: () => void browseDirectories(),
+                        label: t('managed.workspaceChooseDirectory'),
+                      },
+                    ]
+                  : []),
+                {
+                  key: 'refresh',
+                  onSelect: () => setRevision((value) => value + 1),
+                  label: t('managed.refresh'),
+                },
+                ...(nextCursor
+                  ? [
+                      {
+                        key: 'more',
+                        onSelect: () => void loadMore(),
+                        label: t('managed.more'),
+                      },
+                    ]
+                  : []),
+              ]}
               scratchWorkspaceSupported={
                 interactive && workspaceCreationSupported
               }

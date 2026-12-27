@@ -218,4 +218,67 @@ describe('TrailingThinkingTagFilter', () => {
       }
     }
   });
+
+  it.each(['~~~', '<tab>'])(
+    'keeps the closer after mid-line %s followed by more prose',
+    (markup) => {
+      const text = `${markup} and more words here`;
+      expect(run(['See ', text, '\n</think>'])).toBe(`See ${text}\n</think>`);
+    },
+  );
+
+  it('strips a trailing closer after closed inline code or closed fences', () => {
+    const cases: Array<[string, string]> = [
+      ['Run `demo` first.\nDone.\n</think>', 'Run `demo` first.\nDone.'],
+      ['See `x` and more words here\n</think>', 'See `x` and more words here'],
+      ['Use ``a ` b`` here.\nDone.\n</think>', 'Use ``a ` b`` here.\nDone.'],
+      [
+        'Use `Promise<void>` first.\nDone.\n</think>',
+        'Use `Promise<void>` first.\nDone.',
+      ],
+      [
+        '```ts\nconst x = 1;\n    // indented\n```\nDone.\n</think>',
+        '```ts\nconst x = 1;\n    // indented\n```\nDone.',
+      ],
+      [
+        '```js\nconst marker = "```";\n```\nDone.\n</think>',
+        '```js\nconst marker = "```";\n```\nDone.',
+      ],
+    ];
+    for (const [input, expected] of cases) {
+      expect(run([input])).toBe(expected);
+      expect(run(byChar(input))).toBe(expected);
+      for (const chunks of chunkingsUpTo(input, 2)) {
+        expect(run(chunks)).toBe(expected);
+      }
+    }
+  });
+
+  it('keeps a trailing closer inside an unclosed code span or fence', () => {
+    const inputs = [
+      'Run `demo first.\nDone.\n</think>',
+      '```ts\nconst x = 1;\n</think>',
+      'Use `</think>` first.\nDone.\n</think>',
+      '```js\nconst marker = "```";\n</think>',
+      '```md\n    ```\nDone.\n</think>',
+      '```ts\nconst x = 1;\n``` trailing junk\nDone.\n</think>',
+    ];
+    for (const input of inputs) {
+      expect(run([input])).toBe(input);
+      expect(run(byChar(input))).toBe(input);
+      for (const chunks of chunkingsUpTo(input, 2)) {
+        expect(run(chunks)).toBe(input);
+      }
+    }
+  });
+
+  it('keeps the closer after indented code that opens the answer', () => {
+    expect(run(['\n\n', '    ', 'code', ' more\n</think>'])).toBe(
+      '\n\n    code more\n</think>',
+    );
+  });
+
+  it('releases a held carriage return ahead of the text after it', () => {
+    expect(run(['Line one\r', 'abc'])).toBe('Line one\rabc');
+  });
 });

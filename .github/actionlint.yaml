@@ -8,7 +8,6 @@ self-hosted-runner:
     # here so actionlint accepts it and the checkout guard covers it.
     - 'ecs-verify-pr'
     - 'ecs-qwen-hk4-host'
-    - 'ecs-qwen-release-host'
     - 'ecs-win'
     - 'ecs-update-hz-7'
     - 'ecs-update-hz-8'
@@ -21,6 +20,8 @@ self-hosted-runner:
     - 'ecs-update-hz-16'
     - 'ecs-update-hz-17'
     - 'ecs-update-hz-18'
+    - 'ecs-update-hz-19'
+    - 'ecs-update-hz-20'
 
 config-variables: null
 

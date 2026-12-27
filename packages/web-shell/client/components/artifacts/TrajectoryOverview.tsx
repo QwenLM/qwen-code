@@ -376,6 +376,14 @@ export function TrajectoryOverview({
   );
 
   const hasModel = model !== undefined;
+  const hasSubagents = useMemo(
+    () => model?.spans.some((span) => span.lane === 2),
+    [model],
+  );
+  const hasPhases = useMemo(
+    () => model?.spans.some((span) => span.row.kind === 'phase'),
+    [model],
+  );
   useEffect(() => {
     const plot = plotRef.current;
     if (!plot) return;
@@ -585,6 +593,7 @@ export function TrajectoryOverview({
     <div
       className={styles.overview}
       data-testid="trajectory-overview"
+      data-lanes={hasSubagents ? 3 : 2}
       {...(model
         ? {
             // A group rather than an image: the zoom buttons live inside it,
@@ -622,7 +631,9 @@ export function TrajectoryOverview({
           <div className={styles.labels} aria-hidden="true">
             <span>{t('trajectory.overview.lane.requests')}</span>
             <span>{t('trajectory.overview.lane.tools')}</span>
-            <span>{t('trajectory.overview.lane.subagents')}</span>
+            {hasSubagents && (
+              <span>{t('trajectory.overview.lane.subagents')}</span>
+            )}
           </div>
           <div
             ref={plotRef}
@@ -687,6 +698,7 @@ export function TrajectoryOverview({
                   data-testid="trajectory-span"
                   data-row-key={span.rowKey}
                   data-lane={span.lane}
+                  data-phase={span.row.kind === 'phase' ? 'true' : undefined}
                   data-error={span.error ? 'true' : undefined}
                   data-ttft={span.ttftEnd !== undefined ? 'true' : undefined}
                   data-current={
@@ -774,7 +786,7 @@ export function TrajectoryOverview({
                   zoomBy(1 / notch, centre, 0.5);
                 }}
               >
-                <ZoomInIcon size={10} strokeWidth={1.8} aria-hidden="true" />
+                <ZoomInIcon size={15} strokeWidth={1.8} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -787,7 +799,7 @@ export function TrajectoryOverview({
                   zoomBy(notch, centre, 0.5);
                 }}
               >
-                <ZoomOutIcon size={10} strokeWidth={1.8} aria-hidden="true" />
+                <ZoomOutIcon size={15} strokeWidth={1.8} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -800,25 +812,31 @@ export function TrajectoryOverview({
                   if (zoomed) applyViewport(undefined);
                 }}
               >
-                <Maximize2Icon size={10} strokeWidth={1.8} aria-hidden="true" />
+                <Maximize2Icon size={15} strokeWidth={1.8} aria-hidden="true" />
               </button>
             </div>
-          </div>
-          <div className={styles.legend}>
-            <span>
-              <i className={styles.ttftKey} />
-              {t('trajectory.legend.ttft')}
-            </span>
-            <span>
-              <i className={styles.afterKey} />
-              {t('trajectory.legend.after')}
-            </span>
-            <span>
-              <i className={styles.errorKey} aria-hidden="true">
-                <XIcon size={11} strokeWidth={2.5} />
-              </i>
-              {t('trajectory.legend.error')}
-            </span>
+            <div className={styles.legend} data-testid="trajectory-legend">
+              <span>
+                <i className={styles.ttftKey} />
+                {t('trajectory.legend.ttft')}
+              </span>
+              <span>
+                <i className={styles.afterKey} />
+                {t('trajectory.legend.after')}
+              </span>
+              {hasPhases && (
+                <span>
+                  <i className={styles.phaseKey} />
+                  {t('trajectory.legend.environment')}
+                </span>
+              )}
+              <span>
+                <i className={styles.errorKey} aria-hidden="true">
+                  <XIcon size={11} strokeWidth={2.5} />
+                </i>
+                {t('trajectory.legend.error')}
+              </span>
+            </div>
           </div>
           {/* The axis is hidden from assistive technology, and the group's
               name is read only when focus enters it — which it already has,

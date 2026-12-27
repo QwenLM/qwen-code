@@ -384,7 +384,35 @@ describe('compactionInputSlimming', () => {
         documentsStripped: 0,
         textPartsTruncated: 0,
         thoughtsStripped: 0,
+        thoughtSignaturesStripped: 0,
+        foldedToolCalls: 0,
       });
+    });
+
+    it('counts stripped signatures on tool calls even when no thought part is removed', () => {
+      const history: Content[] = [
+        {
+          role: 'model',
+          parts: [
+            {
+              functionCall: { id: 'c1', name: 'read_file' },
+              thoughtSignature: 's'.repeat(100_000),
+            },
+          ],
+        },
+      ];
+
+      const result = slimCompactionInput(history, undefined, {
+        stripUnsignedThoughts: true,
+        stripThoughtSignatures: true,
+      });
+
+      expect(result.stats.thoughtsStripped).toBe(0);
+      expect(result.stats.thoughtSignaturesStripped).toBe(1);
+      expect(
+        result.slimmedHistory[0]!.parts![0]!.thoughtSignature,
+      ).toBeUndefined();
+      expect(history[0]!.parts![0]!.thoughtSignature).toHaveLength(100_000);
     });
 
     it('replaces fileData parts using the same placeholder logic', () => {

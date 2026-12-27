@@ -13,11 +13,16 @@
     0 2px 4px -2px rgba(0, 0, 0, 0.1),
     0 4px 6px -1px rgba(0, 0, 0, 0.1);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .floating {
-  max-height: min(520px, 64vh);
+  display: flex;
+  flex-direction: column;
+  max-height: min(520px, 64dvh);
   margin: 0 auto;
   overflow: auto;
   border-radius: 12px;
@@ -28,8 +33,14 @@
   font-family: var(--font-sans);
 }
 
+.floating > .content {
+  min-height: 0;
+  overflow: auto;
+}
+
 .titleLine {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
   min-height: 22px;
@@ -46,9 +57,12 @@
 
 .toolDesc {
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 22px;
+  line-height: 1.55;
 }
 
 .tabs {
@@ -71,16 +85,21 @@
 .collapseButton {
   display: flex;
   gap: 4px;
-  height: 24px;
+  min-height: 24px;
+  height: auto;
   align-items: center;
   justify-content: center;
-  padding: 0 4px;
+  padding: 2px 4px;
   border: 0;
   border-radius: 4px;
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   cursor: pointer;
   transition: color 0.15s;
 }
@@ -130,30 +149,42 @@
 .header {
   margin-bottom: 10px;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 22px;
+  line-height: 1.55;
 }
 
 .text {
   margin: 0;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 22px;
+  line-height: 1.55;
 }
 
 .description {
   margin: 4px 0 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 400;
-  line-height: 18px;
+  line-height: 1.5;
 }
 
 .multiHint {
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 400;
 }
 
@@ -178,9 +209,12 @@
   color: var(--foreground);
   cursor: pointer;
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 22px;
+  line-height: 1.55;
   text-align: start;
   appearance: none;
 }
@@ -216,8 +250,8 @@
 
 .optionNum {
   display: inline-flex;
-  width: 20px;
-  height: 20px;
+  width: calc(20px * var(--web-shell-font-scale, 1));
+  height: calc(20px * var(--web-shell-font-scale, 1));
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
@@ -225,7 +259,10 @@
   border-radius: 50%;
   background: var(--secondary);
   color: var(--secondary-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 400;
   line-height: 1;
   margin-top: 1px;
@@ -279,9 +316,12 @@
 
 .optionLabel {
   color: var(--foreground);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 22px;
+  line-height: 1.55;
 }
 
 .recommendedBadge {
@@ -291,9 +331,12 @@
   border-radius: 9999px;
   background: color-mix(in srgb, var(--primary) 12%, transparent);
   color: var(--primary);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 18px;
+  line-height: 1.5;
   white-space: nowrap;
 }
 
@@ -304,15 +347,19 @@
 
 .optionDesc {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 400;
-  line-height: 18px;
+  line-height: 1.5;
 }
 
 .customInput {
   flex: 1;
   min-width: 0;
-  height: 22px;
+  min-height: calc(22px * var(--web-shell-font-scale, 1));
+  height: auto;
   box-sizing: border-box;
   padding: 0;
   background: transparent;
@@ -320,14 +367,17 @@
   border-bottom: 1px solid var(--border);
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.55;
   outline: none;
 }
 
 .customTextarea {
   height: auto;
-  min-height: 22px;
+  min-height: calc(22px * var(--web-shell-font-scale, 1));
   resize: vertical;
 }
 
@@ -346,9 +396,12 @@
   background: transparent;
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 22px;
+  line-height: 1.55;
   text-align: start;
   cursor: pointer;
   appearance: none;
@@ -370,14 +423,18 @@
   margin-inline: 0 auto;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .actions {
   display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
@@ -390,16 +447,20 @@
 }
 
 .button {
-  height: 28px;
-  padding: 0 14px;
+  min-height: 28px;
+  height: auto;
+  padding: 3px 14px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: var(--primary);
   color: var(--primary-foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 22px;
+  line-height: 1.5;
   cursor: pointer;
 }
 
@@ -425,16 +486,28 @@
 }
 
 .actions > [data-shortcut]::after {
-  height: 16px;
+  min-height: calc(16px * var(--web-shell-font-scale, 1));
+  height: auto;
   box-sizing: border-box;
   padding: 0 4px;
   border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
   border-radius: 4px;
   content: attr(data-shortcut);
-  font-size: 9px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 14px;
+  line-height: 1.25;
   opacity: 0.65;
+}
+
+[data-web-shell-async-questions] .question:not(:focus-within) .shortcuts,
+[data-web-shell-async-questions]
+  .question:not(:focus-within)
+  .actions
+  > [data-shortcut]::after {
+  display: none;
 }
 
 .submitSpinner {
@@ -447,16 +520,20 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0;
+  min-height: 28px;
+  height: auto;
+  padding: 3px 0;
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
-  line-height: 22px;
+  line-height: 1.5;
 }
 
 .ignoreButton:hover,

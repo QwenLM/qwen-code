@@ -19,7 +19,10 @@ import {
   type InputPromptProps,
 } from './InputPrompt.js';
 import type { PromptStashState } from '../hooks/usePromptStash.js';
-import { emptySnapshotSource } from '../../../../core/src/test-utils/listed-model.js';
+import {
+  emptySnapshotSource,
+  testListedModel,
+} from '../../../../core/src/test-utils/listed-model.js';
 import { InputContext } from '../contexts/InputContext.js';
 import {
   calculateTransformationsForLine,
@@ -1571,15 +1574,24 @@ describe('InputPrompt', () => {
       mockBuffer.addImagePaste = vi.fn();
     });
 
-    it('should handle Alt+V as image-only paste', async () => {
+    it.each(['', 'fallback-model'])('handles Alt+V as image-only paste with model %j', async (currentModel) => {
       vi.mocked(clipboardUtils.clipboardHasImage).mockResolvedValue(true);
       vi.mocked(clipboardUtils.saveClipboardImage).mockResolvedValue(
         '/test/.gemini-clipboard/clipboard-123.png',
       );
+      if (currentModel) {
+        Object.assign(props.config, {
+          getModel: () => currentModel,
+          getModelProviderManager: () => ({
+            getModel: async () => testListedModel(currentModel, { is_vl: false }),
+            isVisionSupportedWithFallback: async () => true,
+          }),
+        });
+      }
 
       const { stdin, unmount } = await renderWithProviders(
         <TestInputPrompt {...props} />,
-        { uiState: { currentModel: '' } },
+        { uiState: { currentModel } },
       );
 
       await act(async () => {
@@ -3720,8 +3732,9 @@ describe('InputPrompt', () => {
       acceptEditsRender.unmount();
     });
 
-    it('should keep the two-line frame in low-color mode', async () => {
+    it('should keep the two-line frame and use inverse cursor in low-color mode', async () => {
       vi.mocked(isLowColorDepth).mockReturnValue(true);
+      vi.mocked(Text).mockClear();
 
       const { stdout, unmount } = await renderWithProviders(
         <TestInputPrompt {...props} />,
@@ -3733,6 +3746,21 @@ describe('InputPrompt', () => {
         expect(frame).not.toContain('▄');
         expect(frame).toContain('─');
         expect(frame).not.toContain('│');
+        const textChildren = vi
+          .mocked(Text)
+          .mock.calls.flatMap(([callProps]) =>
+            Array.isArray(callProps.children)
+              ? callProps.children
+              : [callProps.children],
+          )
+          .filter((child): child is string => typeof child === 'string');
+        const cursorText = textChildren.find((child) =>
+          child.includes('\x1b[7m'),
+        );
+        expect(cursorText).toBeDefined();
+        expect(cursorText).toContain('\x1b[27m');
+        expect(cursorText).not.toContain('\x1b[48;2;');
+        expect(cursorText).not.toContain('\x1b[38;2;');
       });
       unmount();
     });
@@ -3982,6 +4010,54 @@ describe('InputPrompt', () => {
   });
 
   describe('dragged image path paste', () => {
+    it.each([true, false])('checks vision fallback before inserting a dragged image (supported=%s)', async (supported) => {
+      const currentModel = 'fallback-model';
+      const imagePath = '/pictures/example.png';
+      let resolveCapability!: (value: boolean) => void;
+      const capability = new Promise<boolean>((resolve) => { resolveCapability = resolve; });
+      const lookup = vi.fn(() => capability);
+      Object.assign(props.config, {
+        getModel: () => currentModel,
+        getModelProviderManager: () => ({
+          getModel: async () => testListedModel(currentModel, { is_vl: false }),
+          isVisionSupportedWithFallback: lookup,
+        }),
+      });
+      vi.mocked(clipboardUtils.mayContainPastedFilePaths).mockReturnValue(true);
+      vi.mocked(clipboardUtils.extractPastedImagePaths).mockReturnValue({
+        imagePaths: [imagePath],
+        otherPaths: [],
+      });
+      const { stdin, unmount } = await renderWithProviders(
+        <TestInputPrompt {...props} />,
+        { uiState: { currentModel } },
+      );
+      try {
+        await act(async () => {
+          stdin.write(`\x1B[200~${imagePath}\x1B[201~`);
+        });
+        await waitFor(() => expect(lookup).toHaveBeenCalled());
+        expect(mockBuffer.addImagePaste).not.toHaveBeenCalled();
+        expect(mockBuffer.handleInput).not.toHaveBeenCalled();
+
+        await act(async () => { resolveCapability(supported); });
+        if (supported) {
+          expect(mockBuffer.addImagePaste).toHaveBeenCalledWith(
+            0,
+            expect.objectContaining({ type: 'image', sourcePath: imagePath }),
+          );
+          expect(mockBuffer.handleInput).not.toHaveBeenCalled();
+        } else {
+          expect(mockBuffer.handleInput).toHaveBeenCalledWith(
+            expect.objectContaining({ sequence: imagePath }),
+          );
+          expect(mockBuffer.addImagePaste).not.toHaveBeenCalled();
+        }
+      } finally {
+        unmount();
+      }
+    });
+
     it('inserts a stable placeholder without waiting for filesystem access', async () => {
       vi.mocked(clipboardUtils.mayContainPastedFilePaths).mockReturnValue(true);
       vi.mocked(clipboardUtils.extractPastedImagePaths).mockReturnValue({

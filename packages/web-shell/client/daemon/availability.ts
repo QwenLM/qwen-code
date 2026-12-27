@@ -14,9 +14,26 @@ import {
   ServiceUnavailableError,
   type ServiceAvailabilityController,
   type ServiceAvailabilityState,
+  type ServiceUnavailableReason,
 } from '../utils/service-availability.js';
 
 export type DaemonAvailabilityState = ServiceAvailabilityState;
+export type DaemonUnavailableReason = ServiceUnavailableReason;
+export type { ServiceUnavailableReason };
+
+export const DEFAULT_PROBE_TIMEOUTS_MS = [6_000, 10_000, 15_000] as const;
+
+export interface DaemonAvailabilityOptions {
+  probeTimeoutsMs?: readonly number[];
+  /**
+   * When `false`, do not attach `window` `online`/`offline` listeners in the
+   * constructor; the caller owns registering them via
+   * `attachNetworkListeners()` inside a committed lifecycle (e.g. a React
+   * `useEffect`) so discarded StrictMode render instances never leak
+   * listeners. Defaults to `true`.
+   */
+  autoAttachNetworkListeners?: boolean;
+}
 
 export class DaemonUnavailableError extends ServiceUnavailableError {
   constructor() {
@@ -68,7 +85,6 @@ export function registerDaemonAvailability(
   };
 }
 
-const PROBE_TIMEOUT_MS = 5_000;
 // A front proxy or rate limiter may ask for minutes; parking the shell past
 // operator patience is worse than re-probing a little early.
 const MAX_RETRY_AFTER_MS = 30_000;
@@ -87,6 +103,7 @@ function retryAfterMsFrom(response: Response): number | undefined {
 /** One recovery loop for all requests owned by an active daemon connection. */
 export class DaemonAvailability implements ServiceAvailabilityController {
   private state: DaemonAvailabilityState = 'available';
+  private reason: ServiceUnavailableReason | undefined;
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
   private probe?: Promise<void>;
@@ -96,6 +113,18 @@ export class DaemonAvailability implements ServiceAvailabilityController {
   private disposed = false;
   private capabilitiesEtag?: string;
   private cachedCapabilities?: DaemonCapabilities;
+  private pendingFullProbe = false;
+  private reprobeImmediate = false;
+  private probeSettling = false;
+  private recheckRequested = false;
+  private readonly probeTimeoutsMs: readonly number[];
+  private removeNetworkListeners: () => void = () => {};
+  private networkListenersAttached = false;
+  // Driven exclusively by browser `offline`/`online` events. Live
+  // `navigator.onLine` reports `false` inside loopback-only netns (such as
+  // `bwrap --unshare-net`) and LANs without a default route even while
+  // 127.0.0.1 is reachable, so it must never gate availability or probes.
+  private browserOffline = false;
   recoveredCapabilities?: DaemonCapabilities;
 
   constructor(
@@ -104,23 +133,98 @@ export class DaemonAvailability implements ServiceAvailabilityController {
     private nativeFetch: typeof globalThis.fetch = globalThis.fetch.bind(
       globalThis,
     ),
+    options?: DaemonAvailabilityOptions,
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.probeTimeoutsMs = options?.probeTimeoutsMs?.length
+      ? options.probeTimeoutsMs
+      : DEFAULT_PROBE_TIMEOUTS_MS;
+    if (options?.autoAttachNetworkListeners !== false) {
+      this.attachNetworkListeners();
+    }
   }
 
+  /**
+   * Attach browser `online`/`offline` listeners and return an idempotent
+   * detach cleanup. Safe for React `useEffect` / StrictMode re-mounts.
+   */
+  attachNetworkListeners = (): (() => void) => {
+    if (this.disposed) return () => {};
+    if (
+      !this.networkListenersAttached &&
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function'
+    ) {
+      window.addEventListener('offline', this.handleBrowserOffline);
+      window.addEventListener('online', this.handleBrowserOnline);
+      this.networkListenersAttached = true;
+      this.removeNetworkListeners = () => {
+        if (!this.networkListenersAttached) return;
+        this.networkListenersAttached = false;
+        window.removeEventListener('offline', this.handleBrowserOffline);
+        window.removeEventListener('online', this.handleBrowserOnline);
+        this.removeNetworkListeners = () => {};
+      };
+    }
+    return () => {
+      this.removeNetworkListeners();
+    };
+  };
+
   getSnapshot = (): DaemonAvailabilityState => this.state;
+
+  getReason = (): ServiceUnavailableReason | undefined => this.reason;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
 
-  private publish(state: DaemonAvailabilityState) {
+  private handleBrowserOffline = (): void => {
+    if (this.disposed) return;
+    this.browserOffline = true;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.reprobeImmediate = false;
+    this.pendingFullProbe = false;
+    this.recheckRequested = false;
+    this.controller?.abort(new DOMException('offline', 'AbortError'));
+    this.publish('unavailable', 'offline');
+  };
+
+  private handleBrowserOnline = (): void => {
+    if (this.disposed) return;
+    this.browserOffline = false;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.attempt = 0;
+    if (this.state !== 'available') {
+      if (this.probe) {
+        this.reprobeImmediate = true;
+        this.controller?.abort(new DOMException('online', 'AbortError'));
+      } else {
+        void this.check(true);
+      }
+    }
+  };
+
+  private publish(
+    state: DaemonAvailabilityState,
+    reason?: ServiceUnavailableReason,
+    notifyWhenUnchanged = false,
+  ) {
+    if (this.disposed) return;
+    const nextReason =
+      state === 'available'
+        ? undefined
+        : (reason ??
+          (state === 'auth-required' ? 'auth-required' : 'unreachable'));
+    const changed = this.state !== state || this.reason !== nextReason;
     // Successful diagnostics also publish fresh capabilities without an outage.
-    if (this.disposed || (this.state === state && state !== 'available'))
-      return;
+    if (!changed && !notifyWhenUnchanged) return;
     if (this.state === 'available' && state !== 'available') this.generation++;
     this.state = state;
+    this.reason = nextReason;
     for (const listener of this.listeners) listener();
   }
 
@@ -162,7 +266,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
     error: unknown,
     signal?: AbortSignal,
     generation = this.generation,
-    source: 'fetch' | 'consumer' = 'consumer',
+    _source: 'fetch' | 'consumer' = 'consumer',
   ) {
     if (
       this.disposed ||
@@ -181,22 +285,33 @@ export class DaemonAvailability implements ServiceAvailabilityController {
     ) {
       return;
     }
-    if (
-      (source === 'fetch' && failure?.name === 'TypeError') ||
-      failure?.name === 'DaemonTransportClosedError' ||
-      failure?.message?.endsWith(': network request failed')
-    ) {
+    if (failure?.name === 'DaemonTransportClosedError') {
       if (this.state === 'available') {
-        this.publish('unavailable');
-        void this.check();
+        if (this.browserOffline) {
+          this.publish('unavailable', 'offline');
+        } else {
+          this.publish('unavailable', 'unreachable');
+          void this.check();
+        }
       }
-    } else if (
+      return;
+    }
+    const isTransientFailure =
       failure?.name === 'TypeError' ||
       failure?.name === 'TimeoutError' ||
-      [401, 502, 503, 504].includes(failure?.status ?? 0)
-    ) {
-      if (this.state === 'available') void this.check();
+      failure?.name === 'DaemonSseIdleTimeoutError' ||
+      failure?.message?.endsWith(': network request failed') ||
+      [401, 502, 503, 504].includes(failure?.status ?? 0);
+    if (!isTransientFailure || this.state !== 'available') return;
+    if (this.browserOffline) {
+      this.publish('unavailable', 'offline');
+      return;
     }
+    // Online transient failures confirm daemon reachability via a single
+    // deduplicated probe before tripping the global outage gate, so one slow
+    // or flaky request does not tear down active terminal/SSE streams.
+    // HTTP 401 always requires the authenticated /capabilities leg.
+    void this.runCheck(false, failure?.status === 401);
   }
 
   wrapFetch(fetch: typeof globalThis.fetch): typeof globalThis.fetch {
@@ -213,20 +328,21 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         return response;
       } catch (error) {
         const request = input instanceof Request ? input : undefined;
-        const method = init?.method ?? request?.method ?? 'GET';
         const [path] = (request?.url ?? String(input)).split(/[?#]/, 1);
-        const normalizedMethod = method.toUpperCase();
-        const inputHistoryBestEffort =
-          (normalizedMethod === 'GET' ||
-            normalizedMethod === 'PATCH' ||
-            normalizedMethod === 'DELETE') &&
-          /\/(?:workspace|workspaces\/[^/]+)\/input-history\/?$/.test(path);
-        // Best-effort history sync/pin/delete needs a health check before pausing session actions.
+        // Let the SDK fall back to session SSE. Even a failed cleanup DELETE
+        // must not close the gate before that request can run.
+        const muxUrl = `${this.baseUrl}/events/multiplex`;
+        if (
+          error instanceof TypeError &&
+          (path === muxUrl || path.startsWith(`${muxUrl}/`))
+        ) {
+          throw error;
+        }
         this.reportFailure(
           error,
           init?.signal ?? undefined,
           generation,
-          inputHistoryBestEffort ? 'consumer' : 'fetch',
+          'fetch',
         );
         throw error;
       }
@@ -281,13 +397,35 @@ export class DaemonAvailability implements ServiceAvailabilityController {
           throw error;
         }
       },
+      ...(transport.setMultiplexEnabled
+        ? {
+            setMultiplexEnabled: (enabled: boolean) =>
+              transport.setMultiplexEnabled?.(enabled),
+          }
+        : {}),
       dispose: () => transport.dispose(),
     };
   }
 
-  check = (immediate = false): Promise<void> => {
+  check = (immediate = false): Promise<void> =>
+    this.runCheck(immediate, immediate);
+
+  private runCheck(
+    immediate: boolean,
+    requireCapabilities: boolean,
+  ): Promise<void> {
     if (this.disposed) return Promise.resolve();
-    if (this.probe) return this.probe;
+    if (!immediate && this.browserOffline) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+      this.publish('unavailable', 'offline');
+      return Promise.resolve();
+    }
+    if (this.probe) {
+      if (requireCapabilities) this.pendingFullProbe = true;
+      if (this.probeSettling) this.recheckRequested = true;
+      return this.probe;
+    }
     if (
       !immediate &&
       (this.timer !== undefined || this.state === 'auth-required')
@@ -296,11 +434,13 @@ export class DaemonAvailability implements ServiceAvailabilityController {
     }
     clearTimeout(this.timer);
     this.timer = undefined;
-    this.probe = Promise.resolve().then(() => this.runProbe());
+    this.probe = Promise.resolve().then(() =>
+      this.runProbe(requireCapabilities),
+    );
     return this.probe;
-  };
+  }
 
-  private async runProbe() {
+  private async runProbe(requireCapabilities: boolean) {
     if (this.disposed) return;
     const generation = this.generation;
     let superseded = false;
@@ -309,26 +449,62 @@ export class DaemonAvailability implements ServiceAvailabilityController {
       superseded = generation !== this.generation;
       return !superseded;
     };
-    // Each leg gets its own deadline: a slow /health must not consume the
-    // budget /capabilities needs to answer a cold-starting runtime.
-    const probeFetch = async (
+    const probeTimeoutMs =
+      this.probeTimeoutsMs[
+        Math.min(this.attempt, this.probeTimeoutsMs.length - 1)
+      ] ?? DEFAULT_PROBE_TIMEOUTS_MS[0];
+    const needsCapabilitiesInitial =
+      requireCapabilities ||
+      this.state !== 'available' ||
+      this.recoveredCapabilities === undefined;
+    // Each leg gets its own deadline covering BOTH response headers and full
+    // body/JSON consumption so a server that sends 200 headers + partial bytes
+    // and stalls still times out and can be aborted immediately on `online`.
+    const runProbeLeg = async <T>(
       url: string,
-      opts?: { cache?: RequestCache; headers?: Record<string, string> },
-    ): Promise<Response> => {
+      opts:
+        | { cache?: RequestCache; headers?: Record<string, string> }
+        | undefined,
+      consume: (response: Response, signal: AbortSignal) => Promise<T>,
+    ): Promise<T> => {
       const controller = new AbortController();
       this.controller = controller;
       const timeout = setTimeout(
         () => controller.abort(new DOMException('timeout', 'TimeoutError')),
-        PROBE_TIMEOUT_MS,
+        probeTimeoutMs,
       );
       try {
-        return await this.nativeFetch(url, {
+        const response = await this.nativeFetch(url, {
           headers: {
             ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
             ...opts?.headers,
           },
           cache: opts?.cache ?? ('no-store' as const),
           signal: controller.signal,
+        });
+        return await new Promise<T>((resolve, reject) => {
+          const onAbort = () => {
+            void response.body?.cancel?.().catch(() => {});
+            reject(
+              controller.signal.reason ??
+                new DOMException('Aborted', 'AbortError'),
+            );
+          };
+          if (controller.signal.aborted) {
+            onAbort();
+            return;
+          }
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          consume(response, controller.signal).then(
+            (value) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              resolve(value);
+            },
+            (err) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              reject(err);
+            },
+          );
         });
       } finally {
         clearTimeout(timeout);
@@ -338,16 +514,28 @@ export class DaemonAvailability implements ServiceAvailabilityController {
     let authenticated = true;
     let retryAfterMs: number | undefined;
     try {
-      const health = await probeFetch(`${this.baseUrl}/health`);
-      authenticated = health.status !== 401 && health.status !== 403;
-      if (!health.ok) {
-        retryAfterMs = retryAfterMsFrom(health);
-        throw new Error('Daemon health check failed');
-      }
-      if ((await health.json()).status !== 'ok') {
-        throw new Error('Daemon health check failed');
-      }
+      await runProbeLeg(`${this.baseUrl}/health`, undefined, async (health) => {
+        authenticated = health.status !== 401 && health.status !== 403;
+        if (!health.ok) {
+          retryAfterMs = retryAfterMsFrom(health);
+          void health.body?.cancel?.().catch(() => {});
+          throw new Error('Daemon health check failed');
+        }
+        if ((await health.json()).status !== 'ok') {
+          throw new Error('Daemon health check failed');
+        }
+      });
       if (!isCurrent()) return;
+      const needsCapabilities =
+        needsCapabilitiesInitial ||
+        this.pendingFullProbe ||
+        this.state !== 'available' ||
+        this.recoveredCapabilities === undefined;
+      this.pendingFullProbe = false;
+      if (!needsCapabilities) {
+        superseded = this.markRecovered(generation, false);
+        return;
+      }
       const sentEtag =
         this.capabilitiesEtag && this.cachedCapabilities
           ? this.capabilitiesEtag
@@ -355,68 +543,78 @@ export class DaemonAvailability implements ServiceAvailabilityController {
       const sentCachedCapabilities = sentEtag
         ? this.cachedCapabilities
         : undefined;
-      const response = await probeFetch(`${this.baseUrl}/capabilities`, {
-        cache: 'no-cache',
-        headers: sentEtag ? { 'If-None-Match': sentEtag } : undefined,
-      });
-      authenticated = response.status !== 401 && response.status !== 403;
-      let capabilities: DaemonCapabilities;
-      if (response.status === 304 && sentCachedCapabilities) {
-        if (!isCurrent()) return;
-        const refreshedEtag = response.headers?.get?.('etag')?.trim();
-        if (refreshedEtag) this.capabilitiesEtag = refreshedEtag;
-        capabilities = structuredClone(sentCachedCapabilities);
-      } else {
-        if (!response.ok) {
-          if (isCurrent()) {
+      const capabilities = await runProbeLeg(
+        `${this.baseUrl}/capabilities`,
+        {
+          cache: 'no-cache',
+          headers: sentEtag ? { 'If-None-Match': sentEtag } : undefined,
+        },
+        async (
+          response,
+          legSignal,
+        ): Promise<DaemonCapabilities | undefined> => {
+          authenticated = response.status !== 401 && response.status !== 403;
+          if (response.status === 304 && sentCachedCapabilities) {
+            if (!isCurrent()) return undefined;
+            const refreshedEtag = response.headers?.get?.('etag')?.trim();
+            if (refreshedEtag) this.capabilitiesEtag = refreshedEtag;
+            return structuredClone(sentCachedCapabilities);
+          }
+          if (!response.ok) {
+            if (isCurrent()) {
+              this.capabilitiesEtag = undefined;
+              this.cachedCapabilities = undefined;
+            }
+            retryAfterMs = retryAfterMsFrom(response);
+            void response.body?.cancel?.().catch(() => {});
+            throw new Error('Daemon capabilities check failed');
+          }
+          let parsed: unknown;
+          try {
+            parsed = await response.json();
+          } catch (parseError) {
+            if (!legSignal.aborted && isCurrent()) {
+              this.capabilitiesEtag = undefined;
+              this.cachedCapabilities = undefined;
+            }
+            throw parseError;
+          }
+          if (
+            !parsed ||
+            typeof parsed !== 'object' ||
+            !Array.isArray((parsed as { features?: unknown }).features)
+          ) {
+            if (isCurrent()) {
+              this.capabilitiesEtag = undefined;
+              this.cachedCapabilities = undefined;
+            }
+            throw new Error('Invalid daemon capabilities');
+          }
+          const valid = parsed as DaemonCapabilities;
+          if (!isCurrent()) return undefined;
+          const etag = response.headers?.get?.('etag')?.trim();
+          if (etag) {
+            this.capabilitiesEtag = etag;
+            this.cachedCapabilities = structuredClone(valid);
+          } else {
             this.capabilitiesEtag = undefined;
             this.cachedCapabilities = undefined;
           }
-          retryAfterMs = retryAfterMsFrom(response);
-          throw new Error('Daemon capabilities check failed');
-        }
-        let parsed: unknown;
-        try {
-          parsed = await response.json();
-        } catch (parseError) {
-          if (isCurrent()) {
-            this.capabilitiesEtag = undefined;
-            this.cachedCapabilities = undefined;
-          }
-          throw parseError;
-        }
-        if (
-          !parsed ||
-          typeof parsed !== 'object' ||
-          !Array.isArray((parsed as { features?: unknown }).features)
-        ) {
-          if (isCurrent()) {
-            this.capabilitiesEtag = undefined;
-            this.cachedCapabilities = undefined;
-          }
-          throw new Error('Invalid daemon capabilities');
-        }
-        capabilities = parsed as DaemonCapabilities;
-        if (!isCurrent()) return;
-        const etag = response.headers?.get?.('etag')?.trim();
-        if (etag) {
-          this.capabilitiesEtag = etag;
-          this.cachedCapabilities = structuredClone(capabilities);
-        } else {
-          this.capabilitiesEtag = undefined;
-          this.cachedCapabilities = undefined;
-        }
-      }
+          return valid;
+        },
+      );
+      if (!capabilities || !isCurrent()) return;
       this.recoveredCapabilities = capabilities;
-      this.attempt = 0;
-      this.publish('available');
-      superseded = generation !== this.generation;
+      superseded = this.markRecovered(generation, true);
     } catch {
+      if (this.reprobeImmediate) return;
       if (!isCurrent()) return;
       if (!authenticated) {
-        this.publish('auth-required');
+        this.publish('auth-required', 'auth-required');
+      } else if (this.browserOffline) {
+        this.publish('unavailable', 'offline');
       } else {
-        this.publish('unavailable');
+        this.publish('unavailable', 'unreachable');
         const delay =
           retryAfterMs ?? [5_000, 15_000, 30_000][Math.min(this.attempt++, 2)];
         this.timer = setTimeout(() => {
@@ -426,17 +624,51 @@ export class DaemonAvailability implements ServiceAvailabilityController {
       }
     } finally {
       this.probe = undefined;
-      // A diagnostic probe started before a new outage cannot reopen traffic.
-      if (superseded && !this.disposed) void this.check();
+      this.probeSettling = false;
+      const reprobeImmediate = this.reprobeImmediate;
+      this.reprobeImmediate = false;
+      const recheck = this.recheckRequested;
+      this.recheckRequested = false;
+      const pendingFull = this.pendingFullProbe;
+      this.pendingFullProbe = false;
+      if (!this.disposed && !this.browserOffline) {
+        if (reprobeImmediate) {
+          void this.check(true);
+        } else if (superseded || recheck) {
+          void this.runCheck(false, pendingFull);
+        } else if (pendingFull && this.state === 'available') {
+          void this.runCheck(false, true);
+        }
+      }
     }
+  }
+
+  private markRecovered(
+    generation: number,
+    notifyWhenUnchanged: boolean,
+  ): boolean {
+    this.browserOffline = false;
+    this.attempt = 0;
+    this.reprobeImmediate = false;
+    this.probeSettling = true;
+    this.publish('available', undefined, notifyWhenUnchanged);
+    return generation !== this.generation;
   }
 
   dispose() {
     this.disposed = true;
+    this.removeNetworkListeners();
+    this.browserOffline = false;
     this.state = 'unavailable';
+    this.reason = undefined;
     this.capabilitiesEtag = undefined;
     this.cachedCapabilities = undefined;
+    this.pendingFullProbe = false;
+    this.reprobeImmediate = false;
+    this.probeSettling = false;
+    this.recheckRequested = false;
     clearTimeout(this.timer);
+    this.timer = undefined;
     this.controller?.abort();
     for (const listener of this.listeners) listener();
     this.listeners.clear();

@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { AgentTool } from './agent.js';
+import { runWithAgentContext } from '../../agents/runtime/agent-context.js';
 import { AGENT_DELEGATION_SKILL_NAME } from '../../skills/agent-delegation-skill.js';
 import { readBundledReference } from '../../skills/bundled-reference.js';
 import type { Config } from '../../config/config.js';
@@ -24,9 +25,9 @@ import { ToolNames } from '../tool-names.js';
  * that actually writes a script needs it, while a tool description is paid
  * for on every turn."
  *
- * Agent needs this more than Workflow did, because its description is
- * assembled at runtime: `refreshSubagents()` appends the live subagent-type
- * catalogue, and two optional blocks come and go with
+ * Agent needs this more than Workflow did, because in subagent contexts its
+ * description is assembled at runtime: `refreshSubagents()` appends the live
+ * subagent-type catalogue, and optional blocks come and go with
  * `isAgentTeamEnabled()` / `isTodoWriteEnabled()`. Nothing measured that,
  * so the surface could grow release over release without any signal (#12054).
  *
@@ -344,21 +345,31 @@ describe('AgentTool per-turn size budgets', () => {
   });
 
   /**
-   * The catalogue is the one part of this surface with no upper bound: it
-   * grows with every subagent a project, user, or extension registers, and
-   * each refresh calls `llmClient.setTools()`, which rewrites the tool
-   * declarations at the front of the prompt prefix.
-   *
-   * A budget cannot cap it without capping how many agents a user may
-   * define. What can be pinned is that an entry costs only its own
-   * rendered line — so growth stays proportional to the roster rather than
-   * to per-entry prose added later.
+   * Main sessions keep the roster out of the declaration: adding an agent
+   * must not change the main description, while subagent contexts still
+   * append the live catalogue, where an entry costs only its own rendered
+   * line so growth stays proportional to the roster.
    */
-  it('charges a subagent entry only its own rendered line', async () => {
-    const [one, two] = await Promise.all([
+  it('keeps main declarations stable and charges a subagent entry only its own rendered line', async () => {
+    const [mainOne, mainTwo] = await Promise.all([
       buildTool({ subagents: [SUBAGENT_A] }),
       buildTool({ subagents: [SUBAGENT_A, SUBAGENT_B] }),
     ]);
+    expect(mainTwo.description).toBe(mainOne.description);
+    expect(mainTwo.description).toContain(
+      'current Agent roster in system reminders',
+    );
+    expect(mainTwo.getAvailableSubagentNames()).toEqual([
+      SUBAGENT_A.name,
+      SUBAGENT_B.name,
+    ]);
+
+    const [one, two] = await runWithAgentContext('parent-agent', () =>
+      Promise.all([
+        buildTool({ subagents: [SUBAGENT_A] }),
+        buildTool({ subagents: [SUBAGENT_A, SUBAGENT_B] }),
+      ]),
+    );
     const rendered = `\n- **${SUBAGENT_B.name}**: ${SUBAGENT_B.description}`;
     expect(two.description.length - one.description.length).toBe(
       rendered.length,

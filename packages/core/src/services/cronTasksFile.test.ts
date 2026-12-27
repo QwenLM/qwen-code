@@ -10,12 +10,14 @@ import {
   addCronTask,
   annotateCronRunSession,
   appendCronRun,
+  cronTaskAutoRemovalId,
   cronTaskDeliveryFields,
   cronTaskSessionDeletionId,
   cronTaskLegacyDeletionId,
   generateCronTaskId,
   getCronFilePath,
   getCronTaskDeliveries,
+  isCronDeliveryCurrent,
   isCronTaskDeletionObservationIntact,
   MAX_SCHEDULED_TASK_DELIVERIES,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -723,6 +725,41 @@ describe('cronTasksFile', () => {
     });
   });
 
+  describe('isCronDeliveryCurrent', () => {
+    const target = { channelName: 'dingtalk', type: 'user' as const, id: 'u1' };
+    const task = makeTask({
+      sessionId: 'session-1',
+      delivery: { kind: 'channel', target },
+    });
+    const isCurrent = () =>
+      isCronDeliveryCurrent(tmpDir, 'session-1', task.id, [target]);
+    const remove = (deletionIds: string[]) =>
+      updateCronTasks(tmpDir, () => [], { deletionIds });
+
+    it.each([
+      ['its owner', JSON.stringify(['session-1', task.id]), false],
+      ['its bare id', cronTaskLegacyDeletionId(task.id), false],
+      ['its session', cronTaskSessionDeletionId('session-1'), false],
+      ['another owner', JSON.stringify(['session-2', task.id]), true],
+    ])(
+      'honors a deletion by %s recorded after the automatic removal',
+      async (_by, deletionId, expected) => {
+        await writeCronTasks(tmpDir, [task]);
+        await remove(cronTaskAutoRemovalId(task));
+        expect(await isCurrent()).toBe(true);
+        await remove([deletionId]);
+        expect(await isCurrent()).toBe(expected);
+      },
+    );
+
+    it('ignores a deletion older than the automatic removal', async () => {
+      await remove([cronTaskLegacyDeletionId(task.id)]);
+      await writeCronTasks(tmpDir, [task]);
+      await remove(cronTaskAutoRemovalId(task));
+      expect(await isCurrent()).toBe(true);
+    });
+  });
+
   it('canonicalizes UUID deletion keys while keeping legacy and Arena IDs distinct', () => {
     const uuid = 'ABCDEF12-3456-4789-ABCD-123456789ABC';
     expect(cronTaskSessionDeletionId(uuid)).toBe(
@@ -1065,6 +1102,26 @@ describe('cronTasksFile', () => {
         ]),
       ).rejects.toThrow(/Invalid task entry/);
       expect(await fs.readFile(getCronFilePath(tmpDir), 'utf-8')).toBe(raw);
+    });
+
+    it('validates optional prLink metadata on read', async () => {
+      const valid = makeTask({
+        prLink: {
+          url: 'https://github.com/o/r/pull/7',
+          owner: 'abc',
+          changedAt: 1000,
+          state: 'active',
+          coveredUntil: 2000,
+          probeAfter: 1500,
+        },
+      });
+      await writeCronTasks(tmpDir, [valid]);
+      expect(await readCronTasks(tmpDir)).toEqual([valid]);
+      await seedTasksFile(
+        tmpDir,
+        JSON.stringify([{ ...valid, prLink: { ...valid.prLink, state: 'x' } }]),
+      );
+      await expect(readCronTasks(tmpDir)).rejects.toThrow(/Invalid task entry/);
     });
 
     it('does not displace a fresh lock created after the stale inspection', async () => {

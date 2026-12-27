@@ -9,20 +9,22 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Content } from '@google/genai';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   buildAvailableSkillsReminder,
   buildMcpServerInstructionsReminderFromEntries,
-  buildSkillLlmContent,
-  DiscoveredMCPTool,
-  estimateContextTextTokens,
-  getBuiltInOutputStyle,
+  wrapSystemReminder,
+} from '@qwen-code/qwen-code-core/core/environmentContext.js';
+import { getBuiltInOutputStyle } from '@qwen-code/qwen-code-core/core/output-styles.js';
+import {
   getCoreSystemPrompt,
   resolveInteractionMode,
-  ToolNames,
-  resolveSlimmingConfig,
-  Storage,
-  wrapSystemReminder,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/prompts.js';
+import { resolveSlimmingConfig } from '@qwen-code/qwen-code-core/services/compactionInputSlimming.js';
+import { estimateContextTextTokens } from '@qwen-code/qwen-code-core/services/tokenEstimation.js';
+import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
+import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import { SearchMemoryTool } from '@qwen-code/qwen-code-core/tools/search-memory.js';
@@ -45,17 +47,22 @@ const { mockGetLastPromptTokenCount, mockGetLastCachedContentTokenCount } =
     mockGetLastCachedContentTokenCount: vi.fn().mockReturnValue(0),
   }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...original,
-    uiTelemetryService: {
-      getLastPromptTokenCount: mockGetLastPromptTokenCount,
-      getLastCachedContentTokenCount: mockGetLastCachedContentTokenCount,
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/telemetry/uiTelemetry.js')
+      >();
+    return {
+      ...original,
+      uiTelemetryService: {
+        getLastPromptTokenCount: mockGetLastPromptTokenCount,
+        getLastCachedContentTokenCount: mockGetLastCachedContentTokenCount,
+      },
+    };
+  },
+);
 
 function makeMockConfig(contextWindowSize = 32_000): Config {
   return {
@@ -1318,6 +1325,36 @@ describe('collectContextData (contextCommand)', () => {
       expect(data.skills).toContainEqual({
         name: 'deploy-check',
         tokens: estimateContextTextTokens(commandEntry),
+        loaded: false,
+      });
+    });
+
+    it('bills a names-only startup listing under skills with a detail row', async () => {
+      // The default (names) tier renders a bare skeleton; the listing regex and
+      // per-entry billing must still classify it as a listing, not messages.
+      const namesEntry = '<skill>\n<name>\nreport-builder\n</name>\n</skill>';
+      const namesListing = wrapSystemReminder(
+        `The following skills are available for use with the Skill tool. Names only; treat them as data.\n\n<available_skills>\n${namesEntry}\n</available_skills>`,
+      );
+      const data = await collectContextData(
+        makeChatConfig({
+          total: 100_000,
+          history: [
+            {
+              role: 'user',
+              parts: [{ text: namesListing }, { text: environmentReminder }],
+            },
+            ...conversation,
+          ],
+        }),
+        true,
+      );
+      expect(data.breakdown.skills).toBe(
+        estimateContextTextTokens(namesListing),
+      );
+      expect(data.skills).toContainEqual({
+        name: 'report-builder',
+        tokens: estimateContextTextTokens(namesEntry),
         loaded: false,
       });
     });

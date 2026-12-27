@@ -5,8 +5,24 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import {
+  closeSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+} from 'node:fs';
+import { basename, posix, resolve } from 'node:path';
+
+const SHELL_EXTENSION_RE = /\.(?:sh|bash|zsh)$/;
+const SHELL_PATH_RE = /^([^.]+|.*\.(sh|zsh|bash))$/;
+const SHELL_SHEBANG_RE =
+  /^#!\s*(?:\/\S*\/)?(?:env(?:\s+-\S+)*\s+)?(?:sh|bash|zsh|dash|ksh|ash)(?:\s|$)/;
+// A case arm's `)` is command position too: `prod) . ./helper ;;`.
+const SOURCE_COMMAND_RE =
+  /(?:^[ \t]*|[;&|({][ \t]*|^[ \t]*(?:case[ \t]+(?:"[^"]*"|'[^']*'|[^ \t'"]+)[ \t]+in[ \t]+)?\(?(?:(?:[^ \t'"();&\\|]|\\.|'[^']*'|"[^"]*")(?:[ \t]*\|[ \t]*(?=[^ \t|)]))?)+[ \t]*\)[ \t]*|(?:^|[ \t;&|({])(?:if|then|elif|else|do|!)[ \t]+)(?:\.|source)[ \t]+(?:--[ \t]+)?/g;
+const SHELLCHECK_DIRECTIVE_RE = /^\s*#\s*shellcheck\b/;
+const SHELLCHECK_SOURCE_RE = /\bsource=([^\r\n]+)/g;
 
 function affectsAllFiles(file) {
   const name = basename(file);
@@ -22,16 +38,58 @@ function affectsAllFiles(file) {
   );
 }
 
+function isRegularFile(filePath) {
+  try {
+    return lstatSync(filePath).isFile();
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+function isShellCandidate(file) {
+  return (
+    !file.startsWith('integration-tests/terminal-bench/') &&
+    file !== 'packages/mobile-shell/gradlew'
+  );
+}
+
+// Linux file(1) reports `#!/usr/bin/env sh` (and dash/env -S) as text/plain;
+// reading only the leading bytes catches those shebangs without loading
+// vendored binaries into memory.
+function hasShellShebang(filePath) {
+  const buffer = Buffer.alloc(256);
+  const fd = openSync(filePath, 'r');
+  let bytesRead = 0;
+  try {
+    bytesRead = readSync(fd, buffer, 0, buffer.length, 0);
+  } finally {
+    closeSync(fd);
+  }
+  if (bytesRead < 2 || buffer[0] !== 0x23 || buffer[1] !== 0x21) return false;
+  const firstLine = buffer
+    .subarray(0, bytesRead)
+    .toString('utf8')
+    .split(/\r?\n/, 1)[0];
+  return SHELL_SHEBANG_RE.test(firstLine);
+}
+
 function shellScripts(files, cwd) {
   const candidates = files.filter(
-    (file) =>
-      !file.startsWith('integration-tests/terminal-bench/') &&
-      file !== 'packages/mobile-shell/gradlew' &&
-      /^([^.]+|.*\.(sh|zsh|bash))$/.test(file),
+    (file) => isShellCandidate(file) && SHELL_PATH_RE.test(file),
   );
   const scripts = [];
-  for (let index = 0; index < candidates.length; index += 50) {
-    const batch = candidates.slice(index, index + 50);
+  const probe = [];
+  for (const file of candidates) {
+    if (hasShellShebang(resolve(cwd, file))) {
+      scripts.push(file);
+    } else {
+      probe.push(file);
+    }
+  }
+  // Batch file(1) invocations to stay well below OS argv limits.
+  for (let index = 0; index < probe.length; index += 50) {
+    const batch = probe.slice(index, index + 50);
     const types = execFileSync(
       'file',
       ['--brief', '--mime-type', '--', ...batch.map((file) => `./${file}`)],
@@ -47,6 +105,109 @@ function shellScripts(files, cwd) {
     );
   }
   return scripts;
+}
+
+function extractFirstShellWord(text) {
+  let index = 0;
+  let result = '';
+  let quote = null;
+  let subDepth = 0;
+  while (index < text.length) {
+    const ch = text[index];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else result += ch;
+      index += 1;
+      continue;
+    }
+    if (ch === '\\' && index + 1 < text.length) {
+      result += text[index + 1];
+      index += 2;
+      continue;
+    }
+    if (ch === '$' && text[index + 1] === '(') {
+      subDepth += 1;
+      result += '$(';
+      index += 2;
+      continue;
+    }
+    if (ch === ')' && subDepth > 0) {
+      subDepth -= 1;
+      result += ')';
+      index += 1;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"' && subDepth === 0) quote = null;
+      else result += ch;
+      index += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      index += 1;
+      continue;
+    }
+    if (subDepth === 0 && /[ \t;#&|)]/.test(ch)) break;
+    result += ch;
+    index += 1;
+  }
+  return result;
+}
+
+function sourcesAnyHelper(content, targetNames) {
+  for (const line of content.split(/\r?\n/)) {
+    if (/^\s*#/.test(line)) {
+      if (!SHELLCHECK_DIRECTIVE_RE.test(line)) continue;
+      SHELLCHECK_SOURCE_RE.lastIndex = 0;
+      let directiveMatch;
+      while ((directiveMatch = SHELLCHECK_SOURCE_RE.exec(line)) !== null) {
+        const target = extractFirstShellWord(directiveMatch[1]);
+        if (target && targetNames.has(posix.basename(target))) return true;
+      }
+      continue;
+    }
+    SOURCE_COMMAND_RE.lastIndex = 0;
+    let match;
+    while ((match = SOURCE_COMMAND_RE.exec(line)) !== null) {
+      const target = extractFirstShellWord(
+        line.slice(match.index + match[0].length),
+      );
+      if (target && targetNames.has(posix.basename(target))) return true;
+    }
+  }
+  return false;
+}
+
+function isSourcedByTrackedShell(changedHelpers, cwd, git) {
+  const targetNames = new Set(
+    changedHelpers.map((file) => posix.basename(file)),
+  );
+  const changedSet = new Set(changedHelpers);
+  const tracked = git('ls-files', '-z')
+    .split('\0')
+    .filter(
+      (file) =>
+        file &&
+        !changedSet.has(file) &&
+        isShellCandidate(file) &&
+        SHELL_PATH_RE.test(file) &&
+        isRegularFile(resolve(cwd, file)),
+    );
+  const entryScripts = new Set(
+    tracked.filter((file) => SHELL_EXTENSION_RE.test(file)),
+  );
+  for (const script of shellScripts(
+    tracked.filter((file) => !entryScripts.has(file)),
+    cwd,
+  )) {
+    entryScripts.add(script);
+  }
+  for (const entry of entryScripts) {
+    const content = readFileSync(resolve(cwd, entry), 'utf8');
+    if (sourcesAnyHelper(content, targetNames)) return true;
+  }
+  return false;
 }
 
 export async function getLintScope({
@@ -69,7 +230,13 @@ export async function getLintScope({
     if (!/^[a-f\d]{40}(?:[a-f\d]{24})?$/i.test(mergeBase)) {
       throw new Error('No unique merge base');
     }
-    if (git('rev-parse', '--is-shallow-repository').trim() === 'true') {
+    // Once baseSha is already an ancestor of HEAD (e.g. after the CI trial
+    // merge), it is the unique merge-base regardless of deeper shallow grafts,
+    // and `git diff` only compares the two trees.
+    if (
+      mergeBase !== baseSha.toLowerCase() &&
+      git('rev-parse', '--is-shallow-repository').trim() === 'true'
+    ) {
       const shallow = readFileSync(
         resolve(cwd, git('rev-parse', '--git-path', 'shallow').trim()),
         'utf8',
@@ -104,42 +271,39 @@ export async function getLintScope({
         reason: 'Lint configuration or dependencies changed',
       };
     }
-    const files = changed.filter((file) => {
-      try {
-        return lstatSync(resolve(cwd, file)).isFile();
-      } catch (error) {
-        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
-        throw error;
-      }
-    });
+    const files = changed.filter((file) => isRegularFile(resolve(cwd, file)));
     // Mirror the lane's own exclusions (getLinters().shellcheck in lint.js):
     // the terminal-bench tree is grep-ed out of the full lane, and the stock
     // Gradle wrapper is excluded there instead of carrying a hand-edited
     // directive the wrapper task overwrites on the next version bump. A
     // change to either must not pay for a whole-repository ShellCheck.
-    const shellCandidates = changed.filter(
-      (file) =>
-        !file.startsWith('integration-tests/terminal-bench/') &&
-        file !== 'packages/mobile-shell/gradlew',
-    );
+    const shellCandidates = changed.filter(isShellCandidate);
     const existing = new Set(files);
     const changedScripts = shellScripts(
       shellCandidates.filter((file) => existing.has(file)),
       cwd,
     );
+    const changedScriptSet = new Set(changedScripts);
     // Sourced helpers affect unchanged entry scripts, including deleted
-    // helpers. The extensionless arm stays deliberately conservative — it
-    // cannot tell a sourced helper from a Dockerfile or LICENSE — because the
-    // full lane's own `file`-based selection cannot see an extensionless
-    // helper either, so narrowing it here would drop coverage. It mirrors the
-    // lane's anchored `^([^.]+|...)$`: a dot-free full path (not just a
-    // dot-free basename) is what the lane's `[^.]+` arm actually selects, so
-    // a dotted directory like `docs/v1.0/deploy` must not stage the lane.
+    // helpers. Keep deleted dot-free paths as a fail-safe, and only escalate
+    // existing non-shell dot-free files (e.g. an extensionless helper vs a
+    // Dockerfile or LICENSE) when a tracked shell script actually sources
+    // their basename.
+    const unresolvedDotFree = shellCandidates.filter(
+      (file) =>
+        existing.has(file) &&
+        !file.includes('.') &&
+        !changedScriptSet.has(file),
+    );
     const shellChanged =
       changedScripts.length > 0 ||
       shellCandidates.some(
-        (file) => /\.(?:sh|bash|zsh)$/.test(file) || !file.includes('.'),
-      );
+        (file) =>
+          SHELL_EXTENSION_RE.test(file) ||
+          (!file.includes('.') && !existing.has(file)),
+      ) ||
+      (unresolvedDotFree.length > 0 &&
+        isSourcedByTrackedShell(unresolvedDotFree, cwd, git));
     return {
       full: false,
       // Must stay a superset of what `lint:ci` lints. Flat-config `--ext` is

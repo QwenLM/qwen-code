@@ -743,7 +743,9 @@ export function OpenTuiExtensionDiscoverTab(
         {queryWidth > 0 ? (
           <>
             {beforeCaret ? <text fg={C.text}>{beforeCaret}</text> : null}
-            <text bg={C.accent}>{caret}</text>
+            <text fg={C.hover} bg={C.accent}>
+              {caret}
+            </text>
             {afterCaret ? <text fg={C.text}>{afterCaret}</text> : null}
           </>
         ) : null}

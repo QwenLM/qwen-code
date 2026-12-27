@@ -33,7 +33,7 @@
 import { lstatSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
-import { sanitizeFilenameComponent } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { sanitizeFilenameComponent } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { promptRecordDir, runEpochMs } from './prompt-record.js';
 
 const SESSIONS_FILE = 'run-sessions.json';

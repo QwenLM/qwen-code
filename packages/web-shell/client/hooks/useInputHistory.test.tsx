@@ -569,7 +569,9 @@ it('preserves a pre-existing local entry when its newer pending copy expires', (
   act(() => history.push('repeat'));
   const version = history.getMutationVersion();
 
-  expect(history.applyRemoteEntries(['other'], version, 'r1')).toBe(true);
+  // One canonical raw slot already matches this pending state, so no history
+  // or metadata rewrite is needed yet; accounting continues in pending-remote.
+  expect(history.applyRemoteEntries(['other'], version, 'r1')).toBe(false);
   render('other', undefined, true);
   render('workspace', undefined, true);
   expect(JSON.parse(localStorage.getItem('workspace:pending-remote')!)).toEqual(
@@ -1059,7 +1061,11 @@ it('preserves a locally pinned offline entry past the 100-entry window when sync
     .getRankedMatches('')
     .filter((m) => m.section === 'pinned');
   expect(pinnedAtCap).toHaveLength(30);
-  expect(pinnedAtCap.map((m) => m.item.text)).not.toContain('off-1');
+  // All candidates must reach the final pinnedAt comparison, not a
+  // remaining-room prefilter: off-1 is newer than every remote pin, so the
+  // oldest remote pin gives way while the total stays at 30.
+  expect(pinnedAtCap.map((m) => m.item.text)).toContain('off-1');
+  expect(pinnedAtCap.map((m) => m.item.text)).not.toContain('rpin-1');
 });
 
 it('reads the primary history storage key only once per getRankedMatches call', () => {
@@ -1186,10 +1192,864 @@ it('keeps locally deleted prompts suppressed by tombstone across subsequent remo
     'keep me',
     'from peer',
   ]);
+  expect(
+    JSON.parse(localStorage.getItem('workspace-tombstone:deleted')!),
+  ).toEqual(['delete me']);
+
+  // A snapshot that no longer carries the text confirms the deletion, so the
+  // tombstone must retire instead of suppressing a peer's later re-send. The
+  // visible entries are unchanged here, so the return value stays false.
+  expect(
+    history.applyRemoteEntries(
+      ['keep me', 'from peer'],
+      history.getMutationVersion(),
+      'r3',
+    ),
+  ).toBe(false);
+  expect(localStorage.getItem('workspace-tombstone:deleted')).toBeNull();
+  expect(
+    history.applyRemoteEntries(
+      ['delete me', 'keep me', 'from peer'],
+      history.getMutationVersion(),
+      'r4',
+    ),
+  ).toBe(true);
+  expect(history.getItems().map((i) => i.text)).toContain('delete me');
+
+  // Re-pinning a deleted prompt also clears its tombstone.
+  act(() => {
+    expect(history.remove('delete me')).toBe(true);
+  });
+  expect(
+    JSON.parse(localStorage.getItem('workspace-tombstone:deleted')!),
+  ).toEqual(['delete me']);
+  act(() => {
+    expect(history.setPinned('delete me', true, 9000)).toBe(true);
+  });
+  expect(localStorage.getItem('workspace-tombstone:deleted')).toBeNull();
+  // The re-pinned entry already matches the remote list, so the merge reports
+  // no visible change; what matters is that the tombstone cleared and the
+  // remote text is accepted back into the pinned section.
+  expect(
+    history.applyRemoteEntries(
+      ['delete me', 'keep me', 'from peer'],
+      history.getMutationVersion(),
+      'r5',
+    ),
+  ).toBe(false);
+  expect(
+    history
+      .getRankedMatches('')
+      .filter((m) => m.section === 'pinned')
+      .map((m) => m.item.text),
+  ).toEqual(['delete me']);
 
   // A fresh local submission clears the tombstone.
   act(() => {
+    expect(history.remove('delete me')).toBe(true);
+  });
+  act(() => {
     history.push('delete me');
   });
+  expect(localStorage.getItem('workspace-tombstone:deleted')).toBeNull();
   expect(history.getItems().map((i) => i.text)).toContain('delete me');
+});
+
+it('keeps an unpinned entry alive at the 100-entry cap by protecting it from the prune pass', () => {
+  const entries = Array.from({ length: 101 }, (_, i) => `e${i + 1}`);
+  const meta: Record<string, { count: number; lastUsedAt: number }> = {};
+  for (const [index, text] of entries.entries()) {
+    meta[text] = { count: 1, lastUsedAt: index + 1 };
+  }
+  localStorage.setItem('workspace-unpin-cap', JSON.stringify(entries));
+  localStorage.setItem('workspace-unpin-cap:meta', JSON.stringify(meta));
+  render('workspace-unpin-cap');
+
+  // Pinning the oldest entry exempts it from the regular cap: 100 regular + 1 pinned.
+  act(() => {
+    expect(history.setPinned('e1', true, 5000)).toBe(true);
+  });
+  expect(history.getItems()).toHaveLength(101);
+
+  // Unpinning pushes regular usage back to 101, so one entry must be evicted —
+  // and it must be the oldest *other* entry, not the one just unpinned.
+  act(() => {
+    expect(history.setPinned('e1', false, 6000)).toBe(true);
+  });
+  const texts = history.getItems().map((item) => item.text);
+  expect(texts).toHaveLength(100);
+  expect(texts).toContain('e1');
+  expect(texts).not.toContain('e2');
+  expect(history.getLastEntry()).toBe('e101');
+});
+
+it('places a prompt pinned while absent ahead of equally unstamped peers', () => {
+  // A pre-meta v1 store has no `:meta` file: every peer reports recency 0, so
+  // the >= tie-break cannot fall back to the newest tail like a strict > does.
+  localStorage.setItem(
+    'workspace-v1-absent-pin',
+    JSON.stringify(['alpha', 'beta']),
+  );
+  render('workspace-v1-absent-pin');
+  act(() => {
+    expect(history.setPinned('never-sent', true, 1000)).toBe(true);
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'never-sent',
+    'alpha',
+    'beta',
+  ]);
+  expect(history.getLastEntry()).toBe('beta');
+});
+
+it('places a prompt pinned while absent at the oldest end and demotes it in place', () => {
+  render('workspace-unpin-recency');
+  act(() => {
+    history.push('older');
+    history.push('newer');
+  });
+  act(() => {
+    expect(history.setPinned('offline-pin', true, 1000)).toBe(true);
+  });
+  // A prompt with no recency of its own belongs at the oldest end, not the
+  // newest tail: pinning must not make it the first ArrowUp recall.
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'offline-pin',
+    'older',
+    'newer',
+  ]);
+  expect(history.getLastEntry()).toBe('newer');
+
+  act(() => {
+    expect(history.setPinned('offline-pin', false, 2000)).toBe(true);
+  });
+  expect(history.getLastEntry()).toBe('newer');
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'offline-pin',
+    'older',
+    'newer',
+  ]);
+});
+
+it('keeps the newest entry at the tail when pinning and unpinning it in an all-unstamped history', () => {
+  // v1-style store: present entries carry no metadata at all.
+  localStorage.setItem(
+    'workspace-unpin-newest',
+    JSON.stringify(['alpha', 'beta', 'gamma']),
+  );
+  render('workspace-unpin-newest');
+  act(() => {
+    expect(history.setPinned('gamma', true, 1000)).toBe(true);
+  });
+  act(() => {
+    expect(history.setPinned('gamma', false, 2000)).toBe(true);
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'alpha',
+    'beta',
+    'gamma',
+  ]);
+  expect(history.getLastEntry()).toBe('gamma');
+});
+
+it('counts the first genuine send of a never-stamped entry as 1 on the client too', () => {
+  localStorage.setItem('workspace-count-clamp', JSON.stringify(['draft']));
+  localStorage.setItem(
+    'workspace-count-clamp:meta',
+    JSON.stringify({ draft: { count: 1, lastUsedAt: 0 } }),
+  );
+  render('workspace-count-clamp');
+  act(() => {
+    history.push('draft');
+  });
+  expect(history.getItems().find((i) => i.text === 'draft')?.count).toBe(1);
+  act(() => {
+    history.push('draft');
+  });
+  expect(history.getItems().find((i) => i.text === 'draft')?.count).toBe(2);
+});
+
+it('increments an unstamped entry that already carries count above 1 on the client', () => {
+  localStorage.setItem('workspace-count-high', JSON.stringify(['hot']));
+  localStorage.setItem(
+    'workspace-count-high:meta',
+    JSON.stringify({ hot: { count: 3, lastUsedAt: 0 } }),
+  );
+  render('workspace-count-high');
+  act(() => {
+    history.push('hot');
+  });
+  expect(history.getItems().find((i) => i.text === 'hot')?.count).toBe(4);
+});
+
+it('evicts by frecency, not by insertion order, when an unpinned entry is protected', () => {
+  const entries = Array.from({ length: 101 }, (_, i) => `e${i + 1}`);
+  const meta: Record<string, { count: number; lastUsedAt: number }> = {};
+  for (const [index, text] of entries.entries()) {
+    meta[text] = { count: 1, lastUsedAt: index + 1 };
+  }
+  // e2 is second-oldest but heavily used: FIFO would drop it, frecency keeps it.
+  meta['e2'] = { count: 40, lastUsedAt: 5000 };
+  localStorage.setItem('workspace-unpin-cap-frecency', JSON.stringify(entries));
+  localStorage.setItem(
+    'workspace-unpin-cap-frecency:meta',
+    JSON.stringify(meta),
+  );
+  render('workspace-unpin-cap-frecency');
+  act(() => {
+    expect(history.setPinned('e1', true, 5000)).toBe(true);
+  });
+  act(() => {
+    expect(history.setPinned('e1', false, 6000)).toBe(true);
+  });
+  const texts = history.getItems().map((item) => item.text);
+  expect(texts).toHaveLength(100);
+  expect(texts).toContain('e1');
+  expect(texts).toContain('e2');
+  expect(texts).not.toContain('e3');
+});
+
+it('keeps a demoted entry ahead of equally unstamped peers instead of at the newest tail', () => {
+  // Peers pushed through `history.push` are stamped with the real clock, so a
+  // strictly-newer peer always exists and `>` resolves like `>=`. Seed the
+  // all-unstamped population through storage to make the tie-break load-bearing.
+  const entries = ['draft-a', 'draft-b'];
+  const meta: Record<string, { count: number; lastUsedAt: number }> = {
+    'draft-a': { count: 1, lastUsedAt: 0 },
+    'draft-b': { count: 1, lastUsedAt: 0 },
+  };
+  localStorage.setItem('workspace-unpin-tie', JSON.stringify(entries));
+  localStorage.setItem('workspace-unpin-tie:meta', JSON.stringify(meta));
+  render('workspace-unpin-tie');
+
+  act(() => {
+    expect(history.setPinned('draft-a', true, 1000)).toBe(true);
+  });
+  act(() => {
+    expect(history.setPinned('draft-a', false, 2000)).toBe(true);
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'draft-a',
+    'draft-b',
+  ]);
+  expect(history.getLastEntry()).toBe('draft-b');
+});
+
+it('keeps an optimistically pinned absent prompt at the oldest end after the PATCH snapshot arrives', () => {
+  localStorage.setItem(
+    'workspace-patch-order',
+    JSON.stringify(['older', 'newer']),
+  );
+  render('workspace-patch-order', undefined, true);
+  act(() => {
+    expect(history.setPinned('fresh-pin', true, 100)).toBe(true);
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'fresh-pin',
+    'older',
+    'newer',
+  ]);
+
+  let accepted = false;
+  act(() => {
+    accepted = history.applyRemoteEntries(
+      ['fresh-pin'],
+      history.getMutationVersion(),
+      'r1',
+      [
+        {
+          text: 'fresh-pin',
+          count: 1,
+          lastUsedAt: 0,
+          pinned: true,
+          pinnedAt: 100,
+        },
+      ],
+    );
+  });
+  // The optimistic order already matches the authoritative snapshot, so the
+  // merge reports no visible change; the order itself is the load-bearing check.
+  expect(accepted).toBe(false);
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'fresh-pin',
+    'older',
+    'newer',
+  ]);
+  expect(history.getLastEntry()).toBe('newer');
+});
+
+it('preserves an existing v1 tail position when applying a remote pinned snapshot', () => {
+  localStorage.setItem(
+    'workspace-remote-v1-tail',
+    JSON.stringify(['alpha', 'beta', 'gamma']),
+  );
+  render('workspace-remote-v1-tail', undefined, true);
+  act(() => {
+    expect(history.setPinned('gamma', true, 100)).toBe(true);
+  });
+  act(() => {
+    history.applyRemoteEntries(
+      ['alpha', 'beta', 'gamma'],
+      history.getMutationVersion(),
+      'r1',
+      [{ text: 'gamma', count: 1, lastUsedAt: 0, pinned: true, pinnedAt: 100 }],
+    );
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'alpha',
+    'beta',
+    'gamma',
+  ]);
+  expect(history.getLastEntry()).toBe('gamma');
+});
+
+it('keeps a meta-only pinned entry as ordinary history when demoted', () => {
+  localStorage.setItem('workspace-meta-only-pin', JSON.stringify([]));
+  localStorage.setItem(
+    'workspace-meta-only-pin:meta',
+    JSON.stringify({
+      fresh: { count: 7, lastUsedAt: 42, pinned: true, pinnedAt: 100 },
+    }),
+  );
+  render('workspace-meta-only-pin');
+  expect(history.getItems().map((item) => item.text)).toEqual(['fresh']);
+
+  act(() => {
+    expect(history.setPinned('fresh', false, 200)).toBe(true);
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual(['fresh']);
+  expect(history.getItems()[0]).toMatchObject({ count: 7, lastUsedAt: 42 });
+  expect(
+    JSON.parse(localStorage.getItem('workspace-meta-only-pin:meta')!).fresh,
+  ).toEqual({ count: 7, lastUsedAt: 42 });
+});
+
+it('keeps a remote-only pin between its authoritative peers after a local-only prefix', () => {
+  localStorage.setItem(
+    'workspace-remote-pin-peers',
+    JSON.stringify(['local-only']),
+  );
+  render('workspace-remote-pin-peers', undefined, true);
+  act(() => {
+    history.applyRemoteEntries(
+      ['remote-before', 'remote-pin', 'remote-after'],
+      history.getMutationVersion(),
+      'r1',
+      [
+        { text: 'remote-before', count: 1, lastUsedAt: 1 },
+        {
+          text: 'remote-pin',
+          count: 1,
+          lastUsedAt: 2,
+          pinned: true,
+          pinnedAt: 100,
+        },
+        { text: 'remote-after', count: 1, lastUsedAt: 3 },
+      ],
+    );
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'local-only',
+    'remote-before',
+    'remote-pin',
+    'remote-after',
+  ]);
+});
+
+it('enforces the 30-pin cap after merging local and remote pins', () => {
+  pushInputHistoryEntry('workspace-merged-pin-cap', 'local-pin', undefined, 1);
+  render('workspace-merged-pin-cap', undefined, true);
+  act(() => {
+    expect(history.setPinned('local-pin', true, 2)).toBe(true);
+  });
+  const remoteItems = Array.from({ length: 30 }, (_, index) => ({
+    text: `remote-pin-${index}`,
+    count: 1,
+    lastUsedAt: 0,
+    pinned: true,
+    pinnedAt: 100 + index,
+  }));
+  act(() => {
+    history.applyRemoteEntries(
+      remoteItems.map((item) => item.text),
+      history.getMutationVersion(),
+      'r1',
+      remoteItems,
+    );
+  });
+  const pinnedTexts = history
+    .getRankedMatches('')
+    .filter((match) => match.section === 'pinned')
+    .map((match) => match.item.text);
+  expect(pinnedTexts).toHaveLength(30);
+  expect(pinnedTexts).not.toContain('local-pin');
+});
+
+it('keeps a surviving remote pin in place when an older predecessor is deleted remotely', () => {
+  render('workspace-delete-predecessor', undefined, true);
+  const first = [
+    { text: 'older', count: 1, lastUsedAt: 1 },
+    { text: 'pin', count: 1, lastUsedAt: 2, pinned: true, pinnedAt: 100 },
+    { text: 'peer', count: 1, lastUsedAt: 3 },
+  ];
+  act(() => {
+    history.applyRemoteEntries(
+      first.map((item) => item.text),
+      history.getMutationVersion(),
+      'r1',
+      first,
+    );
+  });
+  const second = first.slice(1);
+  act(() => {
+    history.applyRemoteEntries(
+      second.map((item) => item.text),
+      history.getMutationVersion(),
+      'r2',
+      second,
+    );
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual(['pin', 'peer']);
+});
+
+it('lets the newest local pin win the final cap comparison even when it fell outside the merge window', () => {
+  const localItems = Array.from({ length: 100 }, (_, index) => ({
+    text: `local-${index}`,
+    count: 1,
+    lastUsedAt: 0,
+    ...(index === 0 ? { pinned: true, pinnedAt: 10000 } : {}),
+  }));
+  localStorage.setItem(
+    'workspace-newest-rescue-pin',
+    JSON.stringify(localItems.map((item) => item.text)),
+  );
+  localStorage.setItem(
+    'workspace-newest-rescue-pin:meta',
+    JSON.stringify(
+      Object.fromEntries(localItems.map((item) => [item.text, item])),
+    ),
+  );
+  render('workspace-newest-rescue-pin', undefined, true);
+  const remoteItems = [
+    ...Array.from({ length: 30 }, (_, index) => ({
+      text: `remote-pin-${index}`,
+      count: 1,
+      lastUsedAt: 0,
+      pinned: true,
+      pinnedAt: 100 + index,
+    })),
+    ...Array.from({ length: 70 }, (_, index) => ({
+      text: `remote-regular-${index}`,
+      count: 1,
+      lastUsedAt: 1000 + index,
+    })),
+  ];
+  act(() => {
+    history.applyRemoteEntries(
+      remoteItems.map((item) => item.text),
+      history.getMutationVersion(),
+      'r1',
+      remoteItems,
+    );
+  });
+  const pinnedTexts = history
+    .getRankedMatches('')
+    .filter((match) => match.section === 'pinned')
+    .map((match) => match.item.text);
+  expect(pinnedTexts).toHaveLength(30);
+  expect(pinnedTexts).toContain('local-0');
+  expect(pinnedTexts).not.toContain('remote-pin-0');
+});
+
+it('does not roll a pin behind a successor that another client just reused', () => {
+  const key = 'workspace-reused-successor';
+  render(key, undefined, true);
+  const first = [
+    { text: 'pin', count: 1, lastUsedAt: 1, pinned: true, pinnedAt: 100 },
+    { text: 'reused', count: 1, lastUsedAt: 2 },
+    { text: 'tail', count: 1, lastUsedAt: 3 },
+  ];
+  act(() => {
+    history.applyRemoteEntries(
+      first.map((item) => item.text),
+      history.getMutationVersion(),
+      'r1',
+      first,
+    );
+  });
+  const second = [
+    first[0]!,
+    first[2]!,
+    { text: 'reused', count: 2, lastUsedAt: 4 },
+  ];
+  act(() => {
+    history.applyRemoteEntries(
+      second.map((item) => item.text),
+      history.getMutationVersion(),
+      'r2',
+      second,
+    );
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'pin',
+    'tail',
+    'reused',
+  ]);
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual([
+    'pin',
+    'tail',
+    'reused',
+  ]);
+});
+
+it.each([false, true])(
+  'honours a reused pin predecessor from the authoritative snapshot (variant pinAtChanged=%s)',
+  (pinAtChanged) => {
+    const key = `workspace-reused-predecessor-${pinAtChanged}`;
+    render(key, undefined, true);
+    const first = [
+      { text: 'reused', count: 1, lastUsedAt: 1000 },
+      { text: 'pin', count: 1, lastUsedAt: 2000, pinned: true, pinnedAt: 3000 },
+    ];
+    act(() => {
+      history.applyRemoteEntries(
+        first.map((item) => item.text),
+        history.getMutationVersion(),
+        'r1',
+        first,
+      );
+    });
+    const second = [
+      pinAtChanged ? { ...first[1]!, pinnedAt: 5000 } : first[1]!,
+      { text: 'reused', count: 2, lastUsedAt: 4000 },
+    ];
+    act(() => {
+      history.applyRemoteEntries(
+        second.map((item) => item.text),
+        history.getMutationVersion(),
+        'r2',
+        second,
+      );
+    });
+    expect(history.getItems().map((item) => item.text)).toEqual([
+      'pin',
+      'reused',
+    ]);
+  },
+);
+
+it('does not move a pin after a new remote successor when every local peer vanished', () => {
+  render('workspace-no-local-anchor', undefined, true);
+  const first = [
+    { text: 'older', count: 1, lastUsedAt: 1 },
+    { text: 'pin', count: 1, lastUsedAt: 2, pinned: true, pinnedAt: 100 },
+    { text: 'old-tail', count: 1, lastUsedAt: 3 },
+  ];
+  act(() => {
+    history.applyRemoteEntries(
+      first.map((item) => item.text),
+      history.getMutationVersion(),
+      'r1',
+      first,
+    );
+  });
+  act(() => {
+    history.applyRemoteEntries(
+      ['pin', 'new'],
+      history.getMutationVersion(),
+      'r2',
+      [first[1]!, { text: 'new', count: 1, lastUsedAt: 4 }],
+    );
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual(['pin', 'new']);
+});
+
+it('retains 100 regular + 30 pinned items when pins occupy the remote tail', () => {
+  render('workspace-full-mixed-tail-window', undefined, true);
+  const regular = Array.from({ length: 100 }, (_, i) => ({
+    text: `r${i}`,
+    count: 1,
+    lastUsedAt: 1000 + i,
+  }));
+  const pins = Array.from({ length: 30 }, (_, i) => ({
+    text: `p${i}`,
+    count: 1,
+    lastUsedAt: 2000 + i,
+    pinned: true,
+    pinnedAt: 3000 + i,
+  }));
+  const items = [...regular, ...pins];
+  act(() => {
+    history.applyRemoteEntries(
+      items.map((item) => item.text),
+      history.getMutationVersion(),
+      'r1',
+      items,
+    );
+  });
+  const texts = history.getItems().map((item) => item.text);
+  expect(texts).toHaveLength(130);
+  expect(texts).toContain('r0');
+  expect(
+    history.getRankedMatches('').filter((m) => m.section === 'pinned'),
+  ).toHaveLength(30);
+});
+
+it('does not confirm pending usage merely because an unrelated entry advanced the revision', () => {
+  render('workspace-unrelated-revision', undefined, true);
+  const first = [
+    { text: 'pin', count: 1, lastUsedAt: 100, pinned: true, pinnedAt: 500 },
+    { text: 'tail', count: 1, lastUsedAt: 200 },
+  ];
+  act(() => {
+    history.applyRemoteEntries(
+      first.map((item) => item.text),
+      history.getMutationVersion(),
+      'r1',
+      first,
+    );
+  });
+  vi.spyOn(Date, 'now').mockReturnValue(1000);
+  act(() => {
+    history.push('pin');
+  });
+  const staleAdvanced = [
+    ...first,
+    { text: 'unrelated', count: 1, lastUsedAt: 1100 },
+  ];
+  act(() => {
+    history.applyRemoteEntries(
+      staleAdvanced.map((item) => item.text),
+      history.getMutationVersion(),
+      'r2',
+      staleAdvanced,
+    );
+  });
+  expect(history.getItems().find((item) => item.text === 'pin')).toMatchObject({
+    count: 2,
+    lastUsedAt: 1000,
+  });
+  expect(history.getLastEntry()).toBe('pin');
+});
+
+it('retains an old frequent remote entry while its frecency remains competitive', () => {
+  localStorage.setItem(
+    'workspace-old-hot-remote',
+    JSON.stringify(['local-only']),
+  );
+  localStorage.setItem(
+    'workspace-old-hot-remote:meta',
+    JSON.stringify({ 'local-only': { count: 100, lastUsedAt: 1 } }),
+  );
+  render('workspace-old-hot-remote', undefined, true);
+  const remoteItems = [
+    { text: 'hot', count: 100, lastUsedAt: 1 },
+    ...Array.from({ length: 99 }, (_, i) => ({
+      text: `r${i}`,
+      count: 1,
+      lastUsedAt: i + 2,
+    })),
+  ];
+  act(() => {
+    history.applyRemoteEntries(
+      remoteItems.map((item) => item.text),
+      history.getMutationVersion(),
+      'r1',
+      remoteItems,
+    );
+  });
+  const items = history.getItems();
+  const texts = items.map((item) => item.text);
+  // The original window dropped the old remote hot entry entirely. Preserve it
+  // without mistaking the equal-score original-index tiebreak for an r0 rule.
+  expect(items).toHaveLength(100);
+  expect(texts).toContain('hot');
+  expect(items.find((item) => item.text === 'hot')?.count).toBe(100);
+});
+
+it('keeps a pending reuse when equal usage replays its already-seen revision', () => {
+  const key = 'workspace-pending-reuse-revision';
+  render(key, undefined, true);
+  const first = [
+    { text: 'pin', count: 1, lastUsedAt: 100, pinned: true, pinnedAt: 500 },
+    { text: 'tail', count: 1, lastUsedAt: 200 },
+  ];
+  act(() => {
+    history.applyRemoteEntries(
+      first.map((item) => item.text),
+      history.getMutationVersion(),
+      'r1',
+      first,
+    );
+  });
+  vi.spyOn(Date, 'now').mockReturnValue(1000);
+  act(() => {
+    history.push('pin');
+  });
+  expect(history.getItems().find((item) => item.text === 'pin')).toMatchObject({
+    count: 2,
+    lastUsedAt: 1000,
+  });
+  const caughtUp = [first[1]!, { ...first[0]!, count: 2, lastUsedAt: 1000 }];
+  act(() => {
+    history.applyRemoteEntries(
+      caughtUp.map((item) => item.text),
+      history.getMutationVersion(),
+      'r1',
+      caughtUp,
+    );
+  });
+  expect(history.getItems().find((item) => item.text === 'pin')).toMatchObject({
+    count: 2,
+    lastUsedAt: 1000,
+  });
+  expect(history.getLastEntry()).toBe('pin');
+  expect(
+    JSON.parse(localStorage.getItem(`${key}:pending-remote`)!).map(
+      (entry: { text: string }) => entry.text,
+    ),
+  ).toEqual(['pin']);
+
+  const advanced = caughtUp;
+  act(() => {
+    history.applyRemoteEntries(
+      advanced.map((item) => item.text),
+      history.getMutationVersion(),
+      'r2',
+      advanced,
+    );
+  });
+  expect(history.getLastEntry()).toBe('pin');
+  expect(JSON.parse(localStorage.getItem(`${key}:pending-remote`)!)).toEqual(
+    [],
+  );
+});
+
+it.each([0, 50])(
+  'preserves 100 ordinary items plus a local pin regardless of pin position (%s)',
+  (pinIndex) => {
+    const key = `workspace-local-pin-window-${pinIndex}`;
+    const texts = Array.from({ length: 100 }, (_, index) => `local-${index}`);
+    localStorage.setItem(key, JSON.stringify(texts));
+    localStorage.setItem(`${key}:remote-source`, '[]');
+    localStorage.setItem(
+      `${key}:meta`,
+      JSON.stringify({
+        [`local-${pinIndex}`]: {
+          count: 1,
+          lastUsedAt: 0,
+          pinned: true,
+          pinnedAt: 1,
+        },
+      }),
+    );
+    render(key, undefined, true);
+    act(() => {
+      history.applyRemoteEntries(
+        ['remote'],
+        history.getMutationVersion(),
+        'r1',
+      );
+    });
+    expect(history.getItems()).toHaveLength(101);
+    expect(history.getItems().map((item) => item.text)).toContain('local-0');
+    expect(history.getItems().map((item) => item.text)).toContain('remote');
+  },
+);
+
+it('settles preservation when a newer snapshot contains its non-counting metadata', () => {
+  const key = 'workspace-draft-revision-confirmation';
+  render(key, undefined, true);
+  const first = [
+    { text: 'alpha', count: 2, lastUsedAt: 100 },
+    { text: 'beta', count: 1, lastUsedAt: 200 },
+  ];
+  act(() => {
+    history.applyRemoteEntries(
+      first.map((item) => item.text),
+      history.getMutationVersion(),
+      'r1',
+      first,
+    );
+  });
+  act(() => {
+    history.push('alpha', { recordUsage: false });
+  });
+  const staleAdvanced = [
+    ...first,
+    { text: 'gamma', count: 1, lastUsedAt: 300 },
+  ];
+  act(() => {
+    history.applyRemoteEntries(
+      staleAdvanced.map((item) => item.text),
+      history.getMutationVersion(),
+      'r2',
+      staleAdvanced,
+    );
+  });
+  expect(
+    JSON.parse(localStorage.getItem(`${key}:pending-remote`)!),
+  ).toHaveLength(0);
+  expect(
+    history.getItems().find((item) => item.text === 'alpha'),
+  ).toMatchObject({
+    count: 2,
+    lastUsedAt: 100,
+  });
+  expect(history.getLastEntry()).toBe('gamma');
+});
+
+it('retries a previously unsaved metadata write even when the remote snapshot is unchanged', () => {
+  const key = 'workspace-unchanged-unsaved-meta';
+  localStorage.setItem(key, JSON.stringify(['alpha']));
+  const metaKey = `${key}:meta`;
+  const originalSetItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(
+    function (storageKey, value) {
+      if (storageKey === metaKey) throw new Error('quota metadata only');
+      return originalSetItem.call(this, storageKey, value);
+    },
+  );
+  render(key, undefined, true);
+  act(() => {
+    expect(history.setPinned('alpha', true, 100)).toBe(true);
+  });
+  vi.restoreAllMocks();
+  expect(localStorage.getItem(metaKey)).toBeNull();
+
+  let accepted: boolean | undefined;
+  act(() => {
+    accepted = history.applyRemoteEntries(
+      ['alpha'],
+      history.getMutationVersion(),
+      'r1',
+    );
+  });
+  expect(accepted).toBe(true);
+  expect(JSON.parse(localStorage.getItem(metaKey)!)).toMatchObject({
+    alpha: { pinned: true, pinnedAt: 100 },
+  });
+});
+
+it('does not evict the oldest ordinary item before a local pin gets its own cap budget', () => {
+  const key = 'workspace-local-pin-101';
+  const entries = Array.from({ length: 101 }, (_, i) => `e${i}`);
+  const meta = { e99: { count: 1, lastUsedAt: 0, pinned: true, pinnedAt: 1 } };
+  localStorage.setItem(key, JSON.stringify(entries));
+  localStorage.setItem(`${key}:meta`, JSON.stringify(meta));
+  localStorage.setItem(`${key}:remote-source`, '[]');
+  render(key, undefined, true);
+
+  let changed: boolean | undefined;
+  act(() => {
+    changed = history.applyRemoteEntries(
+      [],
+      history.getMutationVersion(),
+      'r-empty',
+      [],
+    );
+  });
+  expect(changed).toBe(false);
+  expect(history.getItems()).toHaveLength(101);
+  expect(history.getItems().map((item) => item.text)).toContain('e0');
 });

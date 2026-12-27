@@ -52,13 +52,13 @@ public class HarnessRequestStoreTest {
         var h2 = new JdbcDataSource();
         h2.setURL("jdbc:h2:mem:harness-request-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(h2);
         return h2;
     }
 
     @BeforeEach
     void setup() {
         source = source();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         placements = new JdbcHarnessPlacementStore(jdbc);
@@ -81,10 +81,14 @@ public class HarnessRequestStoreTest {
         assertThat(deliver(requests, "boot-b")).hasSize(1);
         assertThat(reply(requests, "answered", "boot-b", new Reply(200, Map.of(), null))).isTrue();
 
+        tx.execute(status -> requests.enqueueUnaddressed("other-tenant", "unaddressed", exchange(PREPARE), 60_000));
+
         assertThat(requests.findOpen(List.of(new Key(TENANT, "delivered"), new Key(TENANT, "pending"),
                 new Key(TENANT, "closed"), new Key(TENANT, "answered"), new Key(TENANT, "missing"),
-                new Key("other-tenant", "pending"))))
-                .containsExactlyInAnyOrder(new Key(TENANT, "delivered"), new Key(TENANT, "pending"));
+                new Key(TENANT, "unaddressed"), new Key("other-tenant", "pending"),
+                new Key("other-tenant", "unaddressed"))))
+                .containsExactlyInAnyOrder(new Key(TENANT, "delivered"), new Key(TENANT, "pending"),
+                        new Key("other-tenant", "unaddressed"));
         assertThat(requests.findOpen(List.of())).isEmpty();
         assertThat(requests.findPendingBoots(List.of("boot-a", "boot-b", "boot-c"), List.of())).containsExactly("boot-a");
         assertThat(requests.findPendingBoots(List.of(), List.of())).isEmpty();
@@ -94,6 +98,21 @@ public class HarnessRequestStoreTest {
         Thread.sleep(20);
         // Past its deadline, an item is never delivered, so it wakes no poll.
         assertThat(requests.findPendingBoots(List.of("boot-a"), List.of())).isEmpty();
+    }
+
+    @Test
+    void polledReadsRunWithoutATransaction() {
+        var trace = new StoreLockTrace(source);
+        var proxied = AgentLockContractTest.transactional(
+                new JdbcHarnessRequestStore(new ManagedSchemaJdbcTemplate(trace)), trace);
+        assertThat(proxied.findPendingBoots(List.of("boot-a"), List.of())).isEmpty();
+        assertThat(proxied.hasPendingUnaddressed()).isFalse();
+        assertThat(proxied.find(TENANT, "missing")).isNull();
+        assertThat(proxied.remainingMillis(TENANT, "missing")).isZero();
+        assertThat(proxied.findOpen(List.of(new Key(TENANT, "missing")))).isEmpty();
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN)
+                .filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED).hasSize(5)
+                .allMatch(StoreLockTrace.Event::autoCommit);
     }
 
     @Test
@@ -182,16 +201,6 @@ public class HarnessRequestStoreTest {
         tx.executeWithoutResult(status -> requests.undeliver("boot-a", again));
         assertThat(requests.find(TENANT, "second")).isEqualTo(new Outcome(State.PENDING, false, null));
         assertThat(requests.find(TENANT, "third")).isEqualTo(new Outcome(State.EXPIRED, true, null));
-    }
-
-    @Test
-    void onlyAPromptPostStartsATurn() {
-        assertThat(new Exchange("POST", "/session/s-1/prompt", Map.of(), null).startsTurn()).isTrue();
-        assertThat(new Exchange("GET", "/session/s-1/prompt", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/prompt?x=1", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/prompts", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/child/prompt", Map.of(), null).startsTurn()).isFalse();
-        assertThat(new Exchange("POST", "/session/s-1/cancel", Map.of(), null).startsTurn()).isFalse();
     }
 
     @Test

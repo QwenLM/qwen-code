@@ -95,9 +95,7 @@ import {
   buildFileTools,
   type QQMediaKind,
 } from './file-tools.js';
-
-/** QQ Bot OPENID format: exactly 32 uppercase hex chars (bot and sender OPENIDs). */
-const QQ_OPENID_RE = /^[A-F0-9]{32}$/i;
+import { QQ_OPENID_RE } from './qq-protocol.js';
 
 /**
  * Marks a forwarded bot's message as machine-authored: `[bot] ` goes into the
@@ -5669,7 +5667,7 @@ export class QQChannel extends ChannelBase {
     // "piped to a human-visible tee" from "piped to a worker" — both are
     // pipes — so key on the explicit context the supervisor stamps on every
     // child it spawns (QWEN_CODE_SERVE=1, set in
-    // cli/src/serve/channel-worker-supervisor.ts and not scrubbed).
+    // serve/src/channel-worker-supervisor.ts and not scrubbed).
     const daemonWorker = process.env['QWEN_CODE_SERVE'] === '1';
 
     let appID = this.qqConfig.appID;

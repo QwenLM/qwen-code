@@ -218,10 +218,17 @@ vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
 
 // Only the warm-up entry point is replaced: the real one pulls in the
 // tree-sitter WASM runtime, which this contract test has no use for.
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  registerSession: mocks.state.registerSession,
-  initShellAstParser: () => {
+vi.mock(
+  '@qwen-code/qwen-code-core/services/session-registry.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/session-registry.js')
+    >()),
+    registerSession: mocks.state.registerSession,
+  }),
+);
+vi.mock('@qwen-code/qwen-code-core/utils/shellAstParser.js', () => ({
+  initParser: () => {
     mocks.state.bootOrder.push('warmup');
     return mocks.state.warmupRejects
       ? Promise.reject(new Error('wasm unavailable'))
@@ -290,7 +297,7 @@ vi.mock('../../startup/startup-prefetch.js', () => ({
 vi.mock('../../utils/version.js', () => ({
   getCliVersion: async () => '1.0.0',
 }));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: (line: string) => {
     mocks.state.stderrLines.push(line);
   },
@@ -302,6 +309,9 @@ vi.mock('../../utils/cleanup.js', () => ({
     mocks.state.cleanups.push(fn);
     return () => {};
   },
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js', () => ({
+  prepareFileWatchersForProcessExit: vi.fn(),
 }));
 vi.mock('./exit-lifecycle.js', () => ({
   EXIT_CODE_INTERRUPT: 130,
@@ -316,6 +326,7 @@ vi.mock('./early-input.js', () => ({
 import type { ReactElement } from 'react';
 import { render, renderHook, screen } from '@testing-library/react';
 import { act, cloneElement } from 'react';
+import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import { exitSession } from './exit-lifecycle.js';
 import * as sessionSwitch from './session-switch.js';
 import { startOpenTuiUI } from './start-opentui-ui.js';
@@ -385,6 +396,7 @@ describe('startOpenTuiUI fallback contract', () => {
     mocks.state.liveOptions = null;
     mocks.state.keyboard = [];
     vi.mocked(exitSession).mockClear();
+    vi.mocked(prepareFileWatchersForProcessExit).mockClear();
     mocks.state.transcript = [];
     mocks.state.replayOrder = [];
     mocks.state.renderer.destroy.mockClear();
@@ -816,6 +828,9 @@ describe('startOpenTuiUI fallback contract', () => {
             { id: 42, type: 'quit', duration: '2m 3s' },
           ]);
           expect(requestShutdown).toHaveBeenCalledOnce();
+          expect(prepareFileWatchersForProcessExit).toHaveBeenCalledBefore(
+            requestShutdown,
+          );
           expect(exitSession).not.toHaveBeenCalled();
           act(() => vi.advanceTimersByTime(99));
           act(() => onQuit([]));

@@ -11,9 +11,10 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** Converts SDK failures at the adapter boundary, including deferred stream reads. */
+/** Converts SDK failures at the adapter boundary. */
 public final class SdkHarnessBoundary implements HarnessConnector {
     private final HarnessConnector delegate;
 
@@ -34,6 +35,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsPublicChildAgents() {
         return call(delegate::supportsPublicChildAgents);
+    }
+
+    @Override
+    public boolean supportsExternalPackageChildAgents() {
+        return call(delegate::supportsExternalPackageChildAgents);
     }
 
     @Override
@@ -80,6 +86,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsModelSelection() {
         return call(delegate::supportsModelSelection);
+    }
+
+    @Override
+    public boolean supportsReasoningEffort() {
+        return call(delegate::supportsReasoningEffort);
     }
 
     @Override
@@ -135,11 +146,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public boolean supportsEventIngest() {
-        return call(delegate::supportsEventIngest);
-    }
-
-    @Override
     public boolean acceptsWorkPullClaims(String instanceId, String bootId) {
         return call(() -> delegate.acceptsWorkPullClaims(instanceId, bootId));
     }
@@ -187,6 +193,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public void onRequestQueued(Consumer<String> listener) {
+        delegate.onRequestQueued(listener);
+    }
+
+    @Override
     public void requestAnswered(String tenantId, String requestId) {
         delegate.requestAnswered(tenantId, requestId);
     }
@@ -215,12 +226,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
             var prepared = delegate.prepareContextCompression(tenantId, sessionId, body);
             return () -> call(prepared::submit);
         });
-    }
-
-    @Override
-    public Map<String, Object> runContextCompression(String tenantId, String sessionId,
-            Map<String, Object> body) {
-        return call(() -> delegate.runContextCompression(tenantId, sessionId, body));
     }
 
     @Override
@@ -471,12 +476,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
 
     @Override
     public Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest) {
-        return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest));
-    }
-
-    @Override
-    public Admission submit(String tenantId, String sessionId, String promptId,
             List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
             BooleanSupplier dispatchLeased) {
         return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest, ingestTurnId,
@@ -494,18 +493,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     public Admission cancelManagedRuntime(String tenantId, String sessionId,
             String promptId, String checkpointId, String activationId) {
         return call(() -> delegate.cancelManagedRuntime(tenantId, sessionId, promptId, checkpointId, activationId));
-    }
-
-    @Override
-    public SourceStream stream(String tenantId, String sessionId, long lastEventId,
-            String eventEpoch) {
-        return call(() -> streamBoundary(delegate.stream(tenantId, sessionId, lastEventId, eventEpoch)));
-    }
-
-    @Override
-    public SourceStream observeStream(String tenantId, String sessionId, String bootId,
-            long lastEventId, String eventEpoch) {
-        return call(() -> streamBoundary(delegate.observeStream(tenantId, sessionId, bootId, lastEventId, eventEpoch)));
     }
 
     @Override
@@ -577,11 +564,6 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public boolean activateForWake(String tenantId, String sessionId) {
-        return call(() -> delegate.activateForWake(tenantId, sessionId));
-    }
-
-    @Override
     public void close() {
         run(delegate::close);
     }
@@ -600,29 +582,5 @@ public final class SdkHarnessBoundary implements HarnessConnector {
         } catch (RuntimeException error) {
             throw HarnessSdkValues.runtime(error);
         }
-    }
-
-    private static SourceStream streamBoundary(SourceStream stream) {
-        return new SourceStream() {
-            @Override
-            public String eventEpoch() {
-                return call(stream::eventEpoch);
-            }
-
-            @Override
-            public SourceEvent next() {
-                return call(stream::next);
-            }
-
-            @Override
-            public boolean recoveryBlocked(long afterEventId) {
-                return call(() -> stream.recoveryBlocked(afterEventId));
-            }
-
-            @Override
-            public void close() {
-                run(stream::close);
-            }
-        };
     }
 }

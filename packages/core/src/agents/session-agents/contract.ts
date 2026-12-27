@@ -57,11 +57,12 @@ export type SessionAgentRunStatus =
   | 'completed'
   | 'failed'
   | 'cancelled'
-  | 'offline';
+  | 'offline'
+  | 'indeterminate';
 
 export type SessionAgentTerminalStatus = Extract<
   SessionAgentRunStatus,
-  'completed' | 'failed' | 'cancelled' | 'offline'
+  'completed' | 'failed' | 'cancelled' | 'offline' | 'indeterminate'
 >;
 
 export interface SessionAgentStep {
@@ -128,6 +129,15 @@ export const MAX_AGENT_MESSAGE_DISPLAY_TEXT_CHARS = 262_144;
  */
 export const MAX_AGENT_MESSAGE_STEPS = 64;
 
+/** Optional token usage breakdown reported for an `agent_message` turn. */
+export interface AgentMessageTokenUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  thoughtTokens?: number;
+  cachedReadTokens?: number;
+}
+
 /** `systemPayload` of an `agent_message` record. */
 export interface AgentMessageRecordPayload {
   /** Markdown shown in the UI. */
@@ -141,10 +151,31 @@ export interface AgentMessageRecordPayload {
   nativeSessionId?: string;
   /** Tokens the run spent, when the program reports it. */
   totalTokens?: number;
+  /** Optional timing and token usage breakdown for trace / latency views. */
+  startedAt?: string | number;
+  endedAt?: string | number;
+  durationMs?: number;
+  usage?: AgentMessageTokenUsage;
   /** The record uuid that triggered this run (the mention or agent message). */
   triggerRecordId?: string;
   /** Set on a squad leader's empty reply. */
   squadOutcome?: SessionSquadOutcome;
+  /** Whether to inject this record into the main model's context (default true). */
+  includeInModelContext?: boolean;
+}
+
+/**
+ * Bounded remote target / continuation binding metadata attached to a
+ * host-orchestrated `agent_mention` record so hosts can recover bindings and
+ * in-flight turns purely from `/transcript` without a sidecar file.
+ */
+export interface AgentMentionRemoteTarget {
+  targetKey: string;
+  displayName: string;
+  remoteSessionId?: string;
+  remotePromptId?: string;
+  workspaceCwd?: string;
+  instanceLabel?: string;
 }
 
 /** `systemPayload` of an `agent_mention` record. */
@@ -163,6 +194,10 @@ export interface AgentMentionRecordPayload {
    * rather than to agents here: where it went.
    */
   sentTo?: SessionMessageTarget;
+  /** Bounded remote target and continuation metadata for host-orchestrated turns. */
+  remoteTarget?: AgentMentionRemoteTarget;
+  /** Whether to inject this record into the main model's context (default true). */
+  includeInModelContext?: boolean;
 }
 
 /** Another session a message in this one was sent to. */
@@ -224,18 +259,32 @@ export interface SessionExternalRecordResponse {
  */
 export interface QwenAgentMessageMeta {
   kind: 'agent_message' | 'agent_mention';
+  /** Durable transcript record uuid. */
+  recordId?: string;
+  /** Caller idempotency key persisted on the record, when present. */
+  recordKey?: string;
   author?: SessionAgentAuthor;
   runId?: string;
   status?: SessionAgentTerminalStatus;
   error?: string;
   steps?: SessionAgentStep[];
+  nativeSessionId?: string;
+  triggerRecordId?: string;
   totalTokens?: number;
+  startedAt?: string | number;
+  endedAt?: string | number;
+  durationMs?: number;
+  usage?: AgentMessageTokenUsage;
   mentionedAgentIds?: string[];
   mentionedSquadIds?: string[];
   /** On an `agent_mention`: the other session the message was sent to. */
   sentTo?: SessionMessageTarget;
+  /** On an `agent_mention`: bounded remote target / continuation binding metadata. */
+  remoteTarget?: AgentMentionRemoteTarget;
   /** `no_action`: a squad leader's empty reply (a muted one-line row). */
   squadOutcome?: SessionSquadOutcome;
+  /** Explicitly `false` when excluded from the main model's context. */
+  includeInModelContext?: boolean;
 }
 
 export const QWEN_AGENT_MESSAGE_META_KEY = 'qwenAgentMessage' as const;

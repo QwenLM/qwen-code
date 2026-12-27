@@ -175,6 +175,64 @@ class DurableRuntimeRecoveryTest {
     }
 
     @Test
+    void closingWhileARecoveryWaitsToRetryFreesItsClaim() throws Exception {
+        DurableProvisioner unavailable = new DurableProvisioner();
+        unavailable.outcome = RuntimeObservation.Outcome.UNKNOWN;
+        Fixture fixture = closeDuringRecovery(unavailable, 3);
+        assertNull(fixture.bindings.findActive(request(unavailable)).getOperationOwner());
+
+        DurableProvisioner recovered = new DurableProvisioner();
+        try (RuntimeBrokerService service = service(recovered, new TestTransport(),
+                fixture.bindings, fixture.sessions, fixture.executions, "broker-three")) {
+            service.warm("harness").toCompletableFuture().get(2, TimeUnit.SECONDS);
+            assertEquals(0, recovered.ensures.get());
+        }
+    }
+
+    @Test
+    void closingDuringLostCleanupKeepsItsClaim() throws Exception {
+        DurableProvisioner lost = new DurableProvisioner();
+        lost.notFoundOnce = true;
+        lost.reconcileDelayMillis = 60_000;
+        // The second observation belongs to the cleanup, which may stop the Worker next.
+        Fixture fixture = closeDuringRecovery(lost, 2);
+        RuntimeBindingRecord binding = fixture.bindings.findActive(request(lost));
+        assertEquals(RuntimeBindingRecord.State.LOST, binding.getState());
+        assertEquals("broker-two", binding.getOperationOwner());
+    }
+
+    @Test
+    void closingDuringProvisioningKeepsItsClaim() throws Exception {
+        Fixture fixture = new Fixture();
+        DurableProvisioner starting = new DurableProvisioner();
+        starting.ensureGate = new CompletableFuture<>();
+        try (RuntimeBrokerService service = service(starting, new TestTransport(),
+                fixture.bindings, fixture.sessions, fixture.executions, "broker-one")) {
+            service.warm("harness");
+            await(() -> starting.ensures.get() > 0, Duration.ofSeconds(2));
+        }
+        assertEquals("broker-one", fixture.bindings.findActive(request(starting)).getOperationOwner());
+    }
+
+    /** Closes "broker-two" after its recovery of a READY binding observed the Worker that often. */
+    private static Fixture closeDuringRecovery(DurableProvisioner recovering, int observations) throws Exception {
+        Fixture fixture = new Fixture();
+        try (RuntimeBrokerService service = service(new DurableProvisioner(), new TestTransport(),
+                fixture.bindings, fixture.sessions, fixture.executions, "broker-one")) {
+            service.warm("harness").toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+        try (RuntimeBrokerService service = new RuntimeBrokerService(
+                ignored -> CompletableFuture.completedFuture(SCOPE), recovering, new TestTransport(),
+                fixture.bindings, fixture.sessions, fixture.executions, "broker-two",
+                Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            service.warm("harness");
+            await(() -> recovering.reconciliations.get() >= observations, Duration.ofSeconds(5));
+            assertEquals("broker-two", fixture.bindings.findActive(request(recovering)).getOperationOwner());
+        }
+        return fixture;
+    }
+
+    @Test
     void anInFlightReconcileIsBoundedByTheOperationDeadline()
             throws Exception {
         Fixture fixture = new Fixture();
@@ -1502,6 +1560,86 @@ class DurableRuntimeRecoveryTest {
     }
 
     @Test
+    void aLostGenerationsSettledExecutionStaysReadableWithoutAdoption() {
+        // #17542: the common completion shape the lost-batch escape hatch
+        // relies on — the Broker settled the record before the Harness folded
+        // it into the checkpoint, then the process died in that window. A
+        // loss-only reclaim only fences executions outside
+        // ('SETTLED','ABANDONED'), so the settled record survives; the status
+        // route must still answer SETTLED from the durable ledger without an
+        // adopted Session, or the passive load's `.catch(() -> undefined)`
+        // would convert it into the captured lost refusal and re-wedge the
+        // turn. Re-provisioning still waits for writer-stop proof.
+        Fixture fixture = new Fixture();
+        var bindings = fixture.bindings;
+        var sessions = fixture.sessions;
+        var executions = fixture.executions;
+        var provisioner = new DurableProvisioner();
+        String bindingId;
+        try (RuntimeBrokerService service = service(provisioner,
+                new TestTransport(), bindings, sessions, executions,
+                "broker-one")) {
+            RuntimeSessionRecord session = service
+                    .acquire("harness", "lost-session", "bootstrap")
+                    .toCompletableFuture().join();
+            bindingId = session.getBindingId();
+            ToolExecutionRecord execution = executions.findOrCreate(
+                    ToolExecutionRecord.prepared("call", "key", bindingId,
+                            session.getRuntimeGeneration(), "harness",
+                            "lost-session", "turn", "call", "digest",
+                            Map.of("sessionId", "lost-session",
+                                    "promptId", "turn", "callId", "call",
+                                    "argsDigest", "digest")));
+            // The broker settles the record; the process dies before the
+            // Harness folds the result into the checkpoint.
+            execution = executions.settlePrepared(execution,
+                    Map.of("executionStatus", "success"), Instant.now());
+            assertEquals(ToolExecutionRecord.State.SETTLED,
+                    execution.getState());
+            RuntimeBindingRecord claimed = bindings.claimOperation(bindingId,
+                    "recovery", Duration.ofMinutes(1));
+            RuntimeBindingRecord lost = bindings.compareAndSet(claimed,
+                    claimed.withRecoveryEvidence(RuntimeRecoveryContract.evidence(
+                            claimed, RuntimeRecoveryEvidence.Fact.JOURNAL_LOST),
+                            null, Instant.now()));
+            bindings.recoverLost(sessions, executions, lost);
+            // The real loss path (invalidateBinding / the reconcile loop)
+            // releases its operation claim; do the same so a replacement
+            // Broker can claim the reclaim rather than meet a live claim.
+            bindings.releaseOperation(bindingId, "recovery",
+                    claimed.getOperationGeneration());
+            // The loss-only reclaim must leave the settled record untouched.
+            assertEquals(ToolExecutionRecord.State.SETTLED,
+                    executions.findByExecutionCallId(
+                            execution.getExecutionCallId()).getState());
+            assertEquals(RuntimeBindingRecord.State.LOST,
+                    bindings.findById(bindingId).getState());
+        }
+
+        // A replacement Broker process holds no in-memory Session for the lost
+        // generation; the durable record must still answer the status read.
+        DurableProvisioner replacement = new DurableProvisioner();
+        replacement.notFoundOnce = true;
+        try (RuntimeBrokerService service = service(replacement,
+                new TestTransport(), bindings, sessions, executions,
+                "broker-two")) {
+            ToolExecutionRecord read = service
+                    .getExecution("harness", "lost-session", "call")
+                    .toCompletableFuture().join();
+            assertEquals(ToolExecutionRecord.State.SETTLED, read.getState());
+            assertEquals("success", read.getResult().get("executionStatus"));
+            // No replacement may be provisioned without writer-stop proof.
+            Exception lost = assertThrows(Exception.class,
+                    () -> service.acquire("harness", "lost-session", "bootstrap")
+                            .toCompletableFuture().join());
+            assertEquals("runtime_broker_runtime_lost",
+                    brokerFailure(lost).getCode());
+            assertEquals(RuntimeBindingRecord.State.LOST,
+                    bindings.findById(bindingId).getState());
+        }
+    }
+
+    @Test
     void aReplacedBrokerConfirmsAPreparedCancellationAfterAdoptingTheSession() {
         Fixture fixture = new Fixture();
         var bindings = fixture.bindings;
@@ -1654,6 +1792,11 @@ class DurableRuntimeRecoveryTest {
 
     private static final class GatedSessionRepository
             implements RuntimeSessionRepository {
+        @Override
+        public RuntimeMountOperation.Store mountOperations() {
+            return delegate.mountOperations();
+        }
+
         @Override
         public RuntimeSessionRecord findHistorical(String tenant, String harness, String runtime) {
             return delegate.findHistorical(tenant, harness, runtime);

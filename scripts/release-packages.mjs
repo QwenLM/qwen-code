@@ -60,7 +60,7 @@ export const NATIVE_PLATFORM_SPECS = [
     os: 'darwin',
     cpu: 'x64',
     vendorDir: 'x64-darwin',
-    requiredTools: ['ripgrep'],
+    requiredTools: ['ripgrep', 'session-scan'],
   },
   {
     id: 'win32-x64',
@@ -68,7 +68,7 @@ export const NATIVE_PLATFORM_SPECS = [
     os: 'win32',
     cpu: 'x64',
     vendorDir: 'x64-win32',
-    requiredTools: ['ripgrep'],
+    requiredTools: ['ripgrep', 'session-scan'],
   },
 ];
 
@@ -126,6 +126,33 @@ export function selectNativePlatformSpecsForManifest(
       spec.requiredTools.includes('ripgrep') ||
       Object.hasOwn(optionalDeps, spec.packageName),
   );
+}
+
+// session-scan reaches the Intel Mac and Windows targets in 0.30.10. Released
+// CLI packages before that ship ripgrep only on those two platforms — 0.30.6,
+// 0.30.8, and 0.30.9 were cut from main before this landed, and 0.30.7 never
+// shipped — and release-sdk.yml's default npm_latest mode bundles those
+// packages verbatim, so consumers that read a published CLI must gate the
+// requirement by version. Bump this floor if another stable release ships first.
+const SESSION_SCAN_LATE_VENDOR_DIRS = new Set(['x64-darwin', 'x64-win32']);
+const SESSION_SCAN_LATE_MIN_CORE = [0, 30, 10];
+
+export function nativeToolShipsAtVersion(tool, vendorDir, cliVersion) {
+  if (
+    tool !== 'session-scan' ||
+    !SESSION_SCAN_LATE_VENDOR_DIRS.has(vendorDir)
+  ) {
+    return true;
+  }
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(cliVersion ?? '').trim());
+  if (!match) return false;
+  const core = [Number(match[1]), Number(match[2]), Number(match[3])];
+  for (let i = 0; i < SESSION_SCAN_LATE_MIN_CORE.length; i += 1) {
+    if (core[i] !== SESSION_SCAN_LATE_MIN_CORE[i]) {
+      return core[i] > SESSION_SCAN_LATE_MIN_CORE[i];
+    }
+  }
+  return true;
 }
 
 export const NATIVE_VENDOR_TOOLS = [

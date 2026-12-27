@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
@@ -27,6 +28,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedRecoveryImages;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSessionModelConfigs;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventIngest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
@@ -60,6 +62,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +84,8 @@ public class ManagedSessionStoreController {
     private ManagedSessionModelConfigs modelConfigs;
     @Autowired
     private HarnessEventIngest eventIngest;
+    @Autowired
+    private ManagedRecoveryImages recoveryImages;
     @Autowired(required = false)
     private ManagedSkillGrantAuthorizer skillGrantAuthorizer;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
@@ -91,8 +96,12 @@ public class ManagedSessionStoreController {
     }
     @Value("${qwen.managed-agent.wake-dispatch.enabled:false}")
     private boolean wakeDispatch;
-    @Value("${qwen.managed-agent.action-parking.enabled:false}")
-    private boolean actionParking;
+    private volatile ManagedAgentProperties properties = new ManagedAgentProperties();
+
+    @Autowired(required = false)
+    public void configureProperties(ManagedAgentProperties value) {
+        this.properties = value == null ? new ManagedAgentProperties() : value;
+    }
 
     @Value(
             "${qwen.managed-agent.runtime-observation.enabled:false}")
@@ -157,14 +166,18 @@ public class ManagedSessionStoreController {
     }
 
     @PostMapping("/user-messages:claim")
-    // The claim joins this transaction, so it sets the queue's isolation level.
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Object claimUserMessages(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @RequestBody QueueClaim request) {
-        String status = store.authorizeOrdinaryStatus(tenant.tenantId(), sessionId, writerToken,
-                new ManagedSessionStoreModels.AuthorizeLifecycleRequest(request.workspaceId(), request.writerId(), request.writerGeneration(), null));
-        return userMessages.claimWithLockedSession(tenant.tenantId(), sessionId, status, request.promptId(), request.initialOnly());
+        var owner = new ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                request.workspaceId(), request.writerId(), request.writerGeneration(), null);
+        // Most claims find nothing; one lock-free read answers them without a transaction.
+        if (store.ordinaryClaimFindsNothing(tenant.tenantId(), sessionId, writerToken, owner)) {
+            return List.of();
+        }
+        return userMessages.claimAuthorized(tenant.tenantId(), sessionId,
+                () -> store.authorizeOrdinaryStatus(tenant.tenantId(), sessionId, writerToken, owner),
+                request.promptId(), request.initialOnly());
     }
 
     @PostMapping("/approval:query")
@@ -251,12 +264,20 @@ public class ManagedSessionStoreController {
         if (grant == null) {
             return null;
         }
-        WriterGrant advertised = grant.withEphemeralTextDeltas();
+        WriterGrant advertised = grant.withEphemeralTextDeltas().withRecoveryImages().withCommitBatches();
+        advertised = resourceObjects != null && resourceObjects.isEnabled()
+                ? advertised.withSessionResourceObjects()
+                : advertised;
         advertised = wakeDispatch
-                ? advertised.withWakeDispatch().withSuspensionPlacementRelease()
+                ? advertised.withWakeDispatch().withSuspensionPlacementRelease().withStepHandOver()
                 : advertised;
         advertised = runtimeObservation ? advertised.withRuntimeObservation() : advertised;
-        return actionParking ? advertised.withActionParking() : advertised;
+        ManagedAgentProperties.ActionParking parking = properties.getActionParking();
+        Duration idleDelay = parking.getIdleDelay();
+        return parking.isEnabled()
+                ? advertised.withActionParking(
+                        idleDelay != null && idleDelay.toMillis() > 0 ? idleDelay.toMillis() : null)
+                : advertised;
     }
 
     @PostMapping("/writers:seal")
@@ -330,7 +351,36 @@ public class ManagedSessionStoreController {
                 span.setAttribute("managed_agent.journal_revision", receipt.journalRevision());
                 return receipt;
             } catch (RuntimeException error) {
-                span.recordError(error);
+                span.recordSafeError(error);
+                throw error;
+            }
+        }
+    }
+
+    @PostMapping("/transactions:commit-batch")
+    public List<CommitReceipt> commitBatch(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER)
+                    String writerToken,
+            @Valid @RequestBody ManagedSessionStoreModels.CommitBatchRequest request,
+            @RequestHeader HttpHeaders headers) {
+        if (lifecycleAuthority(headers) != null) {
+            throw new ManagedAgentException(400, ManagedSessionStoreModels.ERROR_INVALID_REQUEST,
+                    "A commit batch carries no lifecycle authority.");
+        }
+        TraceContext inboundParent = tracer.currentContext().isEmpty()
+                ? tracer.extract(headers::getFirst) : null;
+        try (var span = tracer.spanBuilder("managed_agent.session_store.commit")
+                .parent(inboundParent)
+                .attribute("managed_agent.tenant_id", tenant.tenantId())
+                .attribute("session.id", sessionId)
+                .attribute("managed_agent.commit_batch_size", request.transactions().size())
+                .start()) {
+            try {
+                return retryDeadlock(() -> store.commitBatch(tenant.tenantId(), sessionId,
+                        writerToken, request.transactions()));
+            } catch (RuntimeException error) {
+                span.recordSafeError(error);
                 throw error;
             }
         }
@@ -338,7 +388,8 @@ public class ManagedSessionStoreController {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record RestoreResponse(@JsonUnwrapped RestoreHead head,
-            ManagedNativeJournalSnapshots.Descriptor nativeSnapshot) { }
+            ManagedNativeJournalSnapshots.Descriptor nativeSnapshot,
+            ManagedRecoveryImages.Descriptor recoveryImage) { }
 
     @GetMapping("/restore")
     public RestoreResponse restore(TenantContext tenant,
@@ -346,10 +397,33 @@ public class ManagedSessionStoreController {
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER)
                     String writerToken,
             @RequestParam String workspaceId,
-            @RequestParam(defaultValue = "false") boolean includeNativeSnapshot) {
+            @RequestParam(defaultValue = "false") boolean includeNativeSnapshot,
+            @RequestParam(defaultValue = "false") boolean includeRecoveryImage) {
         RestoreHead head = store.restore(tenant.tenantId(), workspaceId, sessionId, writerToken);
         return new RestoreResponse(head, includeNativeSnapshot
-                ? snapshots.select(tenant.tenantId(), workspaceId, sessionId, writerToken, head) : null);
+                ? snapshots.select(tenant.tenantId(), workspaceId, sessionId, writerToken, head) : null,
+                includeRecoveryImage
+                        ? recoveryImages.select(tenant.tenantId(), workspaceId, sessionId, head) : null);
+    }
+
+    @PostMapping("/recovery-images:publish")
+    public ManagedRecoveryImages.Descriptor publishRecoveryImage(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
+            @Valid @RequestBody ManagedRecoveryImages.PublishRequest request) {
+        return retryDeadlock(() -> recoveryImages.publish(tenant.tenantId(), sessionId, writerToken, request));
+    }
+
+    @GetMapping(value = "/recovery-images/{imageId}",
+            produces = MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    public ResponseEntity<byte[]> recoveryImage(TenantContext tenant,
+            @PathVariable String sessionId, @PathVariable String imageId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
+            @RequestParam String workspaceId) {
+        byte[] bytes = recoveryImages.read(tenant.tenantId(), workspaceId, sessionId, writerToken, imageId);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_LENGTH, Integer.toString(bytes.length))
+                .body(bytes);
     }
 
     @PostMapping("/tool-results:publish")

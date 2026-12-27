@@ -129,6 +129,28 @@ class HarnessPoolConnectorTest {
         }
     }
 
+    @Test
+    void pullChannelDisablesPerSessionSdkHeartbeats() {
+        var placements = placementStore();
+        var clientA = client("a");
+        var owner = new Placement("tenant", "session", "workspace", "a", clientA.capabilities().getBootId(), 1, "ACTIVE");
+        when(placements.holder("tenant", "session")).thenReturn(new Holder(owner, true, true));
+        var leafA = leaf();
+        var body = Map.<String, Object>of("kind", "submit_input");
+        when(leafA.runChannelOperation("tenant", "session", body)).thenReturn(Map.of("accepted", true));
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(clientA);
+        var properties = settings();
+        var created = new AtomicInteger();
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = new HarnessPoolConnector(properties, placements, mock(HarnessRequestStore.class),
+                        () -> created.getAndIncrement() == 0 ? leaf() : leafA, null, false)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            assertThat(pool.runChannelOperation("tenant", "session", body)).containsEntry("accepted", true);
+            verify(builder).heartbeatInterval(Duration.ZERO);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void publicChildAgentsUseTheNegotiatedContract(boolean supported) {
@@ -142,6 +164,23 @@ class HarnessPoolConnectorTest {
             pool.recordHolderPoller("a", boot,
                     capabilities("a", boot, features, List.of("hosted-workspace-shell/1")));
             assertThat(pool.supportsPublicChildAgents()).isEqualTo(supported);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void externalPackageChildrenRequireTheirOwnNegotiatedToken(boolean supported) {
+        var features = new ArrayList<>(List.of("event-ingest/1", "approval-selection/1", "public-child-agents/1"));
+        if (supported) {
+            features.add("external-workspace-package-children/1");
+        }
+        String boot = UUID.randomUUID().toString();
+        try (var pool = pool(placementStore())) {
+            var boundary = new SdkHarnessBoundary(pool);
+            assertThat(boundary.supportsExternalPackageChildAgents()).isFalse();
+            pool.recordHolderPoller("a", boot,
+                    capabilities("a", boot, features, List.of("hosted-workspace-shell/1")));
+            assertThat(boundary.supportsExternalPackageChildAgents()).isEqualTo(supported);
         }
     }
 
@@ -288,7 +327,7 @@ class HarnessPoolConnectorTest {
 
             held.set(new Holder(placement, true, true));
             pool.createOrLoad("tenant", "session", false);
-            pool.submit("tenant", "session", "prompt", List.of(), DIGEST);
+            pool.submit("tenant", "session", "prompt", List.of(), DIGEST, "turn", () -> true);
             pool.cancelOriginalTurn("tenant", "session", "prompt");
             pool.runAutomationOperation("tenant", "session", Map.of("kind", "fire_run"));
             pool.runMessageOperation("tenant", "session", Map.of("kind", "receive"));
@@ -297,7 +336,8 @@ class HarnessPoolConnectorTest {
             pool.readContextCompression("tenant", "session", "operation");
             assertThat(pool.attachedSessions()).containsExactly(attached);
             verify(channelLeaf).createOrLoad("tenant", "session", false);
-            verify(channelLeaf).submit("tenant", "session", "prompt", List.of(), DIGEST);
+            verify(channelLeaf).submit(eq("tenant"), eq("session"), eq("prompt"), eq(List.of()), eq(DIGEST),
+                    eq("turn"), any());
             verify(channelLeaf).cancelOriginalTurn("tenant", "session", "prompt");
             verify(channelLeaf).runAutomationOperation("tenant", "session", Map.of("kind", "fire_run"));
             verify(channelLeaf).runMessageOperation("tenant", "session", Map.of("kind", "receive"));
@@ -565,11 +605,17 @@ class HarnessPoolConnectorTest {
         try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
                 var pool = pool(placements, store, () -> channelLeaf)) {
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            List<String> queued = new ArrayList<>();
+            pool.onRequestQueued(queued::add);
 
             pool.recoverForWake("tenant", "session");
 
             verify(store).enqueue(eq(held), anyString(), argThat(exchange -> "/session".equals(exchange.path())),
                     anyLong());
+            assertThat(queued).containsExactly(boot);
+            // By default a channel client schedules no heartbeat exchanges.
+            verify(builder, atLeastOnce()).heartbeatInterval(Duration.ZERO);
+            verify(builder, never()).heartbeatInterval(argThat(interval -> !interval.isZero()));
             assertThat(outcome.get()).isInstanceOf(HttpTimeoutException.class);
         }
     }
@@ -585,7 +631,6 @@ class HarnessPoolConnectorTest {
         doReturn(Map.of("passiveManagedRuntimeRecovery", true)).when(channelLeaf).passiveWakeLoad("tenant", "session");
         try (var pool = pool(placementStore(), channelLeaf)) {
             assertThat(pool.awaitsContract()).isTrue();
-            assertThat(pool.supportsEventIngest()).isFalse();
 
             // A document the SDK does not negotiate sets nothing and gets no claims.
             pool.recordHolderPoller("c", bootC, "{\"v\":1}".getBytes(StandardCharsets.UTF_8));
@@ -601,7 +646,6 @@ class HarnessPoolConnectorTest {
 
             pool.recordHolderPoller("a", bootA, capabilities("a", bootA, "event-ingest/1", "model-selection/1"));
             assertThat(pool.awaitsContract()).isFalse();
-            assertThat(pool.supportsEventIngest()).isTrue();
             assertThat(pool.supportsModelSelection()).isTrue();
             assertThat(pool.acceptsWorkPullClaims("a", bootA)).isTrue();
             assertThat(pool.acceptsWorkPullReoffers("a", bootA)).isTrue();
@@ -808,7 +852,6 @@ class HarnessPoolConnectorTest {
 
             verify(channelLeaf).recoverForWake("tenant", "session");
             assertThat(pool.awaitsContract()).isFalse();
-            assertThat(pool.supportsEventIngest()).isTrue();
         }
     }
 
@@ -1039,16 +1082,6 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
-    void streamsAreUnsupported() {
-        try (var pool = pool(placementStore())) {
-            assertThatThrownBy(() -> pool.stream("tenant", "session", 0, "epoch"))
-                    .isInstanceOf(UnsupportedOperationException.class);
-            assertThatThrownBy(() -> pool.observeStream("tenant", "session", "boot", 0L, "epoch"))
-                    .isInstanceOf(UnsupportedOperationException.class);
-        }
-    }
-
-    @Test
     void peerReplicaBecomesReadyWithoutDirectPoll() {
         var h2 = h2PlacementStore();
         String bootA = UUID.randomUUID().toString();
@@ -1064,7 +1097,6 @@ class HarnessPoolConnectorTest {
             // Peer replica learns the shared contract on maintenance sync without receiving any direct poll.
             poolB.cleanup();
             assertThat(poolB.awaitsContract()).isFalse();
-            assertThat(poolB.supportsEventIngest()).isTrue();
             assertThat(poolB.supportsModelSelection()).isTrue();
 
             // A newly started replica loads the shared contract immediately at construction time.
@@ -1096,10 +1128,13 @@ class HarnessPoolConnectorTest {
                 + " VALUES ('tenant', 'sess-v2', 'qwen-code', 1, 1),"
                 + " ('tenant', 'sess-v0', 'qwen-code', 1, 1),"
                 + " ('tenant', 'sess-v1', 'qwen-code', 1, 1)");
+        h2.placements().recordDemand("tenant", "sess-v2");
         var claimV2 = h2.placements().claim("tenant", "sess-v2",
                 new Placement("tenant", "sess-v2", null, null, null, 0, "UNASSIGNED"), "v2", bootV2);
+        h2.placements().recordDemand("tenant", "sess-v0");
         var claimV0 = h2.placements().claim("tenant", "sess-v0",
                 new Placement("tenant", "sess-v0", null, null, null, 0, "UNASSIGNED"), "v0", bootV0);
+        h2.placements().recordDemand("tenant", "sess-v1");
         var claimV1 = h2.placements().claim("tenant", "sess-v1",
                 new Placement("tenant", "sess-v1", null, null, null, 0, "UNASSIGNED"), "v1", bootV1);
 
@@ -1271,6 +1306,7 @@ class HarnessPoolConnectorTest {
         String bootV2 = UUID.randomUUID().toString();
         h2.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
                 + " VALUES ('tenant', 'sess-overlap', 'qwen-code', 1, 1)");
+        h2.placements().recordDemand("tenant", "sess-overlap");
         h2.placements().claim("tenant", "sess-overlap",
                 new Placement("tenant", "sess-overlap", null, null, null, 0, "UNASSIGNED"), "v1", bootV1);
 
@@ -1407,16 +1443,20 @@ class HarnessPoolConnectorTest {
             h2.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
                     + " VALUES ('tenant', ?, 'qwen-code', 1, 1)", id);
         }
+        h2.placements().recordDemand("tenant", sessLive);
         h2.placements().claim("tenant", sessLive,
                 new Placement("tenant", sessLive, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
+        h2.placements().recordDemand("tenant", sessReleased);
         h2.placements().claim("tenant", sessReleased,
                 new Placement("tenant", sessReleased, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
         h2.jdbc().update("UPDATE ma_session SET harness_placement_state = 'RELEASED'"
                 + " WHERE tenant_id = 'tenant' AND session_id = ?", sessReleased);
+        h2.placements().recordDemand("tenant", sessClosed);
         h2.placements().claim("tenant", sessClosed,
                 new Placement("tenant", sessClosed, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
         h2.jdbc().update("UPDATE ma_session SET status = 'CLOSED'"
                 + " WHERE tenant_id = 'tenant' AND session_id = ?", sessClosed);
+        h2.placements().recordDemand("tenant", sessBumped);
         h2.placements().claim("tenant", sessBumped,
                 new Placement("tenant", sessBumped, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
         h2.jdbc().update("UPDATE ma_session SET harness_placement_epoch = 2"

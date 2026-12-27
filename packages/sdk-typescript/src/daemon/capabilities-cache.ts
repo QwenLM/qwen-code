@@ -13,6 +13,7 @@ export interface CapabilitiesCacheUpdate {
   capabilityFeatures: { features: Set<string>; expiresAt: number };
   sessionRestoreTimeoutMs: number | undefined;
   attachmentCapabilities: { chunked: boolean; expiresAt: number } | undefined;
+  trustedWorkspaceCwds: ReadonlySet<string> | undefined;
 }
 
 export interface CapabilitiesCacheState {
@@ -26,6 +27,15 @@ export interface CapabilitiesCacheState {
   attachmentCapabilitiesGeneration: number;
   capabilitiesGeneration: number;
   restoreBudgetGeneration: number;
+  trustedWorkspaceCwds?: ReadonlySet<string>;
+  onFeaturesUpdated?: (features: ReadonlySet<string> | undefined) => void;
+}
+
+export function normalizeWorkspaceCwd(cwd: string): string {
+  const slashes = cwd.replace(/\\/g, '/');
+  if (slashes.length <= 1) return slashes;
+  if (/^[A-Za-z]:\/$/.test(slashes)) return slashes;
+  return slashes.replace(/\/+$/, '');
 }
 
 export function createCapabilitiesCacheState(): CapabilitiesCacheState {
@@ -63,6 +73,19 @@ export function extractCapabilitiesCacheUpdate(
     features.every((feature) => typeof feature === 'string');
   const restoreTimeoutMs = capabilities.limits?.sessionRestoreTimeoutMs;
   const expiresAt = now + CAPABILITY_PREFLIGHT_TTL_MS;
+  const workspaces = Array.isArray(capabilities.workspaces)
+    ? capabilities.workspaces
+    : undefined;
+  const trustedWorkspaceCwds = workspaces
+    ? new Set(
+        workspaces
+          .filter(
+            (workspace) =>
+              workspace?.trusted === true && typeof workspace.cwd === 'string',
+          )
+          .map((workspace) => normalizeWorkspaceCwd(workspace.cwd)),
+      )
+    : undefined;
   return {
     capabilityFeatures: { features: new Set(features ?? []), expiresAt },
     sessionRestoreTimeoutMs:
@@ -78,6 +101,7 @@ export function extractCapabilitiesCacheUpdate(
           expiresAt,
         }
       : undefined,
+    trustedWorkspaceCwds,
   };
 }
 
@@ -94,6 +118,8 @@ export function applyCapabilitiesCacheUpdate(
       ...update.capabilityFeatures,
       fromSnapshot: source === 'snapshot',
     };
+    state.trustedWorkspaceCwds = update.trustedWorkspaceCwds;
+    state.onFeaturesUpdated?.(update.capabilityFeatures.features);
   }
   if (generation > state.restoreBudgetGeneration) {
     state.restoreBudgetGeneration = generation;
@@ -152,7 +178,19 @@ export function resetCapabilitiesCache(state: CapabilitiesCacheState): void {
   state.restoreBudgetGeneration = ++state.capabilitiesGeneration;
   state.capabilitiesRequest = undefined;
   state.capabilityFeatures = undefined;
+  state.trustedWorkspaceCwds = undefined;
+  state.onFeaturesUpdated?.(undefined);
   state.attachmentCapabilitiesGeneration += 1;
   state.attachmentCapabilitiesRequest = undefined;
   state.attachmentCapabilities = undefined;
+}
+
+export function bindTransportMultiplexCapability(
+  state: CapabilitiesCacheState,
+  transport: { setMultiplexEnabled?: (enabled: boolean) => void },
+): void {
+  state.onFeaturesUpdated = (features) =>
+    transport.setMultiplexEnabled?.(
+      features?.has('session_events_multiplex') === true,
+    );
 }

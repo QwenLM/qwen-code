@@ -16,6 +16,7 @@ import {
   sanitizeDisplayText,
   type AtMentionMenuState,
 } from '../hooks/useAtMentionMenu';
+import { resolveScrollBehavior } from '../hooks/usePrefersReducedMotion';
 import { cssUrlVar } from '../utils/cssUrlVar';
 import { POPOVER_MIN_HEIGHT, readPopoverSafeTop } from '../utils/popoverRoom';
 import styles from './ChatEditor.module.css';
@@ -542,7 +543,7 @@ function scrollTabs(
   const delta = Math.max(96, element.clientWidth * 0.75);
   element.scrollBy({
     left: direction === 'previous' ? -delta : delta,
-    behavior: 'smooth',
+    behavior: resolveScrollBehavior('smooth'),
   });
 }
 

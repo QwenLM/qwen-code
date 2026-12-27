@@ -16,7 +16,7 @@ import {
   pinFileWriteTarget,
   resolveFileWritePath,
 } from '../utils/fileWriteTarget.js';
-import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import {
   BaseDeclarativeTool,
@@ -30,14 +30,13 @@ import { readBaselineFor } from '../utils/fileStateCache.js';
 import type { Config } from '../config/config.js';
 import type { ToolUseContext } from './tool-types.js';
 import { DEFAULT_DEFERRED_HINTS } from '../codemode/types.js';
-import { isNodeError } from '../utils/errors.js';
 import { rewritePosixDrivePath } from '../utils/paths.js';
 import { activateConditionalSkillsForPath } from './jit-context.js';
 import {
   FileNotTextError,
   notTextWriteRefusal,
   preserveBOM,
-  readFileWithMetadata,
+  readFileWithMetadataAsync,
   writeTextContent,
 } from '../utils/fileWriteUtils.js';
 import { stripBOM } from '../utils/stripBom.js';
@@ -118,17 +117,9 @@ export interface NotebookEditToolParams {
 // Helpers
 // ────────────────────────────────────────────────────────────────────────────
 
-function safeParseJSON(content: string): unknown | null {
+async function getFileModificationTime(filePath: string): Promise<number> {
   try {
-    return JSON.parse(content);
-  } catch {
-    return null;
-  }
-}
-
-function getFileModificationTime(filePath: string): number {
-  try {
-    return Math.floor(fs.statSync(filePath).mtimeMs);
+    return Math.floor((await fsPromises.stat(filePath)).mtimeMs);
   } catch {
     return 0;
   }
@@ -179,7 +170,9 @@ class NotebookEditToolInvocation extends BaseToolInvocation<
     return this.validateReadBaseline(ctx);
   }
 
-  private validateReadBaseline(ctx: ToolUseContext): ToolResult | undefined {
+  private async validateReadBaseline(
+    ctx: ToolUseContext,
+  ): Promise<ToolResult | undefined> {
     const cache = ctx.fileReadState ?? this.config.fileReadState;
     const baseline = readBaselineFor(
       cache.get(this.fullPath),
@@ -187,7 +180,7 @@ class NotebookEditToolInvocation extends BaseToolInvocation<
     );
     if (
       baseline &&
-      getFileModificationTime(this.fullPath) <= baseline.timestamp
+      (await getFileModificationTime(this.fullPath)) <= baseline.timestamp
     ) {
       return undefined;
     }
@@ -207,17 +200,16 @@ class NotebookEditToolInvocation extends BaseToolInvocation<
     target?: ReturnType<typeof pinFileWriteTarget>,
   ): Promise<ToolResult> {
     const expectedPath = resolveFileWritePath(this.fullPath);
-    const baselineError = this.validateReadBaseline(ctx);
+    const baselineError = await this.validateReadBaseline(ctx);
     if (baselineError) return baselineError;
     const { cell_id, edit_mode: originalEditMode } = this.params;
     const new_source = this.params.new_source ?? '';
-    let { cell_type } = this.params;
+    const { cell_type } = this.params;
 
     try {
       // readFileWithMetadata gives content + encoding + lineEndings
-      const { content, encoding, lineEndings, notText } = readFileWithMetadata(
-        this.fullPath,
-      );
+      const { content, encoding, lineEndings, notText } =
+        await readFileWithMetadataAsync(this.fullPath);
       if (notText) {
         const message = notTextWriteRefusal(notText);
         return {
@@ -261,14 +253,19 @@ class NotebookEditToolInvocation extends BaseToolInvocation<
         }
       }
 
-      // Convert replace to insert if trying to replace one past the end
-      let edit_mode = originalEditMode ?? 'replace';
-      if (edit_mode === 'replace' && cellIndex === notebook.cells.length) {
-        edit_mode = 'insert';
-        if (!cell_type) {
-          cell_type = 'code'; // Default to code if no cell_type specified
-        }
+      if (
+        cellIndex < 0 ||
+        (originalEditMode !== 'insert' && cellIndex >= notebook.cells.length)
+      ) {
+        const parsedCellIndex = cell_id ? parseCellId(cell_id) : undefined;
+        const message =
+          parsedCellIndex !== undefined
+            ? `Cell with index ${parsedCellIndex} does not exist in notebook.`
+            : `Cell with ID "${cell_id}" not found in notebook.`;
+        return this.makeErrorResult(new_source, cell_type, cell_id, message);
       }
+
+      const edit_mode = originalEditMode ?? 'replace';
 
       // Generate cell ID for nbformat >= 4.5
       let new_cell_id: string | undefined = undefined;
@@ -350,10 +347,10 @@ class NotebookEditToolInvocation extends BaseToolInvocation<
         updatedContent,
         encoding,
         lineEndings,
-        () => {
+        async () => {
           ctx.signal.throwIfAborted();
           target.recheckBeforeWrite();
-          const beforeWrite = readFileWithMetadata(this.fullPath);
+          const beforeWrite = await readFileWithMetadataAsync(this.fullPath);
           if (beforeWrite.notText)
             throw new FileNotTextError(beforeWrite.notText);
         },
@@ -364,7 +361,9 @@ class NotebookEditToolInvocation extends BaseToolInvocation<
       try {
         fileStateCache.set(this.fullPath, {
           content: updatedContent,
-          timestamp: Math.floor(fs.statSync(this.fullPath).mtimeMs),
+          timestamp: Math.floor(
+            (await fsPromises.stat(this.fullPath)).mtimeMs,
+          ),
           offset: undefined,
           limit: undefined,
           contentNotInModelContext: true,
@@ -531,52 +530,13 @@ export class NotebookEditTool extends BaseDeclarativeTool<
       return 'Cell type is required when using edit_mode=insert.';
     }
 
-    // Read and parse notebook JSON for validation
-    let content: string;
-    try {
-      const meta = readFileWithMetadata(fullPath);
-      if (meta.notText) return notTextWriteRefusal(meta.notText);
-      content = meta.content;
-    } catch (e) {
-      if (isNodeError(e) && e.code === 'ENOENT') {
-        return 'Notebook file does not exist.';
-      }
-      throw e;
+    if (!params.cell_id && edit_mode !== 'insert') {
+      return 'Cell ID must be specified when not inserting a new cell.';
     }
 
-    const parsed = safeParseJSON(stripBOM(content));
-    if (!parsed) {
-      return 'Notebook is not valid JSON.';
-    }
-    const notebook = normalizeNotebook(parsed as Partial<NotebookContent>);
-
-    // cell_id validation
-    if (!params.cell_id) {
-      if (edit_mode !== 'insert') {
-        return 'Cell ID must be specified when not inserting a new cell.';
-      }
-      // insert without cell_id → insert at beginning (valid for empty notebooks)
-    } else if (edit_mode !== 'insert') {
-      // For replace/delete, the target cell MUST exist
-      const cellIndex = notebook.cells.findIndex(
-        (cell) => cell.id === params.cell_id,
-      );
-
-      if (cellIndex === -1) {
-        const parsedCellIndex = parseCellId(params.cell_id);
-        if (parsedCellIndex !== undefined) {
-          if (!notebook.cells[parsedCellIndex]) {
-            return `Cell with index ${parsedCellIndex} does not exist in notebook.`;
-          }
-        } else {
-          return `Cell with ID "${params.cell_id}" not found in notebook.`;
-        }
-      }
-    }
-    // For insert with cell_id, the cell_id is used as a position hint
-    // ("insert after this cell"). If the cell doesn't exist, the execute
-    // phase handles fallback gracefully (inserts at index 0).
-
+    // Notebook contents and cell existence are checked in the async execution
+    // path. Reading the file synchronously here would block the daemon before
+    // the permission check on a mapped SMB drive.
     return null;
   }
 

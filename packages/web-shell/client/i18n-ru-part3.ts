@@ -1,4 +1,5 @@
 import { ruPlural } from './utils/plural.js';
+import { WORKSPACE_HOOKS_MESSAGES_RU } from './components/dialogs/workspace-hooks-messages.js';
 
 export const RU_PART3: Record<
   string,
@@ -137,6 +138,21 @@ export const RU_PART3: Record<
   'editor.historyUnpin': 'Открепить',
   'editor.historySend': 'Отправить',
   'editor.historyDelete': 'Удалить из истории',
+  'editor.historyMore': 'Ещё действия',
+  'editor.historyCancel': 'Отмена',
+  'editor.historyDeletePrompt': 'Удалить эту запись из истории?',
+  'editor.historyDeleteConfirm': 'Удалить',
+  'editor.longSessionHintShort': 'Попробуйте новый чат',
+  'editor.longSessionHint':
+    'В длинном чате могут теряться детали. Попробуйте новый чат.',
+  'editor.continuationTitle':
+    'Продолжить задачу в новом чате со ссылкой на этот',
+  'editor.continuationPrompt':
+    'Прочитай предыдущий чат и продолжи с того места, где мы остановились.',
+  'editor.continuationUnavailable':
+    'Не удалось прочитать предыдущий чат. Повторите попытку или удалите ссылку.',
+  'editor.continuationAttachments':
+    'Можно перенести только текст и ссылки на файлы. Сначала проверьте остальные вложения.',
   'editor.newSessionSuggestionTitle': 'Похоже на новую тему',
   'editor.newSessionSuggestionStart': 'Отправить в новой сессии',
   'editor.btwSuggestionTitle': 'Похоже на побочный вопрос',
@@ -420,9 +436,51 @@ export const RU_PART3: Record<
   'scheduledTasks.gate.hint':
     'Запускается из каталога проекта перед каждым срабатыванием по расписанию, вне модели. Код 0 с выводом будит сессию и прикладывает вывод как данные; код 0 без stdout пропускает срабатывание без хода; ненулевой код сообщает только stderr и только когда гейт начинает сбоить. Без подтверждения выполняется лишь там, где сессия запустила бы ту же команду без вопроса — сохранённое правило Monitor(…) или Bash(…), команда только для чтения либо сессия auto/yolo; иначе каждое срабатывание блокируется.',
   'scheduledTasks.gate.cardPrefix': 'Гейт:',
+  'watchManagement.all': 'Все',
+  'watchManagement.attention': 'Требуют внимания',
+  'watchManagement.fixing': 'Исправление',
+  'watchManagement.normal': 'Наблюдение',
+  'watchManagement.ended': 'Завершены',
+  'watchManagement.search': 'Номер, репозиторий или название сеанса',
+  'watchManagement.noResults': 'Нет совпадений',
+  'prLinks.bound': 'Привязано',
+  'prLinks.verify': 'Наблюдение Verify',
+  'prLinks.unknown': 'Неизвестно',
+  'prLinks.partial': 'Часть связей PR или истории Channel недоступна.',
+  'prLinks.threads': 'Нерешённые обсуждения',
+  'prLinks.conflicts': 'Состояние слияния',
+  'prLinks.history': 'Недавние Channel',
+  'prLinks.mergeable.mergeable': 'Готов к слиянию',
+  'prLinks.mergeable.conflicting': 'Есть конфликты',
+  'prLinks.lifecycle.link':
+    'Связать задачу (отключить при закрытии или слиянии PR)',
+  'prLinks.lifecycle.pause': 'Приостановить задачу',
+  'prLinks.lifecycle.resume': 'Возобновить задачу',
+  'prLinks.lifecycle.stop': 'Отключить и отвязать',
+  'prLinks.lifecycle.stale': 'Задача изменилась — обновите и повторите.',
+  'prLinks.lifecycle.unlinked': 'Не связано',
+  'prLinks.role.fix': 'Автоисправление',
+  'prLinks.role.review': 'Ревью',
+  'prLinks.role.verify': 'Проверка',
+  'prLinks.state.active': 'Активно',
+  'prLinks.state.paused': 'Пауза',
+  'prLinks.state.closed': 'Закрыт',
+  'prLinks.state.merged': 'Влит',
+  'autofixPrWatches.rowKind': 'Автоисправление',
+  'watchManagement.here': 'Этот сеанс',
+  'watchManagement.other': 'Другой сеанс',
+  'watchManagement.interval': (v) => `Каждые ${v?.minutes} мин`,
+  'watchManagement.inPlace': 'На месте',
+  'watchManagement.worktree': 'Отдельное рабочее дерево',
+  'watchManagement.reply': 'Ответы',
+  'watchManagement.resolve': 'Закрытие обсуждений',
+  'watchManagement.on': 'Вкл.',
+  'watchManagement.off': 'Выкл.',
+  'watchManagement.passing': 'CI пройден',
+  'watchManagement.none': 'Нет проверок',
   'autofixPrWatches.title': 'Наблюдение за PR',
   'autofixPrWatches.description':
-    'Наблюдения /autofix-pr ваших рабочих областей: что сделал каждый раунд и что ждёт вас.',
+    'Привязанные сессии, наблюдения Verify и Autofix, а также недавние события GitHub Channel. Наблюдение не означает выполнение.',
   'autofixPrWatches.empty':
     'Наблюдений /autofix-pr ещё нет. Запустите /autofix-pr <PR> в сессии, чтобы начать.',
   'autofixPrWatches.loadFailed': 'Не удалось загрузить наблюдения за PR',
@@ -439,6 +497,16 @@ export const RU_PART3: Record<
     'Фоновое исправление осталось незавершённым — следующий раунд переделает его',
   'autofixPrWatches.phase.watching': 'Наблюдение',
   'autofixPrWatches.phase.idle': 'Давно не проверялось',
+  'autofixPrWatches.health.initializing': 'Первая проверка',
+  'autofixPrWatches.health.watching': 'Наблюдение',
+  'autofixPrWatches.health.fixing': 'Исправление',
+  'autofixPrWatches.health.stalled': 'Наблюдение прервано',
+  'autofixPrWatches.health.degraded': 'Ограниченный режим',
+  'autofixPrWatches.health.needs_human': 'Требуется ваше решение',
+  'autofixPrWatches.health.paused': 'Приостановлено',
+  'autofixPrWatches.health.completed': 'Завершено',
+  'autofixPrWatches.manualRecovery':
+    'Здесь возобновить наблюдение нельзя. Сначала проверьте PR и расписание в исходном сеансе.',
   'autofixPrWatches.pushes': (v) => `Пуши ${v?.count ?? 0}/${v?.max ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `Последняя проверка ${v?.when ?? ''}`,
   'autofixPrWatches.neverChecked': 'Ещё не проверялось',
@@ -471,11 +539,7 @@ export const RU_PART3: Record<
     `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для остановки наблюдения`,
   'autofixPrWatches.resumeFailed': 'Не удалось возобновить наблюдение',
   'autofixPrWatches.startFailed': 'Не удалось запустить /autofix-pr',
-  'autofixPr.action.start': 'Автоисправление',
-  'autofixPr.action.startHint': (v) =>
-    `Запустить /autofix-pr для PR #${v?.number ?? ''} в новой сессии`,
-  'autofixPr.action.startInSessionHint': (v) =>
-    `Запустить /autofix-pr для PR #${v?.number ?? ''} в этой сессии`,
+  'autofixPrWatches.fleetPaused': 'Наблюдение за всеми PR приостановлено.',
   'autofixPr.action.resume': 'Возобновить',
   'autofixPr.action.resumeHint': (v) =>
     `Возобновить наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
@@ -485,7 +549,7 @@ export const RU_PART3: Record<
   'autofixPr.action.needsHuman': (v) => `Ждёт вас (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `Открыть наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
-  'autofixPr.sessionTitle': (v) => `Автоисправление PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `Наблюдение за PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': 'Отслеживать пулл-реквест',
   'autofixPr.dialog.workspace': 'Рабочая область',
   'autofixPr.dialog.prLabel': 'Пулл-реквест',
@@ -506,14 +570,12 @@ export const RU_PART3: Record<
   'autofixPr.dialog.instructionsPlaceholder':
     'например: Не менять публичный API',
   'autofixPr.dialog.cancel': 'Отмена',
-  'autofixPr.dialog.submit': 'Запустить автоисправление',
+  'autofixPr.dialog.submit': 'Начать наблюдение',
   'autofixPr.dialog.openWatch': 'Открыть наблюдение',
   'autofixPr.dialog.alreadyWatched':
     'Для этого пулл-реквеста уже идёт активное наблюдение.',
   'autofixPr.error.workspaceUnavailable':
     'Выбранная рабочая область недоступна или не является доверенной.',
-  'autofixPr.menu.start': (v) =>
-    `Автоисправить PR #${v?.number ?? ''} в этой сессии`,
   'autofixPr.menu.resume': (v) =>
     `Возобновить наблюдение PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
@@ -604,6 +666,24 @@ export const RU_PART3: Record<
     'Живая страница. Ссылка из более раннего сообщения покажет текущее содержимое, а не сохранённую версию.',
   'webPreview.invalidUrl':
     'Укажите отдельный HTTP/HTTPS-адрес разработки с именем хоста или IPv4, без учётных данных. Адреса Web Shell и демона превьюить нельзя.',
+  'webPreview.inspect': 'Инспектор',
+  'webPreview.inspectHint':
+    'Нажмите на любой элемент превью, чтобы отправить его селектор и HTML в чат',
+  'webPreview.inspectLoopbackOnly':
+    'Инспектор доступен для локальных серверов разработки (localhost / 127.0.0.1)',
+  'webPreview.inspectActive':
+    'Режим инспектора активен — нажмите на элемент, чтобы отправить его в чат (Shift+клик для нескольких, Esc для отмены).',
+  'webPreview.diagnostics': 'Консоль',
+  'webPreview.diagnosticsHint':
+    'Перехватывать ошибки консоли и исключения выполнения из этого превью',
+  'webPreview.diagnosticsEmpty':
+    'Предупреждения консоли и ошибки выполнения пока не перехвачены.',
+  'webPreview.sendDiagnostics': 'Отправить в чат',
+  'webPreview.clearDiagnostics': 'Очистить диагностику',
+  'webPreview.bridgeFailed': 'Не удалось запустить мост инспектора превью.',
+  'webPreview.stopCapture': 'Остановить захват',
+  'webPreview.stopCaptureHint':
+    'Отозвать сессию моста инспектора и вернуться к прямому превью',
   'terminal.title': 'Терминал',
   'terminal.open': 'Открыть терминал',
   'terminal.notice.exited': (v) =>
@@ -646,6 +726,10 @@ export const RU_PART3: Record<
     'Доступ к локальным файлам заблокирован во фрейме с другого источника. Откройте Web Shell в отдельной вкладке браузера, чтобы подключить каталог.',
   'localFiles.blocker.unsupportedBrowser':
     'В этом браузере нет File System Access API. Чтобы подключить локальный каталог, используйте Chrome или Edge.',
+  'localFiles.blocker.mobileUnsupported':
+    'Этот мобильный браузер не может подключить локальный каталог. Откройте Web Shell на настольном компьютере в Chrome или Edge.',
+  'localFiles.blocker.mobileInsecureContext':
+    'Эта страница не в безопасном контексте, браузер не даст доступ к локальным файлам. Откройте Web Shell по https в Chrome 132+ на Android или используйте Chrome или Edge на компьютере (браузеры iOS не поддерживают доступ к каталогам).',
   'localFiles.blocker.workspaceIneligible':
     'Рабочая область этого диалога не может принять локальный каталог (нет доверия или live-область). Используйте сессию в доверенной обычной рабочей области.',
   'localFiles.blocker.workspaceResolving':
@@ -695,10 +779,23 @@ export const RU_PART3: Record<
   'turnOutputs.closeFileTree': 'Закрыть дерево файлов',
   'turnOutputs.artifactMissing': 'Файл не найден в рабочей области',
   'turnOutputs.artifactChanged': 'Изменён после записи',
+  'turnOutputs.artifactReference': 'Ссылка',
+  'turnOutputs.artifactOversized': 'Слишком большой',
+  'turnOutputs.artifactContentUnavailable': 'Недоступно',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `Файл не найден в рабочей области · ${v.path}`
       : 'Файл не найден в рабочей области',
+  'turnOutputs.sourceChanged': 'Исходный файл изменён после публикации',
+  'turnOutputs.sourceMissing': 'Исходный файл отсутствует',
+  'turnOutputs.sourceUnavailable': 'Исходный файл недоступен',
+  'turnOutputs.downloadCurrentSource': 'Скачать текущий исходник',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `Скачать ${v?.name ?? ''} (файл в рабочей области изменён после публикации)`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `Исходный файл не найден в рабочей области: ${v.path}`
+      : 'Исходный файл не найден в рабочей области',
   'sidebar.label': 'Боковая панель рабочих областей',
   'sidebar.home': 'Главная',
   'sidebar.channelSettings': 'Настройки',
@@ -708,7 +805,6 @@ export const RU_PART3: Record<
   'sidebar.more': 'Ещё',
   'sidebar.navigation': 'Основная навигация',
   'sidebar.toggleMenu': 'Переключить меню',
-  'sidebar.newChat': 'Новый чат',
   'sidebar.newTask': 'Новая сессия',
   'sidebar.overloadPaused': 'Система перегружена — новые задачи приостановлены',
   'sidebar.overloadDetail': (v) =>
@@ -730,6 +826,9 @@ export const RU_PART3: Record<
   'sidebar.pinnedSessions': 'Закреплённые',
   'sidebar.sessionSort': 'Сортировка сессий',
   'sidebar.sessionDisplay': 'Параметры отображения',
+  'sidebar.rowLayout': 'Вид сессий',
+  'sidebar.compactRows': 'Компактный',
+  'sidebar.detailedRows': 'Подробный',
   'sidebar.groupBy': 'Группировать по',
   'sidebar.groupWorkspace': 'Рабочая область',
   'sidebar.groupActivityDate': 'Дата активности',
@@ -753,6 +852,12 @@ export const RU_PART3: Record<
   'sidebar.copySessionId': 'Копировать ID сессии',
   'sidebar.copySessionIdFailed': 'Не удалось скопировать ID сессии',
   'sidebar.sessionIdCopied': 'ID сессии скопирован',
+  'sidebar.copySessionLink': 'Копировать ссылку на сессию',
+  'sidebar.sessionLinkCopied': 'Ссылка на сессию скопирована',
+  'sidebar.sessionLinkCopyFailed': 'Не удалось скопировать ссылку на сессию',
+  'sidebar.actionBusy': 'Операция выполняется',
+  'sidebar.pullRequests': 'Запросы на слияние',
+  'sidebar.sessionDetails': 'Сведения о сессии',
   'sidebar.workspaceUntrusted': 'нет доверия',
   'sidebar.manageWorkspaces': 'Управление рабочими областями…',
   'sidebar.collapseAllWorkspaces': 'Свернуть все рабочие области',
@@ -927,13 +1032,10 @@ export const RU_PART3: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')} (отключено)`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.untrusted ?? 0} не загружено (папка без доверия). Включите security.folderTrust.enabled и доверьтесь папке или запустите qwen интерактивно для проверки.`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.broken ?? 0} сломано. Откройте управление Hooks, чтобы отключить или исправить.`,
   'sidebar.overview.openFacet': (v) =>
     `Управление «${v?.facet ?? ''}» для ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': 'Загрузка хуков…',
-  'workspaceHooks.empty': 'Для этой рабочей области хуки не настроены.',
-  'workspaceHooks.enabled': 'Включено',
-  'workspaceHooks.disabled': 'Отключено',
   'sidebar.forceRemoveWorkspace': 'Принудительно удалить',
   'sidebar.removeWorkspaceTitle': 'Удалить рабочую область',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -1004,11 +1106,27 @@ export const RU_PART3: Record<
   'sidebar.searchEmptyHint': 'Попробуйте другое название или фразу из диалога.',
   'sidebar.searchRecentEmpty': 'Здесь появятся ваши недавние сессии.',
   'sidebar.searchPartialFailure': 'Некоторые сессии не удалось найти.',
+  'sidebar.searchStageMetadata': 'Сопоставление названий, веток и PR',
+  'sidebar.searchStageContent': 'Поиск по содержимому сессий',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} ${ruPlural(v?.['total'], 'рабочая область', 'рабочие области', 'рабочих областей')}`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} ${ruPlural(v?.['total'], 'файл', 'файла', 'файлов')}`,
+  'sidebar.searchStop': 'Остановить',
+  'sidebar.searchStopped': 'Поиск остановлен.',
+  'sidebar.searchTimedOut':
+    'Некоторые рабочие области не успели завершить поиск, результаты неполные.',
+  'sidebar.searchTruncated':
+    'В каждой рабочей области просматриваются только 200 последних сессий.',
+  'sidebar.searchScopeAll': 'Все рабочие области',
+  'sidebar.searchScopeCurrent': 'Текущая рабочая область',
   'sidebar.searchNavigate': 'Перейти',
   'sidebar.searchOpen': 'Открыть',
   'sidebar.rename': 'Переименовать',
+  'sidebar.branch': 'Создать ветку чата',
   'sidebar.export': 'Экспортировать запись диалога',
   'sidebar.exportFailed': 'Не удалось экспортировать сессию',
   'sidebar.delete': 'Удалить',
   'sidebar.archive': 'Архивировать',
+  ...WORKSPACE_HOOKS_MESSAGES_RU,
 };

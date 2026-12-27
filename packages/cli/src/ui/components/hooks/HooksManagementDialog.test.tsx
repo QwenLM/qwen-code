@@ -14,13 +14,16 @@ import {
   onTestFinished,
 } from 'vitest';
 import { cleanup } from 'ink-testing-library';
-import { HookEventName } from '@qwen-code/qwen-code-core';
+import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HooksManagementDialog } from './HooksManagementDialog.js';
 import { renderWithProviders } from '../../../test-utils/render.js';
 import { useKeypress } from '../../hooks/useKeypress.js';
 import { useConfig } from '../../contexts/ConfigContext.js';
 import { useSettings } from '../../contexts/SettingsContext.js';
-import { loadSettings, SettingScope } from '../../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import type { Key } from '../../contexts/KeypressContext.js';
 import { DISPLAY_HOOK_EVENTS } from './constants.js';
 
@@ -57,7 +60,7 @@ function disabledHooksConfig(): ReturnType<typeof useConfig> {
   } as unknown as ReturnType<typeof useConfig>;
 }
 
-vi.mock('../../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string, options?: { count?: string }) => {
     if (key === '{{count}} hook configured' && options?.count) {
       return `${options.count} hook configured`;
@@ -106,9 +109,11 @@ vi.mock('../../contexts/ConfigContext.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: vi.fn(() => ({
@@ -141,19 +146,14 @@ vi.mock('../../semantic-colors.js', () => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: vi.fn(() => ({
-      log: vi.fn(),
-      debug: vi.fn(),
-      warn: vi.fn(),
-      error: vi.fn(),
-    })),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: vi.fn(() => ({
+    log: vi.fn(),
+    debug: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  })),
+}));
 
 function createKey(name: string, sequence = ''): Key {
   return {
@@ -254,7 +254,9 @@ describe('HooksManagementDialog', () => {
         );
 
         await vi.waitFor(() => {
-          expect(lastFrame()).toContain('This menu is read-only.');
+          expect(lastFrame()).toContain(
+            'To add or modify hooks, edit settings.json directly',
+          );
         });
         expect(lastFrame()).not.toContain('Reopen this menu');
       },

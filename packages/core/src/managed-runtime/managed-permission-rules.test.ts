@@ -3,66 +3,95 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   parseManagedPermissionRules,
   nonEmptyManagedPermissionRules,
+  type ManagedPermissionRules,
 } from './managed-permission-rules.js';
 
-const rules = (
-  allow: string[] = [],
-  ask: string[] = [],
-  deny: string[] = [],
-) => ({ allow, ask, deny });
+interface AcceptedFixture {
+  readonly id: string;
+  readonly nonEmpty: boolean;
+  readonly compactJsonUtf8Bytes: number;
+  readonly rules: ManagedPermissionRules;
+}
+
+interface RejectedFixture {
+  readonly id: string;
+  readonly openApiValid: boolean;
+  readonly rules: unknown;
+}
+
+interface FixtureSuite {
+  readonly contract: string;
+  readonly limits: {
+    readonly allowMaxItems: number;
+    readonly askMaxItems: number;
+    readonly denyMaxItems: number;
+    readonly totalMaxItems: number;
+    readonly ruleMaxUtf8Bytes: number;
+    readonly compactJsonMaxUtf8Bytes: number;
+  };
+  readonly accepted: readonly AcceptedFixture[];
+  readonly rejected: readonly RejectedFixture[];
+}
+
+const fixtures: FixtureSuite = JSON.parse(
+  fs.readFileSync(
+    new URL(
+      './contracts/managed-permission-rules-v1.fixtures.json',
+      import.meta.url,
+    ),
+    'utf8',
+  ),
+);
+const encoder = new TextEncoder();
 
 describe('portable Managed permission rules', () => {
-  it('copies supported tool, shell, domain and producer MCP patterns', () => {
-    const input = rules([
-      'Read',
-      'Bash(git status*)',
-      'Shell(echo $(date))',
-      'WebFetch(domain:*.example.com)',
-      'mcp__server__*',
-      'mcp__server',
-    ]);
-    const parsed = parseManagedPermissionRules(input);
-    expect(parsed).toEqual(input);
-    input.allow.push('Write');
-    expect(parsed.allow).not.toContain('Write');
-    expect(nonEmptyManagedPermissionRules(rules())).toBeUndefined();
+  it('pins the shared permission-rules/1 contract limits', () => {
+    expect(fixtures.contract).toBe('permission-rules/1');
+    expect(fixtures.limits).toEqual({
+      allowMaxItems: 64,
+      askMaxItems: 32,
+      denyMaxItems: 32,
+      totalMaxItems: 64,
+      ruleMaxUtf8Bytes: 512,
+      compactJsonMaxUtf8Bytes: 8192,
+    });
   });
-  it.each([
-    null,
-    [],
-    {},
-    { allow: [], ask: [] },
-    { ...rules(), extra: [] },
-    rules(['Read(./secret)']),
-    rules(['Agent(model:fast)']),
-    rules(['Bash()']),
-    rules(['Bash( git status)']),
-    rules(['Read ']),
-    rules(['Read', 'Read']),
-    rules(['Bash(echo\nsecret)']),
-    rules(['mcp__server*__tool']),
-    rules(['mcp__*']),
-    rules(['WebFetch(domain:)']),
-    rules(['WebFetch(domain:a/path)']),
-    rules(['Bash(' + 'x'.repeat(510) + ')']),
-    rules(Array.from({ length: 33 }, (_, index) => `tool${index}`)),
-    rules(
-      Array.from({ length: 32 }, (_, index) => `a${index}`),
-      Array.from({ length: 32 }, (_, index) => `b${index}`),
-      ['Write'],
-    ),
-    rules(
-      Array.from(
-        { length: 20 },
-        (_, index) => `Bash(${index}${'x'.repeat(450)})`,
-      ),
-    ),
-    rules(['Bash(' + '中'.repeat(170) + ')']),
-  ])('rejects unsupported or oversized policy %j', (value) => {
+
+  it.each(fixtures.accepted)(
+    'accepts and snapshots shared fixture $id',
+    ({ nonEmpty, compactJsonUtf8Bytes, rules }) => {
+      const input = {
+        allow: [...rules.allow],
+        ask: [...rules.ask],
+        deny: [...rules.deny],
+      };
+      const parsed = parseManagedPermissionRules(input);
+      expect(parsed).toEqual(rules);
+      expect(encoder.encode(JSON.stringify(parsed)).length).toBe(
+        compactJsonUtf8Bytes,
+      );
+      input.allow.push('MutatedTool');
+      expect(parsed.allow).toEqual(rules.allow);
+      if (nonEmpty) {
+        expect(nonEmptyManagedPermissionRules(parsed)).toEqual(parsed);
+      } else {
+        expect(nonEmptyManagedPermissionRules(parsed)).toBeUndefined();
+      }
+    },
+  );
+
+  it.each(fixtures.rejected)('rejects shared fixture $id', ({ rules }) => {
+    expect(() => parseManagedPermissionRules(rules)).toThrow(
+      'Invalid portable',
+    );
+  });
+
+  it.each([null, [], {}])('rejects non-object policy %j', (value) => {
     expect(() => parseManagedPermissionRules(value)).toThrow(
       'Invalid portable',
     );

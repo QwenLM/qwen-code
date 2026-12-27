@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readReportedArtifacts } from './reported-artifacts.js';
+import {
+  readOmittedArtifacts,
+  readReportedArtifacts,
+} from './reported-artifacts.js';
 import {
   splitInsightSegments,
   type ParsedInsight,
@@ -15,7 +18,7 @@ import {
   parseDaemonBackgroundTurn,
   parseQwenAgentMessageMeta,
   QWEN_AGENT_MESSAGE_META_KEY,
-} from '@qwen-code/sdk/daemon';
+} from '@qwen-code/sdk-protocol';
 import type {
   DaemonBackgroundTurn,
   DaemonLoopStop,
@@ -44,6 +47,7 @@ import {
   resolveToolCallName,
 } from './toolClassification.js';
 import { parseTodoItemsFromEntries } from '../utils/todos.js';
+import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
   parseContextCompressionMeta,
   type ContextCompressionMeta,
@@ -271,10 +275,12 @@ function isUnrecognizedDaemonDebug(
 
 // Resubmitting a prompt the daemon stopped for loop protection tends to
 // re-loop, so no retry affordance is offered for these turn errors.
+// A Goal quota failure is reported to the host, but has no user prompt to replay.
 export function isRetryableTurnErrorKind(
   errorKind: string | undefined,
+  code?: string,
 ): boolean {
-  return errorKind !== 'loop_detected';
+  return errorKind !== 'loop_detected' && code !== 'goal_subscription_quota';
 }
 
 function getErrorDisplayText(
@@ -413,10 +419,14 @@ function getMidTurnInjectedFiles(
  * only the unavailability notice, so the echo text can be empty while the
  * items still hold renderable text.
  */
-function getMidTurnInjectedItemText(data: unknown): string | undefined {
-  if (!data || typeof data !== 'object') return undefined;
+export function getMidTurnInjectedText(message: {
+  text: string;
+  data?: unknown;
+}): string {
+  const { data } = message;
+  if (message.text || !data || typeof data !== 'object') return message.text;
   const items = (data as { items?: unknown }).items;
-  if (!Array.isArray(items) || items.length === 0) return undefined;
+  if (!Array.isArray(items) || items.length === 0) return message.text;
 
   const texts: string[] = [];
   for (const item of items) {
@@ -432,7 +442,7 @@ function getMidTurnInjectedItemText(data: unknown): string | undefined {
     }
   }
 
-  return texts.length > 0 ? texts.join('\n') : undefined;
+  return texts.join('\n');
 }
 
 function isBackgroundNotificationBlock(
@@ -621,6 +631,15 @@ export function transcriptBlocksToDaemonMessages(
     ),
   );
   const completedTaskIds = new Set<string>();
+  const pendingQuestions = new Set<string>();
+  const displayUserText = (text: string, injected = false) => {
+    const reply = parseAsyncUserReply(text);
+    if (!reply) return text;
+    // A mid-turn echo may be loaded without its question. An ordinary
+    // prompt can also be pasted protocol text, so require a pending call.
+    const matched = pendingQuestions.delete(reply.toolUseId);
+    return matched || injected ? reply.text : text;
+  };
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
@@ -803,7 +822,7 @@ export function transcriptBlocksToDaemonMessages(
           messages.push({
             id: block.id,
             role: 'system',
-            content: textBlock.text,
+            content: displayUserText(textBlock.text, true),
             variant: 'info',
             source,
             timestamp: blockTime,
@@ -819,7 +838,7 @@ export function transcriptBlocksToDaemonMessages(
         const msg: DaemonUserMessage = {
           id: block.id,
           role: 'user',
-          content: textBlock.text,
+          content: displayUserText(textBlock.text),
           timestamp: blockTime,
           sourceBlockIds: [block.id],
           ...(source ? { source } : {}),
@@ -843,6 +862,7 @@ export function transcriptBlocksToDaemonMessages(
         }
         if (files && files.length > 0) msg.files = files;
         messages.push(msg);
+        if (!agentMessage && !backgroundTurn) pendingQuestions.clear();
         break;
       }
 
@@ -1166,6 +1186,14 @@ export function transcriptBlocksToDaemonMessages(
 
       case 'tool': {
         const toolBlock = block as DaemonToolTranscriptBlock;
+        if (
+          toolBlock.toolName === 'ask_user_question_async' &&
+          toolBlock.status === 'completed' &&
+          !backgroundTurn &&
+          !toolBlock.parentToolCallId
+        ) {
+          pendingQuestions.add(toolBlock.toolCallId);
+        }
         const projectedToolCall = daemonToolBlockToToolCall(
           toolBlock,
           safeToolProjection,
@@ -1284,6 +1312,34 @@ export function transcriptBlocksToDaemonMessages(
           command: shellBlock.command,
           output: shellBlock.text,
           ...(shellBlock.cwd ? { cwd: shellBlock.cwd } : {}),
+          ...(shellBlock.status ? { status: shellBlock.status } : {}),
+          ...(shellBlock.exitCode !== undefined
+            ? { exitCode: shellBlock.exitCode }
+            : {}),
+          ...(shellBlock.signal !== undefined
+            ? { signal: shellBlock.signal }
+            : {}),
+          ...(shellBlock.aborted !== undefined
+            ? { aborted: shellBlock.aborted }
+            : {}),
+          ...(shellBlock.timedOut !== undefined
+            ? { timedOut: shellBlock.timedOut }
+            : {}),
+          ...(shellBlock.truncated !== undefined
+            ? { truncated: shellBlock.truncated }
+            : {}),
+          ...(shellBlock.error !== undefined
+            ? { error: shellBlock.error }
+            : {}),
+          ...(shellBlock.originatorClientId !== undefined
+            ? { originatorClientId: shellBlock.originatorClientId }
+            : {}),
+          ...(shellBlock.executionId !== undefined
+            ? { executionId: shellBlock.executionId }
+            : {}),
+          ...(shellBlock.durationMs !== undefined
+            ? { durationMs: shellBlock.durationMs }
+            : {}),
           timestamp: blockTime,
         });
         needsNewContentMessage = true;
@@ -1317,25 +1373,26 @@ export function transcriptBlocksToDaemonMessages(
           break;
         }
 
+        // A neutral resolution closes the prompt. Only a document snapshot
+        // treats it as final without a tool result.
+        const neutral = isNeutralPermissionResolution(permBlock.resolved);
+        const awaitingResult =
+          isApprovedPermissionResolution(permBlock.resolved) ||
+          (neutral && !safeToolProjection);
+        if (awaitingResult) {
+          if (!isSubAgentPermission) {
+            permissionToolCall.status = 'in_progress';
+          }
+        } else {
+          permissionToolCall.status = neutral ? 'completed' : 'failed';
+          permissionToolCall.endTime = permBlock.updatedAt;
+        }
+
         const existingPermission = toolsByCallId.get(permissionToolCall.callId);
         if (existingPermission) {
           const previousStatus = existingPermission.status;
           const previousEndTime = existingPermission.endTime;
           permissionToolCall.toolName = existingPermission.toolName;
-          if (permBlock.resolved) {
-            if (isApprovedPermissionResolution(permBlock.resolved)) {
-              permissionToolCall.status = isSubAgentPermission
-                ? permissionToolCall.status
-                : 'in_progress';
-            } else {
-              permissionToolCall.status =
-                safeToolProjection &&
-                isNeutralPermissionResolution(permBlock.resolved)
-                  ? 'completed'
-                  : 'failed';
-              permissionToolCall.endTime = permBlock.updatedAt;
-            }
-          }
           // The approval's display title is a fallback, not a replacement
           // for a real call title whose producer supplied provenance.
           if (existingPermission.titleIsMachine !== undefined) {
@@ -1344,9 +1401,7 @@ export function transcriptBlocksToDaemonMessages(
           mergeToolCall(existingPermission, permissionToolCall);
           if (
             isTerminalToolStatus(previousStatus) ||
-            (permBlock.resolved &&
-              isSubAgentPermission &&
-              isApprovedPermissionResolution(permBlock.resolved))
+            (isSubAgentPermission && awaitingResult)
           ) {
             existingPermission.status = previousStatus;
             existingPermission.endTime = previousEndTime;
@@ -1354,45 +1409,16 @@ export function transcriptBlocksToDaemonMessages(
           break;
         }
 
-        if (permBlock.resolved) {
-          // Resolved permission with no matching real tool block:
-          // - Approved: the daemon may still skip the initial agent tool_call
-          //   or a regular tool_call. Keep a pending placeholder visible so
-          //   later parented child events and the final update can merge by
-          //   callId.
-          // - Rejected: render a finished card. Later assistant content stays
-          //   in the main conversation unless it has an explicit parent.
-          if (isApprovedPermissionResolution(permBlock.resolved)) {
-            if (!isSubAgentPermission) {
-              permissionToolCall.status = 'in_progress';
-            }
-            appendToolCallMessage(
-              messages,
-              block.id,
-              permissionToolCall,
-              blockTime,
-            );
-            toolsByCallId.set(permissionToolCall.callId, permissionToolCall);
-            needsNewContentMessage = true;
-          } else {
-            permissionToolCall.status =
-              safeToolProjection &&
-              isNeutralPermissionResolution(permBlock.resolved)
-                ? 'completed'
-                : 'failed';
-            permissionToolCall.endTime = permBlock.updatedAt;
-            appendToolCallMessage(
-              messages,
-              block.id,
-              permissionToolCall,
-              blockTime,
-            );
-            toolsByCallId.set(permissionToolCall.callId, permissionToolCall);
-            needsNewContentMessage = true;
-          }
-          break;
-        }
-
+        // The daemon can skip the initial tool_call. Keep the placeholder
+        // so parented children and the final update can merge by callId.
+        appendToolCallMessage(
+          messages,
+          block.id,
+          permissionToolCall,
+          blockTime,
+        );
+        toolsByCallId.set(permissionToolCall.callId, permissionToolCall);
+        needsNewContentMessage = true;
         break;
       }
 
@@ -1414,11 +1440,7 @@ export function transcriptBlocksToDaemonMessages(
           messages.push({
             id: block.id,
             role: 'system',
-            content:
-              statusBlock.text.length > 0
-                ? statusBlock.text
-                : (getMidTurnInjectedItemText(statusBlock.data) ??
-                  statusBlock.text),
+            content: displayUserText(getMidTurnInjectedText(statusBlock), true),
             variant: 'info',
             timestamp: blockTime,
             source: statusBlock.source,
@@ -1483,7 +1505,7 @@ export function transcriptBlocksToDaemonMessages(
           variant: 'error',
           retryable:
             errorBlock.source === 'turn_error' &&
-            isRetryableTurnErrorKind(errorKind),
+            isRetryableTurnErrorKind(errorKind, errorBlock.code),
           ...(backgroundTurn ? { backgroundTurn } : {}),
           timestamp: blockTime,
           sourceBlockIds: [block.id],
@@ -1494,7 +1516,15 @@ export function transcriptBlocksToDaemonMessages(
         break;
       }
 
-      case 'prompt_cancelled':
+      case 'prompt_cancelled': {
+        pendingQuestions.clear();
+        const cancelledData: Record<string, unknown> = {};
+        if (block.elapsedMs !== undefined) {
+          cancelledData['elapsedMs'] = block.elapsedMs;
+        }
+        if (block.reason) {
+          cancelledData['reason'] = block.reason;
+        }
         messages.push({
           id: block.id,
           role: 'system',
@@ -1502,14 +1532,15 @@ export function transcriptBlocksToDaemonMessages(
           variant: 'info',
           source: 'prompt_cancelled',
           ...(backgroundTurn ? { backgroundTurn } : {}),
-          ...(block.elapsedMs !== undefined
-            ? { data: { elapsedMs: block.elapsedMs } }
+          ...(Object.keys(cancelledData).length > 0
+            ? { data: cancelledData }
             : {}),
           timestamp: blockTime,
           sourceBlockIds: [block.id],
         });
         needsNewContentMessage = true;
         break;
+      }
 
       default:
         break;
@@ -1538,7 +1569,7 @@ export function transcriptBlocksToDaemonMessages(
 
   synchronizeToolGroupSourceIdentity(messages);
   attachTurnPromptIds(messages, blocks);
-  attachDeletionIdentity(messages, blocks);
+  attachMessageMetadata(messages, blocks);
   if (!retainSourceIdentity) stripSourceIdentity(messages);
   return messages;
 }
@@ -1573,7 +1604,9 @@ function attachTurnPromptIds(
   }
 }
 
-function attachDeletionIdentity(
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
+function attachMessageMetadata(
   messages: DaemonMessage[],
   blocks: readonly DaemonTranscriptBlock[],
 ): void {
@@ -1586,6 +1619,47 @@ function attachDeletionIdentity(
       ...new Set(sources.flatMap((block) => block.sourceRecordIds ?? [])),
     ];
     if (records.length) message.sourceRecordIds = records;
+    if (typeof __QWEN_HTML_EXPORT__ === 'undefined') {
+      for (const [index, source] of sources.entries()) {
+        if (index && source === sources[0]) continue;
+        const omitted = readOmittedArtifacts(
+          source.kind === 'tool'
+            ? getRecord(source.rawOutput)?.['_portableArtifacts']
+            : source.kind === 'assistant' || source.kind === 'user'
+              ? source.meta?.['sessionArtifacts']
+              : undefined,
+        );
+        if (omitted?.length) (message.omittedArtifacts ??= []).push(...omitted);
+      }
+    }
+    if (message.role === 'tool_group') {
+      // Per-call records let a folded group's links narrow to the exact
+      // occurrence; the group-level union alone cannot disambiguate repeats.
+      const stampRecords = (tool: DaemonMessageToolCall): void => {
+        // sourceBlockIds[0] can be the approval block that seeded the call;
+        // union every block of the tool's OWN call (sub-agent blocks carry a
+        // different toolCallId and must not leak into the parent's records).
+        const ownRecords = [
+          ...new Set(
+            (tool.sourceBlockIds ?? [])
+              .map((id) => byId.get(id))
+              .filter(
+                (block) =>
+                  (block?.kind === 'tool' || block?.kind === 'permission') &&
+                  block.toolCallId === tool.callId,
+              )
+              .flatMap((block) => block?.sourceRecordIds ?? []),
+          ),
+        ];
+        const block = byId.get(tool.sourceBlockIds?.[0] ?? tool.callId);
+        const records = ownRecords.length
+          ? ownRecords
+          : (block?.sourceRecordIds ?? []);
+        if (records.length) tool.sourceRecordIds = [...records];
+        tool.subTools?.forEach(stampRecords);
+      };
+      message.tools.forEach(stampRecords);
+    }
     for (const block of sources) {
       const meta = 'meta' in block ? getRecord(block.meta) : undefined;
       const local =
@@ -1752,6 +1826,7 @@ function mergeToolCall(
   );
   target.content = source.content ?? target.content;
   target.endTime = source.endTime ?? target.endTime;
+  target.answerTimestamp = source.answerTimestamp ?? target.answerTimestamp;
   target.wasCancelled = source.wasCancelled ?? target.wasCancelled;
   if (options.replaceRawOutput !== false) {
     target.rawOutput = source.rawOutput ?? target.rawOutput;
@@ -1842,6 +1917,13 @@ export function daemonToolBlockToToolCall(
     isBackgroundAgent && (!safeToolProjection || !isComplete);
   const toolName =
     resolveToolCallName(block.toolName, block.rawInput) || 'unknown';
+  const answerTimestamp =
+    block.status === 'completed' && isAskUserQuestionToolName(toolName)
+      ? (block.completedAt ??
+        (block.startedAt !== undefined && block.durationMs !== undefined
+          ? block.startedAt + block.durationMs
+          : block.serverTimestamp))
+      : undefined;
 
   return {
     callId: block.toolCallId,
@@ -1868,6 +1950,7 @@ export function daemonToolBlockToToolCall(
     startTime: block.createdAt,
     endTime:
       isComplete && !forceBackgroundPending ? block.updatedAt : undefined,
+    ...(answerTimestamp !== undefined ? { answerTimestamp } : {}),
     ...(isCancelledStatus(block.status) ? { wasCancelled: true } : {}),
     ...(content ? { content } : {}),
     sourceBlockIds: [block.id],

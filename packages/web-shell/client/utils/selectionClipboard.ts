@@ -1,7 +1,11 @@
 import TurndownService from 'turndown';
+import {
+  collectVisibleTextNodes,
+  CONVERSATION_VISIBLE_TEXT_SKIP_SELECTOR,
+} from '../components/conversation-search-range';
+import { MAX_REPLY_QUOTE_CONTEXT_LENGTH } from './reply-quote';
 
-const IGNORED =
-  '[data-selection-copy-ignore], [hidden], .markdown-chart-data-notice, [data-footnote-backref], [data-markdown-chart-loading], .markdown-chart-error, [aria-hidden="true"]:not(.katex-html), .katex-mathml, button, select, input, textarea, svg, style, script';
+const IGNORED = CONVERSATION_VISIBLE_TEXT_SKIP_SELECTOR;
 const BLOCKS = /^(P|H[1-6]|DIV|SECTION|BLOCKQUOTE|UL|OL|LI|PRE|TR)$/;
 
 export function getReplySelectionRange(body: HTMLElement): Range | null {
@@ -208,9 +212,63 @@ markdown.addRule('taskCheckbox', {
 markdown.addRule('imageFallback', {
   filter: (node) => node.hasAttribute('data-markdown-image-alt'),
   replacement: (_content, node) =>
-    `![${node.getAttribute('data-markdown-image-alt') ?? ''}](${
-      node.getAttribute('data-markdown-image-src') ?? ''
-    })`,
+    `![${escapeImageMarkdown(
+      cleanImageAttribute(node.getAttribute('data-markdown-image-alt')),
+    )}](${escapeImageDestination(
+      node.getAttribute('data-markdown-image-src') ?? '',
+    )})`,
+});
+// Mirror turndown's built-in image escaping/normalization: overriding the
+// `image` rule (to prefer data-markdown-image-src) must not drop it.
+const IMAGE_MD_ESCAPES: Array<[RegExp, string]> = [
+  [/\\/g, '\\\\'],
+  [/\*/g, '\\*'],
+  [/^-/g, '\\-'],
+  [/^\+ /g, '\\+ '],
+  [/^(=+)/g, '\\$1'],
+  [/^(#{1,6}) /g, '\\$1 '],
+  [/`/g, '\\`'],
+  [/^~~~/g, '\\~~~'],
+  [/\[/g, '\\['],
+  [/\]/g, '\\]'],
+  [/^>/g, '\\>'],
+  [/_/g, '\\_'],
+  [/^(\d+)\. /g, '$1\\. '],
+];
+function cleanImageAttribute(value: string | null): string {
+  return value ? value.replace(/(\n+\s*)+/g, '\n') : '';
+}
+function escapeImageMarkdown(value: string): string {
+  return IMAGE_MD_ESCAPES.reduce(
+    (acc, [re, rep]) => acc.replace(re, rep),
+    value,
+  );
+}
+function escapeImageDestination(destination: string): string {
+  const escaped = destination.replace(/([<>()])/g, '\\$1');
+  return escaped.includes(' ') ? `<${escaped}>` : escaped;
+}
+function escapeImageTitle(title: string): string {
+  return title.replace(/"/g, '\\"');
+}
+// Proxied images display a same-origin /image-proxy URL; copy must rebuild
+// the original remote reference, not the relay URL.
+markdown.addRule('image', {
+  filter: 'img',
+  replacement: (_content, node) => {
+    const src = escapeImageDestination(
+      node.getAttribute('data-markdown-image-src') ??
+        node.getAttribute('src') ??
+        '',
+    );
+    if (!src) return '';
+    const alt = escapeImageMarkdown(
+      cleanImageAttribute(node.getAttribute('alt')),
+    );
+    const title = cleanImageAttribute(node.getAttribute('title'));
+    const titlePart = title ? ` "${escapeImageTitle(title)}"` : '';
+    return `![${alt}](${src}${titlePart})`;
+  },
 });
 markdown.addRule('strikethrough', {
   filter: ['del', 's'],
@@ -290,4 +348,70 @@ export function getSelectedReplyContent(body: HTMLElement, range: Range) {
   const formatted = markdown.turndown(selected);
   if (!text.trim() && !formatted.trim()) return null;
   return { text, markdown: formatted };
+}
+
+export interface SelectionQuoteContext {
+  renderedText: string;
+  prefix?: string;
+  suffix?: string;
+}
+
+export function extractSelectionQuoteContext(
+  body: HTMLElement,
+  range: Range,
+): SelectionQuoteContext | null {
+  if (range.collapsed) return null;
+  const doc = body.ownerDocument;
+  const { nodes, text } = collectVisibleTextNodes(body);
+  if (nodes.length === 0) return null;
+
+  const nodeRange = doc.createRange();
+  let minStart = Number.POSITIVE_INFINITY;
+  let maxEnd = -1;
+
+  for (const entry of nodes) {
+    nodeRange.selectNodeContents(entry.node);
+    // Stop once nodes are strictly after the selection end.
+    if (range.compareBoundaryPoints(Range.START_TO_END, nodeRange) <= 0) {
+      break;
+    }
+    // Skip nodes strictly before the selection start.
+    if (range.compareBoundaryPoints(Range.END_TO_START, nodeRange) >= 0) {
+      continue;
+    }
+    const localStart =
+      range.startContainer === entry.node ? range.startOffset : 0;
+    const localEnd =
+      range.endContainer === entry.node ? range.endOffset : entry.node.length;
+    if (localEnd > localStart) {
+      minStart = Math.min(minStart, entry.start + localStart);
+      maxEnd = Math.max(maxEnd, entry.start + localEnd);
+    }
+  }
+
+  if (maxEnd <= minStart || !Number.isFinite(minStart)) return null;
+  const rawRenderedText = text.slice(minStart, maxEnd);
+  if (!rawRenderedText.trim()) return null;
+  const leadingWhitespace =
+    rawRenderedText.length - rawRenderedText.trimStart().length;
+  const trailingWhitespace =
+    rawRenderedText.length - rawRenderedText.trimEnd().length;
+  const selectedStart = minStart + leadingWhitespace;
+  const selectedEnd = maxEnd - trailingWhitespace;
+  const renderedText = text.slice(selectedStart, selectedEnd);
+
+  const prefix = text.slice(
+    Math.max(0, selectedStart - MAX_REPLY_QUOTE_CONTEXT_LENGTH),
+    selectedStart,
+  );
+  const suffix = text.slice(
+    selectedEnd,
+    selectedEnd + MAX_REPLY_QUOTE_CONTEXT_LENGTH,
+  );
+
+  return {
+    renderedText,
+    ...(prefix.trim() ? { prefix } : {}),
+    ...(suffix.trim() ? { suffix } : {}),
+  };
 }

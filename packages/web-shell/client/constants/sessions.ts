@@ -9,7 +9,7 @@
  * retention limits cannot drift between the main and split views.
  */
 export const SESSION_LIST_PAGE_SIZE = 1000;
-// Keep within parseSessionIdsBody's bound in packages/cli/src/serve/routes/session.ts,
+// Keep within parseSessionIdsBody's bound in packages/serve/src/routes/session.ts,
 // shared by the primary and workspace-qualified delete/archive routes.
 export const SESSION_ARCHIVE_BATCH_SIZE = 100;
 export const SIDEBAR_SESSION_PREVIEW_LIMIT = 5;
@@ -24,20 +24,37 @@ export const SESSION_TURN_NAVIGATION_FEATURE = 'session_turn_navigation';
 export const SESSION_TIMELINE_MIN_VISIBLE_ENTRIES = 4;
 export const SESSION_MONITOR_TOOL_CORRELATION_FEATURE =
   'session_monitor_tool_correlation';
+export const SESSION_SHELL_COMMAND_FEATURE = 'session_shell_command';
 export const SESSION_SIDE_TASK_FEATURE = 'session_side_task';
 export const SESSION_SUB_SESSION_SEND_FEATURE = 'session_sub_session_send';
+export const SESSION_SUB_SESSION_SEND_DAEMON_FEATURE =
+  'session_sub_session_send_daemon';
 export const WEB_SHELL_SESSION_SOURCE_TYPE = 'default';
 // The daemon's sources for workspace sub-sessions; they act like the above.
 const SUB_SESSION_SOURCE_TYPES = new Set(['sub_session', 'workspace_send']);
+export function isSubSessionSourceType(sourceType: string | undefined) {
+  return sourceType !== undefined && SUB_SESSION_SOURCE_TYPES.has(sourceType);
+}
 export function isWebShellSessionSource(sourceType: string | undefined) {
   return (
     sourceType === undefined ||
     sourceType === WEB_SHELL_SESSION_SOURCE_TYPE ||
-    SUB_SESSION_SOURCE_TYPES.has(sourceType)
+    isSubSessionSourceType(sourceType)
+  );
+}
+// Bound controller sessions of a persistent scheduled task. They stay outside
+// the default catalog, so Split View reads them as their own source-scoped page.
+export const SCHEDULED_TASK_SESSION_SOURCE_TYPE = 'scheduled_task';
+export function isSplitViewSessionSource(sourceType: string | undefined) {
+  return (
+    sourceType === SCHEDULED_TASK_SESSION_SOURCE_TYPE ||
+    isWebShellSessionSource(sourceType)
   );
 }
 export const WEB_SHELL_SIDE_TASK_SOURCE_TYPE = 'side_task';
-export const WEB_SHELL_HISTORY_PAGE_SIZE = 200;
+export const WEB_SHELL_HISTORY_PAGE_SIZE = 100;
+// Search and timeline jumps cover distant turns with fewer round trips.
+export const WEB_SHELL_NAVIGATION_PAGE_SIZE = 200;
 export const WEB_SHELL_TRANSCRIPT_RELOAD_BLOCKS = 500;
 export const WEB_SHELL_TURN_INDEX_PAGE_SIZE = 200;
 export const WEB_SHELL_TURN_INDEX_MAX_PAGES = 16;

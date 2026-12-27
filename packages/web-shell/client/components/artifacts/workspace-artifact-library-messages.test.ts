@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { getTranslator } from '../../i18n';
 import {
   WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
+  WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA,
   WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU,
   WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH,
 } from './workspace-artifact-library-messages';
@@ -38,16 +39,21 @@ describe('workspace artifact library messages', () => {
     expect(Object.keys(WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU).sort()).toEqual(
       [...en].sort(),
     );
+    expect(Object.keys(WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA).sort()).toEqual(
+      [...en].sort(),
+    );
   });
 
   it('are replaced by a stub of the same shape in the transcript build', () => {
     expect(Object.keys(transcriptStub).sort()).toEqual([
       'WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN',
+      'WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA',
       'WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU',
       'WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH',
     ]);
     expect(transcriptStub.WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN).toEqual({});
     expect(transcriptStub.WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH).toEqual({});
     expect(transcriptStub.WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU).toEqual({});
+    expect(transcriptStub.WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA).toEqual({});
   });
 });

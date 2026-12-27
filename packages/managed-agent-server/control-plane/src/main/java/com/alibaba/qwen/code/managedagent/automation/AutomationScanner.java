@@ -85,7 +85,7 @@ public class AutomationScanner {
 
     @Autowired(required = false)
     public void configureTracer(ManagedTracer value) {
-        this.tracer = value;
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     @Autowired
@@ -141,7 +141,7 @@ public class AutomationScanner {
         // joins before returning, so fixedDelay still never overlaps ticks.
         Map<FutureTask<Integer>, ScheduleRow> pending = new LinkedHashMap<>();
         Set<String> submitted = new HashSet<>();
-        for (ScheduleRow row : store.findArmed(now, SCAN_LIMIT)) {
+        for (ScheduleRow row : store.findArmed(SCAN_LIMIT)) {
             pending.put(new FutureTask<>(() -> claimed(row, now, true)), row);
             // The same NUL separator the store's composite keys use: no
             // tenant or schedule id character set has to keep this safe.
@@ -223,9 +223,8 @@ public class AutomationScanner {
         // a long tick — up to the pool's depth times the fire's hold —
         // must never hand out an already-expired lease another node can
         // take the moment it is written.
-        long claimNow = clock.get();
         long fence = store.claim(row.tenantId(), row.scheduleId(), owner,
-                claimNow + settings.getLease().toMillis(), claimNow);
+                settings.getLease().toMillis(), clock.get());
         if (fence < 0) {
             return 0;
         }
@@ -420,7 +419,7 @@ public class AutomationScanner {
             try {
                 return fire(row, occurrence.get(), owner, fence, now);
             } catch (RuntimeException error) {
-                span.setError(error.getClass().getSimpleName(), null);
+                span.recordSafeError(error);
                 defer(row, occurrence.get(), owner, fence, error, now);
                 return false;
             }

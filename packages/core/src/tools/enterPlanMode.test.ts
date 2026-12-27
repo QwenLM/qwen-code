@@ -52,17 +52,22 @@ describe('EnterPlanModeTool', () => {
       expect(tool.kind).toBe('think');
     });
 
-    it('should require user opt-in in the tool description', () => {
-      expect(tool.description).toContain(
-        'only after the user explicitly asks to switch into plan mode',
+    it('distinguishes shared design decisions from isolated questions', () => {
+      const { description } = tool.schema;
+      expect(description).toContain(
+        'In default, auto-edit and auto, enter proactively',
       );
-      expect(tool.description).toContain(
-        'If plan mode seems helpful but the user has not asked for it, ask first',
+      expect(description).toContain(
+        'If repeated questions reveal such a decision',
       );
-      expect(tool.description).not.toContain(
-        'before doing uncertain or complex work',
+      expect(description).toContain('a request for a written plan alone');
+      expect(description).toContain(
+        'Ask directly about a single missing detail',
       );
-      expect(tool.description).not.toContain('if complexity rises');
+      expect(description).toContain('skip or leave plan mode');
+      expect(description).toContain(
+        'In YOLO, only enter if the user explicitly requests or confirms the switch this turn',
+      );
     });
 
     it('should not defer (always visible)', () => {
@@ -213,6 +218,16 @@ describe('EnterPlanModeTool', () => {
       );
       expect(approvalMode).toBe(ApprovalMode.PLAN);
       expect(result.llmContent).toBe(getPlanModeSystemReminder(false));
+    });
+
+    it('stays out of plan mode when no stream-json host can approve the plan', async () => {
+      vi.mocked(mockConfig.isInteractive).mockReturnValue(false);
+      vi.mocked(mockConfig.getInputFormat).mockReturnValue('stream-json');
+      const invocation = tool.build({});
+      const result = await invocation.execute(new AbortController().signal);
+
+      expect(mockConfig.setApprovalMode).not.toHaveBeenCalled();
+      expect(result.llmContent).toContain('Cannot enter plan mode');
     });
 
     it('should return plan-only guidance in SDK mode', async () => {

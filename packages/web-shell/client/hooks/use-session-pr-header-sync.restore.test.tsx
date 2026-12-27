@@ -6,13 +6,12 @@
  */
 
 import { act } from 'react';
-import type { Root } from 'react-dom/client';
 import type {
   DaemonClient,
   DaemonSessionListPage,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   getSessionCatalogStore,
   loadSessionCatalogOnce,
@@ -50,15 +49,6 @@ function makeSummary(
     ...overrides,
   };
 }
-
-const roots: Root[] = [];
-
-afterEach(() => {
-  act(() => {
-    while (roots.length > 0) roots.pop()?.unmount();
-  });
-  document.body.replaceChildren();
-});
 
 describe('restoreSessionStatusSummary', () => {
   function makeArgs(overrides: Record<string, unknown> = {}) {
@@ -228,6 +218,44 @@ describe('restoreSessionStatusSummary', () => {
     getSessionCatalogStore(args.client).dispose();
   });
 
+  it('fetches the restored catalog row through the qualified route when capabilities advertise it', async () => {
+    const statusSummary = makeSummary('s1', {
+      displayName: 'Status title',
+    });
+    const qualified = vi.fn().mockResolvedValue({
+      sessions: [makeSummary('s1', { displayName: 'Catalog title' })],
+    } satisfies DaemonSessionListPage);
+    const args = makeArgs({
+      capabilities: {
+        features: ['workspace_qualified_rest_core'],
+        workspaces: [{ cwd: '/repo/demo', trusted: true }],
+      },
+    });
+    const client = args.client as unknown as {
+      sessionStatus: ReturnType<typeof vi.fn>;
+      listWorkspaceSessionsPage: ReturnType<typeof vi.fn>;
+      workspaceByCwd: ReturnType<typeof vi.fn>;
+    };
+    client.sessionStatus.mockResolvedValue(statusSummary);
+    client.workspaceByCwd.mockReturnValue({
+      listWorkspaceSessionsPage: qualified,
+    });
+
+    restoreSessionStatusSummary(args);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(client.listWorkspaceSessionsPage).not.toHaveBeenCalled();
+    expect(client.workspaceByCwd).toHaveBeenCalledWith('/repo/demo');
+    expect(qualified).toHaveBeenCalledWith({ pageSize: 200 });
+    const merged = applied(args.setCurrentSessionSummary, statusSummary);
+    expect(merged?.displayName).toBe('Catalog title');
+    getSessionCatalogStore(args.client).dispose();
+  });
+
   it('never borrows worktree metadata for a live session and skips the catalog rescan', async () => {
     const args = makeArgs({ sessionContextKind: 'live' });
     const client = args.client as unknown as {
@@ -293,12 +321,15 @@ describe('restoreSessionStatusSummary', () => {
     expect(applied(args.setCurrentSessionSummary, prev)?.prs).toEqual([]);
   });
 
-  it('ignores a standalone error-state payload and a superseded request generation', async () => {
+  it('ignores a standalone creating-state payload and a superseded request generation', async () => {
     const args = makeArgs({ sessionContextKind: 'standalone' });
     const client = args.client as unknown as {
       getStandaloneSession: ReturnType<typeof vi.fn>;
     };
-    client.getStandaloneSession.mockResolvedValue({ state: 'error' });
+    client.getStandaloneSession.mockResolvedValue({
+      sessionId: 's1',
+      state: 'creating',
+    });
     restoreSessionStatusSummary(args);
     await act(async () => {
       await Promise.resolve();

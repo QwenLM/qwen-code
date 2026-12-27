@@ -79,8 +79,9 @@ export function OutputLanguageCombobox({
     lastCommittedRef.current = null;
   }, [currentValue]);
 
-  // Single source of truth for the normalized option list: the listbox and the
-  // Enter/blur resolver must never drift apart on normalization changes.
+  // One shared option list: the listbox and the Enter/blur resolver build on the
+  // same memo, so the option set and labels cannot drift. Each consumer folds
+  // its own query — includes() in the listbox, === / startsWith() in the resolver.
   const allItems = useMemo(
     () => [
       { value: '', label: placeholder },

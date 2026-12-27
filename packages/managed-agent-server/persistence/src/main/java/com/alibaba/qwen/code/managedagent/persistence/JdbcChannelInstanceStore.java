@@ -366,13 +366,13 @@ public class JdbcChannelInstanceStore
         }
     }
 
-    /** Expired open CHANNEL rows, with the claim and transport authority in one row. */
-    public List<ChannelClaim> findExpiredClaims(long before, int limit) {
+    /** Open CHANNEL rows claimed more than {@code leaseMillis} ago, with the claim and transport authority in one row. */
+    public List<ChannelClaim> findExpiredClaims(long leaseMillis, int limit) {
         return jdbc.query("SELECT tenant_id, channel_id, delivery_id, source_session_id AS session_id, claimed_at, claim_generation,"
-                        + " traceparent, tracestate FROM ma_delivery WHERE delivery_kind = 'CHANNEL' AND claimed_at < ?"
+                        + " traceparent, tracestate FROM ma_delivery WHERE delivery_kind = 'CHANNEL' AND claimed_at < " + ManagedSchemaTime.SQL_NOW + " - ?"
                         + " AND transport_state IN ('planned', 'sending', 'partial')"
                         + " ORDER BY claimed_at, delivery_id LIMIT ?",
-                CLAIM, before, limit);
+                CLAIM, leaseMillis, limit);
     }
 
     public String sessionStatus(String tenantId, String sessionId) {

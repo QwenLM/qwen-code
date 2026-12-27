@@ -25,7 +25,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -53,6 +52,7 @@ final class AgentExecutionOperations {
     private final JdbcManagedWorkspaceRegistry workspaces;
     private final boolean workspaceFilesEnabled;
     private final JdbcJournalPacks packs;
+    private final TransactionTemplate transactions;
 
     AgentExecutionOperations(AgentEventJournal eventJournal,
             AgentLifecycleOperations lifecycleOperations,
@@ -64,7 +64,7 @@ final class AgentExecutionOperations {
             Clock clock,
             JdbcManagedWorkspaceRegistry workspaces,
             boolean workspaceFilesEnabled,
-            JdbcJournalPacks packs) {
+            JdbcJournalPacks packs, TransactionTemplate transactions) {
         this.eventJournal = eventJournal;
         this.lifecycleOperations = lifecycleOperations;
         this.sessionPolicies = sessionPolicies;
@@ -76,6 +76,7 @@ final class AgentExecutionOperations {
         this.workspaces = workspaces;
         this.workspaceFilesEnabled = workspaceFilesEnabled;
         this.packs = packs;
+        this.transactions = transactions;
     }
 
     // D7-2: RECOVERY_BLOCKED carries two meanings, decided by kind. For
@@ -135,7 +136,8 @@ final class AgentExecutionOperations {
         request.put("expectedCompactionRevision", expectedCompactionRevision);
         var model = sessionQueries.findModelSelections(tenantId, List.of(sessionId)).get(sessionId);
         if (model != null && model.modelId() != null) {
-            request.put("modelSelection", Map.of("modelId", model.modelId(), "revision", model.revision()));
+            request.put("modelSelection", ManagedSessionModelConfigs.selectionPayload(
+                    model.modelId(), model.revision(), model.reasoningEffort()));
         }
         jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, target_kind,"
                 + " target_id, phase, request_json, idempotency_digest, tenant_id, session_id,"
@@ -216,8 +218,6 @@ final class AgentExecutionOperations {
                 tenantId, sessionId).isEmpty()) {
             return;
         }
-        var transactions = new TransactionTemplate(
-                new DataSourceTransactionManager(jdbc.getDataSource()));
         transactions.executeWithoutResult(status -> backfillCompactionProjection(tenantId, sessionId));
     }
 
@@ -661,17 +661,15 @@ final class AgentExecutionOperations {
     }
 
     List<OperationTarget> findDeliverableTaskCancels(int limit) {
-        long now = storeRows.lifecycleDatabaseTime();
         List<OperationTarget> targets =
                 new ArrayList<>(
                         jdbc.query(
                                 "SELECT tenant_id, session_id, operation_id FROM ma_operation WHERE"
                                     + " operation_kind = 'TASK_CANCEL' AND state IN ('PENDING',"
                                     + " 'RUNNING') AND delivery_state = 'PENDING' AND available_at"
-                                    + " <= ? ORDER BY available_at"
+                                    + " <= " + ManagedSchemaTime.SQL_NOW + " ORDER BY available_at"
                                     + " LIMIT ?",
                                 lifecycleOperations.operationTargetMapper,
-                                now,
                                 limit));
         if (targets.size() < limit) {
             targets.addAll(jdbc.query(
@@ -687,12 +685,12 @@ final class AgentExecutionOperations {
         return jdbc.query(
                 "SELECT tenant_id, session_id, operation_id, operation_kind FROM ma_operation"
                     + " WHERE operation_kind IN " + ACCEPTANCE_UNKNOWN_KINDS + " AND state ="
-                    + " 'RECOVERY_BLOCKED' AND available_at <= ? AND delivery_state = 'BLOCKED'"
-                    + " ORDER BY available_at LIMIT ?",
+                    + " 'RECOVERY_BLOCKED' AND available_at <= " + ManagedSchemaTime.SQL_NOW
+                    + " AND delivery_state = 'BLOCKED' ORDER BY available_at LIMIT ?",
                 (result, row) -> new ParkedOperation(result.getString("tenant_id"),
                         result.getString("session_id"), result.getString("operation_id"),
                         result.getString("operation_kind")),
-                storeRows.lifecycleDatabaseTime(), limit);
+                limit);
     }
 
     boolean settleParkedOperation(ParkedOperation parked, AcceptanceVerdict verdict, long retryAt) {

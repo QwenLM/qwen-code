@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -10,6 +17,11 @@ import {
   readWorkspaceFileAsBlob,
 } from './artifactUtils';
 import type { ArtifactWorkspaceActions } from './useArtifactWorkspaceTarget';
+import { useTableSelectionReset } from '../table-selection/TableSelectionAction';
+import {
+  focusMountedCell,
+  nextSpreadsheetCell,
+} from '../table-selection/spreadsheet';
 import ExcelWorker from './excel-preview.worker?worker&inline';
 import {
   excelColumnLabel,
@@ -20,6 +32,17 @@ import {
   type ExcelPreviewWorkbookInfo,
   type ExcelPreviewSheet,
 } from './excel-preview-types';
+import {
+  computeSpreadsheetColumnWidths,
+  excelCharWidthToPx,
+  MAX_RESIZED_SPREADSHEET_COL_WIDTH,
+  MIN_SPREADSHEET_COL_WIDTH,
+} from './spreadsheet-column-widths';
+import { useSpreadsheetColumnResize } from './useSpreadsheetColumnResize';
+import {
+  SpreadsheetCellInspector,
+  type InspectedSpreadsheetCell,
+} from './SpreadsheetCellInspector';
 
 const MAX_VISIBLE_SHEET_TABS = 50;
 
@@ -304,8 +327,11 @@ export default function SpreadsheetPreview({
         {!error && sheet?.truncated && (
           <p
             role="status"
-            className="border-b border-border px-3 py-2 text-xs text-muted-foreground"
+            className="shrink-0 border-b border-border px-3 py-2 text-xs text-foreground"
           >
+            {t('spreadsheet.previewRange', {
+              range: `A1:${excelColumnLabel(sheet.columns - 1)}${sheet.rows.length}`,
+            })}{' '}
             {t('excel.truncated', {
               cells: MAX_EXCEL_PREVIEW_CELLS.toLocaleString(),
             })}
@@ -331,22 +357,120 @@ export default function SpreadsheetPreview({
             {t('excel.empty')}
           </div>
         ) : (
-          <SpreadsheetTable key={sheetIndex} sheet={sheet} />
+          <SpreadsheetTable
+            key={sheetIndex}
+            sheet={sheet}
+            workspacePath={workspacePath}
+            artifactVersion={artifactVersion}
+          />
         )}
       </TabsContent>
     </Tabs>
   );
 }
 
-function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
+function resolveSpreadsheetCellStyle(
+  style: CSSProperties | undefined,
+): CSSProperties {
+  if (!style) return {};
+  const { color, backgroundColor, ...rest } = style;
+  if (color && backgroundColor) {
+    return { ...rest, color, backgroundColor };
+  }
+  if (color && !backgroundColor) {
+    // Explicit workbook text colors (such as #000000) assume Excel's white
+    // sheet canvas; pair with white so dark text stays legible in dark mode.
+    return { ...rest, color, backgroundColor: '#ffffff' };
+  }
+  // Unstyled cells (or fills stripped for missing foreground) inherit Web
+  // Shell semantic theme tokens via className.
+  return rest;
+}
+
+function SpreadsheetTable({
+  sheet,
+  workspacePath,
+  artifactVersion,
+}: {
+  sheet: ExcelPreviewSheet;
+  workspacePath: string;
+  artifactVersion?: string;
+}) {
   const { t } = useI18n();
   const gutterWidth = `max(56px, calc(${String(sheet.rows.length).length}ch + 0.5rem + 1px))`;
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [selectedCoord, setSelectedCoord] = useState<{
+    row: number;
+    col: number;
+  }>();
+  const pendingFocusRef = useRef<{ row: number; col: number } | null>(null);
+  useTableSelectionReset(() => {
+    pendingFocusRef.current = null;
+    setSelectedCoord(undefined);
+  });
+
+  const baseColumnWidths = useMemo(
+    () =>
+      computeSpreadsheetColumnWidths({
+        columnCount: sheet.columns,
+        rowCount: sheet.rows.length,
+        explicitWidthsPx: sheet.columnWidths?.map((w) => excelCharWidthToPx(w)),
+        getHeaderText: (col) => excelColumnLabel(col),
+        getCellText: (row, col) => sheet.rows[row]?.[col]?.text ?? '',
+      }),
+    [sheet],
+  );
+
+  const getCellText = useCallback(
+    (row: number, col: number) => sheet.rows[row]?.[col]?.text ?? '',
+    [sheet],
+  );
+  const getHeaderText = useCallback((col: number) => excelColumnLabel(col), []);
+
+  const {
+    columnWidths,
+    totalColumnsWidth,
+    handleResizeStart,
+    handleResizeAutoFit,
+    handleResizeKeyDown,
+  } = useSpreadsheetColumnResize({
+    baseColumnWidths,
+    rowCount: sheet.rows.length,
+    getCellText,
+    getHeaderText,
+  });
+
+  const inspectedCell = useMemo<InspectedSpreadsheetCell | undefined>(() => {
+    if (!selectedCoord) return undefined;
+    const { row, col } = selectedCoord;
+    const coveringMerge = sheet.merges.find(
+      (merge) =>
+        row >= merge.top &&
+        row <= merge.bottom &&
+        col >= merge.left &&
+        col <= merge.right,
+    );
+    const masterRow = coveringMerge ? coveringMerge.top : row;
+    const masterCol = coveringMerge ? coveringMerge.left : col;
+    const cell = sheet.rows[masterRow]?.[masterCol] ?? null;
+    const address = coveringMerge
+      ? `${excelColumnLabel(coveringMerge.left)}${coveringMerge.top + 1}:${excelColumnLabel(coveringMerge.right)}${coveringMerge.bottom + 1}`
+      : `${excelColumnLabel(col)}${row + 1}`;
+    return {
+      address,
+      text: cell?.text ?? '',
+      ...(cell?.formula
+        ? { formula: cell.formula, uncalculated: cell.uncalculated }
+        : {}),
+    };
+  }, [selectedCoord, sheet]);
+
   const virtualizer = useVirtualizer({
     count: sheet.rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 29,
     paddingStart: 29,
+    scrollPaddingStart: 29,
     overscan: 5,
   });
   const rows = virtualizer.getVirtualItems();
@@ -355,7 +479,13 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
   const merged = useMemo(() => {
     const cells = new Map<
       string,
-      { rowSpan: number; colSpan: number; cell: ExcelPreviewCell | null } | null
+      {
+        rowSpan: number;
+        colSpan: number;
+        masterRow: number;
+        masterCol: number;
+        cell: ExcelPreviewCell | null;
+      } | null
     >();
     // Keep merged content visible when its original master is outside the mounted rows.
     for (const merge of sheet.merges) {
@@ -369,124 +499,272 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
         cells.set(`${top}:${merge.left}`, {
           rowSpan: bottom - top + 1,
           colSpan: right - merge.left + 1,
+          masterRow: merge.top,
+          masterCol: merge.left,
           cell: sheet.rows[merge.top]?.[merge.left] ?? null,
         });
     }
     return cells;
   }, [sheet, start, end]);
 
+  useEffect(() => {
+    focusMountedCell(scrollRef.current, pendingFocusRef, 'horizontal');
+  }, [selectedCoord, start, end]);
+
+  const hasMountedSelectedCell = useMemo(() => {
+    if (!selectedCoord || rows.length === 0) return false;
+    const { row, col } = selectedCoord;
+    if (
+      col < 0 ||
+      col >= sheet.columns ||
+      row < 0 ||
+      row >= sheet.rows.length
+    ) {
+      return false;
+    }
+    const coveringMerge = sheet.merges.find(
+      (merge) =>
+        row >= merge.top &&
+        row <= merge.bottom &&
+        col >= merge.left &&
+        col <= merge.right,
+    );
+    if (coveringMerge) {
+      return (
+        coveringMerge.bottom >= start &&
+        coveringMerge.top < end &&
+        coveringMerge.left < sheet.columns
+      );
+    }
+    return row >= start && row < end;
+  }, [selectedCoord, rows.length, sheet, start, end]);
+
   return (
-    <div
-      ref={scrollRef}
-      dir="ltr"
-      data-web-shell-excel-scroll
-      className="min-h-0 flex-1 overflow-auto border-t border-border [overflow-anchor:none]"
-      tabIndex={0}
-      role="region"
-      aria-label={sheet.name}
-    >
-      <table
+    <div className="flex min-h-0 flex-1 flex-col border-t border-border">
+      <SpreadsheetCellInspector
+        cell={inspectedCell}
+        selection={
+          inspectedCell && selectedCoord
+            ? {
+                source: 'XLSX',
+                path: workspacePath,
+                version: artifactVersion,
+                sheet: sheet.name,
+                previewTruncated: sheet.truncated,
+                address: inspectedCell.address,
+                uncalculated: inspectedCell.uncalculated,
+                rowCount: 1,
+                columns: [selectedCoord.col],
+                heading: excelColumnLabel,
+                sourceRow: () => selectedCoord.row + 1,
+                value: () =>
+                  inspectedCell.uncalculated ? '' : inspectedCell.text,
+              }
+            : undefined
+        }
+        onClear={() => setSelectedCoord(undefined)}
+      />
+      <div
+        ref={scrollRef}
+        dir="ltr"
+        data-web-shell-excel-scroll
+        className="min-h-0 flex-1 overflow-auto [overflow-anchor:none]"
+        tabIndex={0}
+        role="region"
         aria-label={sheet.name}
-        aria-rowcount={sheet.rows.length + 1}
-        className="min-w-full table-fixed border-separate border-spacing-0 text-sm tabular-nums"
-        style={{ width: `calc(${gutterWidth} + ${sheet.columns * 160}px)` }}
       >
-        <colgroup>
-          <col style={{ width: gutterWidth }} />
-          {Array.from({ length: sheet.columns }, (_, c) => (
-            <col key={c} />
-          ))}
-        </colgroup>
-        <thead className="sticky top-0 z-20 bg-muted">
-          <tr aria-rowindex={1}>
-            <th
-              className="sticky left-0 z-10 border-b border-r border-border bg-muted px-2 py-1"
-              aria-label={t('excel.row')}
-            />
-            {Array.from({ length: sheet.columns }, (_, c) => (
-              <th
-                key={c}
-                scope="col"
-                className="border-b border-r border-border px-2 py-1 font-normal"
-              >
-                {excelColumnLabel(c)}
-              </th>
+        <table
+          aria-label={sheet.name}
+          aria-rowcount={sheet.rows.length + 1}
+          className="min-w-full table-fixed border-separate border-spacing-0 text-sm tabular-nums"
+          style={{ width: `calc(${gutterWidth} + ${totalColumnsWidth}px)` }}
+        >
+          <colgroup>
+            <col style={{ width: gutterWidth }} />
+            {columnWidths.map((width, c) => (
+              <col key={c} style={{ width: `${width}px` }} />
             ))}
-          </tr>
-        </thead>
-        <tbody>
-          <tr aria-hidden="true">
-            <td
-              colSpan={sheet.columns + 1}
-              style={{
-                height: Math.max(0, (rows[0]?.start ?? 29) - 29),
-                padding: 0,
-                border: 0,
-              }}
-            />
-          </tr>
-          {rows.map((virtualRow) => {
-            const r = virtualRow.index;
-            return (
-              <tr
-                key={virtualRow.key}
-                data-index={r}
-                ref={virtualizer.measureElement}
-                aria-rowindex={r + 2}
-              >
-                <th
-                  scope="row"
-                  className="sticky left-0 z-10 border-b border-r border-border bg-muted whitespace-nowrap px-1 py-1 text-right font-normal text-muted-foreground"
-                >
-                  {r + 1}
-                </th>
-                {sheet.rows[r]!.map((value, c) => {
-                  const merge = merged.get(`${r}:${c}`);
-                  if (merge === null) return null;
-                  const cell = merge?.cell ?? value;
-                  return (
-                    <td
-                      key={c}
-                      rowSpan={merge?.rowSpan}
-                      colSpan={merge?.colSpan}
-                      title={cell?.formula ? `=${cell.formula}` : cell?.text}
-                      style={{
-                        ...cell?.style,
-                        // Workbook colors need a white canvas, independent of the shell theme.
-                        color: cell?.style.color ?? '#000000',
-                        backgroundColor:
-                          cell?.style.backgroundColor ?? '#ffffff',
+            <col />
+          </colgroup>
+          <thead className="sticky top-0 z-20 bg-muted">
+            <tr aria-rowindex={1}>
+              <th
+                className="sticky left-0 z-10 border-b border-r border-border bg-muted px-2 py-1"
+                aria-label={t('excel.row')}
+              />
+              {columnWidths.map((_, c) => {
+                const label = excelColumnLabel(c);
+                return (
+                  <th
+                    key={c}
+                    scope="col"
+                    aria-label={label}
+                    className="relative border-b border-r border-border px-2 py-1 font-normal text-muted-foreground select-none"
+                  >
+                    {label}
+                    <div
+                      role="separator"
+                      tabIndex={0}
+                      aria-orientation="vertical"
+                      aria-label={t('spreadsheet.resizeColumn', {
+                        column: label,
+                      })}
+                      aria-valuemin={MIN_SPREADSHEET_COL_WIDTH}
+                      aria-valuemax={MAX_RESIZED_SPREADSHEET_COL_WIDTH}
+                      aria-valuenow={columnWidths[c]}
+                      onPointerDown={(event) => handleResizeStart(c, event)}
+                      onDoubleClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        handleResizeAutoFit(c);
                       }}
-                      className="border-b border-r border-border px-2 py-1 align-top whitespace-pre-wrap break-words"
-                    >
-                      {cell?.uncalculated ? (
-                        <span>
-                          ={cell.formula} ({t('excel.notCalculated')})
-                        </span>
-                      ) : (
-                        cell?.text
-                      )}
-                    </td>
-                  );
-                })}
-              </tr>
-            );
-          })}
-          <tr aria-hidden="true">
-            <td
-              colSpan={sheet.columns + 1}
-              style={{
-                height: Math.max(
-                  0,
-                  virtualizer.getTotalSize() - (rows.at(-1)?.end ?? 29),
-                ),
-                padding: 0,
-                border: 0,
-              }}
-            />
-          </tr>
-        </tbody>
-      </table>
+                      onKeyDown={(event) => handleResizeKeyDown(c, event)}
+                      className="absolute top-0 right-0 bottom-0 w-2 cursor-col-resize touch-none hover:bg-ring/40 focus-visible:bg-ring/60 focus-visible:outline-none"
+                    />
+                  </th>
+                );
+              })}
+              <th
+                aria-hidden="true"
+                className="border-b border-border bg-muted"
+              />
+            </tr>
+          </thead>
+          <tbody>
+            <tr aria-hidden="true">
+              <td
+                colSpan={sheet.columns + 2}
+                style={{
+                  height: Math.max(0, (rows[0]?.start ?? 29) - 29),
+                  padding: 0,
+                  border: 0,
+                }}
+              />
+            </tr>
+            {rows.map((virtualRow) => {
+              const r = virtualRow.index;
+              return (
+                <tr
+                  key={virtualRow.key}
+                  data-index={r}
+                  ref={virtualizer.measureElement}
+                  aria-rowindex={r + 2}
+                >
+                  <th
+                    scope="row"
+                    className="sticky left-0 z-10 border-b border-r border-border bg-muted whitespace-nowrap px-1 py-1 text-right font-normal text-muted-foreground"
+                  >
+                    {r + 1}
+                  </th>
+                  {sheet.rows[r]!.map((value, c) => {
+                    const merge = merged.get(`${r}:${c}`);
+                    if (merge === null) return null;
+                    const cell = merge?.cell ?? value;
+                    const targetRow = merge ? merge.masterRow : r;
+                    const targetCol = merge ? merge.masterCol : c;
+                    const isSelected =
+                      selectedCoord?.row === targetRow &&
+                      selectedCoord?.col === targetCol;
+                    return (
+                      <td
+                        key={c}
+                        rowSpan={merge?.rowSpan}
+                        colSpan={merge?.colSpan}
+                        tabIndex={
+                          isSelected ||
+                          (!hasMountedSelectedCell &&
+                            r === (rows[0]?.index ?? 0) &&
+                            c === 0)
+                            ? 0
+                            : -1
+                        }
+                        data-selected={isSelected ? 'true' : undefined}
+                        data-col={c}
+                        title={cell?.formula ? `=${cell.formula}` : cell?.text}
+                        style={resolveSpreadsheetCellStyle(cell?.style)}
+                        onClick={() => {
+                          pendingFocusRef.current = null;
+                          setSelectedCoord({
+                            row: targetRow,
+                            col: targetCol,
+                          });
+                        }}
+                        onKeyDown={(event) => {
+                          const next =
+                            event.altKey || event.metaKey || event.ctrlKey
+                              ? undefined
+                              : nextSpreadsheetCell(
+                                  event.key,
+                                  targetRow,
+                                  targetCol,
+                                  sheet.rows.length,
+                                  sheet.columns,
+                                  sheet.merges,
+                                );
+                          if (next) {
+                            event.preventDefault();
+                            pendingFocusRef.current = next;
+                            setSelectedCoord(next);
+                            if (
+                              typeof scrollRef.current?.scrollTo === 'function'
+                            ) {
+                              virtualizer.scrollToIndex(next.row, {
+                                align: 'auto',
+                              });
+                            }
+                          } else if (
+                            event.key === 'Enter' ||
+                            event.key === ' '
+                          ) {
+                            event.preventDefault();
+                            pendingFocusRef.current = null;
+                            setSelectedCoord({
+                              row: targetRow,
+                              col: targetCol,
+                            });
+                          } else if (event.key === 'Escape' && selectedCoord) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            pendingFocusRef.current = null;
+                            setSelectedCoord(undefined);
+                          }
+                        }}
+                        className={`cursor-cell border-b border-r border-border bg-card px-2 py-1 align-top whitespace-pre-wrap break-words text-foreground ${
+                          isSelected
+                            ? 'shadow-[inset_0_0_0_2px_var(--ring)]'
+                            : ''
+                        }`}
+                      >
+                        {cell?.uncalculated ? (
+                          <span>
+                            ={cell.formula} ({t('excel.notCalculated')})
+                          </span>
+                        ) : (
+                          cell?.text
+                        )}
+                      </td>
+                    );
+                  })}
+                  <td aria-hidden="true" className="border-b border-border" />
+                </tr>
+              );
+            })}
+            <tr aria-hidden="true">
+              <td
+                colSpan={sheet.columns + 2}
+                style={{
+                  height: Math.max(
+                    0,
+                    virtualizer.getTotalSize() - (rows.at(-1)?.end ?? 29),
+                  ),
+                  padding: 0,
+                  border: 0,
+                }}
+              />
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

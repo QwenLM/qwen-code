@@ -26,7 +26,7 @@ vi.mock('node:os', async (importOriginal) => {
   };
 });
 
-vi.mock('./trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi
     .fn()
     .mockReturnValue({ isTrusted: true, source: 'file' }),
@@ -44,7 +44,7 @@ import {
 } from 'vitest';
 import * as fs from 'node:fs';
 import stripJsonComments from 'strip-json-comments';
-import { isWorkspaceTrusted } from './trustedFolders.js';
+import { isWorkspaceTrusted } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   getUserSettingsPath,
   loadSettings,
@@ -53,7 +53,7 @@ import {
   SETTINGS_VERSION_KEY,
   resetHomeEnvBootstrapForTesting,
   resetEnvironmentTrackingForTesting,
-} from './settings.js';
+} from '@qwen-code/settings/config/settings.js';
 
 const mockDebugLogger = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -62,14 +62,9 @@ const mockDebugLogger = vi.hoisted(() => ({
   info: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: () => mockDebugLogger,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => mockDebugLogger,
+}));
 
 delete process.env['QWEN_HOME'];
 const USER_SETTINGS_PATH = getUserSettingsPath();
@@ -145,9 +140,11 @@ vi.mock('strip-json-comments', () => ({
   default: vi.fn((content) => content),
 }));
 
-vi.mock('../utils/jsonc-editor.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/utils/jsonc-editor.js', async (importOriginal) => {
   const original =
-    await importOriginal<typeof import('../utils/jsonc-editor.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/utils/jsonc-editor.js')
+    >();
   return {
     ...original,
     // Wrap with vi.fn so tests can spy/mock, but default to calling through

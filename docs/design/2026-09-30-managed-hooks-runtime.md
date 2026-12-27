@@ -362,9 +362,11 @@ flag; an ordinary tool round does not. An explicit after/batch Hook stop ends
 orchestration while preserving physical receipts and their unconsumed status,
 and leaves the Session ready for another turn.
 
-When the loaded catalog contains Stop or MessageDisplay, model text stays buffered
-until their decisions complete. Discarded or suppressed drafts never become durable
-text deltas. Sessions without either output policy retain incremental streaming.
+When the loaded catalog contains an eligible MessageDisplay Hook, model text
+stays buffered until its decision completes so suppressed replies never become
+public text deltas. Sessions with Stop Hooks (and no eligible MessageDisplay
+Hook) retain incremental streaming and retract a blocked draft via
+`message.retracted` before continuing.
 
 ## Interfaces and compatibility
 
@@ -399,6 +401,17 @@ tenant/actor-scoped
 `GET /v1/agents/sessions/{sessionId}/hook-catalog` projects only display metadata;
 it exposes no recipes, credentials, module paths or handler references. Existing
 Sessions without a Hook pin retain their current behavior.
+
+Managed WebShell consumes this existing public catalog through the optional
+`ManagedAgentProvider.hooks.list` reader. The Session actions menu exposes the
+read-only dialog only when the provider supplies that reader. Opening it reads
+the selected Session with existing authentication and cancellation; it neither
+switches Sessions nor changes Hook configuration. The dialog rejects mismatched
+Session or catalog responses, distinguishes empty catalogs from errors, and
+allows failed reads to be retried. No legacy WebShell RPC, new server capability
+flag, or Hook management operation is introduced. Acceptance covers the provider
+request contract, unsupported providers, background Session selection, catalog
+rendering, permission refusal, mismatched responses and empty-state retry.
 
 Changed areas are Core Hook dispatch/activation/record validation, CLI Hosted
 orchestration and Runtime execution, Java Broker transport and Session Store

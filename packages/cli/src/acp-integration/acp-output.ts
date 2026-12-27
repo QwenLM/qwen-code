@@ -8,6 +8,35 @@ import { Writable } from 'node:stream';
 
 const OUTPUT_DRAIN_TIMEOUT_MS = 2_000;
 
+export interface AcpWarningSource {
+  getWarnings?: () => string[];
+}
+
+export function emitAcpConfigWarnings(
+  config: AcpWarningSource,
+  emitted?: Set<string>,
+  seedConfig?: AcpWarningSource,
+  write: (line: string) => void = (line) => {
+    process.stderr.write(line);
+  },
+): Set<string> {
+  const seen =
+    emitted ??
+    new Set(
+      typeof seedConfig?.getWarnings === 'function'
+        ? seedConfig.getWarnings()
+        : [],
+    );
+  const warnings =
+    typeof config.getWarnings === 'function' ? config.getWarnings() : [];
+  for (const warning of warnings) {
+    if (seen.has(warning)) continue;
+    seen.add(warning);
+    write(`${warning}\n`);
+  }
+  return seen;
+}
+
 export function createAcpOutput(output: Writable) {
   const writer = Writable.toWeb(output).getWriter();
   const drained = writer.closed;

@@ -19,7 +19,7 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),
   ghWithInput: mocks.ghWithInput,
   setGhHost: () => {},
-  ensureAuthenticated: () => {},
+  ensureLocalAuth: () => {},
 }));
 vi.mock('./snapshot.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./snapshot.js')>()),

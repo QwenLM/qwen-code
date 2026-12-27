@@ -18,7 +18,7 @@ import {
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
-import { debugLog, loopEnv, mode, saveEvidence } from './evidence.js';
+import { debugEnv, debugLog, saveEvidence } from './evidence.js';
 
 let root: string;
 let daemon: SpawnedDaemon | undefined;
@@ -48,7 +48,7 @@ afterEach(async () => {
   }
 });
 
-it(`ordinary daemon runs a Managed ACP tool turn (${mode})`, async () => {
+it('ordinary daemon runs a Managed ACP tool turn', async () => {
   root = await realpath(await mkdtemp(path.join(tmpdir(), 'managed-loop-')));
   const home = path.join(root, 'home');
   const workspace = path.join(root, 'workspace');
@@ -95,7 +95,7 @@ it(`ordinary daemon runs a Managed ACP tool turn (${mode})`, async () => {
     bootTimeoutMs: 60_000,
     extraArgs: ['--experimental-paired-engines', '--no-web'],
     env: {
-      ...loopEnv,
+      ...debugEnv,
       HOME: home,
       USERPROFILE: home,
       QWEN_HOME: home,

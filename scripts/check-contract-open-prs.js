@@ -128,20 +128,25 @@ async function openPullRequests(repo, gh, budget) {
   do {
     const page = (await query(PRS_QUERY, { cursor })).pullRequests;
     for (const pr of page.nodes) {
-      const files = [...pr.files.nodes];
-      let next = pr.files.pageInfo;
-      while (next.hasNextPage && budget.left > 0) {
+      const files = pr.files ? [...pr.files.nodes] : [];
+      let next = pr.files?.pageInfo;
+      let truncated = !pr.files;
+      while (next?.hasNextPage && budget.left > 0) {
         budget.left -= 1;
         const more = (
           await query(FILES_QUERY, {
             number: pr.number,
             cursor: next.endCursor,
           })
-        ).pullRequest.files;
+        ).pullRequest?.files;
+        if (!more) {
+          truncated = true;
+          break;
+        }
         files.push(...more.nodes);
         next = more.pageInfo;
       }
-      if (next.hasNextPage) exhausted = true;
+      if (!truncated && next?.hasNextPage) exhausted = true;
       // The last commit has always been the head. If it ever is not, the
       // head reads as carrying no status and is written on every run.
       const head = pr.commits.nodes[0]?.commit;
@@ -149,8 +154,8 @@ async function openPullRequests(repo, gh, budget) {
       prs.push({
         number: pr.number,
         sha: pr.headRefOid,
-        // Past the page budget, or the API's 3000-file cap.
-        incomplete: files.length < pr.changedFiles,
+        // Past the page budget, or the API cut the file list short.
+        incomplete: truncated || files.length < pr.changedFiles,
         current: current && {
           state: current.state.toLowerCase(),
           description: current.description,

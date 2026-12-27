@@ -5,8 +5,11 @@
  */
 
 import { HardDriveIcon } from 'lucide-react';
-import type { DaemonDiskSpaceSnapshot } from '../../daemon/index.js';
-import type { WebShellLanguage } from '../../i18n.js';
+import type {
+  DaemonCleanupSnapshot,
+  DaemonDiskSpaceSnapshot,
+} from '../../daemon/index.js';
+import { useI18n, type WebShellLanguage } from '../../i18n.js';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import {
   warnClipboardWriteFailure,
@@ -19,23 +22,33 @@ import {
   formatDiskReasonLabel,
   formatDiskRoleLabel,
   formatPercent,
+  getDiskFreshness,
   type DaemonDiskCopy,
 } from './daemon-disk-copy';
+import { DaemonCleanupStatusSummary } from './DaemonCleanupSection';
 import styles from './DaemonStatusDialog.module.css';
 
 export interface DiskSpaceDiagnosticsCardProps {
   readonly diskSpace: DaemonDiskSpaceSnapshot;
   readonly language: WebShellLanguage;
   readonly copy: DaemonDiskCopy;
+  readonly cleanup?: DaemonCleanupSnapshot;
+  readonly onOpenWorktrees?: () => void;
 }
 
 export function DiskSpaceDiagnosticsCard({
   diskSpace,
   language,
   copy,
+  cleanup,
+  onOpenWorktrees,
 }: DiskSpaceDiagnosticsCardProps) {
+  const { t } = useI18n();
   const [copied, flashCopied] = useCopiedFlash();
   const isCritical = diskSpace.level === 'critical';
+  // The rendered card must show the same freshness evidence as its copied text:
+  // carried figures are otherwise indistinguishable from a live reading.
+  const freshness = getDiskFreshness(diskSpace);
 
   const handleCopy = () => {
     void writeClipboardText(formatDiskDiagnosticsText(diskSpace)).then(
@@ -72,6 +85,16 @@ export function DiskSpaceDiagnosticsCard({
           </span>
         </div>
         <div className={styles.overloadActions}>
+          {onOpenWorktrees && (
+            <button
+              type="button"
+              className={styles.refreshButton}
+              onClick={onOpenWorktrees}
+              data-daemon-cleanup-open-worktrees
+            >
+              {t('daemon.cleanup.worktreesShortcut')}
+            </button>
+          )}
           <button
             type="button"
             className={styles.refreshButton}
@@ -83,6 +106,15 @@ export function DiskSpaceDiagnosticsCard({
       </div>
 
       <p className={styles.overloadImpact}>{copy.advisoryNote}</p>
+
+      {cleanup && <DaemonCleanupStatusSummary cleanup={cleanup} />}
+
+      <div
+        className={styles.diskMountMeta}
+        data-disk-freshness={freshness.state.kind}
+      >
+        {copy.cardFreshness(freshness.state)}
+      </div>
 
       {diskSpace.mounts.length > 0 && (
         <div className={styles.overloadSlowSection}>
@@ -143,6 +175,17 @@ export function DiskSpaceDiagnosticsCard({
                         <div className={styles.diskMountPath}>
                           {mount.probePath}
                         </div>
+                        {mount.sampledAtMs !== undefined &&
+                          mount.sampledAtMs < freshness.tickAtMs && (
+                            <div
+                              className={styles.diskMountMeta}
+                              data-disk-mount-stale
+                            >
+                              {copy.mountLastReading(
+                                new Date(mount.sampledAtMs).toISOString(),
+                              )}
+                            </div>
+                          )}
                         <div className={styles.diskMountMeta}>
                           <span>{roleLabels}</span>
                           {reasonLabel && (
@@ -171,7 +214,21 @@ export function DiskSpaceDiagnosticsCard({
                         )}
                       </td>
                       <td className={styles.slowRoutesNum}>{spaceText}</td>
-                      <td className={styles.slowRoutesNum}>{inodeText}</td>
+                      <td className={styles.slowRoutesNum}>
+                        <div>{inodeText}</div>
+                        {mount.inodesSampledAtMs !== undefined &&
+                          mount.sampledAtMs !== undefined &&
+                          mount.inodesSampledAtMs < mount.sampledAtMs && (
+                            <div
+                              className={styles.diskMountMeta}
+                              data-disk-mount-inodes-stale
+                            >
+                              {copy.mountInodesLastReading(
+                                new Date(mount.inodesSampledAtMs).toISOString(),
+                              )}
+                            </div>
+                          )}
+                      </td>
                       <td className={styles.slowRoutesNum}>
                         {mount.reason === 'inodes' && inodeThresholdText ? (
                           <div>{inodeThresholdText}</div>

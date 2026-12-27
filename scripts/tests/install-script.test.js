@@ -301,7 +301,8 @@ describe('installation scripts', () => {
       'if /i "!PROCESSOR_ARCHITECTURE!"=="AMD64" set "TARGET=win-x64"',
     );
     expect(script).not.toContain('if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64"');
-    expect(script).toContain('Expand-Archive');
+    expect(script).toContain('[IO.Compression.ZipFile]::ExtractToDirectory');
+    expect(script).not.toContain('Expand-Archive');
     expect(script).toContain('$env:QWEN_DOWNLOAD_URL');
     expect(script).toContain('$env:QWEN_ARCHIVE_FILE');
     expect(script).toContain(
@@ -808,6 +809,9 @@ describe('standalone release packaging', () => {
     ]) {
       expect(requiredBlock[1]).toContain(`'generated-ui/${asset}'`);
     }
+    expect(allowedBlock[1]).toContain("'worker-gateway'");
+    expect(npmOnlyBlock[1]).not.toContain("'worker-gateway'");
+    expect(requiredBlock[1]).toContain("'worker-gateway/cli.js'");
   });
 
   it('loads the standalone release packaging helper', () => {
@@ -2577,6 +2581,8 @@ describe('standalone release packaging', () => {
       const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
 
       try {
+        const profile = 'sandbox-macos-permissive-open.sb';
+        writeFileSync(path.join('dist', profile), 'profile');
         const archive = packageFakeStandalone(tmpDir);
         const extractDir = path.join(tmpDir, 'extract');
         mkdirSync(extractDir, { recursive: true });
@@ -2584,6 +2590,9 @@ describe('standalone release packaging', () => {
           stdio: 'ignore',
         });
 
+        expect(
+          readScript(path.join(extractDir, 'qwen-code', 'lib', profile)),
+        ).toBe('profile');
         expect(
           existsSync(path.join(extractDir, 'qwen-code', 'lib', 'cli-entry.js')),
         ).toBe(true);
@@ -2935,6 +2944,8 @@ describe('standalone release packaging', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
     try {
+      const profile = 'sandbox-macos-permissive-open.sb';
+      writeFileSync(path.join('dist', profile), 'profile');
       const nativeModulesDir = createFakeNodePtyModules(tmpDir, {
         prebuildDirName: 'win32-x64',
         clipboard: '@teddyzhu/clipboard-win32-x64-msvc',
@@ -2960,6 +2971,9 @@ describe('standalone release packaging', () => {
         'node_modules',
         '@lydell',
       );
+      expect(
+        readScript(path.join(extractDir, 'qwen-code', 'lib', profile)),
+      ).toBe('profile');
       expect(existsSync(path.join(scope, 'node-pty'))).toBe(false);
       expect(existsSync(path.join(scope, 'node-pty-win32-x64'))).toBe(false);
       expect(
@@ -3435,7 +3449,7 @@ describe('standalone release packaging', () => {
     expect(ossWorkflow).toContain('vars.OSSUTIL_URL');
     expect(ossWorkflow).toContain('vars.OSSUTIL_SHA256');
     expect(ossWorkflow).not.toContain('sudo install');
-    expect(ossWorkflow).toContain('${HOME}/.local/bin/ossutil');
+    expect(ossWorkflow).toContain('${RUNNER_TEMP}/ossutil-bin/ossutil');
     expect(ossWorkflow).toContain('${GITHUB_PATH}');
     expect(existsSync('scripts/upload-aliyun-oss-assets.js')).toBe(true);
     expect(ossWorkflow).toContain('node scripts/upload-aliyun-oss-assets.js');
@@ -5693,6 +5707,7 @@ function ensureMinimalDist({
 
   mkdirSync(path.join(distPath, 'chunks'), { recursive: true });
   mkdirSync(path.join(distPath, 'mem0'), { recursive: true });
+  mkdirSync(path.join(distPath, 'worker-gateway'), { recursive: true });
   for (const file of [
     'main.js',
     'app.html',
@@ -5708,6 +5723,7 @@ function ensureMinimalDist({
     path.join(distPath, 'mem0/write-confirmation.js'),
     'export {};\n',
   );
+  writeFileSync(path.join(distPath, 'worker-gateway/cli.js'), 'export {};\n');
   mkdirSync(path.join(distPath, 'vendor'), { recursive: true });
   mkdirSync(path.join(distPath, 'bundled/qc-helper/docs'), {
     recursive: true,

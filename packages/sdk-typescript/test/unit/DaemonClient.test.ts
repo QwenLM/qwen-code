@@ -36,6 +36,7 @@ import type {
   GoalControlRequest,
   GoalSnapshotV2,
   GoalStateResponse,
+  DaemonSessionGoalStagesResponse,
   DaemonSessionContextStatus,
   DaemonSessionLspStatus,
   DaemonSessionResourcesStatus,
@@ -846,6 +847,56 @@ describe('DaemonClient', () => {
       expect(JSON.parse(calls[1]!.body!)).toEqual(request);
     });
 
+    it('reads and acknowledges Goal stages with client identity', async () => {
+      const response: DaemonSessionGoalStagesResponse = { stages: [] };
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, response),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const ack = { stageId: '1', pendingAction: 'Confirm' };
+      expect(await client.sessionGoalStages('session/1', 'client-1')).toEqual(
+        response,
+      );
+      expect(
+        await client.acknowledgeSessionGoalStage('session/1', ack, 'client-1'),
+      ).toEqual(response);
+      expect(calls).toMatchObject([
+        {
+          url: 'http://daemon/session/session%2F1/goal-stages',
+          method: 'GET',
+          headers: { 'x-qwen-client-id': 'client-1' },
+        },
+        {
+          url: 'http://daemon/session/session%2F1/goal-stages/ack',
+          method: 'POST',
+          headers: { 'x-qwen-client-id': 'client-1' },
+          body: JSON.stringify(ack),
+        },
+      ]);
+    });
+
+    it('reads session Agent Team state with optional teamName and createdAt', async () => {
+      const response = { state: 'live' as const, team: null };
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, response),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      expect(
+        await client.sessionTeam(
+          'session/1',
+          { teamName: 'alpha', createdAt: 1_700_000_001_000 },
+          'client-1',
+        ),
+      ).toEqual(response);
+      expect(calls).toMatchObject([
+        {
+          url: 'http://daemon/session/session%2F1/team?teamName=alpha&createdAt=1700000001000',
+          method: 'GET',
+          headers: { 'x-qwen-client-id': 'client-1' },
+        },
+      ]);
+    });
+
     it('preserves a Goal conflict body through DaemonHttpError', async () => {
       const conflict = {
         error: 'Goal revision is stale',
@@ -1426,21 +1477,25 @@ describe('DaemonClient', () => {
     });
   });
 
-  describe.each(['lastUserPromptAt', 'recencyAt'] as const)(
-    '%s sorting',
-    (sortBy) => {
+  const sessionSortCases = [
+    ['updatedAt', 'session_last_user_prompt_sort'],
+    ['lastUserPromptAt', 'session_last_user_prompt_sort'],
+    ['recencyAt', 'session_recency_sort'],
+    ['createdAt', 'session_created_at_sort'],
+    ['archivedAt', 'session_archived_at_sort'],
+    ['alphabetical', 'session_archived_at_sort'],
+  ] as const;
+
+  describe.each(sessionSortCases)(
+    '%s sorting with the %s capability',
+    (sortBy, capability) => {
       it('forwards sorting to legacy, qualified and batch routes after capability discovery', async () => {
         const { fetch, calls } = recordingFetch(({ url }) =>
           jsonResponse(
             200,
             url.endsWith('/capabilities')
               ? {
-                  features: [
-                    sortBy === 'recencyAt'
-                      ? 'session_recency_sort'
-                      : 'session_last_user_prompt_sort',
-                    'standalone_sessions_v1',
-                  ],
+                  features: [capability, 'standalone_sessions_v1'],
                 }
               : { sessions: [], workspaces: [] },
           ),
@@ -1468,22 +1523,15 @@ describe('DaemonClient', () => {
           sortBy,
         );
       });
-      it('rejects unsupported sorting before sending a request to an older daemon', async () => {
+      it('rejects unsupported sorting on all routes before sending a list request', async () => {
+        const features = sessionSortCases
+          .map(([, feature]) => feature)
+          .filter((feature) => feature !== capability);
         const { fetch, calls } = recordingFetch(() =>
-          jsonResponse(200, { features: [] }),
+          jsonResponse(200, { features }),
         );
         const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-        await expect(
-          client.listWorkspaceSessionsPage('/a', { sortBy }),
-        ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
-        expect(calls).toHaveLength(1);
-      });
-      it('rejects the default sort value too, because older daemons reject the parameter', async () => {
-        const { fetch, calls } = recordingFetch(() =>
-          jsonResponse(200, { features: [] }),
-        );
-        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-        const options = { sortBy: 'updatedAt' as const };
+        const options = { sortBy };
         await expect(
           client.listWorkspaceSessionsPage('/a', options),
         ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
@@ -2216,6 +2264,22 @@ describe('DaemonClient', () => {
       expect(calls.map((call) => call.url)).toEqual([
         'http://daemon/workspace/image-models',
         'http://daemon/workspaces/secondary/image-models',
+      ]);
+    });
+    it('requests configured-model catalogs for the selected workspace without primary fallback', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { models: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.modelConfigurations();
+      await client.workspaceById('secondary').modelConfigurations();
+      await client.modelConfigurations('video');
+      await client.workspaceById('secondary').modelConfigurations('video');
+      expect(calls.map((call) => call.url)).toEqual([
+        'http://daemon/workspace/models',
+        'http://daemon/workspaces/secondary/models',
+        'http://daemon/workspace/models?scene=video',
+        'http://daemon/workspaces/secondary/models?scene=video',
       ]);
     });
     it('loads configured models and patches a window reset as null', async () => {
@@ -3241,7 +3305,12 @@ describe('DaemonClient', () => {
         title: 'Add a thing',
         body: 'body text',
         base: 'main',
+        draft: true,
       });
+      await ws.workspaceGitHubPullRequestTemplate(
+        '/work/secondary/sub',
+        'sess-1',
+      );
       await ws.workspaceGitHubDefaultBranch();
       await ws.workspaceGitWorktrees();
       await ws.workspaceGitWorktreeStatus('/work/secondary/.qwen/wt');
@@ -3258,6 +3327,10 @@ describe('DaemonClient', () => {
         ['POST', `${base}/git/pull`],
         ['POST', `${base}/git/commit`],
         ['POST', `${base}/github/prs/create`],
+        [
+          'GET',
+          `${base}/github/pr-template?cwd=%2Fwork%2Fsecondary%2Fsub&sessionId=sess-1`,
+        ],
         ['GET', `${base}/github/default-branch`],
         ['GET', `${base}/git/worktrees`],
         [
@@ -3268,7 +3341,7 @@ describe('DaemonClient', () => {
       ]);
       // The destructive one carries the path it was asked for and the force
       // flag the second click adds.
-      expect(JSON.parse(calls[10]!.body!)).toEqual({
+      expect(JSON.parse(calls[11]!.body!)).toEqual({
         path: '/work/secondary/.qwen/wt',
         force: true,
       });
@@ -3290,6 +3363,7 @@ describe('DaemonClient', () => {
         title: 'Add a thing',
         body: 'body text',
         base: 'main',
+        draft: true,
       });
     });
 
@@ -4699,7 +4773,12 @@ describe('DaemonClient', () => {
         throw new Error('native REST fetch must not handle ACP shell');
       }) as unknown as typeof globalThis.fetch;
       const transportFetch = vi.fn(async () =>
-        jsonResponse(200, { exitCode: 0, output: '/work/b', aborted: false }),
+        jsonResponse(200, {
+          exitCode: 0,
+          output: '/work/b',
+          aborted: false,
+          timedOut: false,
+        }),
       );
       const transport: DaemonTransport = {
         type: 'acp-http',
@@ -4717,7 +4796,10 @@ describe('DaemonClient', () => {
       });
 
       await expect(
-        client.shellCommand('session-b', 'pwd', { clientId: 'client-b' }),
+        client.shellCommand('session-b', 'pwd', {
+          clientId: 'client-b',
+          executionId: 'shell-exec-1',
+        }),
       ).resolves.toMatchObject({ output: '/work/b' });
       expect(nativeFetch).not.toHaveBeenCalled();
       expect(transportFetch).toHaveBeenCalledOnce();
@@ -4725,7 +4807,10 @@ describe('DaemonClient', () => {
         'http://daemon/session/session-b/shell',
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ command: 'pwd' }),
+          body: JSON.stringify({
+            command: 'pwd',
+            executionId: 'shell-exec-1',
+          }),
           headers: expect.objectContaining({
             Authorization: 'Bearer secret',
             'X-Qwen-Client-Id': 'client-b',
@@ -5708,6 +5793,32 @@ describe('DaemonClient', () => {
   });
 
   describe('prompt', () => {
+    it.each(['prompt', 'promptNonBlocking'] as const)(
+      '%s uses prompt metadata, then the instance type, then sdk',
+      async (method) => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, { stopReason: 'end_turn' }),
+        );
+        const options = { baseUrl: 'http://daemon', fetch };
+        const client = new DaemonClient({ ...options, clientType: 'desktop' });
+        const req = { prompt: [], _meta: { other: true } };
+        await new DaemonClient(options)[method]('s-1', req);
+        await client[method]('s-1', req);
+        await client[method]('s-1', {
+          ...req,
+          _meta: { 'qwen.clientType': 'web' },
+        });
+        await client[method]('s-1', req);
+        expect(calls.map((c) => JSON.parse(c.body!)._meta)).toEqual([
+          { other: true, 'qwen.clientType': 'sdk' },
+          { other: true, 'qwen.clientType': 'desktop' },
+          { 'qwen.clientType': 'web' },
+          { other: true, 'qwen.clientType': 'desktop' },
+        ]);
+        expect(req._meta).toEqual({ other: true });
+      },
+    );
+
     it('POSTs the prompt body and returns the agent response', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(200, { stopReason: 'end_turn' }),
@@ -5888,138 +5999,6 @@ describe('DaemonClient', () => {
         limit: 7,
         pendingCount: 7,
       });
-    });
-
-    it('requires snapshot capability before posting a pinned prompt and verifies its receipt', async () => {
-      const digest = 'a'.repeat(64);
-      const body = {
-        prompt: [{ type: 'text' as const, text: 'hi' }],
-        pinSkills: true,
-        expectedSkillDigest: digest,
-      };
-      const { fetch, calls } = recordingFetch((req) =>
-        req.url.endsWith('/capabilities')
-          ? jsonResponse(200, { features: [] })
-          : jsonResponse(500, { error: 'unexpected prompt' }),
-      );
-      await expect(
-        new DaemonClient({ baseUrl: 'http://daemon', fetch }).promptNonBlocking(
-          's-1',
-          body,
-        ),
-      ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
-      expect(calls).toHaveLength(1);
-
-      let admittedDigest = digest;
-      const { fetch: supported } = recordingFetch((req) =>
-        req.url.endsWith('/capabilities')
-          ? jsonResponse(200, { features: ['turn_skill_file_snapshot'] })
-          : jsonResponse(202, {
-              promptId: 'p-1',
-              lastEventId: 1,
-              skillDigest: admittedDigest,
-            }),
-      );
-      const client = new DaemonClient({
-        baseUrl: 'http://daemon',
-        fetch: supported,
-      });
-      await expect(
-        client.promptNonBlocking('s-1', body),
-      ).resolves.toMatchObject({
-        promptId: 'p-1',
-        skillDigest: digest,
-      });
-      admittedDigest = 'b'.repeat(64);
-      await expect(client.promptNonBlocking('s-1', body)).rejects.toThrow(
-        'did not confirm',
-      );
-    });
-
-    it('requires a usable event cursor and prompt identity in a pinned acceptance', async () => {
-      for (const receipt of [
-        { lastEventId: 0 },
-        { promptId: 'p', lastEventId: -1 },
-      ]) {
-        const { fetch } = recordingFetch((req) =>
-          req.url.endsWith('/capabilities')
-            ? jsonResponse(200, { features: ['turn_skill_file_snapshot'] })
-            : jsonResponse(202, { ...receipt, skillDigest: 'a'.repeat(64) }),
-        );
-        await expect(
-          new DaemonClient({
-            baseUrl: 'http://daemon',
-            fetch,
-          }).promptNonBlocking('s', {
-            pinSkills: true,
-            prompt: [{ type: 'text', text: 'test' }],
-          }),
-        ).rejects.toThrow('usable pinned prompt receipt');
-      }
-    });
-
-    it('rejects inconsistent resource pinning before contacting a legacy daemon', async () => {
-      const { fetch, calls } = recordingFetch(() => jsonResponse(200, {}));
-      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-      const prompt = [{ type: 'text' as const, text: 'test' }];
-      for (const options of [
-        { expectedSkillDigest: 'a'.repeat(64) },
-        { pinExtensions: true, expectedExtensionGeneration: 1 },
-        { pinSkills: true, pinExtensions: true },
-        { pinSkills: true, expectedExtensionGeneration: 1 },
-        { pinSkills: true, expectedSkillDigest: 'invalid' },
-        {
-          pinSkills: true,
-          pinExtensions: true,
-          expectedExtensionGeneration: -1,
-        },
-      ]) {
-        await expect(
-          client.promptNonBlocking('s-1', { prompt, ...options }),
-        ).rejects.toThrow();
-        await expect(
-          client.prompt('s-1', { prompt, ...options }),
-        ).rejects.toThrow();
-      }
-      expect(calls).toHaveLength(0);
-    });
-
-    it('checks native skill session effects capability before sending and verifies its receipt', async () => {
-      const body = {
-        prompt: [{ type: 'text' as const, text: 'guarded' }],
-        pinSkills: true,
-        requireSessionSkillEffects: true,
-      };
-      let capable = false;
-      const { fetch, calls } = recordingFetch((req) =>
-        req.url.endsWith('/capabilities')
-          ? jsonResponse(200, {
-              features: capable
-                ? [
-                    'turn_skill_session_effects_check',
-                    'turn_skill_file_snapshot',
-                  ]
-                : ['turn_skill_file_snapshot'],
-            })
-          : jsonResponse(202, {
-              promptId: 'p-1',
-              lastEventId: 0,
-              skillDigest: 'a'.repeat(64),
-            }),
-      );
-      const client = () =>
-        new DaemonClient({ baseUrl: 'http://daemon', fetch });
-      await expect(
-        client().promptNonBlocking('s-1', body),
-      ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
-      expect(calls).toHaveLength(1);
-      capable = true;
-      await expect(client().promptNonBlocking('s-1', body)).rejects.toThrow(
-        'did not confirm the requested skill session effects',
-      );
-      expect(
-        calls.filter((call) => call.url.endsWith('/session/s-1/prompt')),
-      ).toHaveLength(1);
     });
 
     it('maps invalid client id responses on non-blocking prompts', async () => {
@@ -8343,19 +8322,15 @@ describe('DaemonClient', () => {
       ]);
     });
 
-    it.each(['lastUserPromptAt', 'recencyAt'] as const)(
+    it.each(sessionSortCases)(
       'routes %s through native REST when an ACP transport is configured',
-      async (sortBy) => {
+      async (sortBy, capability) => {
         const { fetch, calls } = recordingFetch((request) =>
           request.url.endsWith('/capabilities')
             ? jsonResponse(200, {
                 v: 1,
                 mode: 'http-bridge',
-                features: [
-                  sortBy === 'recencyAt'
-                    ? 'session_recency_sort'
-                    : 'session_last_user_prompt_sort',
-                ],
+                features: [capability],
                 modelServices: [],
               })
             : jsonResponse(200, { sessions: [] }),
@@ -14584,6 +14559,20 @@ describe('DaemonClient', () => {
     });
   });
 
+  it('routes video download retry to the original session without remote URLs', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, { retried: true }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    await expect(
+      client.retryVideoDownload('s/1', 'vid_a', 'client-9'),
+    ).resolves.toEqual({ retried: true });
+    expect(calls[0]?.url).toBe(
+      'http://daemon/session/s%2F1/tasks/vid_a/retry-download',
+    );
+    expect(JSON.parse(calls[0]!.body!)).toEqual({});
+  });
+
   describe('sessionWorkflowTaskAction', () => {
     it('sends the start input of a run-script call', async () => {
       const { fetch, calls } = recordingFetch(() =>
@@ -14737,10 +14726,15 @@ describe('message group deletion', () => {
   });
 
   describe('conditional GET ETag / 304 caching', () => {
-    it('sends If-None-Match and reuses cloned payloads on 304 for /capabilities, /workspace/:ws/sessions, and /workspaces/:ws/sessions', async () => {
-      const capsPayload = {
+    it('sends If-None-Match and reuses cloned payloads on 304 for /capabilities, /workspace/:ws/sessions (legacy), and /workspaces/:ws/sessions (qualified)', async () => {
+      const legacyCapsPayload = {
+        v: 1,
+        features: ['session_catalog_batch'],
+      };
+      const qualifiedCapsPayload = {
         v: 1,
         features: ['session_catalog_batch', 'workspace_qualified_rest_core'],
+        workspaces: [{ id: 'a', cwd: '/work/a', primary: true, trusted: true }],
       };
       const wsPage = {
         sessions: [{ sessionId: 's1', workspaceCwd: '/work/a' }],
@@ -14748,20 +14742,25 @@ describe('message group deletion', () => {
       const qualifiedPage = {
         sessions: [{ sessionId: 's2', workspaceCwd: '/work/a' }],
       };
+      let advertiseQualified = false;
       const { fetch, calls } = recordingFetch((req) => {
         const inm = req.headers['if-none-match'];
         if (req.url === 'http://daemon/capabilities') {
-          if (inm === 'W/"caps-1"') {
+          const etag = advertiseQualified ? 'W/"caps-2"' : 'W/"caps-1"';
+          const payload = advertiseQualified
+            ? qualifiedCapsPayload
+            : legacyCapsPayload;
+          if (inm === etag) {
             return new Response(null, {
               status: 304,
-              headers: { ETag: 'W/"caps-1"' },
+              headers: { ETag: etag },
             });
           }
-          return new Response(JSON.stringify(capsPayload), {
+          return new Response(JSON.stringify(payload), {
             status: 200,
             headers: {
               'Content-Type': 'application/json',
-              ETag: 'W/"caps-1"',
+              ETag: etag,
             },
           });
         }
@@ -14803,10 +14802,12 @@ describe('message group deletion', () => {
       const firstCaps = await client.capabilities();
       firstCaps.features.push('mutated-by-caller');
       const secondCaps = await client.capabilities();
-      expect(secondCaps).toEqual(capsPayload);
+      expect(secondCaps).toEqual(legacyCapsPayload);
       expect(calls[0]!.headers['if-none-match']).toBeUndefined();
       expect(calls[1]!.headers['if-none-match']).toBe('W/"caps-1"');
 
+      // Legacy daemon without workspace_qualified_rest_core keeps using the
+      // singular /workspace/:id/sessions path and caches its ETag.
       const firstWs = await client.listWorkspaceSessionsPage('/work/a');
       firstWs.sessions.push({
         sessionId: 'mutated',
@@ -14814,26 +14815,18 @@ describe('message group deletion', () => {
       });
       const secondWs = await client.listWorkspaceSessionsPage('/work/a');
       expect(secondWs).toEqual(wsPage);
+      expect(calls[2]!.url).toBe(
+        'http://daemon/workspace/%2Fwork%2Fa/sessions?size=20',
+      );
       expect(calls[2]!.headers['if-none-match']).toBeUndefined();
       expect(calls[3]!.headers['if-none-match']).toBe('W/"ws-1"');
-
-      const firstQualified = await client
-        .workspaceByCwd('/work/a')
-        .listWorkspaceSessionsPage();
-      const secondQualified = await client
-        .workspaceByCwd('/work/a')
-        .listWorkspaceSessionsPage();
-      expect(firstQualified).toEqual(qualifiedPage);
-      expect(secondQualified).toEqual(qualifiedPage);
-      expect(calls[4]!.headers['if-none-match']).toBeUndefined();
-      expect(calls[5]!.headers['if-none-match']).toBe('W/"q-1"');
 
       // A payload delivered by a 304 must itself be a fresh clone: mutating it
       // must not poison the retained entry that later 304 reads replay.
       secondCaps.features.push('mutated-after-304');
       const thirdCaps = await client.capabilities();
-      expect(thirdCaps).toEqual(capsPayload);
-      expect(calls[6]!.headers['if-none-match']).toBe('W/"caps-1"');
+      expect(thirdCaps).toEqual(legacyCapsPayload);
+      expect(calls[4]!.headers['if-none-match']).toBe('W/"caps-1"');
 
       secondWs.sessions.push({
         sessionId: 'mutated-after-304',
@@ -14841,7 +14834,27 @@ describe('message group deletion', () => {
       });
       const thirdWs = await client.listWorkspaceSessionsPage('/work/a');
       expect(thirdWs).toEqual(wsPage);
-      expect(calls[7]!.headers['if-none-match']).toBe('W/"ws-1"');
+      expect(calls[5]!.headers['if-none-match']).toBe('W/"ws-1"');
+
+      // Once workspace_qualified_rest_core is advertised, listWorkspaceSessionsPage
+      // unifies onto /workspaces/:workspace/sessions and shares its ETag cache
+      // with workspaceByCwd(...).listWorkspaceSessionsPage().
+      advertiseQualified = true;
+      await client.capabilities();
+      const firstQualified = await client
+        .workspaceByCwd('/work/a')
+        .listWorkspaceSessionsPage();
+      const secondQualified = await client.listWorkspaceSessionsPage('/work/a');
+      expect(firstQualified).toEqual(qualifiedPage);
+      expect(secondQualified).toEqual(qualifiedPage);
+      expect(calls[7]!.url).toBe(
+        'http://daemon/workspaces/%2Fwork%2Fa/sessions?size=20',
+      );
+      expect(calls[7]!.headers['if-none-match']).toBeUndefined();
+      expect(calls[8]!.url).toBe(
+        'http://daemon/workspaces/%2Fwork%2Fa/sessions?size=20',
+      );
+      expect(calls[8]!.headers['if-none-match']).toBe('W/"q-1"');
     });
 
     it('updates cache on 200 with new ETag, drops cache when ETag disappears or on error, and rejects unsolicited 304', async () => {

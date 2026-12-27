@@ -16,14 +16,14 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
-import {
-  ApprovalMode,
-  AuthType,
-  ModelRegistry,
-  type Config,
-  type MCPServerConfig,
-  type ModelProvidersConfig,
+import type {
+  Config,
+  MCPServerConfig,
+  ModelProvidersConfig,
 } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type { LoadedSettings, Settings } from './settings.js';
 import type {
   SettingsWatcher,

@@ -27,7 +27,17 @@ import type {
   FileChangeEvent,
   UserPromptSource,
 } from './types.js';
-import { createHookOutput, PermissionMode, HookEventName } from './types.js';
+import {
+  createHookOutput,
+  PermissionMode,
+  HookEventName,
+  HookType,
+} from './types.js';
+import {
+  getCircuitBreakerKey,
+  type HookCircuitBreaker,
+} from './hook-circuit-breaker.js';
+import { matchesHookIdentifier } from './hook-key.js';
 import type {
   SessionStartSource,
   SessionEndReason,
@@ -55,6 +65,7 @@ import { resolveHookExecutionOwner } from './hook-execution-context.js';
 import type { AsyncHookRegistry } from './asyncHookRegistry.js';
 import { FileChangedWatcher } from './file-changed-watcher.js';
 import { runWithHookExecutionOwner } from './hook-execution-context.js';
+import { applySessionStartOutputs } from './session-start-outputs.js';
 import { runWithInvocationContext } from '../utils/invocation-context.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
 
@@ -84,6 +95,7 @@ export class HookSystem {
   private fileWatchingEndedSession?: { sessionId: string };
   private fileWatcherClosing: Promise<void> = Promise.resolve();
   private closed = false;
+  private initialUserMessage?: string;
   private readonly configWarnings = new Set<string>();
 
   constructor(
@@ -123,7 +135,11 @@ export class HookSystem {
     if (this.managedDispatcher) return;
     this.configWarnings.clear();
     await this.hookRegistry.initialize();
-    this.hookRunner.resetMissingCommandWarnings();
+    this.sessionHooksManager.setDisabledHookEntries(
+      this.hookRegistry.getDisabledHookEntries?.() ?? new Set(),
+      this.hookRegistry.getProjectDisabledHookEntries?.() ?? new Set(),
+    );
+    this.hookRunner.resetMissingCommandWarnings?.();
     this.fileWatchingAllowed = !options?.skipFileWatching;
     this.fileWatchingSessionId = this.config.getSessionId();
     await this.refreshFileWatching();
@@ -134,9 +150,32 @@ export class HookSystem {
     if (this.managedDispatcher) return;
     this.configWarnings.clear();
     await this.hookRegistry.reloadConfiguredHooks();
-    this.hookRunner.resetMissingCommandWarnings();
+    this.sessionHooksManager.setDisabledHookEntries(
+      this.hookRegistry.getDisabledHookEntries?.() ?? new Set(),
+      this.hookRegistry.getProjectDisabledHookEntries?.() ?? new Set(),
+    );
+    // A reload is the user's "try again": session auto-mutes and deduped
+    // async failure notices do not survive it.
+    this.hookRunner.getCircuitBreaker().reset();
+    this.hookRunner.getAsyncRegistry?.().clearFailureSignatures();
+    this.hookRunner.resetMissingCommandWarnings?.();
     await this.refreshFileWatching();
     debugLogger.debug('Hook system reloaded successfully');
+  }
+
+  /** Reset session-scoped deduped async-hook failure notices on reset/new. */
+  clearAsyncFailureNotices(): void {
+    this.hookRunner.getAsyncRegistry().clearFailureSignatures();
+    this.hookRunner.resetMissingCommandWarnings?.();
+  }
+
+  resetHttpOnceHooks(): void {
+    this.hookRunner.resetOnceHooks();
+  }
+
+  /** Session-scoped auto-mute state for non-blocking command/http hooks. */
+  getHookCircuitBreaker(): HookCircuitBreaker {
+    return this.hookRunner.getCircuitBreaker();
   }
 
   /** Hooks from settings and extensions that were skipped or partly ignored. */
@@ -175,12 +214,70 @@ export class HookSystem {
   }
 
   /**
-   * Enable or disable a hook
+   * Enable or disable a hook in memory by name or stable hookKey.
    */
-  setHookEnabled(hookName: string, enabled: boolean): void {
-    this.hookRegistry.setHookEnabled(hookName, enabled);
+  setHookEnabled(hookNameOrKey: string, enabled: boolean): void {
+    this.hookRegistry.setHookEnabled(hookNameOrKey, enabled);
     if (enabled) {
-      this.hookRunner.resetMissingCommandWarnings();
+      // Programmatic recovery also clears any session auto-mute and deduped
+      // failure notice on matching entries.
+      const breaker = this.hookRunner.getCircuitBreaker();
+      const asyncRegistry = this.hookRunner.getAsyncRegistry?.();
+      for (const entry of this.hookRegistry.getAllHooks()) {
+        if (
+          entry.enabled &&
+          matchesHookIdentifier(
+            entry.config,
+            entry.eventName,
+            entry.matcher,
+            hookNameOrKey,
+          )
+        ) {
+          const breakerKey = getCircuitBreakerKey(
+            entry.config,
+            entry.eventName,
+          );
+          breaker.reset(breakerKey);
+          asyncRegistry?.clearFailureSignaturesForHook(breakerKey);
+          const hookName =
+            entry.config.name ||
+            (entry.config.type === HookType.Command
+              ? entry.config.command
+              : undefined);
+          if (hookName) {
+            asyncRegistry?.clearFailureSignaturesForHook(hookName);
+          }
+        }
+      }
+      for (const entry of this.sessionHooksManager.getAllSessionHooks(
+        this.config.getSessionId(),
+      )) {
+        if (
+          !this.sessionHooksManager.isSessionHookDisabledBySettings(entry) &&
+          matchesHookIdentifier(
+            entry.config,
+            entry.eventName,
+            entry.matcher,
+            hookNameOrKey,
+          )
+        ) {
+          const breakerKey = getCircuitBreakerKey(
+            entry.config,
+            entry.eventName,
+          );
+          breaker.reset(breakerKey);
+          asyncRegistry?.clearFailureSignaturesForHook(breakerKey);
+          const hookName =
+            entry.config.name ||
+            (entry.config.type === HookType.Command
+              ? entry.config.command
+              : undefined);
+          if (hookName) {
+            asyncRegistry?.clearFailureSignaturesForHook(hookName);
+          }
+        }
+      }
+      this.hookRunner.resetMissingCommandWarnings?.();
     }
     this.refreshFileWatchingInBackground();
   }
@@ -355,6 +452,8 @@ export class HookSystem {
   hasHooksForEvent(eventName: string, sessionId?: string): boolean {
     if (this.managedDispatcher)
       return this.managedDispatcher.hasHooksForEvent(eventName);
+    // Live gate: a hot `disableAllHooks` toggle stops events without a restart.
+    if (this.config.getDisableAllHooks?.()) return false;
     const event = eventName as HookEventName;
     if (this.hookRegistry.getHooksForEvent(event).length > 0) return true;
     return this.sessionHooksManager.hasHooksForEvent(event, sessionId);
@@ -367,6 +466,7 @@ export class HookSystem {
   ): boolean {
     if (this.managedDispatcher)
       return this.managedDispatcher.hasHooksForEvent(eventName);
+    if (this.config.getDisableAllHooks?.()) return false;
     const event = eventName as HookEventName;
     const owner = resolveHookExecutionOwner(
       this.runtimeId,
@@ -517,11 +617,24 @@ export class HookSystem {
       this.fileWatchingEndedSession = undefined;
       this.fileWatchingAllowed = true;
       this.fileWatchingSessionId = sessionId;
-      await this.refreshFileWatching(result, HookEventName.SessionStart);
+      // Applying starts first so the title is recorded in the session checked
+      // above, not one started while the watcher update awaits.
+      const [initialUserMessage] = await Promise.all([
+        applySessionStartOutputs(this.config, result.allOutputs, source),
+        this.refreshFileWatching(result, HookEventName.SessionStart),
+      ]);
+      if (initialUserMessage) this.initialUserMessage = initialUserMessage;
     }
     return result.finalOutput
       ? createHookOutput('SessionStart', result.finalOutput)
       : undefined;
+  }
+
+  /** The first message a SessionStart hook gave a headless run; returned once. */
+  takeInitialUserMessage(): string | undefined {
+    const message = this.initialUserMessage;
+    this.initialUserMessage = undefined;
+    return message;
   }
 
   async fireSessionEndEvent(

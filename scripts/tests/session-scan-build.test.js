@@ -26,6 +26,10 @@ import {
   sessionScanProductionSource,
   listSessionScanSourceFiles,
 } from '../build_session_scan.mjs';
+import {
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from '../release-packages.mjs';
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -59,6 +63,48 @@ function createTempCrate(files) {
   return dir;
 }
 
+// One cargo stub for every case that needs a successful build. `payload` picks
+// what lands in the artifact; the layout rule mirrors cargo's: an explicit
+// --target wins, and with `ambientTarget` an ambient CARGO_BUILD_TARGET still
+// nests the output by triple. Sharing it means a change to the script's cargo
+// invocation shape reds the ambient-target case instead of silently making the
+// failure-path cases pass without reaching their branch.
+function writeCargoStub(dir, { payload = 'elf', ambientTarget = false } = {}) {
+  const stub = path.join(dir, 'fake-cargo.sh');
+  const write =
+    payload === 'elf'
+      ? [
+          // Minimal ELF64 little-endian x86-64 header so verifyHeader accepts it.
+          'printf \'\\177ELF\\002\\001\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000\\002\\000\\076\\000\' > "$dest/qwen-session-scan"',
+          'dd if=/dev/zero bs=1 count=44 >> "$dest/qwen-session-scan" 2>/dev/null',
+        ]
+      : ['printf not-an-elf > "$dest/qwen-session-scan"'];
+  writeFileSync(
+    stub,
+    [
+      '#!/bin/sh',
+      'td=""; triple=""',
+      'while [ $# -gt 0 ]; do',
+      '  case "$1" in',
+      '    --target-dir) td="$2"; shift 2 ;;',
+      '    --target) triple="$2"; shift 2 ;;',
+      '    *) shift ;;',
+      '  esac',
+      'done',
+      ...(ambientTarget
+        ? ['[ -n "$triple" ] || triple="$CARGO_BUILD_TARGET"']
+        : []),
+      'if [ -n "$triple" ]; then dest="$td/$triple/release"; else dest="$td/release"; fi',
+      'mkdir -p "$dest"',
+      ...write,
+      'exit 0',
+      '',
+    ].join('\n'),
+  );
+  chmodSync(stub, 0o755);
+  return stub;
+}
+
 function expectParityScriptDelegatesDigest() {
   const src = readFileSync(parityScriptPath, 'utf8');
   // The parity script must ask the build script for the digest, never re-derive
@@ -86,6 +132,7 @@ describe('session-scan Cargo source tree digest', () => {
     expect(files).toContain('src/json.rs');
     expect(files).toContain('src/sha256.rs');
     expect(files).toContain('src/catalog.rs');
+    expect(files).toContain('src/dir_fingerprint.rs');
     expect(files).toContain('src/prune.rs');
     expect(files).toContain('src/verify_prefix.rs');
     expect(files).toContain('src/search.rs');
@@ -94,11 +141,18 @@ describe('session-scan Cargo source tree digest', () => {
     expect(files).toContain('src/ledger.rs');
     expect(files).toContain('src/artifacts.rs');
     expect(files).toContain('src/pr_commands.rs');
+    expect(files).toContain('src/posted_comments.rs');
     expect(files).toContain('src/export.rs');
     expect(files).toContain('src/prompt_time.rs');
-    // 15 modules + Cargo.toml + Cargo.lock. A subset check cannot see a module
+    expect(files).toContain('src/worker.rs');
+    expect(files).toContain('src/turn_projection.rs');
+    expect(files).toContain('src/dir_fingerprint.rs');
+    expect(files).toContain('src/thread_pool.rs');
+    expect(files).toContain('src/transcript_select.rs');
+    expect(files).toContain('src/walk_contained.rs');
+    // 22 modules + Cargo.toml + Cargo.lock. A subset check cannot see a module
     // folded back into main.rs, which is the structure this crate exists to keep.
-    expect(files).toHaveLength(17);
+    expect(files).toHaveLength(24);
     expect(files.some((f) => f.startsWith('target/'))).toBe(false);
     expect(files.some((f) => f.includes('x64-linux'))).toBe(false);
 
@@ -589,26 +643,8 @@ describe('session-scan Cargo source tree digest', () => {
       const outPath = path.join(stubDir, 'out-bin');
       const sentinel = Buffer.from('committed-helper-sentinel');
       writeFileSync(outPath, sentinel);
-      const cargoStub = path.join(stubDir, 'fake-cargo.sh');
       // cargo exits 0 but writes a file that is not a valid helper header.
-      writeFileSync(
-        cargoStub,
-        [
-          '#!/bin/sh',
-          'td=""',
-          'while [ $# -gt 0 ]; do',
-          '  case "$1" in',
-          '    --target-dir) td="$2"; shift 2 ;;',
-          '    *) shift ;;',
-          '  esac',
-          'done',
-          'mkdir -p "$td/x86_64-unknown-linux-gnu/release"',
-          'printf not-an-elf > "$td/x86_64-unknown-linux-gnu/release/qwen-session-scan"',
-          'exit 0',
-          '',
-        ].join('\n'),
-      );
-      chmodSync(cargoStub, 0o755);
+      const cargoStub = writeCargoStub(stubDir, { payload: 'bad-header' });
 
       const res = spawnSync(
         process.execPath,
@@ -642,37 +678,64 @@ describe('session-scan Cargo source tree digest', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
+    'cleans the staged file and keeps the installed path when rename fails after staging',
+    () => {
+      const isolatedTmp = createTempDir('qwen-session-scan-rename-tmp-');
+      const stubDir = createTempDir('qwen-session-scan-rename-stub-');
+      const outPath = path.join(stubDir, 'out-bin');
+      // A non-empty directory at the destination makes renameSync fail *after*
+      // the staged copy and chmod, which is the only path that exercises the
+      // catch/unlink cleanup branch.
+      mkdirSync(outPath);
+      const sentinel = Buffer.from('committed-helper-sentinel');
+      writeFileSync(path.join(outPath, 'keep'), sentinel);
+      const cargoStub = writeCargoStub(stubDir);
+
+      const res = spawnSync(
+        process.execPath,
+        [buildScriptPath, 'x64-linux', outPath],
+        {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            CARGO: cargoStub,
+            TMPDIR: isolatedTmp,
+            TEMP: isolatedTmp,
+            TMP: isolatedTmp,
+          },
+        },
+      );
+
+      expect(res.error).toBeUndefined();
+      expect(res.status).not.toBe(0);
+      // Pin the failure mode by error code, not by the word "rename": the temp
+      // directory prefix itself contains "rename", so a word match would also
+      // accept an earlier ENOENT and let a stale stub pass vacuously.
+      expect(res.stderr).toMatch(/EISDIR|ENOTDIR/);
+      expect(fs.statSync(outPath).isDirectory()).toBe(true);
+      expect(readFileSync(path.join(outPath, 'keep')).equals(sentinel)).toBe(
+        true,
+      );
+      expect(
+        readdirSync(stubDir).filter((name) => name.startsWith('out-bin.tmp.')),
+      ).toEqual([]);
+      expect(
+        readdirSync(isolatedTmp).filter((name) =>
+          name.startsWith('qwen-session-scan-build-'),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'overrides an ambient CARGO_BUILD_TARGET so the artifact is found where cargo wrote it',
     () => {
       const isolatedTmp = createTempDir('qwen-session-scan-target-tmp-');
       const stubDir = createTempDir('qwen-session-scan-target-stub-');
       const outPath = path.join(stubDir, 'out-bin');
-      const cargoStub = path.join(stubDir, 'fake-cargo.sh');
-      // Mimics cargo's real layout rule: an explicit --target wins, otherwise an
-      // ambient build.target/CARGO_BUILD_TARGET still nests the output by triple.
-      writeFileSync(
-        cargoStub,
-        [
-          '#!/bin/sh',
-          'td=""; triple=""',
-          'while [ $# -gt 0 ]; do',
-          '  case "$1" in',
-          '    --target-dir) td="$2"; shift 2 ;;',
-          '    --target) triple="$2"; shift 2 ;;',
-          '    *) shift ;;',
-          '  esac',
-          'done',
-          '[ -n "$triple" ] || triple="$CARGO_BUILD_TARGET"',
-          'if [ -n "$triple" ]; then dest="$td/$triple/release"; else dest="$td/release"; fi',
-          'mkdir -p "$dest"',
-          // Minimal ELF64 little-endian x86-64 header so verifyHeader accepts it.
-          'printf \'\\177ELF\\002\\001\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000\\002\\000\\076\\000\' > "$dest/qwen-session-scan"',
-          'dd if=/dev/zero bs=1 count=44 >> "$dest/qwen-session-scan" 2>/dev/null',
-          'exit 0',
-          '',
-        ].join('\n'),
-      );
-      chmodSync(cargoStub, 0o755);
+      // Mimics cargo's real layout rule, including the ambient-target arm.
+      const cargoStub = writeCargoStub(stubDir, { ambientTarget: true });
 
       // Both arms diverge from the requested target: unset makes cargo write the
       // flat release/ directory, a foreign triple makes it write another triple's.
@@ -715,4 +778,36 @@ describe('session-scan Cargo source tree digest', () => {
       }
     },
   );
+});
+
+describe('committed session-scan helpers', () => {
+  // The helper workflow only runs when vendor paths change, so a stale binary
+  // would otherwise reach the unit lane unnoticed and silently fall back.
+  it('embed the current source digest in every shipped target', () => {
+    const expected = computeSessionScanSourceSha256(
+      DEFAULT_SESSION_SCAN_CRATE_DIR,
+    );
+    const leafFor = NATIVE_VENDOR_TOOLS.find(
+      (entry) => entry.tool === 'session-scan',
+    ).binaryName;
+    // Derived from the release matrix so a new target can never slip past this
+    // guard the way x64-darwin/x64-win32 did when the list was hardcoded.
+    const shipped = NATIVE_PLATFORM_SPECS.filter((spec) =>
+      spec.requiredTools.includes('session-scan'),
+    );
+    expect(shipped.length).toBeGreaterThan(0);
+    for (const spec of shipped) {
+      const blob = readFileSync(
+        path.join(
+          DEFAULT_SESSION_SCAN_CRATE_DIR,
+          spec.vendorDir,
+          leafFor(spec.os),
+        ),
+      );
+      expect(
+        blob.includes(Buffer.from(expected, 'utf8')),
+        `${spec.vendorDir}: committed helper does not embed ${expected}`,
+      ).toBe(true);
+    }
+  });
 });

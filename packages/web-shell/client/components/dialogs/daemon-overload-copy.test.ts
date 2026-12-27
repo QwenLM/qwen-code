@@ -32,15 +32,54 @@ const SUSTAIN_UNITS: Record<
   // wrong inflection and red a correct plural-aware rendering.
   ru: { samples: 'замер', seconds: 'с' },
   ar: { samples: 'قياسات', seconds: 'ث' },
+  ja: { samples: 'ティック', seconds: 's' },
 };
+
+const THRESHOLD_LABELS: Record<WebShellLanguage, [string, string]> = {
+  en: ['Trigger', 'Recover'],
+  'zh-CN': ['触发', '恢复'],
+  'zh-TW': ['觸發', '恢復'],
+  ru: ['Порог', 'Восстановление'],
+  ar: ['التفعيل', 'الاستعادة'],
+  ja: ['トリガー', '復旧'],
+};
+
+const CUTOFF = /(?:>=|≥|超过|超過)\s*(\d+)(?=[\s\u2069]*(?:ms|мс|مللي ثانية))/g;
 
 const escapeRe = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+function expectIsolated(value: string, fragment: string) {
+  // The span matcher below only sees innermost isolates, so an extra enclosing
+  // LRI…PDI would leave the inner span clean while swallowing Arabic prose.
+  expect(
+    (value.match(/[\u2066\u2069]/g) ?? []).join(''),
+    'bidi isolates must not nest',
+  ).toMatch(/^(?:\u2066\u2069)*$/);
+  const spans = [...value.matchAll(/\u2066([^\u2066\u2069]*)\u2069/g)]
+    .map(([, span]) => span)
+    .filter((span) => span.includes(fragment));
+  expect(value.split(fragment), `one occurrence of ${fragment}`).toHaveLength(
+    2,
+  );
+  expect(spans, `isolate containing ${fragment}`).toHaveLength(1);
+  expect(spans[0].replace(fragment, '')).not.toMatch(/\p{Script=Arabic}/u);
+}
+
 describe('daemon-overload-copy', () => {
-  it('sustain unit fixture covers every shipped language', () => {
-    expect(Object.keys(SUSTAIN_UNITS).sort()).toEqual(
-      [...WEB_SHELL_LANGUAGES].sort(),
+  it.each([
+    [1, 'замер'],
+    [4, 'замера'],
+    [7, 'замеров'],
+    [11, 'замеров'],
+    [12, 'замеров'],
+    [13, 'замеров'],
+    [14, 'замеров'],
+    [21, 'замер'],
+    [111, 'замеров'],
+  ])('uses the Russian samples form for %i', (samples, noun) => {
+    expect(getDaemonOverloadCopy('ru').sustainSuffix(samples, 8)).toBe(
+      `${samples} ${noun} подряд (~8 с)`,
     );
   });
 
@@ -75,39 +114,42 @@ describe('daemon-overload-copy', () => {
       const loadRecover = `< 1.5 ${copy.orWord} p99 < 120 ms`;
       const lagTrigger = '≥ 1500 ms';
       const lagRecover = '< 300 ms';
-      const trig = copy.triggerRecover(loadTrigger, loadRecover);
-      const lagTrig = copy.triggerRecover(lagTrigger, lagRecover);
       const sust = copy.sustainSuffix(4, 8);
-      expect(trig.length).toBeGreaterThan(0);
-      expect(sust.length).toBeGreaterThan(0);
-      for (const arg of [loadTrigger, loadRecover]) {
-        expect(trig, `${language}.triggerRecover keeps ${arg}`).toContain(arg);
+      const [triggerLabel, recoverLabel] = THRESHOLD_LABELS[language];
+      const rtl = isRtlLanguage(language);
+
+      for (const [trigger, recover] of [
+        [loadTrigger, loadRecover],
+        [lagTrigger, lagRecover],
+      ]) {
+        const rendered = copy.triggerRecover(trigger, recover);
+        for (const [label, arg] of [
+          [triggerLabel, trigger],
+          [recoverLabel, recover],
+        ]) {
+          expect(rendered, `${language}.triggerRecover binds ${label}`).toMatch(
+            new RegExp(
+              `${escapeRe(label)}[\\s\\p{P}\u2066]*${escapeRe(arg)}`,
+              'u',
+            ),
+          );
+          if (rtl) {
+            expectIsolated(rendered, arg);
+          }
+        }
+        if (language !== 'en') {
+          expect(rendered).not.toBe(enCopy.triggerRecover(trigger, recover));
+        }
       }
-      for (const arg of [lagTrigger, lagRecover]) {
-        expect(lagTrig, `${language}.triggerRecover keeps ${arg}`).toContain(
-          arg,
-        );
-      }
-      // Retention alone cannot catch a locale that swaps the two values while
-      // keeping the labels, nor one that swaps the units under in-order digits
-      // ("4 seconds / ~8 samples"), nor one that hardcodes the fed values. Feed
-      // two pairs and pin each value to its own unit per locale: attribution,
-      // not digit order, is the invariant, so a correct duration-first
-      // rephrasing still passes.
+      // Two pairs catch hardcoded counts and bind each count to its own unit
+      // while allowing locales to show duration first.
       const units = SUSTAIN_UNITS[language];
       for (const [samples, seconds] of [
         [4, 8],
         [7, 13],
       ]) {
         const rendered = copy.sustainSuffix(samples, seconds);
-        for (const value of [samples, seconds]) {
-          expect(
-            rendered,
-            `${language}.sustainSuffix keeps ${value}`,
-          ).toContain(String(value));
-        }
-        // The lookbehind keeps a prefixed digit (17 for 7) from satisfying
-        // both retention and adjacency.
+        // The lookbehind prevents a prefixed digit (17 for 7) from matching.
         expect(
           new RegExp(`(?<![0-9])${samples}\\s*${escapeRe(units.samples)}`).test(
             rendered,
@@ -122,44 +164,17 @@ describe('daemon-overload-copy', () => {
         ).toBe(true);
       }
       if (language !== 'en') {
-        expect(trig).not.toBe(enCopy.triggerRecover(loadTrigger, loadRecover));
         expect(sust).not.toBe(enCopy.sustainSuffix(4, 8));
       }
 
-      // #19110 B1/B2: in RTL copy an unisolated '>=' / '<' visually inverts.
-      // Both the interpolated thresholds and the cutoff baked into the
-      // slowRoutesEmpty literal must sit inside LRI…PDI. The cutoff token is
-      // derived from the English literal, which is its only source of truth,
-      // so the guard follows the value if it ever changes.
-      if (isRtlLanguage(language)) {
-        const LRI = '\u2066';
-        const PDI = '\u2069';
-        // The requirement is that the fragment sits inside SOME LRI…PDI
-        // isolate, not that the isolate spans exactly the fragment: isolating
-        // a wider LTR run is equally correct bidi treatment, and an exact-span
-        // pin would red it. An unisolated fragment matches no span at all.
-        const isolated = (text: string, fragment: string): boolean =>
-          new RegExp(
-            `${LRI}[^${PDI}]*${escapeRe(fragment)}[^${PDI}]*${PDI}`,
-          ).test(text);
-        for (const arg of [loadTrigger, loadRecover]) {
-          expect(
-            isolated(trig, arg),
-            `${language}.triggerRecover isolates ${arg}`,
-          ).toBe(true);
-        }
-        for (const arg of [lagTrigger, lagRecover]) {
-          expect(
-            isolated(lagTrig, arg),
-            `${language}.triggerRecover isolates ${arg}`,
-          ).toBe(true);
-        }
-        const cutoff = />=\s*\d+/.exec(enCopy.slowRoutesEmpty)?.[0];
-        expect(cutoff, 'English slowRoutesEmpty states a cutoff').toBeTruthy();
-        expect(
-          isolated(copy.slowRoutesEmpty, cutoff!),
-          `${language}.slowRoutesEmpty isolates ${cutoff}`,
-        ).toBe(true);
+      const englishCutoffs = [...enCopy.slowRoutesEmpty.matchAll(CUTOFF)];
+      const cutoffs = [...copy.slowRoutesEmpty.matchAll(CUTOFF)];
+      expect(englishCutoffs, 'English slowRoutesEmpty cutoff').toHaveLength(1);
+      expect(cutoffs, `${language}.slowRoutesEmpty cutoff`).toHaveLength(1);
+      expect(cutoffs[0][1]).toBe(englishCutoffs[0][1]);
+
+      if (rtl) {
+        expectIsolated(copy.slowRoutesEmpty, cutoffs[0][0]);
       }
 
       // Sweep every reason block, deriving the field list from the English
@@ -192,7 +207,7 @@ describe('daemon-overload-copy', () => {
       }
 
       // R2-14: verify the Avg column header explicitly qualifies "all requests".
-      expect(copy.slowRoutesColAvg).toMatch(/all|总|總|все|الكل/i);
+      expect(copy.slowRoutesColAvg).toMatch(/all|总|總|все|الكل|全体/i);
 
       // Resolve helpers distinguish refusal cooldown vs poll-hint pause.
       expect(

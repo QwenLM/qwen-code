@@ -1,0 +1,218 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { expect, test } from './utils/test';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+} from './utils/mockDaemon';
+
+const CHANNELS_SCENARIO_FEATURES = [
+  'session_events',
+  'session_source_metadata',
+  'channel_management',
+  'workspace_settings',
+];
+
+async function installChannelsMock(
+  page: Parameters<typeof installMockDaemon>[0],
+  baseURL: string,
+) {
+  const scenario = createWebShellDaemonScenario({
+    capabilities: { features: CHANNELS_SCENARIO_FEATURES },
+  });
+  const daemon = await installMockDaemon(page, scenario, { baseURL });
+  const eventRequests: Array<{ channel: string | null }> = [];
+
+  await page.route('**/channels/types*', async (route) => {
+    await route.fulfill({
+      json: {
+        types: [
+          {
+            type: 'github',
+            displayName: 'GitHub',
+            manageable: true,
+            fields: [],
+          },
+          {
+            type: 'dingtalk',
+            displayName: 'DingTalk',
+            manageable: true,
+            fields: [],
+          },
+        ],
+      },
+    });
+  });
+
+  await page.route('**/channels/events*', async (route) => {
+    const url = new URL(route.request().url());
+    const channel =
+      url.searchParams.get('channels') ?? url.searchParams.get('channel');
+    eventRequests.push({ channel });
+    const allEvents = [
+      {
+        at: '2026-12-17T08:10:00.000Z',
+        channel: 'gh-bot',
+        type: 'inbound',
+        outcome: 'accepted',
+        triggerKind: 'mention',
+        repository: 'QwenLM/qwen-code',
+        thread: 'pr:20999',
+        number: 20999,
+        actor: 'wenshao',
+      },
+      {
+        at: '2026-12-17T08:12:00.000Z',
+        channel: 'dingtalk-ops',
+        type: 'poll',
+        outcome: 'ok',
+        durationMs: 42,
+      },
+    ];
+    await route.fulfill({
+      json: {
+        truncated: false,
+        channelLinkMeta: {
+          'gh-bot': { type: 'github', baseUrl: 'https://github.com' },
+        },
+        events: channel
+          ? allEvents.filter((entry) => entry.channel === channel)
+          : allEvents,
+      },
+    });
+  });
+
+  await page.route('**/channels', async (route) => {
+    if (route.request().isNavigationRequest()) {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      json: {
+        revision: 'rev-1',
+        instances: {
+          'gh-bot': {
+            name: 'gh-bot',
+            config: { type: 'github', repository: 'QwenLM/qwen-code' },
+            secrets: {},
+            startsWithServe: true,
+            runtime: { state: 'connected' },
+          },
+          'dingtalk-ops': {
+            name: 'dingtalk-ops',
+            config: { type: 'dingtalk' },
+            secrets: {},
+            startsWithServe: false,
+            runtime: { state: 'stopped' },
+          },
+        },
+      },
+    });
+  });
+
+  return { daemon, eventRequests };
+}
+
+test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
+  test('folds Channel events out of the sidebar into Channels tabs with card deep-filter and /channel-events route', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    const { eventRequests } = await installChannelsMock(page, baseURL!);
+    await page.goto('/?language=en-US');
+
+    const rail = page.locator('[data-web-shell-navigation-rail]');
+    await expect(
+      rail.getByRole('button', { name: 'Channels', exact: true }),
+    ).toBeVisible();
+    await expect(
+      rail.getByRole('button', { name: 'Channel events', exact: true }),
+    ).toHaveCount(0);
+
+    await rail.getByRole('button', { name: 'Channels', exact: true }).click();
+    await expect(page).toHaveURL(/\/channels$/);
+    await expect(page.getByTestId('channels-hub-page')).toBeVisible();
+    await expect(
+      page.getByRole('heading', { name: 'Channels', level: 1 }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('tab', { name: 'Configuration', selected: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('tab', { name: 'Activity logs' }),
+    ).toBeVisible();
+    // Configuration tab does not eagerly fetch channel events.
+    expect(eventRequests).toHaveLength(0);
+
+    // Clicking "Logs" on gh-bot jumps directly to Activity logs filtered to gh-bot.
+    await page
+      .getByRole('button', { name: 'View activity logs for gh-bot' })
+      .click();
+    await expect(page).toHaveURL(/\/channel-events$/);
+    await expect(
+      page.getByRole('tab', { name: 'Activity logs', selected: true }),
+    ).toBeVisible();
+    const list = page.getByTestId('channel-events-list');
+    await expect(list).toBeVisible();
+    await expect(list.locator('li')).toHaveCount(1);
+    expect(eventRequests.at(-1)?.channel).toBe('gh-bot');
+    // Only one h1 (no double panel header) and desktop channel column remains visible.
+    await expect(page.locator('h1')).toHaveCount(1);
+    await expect(page.locator('[data-web-shell-home-column]')).toBeVisible();
+
+    // Direct cold navigation to /channel-events opens ChannelsHubPage on Activity logs.
+    const deepLinkPage = await context.newPage();
+    await installChannelsMock(deepLinkPage, baseURL!);
+    await deepLinkPage.goto('/channel-events?language=en-US');
+    await expect(deepLinkPage.getByTestId('channels-hub-page')).toBeVisible();
+    await expect(
+      deepLinkPage.getByRole('tab', { name: 'Activity logs', selected: true }),
+    ).toBeVisible();
+    await expect(
+      deepLinkPage.getByTestId('channel-events-list').locator('li'),
+    ).toHaveCount(2);
+    await expect(deepLinkPage.locator('h1')).toHaveCount(1);
+    await deepLinkPage.close();
+  });
+
+  test('renders Channels hub tabs cleanly on mobile without horizontal overflow', async ({
+    browser,
+    baseURL,
+  }) => {
+    const mobileContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      baseURL,
+    });
+    const page = await mobileContext.newPage();
+    try {
+      await installChannelsMock(page, baseURL!);
+      await page.goto('/channels?language=en-US');
+      await expect(page.getByTestId('channels-hub-page')).toBeVisible();
+      await expect(
+        page.getByRole('button', { name: 'View activity logs for gh-bot' }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth > window.innerWidth,
+        ),
+      ).toBe(false);
+
+      await page.getByRole('tab', { name: 'Activity logs' }).click();
+      await expect(
+        page.getByTestId('channel-events-list').locator('li'),
+      ).toHaveCount(2);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth > window.innerWidth,
+        ),
+      ).toBe(false);
+    } finally {
+      await mobileContext.close();
+    }
+  });
+});

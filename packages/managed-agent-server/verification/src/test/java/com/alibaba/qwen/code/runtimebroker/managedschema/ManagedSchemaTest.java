@@ -12,6 +12,7 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -44,6 +46,8 @@ class ManagedSchemaTest {
             Map.entry("ma_resource_ref", List.of("tenant_id", "session_id", "owner_kind", "owner_ref", "owner_revision", "resource_id")),
             Map.entry("ma_output_capture", List.of("scope_ref", "publication_id")),
             Map.entry("ma_artifact", List.of("artifact_id")),
+            Map.entry("ma_session_deliverable", List.of("tenant_id", "session_id", "deliverable_id")),
+            Map.entry("ma_session_deliverable_turn", List.of("tenant_id", "session_id", "deliverable_id", "turn_id")),
             Map.entry("ma_request_receipt", List.of("receipt_key")),
             Map.entry("ma_memory_store", List.of("tenant_id", "memory_store_id")),
             Map.entry("ma_memory_entry", List.of("tenant_id", "memory_store_id", "memory_id")),
@@ -80,12 +84,28 @@ class ManagedSchemaTest {
             Map.entry("ma_terminal_ticket", List.of("ticket_hash")),
             Map.entry("ma_harness_request", List.of("tenant_id", "request_id")),
             Map.entry("ma_harness_contract", List.of("capability_digest")),
+            Map.entry("ma_harness_boot", List.of("boot_id")),
             Map.entry("ma_acp_connection", List.of("connection_hash")),
             Map.entry("ma_acp_session_binding", List.of("connection_hash", "session_id")),
             Map.entry("ma_acp_control_request", List.of("connection_hash", "request_key")),
+            Map.entry("ma_acp_ticket", List.of("ticket_hash")),
             Map.entry("ma_hosted_cleanup_retry", List.of("tenant_id", "owner_ref")),
             Map.entry("ma_wake_recovery_proof", List.of("tenant_id", "session_id")),
-            Map.entry("ma_journal_pack", List.of("pack_id")));
+            Map.entry("ma_recovery_image", List.of("tenant_id", "session_id", "image_id")),
+            Map.entry("ma_journal_pack", List.of("pack_id")),
+            Map.entry("ma_tenant_quota", List.of("tenant_id")),
+            Map.entry(
+                    "ma_usage_rollup_hourly",
+                    List.of(
+                            "tenant_id",
+                            "bucket_hour_ms",
+                            "workspace_id",
+                            "source_kind",
+                            "model_key",
+                            "owner_actor_key")),
+            Map.entry("ma_ops_audit_log", List.of("audit_id")),
+            Map.entry("ma_ops_harness_drain", List.of("instance_id")),
+            Map.entry("ma_ops_tenant_throttle", List.of("tenant_id")));
 
     @Test
     void journalPackRangesRemainUniqueUntilRetired() throws Exception {
@@ -137,11 +157,7 @@ class ManagedSchemaTest {
                         primaryKey.put(keys.getInt("KEY_SEQ"), keys.getString("COLUMN_NAME"));
                     }
                 }
-                List<String> expectedPrimary = switch (table) {
-                    case "ma_session", "ma_tenant_guard" -> BUSINESS_KEYS.get(table);
-                    default -> List.of("id");
-                };
-                assertEquals(expectedPrimary, List.copyOf(primaryKey.values()), table + " primary key");
+                assertEquals(List.of("id"), List.copyOf(primaryKey.values()), table + " primary key");
                 try (var keys = connection.getMetaData().getImportedKeys(null, null, table)) {
                     assertTrue(!keys.next(), table);
                 }
@@ -155,9 +171,9 @@ class ManagedSchemaTest {
                         }
                     }
                 }
-                assertTrue(uniqueKeys.values().stream()
-                        .anyMatch(columns -> List.copyOf(columns.values()).equals(List.of("id"))),
-                        table + " row identity");
+                assertEquals(1, uniqueKeys.values().stream()
+                        .filter(columns -> List.copyOf(columns.values()).equals(List.of("id")))
+                        .count(), table + " single id unique index");
                 assertTrue(uniqueKeys.values().stream()
                         .anyMatch(columns -> List.copyOf(columns.values()).equals(BUSINESS_KEYS.get(table))),
                         table + " business key " + BUSINESS_KEYS.get(table));
@@ -198,13 +214,25 @@ class ManagedSchemaTest {
                     + " FOREIGN KEY (tenant_id, session_id) REFERENCES ma_session(tenant_id, session_id)");
         }
         assertThrows(IllegalStateException.class, () -> ManagedSchema.validate(foreignKey));
+        assertTrue(ManagedSchemaContract.GuardDomain.RUNTIME_PLACEMENT.value()
+                .compareTo(ManagedSchemaContract.GuardDomain.OUTPUT_PUBLICATION.value()) < 0);
+        DataSource guardDomain = initialized();
+        try (var connection = guardDomain.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES ('tenant', 'placement')");
+            statement.execute("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES ('tenant', 'publication')");
+            for (String invalid : Set.of("runtime_placement", "output_publication", "placement ", "publication ")) {
+                assertThrows(SQLException.class, () -> statement.execute(
+                        "INSERT INTO ma_tenant_guard (tenant_id, guard_domain)"
+                                + " VALUES ('tenant-invalid', '" + invalid + "')"));
+            }
+        }
     }
 
     @Test
     void preservesSessionAndTurnModelsAcrossRestart() throws Exception {
         DataSource source = source();
         ManagedSchema.initialize(source);
-        assertEquals(1, ManagedSchema.schemaVersion(source));
+        assertEquals(13, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             statement.execute("INSERT INTO ma_session (tenant_id,session_id,agent_id,gmt_create,gmt_modified)"
                     + " VALUES ('tenant','session','qwen-code',1,1)");
@@ -213,23 +241,30 @@ class ManagedSchemaTest {
                     + "'prompt','[]','digest','COMPLETED',1,1)");
         }
         ManagedSchema.initialize(source);
-        assertEquals(1, ManagedSchema.schemaVersion(source));
+        assertEquals(13, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
-            try (var row = statement.executeQuery("SELECT model_id,model_revision FROM ma_session")) {
+            try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort,is_model_config_reasoning FROM ma_session")) {
                 assertTrue(row.next());
                 assertNull(row.getObject(1));
                 assertEquals(0, row.getLong(2));
+                assertNull(row.getObject(3));
+                assertFalse(row.getBoolean(4));
             }
-            try (var row = statement.executeQuery("SELECT model_id,model_revision FROM ma_turn")) {
+            try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort FROM ma_turn")) {
                 assertTrue(row.next());
                 assertNull(row.getObject(1));
                 assertNull(row.getObject(2));
+                assertNull(row.getObject(3));
             }
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_id='m'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='high'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_id='m'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_revision=1"));
-            statement.execute("UPDATE ma_session SET model_id='m',model_revision=1");
-            statement.execute("UPDATE ma_turn SET model_id='m',model_revision=1");
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='high'"));
+            statement.execute("UPDATE ma_session SET model_id='m',model_revision=1,reasoning_effort='high'");
+            statement.execute("UPDATE ma_turn SET model_id='m',model_revision=1,reasoning_effort='high'");
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='extreme'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='extreme'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_revision=9007199254740992"));
         }
         ManagedSchema.validate(source);
@@ -241,7 +276,7 @@ class ManagedSchemaTest {
         ManagedSchema.initialize(source);
         ManagedSchema.initialize(source);
         ManagedSchema.validate(source);
-        assertEquals(1, ManagedSchema.schemaVersion(source));
+        assertEquals(13, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection()) {
             assertEquals(
                     ManagedSchemaContract.TABLES, ManagedSchemaCatalog.tables(connection).keySet());
@@ -257,7 +292,7 @@ class ManagedSchemaTest {
             receipt(connection, "workspace", "WORKSPACE_CREATE");
         }
         ManagedSchema.initialize(source);
-        assertEquals(1, ManagedSchema.schemaVersion(source));
+        assertEquals(13, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             try (var row = statement.executeQuery("SELECT COUNT(*) FROM ma_request_receipt")) {
                 assertTrue(row.next());
@@ -366,7 +401,7 @@ class ManagedSchemaTest {
     }
 
     @Test
-    void rejectsColumnAndConstraintDriftWithoutRepairingIt() throws Exception {
+    void rejectsColumnDriftWithoutRepairingIt() throws Exception {
         DataSource source = initialized();
         try (var connection = source.getConnection();
                 var statement = connection.createStatement()) {
@@ -374,13 +409,71 @@ class ManagedSchemaTest {
             statement.execute("ALTER TABLE ma_read_lease DROP COLUMN expires_at");
         }
         assertThrows(IllegalStateException.class, () -> ManagedSchema.initialize(source));
-        DataSource missingConstraint = initialized();
-        try (var connection = missingConstraint.getConnection();
+    }
+
+    @Test
+    void acceptsMissingChecksWithoutRecreatingThem() throws Exception {
+        DataSource source = initialized();
+        try (var connection = source.getConnection();
                 var statement = connection.createStatement()) {
             statement.execute("ALTER TABLE ma_operation DROP CONSTRAINT ck_ma_operation_kind");
+            statement.execute("ALTER TABLE ma_session DROP CONSTRAINT ck_ma_session_resource_gc");
+            ManagedSchema.validate(source);
+            ManagedSchema.initialize(source);
+            try (var result = statement.executeQuery(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS"
+                            + " WHERE LOWER(CONSTRAINT_NAME) IN ('ck_ma_operation_kind', 'ck_ma_session_resource_gc')")) {
+                assertTrue(result.next());
+                assertEquals(0, result.getInt(1));
+            }
+            List<String[]> remainingChecks = new ArrayList<>();
+            try (var result = statement.executeQuery(
+                    "SELECT TABLE_NAME, CONSTRAINT_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS"
+                            + " WHERE CONSTRAINT_TYPE = 'CHECK'"
+                            + " AND LOWER(CONSTRAINT_NAME) LIKE 'ck_ma_%'")) {
+                while (result.next()) {
+                    remainingChecks.add(new String[] {result.getString(1), result.getString(2)});
+                }
+            }
+            assertFalse(remainingChecks.isEmpty());
+            for (String[] check : remainingChecks) {
+                statement.execute("ALTER TABLE " + check[0] + " DROP CONSTRAINT " + check[1]);
+            }
+            ManagedSchema.validate(source);
+            ManagedSchema.initialize(source);
+            try (var result = statement.executeQuery(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS"
+                            + " WHERE CONSTRAINT_TYPE = 'CHECK'"
+                            + " AND LOWER(CONSTRAINT_NAME) LIKE 'ck_ma_%'")) {
+                assertTrue(result.next());
+                assertEquals(0, result.getInt(1));
+            }
         }
-        assertThrows(
-                IllegalStateException.class, () -> ManagedSchema.initialize(missingConstraint));
+    }
+
+    @Test
+    void keepsSessionIdentityLookupIndexBesideTheOwnerPlacementIndex() throws Exception {
+        DataSource source = initialized();
+        Map<String, Map<Integer, String>> indexes = new HashMap<>();
+        try (var connection = source.getConnection();
+                var rows = connection.getMetaData()
+                        .getIndexInfo(null, null, "ma_session", false, true)) {
+            while (rows.next()) {
+                String column = rows.getString("COLUMN_NAME");
+                if (column != null) {
+                    indexes.computeIfAbsent(rows.getString("INDEX_NAME"), ignored -> new TreeMap<>())
+                            .put(rows.getInt("ORDINAL_POSITION"), column);
+                }
+            }
+        }
+        // Holder placement checks and unambiguous-id counts look a Session up by
+        // session_id alone; the owner index leads with the Harness instance, so
+        // dropping this one silently restores a per-holder range scan.
+        assertEquals(List.of("session_id"),
+                List.copyOf(indexes.get("idx_ma_session_session_id").values()));
+        assertEquals(List.of("harness_instance_id", "harness_owner_boot_id",
+                        "harness_placement_state", "tenant_id", "session_id"),
+                List.copyOf(indexes.get("idx_ma_harness_owner").values()));
     }
 
     @Test
@@ -389,9 +482,7 @@ class ManagedSchemaTest {
                 Set.of(
                         "idx_ma_runtime_storage_alias_state",
                         "idx_ma_session_storage_scope",
-                        "idx_ma_head_workspace",
-                        "idx_ma_work_evidence",
-                        "idx_ma_storage_owner_binding")) {
+                        "idx_ma_head_workspace")) {
             DataSource source = initialized();
             try (var connection = source.getConnection();
                     var statement = connection.createStatement()) {
@@ -406,14 +497,6 @@ class ManagedSchemaTest {
                     "ALTER TABLE ma_runtime_binding ALTER COLUMN storage_id SET NOT NULL");
         }
         assertThrows(IllegalStateException.class, () -> ManagedSchema.initialize(source));
-        DataSource missingCompletionCheck = initialized();
-        try (var connection = missingCompletionCheck.getConnection();
-                var statement = connection.createStatement()) {
-            statement.execute("ALTER TABLE ma_session DROP CONSTRAINT ck_ma_session_resource_gc");
-        }
-        assertThrows(
-                IllegalStateException.class,
-                () -> ManagedSchema.initialize(missingCompletionCheck));
     }
 
     @Test

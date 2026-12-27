@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { LiveLogger } from '../logger.js';
 import { QwenCodeAdaptor } from './qwen-code-adaptor.js';
 import type {
   DaemonClientLike,
@@ -1220,6 +1221,70 @@ describe('QwenCodeAdaptor.events', () => {
       { type: 'turn_error', jobRef: 'p1', error: 'cancelled' },
     ]);
     expect(adaptor.isBusy(handle)).toBe(false);
+  });
+
+  const question = envelope('permission_request', {
+    requestId: 'question',
+    toolCall: { _meta: { qwenInteractionKind: 'user_question' } },
+    options: [{ optionId: 'proceed_once', name: 'Submit', kind: 'allow_once' }],
+  });
+
+  it('cancels user questions before spoken approvals or standing rules can apply', async () => {
+    const client = makeClient({
+      subscribeEvents: () =>
+        envelopeStream([question, permissionRequestEnvelope()]),
+    });
+    const adaptor = makeAdaptor(client);
+
+    const handle = await adaptor.createSession();
+    expect(await collect(adaptor, handle)).toMatchObject([
+      { type: 'permission_request', requestId: 'req-1' },
+    ]);
+    expect(client.respondToSessionPermission).toHaveBeenCalledExactlyOnceWith(
+      SESSION_ID,
+      'question',
+      { outcome: { outcome: 'cancelled' } },
+      ISSUED_CLIENT_ID,
+    );
+  });
+
+  it('keeps streaming after a failed question cancellation', async () => {
+    const logger = new LiveLogger();
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const client = makeClient({
+      subscribeEvents: () =>
+        envelopeStream([
+          question,
+          envelope('permission_resolved', { requestId: 'question' }),
+          permissionRequestEnvelope(),
+          envelope('turn_complete', { stopReason: 'end_turn' }),
+        ]),
+      respondToSessionPermission: vi.fn().mockRejectedValue(new Error('503')),
+    });
+    const adaptor = makeAdaptor(client, { logger });
+    const handle = await adaptor.createSession();
+
+    expect(await collect(adaptor, handle)).toMatchObject([
+      { type: 'permission_resolved', requestId: 'question', byUs: false },
+      { type: 'permission_request', requestId: 'req-1' },
+      { type: 'turn_complete' },
+    ]);
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it('leaves questions in adopted sessions and other clients’ turns to their owners', async () => {
+    const client = makeClient();
+    const adaptor = makeAdaptor(client);
+    vi.mocked(client.subscribeEvents)
+      .mockReturnValueOnce(envelopeStream([question]))
+      .mockReturnValueOnce(
+        envelopeStream([{ ...question, originatorClientId: 'web-shell' }]),
+      );
+
+    expect(await collect(adaptor, handleFor('adopted'))).toEqual([]);
+    const handle = await adaptor.createSession();
+    expect(await collect(adaptor, handle)).toEqual([]);
+    expect(client.respondToSessionPermission).not.toHaveBeenCalled();
   });
 
   it('normalizes permission_request with a descriptive title and classified options', async () => {

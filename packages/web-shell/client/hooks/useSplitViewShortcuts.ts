@@ -6,12 +6,11 @@
 
 import { useEffect } from 'react';
 import { useWebShellPortalRoot } from '../portalRoot';
-import { getShadowAwareActiveElement, isEditableTarget } from '../utils/dom';
-
-const OPEN_MODAL_SURFACE_SELECTOR =
-  '[data-slot="dialog-content"][data-state="open"], ' +
-  '[data-slot="alert-dialog-content"][data-state="open"], ' +
-  '[data-slot="drawer-content"][data-state="open"]';
+import {
+  getShadowAwareActiveElement,
+  hasOpenModalSurface,
+  isEditableTarget,
+} from '../utils/dom';
 
 const BLOCKED_KEYBOARD_SCOPE_SELECTOR =
   '[data-web-terminal], ' +
@@ -28,13 +27,6 @@ function isBlockedElement(node: EventTarget | Element | null): boolean {
   return (
     node instanceof Element &&
     node.closest(BLOCKED_KEYBOARD_SCOPE_SELECTOR) !== null
-  );
-}
-
-function hasOpenModalSurface(portalRoot: HTMLElement | null): boolean {
-  return (
-    document.querySelector(OPEN_MODAL_SURFACE_SELECTOR) !== null ||
-    (portalRoot?.querySelector(OPEN_MODAL_SURFACE_SELECTOR) ?? null) !== null
   );
 }
 

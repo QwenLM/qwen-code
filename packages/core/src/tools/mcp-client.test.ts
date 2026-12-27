@@ -68,6 +68,7 @@ import {
   probeMcpServerForOAuth,
   removeMCPServerStatus,
   removeMCPStatusChangeListener,
+  setMCPServerExpandedSecrets,
   updateMCPServerStatus,
 } from './mcp-client.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
@@ -537,7 +538,12 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       vi.mocked(MCPOAuthTokenStorage).mockReset();
     });
 
-    const creds = () => ({ clientId: 'client-id' });
+    // Stored credentials now carry the endpoint they were issued for; the
+    // default matches this suite's SSE server, and HTTP cases override it.
+    const creds = (mcpServerUrl = 'http://test-server/sse') => ({
+      clientId: 'client-id',
+      mcpServerUrl,
+    });
     const SSE_EXPIRED =
       "Stored OAuth tokens for SSE server 'sse-server' are expired or could not be refreshed. " +
       getMcpOAuthDialogInstruction('re-authenticate', 'sse-server');
@@ -563,8 +569,9 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         false,
         workspace(),
       );
-    const connectHttp = (config = { httpUrl: 'http://test-server/mcp' }) =>
-      connectToMcpServer('http-server', config, false, workspace());
+    const connectHttp = (
+      config: MCPServerConfig = { httpUrl: 'http://test-server/mcp' },
+    ) => connectToMcpServer('http-server', config, false, workspace());
 
     /** Connects the SSE server through a 401 with these token-store mocks. */
     function sse401(getCredentials: Mock, provider?: Obj) {
@@ -584,7 +591,9 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
           .mockRejectedValueOnce(connectError)
           .mockResolvedValueOnce(undefined),
       );
-      const getCredentials = mockTokenStorage(sequence(null, creds()));
+      const getCredentials = mockTokenStorage(
+        sequence(null, creds('http://test-server/mcp')),
+      );
       const { authenticate, getValidToken } = mockOAuthProvider({
         authenticate: vi.fn().mockResolvedValue(undefined),
         getValidToken: vi.fn().mockResolvedValue('access-token'),
@@ -711,18 +720,30 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         );
       stubGlobalFetch(401);
 
-      await expect(connectHttp()).resolves.toBeDefined();
+      await expect(
+        connectHttp({
+          httpUrl: 'http://test-server/mcp',
+          headers: { Authorization: 'Bearer revoked-static', 'X-Tenant': 't' },
+        }),
+      ).resolves.toBeDefined();
 
       expect(discoverOAuthConfig).toHaveBeenCalledWith('http://test-server');
       expectAuthenticated(authenticate);
-      expect(getValidToken).toHaveBeenCalledWith('http-server', creds());
+      expect(getValidToken).toHaveBeenCalledWith('http-server', {
+        clientId: 'client-id',
+      });
       expect(connect).toHaveBeenCalledTimes(2);
       const oauthTransport = connect.mock.calls[1][0] as {
         _requestInit?: { headers?: Record<string, string> };
+        _authProvider?: { token: () => Promise<string | undefined> };
       };
-      expect(oauthTransport._requestInit?.headers).toMatchObject({
-        Authorization: 'Bearer access-token',
-      });
+      expect(
+        oauthTransport._requestInit?.headers?.['Authorization'],
+      ).toBeUndefined();
+      expect(oauthTransport._requestInit?.headers?.['X-Tenant']).toBe('t');
+      await expect(oauthTransport._authProvider?.token()).resolves.toBe(
+        'access-token',
+      );
     });
 
     it('falls back to base-url OAuth discovery when www-authenticate lacks resource metadata', async () => {
@@ -1031,8 +1052,16 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
       expect(getMCPServerStatus(serverName)).toBe(MCPServerStatus.CONNECTED);
-      mockedClient.onerror?.(new Error('ECONNRESET'));
+      const expandedSecret = 'standalone-expanded-secret';
+      setMCPServerExpandedSecrets(serverName, [expandedSecret]);
+      mockedClient.onerror?.(new Error(`ECONNRESET argv=${expandedSecret}`));
       expect(getMCPServerStatus(serverName)).toBe(MCPServerStatus.DISCONNECTED);
+      const errorLogs = mockDebugLogger.error.mock.calls
+        .map((args) => args.map(String).join(' '))
+        .join('\n');
+      expect(errorLogs).not.toContain(expandedSecret);
+      expect(errorLogs).toContain('[redacted]');
+      expect(getMCPServerLastError(serverName)).not.toContain(expandedSecret);
       removeMCPServerStatus(serverName);
     });
 
@@ -3264,7 +3293,10 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
 
       it('warns when stored OAuth credentials cannot produce a token', async () => {
         const getCredentials = mockTokenStorage(
-          vi.fn().mockResolvedValue({ clientId: 'client-id' }),
+          vi.fn().mockResolvedValue({
+            clientId: 'client-id',
+            mcpServerUrl: 'http://test-server',
+          }),
         );
         const { getValidToken } = mockOAuthProvider({
           getValidToken: vi.fn().mockResolvedValue(null),
@@ -3425,21 +3457,27 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       // but `McpClient.connect()`'s catch block could still fire afterwards
       // and call `updateStatus(DISCONNECTED)`. The `isDisconnecting` guard
       // inside `McpClient.updateStatus` must prevent that resurrection.
-      closableClient(
-        { close: vi.fn() },
-        { connect: vi.fn().mockRejectedValue(new Error('connect failed')) },
+      let failConnect: (error: Error) => void = () => {};
+      const connect = vi.fn(
+        () =>
+          new Promise<void>((_, reject) => {
+            failConnect = reject;
+          }),
       );
+      closableClient({ close: vi.fn() }, { connect });
       const client = newClient('racy-server');
 
       // Kick off connect() but don't await it; it will reject and run its
       // catch block which calls updateStatus(DISCONNECTED).
       const connectPromise = client.connect();
+      await vi.waitFor(() => expect(connect).toHaveBeenCalled());
 
       // Simulate the disable path running before connect's catch fires.
       await client.disconnect();
       removeMCPServerStatus('racy-server');
 
       // Now let the rejected connect propagate.
+      failConnect(new Error('connect failed'));
       await expect(connectPromise).rejects.toThrow('connect failed');
 
       // The entry must remain absent — no resurrection.
@@ -3451,6 +3489,20 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       // `removeMCPServerStatus` already dropped (persisting until process
       // exit and misattributing to a later re-added incarnation).
       expect(getMCPServerLastError('racy-server')).toBeUndefined();
+    });
+
+    it('does not start a transport that was created after the client was closed', async () => {
+      const transport = { close: vi.fn() };
+      const connect = vi.fn();
+      closableClient(transport, { connect });
+      const client = newClient('closed-early');
+
+      const connecting = client.connect();
+      await client.disconnect();
+
+      await expect(connecting).rejects.toThrow('Connection closed');
+      expect(connect).not.toHaveBeenCalled();
+      expect(transport.close).toHaveBeenCalled();
     });
 
     it('disconnect() propagates DISCONNECTED to the global registry', async () => {

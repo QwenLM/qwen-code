@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionS
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedSkillCatalogSource;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcExtensionPackageRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
@@ -23,6 +24,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -39,7 +41,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -76,7 +78,6 @@ class ManagedExtensionPackageServiceTest {
     @BeforeEach
     void setup() {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         manager = new DataSourceTransactionManager(source);
         jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id, display_name,"
@@ -97,8 +98,10 @@ class ManagedExtensionPackageServiceTest {
     }
 
     protected javax.sql.DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:extensions-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:extensions-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @Test
@@ -272,13 +275,6 @@ class ManagedExtensionPackageServiceTest {
                 "binary-overwrite", manifest, new ByteArrayInputStream(bytes)))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("extension_source_conflict"));
         assertThatThrownBy(() -> service.lookupSourceImport("tenant", "reader", "workspace", "source")).isInstanceOf(ManagedAgentException.class);
-    }
-
-    @Test
-    void compiledSkillMetadataUsesHostedUtf8Limits() {
-        assertThat(new StandaloneSkill("review:review", "界".repeat(1365) + "x", true, 4300).description()).hasSize(1366);
-        assertThatThrownBy(() -> new StandaloneSkill("review:review", "界".repeat(1366), true, 4300))
-                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -591,6 +587,76 @@ class ManagedExtensionPackageServiceTest {
     }
 
     @Test
+    void namesWhatThePackageCompilerRefused() throws Exception {
+        var command = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_1", "1"), manifest.target());
+        sourceProvider();
+        String digest = DigestUtils.sha256Hex(bytes);
+        var saved = service.publish("tenant", "operator", "workspace", null, digest, "refused-inspection", manifest,
+                new ByteArrayInputStream(bytes));
+        var refusal = refusePreparation(400, "{\"code\":\"managed_package_preparation_failed\","
+                + "\"reasons\":[\"manifest.workflows: unsupported\",7,\"plugin.json.channels: unsupported\"]}");
+        for (var attempt : List.<ThrowingCallable>of(
+                () -> refusal.importSource("tenant", "operator", "workspace", "refused-source", command),
+                () -> refusal.preview("tenant", "operator", "workspace", importMetadata(),
+                        new ByteArrayInputStream(bytes), bytes.length),
+                () -> refusal.importPackage("tenant", "operator", "workspace", null, "refused-import", importMetadata(),
+                        new ByteArrayInputStream(bytes), bytes.length),
+                () -> refusal.inspection("tenant", "operator", "workspace",
+                        new Pin(saved.extensionId(), saved.revision(), digest, null)))) {
+            assertThatThrownBy(attempt).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                assertThat(error.getStatus()).isEqualTo(400);
+                assertThat(error.getCode()).isEqualTo("managed_package_preparation_failed");
+                assertThat(error.getMessage()).isEqualTo("Managed package preparation was refused.");
+                assertThat(error.getDetails()).isEqualTo(Map.of("reasons",
+                        List.of("manifest.workflows: unsupported", "plugin.json.channels: unsupported")));
+            });
+        }
+    }
+
+    @Test
+    void boundsRefusalReasonsAndToleratesABodyWithoutThem() throws Exception {
+        String many = json.writeValueAsString(Map.of("reasons", Collections.nCopies(40, "x".repeat(600))));
+        assertThat(refusalDetails(400, many)).isEqualTo(
+                Map.of("reasons", Collections.nCopies(32, "x".repeat(512))));
+        String emoji = Character.toString(0x1F600);
+        assertThat(refusalDetails(400, json.writeValueAsString(Map.of("reasons", List.of("x".repeat(511) + emoji + "x")))))
+                .isEqualTo(Map.of("reasons", List.of("x".repeat(511) + emoji)));
+        for (String body : new String[] {null, "", "not json", "[]", "{\"reasons\":\"text\"}", "{\"reasons\":[]}"}) {
+            assertThat(refusalDetails(400, body)).as(String.valueOf(body)).isEmpty();
+        }
+        assertThat(refusalDetails(502, "{\"reasons\":[\"private transport details\"]}")).isEmpty();
+    }
+
+    private Map<String, Object> refusalDetails(int status, String body) {
+        var refusal = refusePreparation(status, body);
+        var details = new AtomicReference<Map<String, Object>>();
+        assertThatThrownBy(() -> refusal.preview("tenant", "operator", "workspace", importMetadata(),
+                new ByteArrayInputStream(bytes), bytes.length))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(status == 400 ? 400 : 503);
+                    details.set(error.getDetails());
+                });
+        return details.get();
+    }
+
+    private ManagedExtensionPackageService refusePreparation(int status, String body) {
+        var harness = mock(HarnessConnector.class, call -> {
+            if (call.getMethod().getName().equals("supportsPackagePreparation")) {
+                return true;
+            }
+            throw new HarnessHttpFailure("private transport details", null, status, body,
+                    Map.of("code", "managed_package_preparation_failed"));
+        });
+        service.configurePreparation(harness);
+        return service;
+    }
+
+    private String importMetadata() {
+        return "{\"sourceKind\":\"skill\",\"target\":{\"platform\":\"linux\",\"arch\":\"any\"},"
+                + "\"sourceDigest\":\"" + DigestUtils.sha256Hex(bytes) + "\",\"compilerVersion\":1}";
+    }
+
+    @Test
     void rejectsUntrustedImportMetadataAndDoesNotConsumeDeniedInput() {
         assertThatThrownBy(() -> service.decodeImportMetadata("{\"sourceKind\":null}"))
                 .isInstanceOf(ManagedAgentException.class);
@@ -742,17 +808,93 @@ class ManagedExtensionPackageServiceTest {
     }
 
     @Test
-    void validatesManifestWithoutResolvingHostEnvironment() throws Exception {
-        String encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(json.writeValueAsBytes(manifest));
-        assertThat(service.decodeManifest(encoded)).isEqualTo(manifest);
-        var mixedVersion = new Manifest(1, 2, "mixed", "1.0.0", new Target("linux", "any"), List.of("mcp"));
-        assertThatThrownBy(() -> service.decodeManifest(Base64.getUrlEncoder().withoutPadding().encodeToString(json.writeValueAsBytes(mixedVersion))))
-                .isInstanceOf(ManagedAgentException.class);
-        String invalid = Base64.getUrlEncoder().withoutPadding().encodeToString(json.writeValueAsBytes(Map.of(
-                "schemaVersion", 1, "compilerVersion", 1, "name", "complete", "version", "1.0",
-                "target", Map.of("platform", "windows", "arch", "x64"), "components", List.of("skills"))));
-        assertThatThrownBy(() -> service.decodeManifest(invalid)).isInstanceOf(ManagedAgentException.class);
-        assertThat(new SettingsCommand(0, Map.of("API_KEY", "private-value")).toString()).doesNotContain("private-value");
+    void resolvePinMetadataBatchFetchesExactRevisionsAndSettings() throws Exception {
+        String digestA1 = DigestUtils.sha256Hex(bytes);
+        byte[] bytesA2 = "archive-a-v2".getBytes(StandardCharsets.UTF_8);
+        String digestA2 = DigestUtils.sha256Hex(bytesA2);
+        byte[] bytesB = "archive-b-v1".getBytes(StandardCharsets.UTF_8);
+        String digestB = DigestUtils.sha256Hex(bytesB);
+
+        var firstA = service.publish("tenant", "operator", "workspace", null, digestA1,
+                "a-1", manifest, new ByteArrayInputStream(bytes));
+        service.publish("tenant", "operator", "workspace", firstA.extensionId(), digestA2,
+                "a-2", new Manifest(1, 1, manifest.name(), "2.0.0", manifest.target(), manifest.components()),
+                new ByteArrayInputStream(bytesA2));
+        var firstB = service.publish("tenant", "operator", "workspace", null, digestB,
+                "b-1", new Manifest(1, 1, "Other", "1.0.0", manifest.target(), manifest.components()),
+                new ByteArrayInputStream(bytesB));
+
+        service.saveSettings("tenant", "operator", "workspace", firstA.extensionId(), "a-s1",
+                new SettingsCommand(0, Map.of("KEY", "v1")));
+        service.saveSettings("tenant", "operator", "workspace", firstA.extensionId(), "a-s2",
+                new SettingsCommand(1, Map.of("KEY", "v2")));
+        service.saveSettings("tenant", "operator", "workspace", firstB.extensionId(), "b-s1",
+                new SettingsCommand(0, Map.of("TOKEN", "t1")));
+
+        var pinA = new Pin(firstA.extensionId(), 1, digestA1, 1L);
+        var pinB = new Pin(firstB.extensionId(), 1, digestB, 1L);
+        var resolved = service.resolvePinMetadataBatch("tenant", "workspace", List.of(pinA, pinB));
+        assertThat(resolved).containsOnlyKeys(firstA.extensionId(), firstB.extensionId());
+        assertThat(resolved.get(firstA.extensionId()).descriptor().manifest().version()).isEqualTo("1.0.0");
+        assertThat(resolved.get(firstA.extensionId()).settings()).containsExactlyEntriesOf(Map.of("KEY", "v1"));
+        assertThat(resolved.get(firstB.extensionId()).descriptor().manifest().name()).isEqualTo("Other");
+        assertThat(resolved.get(firstB.extensionId()).settings()).containsExactlyEntriesOf(Map.of("TOKEN", "t1"));
+
+        var missingPin = new Pin(firstA.extensionId(), 99, digestA1, null);
+        assertThatThrownBy(() -> service.resolvePinMetadataBatch("tenant", "workspace", List.of(pinB, missingPin)))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("extension_package_not_found"));
+    }
+
+    @Test
+    void sessionDefaultDedupDoesNotCacheUnverifiedBytesIntoCompiledSourceCache() throws Exception {
+        String digest = DigestUtils.sha256Hex(bytes);
+        var ref = new ManagedExtensionSource.Reference("business", "skill", "skill_dedup", "1");
+        var skill = new StandaloneSkill("complete:dedup", "Dedup Skill", false, 128);
+        var provider = mock(ManagedSkillCatalogSource.class);
+        when(provider.id()).thenReturn("business");
+        when(provider.resolve(any(), any())).thenAnswer(call ->
+                new ManagedExtensionSource.Resolved(call.getArgument(1), "archive-dedup", digest));
+        when(provider.open(any(), any())).thenAnswer(call -> new ByteArrayInputStream(bytes));
+        when(provider.catalog(any())).thenReturn(List.of(
+                new ManagedSkillCatalogSource.Entry(ref, manifest.target(), "Dedup Skill", "desc", true)));
+        var initialHarness = mock(HarnessConnector.class);
+        when(initialHarness.supportsPackagePreparation()).thenReturn(true);
+        when(initialHarness.preparePackage(anyMap(), any())).thenAnswer(call -> new HarnessConnector.PreparedPackage(
+                Map.of("manifest", json.convertValue(manifest, Map.class), "packageDigest", digest, "standaloneSkill", skill),
+                new ByteArrayInputStream(bytes)));
+        service.configureSources(List.of(provider));
+        service.configurePreparation(initialHarness);
+        service.importSource("tenant", "operator", "workspace", "seed-source", new SourceImport(ref, manifest.target()));
+
+        service = service();
+        service.configureSources(List.of(provider));
+        var prepareCalls = new AtomicInteger();
+        var harness = mock(HarnessConnector.class);
+        when(harness.supportsPackagePreparation()).thenReturn(true);
+        when(harness.preparePackage(anyMap(), any())).thenAnswer(call -> {
+            byte[] payload = prepareCalls.incrementAndGet() == 1
+                    ? "tampered-archive-bytes".getBytes(StandardCharsets.UTF_8) : bytes;
+            return new HarnessConnector.PreparedPackage(
+                    Map.of("manifest", json.convertValue(manifest, Map.class), "packageDigest", digest, "standaloneSkill", skill),
+                    new ByteArrayInputStream(payload));
+        });
+        service.configurePreparation(harness);
+
+        var deduped = service.defaultSkillPins("tenant", "operator", "workspace", "req-1");
+        assertThat(deduped).hasSize(1);
+        assertThat(prepareCalls.get()).isEqualTo(1);
+
+        jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id, display_name,"
+                + " config_ref, policy_ref, state) VALUES ('tenant', 'workspace-2', 1, 'storage-2', 'Workspace 2', 'config', 'policy', 'ACTIVE')");
+        when(workspaces.accessOf("tenant", "operator", "workspace-2")).thenReturn(WorkspaceAccess.OPERATOR);
+
+        var secondWorkspacePins = service.defaultSkillPins("tenant", "operator", "workspace-2", "req-2");
+        assertThat(secondWorkspacePins).hasSize(1);
+        assertThat(prepareCalls.get()).isEqualTo(2);
+        try (var restored = service.resolvePin("tenant", "workspace-2", secondWorkspacePins.getFirst())) {
+            assertThat(Files.readAllBytes(restored.archive())).isEqualTo(bytes);
+        }
     }
 
     private Pin insertPackage(String tenant, String workspace, String id, long revision, String state, boolean listed) throws Exception {

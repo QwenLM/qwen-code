@@ -6,27 +6,37 @@
  */
 
 import { memo, useCallback, type ReactNode } from 'react';
-import { Box } from 'ink';
+import { Box, Text } from 'ink';
 import { useConversationContent } from '../hooks/useConversationContent.js';
+import { theme } from '../semantic-colors.js';
+import { useI18nService } from '../i18n/index.js';
 import { AppHeader } from './AppHeader.js';
 import { McpAuthHeaderNotice } from './McpAuthHeaderNotice.js';
 import { useAppContext } from '../contexts/AppContext.js';
 import { ScrollableList } from './shared/ScrollableList.js';
 import { SCROLL_TO_ITEM_END } from './shared/VirtualizedList.js';
 import { AgentTranscriptView } from './AgentTranscriptView.js';
-import { FoldStateProvider } from '../contexts/FoldStateContext.js';
+import { FoldLevelOverride } from '../contexts/FoldStateContext.js';
 import { FoldLevel } from '../constants/messageLayout.js';
+import { Command } from '../key/keyBindings.js';
+import { formatCommand } from '../key/keybindingUtils.js';
+import { TRANSCRIPT_SHOW_ALL_SHORTCUT } from '../constants.js';
 
 const MemoizedAppHeader = memo(AppHeader);
+const transcriptToggleKey = formatCommand(Command.SHOW_MORE_LINES);
 
 const MainContentComponent = () => {
   const { version } = useAppContext();
+  const i18n = useI18nService();
   const content = useConversationContent();
   const {
     uiState,
     mainAreaWidth,
     staticAreaMaxItemHeight,
     isDetailedTranscript,
+    transcriptHiddenCount,
+    transcriptTotalCount,
+    preCompressionHiddenCount,
     isAlternateBufferOrTerminalBuffer,
     useTerminalBuffer,
     isAlternateBuffer,
@@ -64,14 +74,13 @@ const MainContentComponent = () => {
       pendingItems,
     ],
   );
-  const renderForConversationScreen = (node: ReactNode) =>
-    isDetailedTranscript ? (
-      <FoldStateProvider initialFoldLevel={FoldLevel.FullyExpanded}>
-        {node}
-      </FoldStateProvider>
-    ) : (
-      node
-    );
+  const renderForConversationScreen = (node: ReactNode) => (
+    <FoldLevelOverride
+      level={isDetailedTranscript ? FoldLevel.FullyExpanded : undefined}
+    >
+      {node}
+    </FoldLevelOverride>
+  );
   if (shouldRenderAgentTranscript && viewedAgentTask) {
     return renderForConversationScreen(
       <AgentTranscriptView
@@ -109,8 +118,10 @@ const MainContentComponent = () => {
         keyExtractor={keyExtractor}
         initialScrollIndex={SCROLL_TO_ITEM_END}
         initialScrollOffsetInIndex={SCROLL_TO_ITEM_END}
-        renderStatic={useTerminalBuffer}
-        isStaticItem={useTerminalBuffer ? isStaticItem : undefined}
+        renderStatic={useTerminalBuffer && !isAlternateBuffer}
+        isStaticItem={
+          useTerminalBuffer && !isAlternateBuffer ? isStaticItem : undefined
+        }
         overflowToBackbuffer={useTerminalBuffer && !isAlternateBuffer}
         scrollbar={isAlternateBuffer}
       />,
@@ -121,6 +132,31 @@ const MainContentComponent = () => {
       <Box flexDirection="column" key={uiState.conversationKey}>
         <MemoizedAppHeader key="app-header" version={version} />
         <McpAuthHeaderNotice message={uiState.mcpAuthNotice} />
+        {!isDetailedTranscript && preCompressionHiddenCount > 0 && (
+          <Box paddingX={1} marginBottom={1}>
+            <Text color={theme.text.secondary} dimColor>
+              {i18n.get('status.transcript.preCompressionHidden', {
+                count: preCompressionHiddenCount,
+                shortcut: transcriptToggleKey,
+              })}
+            </Text>
+          </Box>
+        )}
+        {transcriptHiddenCount > 0 && (
+          <Box
+            paddingX={1}
+            marginTop={uiState.mcpAuthNotice ? 1 : 0}
+            marginBottom={1}
+          >
+            <Text color={theme.text.secondary} dimColor>
+              {i18n.get('status.transcript.truncated', {
+                visible: transcriptTotalCount - transcriptHiddenCount,
+                total: transcriptTotalCount,
+                shortcut: TRANSCRIPT_SHOW_ALL_SHORTCUT,
+              })}
+            </Text>
+          </Box>
+        )}
         {staticHistoryItems}
         {lastResponseHistoryItems}
       </Box>

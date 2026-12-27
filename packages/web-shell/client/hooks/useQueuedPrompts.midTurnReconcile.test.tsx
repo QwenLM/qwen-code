@@ -351,9 +351,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         new Error('network failed'),
       );
       await harness.render({ streamingState: 'idle' });
-      expect(harness.editor.setText).toHaveBeenCalledWith(
-        'retry this\nsummarize the log',
-      );
+      expect(harness.editor.setText).toHaveBeenCalledWith('retry this\n', {
+        prepend: true,
+      });
       expect(harness.editor.restoreImages).toHaveBeenCalledWith([image]);
       expect(harness.reportError).toHaveBeenCalled();
     } finally {
@@ -1522,9 +1522,12 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     }
   });
 
-  it('asks the daemon once while a send-now request is out', async () => {
+  it('asks the daemon once per session while a send-now request is out', async () => {
     sdkMock.actions.getMidTurnMessages.mockResolvedValue({
-      messages: [{ messageId: 'm-urgent', text: 'urgent' }],
+      messages: [
+        { messageId: 'm-urgent', text: 'urgent' },
+        { messageId: 'm-other', text: 'other' },
+      ],
       settledMessageIds: [],
       promotedMessageIds: [],
     });
@@ -1542,6 +1545,8 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         first = harness.result().sendQueuedPromptNow(row.id);
       });
       await act(async () => harness.result().sendQueuedPromptNow(row.id));
+      const other = harness.result().queuedPrompts[1]!;
+      await act(async () => harness.result().sendQueuedPromptNow(other.id));
       expect(sdkMock.actions.sendMidTurnMessagesNow).toHaveBeenCalledTimes(1);
 
       answer.resolve({ requested: true });
@@ -1625,11 +1630,15 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       await act(async () => {
         harness.result().enqueuePrompt('note');
       });
-      expect(harness.result().queuedPrompts).toEqual([]);
+      expect(harness.result().queuedPrompts).toEqual([
+        expect.objectContaining({ text: 'note', midTurnState: 'queued' }),
+      ]);
 
       await harness.render({ streamingState: 'idle' });
       expect(sdkMock.actions.submitPrompt).not.toHaveBeenCalled();
-      expect(harness.result().queuedPrompts).toEqual([]);
+      expect(harness.result().queuedPrompts).toEqual([
+        expect.objectContaining({ text: 'note', midTurnState: 'queued' }),
+      ]);
     } finally {
       await harness.dispose();
     }
@@ -6692,7 +6701,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     }
   });
 
-  it('does not create local state while daemon admission is pending', async () => {
+  it('shows optimistic submitting row while daemon admission is pending and deduplicates after reconnect', async () => {
     const harness = createHarness();
     try {
       await harness.render({ streamingState: 'responding' });
@@ -6702,9 +6711,15 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       await act(async () => {
         harness.result().enqueuePrompt('note');
       });
-      expect(harness.result().queuedPrompts).toEqual([]);
       const messageId =
         sdkMock.actions.enqueueMidTurnMessage.mock.calls[0]?.[1]?.messageId;
+      expect(harness.result().queuedPrompts).toEqual([
+        expect.objectContaining({
+          text: 'note',
+          midTurnState: 'submitting',
+          midTurnMessageId: messageId,
+        }),
+      ]);
 
       sdkMock.actions.getMidTurnMessages.mockResolvedValue({
         messages: [
@@ -6718,7 +6733,13 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       });
       await harness.render({ streamingState: 'responding', connected: false });
       await harness.render({ streamingState: 'responding', connected: true });
-      expect(harness.result().queuedPrompts).toHaveLength(1);
+      expect(harness.result().queuedPrompts).toEqual([
+        expect.objectContaining({
+          text: 'note',
+          midTurnState: 'queued',
+          midTurnMessageId: messageId,
+        }),
+      ]);
     } finally {
       await harness.dispose();
     }
@@ -8524,6 +8545,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     const harness = createHarness();
     try {
       await harness.render({ streamingState: 'responding' });
+      harness.editor.getText.mockReturnValue('keep this');
       await act(async () => {
         harness
           .result()
@@ -8534,7 +8556,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       });
 
       expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
-      expect(harness.editor.setText).toHaveBeenCalledWith('keep this');
+      expect(harness.editor.setText).not.toHaveBeenCalled();
       expect(harness.editor.restoreImages).toHaveBeenCalledWith([
         { data: 'aW1n', media_type: 'image/png' },
       ]);
@@ -8751,7 +8773,12 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
           await Promise.resolve();
         });
       }
-      expect(harness.result().queuedPrompts).toEqual([]);
+      expect(harness.result().queuedPrompts).toEqual([
+        expect.objectContaining({
+          midTurnMessageId: messageId,
+          midTurnState: 'queued',
+        }),
+      ]);
 
       await act(async () => {
         sdkMock.publishPendingEvents([
@@ -8767,6 +8794,8 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
           },
         ]);
       });
+
+      expect(harness.result().queuedPrompts).toEqual([]);
 
       expect(harness.store.appendLocalUserMessage).toHaveBeenCalledWith(
         '',

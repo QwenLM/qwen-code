@@ -67,11 +67,97 @@ describe('frozen table shadow direction', () => {
   });
 });
 
+describe('scroll-edge shadow contracts', () => {
+  it('declares the fullscreen square-corner reset after the RTL radius rules', () => {
+    // Both selectors are (0,2,0) in RTL fullscreen, so only source order can
+    // settle the tie; an earlier reset leaves an 11px notch on a square scroller.
+    const indexOfSelector = (selector: string): number => {
+      let found = -1;
+      let index = 0;
+      css.walkRules((rule) => {
+        if (rule.selectors.map(tidy).includes(selector)) found = index;
+        index += 1;
+      });
+      expect(found).toBeGreaterThanOrEqual(0);
+      return found;
+    };
+
+    const fullscreenStart = indexOfSelector(
+      '.fullscreenTable .scrollEdgeStart',
+    );
+    const rtlStart = indexOfSelector(":global([dir='rtl']) .scrollEdgeStart");
+    const rtlEnd = indexOfSelector(":global([dir='rtl']) .scrollEdgeEnd");
+    expect(fullscreenStart).toBeGreaterThan(rtlStart);
+    expect(fullscreenStart).toBeGreaterThan(rtlEnd);
+
+    // Non-fullscreen RTL keeps its rounded bottom corner.
+    expect(
+      declarations(":global([dir='rtl']) .scrollEdgeStart")[
+        'border-bottom-right-radius'
+      ],
+    ).toBe('11px');
+    expect(
+      declarations('.fullscreenTable .scrollEdgeStart')['border-radius'],
+    ).toBe('0');
+  });
+
+  it('never hides a focused search field when the narrow container collapses it', () => {
+    const rules: Array<{ selector: string; display?: string }> = [];
+    css.walkRules((rule) => {
+      const targetsField = rule.selectors.some((s) =>
+        tidy(s).endsWith('.tableSearchField'),
+      );
+      if (!targetsField) return;
+      const displayDecl = rule.nodes.find(
+        (n) => n.type === 'decl' && n.prop === 'display',
+      );
+      if (displayDecl?.type === 'decl') {
+        rules.push({
+          selector: tidy(rule.selector),
+          display: displayDecl.value,
+        });
+      }
+    });
+    const hidingIdx = rules.findIndex((r) => r.display === 'none');
+    expect(hidingIdx).toBeGreaterThanOrEqual(0);
+    // Avoid `:not(:has(...))` while still restoring visibility when focused via
+    // a later, higher-specificity positive `:has(.tableSearchField:focus-within)`.
+    expect(rules[hidingIdx]!.selector).not.toContain(':not(:has(');
+    const restoreIdx = rules.findIndex(
+      (r, index) =>
+        index > hidingIdx &&
+        r.display === 'inline-flex' &&
+        r.selector.includes(':has(.tableSearchField:focus-within)'),
+    );
+    expect(restoreIdx).toBeGreaterThan(hidingIdx);
+  });
+
+  it('lets the clear-all pill shrink so the row summary keeps its width', () => {
+    // The base rule must be shrinkable; the narrow container query later
+    // switches it to an icon-only pill instead of starving the summary.
+    const pill = findRules(css, '.activeFiltersClearButton')[0];
+    expect(pill.get('flex-shrink')).toBe('1');
+    expect(pill.get('min-width')).toBe('0');
+    expect(
+      findRules(css, '.activeFiltersClearLabel')[0].get('text-overflow'),
+    ).toBe('ellipsis');
+    // `.summary` first appears in a shared `.summary, .selection` rule, so pick
+    // the standalone rule that actually carries the flex contract.
+    const summary = findRules(css, '.summary').find((m) =>
+      m.has('flex-shrink'),
+    )!;
+    expect(summary.get('flex-shrink')).toBe('0');
+  });
+});
+
 describe('EnhancedMarkdownTable CSS contracts', () => {
   it('uses a 12px shell radius with matching 11px inner chrome corners and theme variables', () => {
     const shellRules = findRules(css, '.tableShell');
-    expect(shellRules).toHaveLength(1);
-    const shell = shellRules[0]!;
+    expect(shellRules).toHaveLength(2);
+    const shell = shellRules.find((decls) =>
+      decls.has('--table-row-hover-bg'),
+    )!;
+    expect(shell).toBeDefined();
     expect(shell.get('border-radius')).toBe('12px');
     expect(shell.get('--table-row-hover-bg')).toContain('color-mix');
     expect(shell.get('--table-selected-border')).toBe(
@@ -79,15 +165,34 @@ describe('EnhancedMarkdownTable CSS contracts', () => {
     );
     expect(shell.get('--table-detail-bg')).toContain('color-mix');
 
+    // The rotated stage's portal root is a sibling of the shell, so it must
+    // declare the toolbar token itself or every var() read falls back.
+    const expectedToolbarHeight = 'calc(38px * var(--web-shell-font-scale, 1))';
+    const tokenScopes = shellRules.filter(
+      (decls) => decls.get('--toolbar-height') === expectedToolbarHeight,
+    );
+    expect(tokenScopes).toHaveLength(1);
+    expect(
+      findRules(css, '.landscapePortalRoot').some(
+        (decls) => decls.get('--toolbar-height') === expectedToolbarHeight,
+      ),
+    ).toBe(true);
+
     const toolbar = findRules(css, '.toolbar')[0]!;
     expect(toolbar.get('border-radius')).toBe('11px 11px 0 0');
     const scroller = findRules(css, '.scroller')[0]!;
     expect(scroller.get('border-radius')).toBe('0 0 11px 11px');
   });
 
-  it('uses 14px table typography with medium header weight and muted regular toolbar summary', () => {
+  it('uses 14px-based scalable table typography with medium header weight and muted regular toolbar summary', () => {
     const table = findRules(css, '.table')[0]!;
-    expect(table.get('font-size')).toBe('14px');
+    const compactFontSize = table
+      .get('font-size')
+      ?.replace(/\(\s+/g, '(')
+      .replace(/\s+\)/g, ')');
+    expect(compactFontSize).toBe(
+      'var(--web-shell-text-base, calc(14px * var(--web-shell-font-scale, 1)))',
+    );
 
     const headerCells = findRules(css, '.headerCell');
     expect(

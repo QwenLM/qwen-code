@@ -254,6 +254,7 @@ describe('FileChangedWatcher with real files', { timeout: CEILING_MS }, () => {
         [root, explicit],
         registration === 'static' ? [explicit] : [],
       );
+      await delay(500);
       for (const file of [explicit, nested])
         await fs.writeFile(file, 'created');
       await vi.waitFor(() => {

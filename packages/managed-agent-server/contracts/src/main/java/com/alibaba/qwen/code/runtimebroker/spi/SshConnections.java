@@ -1,11 +1,15 @@
 package com.alibaba.qwen.code.runtimebroker.spi;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 
 import java.net.URI;
 import java.util.Map;
 
 public interface SshConnections extends AutoCloseable {
+    default void configureTracer(ManagedTracer tracer) {
+    }
+
     public Map<String, Object> bootstrap(SshRuntimeNode node, Map<String, Object> fields);
 
     public Map<String, Object> upload(SshRuntimeNode node, Map<String, Object> fields);

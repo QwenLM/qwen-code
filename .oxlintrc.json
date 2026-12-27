@@ -134,7 +134,10 @@
       }
     },
     {
-      "files": ["packages/cli/src/**/*.{ts,tsx}"],
+      "files": [
+        "packages/cli/src/**/*.{ts,tsx}",
+        "packages/serve/src/**/*.{ts,tsx}"
+      ],
       "rules": {
         "import/default": "error",
         "import/export": "error",
@@ -263,7 +266,7 @@
         "packages/sdk-java/managed-kubernetes-archive/scripts/**/*.mjs",
         "packages/*/src/export-html/*.mjs",
         "docs/**/*.mjs",
-        "packages/cli/src/serve/cdp-tunnel/acceptance/**/*.mjs",
+        "packages/serve/src/cdp-tunnel/acceptance/**/*.mjs",
         "packages/desktop/.agents/skills/**/scripts/**/*.mjs"
       ],
       "rules": {
@@ -292,7 +295,7 @@
         "packages/chrome-extension/**/*.ts",
         "packages/chrome-extension/**/*.tsx",
         "packages/cli/src/acp-integration/acpAgent.ts",
-        "packages/cli/src/utils/stdioHelpers.ts",
+        "packages/serve/src/support/utils/stdioHelpers.ts",
         "packages/web-templates/src/**/*.{js,jsx,ts,tsx}",
         "packages/web-templates/*.mjs",
         "integration-tests/**/*.{js,ts,tsx}"

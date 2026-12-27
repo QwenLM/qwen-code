@@ -1,0 +1,22 @@
+{
+  "security": {
+    "auth": {
+      "selectedType": "openai"
+    }
+  },
+  "model": {
+    "name": "example-model"
+  },
+  "modelProviders": {
+    "openai": [
+      {
+        "id": "example-model",
+        "envKey": "OPENAI_API_KEY",
+        "baseUrl": "http://model:3190/v1"
+      }
+    ]
+  },
+  "telemetry": {
+    "enabled": false
+  }
+}

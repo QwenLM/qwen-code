@@ -24,7 +24,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { render, screen } from '@testing-library/react';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 const mocks = vi.hoisted(() => {
   const state = {
@@ -94,19 +94,24 @@ vi.mock('@opentui/core', () => ({
 vi.mock('./theme.js', () => ({
   C: new Proxy({}, { get: () => '#ffffff' }),
 }));
-vi.mock('../../config/trustedFolders.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../config/trustedFolders.js')>();
-  return {
-    ...actual,
-    isWorkspaceTrusted: trust.isWorkspaceTrusted,
-    loadTrustedFolders: () => ({ setValue: trust.setValue }),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/trustedFolders.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/trustedFolders.js')
+      >();
+    return {
+      ...actual,
+      isWorkspaceTrusted: trust.isWorkspaceTrusted,
+      loadTrustedFolders: () => ({ setValue: trust.setValue }),
+    };
+  },
+);
 vi.mock('../../utils/processUtils.js', () => ({
   relaunchApp: trust.relaunchApp,
 }));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLineSafe: vi.fn(),
 }));
 vi.mock('node:process', async () => {
@@ -118,7 +123,7 @@ vi.mock('node:process', async () => {
   };
 });
 
-import { TrustLevel } from '../../config/trustedFolders.js';
+import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 import { OpenTuiFolderTrustGate } from './folder-trust-gate.js';
 
 function baseKeyEvent(overrides: Record<string, unknown> = {}) {
@@ -273,7 +278,7 @@ describe('OpenTuiFolderTrustGate (#56 startup gate)', () => {
 
   it('keeps the gate open when persisting the decision fails', async () => {
     const stderr = vi.mocked(
-      await import('../../utils/stdioHelpers.js'),
+      await import('@qwen-code/serve/support/utils/stdioHelpers.js'),
     ).writeStderrLineSafe;
     trust.setValue.mockImplementationOnce(() => {
       throw new Error('locked');

@@ -29,21 +29,53 @@ describe('specialized workflow triggers', () => {
       const workflow = parse(
         readFileSync('.github/workflows/verify-landlock-helper.yml', 'utf8'),
       );
-      expect(workflow.on[event].paths).toEqual(
-        expect.arrayContaining(['package.json', 'pnpm-lock.yaml']),
-      );
+      expect(workflow.on[event].paths).toEqual([
+        '.github/workflows/verify-landlock-helper.yml',
+        'packages/core/vendor/landlock-run/**',
+        'scripts/build_landlock_run.mjs',
+        'scripts/tests/stdio-relay.test.py',
+        'scripts/tests/sandbox-stdio.test.py',
+        'scripts/tests/native-sandbox-cli.mjs',
+        'scripts/tests/managed-private-root-bwrap-linux.test.mjs',
+        'packages/core/src/sandbox/**',
+        'packages/cli/src/commands/sandbox*',
+        'packages/cli/src/config/**',
+        'packages/settings/src/config/**',
+        'packages/serve/src/support/config/sandboxConfig*',
+        'packages/serve/src/support/config/config.ts',
+        'packages/serve/src/support/config/generated-ui-settings.ts',
+        'packages/cli/src/utils/write-with-backup*',
+        'packages/settings/src/utils/write-with-backup*',
+        'packages/cli/src/utils/flush-output*',
+        'integration-tests/fake-openai-server.ts',
+        'packages/core/src/services/shellExecutionService.ts',
+        'packages/core/src/tools/shell.ts',
+        'packages/cli/src/nonInteractive/io/BaseJsonOutputAdapter.ts',
+        'esbuild.config.js',
+        'scripts/copy_bundle_assets.js',
+        'scripts/prepare.js',
+        'package.json',
+        'pnpm-lock.yaml',
+        '!**/*.md',
+        '!packages/**/*.test.*',
+        '!packages/**/*.spec.*',
+        '!packages/**/__tests__/**',
+        '!packages/**/__snapshots__/**',
+      ]);
     },
   );
 
   it.each(['mobile-shell', 'sdk-python', 'verify-landlock-helper'])(
-    'groups %s PR updates together and keeps distinct push commits queued',
+    'groups %s by PR, push commit or individual manual run',
     (file) => {
       const workflow = parse(
         readFileSync(`.github/workflows/${file}.yml`, 'utf8'),
       );
       expect(workflow.concurrency).toEqual({
         group:
-          '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}',
+          file === 'sdk-python'
+            ? '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}'
+            : "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.run_id) || github.sha }}",
         'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
       });
     },
@@ -174,6 +206,26 @@ describe('TUI product evidence', () => {
       ['component', 'render'],
     ],
     [
+      'packages/serve/src/support/utils/terminal-text.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/utils/terminal-text.test.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/export/export-transcript-document.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/export/formatters/markdown.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/export/formatters/html.ts',
+      ['component'],
+    ],
+    [
       'packages/serve/src/support/ui/voice/voice-stream-session.ts',
       ['component', 'recovery'],
     ],
@@ -182,8 +234,17 @@ describe('TUI product evidence', () => {
       ['component', 'recovery'],
     ],
     [
+      'packages/serve/src/support/ui/utils/history-gap-notice.ts',
+      ['component', 'recovery'],
+    ],
+    [
       'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
       ['component'],
+    ],
+    ['packages/settings/src/utils/jsonc-editor.ts', ['component', 'input']],
+    [
+      'packages/settings/src/utils/jsonc-editor.test.ts',
+      ['component', 'input'],
     ],
     ['packages/cli/src/ui/opentui/clipboard.ts', ['component', 'input']],
     [
@@ -203,6 +264,8 @@ describe('TUI product evidence', () => {
       ['component', 'render', 'recovery'],
     ],
     ['packages/core/src/config/config.ts', lanes],
+    ['packages/settings/src/config/settings.ts', lanes],
+    ['packages/serve/src/support/config/config.ts', lanes],
     ['packages/cli/src/llm.tsx', lanes],
     ['packages/cli/src/utils/tui-runtime.ts', lanes],
     ['packages/cli/src/utils/npm-runtime.ts', lanes],
@@ -281,7 +344,6 @@ describe('TUI product evidence', () => {
     ['packages/mobile-shell/build.gradle.kts', []],
     ['packages/sdk-java/client/pom.xml', []],
     ['packages/sdk-python/pyproject.toml', []],
-    ['packages/zed-extension/extension.toml', []],
     ['packages/cua-driver/typescript/src/native-assets.ts', []],
     ['scripts/unrelated-maintenance.js', ['component']],
   ])(
@@ -1188,6 +1250,22 @@ describe('e2e workflow', () => {
     expect(match !== undefined && !match.startsWith('!')).toBe(expected);
   });
 
+  it.each(['e2e-test-linux', 'e2e-test-macos'])(
+    'keeps case timings on ordinary failures without gating %s',
+    (job) => {
+      const { steps } = yml.jobs[job];
+      const run = steps.find((step) => step.name === 'Run E2E tests');
+      const upload = steps.find(
+        (step) => step.name === 'Upload E2E case timings',
+      );
+      expect(upload.with.path).toBe(run.env.QWEN_E2E_TIMINGS);
+      expect(upload.with.name).toContain('${{ strategy.job-index }}');
+      expect(upload.if).toBe('${{ !cancelled() }}');
+      expect(upload['continue-on-error']).toBe(true);
+      expect(upload.with['retention-days']).toBe(7);
+    },
+  );
+
   it('isolates child-process-heavy suites from the three parallel forks', () => {
     const linuxJob = yml.jobs['e2e-test-linux'];
     const runStep = linuxJob.steps.find(
@@ -1272,127 +1350,11 @@ describe('e2e workflow', () => {
     ).toBe(true);
   });
 
-  describe('agent-loop legs (#17045)', () => {
-    // The nightly signal each surface's default change waits on: a Linux
-    // sandbox:none leg and an OpenTUI leg with the shared loop on, and the
-    // same two legs with both switches on (the event-bus kernel). Pushes
-    // keep the current loop only. These pins evaluate the workflow's actual
-    // matrix and env expressions — a substring pin would pass on a leg that
-    // exists but wires the wrong switch.
-    const jobs = ['e2e-test-linux', 'e2e-interactive-opentui'];
-    const runStepName = {
-      'e2e-test-linux': 'Run E2E tests',
-      'e2e-interactive-opentui': 'Run interactive E2E tests (OpenTUI)',
-    };
-    const arms = ['current', 'unified', 'kernel'];
-    const stripExpression = (raw) => String(raw).trim().slice(3, -2).trim();
-    // Like the macOS shard guard below: an unmodeled term must throw, not
-    // evaluate as undefined — a leg that wires an unmodeled github.* / matrix
-    // term would otherwise pass these pins while running the wrong switch.
-    const strict = (value) =>
-      value && typeof value === 'object'
-        ? new Proxy(value, {
-            get(target, prop) {
-              if (typeof prop === 'symbol' || prop in target)
-                return strict(target[prop]);
-              throw new Error(
-                `agent-loop expression carries an unmodeled term: ${String(prop)}`,
-              );
-            },
-          })
-        : value;
-    const evalExpression = (expression, context) =>
-      new Function(
-        ...Object.keys(context),
-        // GitHub expressions allow hyphenated property names
-        // (matrix.agent-loop); JavaScript reads that as subtraction.
-        `return (${expression.replace(/(\w+)\.([\w-]*-[\w-]*)/g, "$1['$2']")});`,
-      )(...Object.values(context).map(strict));
-    const agentLoopValues = (job, eventName) =>
-      evalExpression(
-        stripExpression(yml.jobs[job].strategy.matrix['agent-loop']),
-        { github: { event_name: eventName }, fromJSON: JSON.parse },
-      );
-    const switchEnv = (job, arm) => {
-      const step = yml.jobs[job].steps.find(
-        (candidate) => candidate.name === runStepName[job],
-      );
-      return [
-        'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-        'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
-      ].map((key) =>
-        evalExpression(stripExpression(step.env[key]), {
-          matrix: { 'agent-loop': arm },
-        }),
-      );
-    };
-
-    it.each(jobs)('%s runs only the current loop on push', (job) => {
-      expect(agentLoopValues(job, 'push')).toEqual(['current']);
-    });
-
-    it.each(jobs)(
-      '%s runs all three loop arms on schedule and dispatch',
-      (job) => {
-        for (const eventName of ['schedule', 'workflow_dispatch']) {
-          expect(agentLoopValues(job, eventName), eventName).toEqual(arms);
-        }
-      },
+  it('keeps the OpenTUI job on the opentui renderer', () => {
+    const step = yml.jobs['e2e-interactive-opentui'].steps.find(
+      (candidate) => candidate.name === 'Run interactive E2E tests (OpenTUI)',
     );
-
-    it('keeps both jobs on the identical matrix expression', () => {
-      // One expression, two jobs: a divergence would let one surface's
-      // nightly signal accrue on arms the other never runs.
-      expect(String(yml.jobs[jobs[0]].strategy.matrix['agent-loop'])).toBe(
-        String(yml.jobs[jobs[1]].strategy.matrix['agent-loop']),
-      );
-    });
-
-    it('excludes both switch legs from the docker sandbox', () => {
-      expect(yml.jobs['e2e-test-linux'].strategy.matrix.exclude).toEqual([
-        { sandbox: 'sandbox:docker', 'agent-loop': 'unified' },
-        { sandbox: 'sandbox:docker', 'agent-loop': 'kernel' },
-      ]);
-    });
-
-    it.each(jobs)('%s never cancels a sibling loop arm', (job) => {
-      expect(yml.jobs[job].strategy['fail-fast']).toBe(false);
-    });
-
-    it.each(jobs)('%s wires the switches per arm', (job) => {
-      expect(switchEnv(job, 'current')).toEqual(['0', '0']);
-      expect(switchEnv(job, 'unified')).toEqual(['1', '0']);
-      expect(switchEnv(job, 'kernel')).toEqual(['1', '1']);
-    });
-
-    it.each(jobs)('%s names each leg after its loop', (job) => {
-      const name = (arm) =>
-        String(yml.jobs[job].name).replace(
-          /\$\{\{(.*?)\}\}/g,
-          (_, expression) =>
-            evalExpression(expression.trim(), {
-              matrix: {
-                sandbox: 'sandbox:none',
-                shard: '1/1',
-                'agent-loop': arm,
-              },
-            }),
-        );
-      expect(name('current')).not.toContain('unified agent loop');
-      expect(name('current')).not.toContain('event-bus kernel');
-      expect(name('unified')).toContain(' - unified agent loop');
-      expect(name('kernel')).toContain(' - event-bus kernel');
-    });
-
-    it('keeps the OpenTUI leg on the opentui renderer in every arm', () => {
-      // The matrix adds loop arms, not renderer arms: a leg that silently
-      // fell back to ink would pass as a false OpenTUI signal.
-      const step = yml.jobs['e2e-interactive-opentui'].steps.find(
-        (candidate) =>
-          candidate.name === runStepName['e2e-interactive-opentui'],
-      );
-      expect(step.run).toContain('QWEN_E2E_RENDERER=opentui');
-    });
+    expect(step.run).toContain('QWEN_E2E_RENDERER=opentui');
   });
 
   describe('sandbox image preparation', () => {
@@ -2096,11 +2058,6 @@ describe('e2e workflow', () => {
     it('keeps the Docker build environment', () => {
       expect(runStep.env.QWEN_SANDBOX).toContain("'docker'");
       expect(runStep.env.VERBOSE).toBe('true');
-      // The two matrix legs have to pin opposite arms. An empty value means
-      // "no override" and would let both legs follow the
-      // `experimental.unifiedAgentLoop` default, so the scheduled signal that
-      // gates the default flip would report green while comparing nothing.
-      expect(runStep.env.QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP).toContain("'0'");
     });
 
     it('reaps only the sandbox containers owned by its matrix job', () => {
@@ -2270,35 +2227,15 @@ describe('e2e workflow', () => {
   describe('macOS lane capacity', () => {
     const macosJob = () => yml.jobs['e2e-test-macos'];
 
-    it('runs a single macOS shard on main pushes, two everywhere else', () => {
-      // macos-latest is the org-level bottleneck measured on #15052: two
-      // shards per main push serialized in the scarce regime, so the run
-      // ended with five green legs and a verdict lost to a slot-starved
-      // second shard. One unsharded leg keeps full coverage at the same
-      // runner-minute cost while halving slot acquisitions per main push.
-      const shard = macosJob().strategy.matrix.shard;
-      const matrixFor = (eventName, refName) => {
-        if (Array.isArray(shard)) return shard;
-        const expression = String(shard)
-          .replace(/^\$\{\{\s*/, '')
-          .replace(/\s*\}\}$/, '')
-          .replace(/github\.event_name/g, JSON.stringify(eventName))
-          .replace(/github\.ref_name/g, JSON.stringify(refName));
-        // Anything this guard does not model must throw, not evaluate as
-        // undefined — the failure is the contract, not a guess.
-        if (/github\.|\?[^:]/.test(expression)) {
-          throw new Error(
-            `macOS shard matrix carries an unmodeled term: ${expression}`,
-          );
-        }
-        return new Function('fromJSON', `return (${expression});`)(
-          JSON.parse.bind(JSON),
-        );
-      };
-      expect(matrixFor('push', 'main')).toEqual(['1/1']);
-      expect(matrixFor('push', 'feat/e2e/example')).toEqual(['1/2', '2/2']);
-      expect(matrixFor('schedule', 'main')).toEqual(['1/2', '2/2']);
-      expect(matrixFor('workflow_dispatch', 'main')).toEqual(['1/2', '2/2']);
+    it('restricts macOS E2E to nightly schedule and manual dispatch with two shards', () => {
+      // High-frequency main pushes saturate the scarce org-level macos-latest
+      // hosted pool while Linux E2E already runs on the ECS pool per push.
+      // Keep full two-shard macOS coverage on nightly schedule and dispatch.
+      expect(macosJob().if.trim()).toBe(
+        "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}",
+      );
+      expect(macosJob().strategy.matrix.shard).toEqual(['1/2', '2/2']);
+      expect(yml.on.schedule).toEqual([{ cron: '23 18 * * *' }]);
     });
 
     it('keeps the macOS variant on macos-latest with the same shard plumbing', () => {
@@ -2323,30 +2260,23 @@ describe('e2e workflow', () => {
     // on the same file. The workspace heal only chowns $GITHUB_WORKSPACE;
     // the lock directory lives outside it, so the heal must reach it too.
     const steps = yml.jobs['e2e-test-linux'].steps;
-    const heal = steps.find(
-      (step) => step.name === 'Restore workspace ownership',
-    );
-
-    it('chowns the host-side docker lock directory back to the runner', () => {
-      expect(heal).toBeDefined();
-      expect(heal.run).toContain('[ -d "${HOME}/.cache/qwen-code-ci" ]');
-      // The whole fallback chain as one contiguous pin: each half alone
-      // contains the short pin, so dropping `-R` from the unprivileged
-      // attempt or dropping the `sudo -n` fallback leaves a substring pin
-      // green while the heal dies on the pool.
-      expect(heal.run).toContain(
-        'chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci"',
+    it('repairs the cache before tests and only prunes after a successful repair', () => {
+      const heal = steps.find((step) => step.id === 'ci_lock_cache');
+      const checkout = steps.find((step) => step.name === 'Checkout');
+      const run = steps.find((step) => step.name === 'Run E2E tests');
+      const prune = steps.find(
+        (step) => step.name === 'Prune dangling docker images',
       );
-    });
-
-    it('heals before any step opens the daemon lock', () => {
-      const names = steps.map((step) => step.name);
-      expect(names.indexOf('Restore workspace ownership')).toBeLessThan(
-        names.indexOf('Run E2E tests'),
+      expect(heal?.if).toBe(
+        "${{ runner.environment == 'self-hosted' && matrix.sandbox == 'sandbox:docker' }}",
       );
-      expect(names.indexOf('Restore workspace ownership')).toBeLessThan(
-        names.indexOf('Prune dangling docker images'),
+      expect(heal?.run).toBe(
+        'python3 .github/scripts/restore-ci-lock-cache.py e2e "${GITHUB_SHA}"',
       );
+      expect(checkout).toBeDefined();
+      expect(steps.indexOf(heal)).toBeGreaterThan(steps.indexOf(checkout));
+      expect(steps.indexOf(heal)).toBeLessThan(steps.indexOf(run));
+      expect(prune?.if).toContain("steps.ci_lock_cache.outcome == 'success'");
     });
   });
 
@@ -2468,80 +2398,6 @@ describe('e2e workflow', () => {
     });
   });
 
-  describe('artifact download time-boxing', () => {
-    // #12132: each leg downloads the shared archive twice — once, and again
-    // from the retry that only fires when the first attempt failed. Only the
-    // first attempt was time-boxed, so a stalling retry held its runner with
-    // no ceiling at all, and two legs had no job-level ceiling either.
-    const legs = [
-      'e2e-test-linux',
-      'e2e-test-macos',
-      'e2e-interactive-opentui',
-      'isolated-nightly',
-    ];
-    const downloads = (leg) =>
-      yml.jobs[leg].steps.filter((step) =>
-        String(step.name).startsWith('Download build artifact'),
-      );
-
-    it('caps every artifact-consuming leg at the job level', () => {
-      // 60 is the ceiling e2e-test-linux and e2e-interactive-opentui already
-      // carried; the other two legs consume the same archive on the same
-      // runners, so they get that budget instead of a new number.
-      for (const leg of legs) {
-        expect(yml.jobs[leg]['timeout-minutes'], leg).toBe(60);
-      }
-    });
-
-    it('time-boxes the retry as tightly as the first attempt', () => {
-      // 10 is the value every first-attempt download already pins. Without it
-      // the retry — the step that exists precisely because the first attempt
-      // misbehaved — was the only unbounded step in the download leg.
-      for (const leg of legs) {
-        const steps = downloads(leg);
-        expect(
-          steps.map((step) => step.name),
-          leg,
-        ).toEqual([
-          'Download build artifact',
-          'Download build artifact (retry)',
-        ]);
-        for (const step of steps) {
-          expect(step['timeout-minutes'], `${leg}/${step.name}`).toBe(10);
-        }
-      }
-    });
-
-    it('keeps the retry step red when the retry itself fails', () => {
-      // The first attempt's continue-on-error is what makes the retry
-      // reachable. Copying it onto the retry would leave a stalled download
-      // invisible: the leg would go on to unpack a missing archive and report
-      // a failure with the wrong cause.
-      for (const leg of legs) {
-        const retry = downloads(leg)[1];
-        expect(retry.name, leg).toBe('Download build artifact (retry)');
-        expect(retry['continue-on-error']).toBeUndefined();
-      }
-    });
-
-    it('leaves the already-landed ceilings where they are', () => {
-      // Regression guard. `build` produces the archive on a 30-minute budget
-      // while the legs consume it on 60, and 60 is also the number the
-      // shard-retry budget gate in run-e2e-tests.sh takes its 25-minute
-      // reserve out of. A later pass that "unifies" these values would move
-      // either the producer's ceiling or the retry arithmetic with every
-      // other witness green.
-      expect(yml.jobs.build['timeout-minutes']).toBe(30);
-      expect(yml.jobs['e2e-test-linux']['timeout-minutes']).toBe(60);
-      expect(yml.jobs['e2e-interactive-opentui']['timeout-minutes']).toBe(60);
-      for (const leg of legs) {
-        const first = downloads(leg)[0];
-        expect(first['timeout-minutes'], leg).toBe(10);
-        expect(first['continue-on-error'], leg).toBe(true);
-      }
-    });
-  });
-
   describe('one build for every leg', () => {
     // Each leg used to build and bundle on its own runner — 4–8 minutes on a
     // hosted VM, 10–17 on a busy pool host, eleven times per run. The `build`
@@ -2585,14 +2441,15 @@ describe('e2e workflow', () => {
     });
 
     it('gates the build like the legs, so a skipped build skips them', () => {
-      // The three fork-gated legs carry the build's exact gate; the nightly
-      // legs are narrower (schedule/dispatch only), which is a subset.
-      for (const job of [
-        'e2e-test-linux',
-        'e2e-test-macos',
-        'e2e-interactive-opentui',
-      ]) {
+      // The Linux fork-gated legs carry the build's exact gate; macOS and the
+      // nightly legs are narrower (schedule/dispatch only), which is a subset.
+      for (const job of ['e2e-test-linux', 'e2e-interactive-opentui']) {
         expect(yml.jobs[job].if, job).toBe(build.if);
+      }
+      for (const job of ['e2e-test-macos', 'isolated-nightly']) {
+        expect(yml.jobs[job].if.trim(), job).toBe(
+          "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}",
+        );
       }
       // The whole expression, not a substring: the workflow declares no
       // pull_request trigger, so the `event_name != 'pull_request' ||`
@@ -2818,8 +2675,11 @@ describe('e2e workflow', () => {
     });
   });
 
-  it('routes Linux E2E scratch files away from /tmp', () => {
+  it('routes Linux E2E scratch files away from /tmp with dockerd check', () => {
     expect(e2eRunScript).toContain('mktemp -d /var/tmp/qwen-ci-XXXXXX');
+    expect(e2eRunScript).toContain(
+      '--mount "type=bind,source=${QWEN_CI_TMPDIR},target=/probe,readonly"',
+    );
     expect(e2eRunScript).toContain('rm -rf "$QWEN_CI_TMPDIR"');
   });
 });

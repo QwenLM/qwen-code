@@ -263,7 +263,7 @@ it.each(
       expect(capabilityAttempts).toBe(initialFailure === 'none' ? 1 : 3);
       expect(observeLiveStateSupport).toHaveBeenCalledWith(true);
       expect(observeLiveStateSupport).not.toHaveBeenCalledWith(false);
-      expect(loadBodies).toHaveLength(1);
+      expect(loadBodies).toMatchObject([{ historyPageSize: 100 }]);
       expect(calls.filter((call) => call.endsWith('/events'))).toHaveLength(1);
       expect(detachIds).toEqual([]);
       failRefresh = true;

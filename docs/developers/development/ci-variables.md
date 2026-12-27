@@ -67,7 +67,11 @@ Vitest's worker-to-main RPC budget (`Timeout calling "onTaskUpdate"`) was the
 only unhandled error. On this pool that shape is host contention rather than a
 regression — main runs 43018456551 and 43016357976 both went red with 902 of 902
 tests passing in `packages/channels/github`. The first attempt keeps npm's own
-batched call; only the workspaces npm names as failed are re-run, each alone.
+batched call. Each eligible workspace retries alone with half the lane's
+worker cap (rounded down, minimum one, fallback two if unset). The scripts
+suite uses the same rule. With a retry count above one, each new attempt
+requires fresh timeout evidence from the preceding attempt. A suite stops
+on success or any other failure, even if a different suite still needs a retry.
 
 The release lane already grants this same pass on its own shards
 (`.github/scripts/run-release-workspace-tests.sh`), and the evidence rules are
@@ -328,10 +332,15 @@ test regression.
 `QWEN_CI_VITEST_MAX_WORKERS` caps the Vitest processes in the steps listed below
 (`VITEST_MAX_THREADS` / `VITEST_MAX_FORKS`, with the matching minimum forced to
 `1`) on the reserved self-hosted runners whose name starts with `ecs-qwen-`.
-The variable is exported only by the main CI workspace-test step and the
-release `workspace_tests` and `quality_scripts` steps; other
+The `ecs-qwen-` prefix intentionally matches both the shared Linux ECS pool
+(`ecs-qwen-*`) and the self-hosted Windows ECS runners (`ecs-qwen-runner-win-hk-*`,
+labeled `ecs-win`): while `QWEN_CI_VITEST_MAX_WORKERS` is exported only by the
+Linux main CI workspace-test step and the release `workspace_tests` and
+`quality_scripts` steps, the per-workspace Vitest configs and per-test ECS
+timeout branches read `RUNNER_NAME` directly so the Windows ECS lane inherits
+those 60 s ceilings and ECS branches as well. Other
 integration tests running Vitest that land on the same reserved pool in the CI
-and release workflows do not consume it. The release `integration_none` and
+and release workflows do not consume `QWEN_CI_VITEST_MAX_WORKERS`. The release `integration_none` and
 `integration_docker` jobs have their own fork cap,
 `QWEN_RELEASE_INTEGRATION_MAX_FORKS` (default `2`), exported as
 `VITEST_MAX_FORKS`.
@@ -352,6 +361,12 @@ their own too, so the pool sees up to two such steps at once. They install
 without the `prepare` build and unpack the tree `test_build` built once.
 `Test (ubuntu-latest, Node 22.x)` passes only when the build and every shard
 pass.
+
+The [Linux unit sharding design](../../design/2026-12-12-linux-unit-sharding.md)
+describes how CLI, core and web-shell pair expensive files using checked-in
+JUnit weights. Each shard's job summary lists first-attempt Vitest durations by
+workspace.
+The two lanes overlap, so adding those durations overstates elapsed time.
 
 `test_build` is the only job that builds. It builds through
 `scripts/ci-build-cache.mjs`: a pull request restores the build its base

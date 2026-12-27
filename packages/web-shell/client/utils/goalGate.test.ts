@@ -30,6 +30,10 @@ const goal = (over: Partial<GoalRecord> = {}): GoalRecord => ({
 describe('isGoalGateBlocked', () => {
   it('fails closed on an unhydrated goal state and opens once it is known', () => {
     expect(isGoalGateBlocked({ sessionId: 's1' })).toBe(true);
+    expect(isGoalGateBlocked({ sessionId: 's1', goalState: null })).toBe(true);
+    expect(isGoalGateBlocked({ sessionId: undefined, goalState: null })).toBe(
+      false,
+    );
     expect(
       isGoalGateBlocked({
         sessionId: 's1',

@@ -1546,7 +1546,10 @@ describe('App session callbacks', () => {
     expect(testState.latestChatEditorProps?.planMode).toBe(false);
   });
 
-  it('forwards input annotations for /plan prompts in active sessions', async () => {
+  it.each([false, true])('sends plan annotations (%s)', async (hasSource) => {
+    const source = '@session:source';
+    const prefix = hasSource ? `${source}\n\n` : '';
+    const commandText = '/plan @.husky/ explain';
     const annotation: DaemonInputAnnotation = {
       type: 'reference',
       text: '@.husky/',
@@ -1561,18 +1564,36 @@ describe('App session callbacks', () => {
     const { container } = renderApp();
     await flush();
 
-    testState.prompt = '/plan @.husky/ explain';
-    testState.inputAnnotations = [annotation];
-    await clickSubmit(container);
+    if (hasSource) {
+      const start = prefix.length + '/plan '.length;
+      act(() => {
+        testState.latestChatEditorProps?.onSubmit(
+          prefix + commandText,
+          undefined,
+          undefined,
+          undefined,
+          {
+            continuationCommand: { text: commandText, referenceId: source },
+            inputAnnotations: [{ ...annotation, start, end: start + 8 }],
+          },
+        );
+      });
+    } else {
+      testState.prompt = commandText;
+      testState.inputAnnotations = [annotation];
+      await clickSubmit(container);
+    }
     await flush();
 
     expect(mockSessionActions.setApprovalMode).toHaveBeenCalledWith('default', {
       planMode: true,
     });
     expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
-      '@.husky/ explain',
+      prefix + '@.husky/ explain',
       expect.objectContaining({
-        inputAnnotations: [annotation],
+        inputAnnotations: [
+          { ...annotation, start: prefix.length, end: prefix.length + 8 },
+        ],
       }),
     );
   });
@@ -2512,6 +2533,7 @@ describe('App session callbacks', () => {
           undefined,
           undefined,
           '/skills bugfix',
+          undefined,
         );
       }
       expect(
@@ -2647,8 +2669,9 @@ describe('App session callbacks', () => {
     } as typeof mockWorkspace.capabilities;
     const { container } = renderApp();
     await flush();
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     expect(testState.latestChatEditorProps?.selectedWorkspaceCwd).toBe(
       '/work/secondary',
@@ -2793,6 +2816,7 @@ describe('App session callbacks', () => {
         ?.click();
       await Promise.resolve();
     });
+    await flush();
     const panel = container.querySelector('[data-testid="inline-panel"]');
     const mcpTab =
       panel?.querySelectorAll<HTMLButtonElement>('button[role="tab"]')[1];
@@ -2828,15 +2852,42 @@ describe('App session callbacks', () => {
         ?.click();
       await Promise.resolve();
     });
+    await flush();
 
     const panel = container.querySelector('[data-testid="inline-panel"]');
     expect(panel?.getAttribute('aria-label')).toBe('Settings');
+    const hubBefore = panel?.querySelector('[data-testid="channels-hub-page"]');
+    expect(hubBefore).not.toBeNull();
     expect(
       panel?.querySelector('[data-testid="channels-manager-page"]'),
     ).not.toBeNull();
     expect(testState.latestChannelsManagerProps).toMatchObject({
       channelSetupTypes: ['dingtalk-webhook'],
+      embedded: true,
     });
+
+    const logsTab = panel?.querySelector<HTMLButtonElement>(
+      '[role="tab"][id*="logs"], [role="tab"]:nth-of-type(2)',
+    );
+    expect(logsTab?.textContent).toBe('Activity logs');
+    await act(async () => {
+      logsTab!.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+      );
+      logsTab!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    // Switching between Configuration and Activity logs keeps ChannelsHubPage
+    // mounted (shared workspace and channel-filter state survive the URL change).
+    const hubAfter = panel?.querySelector('[data-testid="channels-hub-page"]');
+    expect(hubAfter).toBe(hubBefore);
+    expect(hubAfter?.isConnected).toBe(true);
+    expect(
+      panel?.querySelector('[data-testid="channel-events-page"]'),
+    ).not.toBeNull();
+    expect(panel?.getAttribute('aria-label')).toBe('Activity logs');
   });
 
   it('shadow-isolates the unified plugin manager body when plugins is enabled', async () => {

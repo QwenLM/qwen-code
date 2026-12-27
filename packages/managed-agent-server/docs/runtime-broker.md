@@ -1,8 +1,20 @@
 # Qwen Managed Runtime Broker Core
 
-The `contracts` module owns `com.alibaba.qwen.code.runtimebroker` values and interfaces. The `runtime-broker` module owns the framework-neutral `runtimebroker.service.RuntimeBrokerService`. JDBC and memory implementations are in the `persistence` module; providers, HTTP clients and credential encryption are in `adapters`. The `server` module composes these implementations through the contracts, hosts HTTP endpoints, and owns resource lifecycle.
+The `contracts` module owns `com.alibaba.qwen.code.runtimebroker` values, SPIs,
+and pure protocol rules. The `runtime-broker` module owns the framework-neutral
+`runtimebroker.service.RuntimeBrokerService` and backend-neutral routing. JDBC
+repositories and schema management live in `persistence` (in-memory Runtime
+repositories are retired); shared HTTP transport and host process/state
+primitives live in `runtime-http` and `runtime-host`; pluggable backend
+providers live in `runtime-local`, `runtime-external`, `runtime-ssh`, and
+`runtime-static` (discovered via `RuntimeProviderFactory`); Harness SDK, OSS,
+MQ, Git, and filesystem adapters live in `adapters`. The `server` module
+composes these implementations through contracts, hosts HTTP endpoints, and owns
+resource lifecycles.
 
-None of the implementation modules depends on another implementation module. Capability checks do not replace transactional admission, same-DataSource identity or generation fencing.
+Orchestration, persistence, and backend providers do not depend on sibling
+implementations. Capability checks do not replace transactional admission,
+same-DataSource identity, or generation fencing.
 
 The service acquires operation and dispatch leases, renews them while external
 work is in flight, converges idempotent Tool execution, records cancellation
@@ -16,33 +28,40 @@ re-attests the Runtime identity through the transport, while a legacy binding
 still fails closed with `runtime_reconciliation_required`; see
 [Runtime binding reconciliation](../../../docs/design/2026-09-24-runtime-binding-reconciliation.md).
 
-The package contains a local process provider, `LocalProcessRuntimeProvisioner`,
-which starts the merged Managed Runtime worker and adopts it only after
-attestation; see
+The `runtime-local` module provides `LocalProcessRuntimeProvisioner`, which
+starts the merged Managed Runtime worker and adopts it only after attestation;
+see
 [Managed Runtime process adoption](../../../docs/design/2026-09-23-managed-runtime-process-adoption.md).
 The embedding service still owns the worker command wiring, recovery-capable
-provisioners, and deployment configuration. The Broker core stays independent of Spring and public Agent resources; the enclosing Managed Agent Server wires its HTTP and application adapters.
+provisioners, and deployment configuration. The Broker core stays independent of
+Spring and public Agent resources; the enclosing Managed Agent Server wires its
+HTTP and application adapters.
 
-Broker sources, classpath resources and tests are built as part of `packages/managed-agent-server`, which requires JDK 21 or later and Maven 3.8.9+ (the SpotBugs plugin floor). The Broker has an ordinary reactor JAR; its tests live in `verification`, without a test-JAR dependency. Install the Java SDK first, as described in the [application README](../README.md).
-
-From `packages/managed-agent-server`, build and test with:
+Broker sources, classpath resources, and tests build as part of
+`packages/managed-agent-server`, which requires JDK 21+ and Maven 3.8.9+ (the
+SpotBugs plugin floor). The Broker builds as an ordinary reactor JAR; its tests
+live in `verification`, without a test-JAR dependency. Install the sibling Java
+SDK first, and follow [AGENTS.md](../AGENTS.md) for focused local verification
+and the shared 10-minute budget:
 
 ```bash
-mvn test
+mvn -pl verification -am -Dtest=ChangedBrokerTest -Dsurefire.failIfNoSpecifiedTests=false test
 mvn checkstyle:check checkstyle:check@runtime-broker-checkstyle
-mvn verify
 ```
 
-`mvn verify` needs Maven 3.8.9+ and runs the SpotBugs high-confidence gate: a
-new warning fails the build, and a false positive goes into
-`spotbugs-excludes.xml` with a justification in the PR. To exercise only the
-gate, run `mvn verify -DskipTests` — the full suite includes
-environment-sensitive timing tests that can fail on a local machine, so CI is
-the arbiter.
+CI runs full `mvn verify` (Maven 3.8.9+), including the SpotBugs
+high-confidence gate: a new warning fails the build, and a false positive goes
+into `spotbugs-excludes.xml` with a justification in the PR. For a focused
+static SpotBugs check without running the full suite (which includes
+environment-sensitive timing tests arbitrated by CI), run
+`mvn compile spotbugs:check` (or `mvn verify -DskipTests` to also exercise
+packaging).
 
 ## JDBC persistence
 
-`ManagedSchema.initialize(DataSource)` initializes or validates the shared 38-table fresh-database baseline used by Broker and Managed Server. It rejects legacy, foreign, partial and system catalogs before mutation; it does not upgrade or copy existing data. The JDBC implementations use `javax.sql.DataSource` for
+`ManagedSchema.initialize(DataSource)` initializes or validates the
+[shared V1 fresh-database baseline](../persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql)
+used by Broker and Managed Server. It rejects legacy, foreign, partial and system catalogs before mutation; it does not upgrade or copy existing data. The JDBC implementations use `javax.sql.DataSource` for
 database access and fastjson2 (2.0.65) as the `reference_json`/`result_json`
 codec; the embedding service owns the connection pool and schema lifecycle.
 `JdbcRuntimeBindingRepository` additionally requires a `SecretProtector`
@@ -98,7 +117,7 @@ To stop cleanup in the managed server, start with
 admission) or raise `qwen.managed-agent.runtime-broker.retention.max-age`;
 deleted records cannot be restored.
 
-The Broker and Managed Server share the canonical 38-table V1 baseline. Initialize
+The Broker and Managed Server share the canonical V1 baseline. Initialize
 a fresh database; old catalogs are refused rather than upgraded. Keep the old
 environment for historical reads and settle its work before cutover. Repeated
 initialization validates structure without repairing it or changing receipts.
@@ -119,11 +138,12 @@ available. This module does not ship that migration; deleting old rows or
 fabricating stop evidence would lose the safety fence. A nonempty result is a
 rollout blocker for this database.
 
-Run the optional real-MySQL contract with:
+Run focused real-MySQL cases without rerunning the default Surefire H2 suite
+(omit `-Dit.test=...` only when running the full profile):
 
 ```bash
-mvn -Pmysql-integration \
-  -Dmysql.url='jdbc:mysql://127.0.0.1:3306/runtime_broker_test' \
+mvn -Pmysql-integration -Dqwen.ci.mysql-integration-only=true -Dit.test=ChangedMySqlIT \
+  -Dmysql.url='jdbc:mysql://127.0.0.1:3306/runtime_broker_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false' \
   -Dmysql.user=root \
   -Dmysql.password= \
   verify
@@ -186,12 +206,13 @@ operation loses its CAS or fails attestation, so it cannot authorize stopping a
 worker another Broker may own. Closing a Session therefore does not stop its
 scratch worker: budget the provider's own TTL and inspect retained resources.
 
-This increment allocates, attests and recovers workers but has no tool consumer.
-A Session without a Workspace binding has no Hosted tool profile, so the model is
-offered no tools while every admitted Turn still warms that Session's Runtime.
-Each such Session holds a remote worker that runs no tool calls until its TTL
-expires. Workspace-backed remote tools require the extension described in the
-design; do not enable this provisioner for production tool use yet.
+`ExternalRuntimeProvisioner` (kind `external-scratch`) is the scratch-only
+slice: it allocates, attests, and recovers Session-exclusive workers without a
+registered Workspace binding (so scratch Sessions expose no Workspace-bound
+file/Shell tool profile). For Workspace-backed remote tool execution against
+registered `EXTERNAL` storage, select `external-workspace`
+(`ExternalWorkspaceProvisioner` in `runtime-external`); see the
+[application README](../README.md#embedded-runtime-broker).
 
 Placement state is bounded at 1024 active retained seeds per Broker process.
 A provider-conflict outcome, a confirmed drained stop (`stopDrained`), or a
@@ -205,10 +226,11 @@ provider-side resource retention must still be budgeted separately.
 ## External Workspace storage registration
 
 Operators can reserve an immutable `EXTERNAL` storage ownership record through
-`POST /internal/managed-workspaces/v1/storage:register-external`. This is metadata
-registration only: it creates no Workspace, Session, worker, remote call or local
-filesystem access. It needs no external provisioner profile. Existing execution
-and local recovery paths refuse these aliases. See the
+`POST /internal/managed-workspaces/v1/storage:register-external`. This route
+performs metadata registration only: it creates no Workspace, Session, worker,
+remote call, or local filesystem access on its own, and local-process recovery
+paths continue to refuse `EXTERNAL` aliases (they are consumed by the
+`external-workspace` runtime backend). See the
 [registration design](../../../docs/design/2026-10-25-external-storage-registration.md).
 
 The listener must be explicitly bound to loopback (`server.address` for a shared
@@ -259,9 +281,9 @@ All responses are `Cache-Control: no-store`. Success is HTTP 200; invalid input 
 400, operator admission failure 403, and payloads over 16 KiB 413.
 
 Registration, owner and idempotency receipt commit atomically. The fresh V1 schema
-adds the `EXTERNAL_STORAGE` receipt namespace; existing development catalogs must
-be recreated under the existing fresh-schema policy. There is no update,
-re-registration, retirement, mount or execution API in this increment.
+includes the `EXTERNAL_STORAGE` receipt namespace; existing development catalogs must
+be recreated under the existing fresh-schema policy. This registration endpoint
+itself does not mutate existing aliases or perform mount/execution I/O.
 
 ## Trusted local recovery
 
@@ -310,18 +332,19 @@ a catalog that lists Workspaces and resolves a Session's Workspace selection
 to one resolved Workspace or one typed error, the lexical rule for a
 Session's working directory, and `ContextBinding` with its `contextDigest`.
 The TypeScript implementation in
-`packages/cli/src/serve/managed-workspace-binding.ts` produces the same
+`packages/serve/src/managed-workspace-binding.ts` produces the same
 normalized directories and digests; both run the shared fixtures in
-`packages/cli/src/serve/contracts/managed-workspace-binding-v1.fixtures.json`.
+`packages/serve/src/contracts/managed-workspace-binding-v1.fixtures.json`.
 The fixtures of the `managed-context/1` envelope,
-`packages/cli/src/serve/contracts/managed-context-v1.fixtures.json`, carry
+`packages/serve/src/contracts/managed-context-v1.fixtures.json`, carry
 context digests computed with the same encoding, and
 `ManagedContextEnvelopeConformanceTest` recomputes them; see
 [Managed Context Envelope](../../../docs/design/2026-09-25-managed-context-envelope.md).
 Both fixture files carry unpaired surrogates as `\uXXXX` escapes on purpose,
 so read them with a parser that keeps such escapes, as Jackson does.
-The package uses only the JDK and no other Broker class, and nothing wires
-it into the Broker service yet.
+The package uses only the JDK and no other Broker class; control-plane
+admission and Broker managed-context execution consume its resolved bindings and
+digests.
 
 ## Tool result contract
 
@@ -334,4 +357,5 @@ routes, closed key sets and error table, and recomputes every segment, seal
 and prefix digest; see
 [Managed Tool Result Contract](../../../docs/design/2026-09-26-managed-tool-result-contract.md).
 The fixtures carry unpaired surrogates as `\uXXXX` escapes on purpose too.
-No Java transport speaks Tool v3 yet.
+`HttpRuntimeTransport` (in `runtime-http`) speaks Tool v3/v4 routes, refuses a
+Tool v2 answer on a v3 route, and never retries a refused v3 call through v2.

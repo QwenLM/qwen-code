@@ -114,6 +114,28 @@ describe('workspace skills read model (real filesystem)', () => {
     expect(readdirSpy).not.toHaveBeenCalled();
   });
 
+  // The skill tool's hidden-name suppression reads `getCachedSkills()` as its
+  // authority, so the committed cache must keep author-hidden skills. A later
+  // visibility filter here would empty that authority in production while every
+  // mocked query test stayed green.
+  it('keeps an author-hidden skill in the committed cache', async () => {
+    const dir = path.join(projectRoot, '.qwen', 'skills', 'author-hidden');
+    await fsPromises.mkdir(dir, { recursive: true });
+    await fsPromises.writeFile(
+      path.join(dir, 'SKILL.md'),
+      '---\nname: author-hidden\ndescription: Hidden from the model\ndisable-model-invocation: true\n---\n\nBody\n',
+      'utf-8',
+    );
+
+    await manager.refreshCache();
+
+    const cached = manager.getCachedSkills('project');
+    expect(cached?.map((s) => s.name)).toContain('author-hidden');
+    expect(
+      cached?.find((s) => s.name === 'author-hidden')?.disableModelInvocation,
+    ).toBe(true);
+  });
+
   it('still picks up on-disk changes through an explicit refresh', async () => {
     await manager.refreshCache();
     expect(manager.getCachedSkills('project')).toHaveLength(SKILL_COUNT);

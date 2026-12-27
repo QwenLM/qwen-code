@@ -527,7 +527,7 @@ describe('SettingsMessage Generated UI restart notice', () => {
 
       await act(async () => {
         if (otherPending === 'another setting') {
-          getSwitch('Unified Agent Loop').click();
+          getSwitch('Test Unset Flag').click();
         }
         getSwitch('Generated UI').click();
       });
@@ -535,7 +535,7 @@ describe('SettingsMessage Generated UI restart notice', () => {
       if (otherPending === 'another setting') {
         expect(save).toHaveBeenCalledWith(
           'workspace',
-          'experimental.unifiedAgentLoop',
+          'experimental.testUnsetFlag',
           true,
         );
       }
@@ -678,6 +678,24 @@ describe('SettingsMessage user-scope editing', () => {
     expect(setValue).toHaveBeenCalledWith('user', 'general.testFlag', true);
   });
 
+  it('allows only user-scope recap edits when workspace settings are unavailable', async () => {
+    const setValue = vi.fn().mockResolvedValue({ requiresRestart: false });
+    const setting = { ...boolSetting(), key: 'general.showSessionRecap' };
+    const container = renderPanel({
+      ...makeState([setting], setValue),
+      workspaceRecapWritable: false,
+    });
+
+    expect(switchButton(container).disabled).toBe(true);
+    clickUserTab(container);
+    expect(switchButton(container).disabled).toBe(false);
+    await act(async () => {
+      switchButton(container).click();
+    });
+    expect(setValue).toHaveBeenCalledOnce();
+    expect(setValue).toHaveBeenCalledWith('user', setting.key, true);
+  });
+
   it('describes an unset boolean switch with its visible badge', () => {
     const container = renderPanel(makeState([unsetBoolSetting()], vi.fn()));
     const control = switchButton(container);
@@ -708,8 +726,8 @@ describe('SettingsMessage user-scope editing', () => {
   });
 
   it.each([
-    ['experimental.unifiedAgentLoop', true, true],
-    ['experimental.unifiedAgentLoop', false, false],
+    ['experimental.testUnsetFlag', true, true],
+    ['experimental.testUnsetFlag', false, false],
     ['tools.webSearch.enabled', undefined, true],
     ['tools.shell.enableInteractiveShell', undefined, true],
   ] as const)(
@@ -772,7 +790,54 @@ describe('SettingsMessage user-scope editing', () => {
     );
   });
 
-  it('edits the model output language through the language callback, user scope only', async () => {
+  it('saves workspace output language through the selected settings bridge', async () => {
+    const setValue = vi.fn().mockResolvedValue(true);
+    const onOutputLanguageChange = vi.fn();
+    const container = renderPanel(
+      makeState(
+        [
+          {
+            ...outputLanguageSetting('English'),
+            values: {
+              effective: 'English',
+              workspace: 'English',
+              userEffective: 'auto',
+            },
+            writableScopes: ['workspace'],
+          },
+        ],
+        setValue,
+      ),
+      { onOutputLanguageChange },
+    );
+    const input = container.querySelector<HTMLInputElement>(
+      'input[name="general.outputLanguage"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'French');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'general.outputLanguage',
+      'French',
+    );
+    expect(onOutputLanguageChange).not.toHaveBeenCalled();
+    clickUserTab(container);
+    expect(
+      container.querySelector<HTMLInputElement>(
+        'input[name="general.outputLanguage"]',
+      )?.value,
+    ).toBe('');
+  });
+
+  it('keeps output language user-only for older daemons', async () => {
     const onOutputLanguageChange = vi.fn();
     const setValue = vi.fn();
     const container = renderPanel(
@@ -1403,7 +1468,7 @@ describe('SettingsMessage user-scope editing', () => {
     expect(container.textContent).not.toContain('Compact Mode');
   });
 
-  it('keeps model.reasoningEffort out of the generic settings panel', () => {
+  it('offers the daemon reasoning tiers as a default model setting', async () => {
     const setValue = vi.fn(() =>
       Promise.resolve({} as DaemonSettingUpdateResult),
     );
@@ -1414,18 +1479,26 @@ describe('SettingsMessage user-scope editing', () => {
       category: 'Model',
       requiresRestart: false,
       default: undefined,
-      options: [{ value: 'none', label: 'None' }],
+      options: [{ value: 'high', label: 'High' }],
       values: { effective: undefined },
     };
-    const container = renderPanel(
-      makeState([boolSetting(), reasoningEffort], setValue),
+    const container = renderPanel(makeState([reasoningEffort], setValue));
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[role="combobox"]',
+    )!;
+    expect(trigger.textContent).toContain('Not set');
+    await act(async () => trigger.click());
+    const option = document.querySelector<HTMLElement>('[role="option"]')!;
+    expect(option.textContent).toBe('High');
+    await act(async () => option.click());
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'model.reasoningEffort',
+      'high',
     );
-
-    expect(container.textContent).toContain('Test Flag');
-    expect(container.textContent).not.toContain('Reasoning Effort');
   });
 
-  it('renders the model-management block inside the Model category', () => {
+  it('shows connected models and Add Model before Fast Model', () => {
     const setValue = vi.fn(() =>
       Promise.resolve({} as DaemonSettingUpdateResult),
     );
@@ -1437,10 +1510,10 @@ describe('SettingsMessage user-scope editing', () => {
     const block = container.querySelector('[data-testid="model-management"]');
     expect(block).toBeTruthy();
     expect(block?.textContent).toContain('GPT-4o');
-    // Ordinary rows exist, so the category card renders above the block with
-    // the paired mt-4 spacing.
-    expect(container.querySelector('[data-slot="card"]')).toBeTruthy();
-    expect(block?.parentElement?.className).toContain('mt-4');
+    expect(block?.textContent).toContain('+ Add Model');
+    const card = block?.parentElement?.nextElementSibling;
+    expect(card?.textContent).toContain('Fast Model');
+    expect(block?.parentElement?.className).toContain('mb-4');
   });
   it('keeps the model list and selection when ordinary Model fields are excluded', () => {
     const modelManagementSectionProps = makeModelManagement();
@@ -1453,11 +1526,11 @@ describe('SettingsMessage user-scope editing', () => {
     expect(container.textContent).not.toContain('Fast Model');
     const block = container.querySelector('[data-testid="model-management"]');
     expect(block?.textContent).toContain('GPT-4o');
-    const modelButton = Array.from(block!.querySelectorAll('button')).find(
-      (b) => b.getAttribute('aria-label')?.includes('Set current'),
+    const radio = block!.querySelector<HTMLInputElement>(
+      'input[aria-label="GPT-4o · Current"]',
     );
-    expect(modelButton).toBeTruthy();
-    act(() => modelButton!.click());
+    expect(radio).toBeTruthy();
+    act(() => radio!.click());
     expect(modelManagementSectionProps.onSelectModel).toHaveBeenCalledWith(
       'gpt-4o(openai)',
     );
@@ -1646,10 +1719,8 @@ describe('SettingsMessage user-scope editing', () => {
     expect(
       container.querySelector('[aria-current="page"]')?.textContent,
     ).toContain('1');
-    // With zero ordinary rows the category card is skipped entirely, and the
-    // block loses the mt-4 offset that separates it from the card.
     expect(container.querySelector('[data-slot="card"]')).toBeNull();
-    expect(block?.parentElement?.className ?? '').not.toContain('mt-4');
+    expect(block?.parentElement?.className ?? '').not.toContain('mb-4');
   });
 
   it('does not invent a Model category during the initial settings load', () => {
@@ -1689,6 +1760,17 @@ describe('SettingsMessage user-scope editing', () => {
     );
     // Two ordinary Model rows plus the management card: the badge reads 2.
     expect(modelNav?.textContent).toContain('2');
+    expect(container.textContent).toContain('Auxiliary models');
+    expect(container.textContent).toContain('Fast Model');
+    const advanced = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="collapsible-trigger"]',
+      ),
+    ).find((button) => button.textContent?.trim() === 'Advanced settings');
+    expect(advanced).toBeDefined();
+    expect(container.textContent).not.toContain('Model Fallbacks');
+    act(() => advanced?.click());
+    expect(container.textContent).toContain('Model Fallbacks');
   });
 
   it('confines the model-management block to the Model category', () => {
@@ -1725,6 +1807,13 @@ describe('SettingsMessage user-scope editing', () => {
   it.each([
     ['builtin:chat-width', 'UI', 'Chat width', 'Task notifications'],
     ['builtin:browser-notifications', 'UI', 'Task notifications', 'Chat width'],
+    ['builtin:read-aloud', 'UI', 'Read aloud', 'Chat width'],
+    [
+      'builtin:markdown-selection-actions',
+      'UI',
+      'Markdown selection actions',
+      'Chat width',
+    ],
     ['builtin:live-setup', 'Experimental', 'Qwen Live', undefined],
     ['builtin:local-control', 'Daemon', 'Local Control', undefined],
     ['builtin:model-management', 'Model', 'model-management', undefined],

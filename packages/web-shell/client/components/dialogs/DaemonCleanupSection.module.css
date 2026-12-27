@@ -1,0 +1,208 @@
+.cleanupSummaryBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.cleanupSectionTitle {
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.cleanupControls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.cleanupFieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.cleanupSubTitle {
+  margin: 0 0 4px;
+  padding: 0;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.cleanupCategoryList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cleanupCategoryOption {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  cursor: pointer;
+}
+
+.cleanupCategoryOption input {
+  margin: 0;
+}
+
+.cleanupActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cleanupButton,
+.cleanupConfirmButton {
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  cursor: pointer;
+}
+
+.cleanupConfirmButton {
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 55%,
+    var(--border)
+  );
+  color: var(--error-color, var(--destructive));
+  background: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 10%,
+    transparent
+  );
+}
+
+.cleanupButton:disabled,
+.cleanupConfirmButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.cleanupConfirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid
+    color-mix(in srgb, var(--warning-color, #d97706) 45%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning-color, #f59e0b) 8%, transparent);
+}
+
+.cleanupConfirmTitle {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.cleanupConfirmBody {
+  margin: 0;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--muted-foreground);
+}
+
+.cleanupError {
+  color: var(--error-color, var(--destructive));
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  overflow-wrap: anywhere;
+}
+
+.cleanupReport {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.cleanupReportSummary {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.cleanupCategoryResult {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.cleanupCategoryName {
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.cleanupCategoryMeta {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.cleanupSkipped {
+  color: var(--warning-color, #d97706);
+}
+
+.cleanupScopeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.cleanupScopeNote {
+  margin: 0;
+  flex: 1 1 220px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--muted-foreground);
+}
+
+@media (pointer: coarse) {
+  .cleanupScopeRow .cleanupButton {
+    min-height: 44px;
+  }
+}

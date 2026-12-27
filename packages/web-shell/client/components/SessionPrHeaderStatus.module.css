@@ -88,6 +88,40 @@
   cursor: pointer;
 }
 
+.compactAction[data-web-shell-session-pr-summary][data-has-autofix-badge='true'] {
+  width: auto;
+  gap: 4px;
+  padding-inline: 2px;
+}
+
+.compactAction[data-has-autofix-badge='true'] svg {
+  width: 14px;
+  height: 14px;
+}
+
+.compactAction
+  [data-autofix-pr-badge-state]:not([data-autofix-pr-badge-state='needsHuman'])
+  span {
+  display: none;
+}
+
+.compactAction[data-has-autofix-badge='true'] .attentionDot {
+  inset-inline-start: 10px;
+  inset-inline-end: auto;
+  top: 0;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .compactAction {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .compactAction[data-has-autofix-badge='true'] .attentionDot {
+    top: 5px;
+  }
+}
+
 .compactAction:hover,
 .compactAction:focus-visible,
 .compactAction[aria-expanded='true'] {

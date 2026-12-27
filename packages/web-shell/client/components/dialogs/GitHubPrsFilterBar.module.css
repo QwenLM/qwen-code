@@ -1,0 +1,248 @@
+.bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.03));
+}
+
+.topRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.searchBox {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+}
+
+.searchBox:focus-within {
+  border-color: var(--agent-blue-500);
+}
+
+.searchIcon {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+
+.searchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.searchInput::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.clearBtn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.clearBtn:hover {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.12));
+  color: inherit;
+}
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--background);
+  flex-shrink: 0;
+}
+
+.segmentBtn {
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-inline-end: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.segmentBtn:last-child {
+  border-inline-end: 0;
+}
+
+.segmentBtn:hover {
+  color: inherit;
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.08));
+}
+
+.segmentBtnActive {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.16));
+  color: inherit;
+  font-weight: 500;
+}
+
+.sortBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.sortBtn:hover {
+  color: inherit;
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.08));
+}
+
+.sortBtnActive {
+  border-color: var(--agent-blue-500);
+  color: inherit;
+}
+
+.searchHint {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.chipsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chip:hover {
+  color: inherit;
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.08));
+}
+
+.chipActive {
+  border-color: var(--agent-blue-500);
+  background: rgba(59, 130, 246, 0.12);
+  color: inherit;
+  font-weight: 500;
+}
+
+.chipCount {
+  font-size: 10px;
+  opacity: 0.78;
+}
+
+.truncatedBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  font-size: 11px;
+}
+
+.truncatedText {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  min-width: 0;
+}
+
+.truncatedIcon {
+  flex-shrink: 0;
+  color: var(--warning-color, #d97706);
+}
+
+.loadMoreBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.08));
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.loadMoreBtn:hover:not(:disabled) {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.16));
+}
+
+.loadMoreBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}

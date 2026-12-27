@@ -30,22 +30,30 @@ body,
  */
 html,
 body {
-  background: #0d0d0d;
-  color: #fafafa;
+  background: var(--web-shell-canvas, #0d0d0d);
+  color: var(--web-shell-text, #fafafa);
   overscroll-behavior-y: none;
+}
+
+html:is(.theme-light, .theme-dark)
+  [data-web-shell-root][data-web-shell-chrome] {
+  --background: var(--web-shell-canvas);
+  --foreground: var(--web-shell-text);
+  background-color: var(--background);
+  color: var(--foreground);
 }
 
 html.theme-light,
 html.theme-light body {
-  background: #ffffff;
-  color: #0a0a0b;
+  background: var(--web-shell-canvas, #f8f9fb);
+  color: var(--web-shell-text, #24272e);
   color-scheme: light;
 }
 
 html.theme-dark,
 html.theme-dark body {
-  background: #0d0d0d;
-  color: #fafafa;
+  background: var(--web-shell-canvas, #0d0d0d);
+  color: var(--web-shell-text, #fafafa);
   color-scheme: dark;
 }
 

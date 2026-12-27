@@ -219,24 +219,74 @@ export function qualifiedWorkspaceClient(
     : client.workspaceByCwd(target.selector.value);
 }
 
+const inFlightVoiceStatusReads = new WeakMap<
+  DaemonClient,
+  Map<string, Promise<DaemonWorkspaceVoiceStatus>>
+>();
+
 export async function loadVoiceStatus(
   client: DaemonClient,
   target: VoiceWorkspaceTarget,
-  options?: { refreshModels?: boolean },
+  options?: {
+    refreshModels?: boolean;
+    includeModels?: boolean;
+    coalesceKey?: string;
+  },
 ): Promise<DaemonWorkspaceVoiceStatus> {
-  const status =
-    target.route === 'legacy-primary'
-      ? await client.workspaceVoice(undefined, options)
-      : await qualifiedWorkspaceClient(client, target)!.workspaceVoice(
-          undefined,
-          options,
-        );
-  if (target.cwd && status.workspaceCwd !== target.cwd) {
-    throw new Error(
-      'Voice status workspace does not match the selected target.',
-    );
+  const requestOptions =
+    options?.refreshModels !== undefined || options?.includeModels !== undefined
+      ? {
+          ...(options.refreshModels !== undefined
+            ? { refreshModels: options.refreshModels }
+            : {}),
+          ...(options.includeModels !== undefined
+            ? { includeModels: options.includeModels }
+            : {}),
+        }
+      : undefined;
+  const fetchStatus = async (): Promise<DaemonWorkspaceVoiceStatus> => {
+    const status =
+      target.route === 'legacy-primary'
+        ? await client.workspaceVoice(undefined, requestOptions)
+        : await qualifiedWorkspaceClient(client, target)!.workspaceVoice(
+            undefined,
+            requestOptions,
+          );
+    if (target.cwd && status.workspaceCwd !== target.cwd) {
+      throw new Error(
+        'Voice status workspace does not match the selected target.',
+      );
+    }
+    return status;
+  };
+  if (!options?.coalesceKey || options.refreshModels) {
+    return await fetchStatus();
   }
-  return status;
+  const key = JSON.stringify([
+    target.route,
+    target.route === 'workspace-qualified'
+      ? `${target.selector.kind}:${target.selector.value}`
+      : '',
+    target.cwd ?? '',
+    options.includeModels !== false,
+    options.coalesceKey,
+  ]);
+  let byKey = inFlightVoiceStatusReads.get(client);
+  if (!byKey) {
+    byKey = new Map();
+    inFlightVoiceStatusReads.set(client, byKey);
+  }
+  const existing = byKey.get(key);
+  if (existing) {
+    return await existing;
+  }
+  const pending = fetchStatus().finally(() => {
+    if (byKey?.get(key) === pending) {
+      byKey.delete(key);
+    }
+  });
+  byKey.set(key, pending);
+  return await pending;
 }
 
 export async function loadVoiceSettings(
@@ -284,7 +334,14 @@ export async function unsetTargetedModelSetting(params: {
   features: readonly string[];
   sessionIsStandalone: boolean;
   scope: 'workspace' | 'user';
-  key: 'visionModel' | 'visionBridgeTimeoutMs' | 'imageModel' | 'voiceModel';
+  key:
+    | 'visionModel'
+    | 'visionBridgeTimeoutMs'
+    | 'videoModel'
+    | 'imageModel'
+    | 'fastModel'
+    | 'compactionModel'
+    | 'voiceModel';
   unsetWorkspaceSetting: (
     scope: 'workspace' | 'user',
     key: string,
@@ -324,7 +381,12 @@ export async function unsetTargetedModelSetting(params: {
   if (
     scope === 'user' ||
     target?.route === 'legacy-primary' ||
-    (sessionIsStandalone && (key === 'visionModel' || key === 'imageModel'))
+    (sessionIsStandalone &&
+      (key === 'visionModel' ||
+        key === 'imageModel' ||
+        key === 'videoModel' ||
+        key === 'fastModel' ||
+        key === 'compactionModel'))
   ) {
     return await unsetWorkspaceSetting(scope, key);
   }

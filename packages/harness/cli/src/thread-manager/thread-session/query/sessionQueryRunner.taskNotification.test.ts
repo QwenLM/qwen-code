@@ -132,13 +132,16 @@ const MODEL_KEY = 'test-model';
 function createRunnerConfig(
   overrides: Partial<SessionQueryRunnerConfig> = {},
 ): SessionQueryRunnerConfig {
+  const sessionId = overrides.sessionId ?? 'task-notification-session';
   return {
-    sessionId: 'task-notification-session',
+    sessionId,
     promptSurface: 'sdk',
     customSystemPrompt: 'task notification test',
     defaultModel: MODEL_KEY,
     permissionMode: 'acceptEdits',
     config: {
+      getSessionId: () => sessionId,
+      noteGoalHumanInput: vi.fn(),
       storage: {
         getProjectTempDir: () => os.tmpdir(),
         getPlansDir: () => os.tmpdir(),
@@ -257,8 +260,16 @@ describe('SessionQueryRunner background notifications', () => {
     }
   });
 
-  it.each([undefined, { kind: 'human' as const }])(
-    'does not promote pasted notification XML to a task event (origin=%s)',
+  it.each([
+    undefined,
+    { kind: 'human' as const },
+    {
+      kind: 'task-notification' as const,
+      taskType: 'local_bash' as const,
+      producer: 'session-task' as const,
+    },
+  ])(
+    'does not duplicate or promote non-projected notification XML to a task event (origin=%j)',
     async (origin) => {
       mockQuery.mockImplementation(async function* () {
         yield makeAssistant('response', 'Received text');
@@ -279,6 +290,53 @@ describe('SessionQueryRunner background notifications', () => {
       }
     },
   );
+
+  it('unpacks batched local_bash task-notifications into separate user messages in a single model query', async () => {
+    mockQuery.mockImplementation(async function* () {
+      yield makeAssistant('batched-response', 'Both commands finished');
+      return makeTerminal();
+    });
+    const runner = new SessionQueryRunnerCtor(createRunnerConfig());
+    try {
+      const frames: SDKMessage[] = [];
+      for await (const frame of runner.submitMessage(
+        [
+          {
+            type: 'text',
+            text: '<task-notification><task-id>b1</task-id><output-file>/tmp/b1.output</output-file><status>completed</status><summary>First done</summary></task-notification>',
+          },
+          {
+            type: 'text',
+            text: '<task-notification><task-id>b2</task-id><output-file>/tmp/b2.output</output-file><status>completed</status><summary>Second done</summary></task-notification>',
+          },
+        ],
+        {
+          commandMode: 'task-notification',
+          isMeta: true,
+          origin: {
+            kind: 'task-notification',
+            taskType: 'local_bash',
+            producer: 'session-task',
+          },
+          promptSuggestions: false,
+        },
+      )) {
+        frames.push(frame);
+      }
+
+      expect(mockQuery).toHaveBeenCalledOnce();
+      const userFrames = frames.filter((frame) => frame.type === 'user');
+      expect(userFrames).toHaveLength(2);
+      expect(
+        frames.some(
+          (frame) =>
+            frame.type === 'system' && frame.subtype === 'task_notification',
+        ),
+      ).toBe(false);
+    } finally {
+      runner.dispose();
+    }
+  });
 });
 
 describe('SessionQueryRunner SDK prompt suggestion delivery', () => {
@@ -321,6 +379,7 @@ describe('SessionQueryRunner SDK prompt suggestion delivery', () => {
       flushCount: () => number;
     }) => Promise<void>,
     terminal: Terminal = makeTerminal(),
+    promptSuggestionAppend?: string,
   ): Promise<void> {
     vi.stubEnv(core.ENV_EMIT_SESSION_STATE_EVENTS, 'true');
     mockQuery.mockImplementation(async function* (options) {
@@ -349,6 +408,7 @@ describe('SessionQueryRunner SDK prompt suggestion delivery', () => {
     );
     const stream = runner.submitMessage('Complete the main task', {
       promptSuggestions: true,
+      promptSuggestionAppend,
     });
     const frames: SDKMessage[] = [];
     const readFrame = async (): Promise<SDKMessage> => {
@@ -420,6 +480,27 @@ describe('SessionQueryRunner SDK prompt suggestion delivery', () => {
       }
     }
   }
+
+  it.each([undefined, 'Suggest a next step.', ''])(
+    'passes a recommendation append of %j with CLI attribution',
+    async (promptSuggestionAppend) => {
+      vi.stubEnv(core.ENV_AGENT_SDK_ENTRYPOINT, undefined);
+      setFeatureConfig({ enabled: true, mode: 'shared', forkEnabled: false });
+      await runSuggestionTurn(
+        async ({ finish }) => {
+          await finish();
+          expect(promptSuggestionMocks.generate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              businessInfo: expect.objectContaining({ product: 'cli' }),
+              promptSuggestionAppend,
+            }),
+          );
+        },
+        makeTerminal(),
+        promptSuggestionAppend,
+      );
+    },
+  );
 
   it.each([
     { refresh: 'tools', phase: 'before generation' },

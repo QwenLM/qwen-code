@@ -4,13 +4,16 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -42,31 +45,42 @@ public class JdbcSessionResourceObjects {
 
     public JdbcSessionResourceObjects(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
             ManagedAgentSettings settings) {
+        this(jdbc, objects, settings, new DataSourceTransactionManager(jdbc.getDataSource()));
+    }
+
+    private JdbcSessionResourceObjects(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
+            ManagedAgentSettings settings, @Nullable PlatformTransactionManager manager) {
+        PlatformTransactionManager resolved = manager != null
+                ? manager : new DataSourceTransactionManager(jdbc.getDataSource());
         this.jdbc = jdbc;
         this.objects = objects;
         this.settings = settings;
-        DataSourceTransactionManager manager =
-                new DataSourceTransactionManager(jdbc.getDataSource());
         // finalize and quarantine commit in REQUIRES_NEW transactions so the final state update
         // and any fail-closed digest-mismatch quarantine survive a surrounding rollback.
-        this.finalizeTx = new TransactionTemplate(manager);
+        this.finalizeTx = new TransactionTemplate(resolved);
         this.finalizeTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.finalizeTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
-        this.quarantineTx = new TransactionTemplate(manager);
+        this.quarantineTx = new TransactionTemplate(resolved);
         this.quarantineTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.quarantineTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     @Autowired
     public JdbcSessionResourceObjects(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
-            ObjectProvider<ToolPublicationObjectStore> objects, ManagedAgentSettings settings) {
-        this(jdbc, objects.getIfAvailable(), settings);
+            ObjectProvider<ToolPublicationObjectStore> objects, ManagedAgentSettings settings,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
+        this(jdbc, objects.getIfAvailable(), settings, manager);
     }
 
     public record AllocateRequest(String workspaceId, String writerId, long writerGeneration,
             String resourceId, String kind, int schemaVersion, long byteLength, String digest) { }
 
     public record Allocation(String resourceId, String objectKey, long byteLength, String digest) { }
+
+    public boolean isEnabled() {
+        ManagedAgentSettings.SessionResources config = settings == null ? null : settings.getSessionResources();
+        return config != null && config.isEnabled() && objects != null;
+    }
 
     private ManagedAgentSettings.SessionResources config() {
         ManagedAgentSettings.SessionResources config = settings.getSessionResources();
@@ -115,7 +129,8 @@ public class JdbcSessionResourceObjects {
                 bytes.length, text(row.get("sha256")), bytes);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    @Transactional(transactionManager = "managedAgentTransactionManager",
+            isolation = Isolation.READ_COMMITTED)
     public Allocation allocate(String tenantId, String sessionId, AllocateRequest request) {
         ManagedAgentSettings.SessionResources config = config();
         JournalStoreRows.validateStableId(request.resourceId(), "resourceId", 256);
@@ -229,7 +244,7 @@ public class JdbcSessionResourceObjects {
         List<Map<String, Object>> existing = jdbc.queryForList(
                 "SELECT storage_kind, state, object_key, byte_length, sha256 FROM ma_resource"
                         + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?"
-                        + (lock ? " FOR UPDATE" : ""),
+                        + (lock ? JdbcLockClauses.share(jdbc) : ""),
                 tenantId, sessionId, request.resourceId());
         if (existing.isEmpty()) {
             return null;
@@ -250,7 +265,7 @@ public class JdbcSessionResourceObjects {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT state, object_key, byte_length, sha256 FROM ma_resource"
                         + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ? AND storage_kind ="
-                        + " 'OSS_OBJECT'" + (lock ? " FOR UPDATE" : ""),
+                        + " 'OSS_OBJECT'" + (lock ? JdbcLockClauses.share(jdbc) : ""),
                 tenantId, sessionId, resourceId);
         if (rows.isEmpty()) {
             throw new ManagedAgentException(404, ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND,

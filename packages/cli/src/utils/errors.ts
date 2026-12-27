@@ -6,20 +6,23 @@
 
 import type { SubscriptionQuotaTranslator } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { JsonFormatter } from '@qwen-code/qwen-code-core/output/json-formatter.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { parseAndFormatApiError } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
 import {
-  OutputFormat,
-  JsonFormatter,
-  parseAndFormatApiError,
   FatalTurnLimitedError,
   FatalCancellationError,
   FatalBudgetExceededError,
-  ToolErrorType,
-  createDebugLogger,
-  stripAnsiAndControl,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/errors.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
+import { getErrorMessage } from '@qwen-code/serve/support/utils/get-error-message.js';
 import type { BudgetExceeded } from './runBudget.js';
 import { runExitCleanup } from './cleanup.js';
 import { writeStderrLine } from './stdioHelpers.js';
+
+export { getErrorMessage };
 
 const debugLogger = createDebugLogger('CLI_ERRORS');
 
@@ -43,36 +46,6 @@ export class AlreadyReportedError extends Error {
     this.name = 'AlreadyReportedError';
     this.exitCode = exitCode;
   }
-}
-
-export function getErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  // Handle objects with message property (error-like objects)
-  if (
-    error !== null &&
-    typeof error === 'object' &&
-    'message' in error &&
-    typeof (error as { message: unknown }).message === 'string'
-  ) {
-    return (error as { message: string }).message;
-  }
-
-  // Handle plain objects by stringifying them
-  if (error !== null && typeof error === 'object') {
-    try {
-      const stringified = JSON.stringify(error);
-      // JSON.stringify can return undefined for objects with toJSON() returning undefined
-      return stringified ?? String(error);
-    } catch {
-      // If JSON.stringify fails (circular reference, etc.), fall back to String
-      return String(error);
-    }
-  }
-
-  return String(error);
 }
 
 interface ErrorWithCode extends Error {

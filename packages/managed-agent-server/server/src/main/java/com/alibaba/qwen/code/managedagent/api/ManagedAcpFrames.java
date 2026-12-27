@@ -1,14 +1,17 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactResponse;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTask;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.UserShellCommandResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModels;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -18,6 +21,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.lang3.StringUtils;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -29,13 +33,19 @@ import java.util.function.Consumer;
 
 final class ManagedAcpFrames {
     private static final String WORKSPACES = "/workspaces/";
+    static final String METHOD_SESSION_SHELL = "_qwen/session/shell";
     static final List<String> QWEN_VENDOR_METHODS = List.of(
+            "_qwen/file/list",
+            "_qwen/file/read",
             "_qwen/health",
             "_qwen/session/artifacts",
+            "_qwen/session/btw",
             "_qwen/session/context",
             "_qwen/session/context_usage",
             "_qwen/session/detach",
             "_qwen/session/heartbeat",
+            "_qwen/session/recap",
+            METHOD_SESSION_SHELL,
             "_qwen/session/tasks",
             "_qwen/session/tasks/cancel",
             "_qwen/session/update_metadata",
@@ -69,6 +79,14 @@ final class ManagedAcpFrames {
     }
 
     static ObjectNode initializeResult() {
+        return initializeResult(false);
+    }
+
+    static ObjectNode initializeResult(boolean shellEnabled) {
+        return initializeResult(shellEnabled, false);
+    }
+
+    static ObjectNode initializeResult(boolean shellEnabled, boolean clientMcpOverWs) {
         ObjectNode capabilities = object().put("protocolVersion", 1);
         ObjectNode agent = capabilities.putObject("agentCapabilities");
         agent.put("loadSession", true);
@@ -77,11 +95,55 @@ final class ManagedAcpFrames {
         ObjectNode sessionCaps = agent.putObject("sessionCapabilities");
         sessionCaps.putObject("list");
         sessionCaps.putObject("resume");
-        ArrayNode vendorMethods = agent.putObject("_meta").putObject("qwen").putArray("methods");
+        ObjectNode qwenMeta = agent.putObject("_meta").putObject("qwen");
+        ArrayNode vendorMethods = qwenMeta.putArray("methods");
         for (String method : QWEN_VENDOR_METHODS) {
-            vendorMethods.add(method);
+            if (shellEnabled || !METHOD_SESSION_SHELL.equals(method)) {
+                vendorMethods.add(method);
+            }
+        }
+        if (clientMcpOverWs) {
+            qwenMeta.put("clientMcpOverWs", true);
         }
         return capabilities;
+    }
+
+    static ObjectNode qwenNotify(String kind, ObjectNode data) {
+        ObjectNode params = object().put("kind", kind);
+        if (data != null) {
+            params.set("data", data);
+        }
+        return method("_qwen/notify", params);
+    }
+
+    static ObjectNode permissionResolvedNotify(String sessionId, String actionId, String state) {
+        ObjectNode data = object()
+                .put("requestId", actionId)
+                .put("sessionId", sessionId)
+                .put("state", state);
+        return qwenNotify("permission_resolved", data);
+    }
+
+    static ObjectNode sessionClosedNotify(String sessionId, String reason) {
+        ObjectNode data = object()
+                .put("sessionId", sessionId)
+                .put("reason", reason);
+        return qwenNotify("session_closed", data);
+    }
+
+    static ObjectNode stateResyncRequiredNotify(String sessionId, String reason) {
+        ObjectNode data = object()
+                .put("sessionId", sessionId)
+                .put("reason", reason);
+        return qwenNotify("state_resync_required", data);
+    }
+
+    static ObjectNode streamErrorNotify(String sessionId, String error) {
+        ObjectNode params = object()
+                .put("kind", "stream_error")
+                .put("sessionId", sessionId)
+                .put("error", error);
+        return method("_qwen/notify", params);
     }
 
     private static ObjectNode method(String method, ObjectNode params) {
@@ -578,6 +640,124 @@ final class ManagedAcpFrames {
         return result;
     }
 
+    static ObjectNode sessionBtwResult(String sessionId, String answer) {
+        ObjectNode result = object().put("sessionId", sessionId);
+        if (answer == null) {
+            result.putNull("answer");
+        } else {
+            result.put("answer", answer);
+        }
+        return result;
+    }
+
+    static ObjectNode sessionRecapResult(String sessionId, String recap) {
+        ObjectNode result = object().put("sessionId", sessionId);
+        if (recap == null) {
+            result.putNull("recap");
+        } else {
+            result.put("recap", recap);
+        }
+        return result;
+    }
+
+    static ObjectNode sessionShellResult(UserShellCommandResult result) {
+        return object()
+                .put("exitCode", result.exitCode())
+                .put("output", result.output())
+                .put("aborted", result.aborted() || result.timedOut());
+    }
+
+    static ObjectNode fileListResult(String virtualPath, WorkspaceFileStore.QueryResult result) {
+        ObjectNode body = object().put("path", virtualPath);
+        ArrayNode entries = body.putArray("entries");
+        if (result != null && result.entries() != null) {
+            for (WorkspaceFileStore.Entry entry : result.entries()) {
+                if (entry == null || StringUtils.isBlank(entry.name())) {
+                    continue;
+                }
+                entries.addObject()
+                        .put("name", entry.name())
+                        .put("kind", entry.kind())
+                        .put("ignored", false);
+            }
+        }
+        body.put("truncated", result != null && result.truncated());
+        return body;
+    }
+
+    static ObjectNode fileReadResult(String virtualPath, WorkspaceFileStore.FileResult file,
+            Integer startLine, Integer limit, Integer maxBytes) {
+        String rawText = file.text();
+        boolean bom = rawText.startsWith("\uFEFF");
+        String text = bom ? rawText.substring(1) : rawText;
+        String lineEnding = text.contains("\r\n") ? "crlf" : "lf";
+        List<String> lines = splitLinesPreservingEndings(text);
+        int startIdx = startLine == null ? 0 : Math.min(lines.size(), startLine - 1);
+        int endIdx = limit == null ? lines.size() : Math.min(lines.size(), startIdx + limit);
+        StringBuilder slice = new StringBuilder();
+        for (int index = startIdx; index < endIdx; index++) {
+            slice.append(lines.get(index));
+        }
+        String content = slice.toString();
+        byte[] contentBytes = content.getBytes(StandardCharsets.UTF_8);
+        boolean lineTruncated = endIdx < lines.size();
+        boolean byteTruncated = false;
+        if (maxBytes != null && contentBytes.length > maxBytes) {
+            int cut = maxBytes;
+            // Walk back past UTF-8 continuation bytes (10xxxxxx) so multi-byte code points are never split.
+            while (cut > 0 && (contentBytes[cut] & 0xC0) == 0x80) {
+                cut--;
+            }
+            content = new String(contentBytes, 0, cut, StandardCharsets.UTF_8);
+            contentBytes = content.getBytes(StandardCharsets.UTF_8);
+            byteTruncated = true;
+        }
+        boolean truncated = startIdx > 0 || lineTruncated || byteTruncated;
+        boolean hasMore = lineTruncated || byteTruncated;
+        String nextCursor = !byteTruncated && lineTruncated ? "line:" + (endIdx + 1) : null;
+        ObjectNode body = object()
+                .put("kind", "file")
+                .put("path", virtualPath)
+                .put("content", content)
+                .put("encoding", "utf-8")
+                .put("bom", bom)
+                .put("lineEnding", lineEnding)
+                .put("sizeBytes", file.byteLength())
+                .put("returnedBytes", contentBytes.length)
+                .put("truncated", truncated);
+        if (StringUtils.isNotBlank(file.sha256())) {
+            body.putObject("hash").put("algorithm", "sha256").put("value", file.sha256());
+        }
+        body.putNull("matchedIgnore")
+                .put("originalLineCount", lines.size());
+        if (nextCursor == null) {
+            body.putNull("nextCursor");
+        } else {
+            body.put("nextCursor", nextCursor);
+        }
+        body.put("hasMore", hasMore);
+        return body;
+    }
+
+    private static List<String> splitLinesPreservingEndings(String text) {
+        if (text.isEmpty()) {
+            return List.of();
+        }
+        List<String> lines = new ArrayList<>();
+        int start = 0;
+        int len = text.length();
+        while (start < len) {
+            int nl = text.indexOf('\n', start);
+            if (nl < 0) {
+                lines.add(text.substring(start));
+                break;
+            }
+            lines.add(text.substring(start, nl + 1));
+            start = nl + 1;
+        }
+        return lines;
+    }
+
     private static long counter(JsonNode node, String field) {
         return node != null && node.path(field).isNumber() ? Math.max(0L, node.path(field).asLong()) : 0L;
     }
@@ -613,9 +793,37 @@ final class ManagedAcpFrames {
         return update(sessionId, body);
     }
 
-    static void event(PublicEvent event, boolean notices, Set<String> seenTools,
-            ObjectMapper mapper, Consumer<JsonNode> send) {
+    private static ObjectNode meta(JsonNode frame) {
+        ObjectNode update = (ObjectNode) frame.path("params").path("update");
+        return update.get("_meta") instanceof ObjectNode meta ? meta : update.putObject("_meta");
+    }
+
+    /** Stamps when the content was recorded, which clients time a Turn from. */
+    static JsonNode at(JsonNode frame, long epochMillis) {
+        meta(frame).put("timestamp", epochMillis);
+        return frame;
+    }
+
+    private static void putUsage(JsonNode frame, Map<?, ?> usage) {
+        ObjectNode target = meta(frame).putObject("usage");
+        usage.forEach((field, count) -> target.put(String.valueOf(field), ((Number) count).longValue()));
+    }
+
+    /** Clients add a Turn's usage to its reply, so each Turn sends it once. */
+    static JsonNode turnUsage(EventRecord event) {
+        if (!(event.data().get("usage") instanceof Map<?, ?> usage)) {
+            return null;
+        }
+        JsonNode frame = chunk(event.sessionId(), "agent_message_chunk",
+                EventIdentity.assistantItemId(event.turnId()), "");
+        putUsage(frame, usage);
+        return frame;
+    }
+
+    static void event(EventRecord event, boolean notices, Set<String> seenTools,
+            ObjectMapper mapper, Consumer<JsonNode> sink) {
         String sessionId = event.sessionId();
+        Consumer<JsonNode> send = frame -> sink.accept(at(frame, event.createdAt()));
         switch (event.type()) {
             case "item.output_text.delta", "item.reasoning.delta" -> {
                 if (event.itemId() != null && event.data().get("text") instanceof String text && !text.isEmpty()) {
@@ -648,11 +856,14 @@ final class ManagedAcpFrames {
         }
     }
 
-    static void item(PublicItem item, Set<String> seenTools, ObjectMapper mapper, Consumer<JsonNode> send) {
+    static void item(ItemRecord item, Map<String, Object> usage, Set<String> seenTools,
+            ObjectMapper mapper, Consumer<JsonNode> send) {
         if ("tool_call".equals(item.type())) {
-            tool(item.sessionId(), item.id(), item.attributes(), item.status(), false, seenTools, mapper, send);
+            tool(item.sessionId(), item.itemId(), item.attributes(), item.status(), false, seenTools, mapper,
+                    frame -> send.accept(at(frame, item.createdAt())));
             return;
         }
+        Map<String, Object> pendingUsage = usage;
         for (var part : item.content()) {
             if (part.text() == null || part.text().isEmpty()) {
                 continue;
@@ -664,7 +875,12 @@ final class ManagedAcpFrames {
                 default -> null;
             };
             if (kind != null) {
-                send.accept(chunk(item.sessionId(), kind, item.id(), part.text()));
+                JsonNode frame = at(chunk(item.sessionId(), kind, item.itemId(), part.text()), part.updatedAt());
+                if (pendingUsage != null && "agent_message_chunk".equals(kind)) {
+                    putUsage(frame, pendingUsage);
+                    pendingUsage = null;
+                }
+                send.accept(frame);
             }
         }
     }

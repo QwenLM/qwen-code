@@ -92,7 +92,8 @@ describe('useMessageQueue', () => {
       displayText,
       humanInput,
     });
-    expect(restored?.submittedPrompt).toBe('model-only notice');
+    expect(restored?.submittedPrompt).toBeUndefined();
+    expect('submittedPrompt' in restored!).toBe(false);
   });
 
   it('keeps colliding queued paste bodies editable without promoting unknown members', () => {
@@ -288,7 +289,6 @@ describe('useMessageQueue', () => {
       kind: 'user',
       modelText: 'first prompt\n\nsecond prompt',
       turnKey: firstPeek,
-      submittedPrompt: 'first prompt\n\nsecond prompt',
     });
     expect(result.current.messageQueue).toEqual(['/help']);
     expect(queue.peekNextUserBatchKey!()).toBeUndefined();
@@ -507,7 +507,6 @@ describe('useMessageQueue', () => {
       kind: 'user',
       modelText: 'user goes first',
       turnKey: userTurnKey,
-      submittedPrompt: 'user goes first',
     });
     expect(result.current.pendingSubmissionCount).toBe(1);
     let claimedGoal;
@@ -873,10 +872,41 @@ describe('useMessageQueue', () => {
       });
     });
 
-    it('falls back to each message\u2019s own text when it lacks a projection', () => {
-      // Dropping the batch projection because ONE member lacks its own used
-      // to surface a peer message's raw envelope as the user's prompt; a
-      // projection-less member is its own text, so fall back per member.
+    it('omits submittedPrompt on popNextSubmission and popAllMessages when provenance is unavailable', () => {
+      const { result } = renderHook(() => useMessageQueue());
+      act(() => {
+        result.current.addMessage('recalled prompt', false, undefined);
+      });
+
+      let poppedNext: ReturnType<typeof result.current.popNextSubmission> =
+        null;
+      act(() => {
+        poppedNext = result.current.popNextSubmission();
+      });
+      expect(poppedNext).toMatchObject({
+        kind: 'user',
+        modelText: 'recalled prompt',
+      });
+      expect(poppedNext && 'submittedPrompt' in poppedNext).toBe(false);
+      expect(poppedNext && 'displayText' in poppedNext).toBe(false);
+
+      act(() => {
+        result.current.addMessage('recalled prompt', true, undefined);
+      });
+
+      let poppedAll: ReturnType<typeof result.current.popAllMessages> = null;
+      act(() => {
+        poppedAll = result.current.popAllMessages();
+      });
+      expect(poppedAll).toMatchObject({
+        kind: 'user',
+        modelText: 'recalled prompt',
+      });
+      expect(poppedAll && 'submittedPrompt' in poppedAll).toBe(false);
+      expect(poppedAll && 'displayText' in poppedAll).toBe(false);
+    });
+
+    it('omits submittedPrompt when any message lacks provenance while preserving display projection', () => {
       const { result } = renderHook(() => useMessageQueue());
       act(() => {
         result.current.addMessage('msg A', false, 'prompt A');
@@ -891,8 +921,9 @@ describe('useMessageQueue', () => {
       expect(popped).toMatchObject({
         kind: 'user',
         modelText: 'msg A\n\nmsg B',
-        submittedPrompt: 'prompt A\n\nmsg B',
+        displayText: 'prompt A\n\nmsg B',
       });
+      expect(popped && 'submittedPrompt' in popped).toBe(false);
     });
 
     it('leaves peer entries queued instead of folding them into restored user text', () => {
@@ -959,9 +990,7 @@ describe('useMessageQueue', () => {
       expect(result.current.getQueuedPeerCount()).toBe(1);
     });
 
-    it('keeps a peer message\u2019s projection when batched with unprojected input', () => {
-      // The model-bound text is the full envelope; the one-liner projection
-      // is what the transcript and the recording may show instead of it.
+    it('keeps a projected member\u2019s display text without fabricating submittedPrompt when batched with unprojected input', () => {
       const { result } = renderHook(() => useMessageQueue());
       act(() => {
         result.current.addMessage('typed follow-up');
@@ -977,9 +1006,10 @@ describe('useMessageQueue', () => {
         popped = result.current.popAllMessages();
       });
 
-      expect(popped!.submittedPrompt).toBe(
+      expect(popped!.displayText).toBe(
         'typed follow-up\n\nMessage from another session (app-ab): hi',
       );
+      expect('submittedPrompt' in popped!).toBe(false);
     });
   });
 
@@ -1009,7 +1039,6 @@ describe('useMessageQueue', () => {
       kind: 'user',
       modelText: 'queued user',
       turnKey: reservedKey,
-      submittedPrompt: 'queued user',
     });
   });
 
@@ -1042,11 +1071,176 @@ describe('useMessageQueue', () => {
     expect(result.current.messageQueue).toEqual(['queued user']);
   });
 
-  it('drains a hidden Goal continuation before ordinary queued input', () => {
+  it('holds a wait permit out of auto-drain but lets the notification claim it exactly once', () => {
     const { result } = renderHook(() => useMessageQueue());
+    const permit = { goalId: 'goal', revision: 1, turnId: 'next' };
+    act(() =>
+      result.current.enqueueGoalTurn({
+        permit,
+        continuationContext: 'continue',
+        waitForShellId: 'bg_1',
+      }),
+    );
+    expect(result.current.popNextSubmission('priority')).toBeNull();
+    expect(result.current.popNextSubmission()).toBeNull();
+    expect(result.current.getWaitingShellId()).toBe('bg_1');
+    act(() => {
+      expect(result.current.claimGoalTurn()?.permit).toEqual(permit);
+      expect(result.current.claimGoalTurn()).toBeUndefined();
+    });
+    expect(result.current.getWaitingShellId()).toBeUndefined();
+  });
+
+  it('releases a terminal shell with no result and keeps Ctrl+Q deferred', () => {
+    let hold = true;
+    const { result } = renderHook(() => useMessageQueue(undefined, () => hold));
+    act(() => {
+      result.current.addMessage('later', true);
+      result.current.enqueueGoalTurn({
+        permit: { goalId: 'g', revision: 1, turnId: 'next' },
+        continuationContext: 'continue',
+        waitForShellId: 'bg_1',
+      });
+      expect(result.current.hasQueuedUserMessages()).toBe(false);
+      expect(result.current.popNextSubmission('priority')).toBeNull();
+      hold = false;
+      expect(result.current.popNextSubmission('priority')?.kind).toBe('goal');
+    });
+    expect(result.current.messageQueue).toEqual(['later']);
+  });
+
+  it.each([
+    ['check the logs', 1, true],
+    ['/goal clear', 2, true],
+    ['check the logs', 2, false],
+  ] as const)(
+    'queues %s for revision %i during a shell wait',
+    (text, revision, admitted) => {
+      const { result } = renderHook(() =>
+        useMessageQueue(() => ({ goalId: 'goal', revision })),
+      );
+      act(() => {
+        result.current.enqueueGoalTurn({
+          permit: { goalId: 'goal', revision: 1, turnId: 'next' },
+          continuationContext: 'continue',
+          waitForShellId: 'bg_1',
+        });
+        result.current.addMessage(text);
+        expect(result.current.hasQueuedUserMessages()).toBe(admitted);
+        const next = result.current.popNextSubmission('priority');
+        if (admitted)
+          expect(next).toMatchObject({ kind: 'user', modelText: text });
+        else expect(next).toBeNull();
+        expect(result.current.getWaitingShellId()).toBe('bg_1');
+      });
+    },
+  );
+
+  it('admits user input during a wait and discards the wait on preemption', () => {
+    const { result } = renderHook(() =>
+      useMessageQueue(() => ({ goalId: 'goal', revision: 1 })),
+    );
+    const entry = {
+      permit: { goalId: 'goal', revision: 1, turnId: 'next' },
+      continuationContext: 'continue',
+      waitForShellId: 'bg_1',
+    };
+    act(() => {
+      result.current.enqueueGoalTurn(entry);
+      result.current.addMessage('also check the log');
+    });
+    act(() => {
+      expect(result.current.popNextSubmission('priority')).toMatchObject({
+        kind: 'user',
+        modelText: 'also check the log',
+      });
+      expect(result.current.claimDirectUserAdmission().goal?.permit).toEqual(
+        entry.permit,
+      );
+      expect(result.current.getWaitingShellId()).toBe('bg_1');
+      expect(result.current.removeGoalTurns()).toEqual([]);
+      expect(result.current.getWaitingShellId()).toBeUndefined();
+      result.current.enqueueGoalTurn(entry);
+      expect(result.current.claimGoalTurn('user')?.permit).toEqual(
+        entry.permit,
+      );
+      expect(result.current.getWaitingShellId()).toBe('bg_1');
+      result.current.enqueueGoalTurn({ ...entry, waitForShellId: undefined });
+      expect(result.current.getWaitingShellId()).toBeUndefined();
+      expect(result.current.removeGoalTurns()).toEqual(['goal-runtime:next']);
+      expect(result.current.claimGoalTurn()).toBeUndefined();
+    });
+  });
+
+  it('lets a late Enter take a regular continuation after preprocessing', () => {
+    const { result } = renderHook(() =>
+      useMessageQueue(() => ({ goalId: 'g', revision: 1 })),
+    );
+    act(() => {
+      result.current.addMessage('later', true);
+      result.current.addMessage('include cases');
+      result.current.enqueueGoalTurn({
+        permit: { goalId: 'g', revision: 1, turnId: 'next' },
+        continuationContext: 'continue',
+      });
+    });
+    act(() => {
+      expect(result.current.popNextSubmission('priority')).toMatchObject({
+        kind: 'user',
+        modelText: 'include cases',
+        goalSteer: { text: 'include cases', deferUntilIdle: false },
+      });
+    });
+    expect(result.current.messageQueue).toEqual(['later']);
+    act(() => {
+      expect(result.current.claimGoalTurn()?.permit.turnId).toBe('next');
+    });
+    expect(result.current.hasPendingGoalSteer()).toBe(false);
+  });
+
+  it.each([
+    { action: 'edit', goalId: 'a', revision: 2 },
+    { action: 'set', goalId: 'b', revision: 1 },
+  ])('keeps old Enter input out of the Goal after /goal $action', (next) => {
+    let goal = { goalId: 'a', revision: 1 };
+    const { result } = renderHook(() => useMessageQueue(() => goal));
+    act(() => {
+      result.current.addMessage('appendix A');
+      result.current.addMessage(`/goal ${next.action} summarize B`);
+      expect(result.current.drainQueue(false, true).map((m) => m.text)).toEqual(
+        [`/goal ${next.action} summarize B`],
+      );
+      goal = next;
+      result.current.enqueueGoalTurn({
+        permit: {
+          goalId: goal.goalId,
+          revision: goal.revision,
+          turnId: 'next',
+        },
+        continuationContext: 'summarize B',
+      });
+      expect(result.current.hasPendingGoalSteer()).toBe(false);
+      expect(result.current.popNextSubmission('priority')?.kind).toBe('goal');
+      result.current.addMessage('appendix B');
+      expect(result.current.drainQueue(false, true).map((m) => m.text)).toEqual(
+        ['appendix B'],
+      );
+      expect(result.current.hasPendingGoalSteer()).toBe(false);
+      expect(result.current.popNextSubmission()).toMatchObject({
+        modelText: 'appendix A',
+      });
+      expect(result.current.popNextSubmission()).toBeNull();
+    });
+  });
+
+  it('keeps a Goal wind-down ahead of queued Enter', () => {
+    const { result } = renderHook(() =>
+      useMessageQueue(() => ({ goalId: 'goal-1', revision: 1 })),
+    );
     act(() => {
       result.current.addMessage('queued user');
       result.current.enqueueGoalTurn({
+        windDown: true,
         permit: {
           goalId: 'goal-1',
           revision: 1,
@@ -1116,6 +1310,35 @@ describe('useMessageQueue', () => {
       expect(drained).toEqual(['steer now']);
       expect(result.current.messageQueue).toEqual([
         '/goal ship the release',
+        '/model',
+      ]);
+    });
+
+    it('delivers only ordinary Enter input once at a Goal tool boundary', () => {
+      const { result } = renderHook(() =>
+        useMessageQueue(() => ({ goalId: 'g', revision: 1 })),
+      );
+      act(() => {
+        result.current.addMessage('deferred', true);
+        result.current.addMessage('pwd', false, undefined, true);
+        result.current.addPeerMessage('peer', 'peer');
+        result.current.addMessage('/model');
+        result.current.addMessage('read cases');
+        result.current.addMessage('expanded paste', false, '[paste]');
+      });
+      expect(result.current.hasPendingGoalSteer()).toBe(true);
+      act(() => {
+        expect(result.current.drainQueue(false, true)).toMatchObject([
+          { text: 'read cases' },
+          { text: 'expanded paste', submittedPrompt: '[paste]' },
+        ]);
+      });
+      expect(result.current.hasPendingGoalSteer()).toBe(false);
+      expect(result.current.drainQueue(false, true)).toEqual([]);
+      expect(result.current.messageQueue).toEqual([
+        'deferred',
+        'pwd',
+        'peer',
         '/model',
       ]);
     });
@@ -1321,10 +1544,9 @@ describe('useMessageQueue', () => {
       expect(drained).toEqual(['steer now']);
     });
 
-    it('reconstructs the projection from the restored texts when restoring multiple messages', () => {
+    it('omits submittedPrompt when restoring multiple messages', () => {
       // The single original prompt cannot be attributed across several
-      // restored messages, so it is dropped; the per-member fallback then
-      // reconstructs a projection equal to the restored texts.
+      // restored messages, so provenance is dropped rather than reconstructed.
       const { result } = renderHook(() => useMessageQueue());
 
       act(() => {
@@ -1339,8 +1561,8 @@ describe('useMessageQueue', () => {
       expect(popped).toMatchObject({
         kind: 'user',
         modelText: 'first\n\nsecond',
-        submittedPrompt: 'first\n\nsecond',
       });
+      expect(popped && 'submittedPrompt' in popped).toBe(false);
     });
   });
 
@@ -1393,7 +1615,7 @@ describe('useMessageQueue', () => {
         kind: 'user',
         modelText: 'typed text',
       });
-      expect(submission && 'submittedPrompt' in submission).toBe(true);
+      expect(submission && 'submittedPrompt' in submission).toBe(false);
 
       act(() => {
         submission = result.current.popNextSubmission();

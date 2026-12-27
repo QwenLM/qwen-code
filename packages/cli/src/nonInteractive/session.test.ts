@@ -5,11 +5,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  SendMessageType,
-  type ChatRecord,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+import type { ChatRecord, Config } from '@qwen-code/qwen-code-core';
+import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import type { Content } from '@google/genai';
 import { runNonInteractiveStreamJson } from './session.js';
 import type {
@@ -1360,6 +1357,34 @@ describe('runNonInteractiveStreamJson', () => {
       'First message',
       'Second message',
     ]);
+  });
+
+  it.each([
+    {
+      frames: [createUserMessage('First'), createUserMessage('Second')],
+      runs: ['Hook message', 'First', 'Second'],
+    },
+    { frames: [createControlRequest('initialize')], runs: ['Hook message'] },
+  ])('runs a SessionStart first message before $runs', async (cases) => {
+    let releaseInit: () => void = () => {};
+    const started = new Promise<void>((resolve) => (releaseInit = resolve));
+    const hookSystem = {
+      takeInitialUserMessage: vi.fn().mockReturnValueOnce('Hook message'),
+    };
+    config = createConfig({
+      initialize: vi.fn(() => started),
+      getHookSystem: () => hookSystem,
+    });
+    mockInputReader.read = async function* () {
+      yield* cases.frames;
+      releaseInit();
+    };
+
+    await runNonInteractiveStreamJson(config, '');
+
+    expect(runNonInteractiveMock.mock.calls.map((call) => call[2])).toEqual(
+      cases.runs,
+    );
   });
 
   it('mints the first direct-mode promptId after initialization resolves', async () => {

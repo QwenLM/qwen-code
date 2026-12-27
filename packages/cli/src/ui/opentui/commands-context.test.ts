@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { SessionStatsState } from '../contexts/SessionContext.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { ExtensionRefreshState } from '../../config/extension-refresh-state.js';
@@ -23,11 +23,16 @@ import {
 // (audit 01 G-20); the mock records any accidental raw-ANSI regression.
 // The vi.mock factory runs at module load time, so the mock must be hoisted.
 const clearScreenMock = vi.hoisted(() => vi.fn());
-vi.mock('../../utils/stdioHelpers.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../utils/stdioHelpers.js')>();
-  return { ...actual, clearScreen: clearScreenMock };
-});
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+      >();
+    return { ...actual, clearScreen: clearScreenMock };
+  },
+);
 
 function createFakeHost(): OpenTuiCommandHost & {
   calls: string[];

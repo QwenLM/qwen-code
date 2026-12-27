@@ -87,8 +87,13 @@ export function useOpenRemoteSession(
     remote: RemoteSessionTarget;
   }) => void,
   panel: SessionPanelState,
+  // App builds this hook in its own body, above the I18nProvider it returns, so
+  // the context translator there is still the identity default. A caller that
+  // owns a real translator passes it in; the notice must not render a raw key.
+  translate?: (key: string, vars?: Record<string, string | number>) => string,
 ) {
-  const { t } = useI18n();
+  const { t: contextT } = useI18n();
+  const t = translate ?? contextT;
   const daemonTarget = useDaemonTargetOptional();
   const panelRef = useRef(panel);
   panelRef.current = panel;
@@ -99,6 +104,7 @@ export function useOpenRemoteSession(
         label?: string;
       },
       toggle = false,
+      options?: { beforeOpen?: () => void; isCurrent?: () => boolean },
     ) => {
       const { daemonLink, sessionId, workspaceId, workspaceGeneration } =
         request;
@@ -119,6 +125,7 @@ export function useOpenRemoteSession(
         ) {
           panelRef.current.close();
         } else {
+          options?.beforeOpen?.();
           open(resolved);
         }
       };
@@ -146,20 +153,23 @@ export function useOpenRemoteSession(
               reachableOrigins,
             )
           : Promise.resolve(undefined)
-      ).then((match) =>
-        match
-          ? onOpen({
-              sessionId,
-              workspaceCwd: match.workspaceCwd,
-              label,
-              daemonLink,
-              remote: { daemonLink, origin: match.origin, workspaceGeneration },
-            })
-          : requestToast(
-              'info',
-              t('send.remoteSessionUnavailable', { name: daemonLink }),
-            ),
-      );
+      ).then((match) => {
+        if (options?.isCurrent?.() === false) return;
+        if (!match) {
+          requestToast(
+            'info',
+            t('send.remoteSessionUnavailable', { name: daemonLink }),
+          );
+          return;
+        }
+        onOpen({
+          sessionId,
+          workspaceCwd: match.workspaceCwd,
+          label,
+          daemonLink,
+          remote: { daemonLink, origin: match.origin, workspaceGeneration },
+        });
+      });
     },
     [daemonTarget, open, t],
   );
@@ -179,4 +189,50 @@ export function useOpenRemoteSession(
     return () => window.removeEventListener(OPEN_REMOTE_SESSION_EVENT, handler);
   }, [openRemote]);
   return openRemote;
+}
+
+export interface SubSessionPanelTarget {
+  sessionId: string;
+  workspaceCwd: string;
+  label: string;
+  daemonLink?: string;
+  workspaceId?: string;
+  workspaceGeneration?: string;
+}
+
+/**
+ * Routes a sub-session overview open-in-panel request to either the linked
+ * daemon opener or the local side-panel opener.
+ */
+export function useOpenSubSessionInPanel(
+  openRemote: ReturnType<typeof useOpenRemoteSession>,
+  openLocal: (task: {
+    sessionId: string;
+    workspaceCwd: string;
+    label: string;
+  }) => void,
+) {
+  return useCallback(
+    (target: SubSessionPanelTarget) => {
+      if (target.daemonLink) {
+        openRemote({
+          daemonLink: target.daemonLink,
+          sessionId: target.sessionId,
+          workspaceCwd: target.workspaceCwd,
+          ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+          ...(target.workspaceGeneration
+            ? { workspaceGeneration: target.workspaceGeneration }
+            : {}),
+          label: target.label,
+        });
+        return;
+      }
+      openLocal({
+        sessionId: target.sessionId,
+        workspaceCwd: target.workspaceCwd,
+        label: target.label,
+      });
+    },
+    [openRemote, openLocal],
+  );
 }

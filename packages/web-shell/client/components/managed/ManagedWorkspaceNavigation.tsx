@@ -1,19 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  FolderClosedIcon,
-  FolderOpenIcon,
+  GitPullRequestIcon,
   LibraryBigIcon,
   SquarePenIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { Button } from '../ui/button';
-import {
-  readWorkspaceExpanded,
-  writeWorkspaceExpanded,
-} from '../sidebar/workspaceExpansion';
+import { ShowMoreButton } from '../../sidebar-core/ShowMoreButton';
+import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { subscribeManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -31,6 +28,7 @@ export function ManagedWorkspaceNavigation({
   sessions,
   sessionId,
   workspaceId,
+  workspaceFilterId,
   active,
   search,
   revision,
@@ -38,6 +36,7 @@ export function ManagedWorkspaceNavigation({
   onSelectSession,
   onWorkspacesChange,
   onOpenArtifactLibrary,
+  onOpenGitHubPrs,
   renderSessionActions,
 }: {
   provider: ManagedAgentProvider;
@@ -45,6 +44,8 @@ export function ManagedWorkspaceNavigation({
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
   workspaceId?: string;
+  /** Optional filter: `'__none__'` hides all managed groups; a workspace id shows only that group. */
+  workspaceFilterId?: string;
   active: boolean;
   search: string;
   revision: number;
@@ -52,6 +53,11 @@ export function ManagedWorkspaceNavigation({
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onWorkspacesChange?: (workspaces: ManagedAgentWorkspace[]) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenGitHubPrs?: (
+    workspaceId: string,
+    workspaceLabel: string,
+    cwdRelative?: string,
+  ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
@@ -62,8 +68,17 @@ export function ManagedWorkspaceNavigation({
   const [supported, setSupported] = useState(false);
   const [artifactLibrary, setArtifactLibrary] = useState(false);
   const [error, setError] = useState<string>();
+  const [externalRevision, setExternalRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const busy = useRef(false);
+
+  useEffect(
+    () =>
+      subscribeManagedWorkspaceRefresh(provider.storageKey, () =>
+        setExternalRevision((current) => current + 1),
+      ),
+    [provider.storageKey],
+  );
 
   useEffect(() => {
     const abort = new AbortController();
@@ -97,7 +112,7 @@ export function ManagedWorkspaceNavigation({
       },
     );
     return () => abort.abort();
-  }, [binding, clientId, revision]);
+  }, [binding, clientId, revision, externalRevision]);
 
   useEffect(() => {
     onWorkspacesChange?.(supported ? workspaces : []);
@@ -151,7 +166,13 @@ export function ManagedWorkspaceNavigation({
   if (workspaceId && !groups.has(workspaceId)) {
     groups.set(workspaceId, { sessions: [] });
   }
+  if (workspaceFilterId === '__none__') {
+    return null;
+  }
   const query = search.trim().toLocaleLowerCase();
+  const visibleGroups = [...groups].filter(([id]) =>
+    workspaceFilterId ? id === workspaceFilterId : true,
+  );
   return (
     <>
       {error && (
@@ -164,7 +185,7 @@ export function ManagedWorkspaceNavigation({
           {t('managed.loading')}
         </p>
       )}
-      {[...groups].map(([id, group]) => {
+      {visibleGroups.map(([id, group]) => {
         const label =
           group.workspace?.displayName || id || t('managed.sessions');
         const matchesWorkspace =
@@ -193,25 +214,25 @@ export function ManagedWorkspaceNavigation({
               Boolean(provider.workspaceArtifacts) &&
               Boolean(provider.toolResults)
             }
+            cwdRelative={group.workspace?.defaultCwdRelative}
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
             onOpenArtifactLibrary={onOpenArtifactLibrary}
+            onOpenGitHubPrs={provider.githubPrs ? onOpenGitHubPrs : undefined}
             renderSessionActions={renderSessionActions}
           />
         );
       })}
-      {!groups.size && !loading && !error && (
+      {!visibleGroups.length && !loading && !error && (
         <p className={sectionStyles.empty}>{t('managed.workspaceEmpty')}</p>
       )}
       {nextCursor && (
-        <Button
-          variant="ghost"
+        <ShowMoreButton
           disabled={loading}
           onClick={() => void loadMore()}
-          aria-label={`${t('managed.more')} ${t('managed.workspaceLabel')}`}
-        >
-          {t('managed.more')} · {t('managed.workspaceLabel')}
-        </Button>
+          ariaLabel={`${t('managed.more')} ${t('managed.workspaceLabel')}`}
+          label={`${t('managed.more')} · ${t('managed.workspaceLabel')}`}
+        />
       )}
     </>
   );
@@ -221,6 +242,7 @@ function ManagedWorkspaceGroup({
   storageKey,
   workspaceId,
   label,
+  cwdRelative,
   sessions,
   sessionId,
   active,
@@ -230,11 +252,13 @@ function ManagedWorkspaceGroup({
   onSelectWorkspace,
   onSelectSession,
   onOpenArtifactLibrary,
+  onOpenGitHubPrs,
   renderSessionActions,
 }: {
   storageKey: string;
   workspaceId?: string;
   label: string;
+  cwdRelative?: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
   active: boolean;
@@ -244,97 +268,94 @@ function ManagedWorkspaceGroup({
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenGitHubPrs?: (
+    workspaceId: string,
+    workspaceLabel: string,
+    cwdRelative?: string,
+  ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
-  const [expanded, setExpanded] = useState(() =>
-    readWorkspaceExpanded(storageKey),
-  );
   const containsSelection = sessions.some(
     (item) => item.sessionId === sessionId,
   );
-  useEffect(() => {
-    if (active && containsSelection) setExpanded(true);
-  }, [active, containsSelection, sessionId]);
-  const open = expanded || searchActive;
-  const Icon = open ? FolderOpenIcon : FolderClosedIcon;
   return (
-    <div
-      className={sectionStyles.section}
-      data-managed-workspace={workspaceId ?? ''}
+    <WorkspaceGroup
+      storageKey={storageKey}
+      revealWhen={active && containsSelection}
+      revealKey={sessionId}
+      searchActive={searchActive}
+      label={label}
+      labelTitle={workspaceId}
+      sectionProps={{ 'data-managed-workspace': workspaceId ?? '' }}
+      headerRowProps={{ className: 'group/managed-workspace' }}
+      headerActions={
+        workspaceId &&
+        (onSelectWorkspace ||
+          onOpenGitHubPrs ||
+          (onOpenArtifactLibrary && canOpenLibrary)) ? (
+          <div
+            className={`${sidebarStyles.workspaceHeaderActions} invisible group-hover/managed-workspace:visible group-focus-within/managed-workspace:visible [@media(pointer:coarse)]:visible`}
+            data-workspace-actions=""
+          >
+            {onOpenGitHubPrs && (
+              <button
+                type="button"
+                className={sidebarStyles.workspaceHeaderAction}
+                aria-label={`${t('githubPrs.title')}: ${label}`}
+                title={t('githubPrs.title')}
+                onClick={() => onOpenGitHubPrs(workspaceId, label, cwdRelative)}
+              >
+                <GitPullRequestIcon
+                  size={16}
+                  strokeWidth={1.2}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
+            {onOpenArtifactLibrary && canOpenLibrary && (
+              <button
+                type="button"
+                className={sidebarStyles.workspaceHeaderAction}
+                aria-label={`${t('managed.artifactLibrary.title')}: ${label}`}
+                title={t('managed.artifactLibrary.title')}
+                onClick={() => onOpenArtifactLibrary(workspaceId, label)}
+              >
+                <LibraryBigIcon
+                  size={16}
+                  strokeWidth={1.2}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
+            {onSelectWorkspace && (
+              <button
+                type="button"
+                className={sidebarStyles.workspaceHeaderAction}
+                disabled={!canCreate}
+                aria-label={`${t('sidebar.newTask')}: ${label}`}
+                title={t('sidebar.newTask')}
+                onClick={() => onSelectWorkspace(workspaceId)}
+              >
+                <SquarePenIcon size={16} strokeWidth={1.2} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        ) : undefined
+      }
+      isEmpty={!sessions.length}
+      emptyLabel={t('sidebar.noSessions')}
     >
-      <div className={`${sectionStyles.headerRow} group/managed-workspace`}>
-        <button
-          type="button"
-          className={sectionStyles.header}
-          aria-expanded={open}
-          onClick={() => {
-            const next = !expanded;
-            setExpanded(next);
-            writeWorkspaceExpanded(storageKey, next);
-          }}
-        >
-          <Icon size={14} strokeWidth={1.4} aria-hidden="true" />
-          <span className={sectionStyles.name} title={workspaceId}>
-            {label}
-          </span>
-        </button>
-        {workspaceId &&
-          (onSelectWorkspace || (onOpenArtifactLibrary && canOpenLibrary)) && (
-            <div
-              className={`${sidebarStyles.workspaceHeaderActions} invisible group-hover/managed-workspace:visible group-focus-within/managed-workspace:visible [@media(pointer:coarse)]:visible`}
-            >
-              {onOpenArtifactLibrary && canOpenLibrary && (
-                <button
-                  type="button"
-                  className={sidebarStyles.workspaceHeaderAction}
-                  aria-label={`${t('managed.artifactLibrary.title')}: ${label}`}
-                  title={t('managed.artifactLibrary.title')}
-                  onClick={() => onOpenArtifactLibrary(workspaceId, label)}
-                >
-                  <LibraryBigIcon
-                    size={16}
-                    strokeWidth={1.2}
-                    aria-hidden="true"
-                  />
-                </button>
-              )}
-              {onSelectWorkspace && (
-                <button
-                  type="button"
-                  className={sidebarStyles.workspaceHeaderAction}
-                  disabled={!canCreate}
-                  aria-label={`${t('sidebar.newTask')}: ${label}`}
-                  title={t('sidebar.newTask')}
-                  onClick={() => onSelectWorkspace(workspaceId)}
-                >
-                  <SquarePenIcon
-                    size={16}
-                    strokeWidth={1.2}
-                    aria-hidden="true"
-                  />
-                </button>
-              )}
-            </div>
-          )}
-      </div>
-      {open && (
-        <div className={sectionStyles.sessions}>
-          {sessions.map((session) => (
-            <ManagedSessionNavigationRow
-              key={session.sessionId}
-              session={session}
-              active={active && sessionId === session.sessionId}
-              workspaceLabel={label}
-              onSelect={() => onSelectSession(session.sessionId, workspaceId)}
-              actions={renderSessionActions?.(session)}
-            />
-          ))}
-          {!sessions.length && (
-            <p className={sectionStyles.empty}>{t('sidebar.noSessions')}</p>
-          )}
-        </div>
-      )}
-    </div>
+      {sessions.map((session) => (
+        <ManagedSessionNavigationRow
+          key={session.sessionId}
+          session={session}
+          active={active && sessionId === session.sessionId}
+          workspaceLabel={label}
+          onSelect={() => onSelectSession(session.sessionId, workspaceId)}
+          actions={renderSessionActions?.(session)}
+        />
+      ))}
+    </WorkspaceGroup>
   );
 }

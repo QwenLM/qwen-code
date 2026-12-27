@@ -107,3 +107,13 @@ export function removeInjectedFromQueue<T extends MidTurnQueueItem>(
   }
   return changed ? remaining : null;
 }
+
+export function onceCallback(cb?: () => void): (() => void) | undefined {
+  if (!cb) return undefined;
+  let called = false;
+  return () => {
+    if (called) return;
+    called = true;
+    cb();
+  };
+}

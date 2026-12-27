@@ -66,13 +66,13 @@ class ManagedTurnCommandOperationTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:turn-command-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setUp() {
         dataSource = dataSource();
-        ManagedSchema.initialize(dataSource);
         jdbc = new ManagedSchemaJdbcTemplate(dataSource);
         clock = new Clock() {
             @Override
@@ -306,6 +306,18 @@ class ManagedTurnCommandOperationTest {
     }
 
     @Test
+    void findsATurnsSubmitAndCancelCommands() {
+        Admission admitted = submit("submit-1", "digest-1");
+        Admission cancel = cancel("cancel-1", "cancel-digest-1", admitted);
+
+        assertThat(store.findTurnCommandOperation(TENANT, sessionId, admitted.operationId()))
+                .map(OperationRecord::kind).contains(OperationKind.SUBMIT_INPUT);
+        assertThat(store.findTurnCommandOperation(TENANT, sessionId, cancel.operationId()))
+                .map(OperationRecord::kind).contains(OperationKind.CANCEL);
+        assertThat(store.findTurnCommandOperation(TENANT, "other-session", admitted.operationId())).isEmpty();
+    }
+
+    @Test
     void aCancelBeforeAdmissionCancelsTheInputAndCompletesInJava() {
         Admission admitted = submit("submit-1", "digest-1");
         Admission cancel = cancel("cancel-1", "cancel-digest-1", admitted);
@@ -499,7 +511,7 @@ class ManagedTurnCommandOperationTest {
         Admission held = submit("submit-2", "digest-2");
         Admission cancel = cancel("cancel-1", "cancel-digest-1", held);
         now.addAndGet(Duration.ofMinutes(10).toMillis());
-        assertThat(store.findDeliverableOperations(now.get(), 50)).isEmpty();
+        assertThat(store.findDeliverableOperations(50)).isEmpty();
         assertThat(store.findDeliverableTaskCancels(50)).isEmpty();
         assertThat(store.findParkedOperations(50)).isEmpty();
         // The open Turn still refuses the close, as before D7-1; its pending
@@ -550,7 +562,7 @@ class ManagedTurnCommandOperationTest {
         assertThat(store.findParkedOperations(50)).isEmpty();
         assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().status())
                 .isEqualTo("FAILED");
-        assertThat(store.findDeliverableOperations(now.get(), 50)).isEmpty();
+        assertThat(store.findDeliverableOperations(50)).isEmpty();
         assertThat(store.findDeliverableTaskCancels(50)).isEmpty();
     }
 

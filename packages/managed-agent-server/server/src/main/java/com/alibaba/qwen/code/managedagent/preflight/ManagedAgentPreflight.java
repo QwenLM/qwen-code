@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.preflight;
 
 import com.alibaba.qwen.code.managedagent.config.BrokerSecurity;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.ManagedDataSourceDefaults;
 import com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry;
 import com.alibaba.qwen.code.managedagent.preflight.ServerEnvironment.Format;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -11,8 +12,10 @@ import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
+import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.MigrationVersion;
+import org.flywaydb.core.api.output.ValidateResult;
 import org.springframework.boot.ApplicationContextFactory;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
@@ -28,6 +31,7 @@ import org.springframework.core.env.PropertySource;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
@@ -1457,10 +1461,11 @@ public final class ManagedAgentPreflight {
         boolean files = harness.isWorkspaceFilesEnabled();
         boolean shell = harness.isWorkspaceShellEnabled();
         boolean externalShell = harness.isExternalWorkspaceShellEnabled();
-        if (externalShell && !ExternalRuntimeKinds.isWorkspace(broker.getProvisioner())) {
+        if (externalShell && !broker.isExternalWorkspaceEnabled()) {
             return new Check("tool-path", Status.FAIL,
                     "External Workspace Shell requires the external-workspace Runtime provisioner",
                     "set qwen.managed-agent.runtime-broker.provisioner=external-workspace,"
+                            + " enable external-workspace-companion-enabled,"
                             + " or disable external-workspace-shell-enabled");
         }
         if (ExternalRuntimeKinds.isExternal(broker.getProvisioner()) && (files || shell || externalShell)) {
@@ -1660,12 +1665,15 @@ public final class ManagedAgentPreflight {
                 + " at " + (StringUtils.isBlank(managedAgentOrigin)
                         ? "the Managed Agent internal origin" : managedAgentOrigin);
         HarnessBrokerUrl.Result read = HarnessBrokerUrl.read(url);
+        if (read.verdict() == HarnessBrokerUrl.Verdict.PLAIN_OUTSIDE_LOOPBACK) {
+            return new Check("broker-url", Status.WARN,
+                    url + " uses remote HTTP; preflight cannot see the Hosted Harness startup arguments",
+                    "use HTTPS or pass --managed-runtime-broker-require-tls=false to the Hosted Harness");
+        }
         String refusal = switch (read.verdict()) {
             case INVALID -> ", which is not a valid URL";
             case NOT_ORIGIN -> ", which is not an http or https origin";
-            case PLAIN_OUTSIDE_LOOPBACK -> ", because it uses plain http"
-                    + " outside the loopback interface";
-            case ACCEPTED, UNCLASSIFIED -> null;
+            case ACCEPTED, UNCLASSIFIED, PLAIN_OUTSIDE_LOOPBACK -> null;
         };
         if (refusal != null) {
             return new Check("broker-url", Status.FAIL,
@@ -1890,9 +1898,19 @@ public final class ManagedAgentPreflight {
                 String.valueOf(TIMEOUT_MILLIS));
         credentials.setProperty("socketTimeout",
                 String.valueOf(TIMEOUT_MILLIS));
-        return DriverManager.getConnection(
-                environment.getRequiredProperty("spring.datasource.url"),
-                credentials);
+        String url = environment.getRequiredProperty("spring.datasource.url");
+        Connection connection = DriverManager.getConnection(url, credentials);
+        try {
+            ManagedDataSourceDefaults.applyMySqlSessionDefaults(connection, url);
+            return connection;
+        } catch (SQLException | RuntimeException error) {
+            try {
+                connection.close();
+            } catch (SQLException closeError) {
+                error.addSuppressed(closeError);
+            }
+            throw error;
+        }
     }
 
     private static void requirePerformanceSchemaGrant(Connection connection)
@@ -1910,21 +1928,21 @@ public final class ManagedAgentPreflight {
     }
 
     // An older schema is what an upgrade looks like until its first start,
-    // which migrates it forward; only a newer one cannot be served. A schema at
-    // this release's version is held to the same validation the server runs
-    // at startup: until the first formal release, a release may change its
-    // baseline in place.
+    // which migrates it forward; a newer one can be served only when every
+    // newer migration is marked compatible. A schema at this release's version
+    // is held to the same validation the server runs at startup: until the
+    // first formal release, a release may change its baseline in place.
     static Check schemaCheck(String schema, String expected,
-            SchemaValidation validation) {
+            boolean newerCompatible, SchemaValidation validation) {
+        int order = 0;
         if (expected != null && schema != null && !expected.equals(schema)) {
-            int order;
             try {
                 order = MigrationVersion.fromVersion(schema)
                         .compareTo(MigrationVersion.fromVersion(expected));
             } catch (FlywayException error) {
                 order = 1;
             }
-            if (order > 0) {
+            if (order > 0 && !newerCompatible) {
                 return new Check("database", Status.FAIL,
                         "schema=" + schema + " but the manifest expects "
                                 + expected,
@@ -1951,6 +1969,15 @@ public final class ManagedAgentPreflight {
                                 + " keep the release that created this one");
             }
         }
+        if (order > 0) {
+            return new Check("database", Status.WARN,
+                    "schema=" + schema + " is newer than the manifest's "
+                            + expected + "; every newer migration is marked"
+                            + " compatible, so this distribution starts"
+                            + " without migrating",
+                    "this distribution ignores what the newer release keeps"
+                            + " only in its new tables and columns");
+        }
         return new Check("database", Status.PASS,
                 "schema=" + (schema == null ? "not migrated yet" : schema)
                         + "; performance_schema grant ok",
@@ -1959,14 +1986,42 @@ public final class ManagedAgentPreflight {
 
     /** The database row for a reachable database: its schema, held to the server's validation. */
     static Check schemaCheck(Connection connection, String expected) {
-        return schemaCheck(schemaVersion(connection), expected,
-                () -> ManagedSchema.validate(connection));
+        boolean newerCompatible;
+        try {
+            newerCompatible = expected != null
+                    && ManagedSchema.newerMigrationsCompatible(connection, expected);
+        } catch (SQLException error) {
+            newerCompatible = false;
+        }
+        return schemaCheck(schemaVersion(connection), expected, newerCompatible,
+                () -> validateSchema(connection));
+    }
+
+    private static void validateSchema(Connection connection) throws SQLException {
+        ValidateResult validation;
+        try {
+            validation = Flyway.configure()
+                    .dataSource(new SingleConnectionDataSource(connection, true))
+                    .locations(ManagedSchema.FLYWAY_LOCATION)
+                    .ignoreMigrationPatterns("*:future")
+                    .load()
+                    .validateWithResult();
+        } catch (FlywayException error) {
+            throw new SQLException(
+                    "Flyway migration validation failed: " + error.getMessage(), error);
+        }
+        if (!validation.validationSuccessful) {
+            throw new SQLException(
+                    "Flyway migration validation failed: " + validation.getAllErrorMessages());
+        }
+        ManagedSchema.validate(connection);
     }
 
     private static String schemaVersion(Connection connection) {
         try (Statement statement = connection.createStatement();
                 ResultSet result = statement.executeQuery(
                         "SELECT version FROM flyway_schema_history "
+                                + "WHERE version IS NOT NULL "
                                 + "ORDER BY installed_rank DESC LIMIT 1")) {
             return result.next() ? result.getString(1) : null;
         } catch (SQLException error) {

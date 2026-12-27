@@ -313,6 +313,16 @@ export interface SlimOptions {
    * stay intact for providers that validate replayed signatures.
    */
   stripUnsignedThoughts?: boolean;
+  /** Only for summary routes that discard assistant reasoning and signatures. */
+  stripThoughtSignatures?: boolean;
+  /**
+   * When true, locally fold completed `functionCall`/`functionResponse` pairs
+   * into plain text in the working copy before summarization (#20673).
+   * Adjacent repeated calls sharing the same canonical name and arguments are
+   * collapsed while preserving execution order, state changes, errors, the
+   * latest result, and any non-tool turns. Never mutates the input history.
+   */
+  foldCompletedToolCalls?: boolean;
 }
 
 interface SlimStats {
@@ -320,6 +330,8 @@ interface SlimStats {
   documentsStripped: number;
   textPartsTruncated: number;
   thoughtsStripped: number;
+  thoughtSignaturesStripped: number;
+  foldedToolCalls: number;
 }
 
 /**
@@ -337,6 +349,8 @@ export function slimCompactionInput(
     documentsStripped: 0,
     textPartsTruncated: 0,
     thoughtsStripped: 0,
+    thoughtSignaturesStripped: 0,
+    foldedToolCalls: 0,
   };
   let anyChange = false;
 
@@ -345,7 +359,18 @@ export function slimCompactionInput(
 
     let touched = false;
     const newParts: Part[] = [];
-    for (const part of content.parts) {
+    for (const source of content.parts) {
+      let part = source;
+      if (
+        options?.stripThoughtSignatures &&
+        content.role === 'model' &&
+        source.thoughtSignature
+      ) {
+        part = { ...source };
+        delete part.thoughtSignature;
+        stats.thoughtSignaturesStripped += 1;
+        touched = true;
+      }
       if (
         options?.stripUnsignedThoughts &&
         part.thought === true &&
@@ -385,8 +410,18 @@ export function slimCompactionInput(
     };
   });
 
+  const baseHistory = anyChange ? slimmed : history;
+  if (options?.foldCompletedToolCalls) {
+    const folded = foldCompletedToolCallsForCompaction(baseHistory);
+    stats.foldedToolCalls = folded.foldedCallCount;
+    return {
+      slimmedHistory: folded.foldedHistory,
+      stats,
+    };
+  }
+
   return {
-    slimmedHistory: anyChange ? slimmed : history,
+    slimmedHistory: baseHistory,
     stats,
   };
 }
@@ -744,4 +779,337 @@ function isNonImageMime(mime: string): boolean {
   // the placeholder is purely informational, so the conservative
   // grouping is acceptable.
   return !mime.startsWith('image/');
+}
+
+function stableStringify(value: unknown, seen = new Set<unknown>()): string {
+  if (value === null || value === undefined) return String(value);
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (seen.has(value)) return '"[Circular]"';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => stableStringify(item, seen)).join(',')}]`;
+    }
+    const keys = Object.keys(value as Record<string, unknown>).sort();
+    const pairs = keys.map(
+      (key) =>
+        `${JSON.stringify(key)}:${stableStringify((value as Record<string, unknown>)[key], seen)}`,
+    );
+    return `{${pairs.join(',')}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function summarizeFunctionResponseForFolding(part: Part): {
+  resultText: string;
+  isError: boolean;
+} {
+  const response = part.functionResponse?.response as
+    | Record<string, unknown>
+    | undefined;
+  const isError =
+    response?.['error'] !== undefined || response?.['isError'] === true;
+
+  let mainText: string;
+  if (typeof response?.['error'] === 'string') {
+    mainText = response['error'];
+  } else if (response?.['error'] !== undefined) {
+    mainText = stableStringify(response['error']);
+  } else if (typeof response?.['output'] === 'string') {
+    mainText = response['output'];
+  } else if (response !== undefined) {
+    mainText = stableStringify(response);
+  } else {
+    mainText = '(empty)';
+  }
+
+  const nestedParts = getFunctionResponseParts(part);
+  if (nestedParts && nestedParts.length > 0) {
+    const nestedTexts = nestedParts
+      .map((inner) => (typeof inner.text === 'string' ? inner.text.trim() : ''))
+      .filter((t) => t.length > 0);
+    if (nestedTexts.length > 0) {
+      mainText = mainText
+        ? `${mainText} ${nestedTexts.join(' ')}`
+        : nestedTexts.join(' ');
+    }
+  }
+
+  return { resultText: mainText.trim() || '(empty)', isError };
+}
+
+interface CompletedCallRecord {
+  signature: string;
+  resultText: string;
+  isError: boolean;
+}
+
+/**
+ * One folded segment item, kept in execution order so narration and calls
+ * interleave the way they actually ran.
+ */
+type SegmentItem =
+  | { kind: 'narration'; lines: string[] }
+  | ({ kind: 'call' } & CompletedCallRecord);
+
+/**
+ * Locally folds completed `functionCall`/`functionResponse` pairs into plain
+ * text in a fresh working copy for compaction side-queries (#20673).
+ *
+ * Calls and narration are emitted in execution order, and only adjacent calls
+ * with identical canonical `(name, args)` collapse into an indexed run, so two
+ * segments that end on different tool results never fold into the same text.
+ * State changes, errors, the latest result, model narration, and non-tool
+ * user turns are preserved. Unpaired calls/responses are left intact and the
+ * input array is never mutated.
+ */
+export function foldCompletedToolCallsForCompaction(history: Content[]): {
+  foldedHistory: Content[];
+  foldedCallCount: number;
+} {
+  interface PendingCall {
+    entryIdx: number;
+    partIdx: number;
+    id?: string;
+    name: string;
+    args: unknown;
+  }
+
+  const pending: PendingCall[] = [];
+  const completedCalls = new Map<string, CompletedCallRecord>();
+  const completedResponses = new Set<string>();
+
+  for (let i = 0; i < history.length; i++) {
+    const entry = history[i];
+    if (!entry?.parts) continue;
+    if (entry.role === 'model') {
+      for (let p = 0; p < entry.parts.length; p++) {
+        const fc = entry.parts[p]?.functionCall;
+        if (!fc) continue;
+        pending.push({
+          entryIdx: i,
+          partIdx: p,
+          id: fc.id,
+          name: fc.name ?? '',
+          args: fc.args ?? {},
+        });
+      }
+    } else if (entry.role === 'user') {
+      for (let p = 0; p < entry.parts.length; p++) {
+        const part = entry.parts[p];
+        const fr = part?.functionResponse;
+        if (!part || !fr) continue;
+        const matchIdx = fr.id
+          ? pending.findIndex((call) => call.id === fr.id)
+          : pending.findIndex(
+              (call) => !call.id && call.name === (fr.name ?? ''),
+            );
+        if (matchIdx < 0) continue;
+        const [matched] = pending.splice(matchIdx, 1);
+        const signature = `${matched.name}(${stableStringify(matched.args)})`;
+        const { resultText, isError } =
+          summarizeFunctionResponseForFolding(part);
+        completedCalls.set(`${matched.entryIdx}:${matched.partIdx}`, {
+          signature,
+          resultText,
+          isError,
+        });
+        completedResponses.add(`${i}:${p}`);
+      }
+    }
+  }
+
+  if (completedCalls.size === 0) {
+    return { foldedHistory: history, foldedCallCount: 0 };
+  }
+
+  const output: Content[] = [];
+  const pushMerged = (role: string | undefined, parts: Part[]) => {
+    if (parts.length === 0) return;
+    const last = output[output.length - 1];
+    if (last && last.role === role) {
+      output[output.length - 1] = {
+        ...last,
+        parts: [...(last.parts ?? []), ...parts],
+      };
+      return;
+    }
+    output.push({ role, parts: [...parts] });
+  };
+
+  let segment: SegmentItem[] = [];
+
+  const renderCallRun = (
+    signature: string,
+    entries: CompletedCallRecord[],
+    isLatestRun: boolean,
+  ): string => {
+    if (entries.length === 1) {
+      const only = entries[0]!;
+      return `[Completed tool call: ${signature}]${only.isError ? ' (error)' : ''} -> ${only.resultText}`;
+    }
+    const lines: string[] = [
+      `[Folded completed tool calls: ${signature} (${entries.length} calls)]`,
+    ];
+    let runStart = 0;
+    while (runStart < entries.length) {
+      const current = entries[runStart]!;
+      let runEnd = runStart;
+      while (
+        runEnd + 1 < entries.length &&
+        entries[runEnd + 1]!.resultText === current.resultText &&
+        entries[runEnd + 1]!.isError === current.isError
+      ) {
+        runEnd++;
+      }
+      const oneBasedStart = runStart + 1;
+      const oneBasedEnd = runEnd + 1;
+      const indexLabel =
+        oneBasedStart === oneBasedEnd
+          ? `#${oneBasedStart}`
+          : `#${oneBasedStart}-#${oneBasedEnd}`;
+      const tags: string[] = [];
+      if (current.isError) tags.push('error');
+      if (isLatestRun && oneBasedEnd === entries.length) tags.push('latest');
+      const tagSuffix = tags.length > 0 ? ` (${tags.join(', ')})` : '';
+      lines.push(`- ${indexLabel}${tagSuffix}: ${current.resultText}`);
+      runStart = runEnd + 1;
+    }
+    return lines.join('\n');
+  };
+
+  const pushSegmentItems = (items: SegmentItem[]) => {
+    for (const item of items) {
+      const last = segment.at(-1);
+      if (item.kind === 'narration' && last?.kind === 'narration') {
+        for (const line of item.lines) {
+          if (last.lines.at(-1) !== line) last.lines.push(line);
+        }
+        continue;
+      }
+      segment.push(item);
+    }
+  };
+
+  const flushSegment = () => {
+    if (segment.length === 0) return;
+    const lastRunEndBySignature = new Map<string, number>();
+    segment.forEach((item, index) => {
+      if (item.kind === 'call') {
+        lastRunEndBySignature.set(item.signature, index);
+      }
+    });
+    const blocks: string[] = [];
+    let cursor = 0;
+    while (cursor < segment.length) {
+      const item = segment[cursor]!;
+      if (item.kind === 'narration') {
+        blocks.push(item.lines.join('\n'));
+        cursor++;
+        continue;
+      }
+      let runEnd = cursor;
+      while (runEnd + 1 < segment.length) {
+        const next = segment[runEnd + 1]!;
+        if (next.kind !== 'call' || next.signature !== item.signature) break;
+        runEnd++;
+      }
+      const entries = segment
+        .slice(cursor, runEnd + 1)
+        .map((call) => call as { kind: 'call' } & CompletedCallRecord);
+      blocks.push(
+        renderCallRun(
+          item.signature,
+          entries,
+          lastRunEndBySignature.get(item.signature) === runEnd,
+        ),
+      );
+      cursor = runEnd + 1;
+    }
+    pushMerged('model', [{ text: blocks.join('\n\n') }]);
+    segment = [];
+  };
+
+  for (let i = 0; i < history.length; i++) {
+    const entry = history[i];
+    if (!entry) continue;
+    const parts = entry.parts ?? [];
+    if (entry.role === 'model') {
+      let hasCompletedCall = false;
+      for (let p = 0; p < parts.length; p++) {
+        if (completedCalls.has(`${i}:${p}`)) {
+          hasCompletedCall = true;
+          break;
+        }
+      }
+      if (!hasCompletedCall) {
+        flushSegment();
+        pushMerged(entry.role, parts);
+        continue;
+      }
+      const remainingParts: Part[] = [];
+      const turnTexts: string[] = [];
+      const turnItems: SegmentItem[] = [];
+      for (let p = 0; p < parts.length; p++) {
+        const part = parts[p]!;
+        const completed = completedCalls.get(`${i}:${p}`);
+        if (completed) {
+          turnItems.push({ kind: 'call', ...completed });
+          continue;
+        }
+        if (part.thought && !part.functionCall && !part.functionResponse) {
+          continue;
+        }
+        if (
+          typeof part.text === 'string' &&
+          !part.thought &&
+          !part.functionCall &&
+          !part.functionResponse
+        ) {
+          const trimmed = part.text.trim();
+          if (trimmed.length > 0) {
+            turnTexts.push(trimmed);
+            turnItems.push({ kind: 'narration', lines: [trimmed] });
+          }
+          continue;
+        }
+        remainingParts.push(part);
+      }
+      if (remainingParts.length > 0) {
+        pushSegmentItems(
+          turnItems.filter(
+            (item): item is { kind: 'call' } & CompletedCallRecord =>
+              item.kind === 'call',
+          ),
+        );
+        flushSegment();
+        const preserved: Part[] = [
+          ...turnTexts.map((text) => ({ text })),
+          ...remainingParts,
+        ];
+        pushMerged(entry.role, preserved);
+      } else {
+        pushSegmentItems(turnItems);
+      }
+    } else {
+      const remainingParts: Part[] = [];
+      for (let p = 0; p < parts.length; p++) {
+        if (!completedResponses.has(`${i}:${p}`)) {
+          remainingParts.push(parts[p]!);
+        }
+      }
+      if (remainingParts.length === 0) {
+        continue;
+      }
+      flushSegment();
+      pushMerged(entry.role, remainingParts);
+    }
+  }
+  flushSegment();
+
+  return {
+    foldedHistory: output,
+    foldedCallCount: completedCalls.size,
+  };
 }

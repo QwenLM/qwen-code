@@ -219,7 +219,7 @@ describe('WebShellSidebar rail hints, hover suppression, and nested overlays', (
     renderSidebar({
       mobileOpen: true,
       layout: 'rail',
-      containerWidth: 390,
+      containerWidth: 481,
     });
     await flushSidebar();
 
@@ -336,7 +336,7 @@ describe('WebShellSidebar rail hints, hover suppression, and nested overlays', (
     renderSidebar({
       mobileOpen: true,
       layout: 'rail',
-      containerWidth: 390,
+      containerWidth: 481,
     });
     await flushSidebar();
     const drawerRow = sessionRow('Alpha session');
@@ -546,6 +546,11 @@ describe('WebShellSidebar rail hints, hover suppression, and nested overlays', (
       afterOutsidePress === null ||
         afterOutsidePress.dataset.state === 'closed',
     ).toBe(true);
+
+    // Radix defers onCloseAutoFocus, which resets the pointer-open flag.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
 
     // Negative control for Arm 1: reopening and moving outside closes after the
     // hover delay, proving pointermove's guard was live rather than inert.

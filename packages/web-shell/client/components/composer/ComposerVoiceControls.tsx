@@ -22,6 +22,7 @@ import type {
 } from '../../voice/voice-workspace-target';
 import type { CollapsedComposerVoiceBridge } from './CollapsedComposerBar';
 import type { ComposerIntegrations } from './composer-integrations';
+import { formatVoiceTranscript } from './voice-transcript-text';
 
 export interface UseComposerVoiceBridgeOptions {
   VoiceButtonComponent: ComposerIntegrations['VoiceButton'];
@@ -91,8 +92,7 @@ export function useComposerVoiceBridge({
   const insertVoiceText = useCallback(
     (text: string, focus = true) => {
       const existing = getComposerText();
-      const sep = existing && !/\s$/.test(existing) ? ' ' : '';
-      insertComposerText(`${sep}${text} `);
+      insertComposerText(formatVoiceTranscript(existing, text));
       if (focus) focusComposer();
     },
     [getComposerText, insertComposerText, focusComposer],
@@ -134,15 +134,18 @@ export function useComposerVoiceBridge({
   prepareVoiceSubmitRef.current = async () => {
     const startSessionId = sessionIdRef.current;
     const startWorkspaceCwd = atWorkspaceCwdRef.current;
-    const text = await voiceButtonRef.current?.flush();
+    const wasCollapsed = Boolean(voicePortalContainerRef.current);
+    const trimmed = (await voiceButtonRef.current?.flush())?.trim();
     if (
+      !trimmed ||
+      !voiceButtonRef.current ||
       sessionIdRef.current !== startSessionId ||
       atWorkspaceCwdRef.current !== startWorkspaceCwd
     ) {
-      return;
+      // Resolving would let the composer submit the existing draft alone.
+      throw new Error('No current dictation transcript for submission.');
     }
-    const trimmed = text?.trim();
-    if (trimmed) insertVoiceText(trimmed, !voicePortalContainerRef.current);
+    insertVoiceText(trimmed, !wasCollapsed && !voicePortalContainerRef.current);
   };
 
   useLayoutEffect(() => {
@@ -212,7 +215,9 @@ export function useComposerVoiceBridge({
     setLiveVoiceOpen,
     liveVoiceSupported,
     setLiveVoiceSupported,
+    liveVoiceActive,
     setLiveVoiceActive,
+    voiceAvailable,
     setVoiceAvailable,
     liveVoiceRef,
     voicePortalContainer,
@@ -248,6 +253,7 @@ export interface ComposerVoiceControlsProps {
   voiceTarget: VoiceWorkspaceTarget | undefined;
   voiceStatusRevision?: VoiceStatusRevision;
   voicePortalContainer: HTMLElement | null;
+  composerScopeKey?: string;
   sessionKey?: string;
   onCollapsedVoiceSend?: () => void;
   onCollapsedVoiceSendTranscript?: (text: string) => void;
@@ -277,6 +283,7 @@ export function ComposerVoiceControls({
   voiceTarget,
   voiceStatusRevision,
   voicePortalContainer,
+  composerScopeKey,
   sessionKey,
   onCollapsedVoiceSend,
   onCollapsedVoiceSendTranscript,
@@ -309,6 +316,7 @@ export function ComposerVoiceControls({
           }}
         >
           <VoiceButtonComponent
+            key={composerScopeKey}
             ref={voiceButtonRef}
             disabled={disabled}
             onActiveChange={onVoiceActiveChange}

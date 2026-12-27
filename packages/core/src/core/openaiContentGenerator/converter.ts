@@ -17,7 +17,7 @@ import type {
   PartUnion,
   Candidate,
 } from '@google/genai';
-import { GenerateContentResponse, FinishReason } from '@google/genai';
+import { GenerateContentResponse, FinishReason } from '../genai-compat.js';
 import type OpenAI from 'openai';
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
@@ -53,6 +53,10 @@ import { isDisclosureText } from '../../omni/disclosure.js';
 import { evictOldestImagesBeyondCap } from './image-budget.js';
 import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import { SchemaValidator } from '../../utils/schemaValidator.js';
+import {
+  ToolSchemaCache,
+  type CachedSchemaContext,
+} from './tool-schema-cache.js';
 import { TrailingThinkingTagFilter } from './trailing-thinking-tag-filter.js';
 
 const debugLogger = createDebugLogger('CONVERTER');
@@ -381,12 +385,13 @@ export function convertLlmToolParametersToOpenAI(
   return convertTypes(converted) as Record<string, unknown> | undefined;
 }
 
-/**
- * Convert Gemini tools to OpenAI format for API compatibility.
- * Handles both Gemini tools (using 'parameters' field) and MCP tools
- * (using 'parametersJsonSchema' field).
- */
-const grammarSchemaValidationCache = new WeakMap<object, boolean>();
+const openAIToolSchemaCache = new ToolSchemaCache<
+  Record<string, unknown> | undefined
+>();
+
+export function resetToolSchemaCacheForTesting(): void {
+  openAIToolSchemaCache.clear();
+}
 
 const PARAMETERLESS_SCHEMA_KEYS = new Set([
   '$comment',
@@ -402,22 +407,108 @@ const PARAMETERLESS_SCHEMA_KEYS = new Set([
   'writeOnly',
 ]);
 
-function isStrictlyValidSchema(schema: object): boolean {
-  const cached = grammarSchemaValidationCache.get(schema);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const valid = SchemaValidator.compileStrict(schema) === null;
-  grammarSchemaValidationCache.set(schema, valid);
-  return valid;
+function isRecordSchema(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function convertJsonSchemaParameters(
+  sourceSchema: Record<string, unknown>,
+  schemaCompliance: SchemaComplianceMode,
+  openUndeclaredObjects: boolean,
+  context: CachedSchemaContext,
+): Record<string, unknown> | undefined {
+  let canValidateLocally = false;
+  if (!('$id' in sourceSchema)) {
+    if (context.strictlyValid === undefined) {
+      context.strictlyValid =
+        SchemaValidator.compileStrict(sourceSchema) === null;
+    }
+    canValidateLocally = context.strictlyValid;
+  }
+
+  const sourceProperties = sourceSchema['properties'];
+  const sourceAdditionalProperties = sourceSchema['additionalProperties'];
+  const hasEmptyProperties =
+    typeof sourceProperties === 'object' &&
+    sourceProperties !== null &&
+    !Array.isArray(sourceProperties) &&
+    Object.keys(sourceProperties).length === 0;
+  const declaresEmptyArgumentList =
+    ((hasEmptyProperties &&
+      (sourceAdditionalProperties === false ||
+        sourceAdditionalProperties === undefined)) ||
+      (sourceProperties === undefined &&
+        sourceAdditionalProperties === false)) &&
+    Object.keys(sourceSchema).every((key) =>
+      PARAMETERLESS_SCHEMA_KEYS.has(key),
+    );
+
+  let parameters: Record<string, unknown> = { ...sourceSchema };
+  parameters = convertSchema(parameters, schemaCompliance);
+  // #7315: gateways enforcing OpenAI's structured-output contract
+  // promote every property to required when an object level has
+  // `additionalProperties: false` — forcing the model to emit
+  // mutually exclusive optional fields (Agent working_dir vs
+  // isolation). Relax the wire schema; client-side
+  // validateToolParams still enforces the source schema.
+  parameters = relaxSchemaForFunctionCalling(
+    parameters,
+    canValidateLocally,
+    openUndeclaredObjects,
+  );
+  if (
+    canValidateLocally &&
+    declaresEmptyArgumentList &&
+    parameters['type'] === 'object' &&
+    Object.keys(parameters).every((key) => PARAMETERLESS_SCHEMA_KEYS.has(key))
+  ) {
+    return undefined;
+  }
+  return parameters;
+}
+
+function convertGeminiParameters(
+  rawParameters: Record<string, unknown>,
+  schemaCompliance: SchemaComplianceMode,
+  openUndeclaredObjects: boolean,
+): Record<string, unknown> | undefined {
+  let parameters = convertLlmToolParametersToOpenAI(rawParameters);
+  if (!parameters) {
+    return undefined;
+  }
+  parameters = convertSchema(parameters, schemaCompliance);
+  return relaxSchemaForFunctionCalling(
+    parameters,
+    false,
+    openUndeclaredObjects,
+  );
+}
+
+/**
+ * Convert Gemini (`parameters`) and MCP (`parametersJsonSchema`) tool
+ * declarations to OpenAI Chat format.
+ *
+ * Converted `function.parameters` objects are reused across turns via a
+ * bounded content-addressed LRU cache (up to 512 distinct schemas, <=16 KiB
+ * JSON each). Each cached entry retains the JSON key, its compiled snapshot
+ * tree, and up to 8 mode-partitioned frozen outputs (`{json,gemini}` x
+ * `{auto,openapi_30}` x `{0,1}`), so filling all 512 slots near the 16 KiB
+ * cap retains roughly ~31 MB with one mode and ~89 MB with all eight (typical
+ * sessions use far less). Cached parameter trees are deeply frozen
+ * (`Object.freeze`) to prevent cross-turn cache pollution without per-turn
+ * deep cloning. Callers and providers must copy rather than mutate
+ * `tool.function.parameters` in place; the returned tools array and per-tool
+ * `{ type, function }` wrapper objects are freshly created on every call.
+ */
 export async function convertLlmToolsToOpenAI(
   llmTools: ToolListUnion,
   schemaCompliance: SchemaComplianceMode = 'auto',
   openUndeclaredObjects = false,
 ): Promise<OpenAI.Chat.ChatCompletionTool[]> {
   const openAITools: OpenAI.Chat.ChatCompletionTool[] = [];
+  const openFlag = openUndeclaredObjects ? 1 : 0;
+  const jsonModeKey = `json:${schemaCompliance}:${openFlag}`;
+  const geminiModeKey = `gemini:${schemaCompliance}:${openFlag}`;
 
   for (const tool of llmTools) {
     let actualTool: Tool;
@@ -438,69 +529,48 @@ export async function convertLlmToolsToOpenAI(
 
           // Handle both Gemini tools (parameters) and MCP tools (parametersJsonSchema)
           if (func.parametersJsonSchema) {
-            // MCP tool format - use parametersJsonSchema directly
-            // Create a shallow copy to avoid mutating the original object
-            const paramsCopy = {
-              ...(func.parametersJsonSchema as Record<string, unknown>),
-            };
-            parameters = paramsCopy;
-          } else if (func.parameters) {
-            // Gemini tool format - convert parameters to OpenAI format
-            parameters = convertLlmToolParametersToOpenAI(
-              func.parameters as Record<string, unknown>,
-            );
-          }
-
-          if (parameters) {
-            const sourceSchema =
-              typeof func.parametersJsonSchema === 'object' &&
-              func.parametersJsonSchema !== null &&
-              !Array.isArray(func.parametersJsonSchema)
-                ? (func.parametersJsonSchema as Record<string, unknown>)
-                : undefined;
-            const canValidateLocally =
-              sourceSchema !== undefined &&
-              !('$id' in sourceSchema) &&
-              isStrictlyValidSchema(sourceSchema);
-            const sourceProperties = sourceSchema?.['properties'];
-            const sourceAdditionalProperties =
-              sourceSchema?.['additionalProperties'];
-            const hasEmptyProperties =
-              typeof sourceProperties === 'object' &&
-              sourceProperties !== null &&
-              !Array.isArray(sourceProperties) &&
-              Object.keys(sourceProperties).length === 0;
-            const declaresEmptyArgumentList =
-              sourceSchema !== undefined &&
-              ((hasEmptyProperties &&
-                (sourceAdditionalProperties === false ||
-                  sourceAdditionalProperties === undefined)) ||
-                (sourceProperties === undefined &&
-                  sourceAdditionalProperties === false)) &&
-              Object.keys(sourceSchema).every((key) =>
-                PARAMETERLESS_SCHEMA_KEYS.has(key),
+            if (isRecordSchema(func.parametersJsonSchema)) {
+              const sourceSchema = func.parametersJsonSchema;
+              parameters = openAIToolSchemaCache.getOrCompute(
+                sourceSchema,
+                jsonModeKey,
+                (context) =>
+                  convertJsonSchemaParameters(
+                    sourceSchema,
+                    schemaCompliance,
+                    openUndeclaredObjects,
+                    context,
+                  ),
               );
-            parameters = convertSchema(parameters, schemaCompliance);
-            // #7315: gateways enforcing OpenAI's structured-output contract
-            // promote every property to required when an object level has
-            // `additionalProperties: false` — forcing the model to emit
-            // mutually exclusive optional fields (Agent working_dir vs
-            // isolation). Relax the wire schema; client-side
-            // validateToolParams still enforces the source schema.
-            parameters = relaxSchemaForFunctionCalling(
-              parameters,
-              canValidateLocally,
-              openUndeclaredObjects,
-            );
-            if (
-              canValidateLocally &&
-              declaresEmptyArgumentList &&
-              parameters['type'] === 'object' &&
-              Object.keys(parameters).every((key) =>
-                PARAMETERLESS_SCHEMA_KEYS.has(key),
-              )
-            ) {
-              parameters = undefined;
+            } else {
+              const paramsCopy = {
+                ...(func.parametersJsonSchema as Record<string, unknown>),
+              };
+              parameters = relaxSchemaForFunctionCalling(
+                convertSchema(paramsCopy, schemaCompliance),
+                false,
+                openUndeclaredObjects,
+              );
+            }
+          } else if (func.parameters) {
+            if (isRecordSchema(func.parameters)) {
+              const rawParameters = func.parameters;
+              parameters = openAIToolSchemaCache.getOrCompute(
+                rawParameters,
+                geminiModeKey,
+                () =>
+                  convertGeminiParameters(
+                    rawParameters,
+                    schemaCompliance,
+                    openUndeclaredObjects,
+                  ),
+              );
+            } else {
+              parameters = convertGeminiParameters(
+                func.parameters as Record<string, unknown>,
+                schemaCompliance,
+                openUndeclaredObjects,
+              );
             }
           }
 
@@ -1041,12 +1111,15 @@ function createMediaContentPart(
     const displayName = part.inlineData.displayName || rawMimeType;
 
     if (mediaType === 'image') {
-      if (!modalities.image) {
-        return unsupportedModalityPlaceholder(
-          'image',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'image',
+        modalities.image,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       const dataUrl = `data:${mimeType};base64,${part.inlineData.data}`;
       return {
@@ -1059,12 +1132,15 @@ function createMediaContentPart(
     }
 
     if (mimeType === 'application/pdf') {
-      if (!modalities.pdf) {
-        return unsupportedModalityPlaceholder(
-          'pdf',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'pdf',
+        modalities.pdf,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       const filename = part.inlineData.displayName || 'document.pdf';
       return {
@@ -1086,6 +1162,15 @@ function createMediaContentPart(
       }
       const format = getAudioFormat(mimeType);
       if (format) {
+        const rejected = maybeRejectMediaPart(
+          'audio',
+          displayName,
+          part,
+          requestContext,
+        );
+        if (rejected) {
+          return rejected;
+        }
         const rawData = part.inlineData.data;
         let data: string;
         if (requestContext.useAudioDataUri !== false) {
@@ -1108,12 +1193,15 @@ function createMediaContentPart(
     }
 
     if (mediaType === 'video') {
-      if (!modalities.video) {
-        return unsupportedModalityPlaceholder(
-          'video',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'video',
+        modalities.video,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'video_url' as const,
@@ -1137,12 +1225,15 @@ function createMediaContentPart(
     const mediaType = getMediaType(mimeType);
 
     if (mediaType === 'image') {
-      if (!modalities.image) {
-        return unsupportedModalityPlaceholder(
-          'image',
-          filename,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'image',
+        modalities.image,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'image_url' as const,
@@ -1154,8 +1245,15 @@ function createMediaContentPart(
     }
 
     if (mimeType === 'application/pdf') {
-      if (!modalities.pdf) {
-        return unsupportedModalityPlaceholder('pdf', filename, requestContext);
+      const degraded = maybeDegradeMediaPart(
+        'pdf',
+        modalities.pdf,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'file' as const,
@@ -1167,12 +1265,15 @@ function createMediaContentPart(
     }
 
     if (mediaType === 'video') {
-      if (!modalities.video) {
-        return unsupportedModalityPlaceholder(
-          'video',
-          filename,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'video',
+        modalities.video,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'video_url' as const,
@@ -1192,6 +1293,15 @@ function createMediaContentPart(
       }
       const format = getAudioFormat(mimeType);
       if (format) {
+        const rejected = maybeRejectMediaPart(
+          'audio',
+          filename,
+          part,
+          requestContext,
+        );
+        if (rejected) {
+          return rejected;
+        }
         // Unlike the inline branch (data: URI), the upload channel passes
         // the bare URL — DashScope's input_audio.data accepts either, and
         // oss:// references are resolved server-side via the
@@ -1219,6 +1329,63 @@ function createMediaContentPart(
   }
 
   return null;
+}
+
+function maybeRejectMediaPart(
+  modality: string,
+  displayName: string,
+  part: Part,
+  requestContext: RequestContext,
+): OpenAIContentPart | null {
+  const rejection = requestContext.mediaRejection;
+  if (!rejection) return null;
+  const reason =
+    rejection.degradedParts && !rejection.degradedParts.has(part)
+      ? rejection.fallbackReason
+      : rejection.reason;
+  return reason
+    ? rejectedMediaPlaceholder(modality, displayName, reason, requestContext)
+    : null;
+}
+
+function maybeDegradeMediaPart(
+  modality: string,
+  supported: boolean | undefined,
+  displayName: string,
+  part: Part,
+  requestContext: RequestContext,
+): OpenAIContentPart | null {
+  if (!supported) {
+    return unsupportedModalityPlaceholder(
+      modality,
+      displayName,
+      requestContext,
+    );
+  }
+  return maybeRejectMediaPart(modality, displayName, part, requestContext);
+}
+
+function rejectedMediaPlaceholder(
+  modality: string,
+  displayName: string,
+  reason: string,
+  requestContext: RequestContext,
+): OpenAIContentPart {
+  debugLogger.warn(
+    `Provider rejected ${modality} input for model '${requestContext.model}' (400: ${reason}). ` +
+      `Replacing with text placeholder: ${displayName}`,
+  );
+  const recoveryHint =
+    modality === 'pdf'
+      ? ' To extract text from the PDF file, try using skills if applicable, or guide user to install pdf skill by running this slash command:\n/extensions install https://github.com/anthropics/skills:document-skills'
+      : '';
+  return {
+    type: 'text' as const,
+    text:
+      `[Omitted ${modality} file: "${displayName}". ` +
+      `The model endpoint rejected the request with HTTP 400 (${reason}), ` +
+      `so this ${modality} was omitted to let the request continue.${recoveryHint}]`,
+  };
 }
 
 /**
@@ -1478,6 +1645,8 @@ function throwProtocolTagLeak(requestContext: RequestContext): never {
   );
 }
 
+const TOOL_CALL_ARGS_PARSE_FAILED = Symbol('toolCallArgsParseFailed');
+
 /**
  * Convert OpenAI response to Gemini format.
  */
@@ -1485,12 +1654,39 @@ export function convertOpenAIResponseToLlm(
   openaiResponse: OpenAI.Chat.ChatCompletion,
   requestContext: RequestContext,
 ): GenerateContentResponse {
-  const choice = openaiResponse.choices?.[0];
+  const rawChoices = openaiResponse.choices ?? [];
+  const hasRawToolCallOutput = (rawChoice: (typeof rawChoices)[number]) => {
+    const rawFinishReason = rawChoice.finish_reason;
+    const rawMessage = rawChoice.message as
+      | ExtendedCompletionMessage
+      | undefined;
+    return (
+      (rawMessage?.function_call !== undefined &&
+        rawMessage.function_call !== null) ||
+      (Array.isArray(rawMessage?.tool_calls) &&
+        rawMessage.tool_calls.length > 0) ||
+      (typeof rawFinishReason === 'string' &&
+        ['function_call', 'tool_calls'].includes(rawFinishReason.toLowerCase()))
+    );
+  };
+  const toolCallOutput = rawChoices.some(hasRawToolCallOutput);
+  const explicitFinishReason =
+    rawChoices.length > 0 &&
+    rawChoices.every((rawChoice) => {
+      const reason = rawChoice.finish_reason;
+      return (
+        typeof reason === 'string' &&
+        reason.trim().length > 0 &&
+        mapOpenAIFinishReasonToLlm(reason) === FinishReason.STOP
+      );
+    });
+  const choice = rawChoices[0];
   const message = choice?.message as ExtendedCompletionMessage | undefined;
   const reasoningText = message?.reasoning_content ?? message?.reasoning;
   const response = new GenerateContentResponse();
 
   if (choice) {
+    const rawFinishReason = choice.finish_reason;
     const parts: Part[] = [];
     const textParts = choice.message.content
       ? convertOpenAITextToParts(
@@ -1513,12 +1709,20 @@ export function convertOpenAIResponseToLlm(
     parts.push(...textParts);
 
     // Handle tool calls
+    let unparsedToolCallArguments = false;
     if (choice.message.tool_calls) {
       for (const toolCall of choice.message.tool_calls) {
         if (toolCall.function) {
           let args: Record<string, unknown> = {};
           if (toolCall.function.arguments) {
-            args = safeJsonParse(toolCall.function.arguments, {});
+            const parsedArgs = safeJsonParse<
+              Record<string, unknown> | typeof TOOL_CALL_ARGS_PARSE_FAILED
+            >(toolCall.function.arguments, TOOL_CALL_ARGS_PARSE_FAILED);
+            if (parsedArgs === TOOL_CALL_ARGS_PARSE_FAILED) {
+              unparsedToolCallArguments = true;
+            } else {
+              args = parsedArgs;
+            }
           }
           const thoughtSignature = readThoughtSignature(toolCall);
 
@@ -1533,6 +1737,28 @@ export function convertOpenAIResponseToLlm(
         }
       }
     }
+
+    const rawFirstToolCalls = Array.isArray(message?.tool_calls)
+      ? message.tool_calls.length
+      : 0;
+    const convertedToolCalls = parts.filter(
+      (part) => part.functionCall !== undefined,
+    ).length;
+    const firstChoiceToolFinishReason =
+      typeof rawFinishReason === 'string' &&
+      ['function_call', 'tool_calls'].includes(rawFinishReason.toLowerCase());
+    const hiddenToolCallOutput =
+      (message?.function_call !== undefined &&
+        message.function_call !== null) ||
+      convertedToolCalls < rawFirstToolCalls ||
+      (convertedToolCalls === 0 && firstChoiceToolFinishReason) ||
+      rawChoices.slice(1).some(hasRawToolCallOutput);
+    response.providerCompletion = {
+      explicitFinishReason,
+      toolCallOutput,
+      ...(hiddenToolCallOutput ? { hiddenToolCallOutput: true } : {}),
+      ...(unparsedToolCallArguments ? { unparsedToolCallArguments: true } : {}),
+    };
 
     response.candidates = [
       {
@@ -1616,6 +1842,12 @@ export function convertOpenAIResponseToLlm(
   }
 
   return response;
+}
+
+function getVisibleText(part: Part): string {
+  return part.thought !== true && typeof part.text === 'string'
+    ? part.text
+    : '';
 }
 
 /**
@@ -1863,8 +2095,6 @@ export function convertOpenAIChunkToLlm(
       }
     }
 
-    const getVisibleText = (part: Part): string =>
-      part.thought !== true && typeof part.text === 'string' ? part.text : '';
     let visibleText = parts.map(getVisibleText).join('');
 
     const pendingTagCandidate = requestContext.pendingThinkingTagCandidate;
@@ -2049,10 +2279,15 @@ export function convertOpenAIChunkToLlm(
       requestContext.pendingThinkingTagCandidate = undefined;
     }
 
+    const ignoreTrailingNamelessOnLength =
+      choice.finish_reason === 'length' &&
+      toolCallWithoutName &&
+      toolCallParser.hasOnlyTrailingNamelessToolCall();
+
     if (
       choice.finish_reason &&
       (toolCallParser.hasInvalidToolCallIndex() ||
-        toolCallWithoutName ||
+        (toolCallWithoutName && !ignoreTrailingNamelessOnLength) ||
         (choice.finish_reason === 'tool_calls' &&
           completedToolCalls.length === 0))
     ) {

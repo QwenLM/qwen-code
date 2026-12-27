@@ -46,6 +46,9 @@ const thinkingStrengthSchema = z
   .optional()
   .catch(undefined);
 
+const defaultEffortSchema = thinkingStrengthEntrySchema.shape.level
+  .optional()
+  .catch(undefined);
 const subscriptionModelSchema = z.object({
   id: subscriptionModelIdSchema,
   input_modalities: z
@@ -57,6 +60,7 @@ const subscriptionModelSchema = z.object({
   display_name: z.string().optional().catch(undefined),
   description: z.string().optional().catch(undefined),
   thinking_strength: thinkingStrengthSchema,
+  default_effort: defaultEffortSchema,
 });
 
 export const subscriptionScenesSchema = z.object({
@@ -64,6 +68,7 @@ export const subscriptionScenesSchema = z.object({
   compaction: z.array(subscriptionModelSchema).optional(),
   vision: z.array(subscriptionModelSchema).optional(),
   image: z.array(subscriptionModelSchema).optional(),
+  video: z.array(subscriptionModelSchema).optional().catch(undefined),
   voice: z.array(subscriptionModelSchema).optional(),
 });
 export type SubscriptionSceneCatalog = z.infer<typeof subscriptionScenesSchema>;
@@ -88,12 +93,17 @@ export interface SubscriptionModelMetadata {
   name?: string;
   description?: string;
   thinkingStrength?: SubscriptionThinkingStrength;
+  defaultEffort?: z.infer<typeof defaultEffortSchema>;
 }
 export interface SubscriptionModelCatalog {
   models: string[];
   modelMetadata?: SubscriptionModelMetadata[];
   scenes?: SubscriptionSceneCatalog;
 }
+
+export type CachedSubscriptionCatalog = Partial<SubscriptionModelCatalog> & {
+  revision: string;
+};
 
 export const subscriptionCatalogFields = {
   models: z.array(subscriptionModelIdSchema).optional().catch(undefined),
@@ -113,6 +123,7 @@ export const subscriptionCatalogFields = {
           .optional(),
         contextWindowSize: contextWindowSchema.optional(),
         thinkingStrength: thinkingStrengthSchema,
+        defaultEffort: defaultEffortSchema,
       }),
     )
     .optional()
@@ -120,8 +131,16 @@ export const subscriptionCatalogFields = {
   scenes: subscriptionScenesSchema.optional().catch(undefined),
 };
 
+const cachedSubscriptionCatalogSchema = z.object({
+  revision: z.string().min(1),
+  baseUrl: z.string(),
+  clientId: z.string(),
+  tokens: z.object({ access_token: z.string().min(1) }),
+  ...subscriptionCatalogFields,
+});
+
 export function readCachedSubscriptionCatalog():
-  | (Partial<SubscriptionModelCatalog> & { revision: string })
+  | CachedSubscriptionCatalog
   | undefined {
   let fd: number | undefined;
   try {
@@ -129,15 +148,9 @@ export function readCachedSubscriptionCatalog():
       path.join(Storage.getGlobalQwenDir(), 'subscription_credentials.json'),
       constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
     );
-    const value = z
-      .object({
-        revision: z.string().min(1),
-        baseUrl: z.string(),
-        clientId: z.string(),
-        tokens: z.object({ access_token: z.string().min(1) }),
-        ...subscriptionCatalogFields,
-      })
-      .parse(JSON.parse(readFileSync(fd, 'utf8')));
+    const value = cachedSubscriptionCatalogSchema.parse(
+      JSON.parse(readFileSync(fd, 'utf8')),
+    );
     const config = getQwenOAuthConfig();
     if (value.baseUrl !== config.baseUrl || value.clientId !== config.clientId)
       return undefined;
@@ -161,26 +174,36 @@ export function synchronizeSubscriptionThinkingStrength(
   const metadata = new Map(
     catalog.modelMetadata?.map((model) => [model.id, model]),
   );
-  const updates = new Map<string, SubscriptionThinkingStrength | undefined>();
+  const updates = new Map<
+    string,
+    Pick<SubscriptionModelMetadata, 'thinkingStrength' | 'defaultEffort'>
+  >();
   if (source === 'models') {
-    for (const id of catalog.models)
-      updates.set(id, metadata.get(id)?.thinkingStrength);
+    for (const id of catalog.models) updates.set(id, metadata.get(id) ?? {});
   } else {
     for (const models of Object.values(catalog.scenes ?? {})) {
       for (const model of models ?? []) {
-        if (!updates.get(model.id)?.length)
-          updates.set(model.id, model.thinking_strength);
+        if (!updates.get(model.id)?.thinkingStrength?.length)
+          updates.set(model.id, {
+            thinkingStrength: model.thinking_strength,
+            defaultEffort: model.default_effort,
+          });
       }
     }
   }
   const modelMetadata = catalog.models.flatMap((id) => {
     const previous = metadata.get(id);
     if (!updates.has(id)) return previous ? [previous] : [];
-    const { thinkingStrength: _previous, ...rest } = previous ?? { id };
-    const thinkingStrength = updates.get(id);
+    const {
+      thinkingStrength: _previous,
+      defaultEffort: _default,
+      ...rest
+    } = previous ?? { id };
+    const { thinkingStrength, defaultEffort } = updates.get(id)!;
     const next = {
       ...rest,
       ...(thinkingStrength?.length ? { thinkingStrength } : {}),
+      ...(thinkingStrength?.length && defaultEffort ? { defaultEffort } : {}),
     };
     return Object.keys(next).length > 1 ? [next] : [];
   });
@@ -191,11 +214,21 @@ export function synchronizeSubscriptionThinkingStrength(
         scene,
         models?.map((model) => {
           if (!updates.has(model.id)) return model;
-          const { thinking_strength: _previous, ...rest } = model;
-          const thinking_strength = updates.get(model.id);
+          const {
+            thinking_strength: _previous,
+            default_effort: _default,
+            ...rest
+          } = model;
+          const {
+            thinkingStrength: thinking_strength,
+            defaultEffort: default_effort,
+          } = updates.get(model.id)!;
           return {
             ...rest,
             ...(thinking_strength?.length ? { thinking_strength } : {}),
+            ...(thinking_strength?.length && default_effort
+              ? { default_effort }
+              : {}),
           };
         }),
       ]),

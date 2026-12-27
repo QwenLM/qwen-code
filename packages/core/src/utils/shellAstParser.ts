@@ -25,6 +25,7 @@ import {
   classifyAwkCommandSafety,
   classifySedCommandSafety,
   hasShellPatternExpansion,
+  psMayPrintEnvironment,
 } from './shell-safety-rules.js';
 
 export type ShellCommandSafety = 'read-only' | 'write' | 'unknown';
@@ -98,7 +99,6 @@ const READ_ONLY_ROOT_COMMANDS = new Set([
   'less',
   'ls',
   'more',
-  'printenv',
   'printf',
   'ps',
   'pwd',
@@ -737,7 +737,62 @@ function stripOuterQuotes(text: string): string {
   return text;
 }
 
-function hasShellExpansion(node: SyntaxNode): boolean {
+/** The argument a program gets for a word: bash removes quotes and backslashes. */
+function getWordValue(node: SyntaxNode): string {
+  switch (node.type) {
+    case 'word':
+      return node.text.replace(/\\([\s\S])/g, '$1');
+    case 'raw_string':
+      return node.text.slice(1, -1);
+    case 'string':
+      return node.text.slice(1, -1).replace(/\\([$`"\\])/g, '$1');
+    case 'ansi_c_string':
+      return node.text
+        .slice(2, -1)
+        .replace(/\\([nt])/g, (_, char) => (char === 'n' ? '\n' : '\t'));
+    case 'concatenation':
+      return node.children.map(getWordValue).join('');
+    default:
+      return node.text;
+  }
+}
+
+/**
+ * Whether `getWordValue` may miss what bash passes: a word holds an escape it
+ * does not decode, or a `$"..."`. The parser does not know that quoting. It
+ * keeps the `$` in the word, or cuts `-del$"ete"` into two arguments that have
+ * no blank between them.
+ */
+function hasUnreadQuoting(
+  commandNode: SyntaxNode,
+  argNodes: SyntaxNode[],
+): boolean {
+  return argNodes.some((node, i) => {
+    const previousEnd = argNodes[i - 1]?.endIndex;
+    return (
+      (previousEnd !== undefined &&
+        !/\s/.test(
+          commandNode.text.slice(
+            previousEnd - commandNode.startIndex,
+            node.startIndex - commandNode.startIndex,
+          ),
+        )) ||
+      collectDescendants(
+        node,
+        new Set(['ansi_c_string', 'concatenation']),
+      ).some(({ type, text, children }) =>
+        type === 'ansi_c_string'
+          ? /\\[^nt]/.test(text)
+          : children.some(
+              (child, j) =>
+                child.text.endsWith('$') && children[j + 1]?.type === 'string',
+            ),
+      )
+    );
+  });
+}
+
+export function hasShellExpansion(node: SyntaxNode): boolean {
   return (
     collectDescendants(node, SHELL_EXPANSION_TYPES).length > 0 ||
     (['word', 'concatenation'].includes(node.type) &&
@@ -828,7 +883,13 @@ function evaluateGitSafety(args: string[]): ShellCommandSafety {
   if (subcommand === 'remote') {
     const action = rest.find((arg) => !arg.startsWith('-'))?.toLowerCase();
     if (!action) return invokesHelper ? 'unknown' : 'read-only';
-    if (['show', 'get-url'].includes(action))
+    // `git remote show` queries the remote (git-upload-pack) and takes any
+    // URL, so it is not a local lookup. `show -n` stays offline, but only
+    // when `-n` reaches git as an option, which the parsed arguments cannot
+    // prove, so every `show` is asked about (#14359). `get-url` never
+    // connects.
+    if (action === 'show') return 'unknown';
+    if (action === 'get-url')
       return rest.some((arg) =>
         /^(?:add|remove|rm|rename|set-branches|set-head|set-url|update|prune)$/i.test(
           arg,
@@ -886,7 +947,7 @@ function evaluateFindSafety(args: string[]): ShellCommandSafety {
       const invoked = args[i + 1]?.toLowerCase();
       let end = -1;
       for (let index = i + 2; index < args.length; index++) {
-        if ([';', '\\;', '+'].includes(args[index]!)) {
+        if ([';', '+'].includes(args[index]!)) {
           end = index;
           break;
         }
@@ -990,7 +1051,7 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
   const rawRoot = commandNode.childForFieldName('name')?.text;
   const root = getCommandName(commandNode);
   const argNodes = getArgumentNodes(commandNode);
-  const args = argNodes.map((node) => stripOuterQuotes(node.text));
+  const args = argNodes.map(getWordValue);
   let result: ShellCommandSafety;
   if (!root) result = 'read-only';
   else if (rawRoot !== root) result = 'unknown';
@@ -1002,7 +1063,9 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
   else if (root === 'find') result = evaluateFindSafety(args);
   else if (root === 'sed') result = evaluateSedSafety(args);
   else if (root === 'awk') result = evaluateAwkSafety(args);
-  else if (root === 'sort' || root === 'tree') {
+  else if (root === 'ps') {
+    result = psMayPrintEnvironment(args) ? 'unknown' : 'read-only';
+  } else if (root === 'sort' || root === 'tree') {
     result = evaluateOutputOption(args, root === 'sort') ?? 'read-only';
     if (hasHelp(args, ['-o', '--output'])) result = 'unknown';
     if (
@@ -1040,7 +1103,8 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
     result === 'read-only' &&
     root &&
     /^(awk|find|git|printf|rg|ripgrep|sed|sort|tree|uniq)$/.test(root) &&
-    argNodes.some((node) => hasShellExpansion(node))
+    (hasUnreadQuoting(commandNode, argNodes) ||
+      argNodes.some(hasShellExpansion))
   ) {
     result = 'unknown';
   }
@@ -1063,16 +1127,102 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
   );
 }
 
+/** Redirection operators that close a descriptor and take no target word. */
+const CLOSE_DESCRIPTOR_OPERATORS = new Set(['<&-', '>&-']);
+
+/**
+ * The children of a `heredoc_redirect` node that are the heredoc itself or
+ * carry nothing to run: its descriptor, delimiter, body and a trailing comment.
+ */
+const HEREDOC_OWN_PART =
+  /^(?:heredoc_(?:start|body|end)|file_descriptor|comment)$/;
+
+/** A heredoc delimiter that is one plain word: bash expands the body. */
+const PLAIN_HEREDOC_DELIMITER = /^[\w.-]+$/;
+
+/**
+ * A heredoc delimiter quoted as a whole, with nothing in it that bash could
+ * expand: `'EOF'`, `"EOF"` or `\EOF`. bash then leaves the body as text.
+ */
+const QUOTED_HEREDOC_DELIMITER = /^(?:'[^']*'|"[^"$`\\]*"|\\[\w.-]+)$/;
+
+/**
+ * A heredoc body is expanded unless its delimiter is quoted, and what the
+ * parser shows of a body is not what bash expands: a backtick substitution
+ * stays plain text, and so does `$(...)` behind leading whitespace. So the
+ * body is not read from the tree. Every expansion bash performs in a heredoc
+ * body (parameter, command, arithmetic) starts with `$` or a backtick, and
+ * an expandable body holding either is not vouched for. This is the test
+ * `detectCommandSubstitution` already applies to a heredoc body, widened from
+ * `$(` to any `$`, since `$[x]` and `$((x))` run a command held in `x`.
+ *
+ * A delimiter that is neither one plain word nor quoted as a whole
+ * (`${X:-'E'}`, `$X`, `E"O"F`) is not vouched for either: a quote character
+ * in it need not quote it.
+ */
+function evaluateHeredocBody(heredoc: SyntaxNode): ShellCommandSafety {
+  const delimiter =
+    heredoc.namedChildren.find((child) => child.type === 'heredoc_start')
+      ?.text ?? '';
+  if (QUOTED_HEREDOC_DELIMITER.test(delimiter)) return 'read-only';
+  if (!PLAIN_HEREDOC_DELIMITER.test(delimiter)) return 'unknown';
+  // Everything after the heredoc's first line: the body and its closing line.
+  const firstLineEnd = heredoc.text.indexOf('\n');
+  const body = firstLineEnd < 0 ? '' : heredoc.text.slice(firstLineEnd + 1);
+  return /[$`]/.test(body) ? 'unknown' : 'read-only';
+}
+
+/**
+ * Judges what shares a heredoc's first line. tree-sitter files all of it
+ * under the `heredoc_redirect` node, where no rule looked: in
+ * `cat <<EOF > out.txt`, `cat <<EOF | sh` and `cat <<EOF && rm x`, the
+ * redirection, the pipeline and the second command are that node's children,
+ * and a plain word after the delimiter is its `argument`. A redirection and a
+ * statement get the rule for their kind. A word is an argument no rule has
+ * seen, so it is `unknown`, as is any other node (#16856).
+ */
+function evaluateHeredocLine(heredoc: SyntaxNode): ShellCommandSafety {
+  return mergeSafety(
+    evaluateHeredocBody(heredoc),
+    evaluateRedirectionSafety(heredoc),
+    ...heredoc.namedChildren
+      .filter(
+        (child) =>
+          !HEREDOC_OWN_PART.test(child.type) &&
+          !child.type.endsWith('_redirect'),
+      )
+      .map(evaluateStatementSafety),
+  );
+}
+
 function evaluateRedirectionSafety(node: SyntaxNode): ShellCommandSafety {
   let result: ShellCommandSafety = 'read-only';
   for (const redirect of node.namedChildren) {
     if (!redirect.type.endsWith('_redirect')) continue;
     result = mergeSafety(result, evaluateSubstitutions(redirect));
+    if (redirect.type === 'heredoc_redirect') {
+      result = mergeSafety(result, evaluateHeredocLine(redirect));
+    }
     if (redirect.type !== 'file_redirect') continue;
     const operator = redirect.children.find(
       (child) => child.type !== 'file_descriptor',
     );
     if (!operator) return 'unknown';
+    // bash gives a redirection one word as its target, and none to `<&-` and
+    // `>&-`, which only close a descriptor. tree-sitter attaches the words
+    // after it to the redirection as well, so they never reach the command's
+    // arguments: `git branch < /dev/null -D main` reads as `git branch`. No
+    // rule has seen those words, so the command is not known to be read-only
+    // (#16856).
+    const ownWords = CLOSE_DESCRIPTOR_OPERATORS.has(operator.type) ? 0 : 1;
+    const destinations = redirect.childrenForFieldName('destination');
+    if (destinations.length > ownWords) {
+      result = mergeSafety(result, 'unknown');
+    }
+    // Output sent there is discarded.
+    if (destinations[0] && getWordValue(destinations[0]) === '/dev/null') {
+      continue;
+    }
     if (WRITE_REDIRECT_OPERATORS.has(operator.type)) return 'write';
     if (operator.type === '>&') {
       const destination = redirect.childForFieldName('destination');
@@ -1092,7 +1242,7 @@ function childrenSafety(node: SyntaxNode, floor: Safety = 'read-only'): Safety {
   return mergeSafety(floor, ...node.namedChildren.map(evaluateStatementSafety));
 }
 
-function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
+export function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
   if (node.type === 'command') return evaluateCommandSafety(node);
   if (CHILD_STATEMENT.test(node.type)) return childrenSafety(node);
   if (node.type === 'redirected_statement')
@@ -1126,9 +1276,9 @@ function localGitConfigMakesCommandUnsafe(
       continue;
     }
     if (name !== 'git') continue;
-    const subcommand = stripOuterQuotes(
-      getArgumentNodes(command)[0]?.text ?? '',
-    ).toLowerCase();
+    const [subcommandNode] = getArgumentNodes(command);
+    const subcommand =
+      subcommandNode && getWordValue(subcommandNode).toLowerCase();
     if (subcommand !== 'diff' && subcommand !== 'status') continue;
     if (changedDirectory) return true;
     usesDiff ||= subcommand === 'diff';

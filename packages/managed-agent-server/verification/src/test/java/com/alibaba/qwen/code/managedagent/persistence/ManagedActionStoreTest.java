@@ -1,15 +1,25 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.TurnExecutionStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -26,6 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -124,6 +135,52 @@ class ManagedActionStoreTest {
         assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED
                 && event.sql().startsWith("update "));
         assertThat(stringColumn("receipt_id", operationId)).isEqualTo(receipt);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void decidedActionFillsSettledAtAndMergesApprovalWaitOnlyWhenPhaseTimingsPersist(boolean persist) {
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getDiagnostics().setPhaseTimingsPersistenceEnabled(persist);
+        actions.configureDiagnostics(properties);
+        bindWorkspace();
+        JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(
+                fixture.source(), new AesGcmSecretProtector("test", new byte[32]));
+        RuntimeScope scope = new RuntimeScope(TENANT, "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace");
+        RuntimeBindingRecord binding = bindings.findOrCreate(
+                new RuntimeProvisionRequest(scope, null, "local-process", "storage-approval"));
+        JdbcToolExecutionRepository executions = new JdbcToolExecutionRepository(fixture.source());
+        executions.findOrCreate(new ToolExecutionRecord(
+                "exec-approval", "idem-approval", binding.getBindingId(), binding.getGeneration(),
+                SESSION, "rt-session", "turn", "call", "sha256:" + "e".repeat(64),
+                Map.of("sessionId", "rt-session", "promptId", "turn", "callId", "call",
+                        "argsDigest", "sha256:" + "e".repeat(64)),
+                ToolExecutionRecord.State.PREPARED, null, null, 0L, false,
+                null, null, 0L, 0L, null));
+
+        ObjectNode options = JSON.createObjectNode().put("v", 3).put("requestId", ACTION)
+                .put("turnId", "turn").put("functionCallId", "call").put("toolName", "write_file")
+                .put("policyRevision", "hosted-tool-approval/1").put("inputRevision", 1)
+                .put("createdAt", 1000).put("expiresAt", 100_000);
+        options.putArray("options").addObject().put("id", "allow").put("label", "Allow");
+        options.withArray("options").addObject().put("id", "deny").put("label", "Deny");
+
+        trace.clear();
+        project("requested", null, 1, options);
+        assertThat(jdbc.queryForObject("SELECT settled_at FROM ma_session_record"
+                + " WHERE tenant_id=? AND session_id=? AND record_kind='ACTION' AND action_id=?",
+                Long.class, TENANT, SESSION, ACTION)).isNull();
+
+        project("decided", response("allow"), 2500, options);
+
+        assertThat(jdbc.queryForObject("SELECT settled_at FROM ma_session_record"
+                + " WHERE tenant_id=? AND session_id=? AND record_kind='ACTION' AND action_id=?",
+                Long.class, TENANT, SESSION, ACTION)).isEqualTo(2500L);
+        assertThat(executions.findPhaseDiagnostics("exec-approval").orElseThrow().phaseTimings())
+                .isEqualTo(persist ? new ToolPhaseTimings(1500L, null, null, null) : null);
+        assertThat(trace.events()).filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED
+                && event.sql().contains("phase_timings_json")).hasSize(persist ? 2 : 0);
     }
 
     @Test
@@ -695,6 +752,68 @@ class ManagedActionStoreTest {
         assertThat(actions.find(TENANT, SESSION, id).orElseThrow().options()).isEqualTo(options);
     }
 
+    @Test
+    void packageChildRequiresItsOwnersActiveLaunchEvenOnDecisionReplay() {
+        String child = "child";
+        var lineage = new com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage(SESSION, SESSION, "run", 1);
+        when(agents.findChildLineage(TENANT, child)).thenReturn(lineage);
+        jdbc.update("UPDATE ma_session SET owner_actor_key='owner' WHERE tenant_id=? AND session_id=?", TENANT, SESSION);
+        jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,owner_actor_key,gmt_create,gmt_modified)"
+                + " VALUES (?,?,'agent','ACTIVE','owner',0,0)", TENANT, child);
+        for (String session : java.util.List.of(SESSION, child)) {
+            ManagedReceipts.insertCreation(jdbc, TENANT, ManagedWorkspaceRegistry.actorKey(TENANT, "owner"), "create-" + session,
+                    "digest", session, null, 0);
+            jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,payload_digest,status,gmt_create,gmt_modified)"
+                    + " VALUES (?,?,?,?, '[]','digest','RUNNING',0,0)", TENANT, session, session + "-turn", session.equals(child) ? "turn" : "parent-prompt");
+        }
+        ManagedReceipts.pinExternalPackageChildAdmission(jdbc, TENANT, SESSION);
+        ObjectNode envelope = JSON.createObjectNode();
+        envelope.putObject("publicLaunch").put("version", 2).put("sourcePromptId", "parent-prompt").putObject("extensionAgent");
+        ObjectNode run = JSON.createObjectNode().put("kind", "child_agent").put("childSessionId", child).put("stopRequested", false);
+        run.putObject("run").put("execution", "running_attached");
+        run.set("inputRef", storeBody("child-input", "managed-child-input", envelope));
+        storeBody("child-run", "managed-child-run", run);
+        jdbc.update("INSERT INTO ma_session_record (record_kind,tenant_id,workspace_id,session_id,domain,record_id,revision,record_resource_id,"
+                + "gmt_create,first_sequence) VALUES ('DOMAIN',?,'workspace',?,'child_run','run',1,'child-run',0,1)", TENANT, SESSION);
+        assertThat(actions.packageChildGrant(TENANT, "owner", SESSION, child)).isEmpty();
+        ManagedReceipts.pinExternalPackageChildAdmission(jdbc, TENANT, child);
+        assertThat(actions.packageChildGrant(TENANT, "owner", SESSION, child)).hasValueSatisfying(grant -> {
+            assertThat(grant.parentTurnId()).isEqualTo("session-turn");
+            assertThat(grant.parentChildRunId()).isEqualTo("run");
+        });
+        assertThat(actions.packageChildGrant(TENANT, "owner", "another-root", child)).isEmpty();
+        assertThat(actions.packageChildGrant(TENANT, "other", SESSION, child)).isEmpty();
+        project("requested", null, 1, 1000);
+        jdbc.update("UPDATE ma_session_record SET session_id=? WHERE record_kind='ACTION' AND tenant_id=? AND session_id=?", child, TENANT, SESSION);
+        java.util.function.Supplier<OperationAdmission> decide = () -> transactions.execute(status -> actions.admit(TENANT, child,
+                "owner", "actor", "key", "digest", ACTION, response("allow"), 10));
+        var first = decide.get();
+        assertThat(first.replayed()).isFalse();
+        assertThat(decide.get().replayed()).isTrue();
+        String operationId = first.operation().operationId();
+        markFailed(child, operationId, "action_response_delivery_failed", 10, 0);
+        var retried = decide.get();
+        assertThat(retried.replayed()).isTrue();
+        assertThat(retried.operation().operationId()).isEqualTo(operationId);
+        assertThat(retried.operation().state()).isEqualTo("PENDING");
+        markFailed(child, operationId, "action_response_delivery_failed", 10, 0);
+        var failed = agents.findOperation(TENANT, child, operationId).orElseThrow();
+        assertThat(failed.state()).isEqualTo("FAILED");
+
+        jdbc.update("UPDATE ma_turn SET status='CANCELLED' WHERE tenant_id=? AND session_id=?", TENANT, SESSION);
+        assertThatThrownBy(decide::get).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("child_action_unavailable"));
+        assertThat(agents.findOperation(TENANT, child, operationId)).contains(failed);
+
+        jdbc.update("UPDATE ma_turn SET status='RUNNING' WHERE tenant_id=? AND session_id=?", TENANT, SESSION);
+        storeBody("stopped-run", "managed-child-run", run.put("stopRequested", true));
+        jdbc.update("UPDATE ma_session_record SET record_resource_id='stopped-run' WHERE tenant_id=? AND session_id=? AND domain='child_run'", TENANT, SESSION);
+        assertThat(actions.packageChildGrant(TENANT, "owner", SESSION, child)).isEmpty();
+        assertThatThrownBy(decide::get).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("child_action_unavailable"));
+        assertThat(agents.findOperation(TENANT, child, operationId)).contains(failed);
+    }
+
     private OperationAdmission admitAs(String actor, String key, String digest, JsonNode body, long now) {
         return transactions.execute(status -> actions.admit(TENANT, SESSION, actor,
                 actor == null ? "anonymous" : actor + "-digest", key, digest, ACTION, body, now));
@@ -703,13 +822,17 @@ class ManagedActionStoreTest {
     // The terminally failed first delivery: budget spent, receipt written,
     // out of every recovery scan.
     private void markFailed(String operationId, String failureCode, int attempts, int exempt) {
+        markFailed(SESSION, operationId, failureCode, attempts, exempt);
+    }
+
+    private void markFailed(String sessionId, String operationId, String failureCode, int attempts, int exempt) {
         jdbc.update("UPDATE ma_operation SET state = 'FAILED', phase = 'FAILED',"
                         + " delivery_state = 'CONFIRMED', admission_stage = 'JAVA_DURABLE',"
                         + " session_status_before = 'ACTIVE', receipt_id = 'rcpt-1',"
                         + " attempt_count = ?, budget_exempt_attempt = ?, available_at = 0,"
                         + " completed_at = 0, failure_code = ? WHERE tenant_id = ?"
                         + " AND session_id = ? AND operation_id = ?",
-                attempts, exempt, failureCode, TENANT, SESSION, operationId);
+                attempts, exempt, failureCode, TENANT, sessionId, operationId);
     }
 
     private void lease(String operationId) {

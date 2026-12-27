@@ -267,8 +267,10 @@ Dispatcher 不在 Managed Config 中加载或执行环境中的 Legacy Hooks。H
 设置。显式 after/batch Hook stop 结束编排，同时保留物理回执和未被模型消费的状态，
 Session 仍可开始下一轮。
 
-已加载目录包含 Stop 或 MessageDisplay 时，模型文本在两者完成决策前保持缓冲。
-丢弃或隐藏的草稿不会成为持久化 text delta。没有这两类输出策略的 Session 保留增量流式输出。
+已加载目录包含可生效的 MessageDisplay Hook 时，模型文本在其完成决策前保持缓冲，
+确保被隐藏的回复不会成为公共 text delta。仅包含 Stop Hook（无生效
+MessageDisplay Hook）的 Session 保留增量流式输出，并在被阻断续跑前通过
+`message.retracted` 撤回已发布的草稿。
 
 ## 接口与兼容性
 
@@ -297,6 +299,13 @@ Runtime-only continue/cancel 路由在修改记录或 Runtime owner 前，以
 tenant/actor scope 的 `GET /v1/agents/sessions/{sessionId}/hook-catalog` 只投影展示
 元数据，不暴露 recipe、凭据、模块路径或 handler 引用。未配置 Hook pin 的 Session
 保持原有行为。
+
+Managed WebShell 通过可选的 `ManagedAgentProvider.hooks.list` reader 消费既有公开
+目录。仅在 provider 提供该 reader 时，会话操作菜单才显示只读对话框。打开时沿用
+现有身份认证与请求取消机制读取所选 Session，不切换 Session，也不修改 Hook 配置。
+对话框拒绝不匹配的 Session 或目录响应，区分空目录和错误，并允许失败读取重试。
+不新增旧 WebShell RPC、服务端能力标志或 Hook 管理操作。验收覆盖 provider 请求契约、
+不支持的 provider、后台 Session 选择、目录展示、权限拒绝、响应不匹配及重试后的空状态。
 
 变更涉及 Core Hook dispatch/activation/record 校验、CLI Hosted 编排与 Runtime 执行、
 Java Broker transport 和 Session Store 投影，以及对应同目录测试。Migration V27 将首次

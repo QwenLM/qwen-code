@@ -1,0 +1,430 @@
+.splitShell {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.listColumn {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-anchor: none;
+  padding: 16px 20px;
+}
+
+.listColumnSplit {
+  flex: 0 0 auto;
+  padding: 12px 14px;
+}
+
+.splitter {
+  position: relative;
+  flex: 0 0 6px;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.splitter::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--border);
+  transition:
+    background-color 120ms ease,
+    width 120ms ease;
+}
+
+.splitter:hover::after,
+.splitter:focus-visible::after,
+.splitterDragging::after {
+  width: 2px;
+  background: var(--primary);
+}
+
+.splitter:focus-visible {
+  outline: none;
+}
+
+.sideColumn {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--background);
+}
+
+.sideOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--background);
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.paneHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+  flex-shrink: 0;
+}
+
+.paneHeaderOverlay {
+  container-name: overview-overlay-header;
+  container-type: inline-size;
+  gap: 4px;
+  padding: 6px 8px;
+}
+
+.paneHeaderOverlay :global(button) {
+  touch-action: manipulation;
+}
+
+.paneIdentity {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 1px;
+}
+
+.paneTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.paneTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--foreground);
+}
+
+.paneHeaderOverlay .paneTitle {
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.paneMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted-foreground);
+}
+
+.paneMetaOverlay {
+  gap: 4px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.paneMetaText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paneMetaWorkspace {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paneMetaPr {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.paneMetaPr > :first-child {
+  margin-inline-start: 0;
+}
+
+.paneMetaSep {
+  flex-shrink: 0;
+}
+
+.paneMetaBranchGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 4 auto;
+  min-width: 0;
+}
+
+.paneMetaBranch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paneActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.queueCounter {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+
+.paneHeaderOverlay .queueCounter {
+  flex-shrink: 0;
+  padding-inline: 0;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+@container overview-overlay-header (max-width: 520px) {
+  .paneMetaBranchGroup[data-secondary='true'] {
+    display: none;
+  }
+}
+
+.archivedBanner {
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 12%, transparent);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.stackBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--foreground) 3%, var(--background));
+  flex-shrink: 0;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+
+.stackBarTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stackBarChain {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.stackBarChain::-webkit-scrollbar {
+  display: none;
+}
+
+.stackBarMember {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 160px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stackBarButton {
+  cursor: pointer;
+}
+
+.stackBarButton:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.stackBarCurrent {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.stackBarSep {
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  color: var(--muted-foreground);
+  opacity: 0.55;
+}
+
+.stackBarImpact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-inline-start: auto;
+}
+
+.stackBarBadge {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warning-color) 14%, transparent);
+  color: var(--warning-color);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.queueDoneBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted) 70%, var(--background));
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.queueDoneText {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.paneBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.paneError {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  padding: 24px 16px;
+  text-align: center;
+}
+
+.paneErrorTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.paneErrorMessage {
+  max-width: 420px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  word-break: break-word;
+}
+
+@media (pointer: coarse) {
+  .paneHeader :global(button) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .stackBarMember {
+    min-height: 44px;
+    padding-block: 8px;
+  }
+
+  .paneHeaderOverlay .paneActions {
+    gap: 0;
+  }
+
+  .splitter {
+    flex-basis: 16px;
+  }
+}
+
+@media (pointer: coarse) {
+  .queueDoneBanner :global(button) {
+    min-height: 44px;
+  }
+}

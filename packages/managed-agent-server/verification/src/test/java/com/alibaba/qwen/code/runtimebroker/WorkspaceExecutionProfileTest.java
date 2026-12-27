@@ -47,4 +47,35 @@ class WorkspaceExecutionProfileTest {
         assertFalse(WorkspaceExecutionProfile.isMeasured(null));
         assertFalse(WorkspaceExecutionProfile.admitsCapabilityDigest(null));
     }
+
+    @Test
+    void usesExternalBrokerPullCoversExternalShellAndExtensionExecution() {
+        var externalShell = new RuntimeProvisionRequest(
+                new RuntimeScope("tenant", "ws", "1", "/workspace",
+                        WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session"),
+                "session-a", "external-workspace", "ws");
+        var sharedExtensions = new RuntimeProvisionRequest(
+                new RuntimeScope("tenant", "ws", "1", "/workspace",
+                        ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"),
+                null, "external-workspace", "ws");
+        var sessionExtensions = new RuntimeProvisionRequest(
+                new RuntimeScope("tenant", "ws", "1", "/workspace",
+                        ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session"),
+                "session-a", "external-workspace", "ws");
+        var externalFiles = new RuntimeProvisionRequest(
+                new RuntimeScope("tenant", "ws", "1", "/workspace",
+                        WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace"),
+                null, "external-workspace", "ws");
+        var localExtensions = new RuntimeProvisionRequest(
+                new RuntimeScope("tenant", "ws", "1", "/workspace",
+                        ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session"),
+                "session-a", "local-process", "ws");
+
+        assertTrue(WorkspaceExecutionProfile.usesExternalBrokerPull(externalShell));
+        assertTrue(WorkspaceExecutionProfile.usesExternalBrokerPull(sharedExtensions));
+        assertTrue(WorkspaceExecutionProfile.usesExternalBrokerPull(sessionExtensions));
+        assertFalse(WorkspaceExecutionProfile.usesExternalBrokerPull(externalFiles));
+        assertFalse(WorkspaceExecutionProfile.usesExternalBrokerPull(localExtensions));
+        assertFalse(WorkspaceExecutionProfile.usesExternalBrokerPull(null));
+    }
 }

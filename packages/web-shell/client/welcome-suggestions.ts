@@ -249,7 +249,10 @@ export async function generateWelcomeSuggestions({
     const page = catalog.workspaces[0];
     if (
       !page ||
+      ('notModified' in page && page.notModified === true) ||
       'error' in page ||
+      !('sessions' in page) ||
+      !Array.isArray(page.sessions) ||
       page.workspaceId !== workspace.id ||
       page.cwd !== workspace.cwd
     ) {

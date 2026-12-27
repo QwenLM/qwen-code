@@ -16,7 +16,10 @@ import type {
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { restorableAskUserQuestionCallIds } from '@qwen-code/qwen-code-core/core/ask-user-question-restore.js';
 import { goalToolResultProvenance } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
-import type { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
+import {
+  MANAGED_RUNTIME_OUTCOME_UNKNOWN,
+  ManagedRuntimeOutcomeUnknownError,
+} from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { createToolLifecycle } from '@qwen-code/qwen-code-core/telemetry/tool-lifecycle.js';
 import {
   canonicalToolName,
@@ -30,6 +33,8 @@ import {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  DESKTOP_PROJECT_RESULT_META_KEY,
+  CREATE_PROJECT_TOOL_NAME,
   USER_CANCEL_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
@@ -46,11 +51,12 @@ import {
   type WaitingToolCall,
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ToolExecutionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
-import type {
-  AgentSideConnection,
-  RequestPermissionRequest,
-  RequestPermissionResponse,
-  SessionUpdate,
+import {
+  RequestError,
+  type AgentSideConnection,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
+  type SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import type { Part } from '@google/genai';
 import {
@@ -62,15 +68,39 @@ import type { MessageEmitter } from './emitters/MessageEmitter.js';
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
+  permissionFailureHint,
   resolvePermissionOutcome,
   toPermissionOptions,
   type PermissionPersistencePolicy,
 } from './permissionUtils.js';
+import {
+  createElicitationWithAbort,
+  hasStructuredQuestionsCapability,
+  type ElicitationRequester,
+  shouldUseFormElicitationForAskUser,
+  tryAskUserQuestionViaElicitation,
+} from './ask-user-elicitation.js';
 import { SubAgentTracker } from './SubAgentTracker.js';
 import type { SessionContext } from './types.js';
 
 const debugLogger = createDebugLogger('ACP_TOOL_BATCH');
+const STALE_PLAN_APPROVAL_MESSAGE =
+  'Plan approval is stale because its Session Workflow revision changed. No action was taken.';
 export const deferredToolUpdateContext = new AsyncLocalStorage<true>();
+
+/**
+ * A Managed session whose Runtime tool call ended without a known outcome:
+ * the turn fails, and so does every later one.
+ */
+export function managedOutcomeUnknownError(error: Error): RequestError {
+  // The cause, such as the socket failure, is what tells an operator why.
+  const cause = error.cause instanceof Error ? error.cause.message : undefined;
+  return new RequestError(
+    -32603,
+    cause ? `${error.message} (${cause})` : error.message,
+    { errorKind: MANAGED_RUNTIME_OUTCOME_UNKNOWN },
+  );
+}
 
 /** A Session Workflow plan an `exit_plan_mode` approval carries. */
 export interface TodoPlanApproval {
@@ -104,6 +134,8 @@ export interface AcpToolBatchHost {
     params: RequestPermissionRequest,
     signal: AbortSignal,
   ): Promise<RequestPermissionResponse>;
+  /** `elicitation/create`, serialized with permissions when supported. */
+  requestElicitation?: ElicitationRequester;
   readonly permissionPersistencePolicy?: PermissionPersistencePolicy;
   sendModeUpdate(): Promise<void>;
   /** A tool entered plan mode. */
@@ -111,16 +143,6 @@ export interface AcpToolBatchHost {
   /** The plan an `exit_plan_mode` approval would carry now. */
   todoPlanApproval(): TodoPlanApproval | undefined;
   isTodoPlanApprovalStale(approval: TodoPlanApproval): boolean;
-  /** A `todo_write` call settled. */
-  onTodoWriteSettled(
-    status: 'success' | 'error' | 'cancelled',
-    resultDisplay: unknown,
-  ): void;
-  /** A `send_message` call to an agent started; returns its settle. */
-  continueRelatedAgent(
-    args: Record<string, unknown>,
-  ): ((succeeded: boolean) => void) | undefined;
-  sendTerminalSequence(terminalSequence: string): void;
   /** The session's own refusal of a call, e.g. a Goal tool it cannot own. */
   refuseToolCall(request: ToolCallRequestInfo): string | undefined;
 }
@@ -142,7 +164,6 @@ interface CallState {
   execution?: { status: ToolExecutionStatus; durationMs: number };
   runtimeSettled?: boolean;
   approvalModeAtStart?: ApprovalMode;
-  settleRelatedAgent?: (succeeded: boolean) => void;
   invocation?: unknown;
   cleanupTracker?: () => void;
   readySent?: boolean;
@@ -152,6 +173,28 @@ interface CallState {
   modeUpdateBeforeStart?: boolean;
   /** Why the session cancelled the call, shown on its card. */
   cancelMessage?: string;
+}
+
+const retryCountsBySession = new WeakMap<
+  SessionContext,
+  { sessionId: string; counts: Map<string, number> }
+>();
+
+/** ACP keeps the same context object when /clear starts a new conversation. */
+function sessionRetryCounts(ctx: SessionContext): Map<string, number> {
+  const sessionId = ctx.config.getSessionId();
+  const current = retryCountsBySession.get(ctx);
+  if (current?.sessionId === sessionId) {
+    return current.counts;
+  }
+  const counts = new Map<string, number>();
+  retryCountsBySession.set(ctx, { sessionId, counts });
+  return counts;
+}
+
+/** A rewind keeps the session id but discards the timeline the counts saw. */
+export function resetAcpToolRetryCounts(ctx: SessionContext): void {
+  retryCountsBySession.delete(ctx);
 }
 
 /**
@@ -286,6 +329,8 @@ export async function runAcpToolBatch(
       stopBatch,
       (params, requestSignal) => host.requestPermission(params, requestSignal),
       host.permissionPersistencePolicy,
+      undefined,
+      host.requestElicitation,
     );
     const cleanups = tracker.setup(eventEmitter, tools.signal);
     state.cleanupTracker = () => cleanups.forEach((cleanup) => cleanup());
@@ -295,9 +340,13 @@ export async function runAcpToolBatch(
     state: CallState,
     details: ToolCallConfirmationDetails,
     cancelMessage: string,
+    cancelReason: ToolConfirmationPayload['cancelReason'],
   ) => {
     state.cancelMessage = cancelMessage;
-    return details.onConfirm(ToolConfirmationOutcome.Cancel, { cancelMessage });
+    return details.onConfirm(ToolConfirmationOutcome.Cancel, {
+      cancelMessage,
+      ...(cancelReason && { cancelReason }),
+    });
   };
 
   const approve = async (call: WaitingToolCall, state: CallState) => {
@@ -315,10 +364,14 @@ export async function runAcpToolBatch(
     const todoPlanApproval = isExitPlanMode
       ? host.todoPlanApproval()
       : undefined;
+    const structuredQuestions = hasStructuredQuestionsCapability(
+      host.ctx.clientCapabilities,
+    );
     const permissionOptions = toPermissionOptions(
       details,
       false,
       host.permissionPersistencePolicy,
+      structuredQuestions,
     );
     const offeredOptions = permissionOptions.map((option) => ({ ...option }));
     const params: RequestPermissionRequest = {
@@ -328,7 +381,7 @@ export async function runAcpToolBatch(
         toolCallId: request.callId,
         status: 'pending',
         title: invocation.getDescription(),
-        content: buildPermissionRequestContent(details),
+        content: buildPermissionRequestContent(details, structuredQuestions),
         locations: invocation.toolLocations(),
         kind: host.toolCallEmitter.mapToolKind(tool.kind, request.name),
         rawInput: request.args,
@@ -348,14 +401,47 @@ export async function runAcpToolBatch(
       },
     };
 
-    let output: RequestPermissionResponse & {
-      answers?: Record<string, string>;
-      expectedPlanExecutionMode?: string;
-    };
     let outcome: ToolConfirmationOutcome;
+    let resolvedAnswers: Record<string, string> | undefined;
+    let expectedPlanExecutionMode: string | undefined;
+    let responseMeta: Record<string, unknown> | null | undefined;
     try {
-      output = await host.requestPermission(params, tools.signal);
-      outcome = resolvePermissionOutcome(output, offeredOptions);
+      const elicitationResult =
+        details.type === 'ask_user_question' &&
+        shouldUseFormElicitationForAskUser(host.ctx.clientCapabilities)
+          ? await tryAskUserQuestionViaElicitation({
+              sessionId: host.ctx.sessionId,
+              toolCallId: request.callId,
+              details,
+              signal: tools.signal,
+              requestElicitation:
+                host.requestElicitation ??
+                ((req, sig) =>
+                  createElicitationWithAbort(host.client, req, sig)),
+              logWarn: (message, error) => debugLogger.warn(message, error),
+            })
+          : undefined;
+
+      if (elicitationResult) {
+        outcome = elicitationResult.outcome;
+        resolvedAnswers = elicitationResult.answers;
+        responseMeta = elicitationResult._meta;
+      } else {
+        const output = (await host.requestPermission(
+          params,
+          tools.signal,
+        )) as RequestPermissionResponse & {
+          answers?: Record<string, string>;
+          expectedPlanExecutionMode?: string;
+        };
+        ({ outcome, answers: resolvedAnswers } = resolvePermissionOutcome(
+          output,
+          offeredOptions,
+          details,
+        ));
+        expectedPlanExecutionMode = output.expectedPlanExecutionMode;
+        responseMeta = output._meta;
+      }
     } catch (error) {
       // An aborted batch cancels the call itself.
       if (tools.signal.aborted) return;
@@ -372,24 +458,21 @@ export async function runAcpToolBatch(
           ? 'The host could not present plan-exit approval. Plan mode remains active; use the host mode selector or /plan exit to leave plan mode.'
           : `Permission request failed for "${request.name}": ${
               error instanceof Error ? error.message : String(error)
-            }`,
+            }${permissionFailureHint(error)}`,
+        'error',
       );
       return;
     }
     if (tools.signal.aborted) return;
     if (todoPlanApproval && host.isTodoPlanApprovalStale(todoPlanApproval)) {
       stopBatch();
-      await cancel(
-        state,
-        details,
-        'Plan approval is stale because its Session Workflow revision changed. No action was taken.',
-      );
+      await cancel(state, details, STALE_PLAN_APPROVAL_MESSAGE, 'aborted');
       return;
     }
     if (outcome === ToolConfirmationOutcome.Cancel) {
       // Retain the user's decision before later awaits can race application exit.
       const cancelReason =
-        output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
+        responseMeta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
       if (
         details.type === 'ask_user_question' &&
         cancelReason === 'session_closed'
@@ -408,14 +491,22 @@ export async function runAcpToolBatch(
         state,
         details,
         `Tool "${request.name}" was canceled by the user.`,
+        cancelReason === 'timeout'
+          ? 'expired'
+          : cancelReason === 'session_closed'
+            ? 'aborted'
+            : undefined,
       );
       return;
     }
     state.todoPlanApproval = todoPlanApproval;
     const payload: ToolConfirmationPayload = {
-      answers: output.answers,
-      ...(output.expectedPlanExecutionMode !== undefined
-        ? { expectedPlanExecutionMode: output.expectedPlanExecutionMode }
+      answers: resolvedAnswers,
+      ...(request.name === CREATE_PROJECT_TOOL_NAME
+        ? { hostResult: responseMeta?.[DESKTOP_PROJECT_RESULT_META_KEY] }
+        : {}),
+      ...(expectedPlanExecutionMode !== undefined
+        ? { expectedPlanExecutionMode }
         : {}),
     };
     if (outcome === ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault) {
@@ -436,9 +527,6 @@ export async function runAcpToolBatch(
     if (managed) runningRuntimeCalls.add(callId);
     const state = stateOf(call.request);
     state.approvalModeAtStart = config.getApprovalMode();
-    if (canonicalToolName(call.request.name) === ToolNames.SEND_MESSAGE) {
-      state.settleRelatedAgent = host.continueRelatedAgent(call.request.args);
-    }
     if (state.modeUpdateBeforeStart) {
       state.modeUpdateBeforeStart = false;
       emit(() => host.sendModeUpdate(), 'mode update');
@@ -495,13 +583,9 @@ export async function runAcpToolBatch(
     if (batchCallIds.has(request.callId)) {
       options.onCallSettled?.(request.callId, status);
     }
-    state.settleRelatedAgent?.(status === 'success');
     state.cleanupTracker?.();
     const isTodoWrite =
       canonicalToolName(request.name) === ToolNames.TODO_WRITE;
-    if (isTodoWrite) {
-      host.onTodoWriteSettled(status, response.resultDisplay);
-    }
     const planModeChanged =
       status === 'success' &&
       (request.name === ToolNames.ENTER_PLAN_MODE ||
@@ -517,7 +601,7 @@ export async function runAcpToolBatch(
     if (response.visionBridgeNotice) {
       const notice = response.visionBridgeNotice;
       emit(
-        () => host.messageEmitter.emitAgentMessage(notice),
+        () => host.messageEmitter.emitNotice(notice),
         'vision bridge notice',
       );
     }
@@ -668,6 +752,12 @@ export async function runAcpToolBatch(
       toolSignal: tools.signal,
       ...(managed && { getPendingToolSettlement }),
       executor: createSchedulerExecutor(config, {
+        validationRetryCounts: sessionRetryCounts(host.ctx),
+        // Hook context is taken only after the results are sent to the
+        // client, so a turn cancelled meanwhile keeps them without it.
+        // Managed cancellation stops waiting for the batch at a deadline, so
+        // a Managed batch finishes without waiting for the client.
+        ...(!managed && { beforeHookContexts: () => emissions }),
         onManagedRuntimeOutcomeUnknown: (error, callId) => {
           runtimeBatchError ??= error;
           closed = true;
@@ -691,15 +781,24 @@ export async function runAcpToolBatch(
         }),
         onToolResultFullTurnModel: options.onFullTurnModel,
         refuseToolCall: (request) => host.refuseToolCall(request),
+        // The invocation guard can wait after the launch check, so a plan
+        // approval is checked again once it allows the call.
+        cancelToolCall: (request) => {
+          const approval = states.get(request.callId)?.todoPlanApproval;
+          if (!approval || !host.isTodoPlanApprovalStale(approval)) {
+            return undefined;
+          }
+          stopBatch();
+          return STALE_PLAN_APPROVAL_MESSAGE;
+        },
         ...(host.isTrustedLiveTool && {
           isTrustedTool: (tool) => host.isTrustedLiveTool!(tool),
         }),
         ...(host.readOnlyRefusalMessage !== undefined && {
           readOnlyRefusalMessage: host.readOnlyRefusalMessage,
         }),
-        onPermissionPromptTerminalSequence: (sequence) => {
-          if (!closed) host.sendTerminalSequence(sequence);
-        },
+        confirmationSource: 'user',
+        shouldEmitPermissionPromptTerminalSequence: () => !closed,
       }),
       beforeToolLaunch: (request) => {
         const approval = states.get(request.callId)?.todoPlanApproval;
@@ -814,12 +913,7 @@ export async function runAcpToolBatch(
         results: kept,
       };
     }
-    if (
-      !signal.aborted ||
-      config.isEventBusAgentLoopEnabled?.('acp') !== true
-    ) {
-      await Promise.all(approvals);
-    }
+    if (!signal.aborted) await Promise.all(approvals);
     await emissions;
     const preserved = preservedQuestionCallIds([...results.values()]);
     for (const response of batch.responses ?? []) {
@@ -836,12 +930,15 @@ export async function runAcpToolBatch(
         (request) => results.get(request) ?? [],
       ),
     };
+  } catch (error) {
+    throw error instanceof ManagedRuntimeOutcomeUnknownError
+      ? managedOutcomeUnknownError(error)
+      : error;
   } finally {
     closed = true;
     resolveRuntimeSettlement?.();
     signal.removeEventListener('abort', abortTools);
     for (const state of states.values()) {
-      if (!state.settled) state.settleRelatedAgent?.(false);
       state.cleanupTracker?.();
     }
   }
@@ -909,8 +1006,8 @@ function emitDuplicate(
 
 /**
  * Start a model round on the shared agent loop for an ACP session, configuring
- * event-bus kernel opt-in, streaming read-only tool dispatch, and cancellation
- * settlement policy for local vs managed runtimes.
+ * streaming read-only tool dispatch and the cancellation settlement policy for
+ * local vs managed runtimes.
  */
 export function startAcpSharedLoopRound(options: {
   config: Config;
@@ -927,7 +1024,6 @@ export function startAcpSharedLoopRound(options: {
     // Cancellation intent must settle before ACP decides whether an
     // interrupted question batch belongs in the durable transcript.
     deferRecording: options.config.getRestoreAskUserQuestion?.() === true,
-    useEventBus: options.config.isEventBusAgentLoopEnabled?.('acp') === true,
     streamingToolDispatch: !options.hasModToolHooks && isLocalEngine,
     // The next prompt waits for this one, so a cancelled batch's
     // tools must stop first; a Managed session waits for its Runtime.

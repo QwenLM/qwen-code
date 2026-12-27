@@ -269,8 +269,8 @@ describe('translateLegacyArgv', () => {
     expect(translated('-p', 'mcp', '-y')).toEqual(['-p', 'mcp', '--yolo']);
   });
 
-  it.each(['plugin', 'skill', 'agent', 'hook'])(
-    'leaves the %s alias subcommand arguments alone',
+  it.each(['plugin', 'skill', 'agent', 'hook', 'daemon'])(
+    'leaves the %s subcommand arguments alone',
     (alias) => {
       const argv = [alias, 'install', 'foo', '-s', 'project'];
       expect(translated(...argv)).toEqual(argv);

@@ -64,6 +64,17 @@ describe('RootErrorFallback', () => {
     expect(alert?.textContent).toContain('Try again');
   });
 
+  it('keeps the generic body when the failure is not a managed mount gap', () => {
+    // The managed hint names two props that the other call sites — standalone
+    // app, transcript view, artifact panel — do not accept.
+    const { container } = mount(
+      <RootErrorFallback error={new Error('x')} onRetry={() => {}} />,
+    );
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('An unexpected error occurred');
+    expect(alert?.textContent).not.toContain('managedAgentProvider');
+  });
+
   it('shows the raw error message only in dev, never in production', () => {
     vi.stubEnv('DEV', true);
     const dev = mount(

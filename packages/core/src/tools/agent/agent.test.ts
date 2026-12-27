@@ -78,10 +78,7 @@ import {
   runWithAgentLaunchPromptId,
 } from '../../agents/runtime/agent-context.js';
 import { runWithToolApiTiming } from '../../telemetry/tool-duration.js';
-import {
-  isTeammate,
-  runWithTeammateIdentity,
-} from '../../agents/team/identity.js';
+import { runWithTeammateIdentity } from '../../agents/team/identity.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -413,6 +410,8 @@ describe('AgentTool', () => {
       getAgentsSettings: vi.fn().mockReturnValue({}),
       isTrustedFolder: vi.fn().mockReturnValue(true),
       isInteractive: vi.fn().mockReturnValue(false),
+      // A client that can answer, so not a one-shot run.
+      getExperimentalZedIntegration: vi.fn().mockReturnValue(true),
       getFileFilteringOptions: vi.fn().mockReturnValue({
         respectGitIgnore: true,
         respectQwenIgnore: true,
@@ -480,9 +479,13 @@ describe('AgentTool', () => {
     vi
       .mocked(mockSubagentManager.loadSubagent)
       .mockResolvedValue(mockSubagents[0]);
-  /** A fresh ContextState that every `new ContextState()` returns. */
+  /** A fresh map-backed ContextState that every `new ContextState()` returns. */
   const newContextState = () => {
-    const state = { set: vi.fn() } as unknown as ContextState;
+    const values = new Map<string, unknown>();
+    const state = {
+      set: vi.fn((key: string, value: unknown) => values.set(key, value)),
+      get: (key: string) => values.get(key),
+    } as unknown as ContextState;
     MockedContextState.mockImplementation(() => state);
     return state;
   };
@@ -638,9 +641,7 @@ describe('AgentTool', () => {
         .mockReturnValue(vi.fn().mockResolvedValue(environment));
       config.registerExecutionEnvironment = vi.fn().mockReturnValue(vi.fn());
       setCwd(os.tmpdir());
-      MockedContextState.mockImplementation(
-        () => ({ set: vi.fn() }) as unknown as ContextState,
-      );
+      newContextState();
       mockAgent = mockHeadless(
         'Contained result',
         {},
@@ -1109,20 +1110,22 @@ describe('AgentTool', () => {
       expect(mockSubagentManager.addChangeListener).toHaveBeenCalledTimes(1);
     });
 
-    it('should update description with available subagents', () => {
-      expectText(agentTool.description, [
-        'file-search',
-        'Specialized agent for searching and analyzing files',
-        'code-review',
-        'Agent for reviewing code quality and best practices',
-      ]);
+    it('keeps the main-session description independent of the roster', () => {
+      expectText(
+        agentTool.description,
+        ['Agent roster'],
+        [
+          'file-search',
+          'Specialized agent for searching and analyzing files',
+          'code-review',
+          'Agent for reviewing code quality and best practices',
+        ],
+      );
     });
 
     it('should handle empty subagents list gracefully', async () => {
       vi.mocked(mockSubagentManager.listSubagents).mockResolvedValue([]);
-      expect((await freshTool()).description).toContain(
-        'No subagents are currently configured',
-      );
+      expect((await freshTool()).getAvailableSubagentNames()).toEqual([]);
     });
 
     it('should handle subagent loading errors gracefully', async () => {
@@ -1130,10 +1133,9 @@ describe('AgentTool', () => {
         new Error('Loading failed'),
       );
       // Falls back to built-in agents, not "no subagents".
-      expectText((await freshTool()).description, [
-        'general-purpose',
-        'Explore',
-      ]);
+      expect((await freshTool()).getAvailableSubagentNames()).toEqual(
+        expect.arrayContaining(['general-purpose', 'Explore']),
+      );
     });
 
     it('gates the description worktree tail on the team feature', async () => {
@@ -2321,6 +2323,10 @@ describe('AgentTool', () => {
     });
 
     it('should refresh when change listener fires', async () => {
+      const setTools = vi.fn();
+      vi.mocked(config.getLlmClient).mockReturnValue({
+        setTools,
+      } as unknown as ReturnType<Config['getLlmClient']>);
       vi.mocked(mockSubagentManager.listSubagents).mockResolvedValueOnce([
         agentDef('new-agent', 'A brand new agent', 'Do new things.'),
       ]);
@@ -2328,36 +2334,25 @@ describe('AgentTool', () => {
       expect(listener).toBeDefined();
       listener?.();
       await vi.runAllTimersAsync();
-      expectText(agentTool.description, ['new-agent', 'A brand new agent']);
+      expect(agentTool.getAvailableSubagentNames()).toEqual(['new-agent']);
+      expect(setTools).toHaveBeenCalledTimes(1);
     });
 
-    it('should refresh available subagents and update description', async () => {
+    it('refreshes validation without changing the declaration', async () => {
+      const before = JSON.stringify(agentTool.schema);
       vi.mocked(mockSubagentManager.listSubagents).mockResolvedValue([
         agentDef('test-agent', 'A test agent', 'Test prompt'),
       ]);
       await agentTool.refreshSubagents();
-      expectText(agentTool.description, ['test-agent', 'A test agent']);
-    });
-
-    it('rebuilds the client declarations outside a teammate scope', async () => {
-      // A teammate's derived Config resolves to the leader's client; a schema
-      // that reads the ambient scope (send_message) must not see the teammate.
-      let scopedAtRebuild: boolean | undefined;
-      vi.mocked(config.getLlmClient).mockReturnValue({
-        setTools: vi.fn(async () => {
-          scopedAtRebuild = isTeammate();
+      expect(JSON.stringify(agentTool.schema)).toBe(before);
+      const params = { description: 'test', prompt: 'Test prompt' };
+      expect(
+        agentTool.validateToolParams({
+          ...params,
+          subagent_type: 'test-agent',
         }),
-      } as unknown as ReturnType<Config['getLlmClient']>);
-      await runWithTeammateIdentity(
-        {
-          agentId: 'scribe@demo',
-          agentName: 'scribe',
-          teamName: 'demo',
-          isTeamLead: false,
-        },
-        () => agentTool.refreshSubagents(),
-      );
-      expect(scopedAtRebuild).toBe(false);
+      ).toBeNull();
+      expect(agentTool.getAvailableSubagentNames()).toEqual(['test-agent']);
     });
   });
 
@@ -4413,11 +4408,12 @@ describe('AgentTool', () => {
   const runFg = (signal?: AbortSignal) => invoke(fg()).execute(signal);
 
   describe('SubagentStart hook integration', () => {
+    let mockAgent: AgentHeadless;
     let mockContextState: ContextState;
     let mockHookSystem: HookSystem;
 
     beforeEach(() => {
-      ({ mockContextState, mockHookSystem } = setupHookSuite());
+      ({ mockAgent, mockContextState, mockHookSystem } = setupHookSuite());
     });
 
     const startOutput = (additionalContext: string | undefined) =>
@@ -4436,25 +4432,28 @@ describe('AgentTool', () => {
       );
     });
 
-    it('should inject additionalContext from SubagentStart hook into context', async () => {
-      startOutput('Extra context from hook');
-      await runFg();
-      expect(mockContextState.set).toHaveBeenCalledWith(
-        'hook_context',
-        'Extra context from hook',
-      );
-    });
-
-    it('should inject hook_context as empty string when additionalContext is undefined', async () => {
-      startOutput(undefined);
-      await runFg();
-      // Always set so ${hook_context} in the systemPrompt does not throw.
-      expect(mockContextState.set).toHaveBeenCalledWith('hook_context', '');
-      expect(mockContextState.set).not.toHaveBeenCalledWith(
-        'hook_context',
-        expect.stringMatching(/.+/),
-      );
-    });
+    it.each([
+      ['Extra', '', 'Find all TypeScript files\n\nExtra'],
+      ['Extra', 'Hook context: ${hook_context}', 'Find all TypeScript files'],
+      [undefined, '', 'Find all TypeScript files'],
+    ])(
+      'delivers additionalContext %j to the first turn (system prompt %j)',
+      async (additionalContext, systemPrompt, task) => {
+        if (systemPrompt)
+          vi.mocked(mockSubagentManager.loadSubagent).mockResolvedValue({
+            ...mockSubagents[0],
+            systemPrompt,
+          });
+        startOutput(additionalContext);
+        await runFg();
+        expect(mockAgent.execute).toHaveBeenCalledTimes(1);
+        // Always set so ${hook_context} in the systemPrompt renders.
+        expect(mockContextState.get('hook_context')).toBe(
+          additionalContext ?? '',
+        );
+        expect(mockContextState.get('task_prompt')).toBe(task);
+      },
+    );
 
     it('should continue execution when SubagentStart hook fails', async () => {
       vi.mocked(mockHookSystem.fireSubagentStartEvent).mockRejectedValue(
@@ -5382,6 +5381,30 @@ describe('AgentTool', () => {
       },
     );
 
+    it.each(
+      [undefined, 'acp' as const, 'codex' as const].flatMap((kind) =>
+        [PLAN, DEFAULT, AUTO_EDIT, AUTO, YOLO].flatMap((mode) =>
+          [undefined, 'plan', 'yolo'].map(
+            (declared) => [mode, kind, declared] as const,
+          ),
+        ),
+      ),
+    )(
+      'keeps the mode of a one-shot run in %s (executor=%s, declared=%s)',
+      async (mode, kind, approvalMode) => {
+        vi.mocked(config.getExperimentalZedIntegration).mockReturnValue(false);
+        vi.mocked(config.isInteractive).mockReturnValue(false);
+        Object.assign(config, { getPrePlanMode: () => DEFAULT });
+        vi.mocked(config.getApprovalMode).mockReturnValue(mode);
+        loadAs({
+          approvalMode,
+          executor: kind ? { kind, command: kind } : undefined,
+        });
+        await launch({ run_in_background: false });
+        expect(childConfig().getApprovalMode()).toBe(mode);
+      },
+    );
+
     it.each([
       [DEFAULT, AUTO_EDIT, undefined, DEFAULT],
       [DEFAULT, YOLO, undefined, DEFAULT],
@@ -5678,6 +5701,22 @@ describe('AgentTool', () => {
       expect(completed).toBeDefined();
       expect(completed?.continue('Now inspect the helper')).toBe('continued');
     };
+
+    it('delivers SubagentStart context in the first and each resident turn', async () => {
+      vi.mocked(installHookSystem().fireSubagentStartEvent).mockResolvedValue({
+        getAdditionalContext: () => 'Hook context',
+      } as never);
+      const tasks: unknown[] = [];
+      vi.mocked(mockAgent.execute).mockImplementation(async (context) => {
+        tasks.push(context.get('task_prompt'));
+      });
+      await continueResident();
+      await vi.waitFor(() => expect(tasks).toHaveLength(2));
+      expect(tasks).toEqual([
+        'Watch for changes\n\nHook context',
+        'Now inspect the helper\n\nHook context',
+      ]);
+    });
 
     it('continues a completed background agent on the same runtime', async () => {
       await continueResident();
@@ -7015,6 +7054,9 @@ describe('AgentTool', () => {
         const createSpy = vi
           .spyOn(AgentHeadless, 'create')
           .mockResolvedValue(mockAgent);
+        vi.mocked(installHookSystem().fireSubagentStartEvent).mockResolvedValue(
+          { getAdditionalContext: () => 'Hook context' } as never,
+        );
 
         await invoke({
           description: 'Fork task',
@@ -7034,7 +7076,7 @@ describe('AgentTool', () => {
           expect(writerOptions).not.toHaveProperty(key);
         expect(writerOptions).toMatchObject({
           bootstrapHistory: [modelText('Ready')],
-          launchTaskPrompt: expect.any(String),
+          launchTaskPrompt: expect.stringMatching(/\n\nHook context$/),
         });
         const writtenMeta = writeMetaSpy.mock.calls[0]?.[1];
         if (forkTools === undefined) {

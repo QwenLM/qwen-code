@@ -233,6 +233,30 @@ class ExternalRuntimeConfigurationTest {
     }
 
     @Test
+    void externalPackageChildrenRequireBothExplicitAdmissionAndProcessExecution() {
+        var properties = properties("external-workspace");
+        properties.getHarness().setEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        properties.getManagedExtensions().setEnabled(true);
+        properties.getManagedExtensions().setMode("developer-process-group");
+        properties.getManagedExtensions().setCacheDirectory("/external-cache");
+        properties.getExtensions().setEnabled(true);
+        properties.getToolPublication().setEnabled(true);
+        assertTrue(properties.isExternalWorkspaceExecutionConfigured());
+        assertFalse(properties.admitsExternalPackageChildAgents());
+        properties.getHarness().setExternalWorkspacePackageChildAgentsEnabled(true);
+        assertTrue(properties.admitsExternalPackageChildAgents());
+        assertFalse(properties.admitsPublicChildAgents());
+        properties.getHarness().setWorkspaceChildAgentsEnabled(false);
+        assertFalse(properties.admitsExternalPackageChildAgents());
+        properties.getHarness().setWorkspaceChildAgentsEnabled(true);
+        properties.getManagedExtensions().setMode("linux-cgroup");
+        assertFalse(properties.admitsExternalPackageChildAgents());
+    }
+
+    @Test
     void theOperatorVisibleTextOfBothExternalKindsIsPinned() {
         var workspace = brokerCheck(properties(
                 com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE));
