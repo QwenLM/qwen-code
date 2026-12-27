@@ -316,6 +316,7 @@ class ExitPlanModeToolInvocation extends BaseToolInvocation<
           ...(childSessionId ? { childSessionId } : {}),
         },
         terminateTurn: true,
+        ...(signal.aborted ? { interruptedBeforeCompletion: true } : {}),
       };
     }
     try {

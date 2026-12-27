@@ -8,14 +8,20 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 import { BridgeClient, type BridgeClientSessionEntry } from './bridgeClient.js';
 import type { CreateSubSessionHandler } from './bridgeOptions.js';
-import type { PermissionRequestRecord } from './permission/permission.js';
+import type {
+  PermissionPolicy,
+  PermissionRequestRecord,
+} from './permission/permission.js';
 
 const method = 'qwen/control/create-sub-session';
 const optionId = 'execute_in_sub_session';
 const prompt = 'Full text of the approved plan';
 const params = { callerSessionId: 'parent', prompt, completion: 'sent' };
 
-function setup(expectedPlanExecutionMode = 'auto-edit') {
+function setup(
+  expectedPlanExecutionMode = 'auto-edit',
+  policy: PermissionPolicy = 'first-responder',
+) {
   const entry = {
     sessionId: 'parent',
     effectiveCwd: '/ws/worktree',
@@ -38,7 +44,7 @@ function setup(expectedPlanExecutionMode = 'auto-edit') {
   const client = new BridgeClient(
     (id) => (id === entry.sessionId ? entry : undefined),
     () => undefined,
-    { request } as never,
+    { request, policy } as never,
     0,
     Infinity,
     undefined,
@@ -106,6 +112,34 @@ describe('sub-session plan approval', () => {
     await client.requestPermission(permission);
     expect(request.mock.calls[0][0].allowedOptionIds.has(optionId)).toBe(false);
   });
+
+  it.each(['consensus', 'goal', 'background'] as const)(
+    'omits child dispatch for a %s approval',
+    async (context) => {
+      const { entry, permission, request, client } = setup(
+        'auto-edit',
+        context === 'consensus' ? 'consensus' : 'first-responder',
+      );
+      if (context === 'goal') {
+        entry.goalTurnId = 'turn';
+        permission._meta = { goalTurnId: 'turn' };
+      }
+      if (context === 'background') {
+        const backgroundTurn = {
+          turnId: 'turn',
+          kind: 'agent' as const,
+          taskId: 'task',
+          startedAt: 1,
+        };
+        entry.backgroundTurn = backgroundTurn;
+        permission._meta = { backgroundTurn };
+      }
+      await client.requestPermission(permission);
+      expect(request.mock.calls[0][0].allowedOptionIds).toEqual(
+        new Set(['cancel']),
+      );
+    },
+  );
 
   it('rejects a vote for a different execution permission', async () => {
     const { client, permission } = setup('yolo');

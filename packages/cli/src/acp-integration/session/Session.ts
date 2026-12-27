@@ -17540,10 +17540,12 @@ export class Session implements SessionContext {
           terminalStatus = status;
           finishToolLifecycle(status);
           const succeeded = status === 'success';
+          // A bare error would replace the plan handoff detail on the card.
           const responseError =
             status === 'error'
               ? new Error(resultErrorMessage)
-              : status === 'cancelled'
+              : status === 'cancelled' &&
+                  !(isExitPlanModeTool && interruptedBeforeCompletion)
                 ? new Error(cancelReason)
                 : undefined;
 

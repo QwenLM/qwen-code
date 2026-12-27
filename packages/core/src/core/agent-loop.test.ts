@@ -1016,11 +1016,15 @@ describe('runToolBatch', () => {
   });
 
   it('marks the final tool result as a recovery boundary only for a plan handoff', async () => {
-    for (const terminateTurn of [false, true]) {
+    for (const [name, terminateTurn] of [
+      ['exit_plan_mode', false],
+      ['exit_plan_mode', true],
+      ['propose_goal', true],
+    ] as const) {
       const { client } = fakeClient([]);
       const { config, recordToolResult } = fakeConfig();
       const result = await runToolBatch(
-        [toolRequest('plan', 'exit_plan_mode'), toolRequest('sibling')],
+        [toolRequest('first', name), toolRequest('sibling')],
         {
           config,
           client,
@@ -1028,7 +1032,7 @@ describe('runToolBatch', () => {
           duplicates: duplicates(),
           executor: fakeExecutor((req) =>
             okResponse(req, {
-              terminateTurn: terminateTurn && req.callId === 'plan',
+              terminateTurn: terminateTurn && req.callId === 'first',
             }),
           ).executor,
         },
@@ -1036,7 +1040,9 @@ describe('runToolBatch', () => {
       expect(result.stop === 'tool_ended_turn').toBe(terminateTurn);
       expect(recordToolResult.mock.calls[0][2]).toBeUndefined();
       expect(recordToolResult.mock.calls[1][2]).toEqual(
-        terminateTurn ? { subtype: 'tool_loop_end' } : undefined,
+        name === 'exit_plan_mode' && terminateTurn
+          ? { subtype: 'tool_loop_end' }
+          : undefined,
       );
     }
   });
