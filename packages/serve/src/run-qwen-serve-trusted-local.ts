@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export interface ServeFeatureOptions {
+  executionSandboxEnabled?: boolean;
+  channelsDisabled?: boolean;
+}
+
 export function channelsError(): Error {
   return Object.assign(
     new Error('Channels are disabled in trusted-local Managed mode.'),
@@ -11,7 +16,7 @@ export function channelsError(): Error {
   );
 }
 
-export function hasConfiguredChannels(
+function hasConfiguredChannels(
   bootChannels: unknown,
   startupWorkspaces: ReadonlyArray<{ workspaceCwd: string }>,
   loadChannels: (workspaceCwd: string) => unknown,

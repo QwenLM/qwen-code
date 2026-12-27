@@ -32,6 +32,24 @@ class BrokerSecurityTest {
     }
 
     @Test
+    void rejectsConflictingSecurityProfiles() {
+        for (String[] values : new String[][] {
+                {"trusted-local", "enterprise"},
+                {"enterprise", "trusted-local"},
+                {"trusted-local", "untrusted-saas"},
+                {"untrusted-saas", "trusted-local"}
+        }) {
+            ManagedAgentProperties properties = new ManagedAgentProperties();
+            properties.getSecurity().setProfile(values[0]);
+            properties.setEnvironment(new MockEnvironment()
+                    .withProperty("QWEN_MANAGED_AGENT_SECURITY_PROFILE", values[1]));
+            assertThatThrownBy(() -> security(properties, "127.0.0.1"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Conflicting Managed security profiles.");
+        }
+    }
+
+    @Test
     void requiresLauncherAndSignedLocalListenersTogether() throws Exception {
         Map<String, Object> launcher = new HashMap<>();
         MockEnvironment env = new MockEnvironment() {

@@ -572,6 +572,54 @@ describe('runManagedLocalServe front-door parity', () => {
     },
   );
 
+  it.each(['127.0.0.1', '::1', '[::1]'])(
+    'accepts trusted-local literal loopback host %s',
+    async (hostname) => {
+      vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
+      const directory = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), 'managed-admission-address-')),
+      );
+      try {
+        await mkdir(path.join(directory, 'logs'));
+        mocks.resolveRuntime.mockResolvedValue({
+          java: '/package/java',
+          serverJar: '/package/server.jar',
+          cliEntry: '/package/cli.js',
+        });
+        mocks.loadModels.mockReturnValue({ models: [] });
+        mocks.openState.mockResolvedValue({
+          state: sampleState(),
+          directory,
+          release: vi.fn(),
+        });
+        installServeSpawnMocks();
+        stubGatewayAwareFetch();
+        const boundAddress = hostname === '[::1]' ? '::1' : hostname;
+        const close = vi.fn(async () => {});
+        mocks.startWeb.mockResolvedValue({
+          url: `http://${hostname === '127.0.0.1' ? '127.0.0.1' : '[::1]'}:9001`,
+          server: Object.assign(new EventEmitter(), {
+            address: () => ({ address: boundAddress, port: 9001 }),
+          }),
+          close,
+        });
+        const handle = await runManagedLocalServe({
+          port: 0,
+          hostname,
+          managedOnly: true,
+          dataDirectory: directory,
+        });
+        expect(mocks.startWeb.mock.calls[0]?.[0]).toMatchObject({
+          expectedBoundAddress: boundAddress,
+        });
+        await handle.close();
+        expect(close).toHaveBeenCalled();
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('fails fast on invalid front-door options before resolving runtime or opening state', async () => {
     await expect(
       runManagedLocalServe({

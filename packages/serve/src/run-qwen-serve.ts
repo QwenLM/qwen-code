@@ -2258,11 +2258,10 @@ export function currentServeFeaturesForRunQwenServe(
   env: Readonly<Record<string, string | undefined>>,
   hostCapabilities: HostCapabilities,
   gitWorkspaceCloneAvailable: boolean,
-  executionSandboxEnabled = false,
-  channelsDisabled = false,
+  featureOptions: trustedChannels.ServeFeatureOptions = {},
 ): string[] {
   return getAdvertisedServeFeatures(undefined, {
-    executionSandboxEnabled,
+    executionSandboxEnabled: featureOptions.executionSandboxEnabled === true,
     hostedHarness: opts.profile === 'hosted-harness',
     requireAuth: opts.requireAuth === true,
     mcpPoolActive: opts.mcpPoolActive !== false,
@@ -2289,9 +2288,10 @@ export function currentServeFeaturesForRunQwenServe(
     rateLimit: opts.rateLimit === true,
     reloadAvailable: true,
     channelReloadAvailable:
-      !channelsDisabled && opts.channelSelection !== undefined,
-    channelControlAvailable: !channelsDisabled,
-    channelManagementAvailable: !channelsDisabled,
+      featureOptions.channelsDisabled !== true &&
+      opts.channelSelection !== undefined,
+    channelControlAvailable: featureOptions.channelsDisabled !== true,
+    channelManagementAvailable: featureOptions.channelsDisabled !== true,
     persistentWorkspaceRegistrationAvailable: true,
     workspaceRuntimeRemovalAvailable: true,
     workspaceDirectoriesAvailable: opts.experimentalPairedEngines !== true,
@@ -2357,8 +2357,10 @@ function createBootstrapCapabilities(input: {
       input.env,
       input.hostCapabilities,
       input.gitWorkspaceCloneAvailable,
-      input.executionSandboxEnabled === true,
-      input.channelsDisabled === true,
+      {
+        executionSandboxEnabled: input.executionSandboxEnabled === true,
+        channelsDisabled: input.channelsDisabled === true,
+      },
     ),
     modelServices: [],
     workspaceCwd: input.boundWorkspace,
@@ -2886,8 +2888,10 @@ export function createBootstrapServeApp(input: {
           process.env,
           hostCapabilities,
           gitWorkspaceCloneAvailable,
-          executionSandboxEnabled === true,
-          disableChannels === true,
+          {
+            executionSandboxEnabled: executionSandboxEnabled === true,
+            channelsDisabled: disableChannels === true,
+          },
         ),
       },
       runtime: {
@@ -4313,12 +4317,8 @@ async function runQwenServeImpl(
    * that "was not restored".
    */
   const startupChannelsForWorkspace = (workspaceCwd: string): string[] => {
-    if (
-      channelsDisabled ||
-      opts.profile === 'hosted-harness' ||
-      pinnedExecutionSandbox
-    )
-      return [];
+    if (channelsDisabled) return [];
+    if (opts.profile === 'hosted-harness' || pinnedExecutionSandbox) return [];
     const restored = resolveStartupChannelSelection({
       // Never the primary workspace, and read from disk rather than from the
       // boot snapshot: this runs long after boot, and the file may have been

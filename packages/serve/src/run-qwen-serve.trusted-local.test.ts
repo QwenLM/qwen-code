@@ -148,7 +148,13 @@ describe('runQwenServe trusted-local admission', () => {
     };
   }
 
-  function makeBootstrapInput(workspace: string) {
+  function makeBootstrapInput(
+    workspace: string,
+    options: {
+      executionSandboxEnabled?: boolean;
+      disableChannels?: boolean;
+    } = {},
+  ) {
     const daemonLog = {
       getStatus: () => ({
         runId: 'run-test',
@@ -199,7 +205,8 @@ describe('runQwenServe trusted-local admission', () => {
       }),
       getChannelWorkerSnapshots: () => [],
       getChannelRestoreFailures: () => [],
-      disableChannels: true,
+      executionSandboxEnabled: options.executionSandboxEnabled === true,
+      disableChannels: options.disableChannels !== false,
     } as unknown as Parameters<typeof createBootstrapServeApp>[0];
   }
 
@@ -368,6 +375,33 @@ describe('runQwenServe trusted-local admission', () => {
       expect(mockManagerConstruction.calls).toBe(0);
     } finally {
       await runtime.close();
+    }
+  });
+
+  it('keeps sandbox capabilities hidden independently during bootstrap', async () => {
+    newTmpDir('qws-trusted-sandbox-bootstrap-');
+    const bootstrap = createBootstrapServeApp(
+      makeBootstrapInput(tmpDir!, {
+        executionSandboxEnabled: true,
+        disableChannels: false,
+      }),
+    );
+    const capabilities = await request(bootstrap)
+      .get('/capabilities')
+      .set('Host', '127.0.0.1:0');
+    expect(capabilities.status).toBe(200);
+    const status = await request(bootstrap)
+      .get('/daemon/status?detail=summary')
+      .set('Host', '127.0.0.1:0');
+    expect(status.status).toBe(200);
+    for (const features of [
+      capabilities.body.features,
+      status.body.capabilities.features,
+    ]) {
+      expect(features).toEqual(expect.any(Array));
+      expect(features).not.toContain('workspace_settings');
+      expect(features).not.toContain('channel_control');
+      expect(features).not.toContain('git_workspace_clone');
     }
   });
 
