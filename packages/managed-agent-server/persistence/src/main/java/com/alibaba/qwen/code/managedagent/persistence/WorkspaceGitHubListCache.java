@@ -204,6 +204,7 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
         flight.task = tasks.submit(() -> {
             boolean acquired = false;
             boolean published = false;
+            RuntimeException failure = null;
             try {
                 if (auto && !automatic.tryAcquire()) {
                     throw busy();
@@ -234,9 +235,13 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
                 Entry entry = publish(key, flight, result, start);
                 published = true;
                 return entry;
+            } catch (RuntimeException error) {
+                failure = error;
+                throw error;
             } finally {
                 synchronized (this) {
-                    if (!published && flights.remove(key, flight) && acquired) {
+                    if (!published && flights.remove(key, flight) && acquired
+                            && (failure == null || invalidatesIdentity(failure))) {
                         evict(key);
                     }
                 }
