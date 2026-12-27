@@ -25,6 +25,7 @@ import {
   normalizeServerUrl,
   removePersonalWorkerRoots,
   resolveExplicitConfigPath,
+  resolvePersonalWorkerConfigPath,
   resolvePhysicalConfigPath,
   savePersonalWorkerConfig,
   type PersonalWorkerConfig,
@@ -35,6 +36,7 @@ import {
   getPersonalWorkerServiceTarget,
   installPersonalWorkerService,
   getInstalledWorkerConfigPath,
+  getServiceConfigForDisconnect,
   readPersonalWorkerServiceLogs,
   resolveWorkerProgramArguments,
   restartPersonalWorkerService,
@@ -376,8 +378,11 @@ export const workerCommand: CommandModule = {
                   configPath: explicitConfig,
                   signal: sig.signal,
                 });
+                if (sig.signal.aborted) {
+                  process.exitCode = sig.exitCode();
+                  return;
+                }
                 writeServiceInstallSummary(installed);
-                if (sig.signal.aborted) process.exitCode = sig.exitCode();
               } catch (serviceError) {
                 throw new Error(
                   `Pairing succeeded and credentials were saved to config, but installing the background service failed (${
@@ -385,10 +390,7 @@ export const workerCommand: CommandModule = {
                       ? serviceError.message
                       : String(serviceError)
                   }). Run "qwen worker service install --config ${shellQuoteConfigPath(
-                    resolvePhysicalConfigPath(
-                      resolveExplicitConfigPath(explicitConfig) ??
-                        defaultPersonalWorkerConfigPath(),
-                    ),
+                    resolvePersonalWorkerConfigPath(argv.config),
                   )}" after fixing the cause.`,
                 );
               }
@@ -491,10 +493,7 @@ export const workerCommand: CommandModule = {
             describe: 'Path to personal worker config file',
           }),
         async (argv) => {
-          const configPath = resolvePhysicalConfigPath(
-            resolveExplicitConfigPath(argv.config) ??
-              defaultPersonalWorkerConfigPath(),
-          );
+          const configPath = resolvePersonalWorkerConfigPath(argv.config);
           const loaded = await loadPersonalWorkerConfig(configPath);
           if (!loaded) {
             process.stdout.write(
@@ -527,17 +526,22 @@ export const workerCommand: CommandModule = {
             describe: 'Path to personal worker config file',
           }),
         async (argv) => {
-          const configPath = resolvePhysicalConfigPath(
-            resolveExplicitConfigPath(argv.config) ??
-              defaultPersonalWorkerConfigPath(),
+          const configPath = resolvePersonalWorkerConfigPath(argv.config);
+          const deleted = await deletePersonalWorkerConfig(
+            configPath,
+            async () => {
+              const serviceConfig = await getServiceConfigForDisconnect();
+              if (serviceConfig === null || serviceConfig === configPath) {
+                const reason =
+                  serviceConfig === null
+                    ? 'Cannot identify the config used by the installed personal worker service.'
+                    : `The installed personal worker service uses ${configPath} and would keep restarting without it.`;
+                throw new Error(
+                  `${reason} Run "qwen worker service uninstall" before "qwen worker disconnect".`,
+                );
+              }
+            },
           );
-          const serviceConfig = await getInstalledWorkerConfigPath();
-          const deleted = await deletePersonalWorkerConfig(configPath);
-          if (deleted && serviceConfig === configPath) {
-            process.stderr.write(
-              'The background worker still uses this config. Run "qwen worker service uninstall" to stop it.\n',
-            );
-          }
           process.stdout.write(
             deleted
               ? `Removed personal worker config at ${configPath}.\n`
@@ -565,10 +569,7 @@ export const workerCommand: CommandModule = {
                     describe: 'Output allowed roots as JSON',
                   }),
               async (argv) => {
-                const configPath = resolvePhysicalConfigPath(
-                  resolveExplicitConfigPath(argv.config) ??
-                    defaultPersonalWorkerConfigPath(),
-                );
+                const configPath = resolvePersonalWorkerConfigPath(argv.config);
                 const loaded = await loadPersonalWorkerConfig(configPath);
                 if (!loaded) {
                   throw new Error(
@@ -725,7 +726,8 @@ export const workerCommand: CommandModule = {
                     configPath: argv.config,
                     signal: sig.signal,
                   });
-                  writeServiceInstallSummary(installed);
+                  if (!sig.signal.aborted)
+                    writeServiceInstallSummary(installed);
                 } catch (error) {
                   if (!sig.signal.aborted) throw error;
                   process.stderr.write(
@@ -839,6 +841,11 @@ function writeServiceInstallSummary(
   process.stdout.write(
     `Installed personal worker service "${installed.serviceName}" (${installed.manager}).\n`,
   );
+  if (installed.running === false) {
+    process.stderr.write(
+      'Warning: the service manager accepted the job, but the worker is not running yet. Check "qwen worker service status" and "qwen worker service logs" — it may still be starting or may have exited.\n',
+    );
+  }
   process.stdout.write('  Check startup: qwen worker service status\n');
   process.stdout.write(`  Service file: ${installed.servicePath}\n`);
   process.stdout.write(`  Config file:  ${installed.configPath}\n`);

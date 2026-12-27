@@ -61,6 +61,26 @@ export function workspaceLabel(
   );
 }
 
+export function daemonWorkspacePresentation(
+  workspace: Pick<DaemonWorkspaceCapability, 'cwd' | 'displayName' | 'ssh'>,
+  localMode?: string,
+  localBadge?: string,
+) {
+  if (workspace.ssh) {
+    const target = sshWorkspaceLabel(workspace.ssh);
+    const name = workspace.displayName?.trim();
+    return {
+      label: name ? `${name} · SSH ${workspace.ssh.host}` : `SSH ${target}`,
+      tooltip: target,
+    };
+  }
+  const label = workspaceLabel(workspace);
+  return {
+    label: localMode ? `${label} · ${localMode}` : label,
+    executionBadge: localBadge,
+  };
+}
+
 export function workspaceLabelForCwd(
   cwd: string,
   workspaces:
