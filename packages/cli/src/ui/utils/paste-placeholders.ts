@@ -165,9 +165,15 @@ export function joinPasteDrafts(
   }
   let pasteExpansions = new Map(pending);
   for (const label of occupied) pasteExpansions.delete(label);
-  // Renaming #3 followed by a typed 5 to #2 would alias a sibling's #25.
+  // A sibling can still expand #25 after its visible label was deleted.
+  // Reserve its prefixes before renaming a paste followed by a typed 5.
   const batchLabels = visiblePasteLabels(
-    drafts.map((draft) => draft.displayText).join('\n'),
+    drafts
+      .flatMap(({ displayText, pasteExpansions }) => [
+        displayText,
+        ...(pasteExpansions?.keys() ?? []),
+      ])
+      .join('\n'),
   );
   const parts = drafts.map((draft) => {
     if (!draft.pasteExpansions?.size)

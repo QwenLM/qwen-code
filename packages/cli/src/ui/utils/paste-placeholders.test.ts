@@ -180,6 +180,31 @@ describe('restorePasteDraft', () => {
     },
   );
 
+  it('reserves a discarded sibling id when renaming a paste followed by a digit', () => {
+    const base = '[Pasted Content 20 chars]';
+    const label = base + ' #3';
+    const result = joinPasteDrafts(
+      [
+        {
+          displayText: label + '5',
+          pasteExpansions: new Map([[label, 'A']]),
+        },
+        {
+          displayText: label,
+          pasteExpansions: new Map([[base + ' #25', 'B']]),
+        },
+      ],
+      '\n',
+    );
+
+    expect(
+      expandPendingPastePlaceholders(
+        result.displayText,
+        result.pasteExpansions,
+      ),
+    ).toBe('A5\n' + label);
+  });
+
   it('reserves literal numbered labels before assigning a base', () => {
     const base = '[Pasted Content 1200 chars]';
     const literal = `${base} #2`;
