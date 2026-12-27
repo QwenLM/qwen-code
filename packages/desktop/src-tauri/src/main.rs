@@ -757,13 +757,13 @@ fn set_web_preview_origin(
 // choice, then restarts the current runtime against the new root. The daemon
 // creates the root lazily on first use; the shell must not pre-create it.
 fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<bool, String> {
-    let _action_guard = begin_runtime_start_action(app)?;
     let state = app.state::<ApplicationState>();
     if state.settings.conversations_dir() == dir {
         // Re-selecting the current folder (or resetting when already on the
         // default) must not restart the runtime and interrupt live sessions.
         return Ok(false);
     }
+    let _action_guard = begin_runtime_start_action(app)?;
     match &dir {
         Some(dir) => state.settings.set_conversations_dir(dir.clone())?,
         None => state.settings.clear_conversations_dir()?,

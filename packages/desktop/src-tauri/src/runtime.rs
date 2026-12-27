@@ -990,16 +990,16 @@ fn apply_daemon_env(command: &mut Command) {
 mod tests {
     use super::{
         append_failure_output, apply_daemon_env, daemon_path_prepend_entries, merged_daemon_path,
-        parse_listening_url, resolve_workspace, runtime_arguments, DesktopRuntime, RuntimeStopped,
-        FAILURE_OUTPUT_LIMIT,
+        parse_listening_url, resolve_workspace, runtime_arguments, stop_runtime_handle,
+        DesktopRuntime, GracefulStopOutcome, RuntimeStopped, SharedChild, FAILURE_OUTPUT_LIMIT,
     };
     #[cfg(unix)]
     use super::{
         graceful_stop_runtime_handle, is_pid_alive, process_group_alive, stop_outcome,
-        stop_runtime_handle, wait_for_listening, GracefulStopOutcome, SharedChild,
+        wait_for_listening,
     };
     #[cfg(windows)]
-    use super::{layout_from_root, spawn_runtime_group};
+    use super::{layout_from_root, spawn_runtime_group, stop_runtime_child_gracefully};
     use std::path::Path;
     #[cfg(windows)]
     use std::path::PathBuf;
@@ -1641,5 +1641,28 @@ mod tests {
         assert_eq!(stop_outcome(false, true), GracefulStopOutcome::NoChild);
         assert_eq!(stop_outcome(true, true), GracefulStopOutcome::Exited);
         assert_eq!(stop_outcome(true, false), GracefulStopOutcome::Unverified);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_stop_waits_for_job_workers_after_leader_exits() {
+        let mut command = std::process::Command::new("cmd");
+        command
+            .args([
+                "/C",
+                "start",
+                "/B",
+                "cmd",
+                "/C",
+                "ping -n 30 127.0.0.1 >NUL",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = spawn_runtime_group(&mut command).expect("spawn parent");
+        assert!(
+            stop_runtime_child_gracefully(&mut child, Duration::from_secs(2)),
+            "stop must wait until the whole Windows job is empty"
+        );
     }
 }
