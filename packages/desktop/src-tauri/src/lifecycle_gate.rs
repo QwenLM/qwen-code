@@ -327,6 +327,7 @@ fn build_probe_agent() -> ureq::Agent {
         .timeout_global(Some(PROBE_TIMEOUT))
         .http_status_as_error(false)
         .max_redirects(0)
+        .proxy(None)
         .build()
         .into()
 }
@@ -335,6 +336,7 @@ fn build_catalog_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .max_redirects(0)
+        .proxy(None)
         .build()
         .into()
 }
@@ -784,9 +786,13 @@ pub(crate) fn request_app_exit(app: AppHandle) {
                 if !claim_commit(&state.exit_confirmed) {
                     return;
                 }
+                let was_unconfirmed = state.stop_unconfirmed.load(Ordering::SeqCst);
                 save_window_state(&app);
                 let outcome = stop_runtime_gracefully(&app, DAEMON_GRACEFUL_STOP_TIMEOUT);
-                if !outcome.verified() {
+                if !exit_stop_verified(
+                    outcome,
+                    was_unconfirmed || state.stop_unconfirmed.load(Ordering::SeqCst),
+                ) {
                     state.exit_confirmed.store(false, Ordering::SeqCst);
                     crate::mark_stop_unconfirmed(&app);
                     app.dialog()
@@ -865,6 +871,12 @@ async fn confirm_update_install(
 fn update_stop_verified(outcome: crate::runtime::GracefulStopOutcome, unconfirmed: bool) -> bool {
     // Startup cleanup may have removed the pending handle between the commit
     // check and the stop. NoChild cannot clear an earlier failed observation.
+    outcome.verified() && !unconfirmed
+}
+
+fn exit_stop_verified(outcome: crate::runtime::GracefulStopOutcome, unconfirmed: bool) -> bool {
+    // A retried quit has no runtime left to stop; only a clean observation
+    // without an earlier unconfirmed-stop latch may exit.
     outcome.verified() && !unconfirmed
 }
 
@@ -1022,6 +1034,7 @@ mod tests {
         ExitDecision, UpdateStopGuard, CANCEL_LABEL, KEEP_RUNNING_IN_TRAY_LABEL, MAX_CATALOG_PAGES,
         QUIT_ANYWAY_LABEL,
     };
+    use std::ffi::OsString;
     use std::io::{ErrorKind, Read, Write};
     use std::net::TcpListener;
     use std::path::PathBuf;
@@ -1117,6 +1130,17 @@ mod tests {
             assert!(!super::update_stop_verified(outcome, true));
         }
         assert!(!super::update_stop_verified(Unverified, false));
+    }
+
+    #[test]
+    fn exit_requires_verified_stop_without_unconfirmed_latch() {
+        use crate::runtime::GracefulStopOutcome::{Exited, NoChild, Unverified};
+        assert!(super::exit_stop_verified(Exited, false));
+        assert!(super::exit_stop_verified(NoChild, false));
+        assert!(!super::exit_stop_verified(NoChild, true));
+        assert!(!super::exit_stop_verified(Exited, true));
+        assert!(!super::exit_stop_verified(Unverified, false));
+        assert!(!super::exit_stop_verified(Unverified, true));
     }
 
     type RecordingMockDaemon = (
@@ -1760,6 +1784,104 @@ mod tests {
             steal_hits.load(Ordering::SeqCst),
             0,
             "redirect targets must not be contacted with the bearer token"
+        );
+    }
+
+    const PROXY_ENV_KEYS: [&str; 8] = [
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ];
+
+    fn override_proxy_environment(proxy_url: &str) -> Vec<(&'static str, Option<OsString>)> {
+        let saved = PROXY_ENV_KEYS
+            .iter()
+            .map(|key| (*key, std::env::var_os(key)))
+            .collect::<Vec<_>>();
+        for key in [
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+        ] {
+            std::env::set_var(key, proxy_url);
+        }
+        std::env::remove_var("NO_PROXY");
+        std::env::remove_var("no_proxy");
+        saved
+    }
+
+    fn restore_proxy_environment(saved: Vec<(&'static str, Option<OsString>)>) {
+        for (key, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+
+    #[test]
+    fn probe_and_catalog_agents_bypass_environment_proxy() {
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").expect("bind proxy recorder");
+        proxy_listener
+            .set_nonblocking(true)
+            .expect("nonblocking proxy recorder");
+        let proxy_url = format!(
+            "http://127.0.0.1:{}",
+            proxy_listener.local_addr().expect("proxy addr").port()
+        );
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let proxy_stop = Arc::new(AtomicBool::new(false));
+        let proxy_hits_thread = Arc::clone(&proxy_hits);
+        let proxy_stop_thread = Arc::clone(&proxy_stop);
+        let proxy_handle = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while !proxy_stop_thread.load(Ordering::SeqCst) && Instant::now() < deadline {
+                match proxy_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        proxy_hits_thread.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let health =
+            r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let (url, stop, requests, server) = spawn_recording_mock_daemon(
+            MockReply::ok(health),
+            vec![MockReply::ok(r#"{"workspaces":[]}"#)],
+            "secret-token",
+            2,
+        );
+        let saved = override_proxy_environment(&proxy_url);
+        let health_result = probe_daemon_health(&url, "secret-token");
+        let catalog_result =
+            fetch_session_catalog_with_timeout(&url, "secret-token", Duration::from_secs(2));
+        restore_proxy_environment(saved);
+        stop.store(true, Ordering::SeqCst);
+        proxy_stop.store(true, Ordering::SeqCst);
+        server.join().expect("daemon server finishes");
+        proxy_handle.join().expect("proxy recorder finishes");
+        assert!(health_result.is_ok());
+        assert!(catalog_result.is_ok());
+        assert_eq!(requests.lock().expect("requests").len(), 2);
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            0,
+            "loopback daemon requests must bypass proxy environment variables"
         );
     }
 

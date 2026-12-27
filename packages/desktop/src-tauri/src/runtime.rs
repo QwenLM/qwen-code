@@ -579,6 +579,14 @@ fn append_log(log: &Mutex<File>, stream: &str, line: &str) {
     let _ = log.flush();
 }
 
+fn monitor_exit_signal(stopping: bool, exit: Option<String>) -> Option<String> {
+    if stopping {
+        None
+    } else {
+        exit
+    }
+}
+
 fn monitor_runtime(app: AppHandle, id: u64, child: SharedChild, stopping: Arc<AtomicBool>) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(250));
@@ -598,7 +606,8 @@ fn monitor_runtime(app: AppHandle, id: u64, child: SharedChild, stopping: Arc<At
         };
         if let Some(status) = exit {
             let _ = stop_runtime_handle(&child);
-            if !stopping.load(Ordering::SeqCst) {
+            if let Some(status) = monitor_exit_signal(stopping.load(Ordering::SeqCst), Some(status))
+            {
                 let _ = app.emit(
                     "runtime-process-stopped",
                     RuntimeStopped {
@@ -689,6 +698,7 @@ fn build_health_wait_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(HEALTH_REQUEST_TIMEOUT))
         .max_redirects(0)
+        .proxy(None)
         .build()
         .into()
 }
@@ -840,9 +850,9 @@ fn apply_daemon_env(command: &mut Command) {
 mod tests {
     use super::{
         append_failure_output, apply_daemon_env, build_health_wait_agent,
-        daemon_path_prepend_entries, merged_daemon_path, parse_listening_url, resolve_workspace,
-        runtime_arguments, stop_runtime_handle, DesktopRuntime, GracefulStopOutcome,
-        RuntimeStopped, SharedChild, FAILURE_OUTPUT_LIMIT,
+        daemon_path_prepend_entries, merged_daemon_path, monitor_exit_signal, parse_listening_url,
+        resolve_workspace, runtime_arguments, stop_runtime_handle, DesktopRuntime,
+        GracefulStopOutcome, RuntimeStopped, SharedChild, FAILURE_OUTPUT_LIMIT,
     };
     #[cfg(unix)]
     use super::{
@@ -1539,6 +1549,20 @@ mod tests {
     }
 
     #[test]
+    fn monitor_exit_signal_suppresses_stops_we_initiated() {
+        assert_eq!(
+            monitor_exit_signal(false, Some("exit status: 1".to_string())),
+            Some("exit status: 1".to_string())
+        );
+        assert_eq!(
+            monitor_exit_signal(true, Some("exit status: 0".to_string())),
+            None
+        );
+        assert_eq!(monitor_exit_signal(false, None), None);
+        assert_eq!(monitor_exit_signal(true, None), None);
+    }
+
+    #[test]
     fn health_wait_agent_does_not_follow_redirects() {
         use std::io::{ErrorKind, Read, Write};
         use std::net::TcpListener;
@@ -1592,20 +1616,87 @@ mod tests {
             let _ = stream.flush();
         });
 
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").expect("bind proxy recorder");
+        proxy_listener
+            .set_nonblocking(true)
+            .expect("nonblocking proxy recorder");
+        let proxy_url = format!(
+            "http://127.0.0.1:{}",
+            proxy_listener.local_addr().expect("proxy addr").port()
+        );
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let proxy_stop = Arc::new(AtomicBool::new(false));
+        let proxy_hits_thread = Arc::clone(&proxy_hits);
+        let proxy_stop_thread = Arc::clone(&proxy_stop);
+        let proxy_handle = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(6);
+            while !proxy_stop_thread.load(Ordering::SeqCst) && std::time::Instant::now() < deadline
+            {
+                match proxy_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        proxy_hits_thread.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let saved_proxy_env = [
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ]
+        .map(|key| (key, std::env::var_os(key)));
+        for key in [
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+        ] {
+            std::env::set_var(key, &proxy_url);
+        }
+        std::env::remove_var("NO_PROXY");
+        std::env::remove_var("no_proxy");
+
         let health_url = format!("http://127.0.0.1:{redirect_port}/health?deep=true");
-        let response = build_health_wait_agent()
+        let response_result = build_health_wait_agent()
             .get(&health_url)
             .header("Authorization", "Bearer secret-token")
-            .call()
-            .expect("redirect response is returned without following it");
+            .call();
+        for (key, value) in saved_proxy_env {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        let response = response_result.expect("redirect response is returned without following it");
         assert_eq!(response.status().as_u16(), 302);
         redirect_handle.join().expect("redirect server finishes");
         steal_stop.store(true, Ordering::SeqCst);
         steal_handle.join().expect("steal server finishes");
+        proxy_stop.store(true, Ordering::SeqCst);
+        proxy_handle.join().expect("proxy recorder finishes");
         assert_eq!(
             steal_hits.load(Ordering::SeqCst),
             0,
             "health polling must not contact redirect targets"
+        );
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            0,
+            "health polling must bypass proxy environment variables"
         );
     }
 

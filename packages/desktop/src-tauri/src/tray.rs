@@ -98,10 +98,30 @@ struct CachedActiveState {
     captured_at: Instant,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum CachedActiveUpdate {
     Keep,
     Clear,
     Set(ActiveWorkSummary),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnapshotCacheFlow {
+    NoState,
+    Starting,
+    NoCredentials,
+    ProbeFailed,
+    Probed,
+}
+
+fn cache_update_for(flow: SnapshotCacheFlow, summary: ActiveWorkSummary) -> CachedActiveUpdate {
+    match flow {
+        SnapshotCacheFlow::ProbeFailed => CachedActiveUpdate::Keep,
+        SnapshotCacheFlow::Probed => CachedActiveUpdate::Set(summary),
+        SnapshotCacheFlow::NoState
+        | SnapshotCacheFlow::Starting
+        | SnapshotCacheFlow::NoCredentials => CachedActiveUpdate::Clear,
+    }
 }
 
 pub(crate) struct TrayController {
@@ -342,14 +362,14 @@ fn collect_snapshot(
     let Some(state) = app.try_state::<ApplicationState>() else {
         return (
             empty_snapshot(TrayDaemonStatus::Stopped { error: None }),
-            CachedActiveUpdate::Clear,
+            cache_update_for(SnapshotCacheFlow::NoState, ActiveWorkSummary::default()),
         );
     };
 
     if state.starting.load(Ordering::SeqCst) != 0 {
         return (
             empty_snapshot(TrayDaemonStatus::Starting),
-            CachedActiveUpdate::Clear,
+            cache_update_for(SnapshotCacheFlow::Starting, ActiveWorkSummary::default()),
         );
     }
 
@@ -359,7 +379,10 @@ fn collect_snapshot(
             .map(|failure| failure.message.clone());
         return (
             empty_snapshot(TrayDaemonStatus::Stopped { error }),
-            CachedActiveUpdate::Clear,
+            cache_update_for(
+                SnapshotCacheFlow::NoCredentials,
+                ActiveWorkSummary::default(),
+            ),
         );
     };
 
@@ -369,7 +392,7 @@ fn collect_snapshot(
         // the last cached active hint to expire on its own TTL.
         return (
             running_unknown_snapshot(available_update, update_checking),
-            CachedActiveUpdate::Keep,
+            cache_update_for(SnapshotCacheFlow::ProbeFailed, ActiveWorkSummary::default()),
         );
     };
     let (snapshot, active_summary) = build_tray_snapshot(
@@ -379,7 +402,10 @@ fn collect_snapshot(
         update_checking,
         probe.incomplete,
     );
-    (snapshot, CachedActiveUpdate::Set(active_summary))
+    (
+        snapshot,
+        cache_update_for(SnapshotCacheFlow::Probed, active_summary),
+    )
 }
 
 pub(crate) fn build_tray_snapshot(
@@ -1015,8 +1041,23 @@ fn show_stop_unconfirmed_error(app: &AppHandle) {
     });
 }
 
+const LIFECYCLE_BUSY_MESSAGE: &str =
+    "Another update or local daemon action is already in progress. Try again when it finishes.";
+
+fn show_lifecycle_busy_error(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .message(LIFECYCLE_BUSY_MESSAGE)
+            .title("Local daemon action in progress")
+            .kind(MessageDialogKind::Info)
+            .blocking_show();
+    });
+}
+
 fn start_daemon_from_tray(app: AppHandle) {
     let Some(_guard) = try_begin_lifecycle_action(&app) else {
+        show_lifecycle_busy_error(&app);
         return;
     };
     let state = app.state::<ApplicationState>();
@@ -1056,6 +1097,7 @@ fn start_daemon_from_tray(app: AppHandle) {
 
 fn restart_daemon_from_tray(app: AppHandle) {
     let Some(action_guard) = try_begin_lifecycle_action(&app) else {
+        show_lifecycle_busy_error(&app);
         return;
     };
     let state = app.state::<ApplicationState>();
@@ -1131,6 +1173,7 @@ fn restart_daemon_from_tray(app: AppHandle) {
 
 fn stop_daemon_from_tray(app: AppHandle) {
     let Some(action_guard) = try_begin_lifecycle_action(&app) else {
+        show_lifecycle_busy_error(&app);
         return;
     };
     let state = app.state::<ApplicationState>();
@@ -1315,15 +1358,16 @@ fn check_or_install_update_from_tray(app: AppHandle, require_idle_confirmation: 
 #[cfg(test)]
 mod tests {
     use super::{
-        build_new_session_script, build_open_session_script, build_tray_snapshot,
+        build_new_session_script, build_open_session_script, build_tray_snapshot, cache_update_for,
         escape_menu_label, format_macos_title, format_session_menu_label, format_status_header,
         format_tooltip, is_cached_active_fresh, running_unknown_snapshot, to_tray_session_item,
-        tray_menu_plan, TrayActiveMenuPlan, TrayDaemonMenuAction, TrayDaemonStatus, TrayMenuPlan,
-        TraySessionItem, TraySessionKind, TraySnapshot, TrayUpdateMenuPlan, CACHE_FRESHNESS,
-        MAX_ACTIVE_SESSIONS, MAX_MENU_TITLE_CHARS, MAX_RECENT_SESSIONS, MENU_SESSION_ACTIVE_PREFIX,
+        tray_menu_plan, CachedActiveUpdate, SnapshotCacheFlow, TrayActiveMenuPlan,
+        TrayDaemonMenuAction, TrayDaemonStatus, TrayMenuPlan, TraySessionItem, TraySessionKind,
+        TraySnapshot, TrayUpdateMenuPlan, CACHE_FRESHNESS, MAX_ACTIVE_SESSIONS,
+        MAX_MENU_TITLE_CHARS, MAX_RECENT_SESSIONS, MENU_SESSION_ACTIVE_PREFIX,
         MENU_SESSION_RECENT_PREFIX,
     };
-    use crate::lifecycle_gate::{CatalogSessionEntry, DaemonHealthSnapshot};
+    use crate::lifecycle_gate::{ActiveWorkSummary, CatalogSessionEntry, DaemonHealthSnapshot};
     use std::time::Duration;
 
     fn make_session(
@@ -2027,5 +2071,37 @@ mod tests {
         };
         assert_eq!(format_session_menu_label(&ok_item), "✓ Ship release");
         assert_eq!(format_session_menu_label(&err_item), "✕ Ship release");
+    }
+
+    #[test]
+    fn snapshot_cache_updates_keep_only_on_probe_failure() {
+        let summary = ActiveWorkSummary {
+            active_count: 2,
+            active_titles: vec!["Active task".to_string()],
+            probe_incomplete: false,
+        };
+        for flow in [
+            SnapshotCacheFlow::NoState,
+            SnapshotCacheFlow::Starting,
+            SnapshotCacheFlow::NoCredentials,
+        ] {
+            assert_eq!(
+                cache_update_for(flow, summary.clone()),
+                CachedActiveUpdate::Clear,
+                "{flow:?}"
+            );
+        }
+        assert_eq!(
+            cache_update_for(SnapshotCacheFlow::ProbeFailed, summary.clone()),
+            CachedActiveUpdate::Keep
+        );
+        assert_eq!(
+            cache_update_for(SnapshotCacheFlow::Probed, summary.clone()),
+            CachedActiveUpdate::Set(summary)
+        );
+        assert!(is_cached_active_fresh(CACHE_FRESHNESS));
+        assert!(!is_cached_active_fresh(
+            CACHE_FRESHNESS + Duration::from_millis(1)
+        ));
     }
 }

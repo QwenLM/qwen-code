@@ -248,6 +248,29 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(retryRace.element('#title').textContent, 'Starting Qwen Code');
   assert.equal(retryRace.element('#error').style.display, 'none');
 
+  const retryFailure = await createBootstrapHarness({ deferRestart: true });
+  retryFailure.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const retryingFailure = retryFailure.element('#retry').listeners.click();
+  retryFailure.rejectRestart(
+    'Another update or local daemon action is already in progress.',
+  );
+  await retryingFailure;
+  assert.equal(retryFailure.body.dataset.state, 'error');
+  assert.equal(
+    retryFailure.element('#title').textContent,
+    'Qwen Code could not restart',
+  );
+  assert.equal(retryFailure.element('#retry').hidden, false);
+  assert.match(
+    retryFailure.element('#error').textContent,
+    /Another update or local daemon action is already in progress/,
+  );
+
   for (const rejectPicker of [false, true]) {
     for (const event of ['runtime-starting', 'runtime-failed']) {
       const picker = await createBootstrapHarness({ rejectPicker });
