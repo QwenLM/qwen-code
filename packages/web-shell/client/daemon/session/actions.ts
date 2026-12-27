@@ -2902,12 +2902,12 @@ export function createDaemonSessionActions({
             preservedLiveWindow = modelWindow.preservedLiveWindow;
             expectedContextWindow = modelWindow.contextWindow;
             hasExpectedContextWindow = true;
-            if (selection) return current;
             return {
               ...current,
-              currentModel: modelId,
+              ...(selection
+                ? {}
+                : { currentModel: modelId, reasoning: undefined }),
               contextWindow: modelWindow.contextWindow,
-              reasoning: undefined,
             };
           });
         }
@@ -2945,7 +2945,7 @@ export function createDaemonSessionActions({
             const nextContextWindow =
               hasExpectedContextWindow &&
               !preservedLiveWindow &&
-              (selection || current.contextWindow === expectedContextWindow)
+              current.contextWindow === expectedContextWindow
                 ? resolveModelContextWindow(
                     context,
                     modelId,

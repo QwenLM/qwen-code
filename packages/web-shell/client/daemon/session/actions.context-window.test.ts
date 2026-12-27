@@ -184,6 +184,84 @@ describe('model context window refresh', () => {
     });
   });
 
+  it('hydrates and protects contextWindow on selection setModel', async () => {
+    const session = createMockSession('session-a');
+    Object.assign(session.client, {
+      setSessionModel: vi.fn().mockResolvedValue({}),
+    });
+    session.context.mockResolvedValue({
+      ...contextStatus('session-a'),
+      state: {
+        models: {
+          currentModelId: 'model-b',
+          availableModels: [{ modelId: 'model-b' }],
+        },
+      },
+    });
+    const catalog = createActionsHarness({
+      session,
+      connection: {
+        status: 'connected',
+        sessionId: 'session-a',
+        currentModel: 'model-a',
+        models: [
+          { id: 'model-a', label: 'Model A' },
+          { id: 'model-b', label: 'Model B', contextWindow: 131_072 },
+        ],
+        contextWindow: undefined,
+      },
+    });
+    await catalog.actions.setModel('model-b', {});
+    expect(catalog.getConnection()).toMatchObject({
+      currentModel: 'model-b',
+      contextWindow: 131_072,
+    });
+
+    const raceSession = createMockSession('session-a');
+    Object.assign(raceSession.client, {
+      setSessionModel: vi.fn().mockResolvedValue({}),
+    });
+    let resolveContext!: (value: ReturnType<typeof contextStatus>) => void;
+    raceSession.context.mockReturnValue(
+      new Promise<ReturnType<typeof contextStatus>>((resolve) => {
+        resolveContext = resolve;
+      }),
+    );
+    const race = createActionsHarness({
+      session: raceSession,
+      connection: {
+        status: 'connected',
+        sessionId: 'session-a',
+        currentModel: 'model-a',
+        contextWindow: 32_768,
+      },
+    });
+    const pending = race.actions.setModel('model-b', {});
+    await vi.waitFor(() => {
+      expect(raceSession.context).toHaveBeenCalledOnce();
+    });
+    race.replaceConnection({
+      ...race.getConnection(),
+      contextWindow: 512_000,
+    });
+    resolveContext({
+      ...contextStatus('session-a'),
+      state: {
+        models: {
+          currentModelId: 'model-b',
+          availableModels: [
+            { modelId: 'model-b', _meta: { contextLimit: 65_536 } },
+          ],
+        },
+      },
+    });
+    await pending;
+    expect(race.getConnection()).toMatchObject({
+      currentModel: 'model-b',
+      contextWindow: 512_000,
+    });
+  });
+
   it('preserves a live contextWindow on same-model setModel and in-flight usage_update', async () => {
     const sameModelSession = createMockSession('session-a');
     sameModelSession.context.mockResolvedValue({
