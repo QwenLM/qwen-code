@@ -553,7 +553,8 @@ describe('Managed workspace Git', () => {
     expect(onClose).toHaveBeenCalledOnce();
     expect(portal.querySelector('[role=dialog]')).toBeNull();
   });
-  it('retries a failed first-page diff in place', async () => {
+  it('retries a failed first-page diff in place without losing keyboard focus', async () => {
+    const pendingRetry = Promise.withResolvers<Response>();
     fetch
       .mockResolvedValueOnce(response({ operation: 'status', data: status }))
       .mockResolvedValueOnce(
@@ -562,18 +563,30 @@ describe('Managed workspace Git', () => {
           { status: 503 },
         ),
       )
-      .mockResolvedValueOnce(response({ operation: 'diff', data: diff }));
+      .mockReturnValueOnce(pendingRetry.promise);
     await render();
     expect(portal.querySelector('[role=alert]')?.textContent).toContain(
       'Failed to load changes',
     );
+    const retryEl = button('Try again');
+    retryEl.focus();
     await click('Try again');
-    expect(portal.textContent).toContain('3 files · +5 −2');
+    expect(document.activeElement).toBe(retryEl);
+    expect(retryEl.getAttribute('aria-disabled')).toBe('true');
+    await click(retryEl.textContent!);
     expect(requests().map((r) => r.operation)).toEqual([
       'status',
       'diff',
       'diff',
     ]);
+    await act(async () => {
+      pendingRetry.resolve(response({ operation: 'diff', data: diff }));
+      await pendingRetry.promise;
+    });
+    expect(portal.textContent).toContain('3 files · +5 −2');
+    const firstRowButton = portal.querySelector('ul li button');
+    expect(firstRowButton).not.toBeNull();
+    expect(document.activeElement).toBe(firstRowButton);
   });
   it.each([
     { available: false, entries: [], hasMore: false },
@@ -633,6 +646,177 @@ describe('Managed workspace Git', () => {
     await expect(
       client.readWorkspaceGit({ ...session, operation: 'diffFile', path }),
     ).rejects.toThrow('Invalid workspace Git response');
+  });
+  it('renders injective labels for backslash escapes, spaces and NBSP and keeps raw paths', async () => {
+    const literalEscape = 'src/a\\x20\\x20b.ts';
+    const names = [
+      'src/a  b.ts',
+      literalEscape,
+      'src/a\u00a0b.ts',
+      'src/a b.ts',
+    ];
+    fetch
+      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+      .mockResolvedValueOnce(
+        response({
+          operation: 'diff',
+          data: {
+            ...diff,
+            filesCount: names.length,
+            hiddenCount: 0,
+            files: names.map((p) => ({ ...file, oldPath: undefined, path: p })),
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          operation: 'diffFile',
+          data: { v: 1, path: literalEscape, available: false, hunks: [] },
+        }),
+      );
+    await render();
+    const labels = [...portal.querySelectorAll('bdi')].map(
+      (el) => el.textContent,
+    );
+    expect(labels).toEqual([
+      'src/a\\x20\\x20b.ts',
+      'src/a\\\\x20\\\\x20b.ts',
+      'src/a\\u00a0b.ts',
+      'src/a b.ts',
+    ]);
+    expect(new Set(labels).size).toBe(names.length);
+    const secondRow = portal.querySelectorAll('ul li button')[1];
+    await act(async () => (secondRow as HTMLButtonElement).click());
+    expect(requests().at(-1)).toEqual({
+      ...session,
+      operation: 'diffFile',
+      path: literalEscape,
+    });
+  });
+  it.each([
+    { ...status, staged: -1 },
+    { ...status, branch: '' },
+    { ...status, detached: 'false' },
+  ])('validates status scalars at the client seam %#', async (payload) => {
+    fetch.mockResolvedValueOnce(
+      response({ operation: 'status', data: payload }),
+    );
+    await expect(
+      client.readWorkspaceGit({ ...session, operation: 'status' }),
+    ).rejects.toThrow('Invalid workspace Git response');
+  });
+  it.each([
+    { ...diff, filesCount: '3' },
+    { ...diff, hiddenCount: null },
+    { ...diff, files: [{ ...file, added: { toString: 0, valueOf: 0 } }] },
+    { ...diff, files: [{ ...file, isBinary: 'false' }] },
+  ])(
+    'rejects non-numeric or malformed diff fields before render %#',
+    async (payload) => {
+      fetch.mockResolvedValueOnce(
+        response({ operation: 'diff', data: payload }),
+      );
+      await expect(
+        client.readWorkspaceGit({ ...session, operation: 'diff' }),
+      ).rejects.toThrow('Invalid workspace Git response');
+    },
+  );
+  it('fails closed inline rather than throwing on an object-valued diff stat', async () => {
+    fetch
+      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+      .mockResolvedValueOnce(
+        response({
+          operation: 'diff',
+          data: {
+            ...diff,
+            files: [{ ...file, added: { toString: 0, valueOf: 0 } }],
+          },
+        }),
+      );
+    await render();
+    expect(portal.querySelector('[role=alert]')?.textContent).toContain(
+      'Failed to load changes',
+    );
+    expect(portal.querySelector('[role=dialog]')).not.toBeNull();
+  });
+  it('offers Load more at 10000 entries and the truncation note above it', async () => {
+    const base = Array.from({ length: 10000 }, (_, i) => ({
+      ...entry,
+      sha: `sha-${i}`,
+      subject: `subject ${i}`,
+    }));
+    fetch
+      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+      .mockResolvedValueOnce(response({ operation: 'diff', data: diff }))
+      .mockResolvedValueOnce(
+        response({
+          operation: 'log',
+          data: { v: 1, available: true, entries: base, hasMore: true },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          operation: 'log',
+          data: {
+            v: 1,
+            available: true,
+            entries: [{ ...entry, sha: 'sha-extra' }],
+            hasMore: true,
+          },
+        }),
+      );
+    await render();
+    await click('History');
+    expect(portal.querySelectorAll('ol li')).toHaveLength(10000);
+    expect(button('Load more')).toBeDefined();
+    await click('Load more');
+    expect(portal.querySelectorAll('ol li')).toHaveLength(10001);
+    expect(button('Load more')).toBeUndefined();
+    expect(portal.querySelector('[role=note]')?.textContent).toBe(
+      '[Details truncated]',
+    );
+  });
+  it('does not reformat earlier history rows when appending a page', async () => {
+    const pageOne = Array.from({ length: 50 }, (_, i) => ({
+      ...entry,
+      sha: `a${i}`,
+      subject: `row ${i}`,
+    }));
+    fetch
+      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+      .mockResolvedValueOnce(response({ operation: 'diff', data: diff }))
+      .mockResolvedValueOnce(
+        response({
+          operation: 'log',
+          data: { v: 1, available: true, entries: pageOne, hasMore: true },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          operation: 'log',
+          data: {
+            v: 1,
+            available: true,
+            entries: [{ ...entry, sha: 'b50', subject: 'row 50' }],
+            hasMore: false,
+          },
+        }),
+      );
+    const spy = vi.spyOn(Date.prototype, 'toLocaleString');
+    const rowFormats = () =>
+      spy.mock.instances.filter(
+        (value) => value instanceof Date && value.getTime() === 1000,
+      ).length;
+    try {
+      await render();
+      await click('History');
+      const initialFormats = rowFormats();
+      await click('Load more');
+      expect(portal.querySelectorAll('ol li')).toHaveLength(51);
+      expect(rowFormats() - initialFormats).toBeLessThan(10);
+    } finally {
+      spy.mockRestore();
+    }
   });
   it('rejects wrong versions, wrong file paths and missing diff arrays at the client method', async () => {
     fetch

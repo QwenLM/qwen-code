@@ -1,9 +1,11 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
+  type Ref,
 } from 'react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
@@ -127,19 +129,7 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
     read({ operation: 'status' }, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
-        if (
-          result.operation !== 'status' ||
-          typeof result.data.branch !== 'string' ||
-          !result.data.branch ||
-          typeof result.data.hasHead !== 'boolean' ||
-          typeof result.data.detached !== 'boolean' ||
-          ![
-            result.data.staged,
-            result.data.unstaged,
-            result.data.untracked,
-            result.data.conflicted,
-          ].every(Number.isInteger)
-        ) {
+        if (result.operation !== 'status') {
           setSnapshot({ read });
         } else {
           setSnapshot({ read, status: result.data });
@@ -209,21 +199,59 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
   );
 }
 
-function displayPath(path: string) {
-  return sanitizeControlChars(path)
+function escapeLiteralPath(path: string) {
+  return sanitizeControlChars(path.replaceAll('\\', '\\\\'))
+    .replaceAll('\u00a0', '\\u00a0')
+    .replaceAll('\u2007', '\\u2007')
+    .replaceAll('\u202f', '\\u202f')
+    .replaceAll('\u2028', '\\u2028')
+    .replaceAll('\u2029', '\\u2029')
     .replaceAll('\t', '\\t')
     .replaceAll('\n', '\\n')
     .replace(/ {2,}|^ | $/g, (spaces) => '\\x20'.repeat(spaces.length));
 }
+
+type HistoryEntry = Extract<
+  Result,
+  { operation: 'log' }
+>['data']['entries'][number];
+
+const HistoryRow = memo(function HistoryRow({
+  entry,
+  rowRef,
+}: {
+  entry: HistoryEntry;
+  rowRef?: Ref<HTMLLIElement>;
+}) {
+  return (
+    <li
+      ref={rowRef}
+      tabIndex={-1}
+      className="py-2 focus-visible:-outline-offset-2"
+    >
+      <div>{sanitizeControlChars(entry.subject)}</div>
+      <div className="text-xs text-muted-foreground">
+        <code>{sanitizeControlChars(entry.shortSha)}</code> ·{' '}
+        {sanitizeControlChars(entry.authorName)} ·{' '}
+        {new Date(entry.authorDate * 1000).toLocaleString()}
+      </div>
+    </li>
+  );
+});
 
 function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
   const { t } = useI18n();
   const [pageRequest, setPageRequest] = useState({ skip: 0 });
   const [result, setResult] = useState<Result>();
   const [failed, setFailed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [path, setPath] = useState<string>();
   const moreButton = useRef<HTMLButtonElement>(null);
-  const pageStart = useRef<HTMLLIElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const pageStart = useRef<HTMLElement>(null);
+  const setPageStart = useCallback((node: HTMLElement | null) => {
+    pageStart.current = node;
+  }, []);
   const focusPage = useRef(false);
 
   useLayoutEffect(() => {
@@ -250,8 +278,12 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
           setFailed(true);
           return;
         }
-        // The last page removes the button, so check focus before committing it.
-        focusPage.current = moreButton.current?.matches(':focus') ?? false;
+        focusPage.current =
+          moreButton.current?.matches(':focus') ||
+          retryButton.current?.matches(':focus') ||
+          false;
+        setFailed(false);
+        setRetrying(false);
         setResult((previous) => {
           if (
             page.operation === 'log' &&
@@ -270,7 +302,10 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
         });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
+        if (!controller.signal.aborted) {
+          setRetrying(false);
+          setFailed(true);
+        }
       });
     return () => controller.abort();
   }, [read, history, pageRequest]);
@@ -279,13 +314,22 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
       <div className="space-y-2">
         <p role="alert">{t(history ? 'gitLog.error' : 'gitDiff.error')}</p>
         <Button
+          ref={retryButton}
           variant="outline"
+          aria-disabled={retrying}
           onClick={() => {
-            setFailed(false);
+            if (retrying) return;
+            setRetrying(true);
             setPageRequest({ skip: 0 });
           }}
         >
-          {t('common.retry')}
+          {t(
+            retrying
+              ? history
+                ? 'gitLog.loading'
+                : 'gitDiff.loading'
+              : 'common.retry',
+          )}
         </Button>
       </div>
     );
@@ -304,19 +348,11 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
       <>
         <ol className="divide-y">
           {entries.map((entry, index) => (
-            <li
+            <HistoryRow
               key={`${entry.sha}:${index}`}
-              ref={index === start ? pageStart : undefined}
-              tabIndex={-1}
-              className="py-2 focus-visible:-outline-offset-2"
-            >
-              <div>{sanitizeControlChars(entry.subject)}</div>
-              <div className="text-xs text-muted-foreground">
-                <code>{sanitizeControlChars(entry.shortSha)}</code> ·{' '}
-                {sanitizeControlChars(entry.authorName)} ·{' '}
-                {new Date(entry.authorDate * 1000).toLocaleString()}
-              </div>
-            </li>
+              entry={entry}
+              rowRef={index === start ? setPageStart : undefined}
+            />
           ))}
         </ol>
         {failed && <p role="alert">{t('gitLog.error')}</p>}
@@ -367,11 +403,12 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
         })}
       </p>
       <ul className="divide-y">
-        {files.map((file) => {
+        {files.map((file, index) => {
           const expanded = path === file.path;
           return (
             <li key={file.path}>
               <button
+                ref={index === 0 ? setPageStart : undefined}
                 type="button"
                 className="flex w-full flex-wrap items-center gap-2 rounded-sm px-1 py-2 text-start enabled:hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 disabled={file.isBinary}
@@ -379,8 +416,8 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
                 onClick={() => setPath(expanded ? undefined : file.path)}
               >
                 <bdi className="min-w-0 flex-1 basis-40 font-mono text-xs">
-                  {file.oldPath && `${displayPath(file.oldPath)} → `}
-                  {displayPath(file.path)}
+                  {file.oldPath && `${escapeLiteralPath(file.oldPath)} → `}
+                  {escapeLiteralPath(file.path)}
                 </bdi>
                 <span className="ms-auto flex shrink-0 items-center gap-2">
                   {file.isUntracked && <span>{t('gitDiff.untracked')}</span>}
