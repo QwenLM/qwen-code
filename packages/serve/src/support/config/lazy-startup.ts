@@ -63,12 +63,10 @@ export function hasContextFileNameSetting(fileName: unknown): boolean {
   );
 }
 
-export function needsStartupHooks({
-  systemHooks,
-  userHooks,
-  projectHooks,
-  hooks,
-}: HookSettingsForConfig): boolean {
+export function needsStartupHooks(
+  { systemHooks, userHooks, projectHooks, hooks }: HookSettingsForConfig,
+  options?: { projectHooksWithheld?: boolean },
+): boolean {
   const operator = collectDisabledHookEntries([systemHooks, userHooks, hooks]);
   const project = collectDisabledHookEntries([projectHooks]);
   for (const [scope, isProject] of [
@@ -77,6 +75,7 @@ export function needsStartupHooks({
     [projectHooks, true],
     [hooks, false],
   ] as const) {
+    if (isProject && options?.projectHooksWithheld) continue;
     for (const [event, definitions] of Object.entries(scope ?? {})) {
       // ACP materializes before scheduling these hooks, including approval and failure paths.
       if (

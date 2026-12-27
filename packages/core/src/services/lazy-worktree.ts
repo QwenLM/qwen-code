@@ -445,10 +445,6 @@ export async function initializeLazyCheckout(
     )
       .split('\0')
       .filter(Boolean);
-    if (await hasFilterAttributes(cwd, trackedNames))
-      throw new Error(
-        'Lazy checkout refused: repository filter attributes are not allowed',
-      );
     if (await exists(pending))
       throw new Error('Lazy worktree metadata already exists');
     const identity = await checkoutIdentity(cwd, pending);
@@ -460,6 +456,10 @@ export async function initializeLazyCheckout(
     );
     lock.assertHealthy();
     await runGit(cwd, ['read-tree', base]);
+    if (await hasFilterAttributes(cwd, trackedNames, { cached: true }))
+      throw new Error(
+        'Lazy checkout refused: repository filter attributes are not allowed',
+      );
     lock.assertHealthy();
     await gitPaths(cwd, ['update-index', '--skip-worktree'], deferred);
     lock.assertHealthy();
@@ -729,10 +729,6 @@ async function recoverLazyInitialization(
   if ((await checkoutIdentity(root, pending)) !== identity)
     throw new Error('Lazy worktree recovery identity changed');
   const { initial, files } = await trackedStartupFiles(root, base);
-  if (await hasFilterAttributes(root, [...initial, ...files]))
-    throw new Error(
-      'Lazy checkout refused: repository filter attributes are not allowed',
-    );
   let listing = await runGit(
     root,
     ['ls-files', '-v', '-z'],
@@ -749,6 +745,10 @@ async function recoverLazyInitialization(
       64 * 1024 * 1024,
     );
   }
+  if (await hasFilterAttributes(root, [...initial, ...files], { cached: true }))
+    throw new Error(
+      'Lazy checkout refused: repository filter attributes are not allowed',
+    );
   const entries = listing.split('\0').filter(Boolean);
   if (entries.length > 0 && entries.every((entry) => entry.startsWith('H '))) {
     assertHealthy();

@@ -857,6 +857,17 @@ export class CdWhilePromptActiveError extends Error {
  * closed for its duration; the session id in the message is the superseded
  * one.
  */
+export class SessionCwdChangedError extends Error {
+  readonly sessionId: string;
+  constructor(sessionId: string) {
+    super(
+      `Session ${sessionId} changed directory while the shell command was preparing; retry the command`,
+    );
+    this.name = 'SessionCwdChangedError';
+    this.sessionId = sessionId;
+  }
+}
+
 export class SessionResetPendingError extends Error {
   readonly sessionId: string;
   constructor(sessionId: string) {

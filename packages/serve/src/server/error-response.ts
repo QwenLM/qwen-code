@@ -63,6 +63,7 @@ import {
   RestoreInProgressError,
   SessionRestoreTimeoutError,
   SessionArtifactAuthorizationError,
+  SessionCwdChangedError,
   SessionArchivedError,
   SessionArchivingError,
   SessionBusyError,
@@ -794,6 +795,15 @@ export function sendBridgeError(
     res.status(409).json({
       error: err.message,
       code: 'cd_while_prompt_active',
+      sessionId: err.sessionId,
+    });
+    return;
+  }
+  if (err instanceof SessionCwdChangedError) {
+    recordExpectedBridgeError(err, ctx, daemonLog);
+    res.status(409).json({
+      error: err.message,
+      code: 'session_cwd_changed',
       sessionId: err.sessionId,
     });
     return;

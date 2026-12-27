@@ -8,8 +8,7 @@ import * as childProcess from 'node:child_process';
 import { gitEnv } from '../utils/git-branches.js';
 import {
   NO_EXEC_CONFIG,
-  getFilterDisabledConfigArgs,
-  getFilterDisabledConfigSettings,
+  getFilterDisabledConfigEnv,
 } from '../utils/gitUtils.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import type { SimpleGit } from 'simple-git';
@@ -34,10 +33,10 @@ function safeWorktreeGitEnv(): NodeJS.ProcessEnv {
 
 async function getWorktreeSafeSimpleGit(repoPath: string): Promise<SimpleGit> {
   const env = safeWorktreeGitEnv();
+  Object.assign(env, await getFilterDisabledConfigEnv(repoPath, env));
   const extraConfig = [
     'core.hooksPath=/dev/null',
     'core.alternateRefsCommand=',
-    ...(await getFilterDisabledConfigSettings(repoPath, env)),
   ];
   const allowConfig = extraConfig.map((entry) =>
     entry.slice(0, entry.indexOf('=')),
@@ -97,11 +96,11 @@ export async function runWorktreeStatusNoExec(
   maxBuffer = 64 * 1024 * 1024,
 ): Promise<{ stdout: string; stderr: string }> {
   const env = safeWorktreeGitEnv();
-  const filterConfig = await getFilterDisabledConfigArgs(cwd, env);
+  Object.assign(env, await getFilterDisabledConfigEnv(cwd, env));
   return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
     childProcess.execFile(
       'git',
-      [...NO_EXEC_CONFIG, ...filterConfig, ...args],
+      [...NO_EXEC_CONFIG, ...args],
       { cwd, env, encoding: 'utf8', maxBuffer, timeout: 30_000 },
       (error, stdout, stderr) => {
         if (error) {

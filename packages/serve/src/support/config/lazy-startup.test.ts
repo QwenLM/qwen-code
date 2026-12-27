@@ -218,14 +218,22 @@ describe('startup dependencies', () => {
       ).toBe(true);
     },
   );
-  it('does not require checkout for HTTP hooks', () => {
-    const http = {
-      type: HookType.Http as const,
-      url: 'https://example.invalid',
-      requiresCheckout: false,
-    };
+  it.each([
+    { type: HookType.Http, url: 'https://example.invalid' },
+    { type: HookType.Prompt, prompt: 'review' },
+  ])('does not require checkout for $type hooks', (hook) => {
     expect(
-      needsStartupHooks({ userHooks: { SessionStart: [{ hooks: [http] }] } }),
+      needsStartupHooks({
+        userHooks: { SessionStart: [{ hooks: [hook as never] }] },
+      }),
+    ).toBe(false);
+  });
+  it('ignores startup hooks withheld by project-hook approval', () => {
+    expect(
+      needsStartupHooks(
+        { projectHooks: { SessionStart: [{ hooks: [command] }] } },
+        { projectHooksWithheld: true },
+      ),
     ).toBe(false);
   });
   it('accepts only pure HTTP or SSE', () => {

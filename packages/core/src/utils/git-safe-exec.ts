@@ -8,7 +8,11 @@ import { execFile, spawn } from 'node:child_process';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { gitEnv } from './git-branches.js';
-import { NO_EXEC_CONFIG } from './gitUtils.js';
+import {
+  NO_EXEC_CONFIG,
+  getConfiguredFilterNames,
+  getFilterDisabledConfigEnv,
+} from './gitUtils.js';
 
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 30_000;
@@ -18,125 +22,112 @@ export function noHooksConfig(cwd: string): string[] {
   return ['-c', `core.hooksPath=${path.join(cwd, '.git', 'HEAD')}`];
 }
 
-async function configuredFilterDrivers(
-  cwd: string,
-  env?: Readonly<Record<string, string | undefined>>,
-): Promise<Set<string>> {
-  let listing = '';
-  try {
-    const result = await execFileAsync(
-      'git',
-      [
-        ...NO_EXEC_CONFIG,
-        ...noHooksConfig(cwd),
-        'config',
-        '--null',
-        '--name-only',
-        '--get-regexp',
-        '^filter\\.',
-      ],
-      {
-        cwd,
-        env: gitEnv(env),
-        timeout: GIT_TIMEOUT_MS,
-        maxBuffer: GIT_MAX_BUFFER,
-      },
-    );
-    listing = result.stdout;
-  } catch (error) {
-    if ((error as { code?: unknown }).code === 1) return new Set();
-    throw error;
-  }
-  const drivers = new Set<string>();
-  for (const key of listing.split('\0')) {
-    const match =
-      /^filter\.([\s\S]*)\.(?:smudge|clean|process|required)$/i.exec(key);
-    if (match) drivers.add(match[1]!);
-  }
-  return drivers;
-}
-
 export async function getFilterNeutralizationEnv(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
 ): Promise<Record<string, string>> {
-  const drivers = await configuredFilterDrivers(cwd, env);
-  const configEnv: Record<string, string> = {};
-  let index = 0;
-  for (const driver of drivers) {
-    for (const [field, value] of [
-      ['smudge', ''],
-      ['clean', ''],
-      ['process', ''],
-      ['required', 'false'],
-    ] as const) {
-      configEnv[`GIT_CONFIG_KEY_${index}`] = `filter.${driver}.${field}`;
-      configEnv[`GIT_CONFIG_VALUE_${index}`] = value;
-      index += 1;
-    }
-  }
-  if (index > 0) configEnv['GIT_CONFIG_COUNT'] = String(index);
-  return configEnv;
+  return getFilterDisabledConfigEnv(cwd, gitEnv(env));
 }
 
 export async function hasFilterAttributes(
   cwd: string,
   paths: readonly string[],
+  options: { cached?: boolean } = {},
 ): Promise<boolean> {
   if (paths.length === 0) return false;
-  const child = spawn(
-    'git',
-    [
-      ...NO_EXEC_CONFIG,
-      ...noHooksConfig(cwd),
-      'check-attr',
-      '-a',
-      '-z',
-      '--stdin',
-    ],
-    {
-      cwd,
-      env: gitEnv(),
-      stdio: ['pipe', 'pipe', 'pipe'],
-    },
-  );
-  const chunks: Buffer[] = [];
-  child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-  child.stdin.on('error', () => {});
-  const closed = new Promise<void>((resolve, reject) => {
-    child.on('error', reject);
-    child.on('close', (code) => {
-      if (code === 0) resolve();
-      else
-        reject(
-          new Error(`git check-attr failed with exit code ${String(code)}`),
-        );
+  return new Promise<boolean>((resolve, reject) => {
+    const child = spawn(
+      'git',
+      [
+        ...NO_EXEC_CONFIG,
+        ...noHooksConfig(cwd),
+        'check-attr',
+        ...(options.cached ? ['--cached'] : []),
+        '-a',
+        '-z',
+        '--stdin',
+      ],
+      {
+        cwd,
+        env: gitEnv(),
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
+    let settled = false;
+    let totalBytes = 0;
+    let carry = Buffer.alloc(0);
+    const fields: Buffer[] = [];
+    let filterValue: 'none' | 'unset' | 'unsafe' = 'none';
+    let failure: Error | undefined;
+    const finish = (error?: Error, result = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(result);
+    };
+    const fail = (message: string) => {
+      if (failure || settled) return;
+      failure = new Error(message);
+      child.kill('SIGKILL');
+    };
+    const timer = setTimeout(
+      () => fail('git check-attr timed out'),
+      GIT_TIMEOUT_MS,
+    );
+    child.stdin.on('error', () => {});
+    child.stderr.on('data', () => {});
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (failure || settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > GIT_MAX_BUFFER) {
+        fail('git check-attr output exceeded buffer limit');
+        return;
+      }
+      const data = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      let start = 0;
+      let end = data.indexOf(0, start);
+      while (end !== -1) {
+        fields.push(data.subarray(start, end));
+        start = end + 1;
+        if (fields.length === 3) {
+          const attr = fields[1]!.toString('latin1').toLowerCase();
+          const value = fields[2]!.toString('latin1');
+          fields.length = 0;
+          if (attr === 'filter') {
+            if (value !== 'unset') {
+              filterValue = 'unsafe';
+              child.kill('SIGKILL');
+              finish(undefined, true);
+              return;
+            }
+            if (filterValue !== 'unsafe') filterValue = 'unset';
+          }
+        }
+        end = data.indexOf(0, start);
+      }
+      carry =
+        start >= data.length
+          ? Buffer.alloc(0)
+          : Buffer.from(data.subarray(start));
     });
+    child.on('error', (error) => finish(error));
+    child.on('close', (code) => {
+      if (failure) return finish(failure);
+      if (filterValue === 'unsafe') return finish(undefined, true);
+      if (filterValue === 'unset') {
+        getConfiguredFilterNames(cwd).then(
+          (names) => finish(undefined, names.includes('unset')),
+          (error) =>
+            finish(error instanceof Error ? error : new Error(String(error))),
+        );
+        return;
+      }
+      if (code === 0) return finish(undefined, false);
+      finish(new Error(`git check-attr failed with exit code ${String(code)}`));
+    });
+    child.stdin.end(paths.join('\0') + '\0');
   });
-  child.stdin.end(paths.join('\0') + '\0');
-  await closed;
-  const output = Buffer.concat(chunks);
-  let offset = 0;
-  const readField = (): Buffer | undefined => {
-    const end = output.indexOf(0, offset);
-    if (end < 0) return undefined;
-    const field = output.subarray(offset, end);
-    offset = end + 1;
-    return field;
-  };
-  while (offset < output.length) {
-    const pathField = readField();
-    const attrField = readField();
-    const valueField = readField();
-    if (!pathField || !attrField || !valueField) {
-      throw new Error('Unexpected git check-attr output');
-    }
-    if (attrField.toString('latin1').toLowerCase() === 'filter') {
-      if (valueField.toString('latin1') !== 'unset') return true;
-      if ((await configuredFilterDrivers(cwd)).has('unset')) return true;
-    }
-  }
-  return false;
 }
 
 export async function runGitWithFilterNeutralization(

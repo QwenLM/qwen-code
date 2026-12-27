@@ -3099,15 +3099,24 @@ export function registerSessionRoutes(
         // Standby worktrees only serve the default detached-at-HEAD flow:
         // an explicit baseRef must not carry dirty state, and an explicit
         // branch name cannot come from the pool's slug-derived branch.
-        const lazy =
-          wtReq['lazy'] === true &&
-          Object.keys(wtReq).length === 1 &&
-          runtime.trusted &&
-          worktreeRootParsed.isDefault &&
-          source.sourceType === 'default' &&
-          source.sourceId === undefined &&
-          !runtime.routeFileSystemFactory.sshWorkspace &&
-          isLazyWorktreeSupportedPlatform();
+        const lazyRefusal =
+          wtReq['lazy'] !== true
+            ? undefined
+            : Object.keys(wtReq).length !== 1
+              ? 'skipped:sole-property'
+              : !runtime.trusted
+                ? 'skipped:untrusted'
+                : !worktreeRootParsed.isDefault
+                  ? 'skipped:root'
+                  : source.sourceType !== 'default' ||
+                      source.sourceId !== undefined
+                    ? 'skipped:source'
+                    : runtime.routeFileSystemFactory.sshWorkspace
+                      ? 'skipped:ssh'
+                      : !isLazyWorktreeSupportedPlatform()
+                        ? 'skipped:platform'
+                        : undefined;
+        const lazy = wtReq['lazy'] === true && lazyRefusal === undefined;
         const canUseStandby =
           !lazy &&
           worktreeStandbyPools !== undefined &&
@@ -3161,7 +3170,11 @@ export function registerSessionRoutes(
           res.status(500).json({ error, code: 'worktree_create_failed' });
           return;
         }
-        checkoutDecision = wtInit.readWorktreeCheckoutDecision(wtReq, wtResult);
+        checkoutDecision = wtInit.readWorktreeCheckoutDecision(
+          wtReq['lazy'] === true,
+          wtResult,
+          lazyRefusal,
+        );
         worktreeMeta = {
           slug,
           path: wtResult.worktree.path,

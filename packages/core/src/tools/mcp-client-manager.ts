@@ -36,7 +36,7 @@ import type { McpCallConnection } from './mcp-pool-entry.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { mcpConfigNeedsCheckout } from '../config/mcp-checkout.js';
 import { isLazyMaterializationPathTrusted } from '../config/lazy-materialization-trust.js';
-import { isLazyWorktreeSync } from '../services/lazy-worktree-paths.js';
+import { materializeLazyWorktreeForMcpIfNeeded } from '../config/lazy-mcp-materialization.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
@@ -3508,16 +3508,16 @@ export class McpClientManager {
       (transport !== 'sdk' && mcpConfigNeedsCheckout(config));
     if (needsCheckout) {
       const workingDir = this.cliConfig.getWorkingDir?.();
-      if (
-        workingDir &&
-        isLazyWorktreeSync(workingDir) &&
-        isLazyMaterializationPathTrusted(this.cliConfig, workingDir)
-      ) {
+      if (workingDir) {
         try {
-          const { materializeLazyWorktree } = await import(
-            '../services/lazy-worktree.js'
+          await materializeLazyWorktreeForMcpIfNeeded(
+            workingDir,
+            { [name]: config },
+            false,
+            false,
+            (candidate) =>
+              isLazyMaterializationPathTrusted(this.cliConfig, candidate),
           );
-          await materializeLazyWorktree(workingDir);
         } catch (error) {
           if (reservedStandaloneSlot) {
             this.releaseSlotName(name);

@@ -103,11 +103,12 @@ export async function resolveWorktreeCreateAllowedRoots(
 }
 
 export function readWorktreeCheckoutDecision(
-  wtReq: Record<string, unknown>,
+  requestedLazy: boolean,
   result: { checkoutDecision?: string },
+  refusal?: string,
 ): string | undefined {
-  if (wtReq['lazy'] !== true) return undefined;
-  return result.checkoutDecision ?? 'unknown';
+  if (!requestedLazy) return undefined;
+  return result.checkoutDecision ?? refusal ?? 'unknown';
 }
 
 export function logLazyCheckout(

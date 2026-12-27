@@ -2169,6 +2169,58 @@ export async function loadCliConfig(
   // Top tier = bundled Mem0, session-injected (ACP/IDE), and `--mcp-config`.
   // CLI wins over the session source. All sit above settings/`.mcp.json`
   // and are never gated (#4615).
+  // Project hooks are gated like project MCP servers (#4615): a cloned
+  // repository's `.qwen/settings.json` must not run commands unreviewed. Only
+  // a YOLO asked for on the command line skips it — a workspace can set
+  // `tools.approvalMode` itself — and only while the session stays in YOLO.
+  const commandLineYolo =
+    approvalMode === ApprovalMode.YOLO &&
+    (argv.approvalMode !== undefined || argv.yolo === true);
+  // Core loads no hooks at all under a shell execution sandbox.
+  const gateHooks = !(
+    bareMode ||
+    safeMode ||
+    settings.disableAllHooks ||
+    shellExecutionSandbox
+  );
+  // The merged block cannot tell workspace hooks apart, so it can never be
+  // approved: callers that load workspace hooks pass separated scopes.
+  const projectHooksState =
+    gateHooks && !commandLineYolo
+      ? hooksConfig
+        ? getProjectHooksApprovalState(hooksConfig.projectHooksApproval)
+        : summarizeProjectHooks(settings.hooks ?? {}).length > 0
+          ? 'pending'
+          : undefined
+      : undefined;
+  // Explicit folder trust is the co-equal authority: a trusted folder runs
+  // its project hooks without a stored approval, so the gate must not also
+  // demand one. Only an explicit rejection still withholds there — the user
+  // said no to this exact block, and trust does not override that decision.
+  // Mirror Config.isExplicitlyTrustedFolder(): IDE-reported workspace trust
+  // counts even with the feature off, as the docs promise.
+  const ideTrust = sandboxEnabled
+    ? undefined
+    : isAcpMode
+      ? ideContextStore.getWorkspaceTrust(cwd)
+      : ideContextStore.get()?.workspaceState?.isTrusted;
+  const explicitlyTrusted =
+    (folderTrust || ideTrust !== undefined) && trustedFolder;
+  const projectHooksPendingApproval = gateHooks
+    ? projectHooksState !== undefined &&
+      projectHooksState !== 'approved' &&
+      !(explicitlyTrusted && projectHooksState !== 'rejected')
+    : undefined;
+  // Read the stored decision even under command-line YOLO: an approved block
+  // keeps its authority while the gate is exempt, without changing the
+  // exemption's pending-flag semantics.
+  const projectHooksApproved =
+    gateHooks &&
+    (projectHooksState === 'approved' ||
+      (commandLineYolo &&
+        hooksConfig?.projectHooksApproval !== undefined &&
+        getProjectHooksApprovalState(hooksConfig.projectHooksApproval) ===
+          'approved'));
   let lazyWorktreeMaterializedForMcp = false;
   if (
     !agentHostReadOnly &&
@@ -2230,6 +2282,53 @@ export async function loadCliConfig(
   // session/CLI servers are explicit, per-invocation arguments from the caller
   // (ACP `session/new`, `--mcp-config`), not ambient local state, so they survive.
   // Bundled Mem0 is excluded from these modes by its gate above.
+  let lazyWorktreeAtStart = false;
+  let startupMaterialized = false;
+  const startupReasons: string[] = [];
+  if (
+    !agentHostReadOnly &&
+    (lazyWorktreeMaterializedForMcp || (await isLazyWorktree(workingDir)))
+  ) {
+    lazyWorktreeAtStart = true;
+    if (workingDir === cwd) startupReasons.push('standalone-workspace');
+    if (lspEnabled) startupReasons.push('lsp');
+    if (
+      hasContextFileNameSetting(settings.context?.fileName) ||
+      (settings.context?.fileFiltering?.customIgnoreFiles?.length ?? 0) > 0 ||
+      settings.context?.includeDirectories?.length ||
+      argv.includeDirectories?.length
+    )
+      startupReasons.push('context');
+    if (
+      argv.extensions?.length ||
+      overrideExtensions?.length ||
+      (await needsExtensionCheckout(
+        Storage.getUserExtensionsDir(),
+        path.join(Storage.getGlobalQwenDir(), 'extension-store'),
+      ))
+    )
+      startupReasons.push('extensions');
+    if (
+      !settings.disableAllHooks &&
+      needsStartupHooks(
+        resolveHookSettingsForConfig(
+          settings.hooks,
+          hooksConfig,
+          bareMode || safeMode,
+        ),
+        { projectHooksWithheld: projectHooksPendingApproval === true },
+      )
+    )
+      startupReasons.push('startup-hook');
+    if (mem0Server || argv.mcpConfig) startupReasons.push('mcp-config');
+    if (startupReasons.length > 0) {
+      startupMaterialized = true;
+      const { materializeLazyWorktree } = await import(
+        '@qwen-code/qwen-code-core/services/lazy-worktree.js'
+      );
+      await materializeLazyWorktree(workingDir);
+    }
+  }
   const mcpServers =
     bareMode || safeMode
       ? { ...topTierMcpServers }
@@ -2245,41 +2344,7 @@ export async function loadCliConfig(
       ? undefined
       : getPendingGatedMcpServers(mcpServers, cwd);
   let checkoutDecision: string | undefined;
-  if (
-    !agentHostReadOnly &&
-    (lazyWorktreeMaterializedForMcp || (await isLazyWorktree(workingDir)))
-  ) {
-    const reasons: string[] = [];
-    if (workingDir === cwd) reasons.push('standalone-workspace');
-    if (lspEnabled) reasons.push('lsp');
-    if (
-      hasContextFileNameSetting(settings.context?.fileName) ||
-      (settings.context?.fileFiltering?.customIgnoreFiles?.length ?? 0) > 0 ||
-      settings.context?.includeDirectories?.length ||
-      argv.includeDirectories?.length
-    )
-      reasons.push('context');
-    if (
-      argv.extensions?.length ||
-      overrideExtensions?.length ||
-      (await needsExtensionCheckout(
-        Storage.getUserExtensionsDir(),
-        path.join(Storage.getGlobalQwenDir(), 'extension-store'),
-      ))
-    )
-      reasons.push('extensions');
-    if (
-      !settings.disableAllHooks &&
-      needsStartupHooks(
-        resolveHookSettingsForConfig(
-          settings.hooks,
-          hooksConfig,
-          bareMode || safeMode,
-        ),
-      )
-    )
-      reasons.push('startup-hook');
-    if (settings.memory?.mem0 || argv.mcpConfig) reasons.push('mcp-config');
+  if (lazyWorktreeAtStart) {
     if (
       (!bareMode &&
         !safeMode &&
@@ -2293,11 +2358,11 @@ export async function loadCliConfig(
         pending: pendingMcpServers,
       })
     )
-      reasons.push('mcp-local-or-unknown');
-    checkoutDecision = reasons.length
-      ? `eager:${reasons.join(',')}`
+      startupReasons.push('mcp-local-or-unknown');
+    checkoutDecision = startupReasons.length
+      ? `eager:${startupReasons.join(',')}`
       : 'deferred:no-startup-dependency';
-    if (reasons.length) {
+    if (startupReasons.length > 0 && !startupMaterialized) {
       const { materializeLazyWorktree } = await import(
         '@qwen-code/qwen-code-core/services/lazy-worktree.js'
       );
@@ -2312,58 +2377,6 @@ export async function loadCliConfig(
         settings.context?.fileFiltering?.customIgnoreFiles,
       );
 
-  // Project hooks are gated like project MCP servers (#4615): a cloned
-  // repository's `.qwen/settings.json` must not run commands unreviewed. Only
-  // a YOLO asked for on the command line skips it — a workspace can set
-  // `tools.approvalMode` itself — and only while the session stays in YOLO.
-  const commandLineYolo =
-    approvalMode === ApprovalMode.YOLO &&
-    (argv.approvalMode !== undefined || argv.yolo === true);
-  // Core loads no hooks at all under a shell execution sandbox.
-  const gateHooks = !(
-    bareMode ||
-    safeMode ||
-    settings.disableAllHooks ||
-    shellExecutionSandbox
-  );
-  // The merged block cannot tell workspace hooks apart, so it can never be
-  // approved: callers that load workspace hooks pass separated scopes.
-  const projectHooksState =
-    gateHooks && !commandLineYolo
-      ? hooksConfig
-        ? getProjectHooksApprovalState(hooksConfig.projectHooksApproval)
-        : summarizeProjectHooks(settings.hooks ?? {}).length > 0
-          ? 'pending'
-          : undefined
-      : undefined;
-  // Explicit folder trust is the co-equal authority: a trusted folder runs
-  // its project hooks without a stored approval, so the gate must not also
-  // demand one. Only an explicit rejection still withholds there — the user
-  // said no to this exact block, and trust does not override that decision.
-  // Mirror Config.isExplicitlyTrustedFolder(): IDE-reported workspace trust
-  // counts even with the feature off, as the docs promise.
-  const ideTrust = sandboxEnabled
-    ? undefined
-    : isAcpMode
-      ? ideContextStore.getWorkspaceTrust(cwd)
-      : ideContextStore.get()?.workspaceState?.isTrusted;
-  const explicitlyTrusted =
-    (folderTrust || ideTrust !== undefined) && trustedFolder;
-  const projectHooksPendingApproval = gateHooks
-    ? projectHooksState !== undefined &&
-      projectHooksState !== 'approved' &&
-      !(explicitlyTrusted && projectHooksState !== 'rejected')
-    : undefined;
-  // Read the stored decision even under command-line YOLO: an approved block
-  // keeps its authority while the gate is exempt, without changing the
-  // exemption's pending-flag semantics.
-  const projectHooksApproved =
-    gateHooks &&
-    (projectHooksState === 'approved' ||
-      (commandLineYolo &&
-        hooksConfig?.projectHooksApproval !== undefined &&
-        getProjectHooksApprovalState(hooksConfig.projectHooksApproval) ===
-          'approved'));
   const advisorModel =
     bareMode || safeMode ? undefined : resolveAdvisorModel(argv, settings);
 

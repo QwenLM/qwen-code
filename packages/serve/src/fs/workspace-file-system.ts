@@ -1357,9 +1357,6 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         );
       }
       const searchRoots: Array<{ cwd: string; workspace: WorkspaceRoot }> = [];
-      const patternParts = pattern
-        .split('/')
-        .filter((part) => part !== '' && part !== '.');
       const cwdMissing = (cause: unknown) =>
         new FsError('path_not_found', `glob cwd does not exist: ${opts.cwd}`, {
           cause,
@@ -1409,19 +1406,34 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         await this.materializeLazyCanonical(cwdReal);
         searchRoots.push({ cwd: cwdReal, workspace });
       }
-      let literalPrefixParts = 0;
-      while (
-        literalPrefixParts < patternParts.length &&
-        !/[*?[\]{}()|!+@]/.test(patternParts[literalPrefixParts]!)
-      ) {
-        literalPrefixParts += 1;
+      const literalPrefixes: string[][] = [];
+      const seenPrefixes = new Set<string>();
+      for (const parsed of new Glob(pattern, {
+        cwd: this.deps.primaryWorkspace,
+        dot: true,
+      }).patterns) {
+        if (parsed.isAbsolute() || parsed.isUNC() || parsed.isDrive()) continue;
+        let cursor: typeof parsed | null = parsed;
+        const segments: string[] = [];
+        while (cursor?.isString()) {
+          const segment = cursor.pattern();
+          cursor = cursor.rest();
+          if (typeof segment !== 'string') break;
+          if (segment === '' || segment === '.') continue;
+          if (segment === '..') {
+            segments.length = 0;
+            break;
+          }
+          segments.push(segment);
+        }
+        const key = segments.join('/');
+        if (segments.length === 0 || seenPrefixes.has(key)) continue;
+        seenPrefixes.add(key);
+        literalPrefixes.push(segments);
       }
-      const literalPrefix = patternParts.slice(0, literalPrefixParts);
-      if (literalPrefix.length > 0) {
+      for (const prefix of literalPrefixes) {
         for (const searchRoot of searchRoots) {
-          await this.materializeLazyInput(
-            path.join(searchRoot.cwd, ...literalPrefix),
-          );
+          await this.materializeLazyInput(path.join(searchRoot.cwd, ...prefix));
         }
       }
       // Prune ignored directories and physical ignored entries during the

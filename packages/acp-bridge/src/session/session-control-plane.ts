@@ -247,6 +247,7 @@ import {
   PromptDeadlineExceededError,
   BridgeChannelQuarantinedError,
   McpAuthenticationInProgressError,
+  SessionCwdChangedError,
   SessionResetPendingError,
   SessionLimitExceededError,
   WorkspaceDrainingError,
@@ -15585,7 +15586,7 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       resolveTrustedClientId(entry, context?.clientId);
       assertSessionResetNotPending(sessionId);
-      const release = beginSideRequest(entry, false);
+      const release = beginSideRequest(entry);
       try {
         return await requestSessionStatus<{ retried: boolean }>(
           sessionId,
@@ -17425,7 +17426,7 @@ export function createSessionControlPlane(
         if (byId.get(sessionId) !== entry)
           throw new SessionNotFoundError(sessionId);
         if (entry.effectiveCwd !== cwd)
-          throw new Error('Session directory changed');
+          throw new SessionCwdChangedError(sessionId);
         const executionId = context.shellExecutionId?.trim() || randomUUID();
 
         entry.events.publish({
