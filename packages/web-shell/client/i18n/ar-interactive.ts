@@ -4647,6 +4647,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تهيئة ${v?.['platform'] ?? 'القناة'}`,
   'channels.status.stopped': 'متوقفة',
   'channels.status.starting': 'قيد البدء',
+  'channels.health.all': 'الكل',
+  'channels.health.filter': 'تصفية حسب حالة التشغيل',
+  'channels.health.inbound': 'آخر استلام',
+  'channels.health.outbound': 'آخر إرسال',
+  'channels.health.poll': 'آخر استطلاع',
+  'channels.health.none':
+    'لا توجد سجلات مطابقة للاستلام أو الإرسال أو الاستطلاع',
+  'channels.health.noneTruncated':
+    'لا توجد سجلات مطابقة للاستلام أو الإرسال أو الاستطلاع في نافذة السجل الأخيرة',
   'channels.status.connected': 'متصلة',
   'channels.status.partial': 'متصلة جزئيًا',
   'channels.status.error': 'خطأ',
@@ -4674,6 +4683,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.action.start': 'بدء',
   'channels.action.stop': 'إيقاف',
   'channels.action.restart': 'إعادة تشغيل',
+  'channels.action.restartNamed': (v) =>
+    `إعادة تشغيل ${v?.['name'] ?? 'القناة'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `الاتصال عند بدء تشغيل Qwen Code: ${v?.['name'] ?? 'القناة'}`,
   'channels.action.retry': 'إعادة المحاولة',
   'channels.action.edit': 'تعديل',
   'channels.action.editNamed': (v) => `تعديل ${v?.['name'] ?? 'القناة'}`,
@@ -4681,8 +4694,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `المزيد من الإجراءات لـ ${v?.['name'] ?? 'القناة'}`,
   'channels.action.delete': 'حذف',
   'channels.action.deleteNamed': (v) => `حذف ${v?.['name'] ?? 'القناة'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `بدء ${v?.['name'] ?? ''} مع الخدمة`,
   'channels.delete.title': (v) => `حذف ${v?.['name'] ?? 'القناة'}؟`,
   'channels.delete.description':
     'سيتم إيقاف القناة وإزالتها من مساحة العمل هذه. لا يمكن التراجع عن هذا الإجراء.',
