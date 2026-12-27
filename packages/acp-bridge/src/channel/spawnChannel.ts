@@ -32,6 +32,7 @@ import { redactLogCredentials } from '../utils/logRedaction.js';
 import {
   DAEMON_ACP_NDJSON_LIMITS,
   NdJsonQueueLimitError,
+  NdJsonUnexpectedEofError,
   ndJsonStream,
   type NdJsonMessageObservation,
   type NdJsonStreamHooks,
@@ -523,6 +524,7 @@ function wrapSpawnedChildAsChannel(
   const outboundOperations = options.pipeLimits
     ? new OutboundOperationBudget(options.pipeLimits)
     : undefined;
+  let teardownStarted = false;
   let reportTransportFailure: ((error: unknown) => void) | undefined;
   let transportFailureReported = false;
   const transportFailed = options.pipeLimits
@@ -532,6 +534,16 @@ function wrapSpawnedChildAsChannel(
     : undefined;
   const failTransport = options.pipeLimits
     ? (error: unknown) => {
+        if (
+          (teardownStarted || trackedChild.isTerminating) &&
+          error instanceof NdJsonUnexpectedEofError
+        ) {
+          preparedResponses?.close();
+          outboundOperations?.close();
+          child.stdout?.destroy();
+          child.stdin?.destroy();
+          return;
+        }
         if (transportFailureReported) return;
         transportFailureReported = true;
         reportTransportFailure?.(error);
@@ -594,8 +606,14 @@ function wrapSpawnedChildAsChannel(
           },
         }
       : {}),
-    kill: () => trackedChild.terminate(),
-    killSync: () => trackedChild.killSync(),
+    kill: () => {
+      teardownStarted = true;
+      return trackedChild.terminate();
+    },
+    killSync: () => {
+      teardownStarted = true;
+      trackedChild.killSync();
+    },
     exited: trackedChild.exited,
     registryReleased: trackedChild.registryReleased,
   };

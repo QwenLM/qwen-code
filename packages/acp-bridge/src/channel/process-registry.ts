@@ -50,6 +50,7 @@ export interface ProcessAttachmentOptions {
 export interface TrackedChildProcess {
   readonly exited: Promise<AcpChannelExitInfo | undefined>;
   readonly registryReleased: Promise<void>;
+  readonly isTerminating: boolean;
   terminate(): Promise<void>;
   killSync(): void;
 }
@@ -233,6 +234,10 @@ class TrackedChild implements TrackedChildProcess {
       }
     });
     return this.terminatePromise;
+  }
+
+  get isTerminating(): boolean {
+    return this.terminating || this.forceKillRequested;
   }
 
   get needsProcessTreeSnapshot(): boolean {
