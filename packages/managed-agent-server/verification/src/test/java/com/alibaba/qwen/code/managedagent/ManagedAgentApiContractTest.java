@@ -2157,6 +2157,9 @@ class ManagedAgentApiContractTest {
         exchange(drift, "refreshWebShellSessionPrs", 404,
                 post(WEB_SHELL + "/sessions/prs/refresh").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\"}");
+        exchange(drift, "webShellWorkspaceGitRead", 404,
+                post(WEB_SHELL + "/workspaces/git/read").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"status\"}");
         exchange(drift, "webShellWorkspaceGitHubPrsList", 404,
                 post(WEB_SHELL + "/workspaces/github/prs/list").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"workspaceId\":\"ws-missing\"}");

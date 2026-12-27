@@ -152,6 +152,14 @@ public final class SshConnectionManager implements SshConnections {
             command.add(node.sshHost());
             command.add(quote(node.nodeExecutable()) + " " + quote(node.qwenEntry())
                     + " managed-runtime-bootstrap");
+            if (fields.containsKey("git")) {
+                List<String> help = new ArrayList<>(command);
+                help.set(help.size() - 1, help.getLast() + " --help");
+                WorkspaceFileProcess.requireCapability(runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT),
+                        "workspaceGit");
+                return WorkspaceFileProcess.gitResult(runner.run(List.copyOf(command), input,
+                        Duration.ofSeconds(30), WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES));
+            }
             if (fields.containsKey("files")) {
                 List<String> help = new ArrayList<>(command);
                 help.set(help.size() - 1, help.getLast() + " --help");

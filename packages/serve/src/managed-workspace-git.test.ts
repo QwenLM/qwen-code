@@ -1,0 +1,187 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runManagedWorkspaceGit } from './managed-workspace-git.js';
+import type { SessionWorkspaceFileScope } from './managed-workspace-files.js';
+
+async function identity(dir: string) {
+  const info = await fs.stat(dir, { bigint: true });
+  return { device: String(info.dev), inode: String(info.ino) };
+}
+
+describe.skipIf(process.platform === 'win32')(
+  'managed Git checkout boundary',
+  () => {
+    let root: string;
+    const request = { protocolVersion: 1, operation: 'log' };
+    const result = {
+      operation: 'log' as const,
+      data: { v: 1 as const, available: true, entries: [], hasMore: false },
+    };
+    const read = vi.fn(async () => result);
+    function git(...args: string[]) {
+      execFileSync('git', args, {
+        cwd: root,
+        env: {
+          PATH: process.env['PATH'],
+          HOME: root,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+        },
+        stdio: 'pipe',
+      });
+    }
+    async function run(
+      raw: unknown = request,
+      scope?: SessionWorkspaceFileScope,
+    ) {
+      return runManagedWorkspaceGit(
+        root,
+        scope?.cwdRelative ?? 'src',
+        raw,
+        await identity(root),
+        scope,
+        read,
+      );
+    }
+    beforeEach(async () => {
+      read.mockClear();
+      root = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'managed-git-')),
+      );
+      await fs.mkdir(path.join(root, 'src'));
+      git('init', '-b', 'main');
+    });
+    afterEach(async () => {
+      await fs.rm(root, { recursive: true, force: true });
+    });
+    it('discovers only up to the authorized root and passes no transport fields', async () => {
+      expect(await run()).toEqual({ protocolVersion: 1, ...result });
+      expect(read).toHaveBeenCalledWith(root, {
+        operation: 'log',
+        skip: 0,
+        limit: 50,
+      });
+      const sub = path.join(root, 'src');
+      expect(
+        await runManagedWorkspaceGit(
+          sub,
+          '.',
+          request,
+          await identity(sub),
+          undefined,
+          read,
+        ),
+      ).toMatchObject({ error: { code: 'workspace_git_not_repository' } });
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+    it('refuses invalid requests and symlinks before reading', async () => {
+      await fs.symlink(os.tmpdir(), path.join(root, 'escape'));
+      for (const raw of [
+        { ...request, auth: {} },
+        { ...request, skip: 10001 },
+        { ...request, limit: 0 },
+        { ...request, limit: 1.5 },
+        { ...request, protocolVersion: '1' },
+        { ...request, operation: 'status', path: 'x' },
+        ...[
+          '../x',
+          'escape/file',
+          'C:/x',
+          'a//b',
+          'a\\b',
+          '/x',
+          '.git/config',
+          '.qwen-managed-worktrees/x',
+        ].map((file) => ({ ...request, operation: 'diffFile', path: file })),
+      ]) {
+        expect(await run(raw)).toEqual({
+          protocolVersion: 1,
+          error: { code: 'invalid_request' },
+        });
+      }
+      expect(read).not.toHaveBeenCalled();
+    });
+    it('rejects redirected metadata and object stores', async () => {
+      const marker = path.join(root, '.git');
+      const invalid = { error: { code: 'workspace_git_scope_invalid' } };
+      await fs.writeFile(
+        path.join(marker, 'objects/info/alternates'),
+        '/outside',
+      );
+      expect(await run()).toMatchObject(invalid);
+      await fs.rename(marker, path.join(root, 'metadata'));
+      await fs.writeFile(marker, 'gitdir: /outside');
+      expect(await run()).toMatchObject(invalid);
+      expect(read).not.toHaveBeenCalled();
+    });
+    it('rechecks identity after reads and suppresses diagnostics', async () => {
+      read.mockRejectedValueOnce(new Error('/secret'));
+      expect(await run()).toEqual({
+        protocolVersion: 1,
+        error: { code: 'workspace_git_unavailable' },
+      });
+      read.mockImplementationOnce(async () => {
+        await fs.rename(path.join(root, 'src'), path.join(root, 'old'));
+        await fs.mkdir(path.join(root, 'src'));
+        return result;
+      });
+      expect(await run()).toMatchObject({
+        error: { code: 'workspace_git_scope_invalid' },
+      });
+    });
+    it('pins a linked checkout even while its parent remains valid', async () => {
+      git(
+        '-c',
+        'user.name=test',
+        '-c',
+        'user.email=test@example.invalid',
+        'commit',
+        '--allow-empty',
+        '-m',
+        'base',
+      );
+      const cwdRelative = '.qwen-managed-worktrees/one';
+      const target = path.join(root, cwdRelative);
+      git('worktree', 'add', '-b', 'other', target);
+      const scope = {
+        sessionId: 's',
+        contextDigest: `sha256:${'a'.repeat(64)}`,
+        worktreeId: 'one',
+        worktreeRevision: 1,
+        cwdRelative,
+        worktreeRootIdentity: await identity(target),
+      };
+      expect(await run(request, scope)).toEqual({
+        protocolVersion: 1,
+        ...result,
+      });
+      expect(read).toHaveBeenCalledWith(target, expect.anything());
+      const invalid = { error: { code: 'workspace_git_scope_invalid' } };
+      expect(
+        await run(request, {
+          ...scope,
+          worktreeRootIdentity: { device: '0', inode: '0' },
+        }),
+      ).toMatchObject(invalid);
+      await fs.writeFile(
+        path.join(root, '.git/worktrees/one/gitdir'),
+        path.join(root, '.git'),
+      );
+      expect(await run(request, scope)).toMatchObject(invalid);
+      await fs.unlink(path.join(target, '.git'));
+      expect(await run(request, scope)).toMatchObject(invalid);
+      await fs.rm(target, { recursive: true });
+      expect(await run(request, scope)).toMatchObject(invalid);
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+  },
+);

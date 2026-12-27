@@ -24,6 +24,29 @@ class WorkspaceFileProcessTest {
     Path temp;
 
     @Test
+    void boundsLocalGitAndRejectsLegacyWorkers() throws Exception {
+        Path entry = temp.resolve("git.mjs");
+        var process = new WorkspaceFileProcess();
+        Map<String, Object> request = Map.of("git", Map.of("protocolVersion", 1, "operation", "status"));
+        Files.writeString(entry, "console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceGitHub:1}}));");
+        assertThatThrownBy(() -> process.readGit("node", entry.toString(), request)).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+        Files.writeString(entry, """
+                if(process.argv.includes('--help')) console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceGit:1}}));
+                else { for await(const bytes of process.stdin) {} console.log('x'.repeat(2097152)); }
+                """);
+        assertThatThrownBy(() -> process.readGit("node", entry.toString(), request)).isInstanceOf(RuntimeBrokerException.class);
+        try (var runner = mockStatic(HostCommandRunner.class)) {
+            runner.when(() -> HostCommandRunner.probe(any(), any())).thenReturn(new HostCommandRunner.Result(0,
+                    JsonCodec.encode(Map.of("protocolVersion", 1, "capabilities", Map.of("workspaceGit", 1)))));
+            runner.when(() -> HostCommandRunner.run(List.of("node", "entry", "managed-runtime-bootstrap"), JsonCodec.encode(request),
+                    Duration.ofSeconds(30), 2097152)).thenThrow(new RuntimeBrokerException(503, "timeout", "Timed out", true));
+            assertThatThrownBy(() -> process.readGit("node", "entry", request)).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("timeout"));
+        }
+    }
+
+    @Test
     void refusesLegacyHelpWithoutEverExecutingTheRequestedOperation() throws Exception {
         Path entry = temp.resolve("legacy.mjs");
         Files.writeString(entry, """

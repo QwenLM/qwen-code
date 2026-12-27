@@ -44,6 +44,38 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void gitRechecksReaderScopeAndNeverDispatchesAnUnverifiedSession() {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        var personal = session("personal");
+        var locator = new WorkspaceFileStore.Locator(null, workspace, ".");
+        Map<String, Object> query = Map.of("operation", "log");
+        jdbc.update("UPDATE ma_session SET cwd_relative = ?", ".qwen-managed-worktrees/gone");
+        assertThatThrownBy(() -> files.git("tenant", "actor", personal, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        jdbc.update("UPDATE ma_workspace_access SET role = 'READER'");
+        assertThatThrownBy(() -> files.git("tenant", "actor", personal, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
+        assertThatThrownBy(() -> files.git("tenant", "other", locator, query)).isInstanceOf(ManagedAgentException.class);
+        verifyNoInteractions(local, ssh);
+        when(local.readGit(anyString(), anyString(), any())).thenAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            Map<String, Object> request = call.getArgument(2);
+            assertThat(request).containsEntry("operation", "probe").containsKey("localRootIdentity")
+                    .doesNotContainKeys("auth", "github", "files", "sessionFileScope")
+                    .containsEntry("git", Map.of("protocolVersion", 1, "operation", "log", "skip", 0, "limit", 50));
+            jdbc.update("UPDATE ma_workspace SET workspace_generation = workspace_generation + 1");
+            return Map.of("qwenVersion", "test", "git", Map.of("protocolVersion", 1, "operation", "log",
+                    "data", Map.of("v", 1, "available", true, "entries", List.of(), "hasMore", false)));
+        });
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_file_scope_changed"));
+        jdbc.update("UPDATE ma_storage SET storage_kind = 'CSI'");
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));
+    }
+
+    @Test
     void personalSessionLocatorDoesNotChangeSharedWorkspaceFileAccess() {
         var locator = session("personal");
         jdbc.update("UPDATE ma_session SET owner_only=1 WHERE tenant_id=? AND session_id=?", "tenant", "personal");

@@ -261,6 +261,18 @@ class SshSessionWorktreeTest {
                 Map.of("protocolVersion", 1, "operation", "list",
                         "auth", Map.of("mode", "token", "token", "ghp_test")));
         assertThat(connections.lastRequest.get("sessionFileScope")).isEqualTo(scope.sessionFileScope());
+
+        var response = fileStore.git(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null), Map.of("operation", "log"));
+        assertThat(response).containsOnlyKeys("operation", "data").containsEntry("operation", "log");
+        assertThat(connections.gitRequest).containsEntry("sessionFileScope", scope.sessionFileScope())
+                .containsKeys("identity", "marker").doesNotContainKeys("auth", "github", "files", "localRootIdentity")
+                .containsEntry("git", Map.of("protocolVersion", 1, "operation", "log", "skip", 0, "limit", 50));
+        connections.gitRequest = null;
+        connections.verifyExists = false;
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null),
+                Map.of("operation", "status"))).isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        assertThat(connections.gitRequest).isNull();
     }
 
     @Test
@@ -596,6 +608,7 @@ class SshSessionWorktreeTest {
         static final String BASE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
         final List<String> operations = new ArrayList<>();
         Map<String, Object> lastRequest;
+        Map<String, Object> gitRequest;
         String cleanupBlocker;
         boolean verifyExists = true;
         String verifyBranch;
@@ -696,6 +709,12 @@ class SshSessionWorktreeTest {
                 Map<String, Object> versioned = new LinkedHashMap<>(result);
                 versioned.put("qwenVersion", worktreeQwenVersion);
                 return versioned;
+            }
+            if (request.containsKey("git")) {
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                gitRequest = request;
+                return Map.of("qwenVersion", worktreeQwenVersion, "git", Map.of("protocolVersion", 1, "operation", "log",
+                        "data", Map.of("v", 1, "available", false, "entries", List.of(), "hasMore", false)));
             }
             if (request.containsKey("github")) {
                 Map<String, Object> versioned = new LinkedHashMap<>(result);

@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -393,8 +394,74 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         }
     }
 
-    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding,
-            Map<String, Object> sessionFileScope, Map<String, Object> github) {
+    public Map<String, Object> git(String tenant, String actor, Locator locator, Map<String, Object> query) {
+        var git = WorkspaceGitProtocol.request(query);
+        if (!reads.tryAcquire()) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
+        }
+        try {
+            Scope before = gitScope(tenant, actor, locator);
+            Map<String, Object> result;
+            if ("SSH_LOCAL".equals(before.kind())) {
+                result = ssh.git(before.binding(), before.sessionFileScope(), git);
+            } else if ("LOCAL".equals(before.kind())) {
+                var root = guard.fileRoot(before.binding());
+                var request = localProbe(root, before.binding(), before.sessionFileScope());
+                request.put("git", git);
+                result = localFiles.readGit(properties.getRuntimeBroker().getNodeExecutable(),
+                        properties.getRuntimeBroker().getWorkerEntry(), request);
+                if (!root.equals(guard.fileRoot(before.binding()))) {
+                    throw changed();
+                }
+            } else {
+                throw WorkspaceGitProtocol.unsupported();
+            }
+            if (!before.equals(gitScope(tenant, actor, locator))) {
+                throw changed();
+            }
+            return WorkspaceGitProtocol.result(git, result);
+        } catch (RuntimeBrokerException failure) {
+            throw "workspace_files_unsupported".equals(failure.getCode())
+                    ? WorkspaceGitProtocol.unsupported() : WorkspaceGitProtocol.unavailable();
+        } finally {
+            reads.release();
+        }
+    }
+
+    private Scope gitScope(String tenant, String actor, Locator locator) {
+        Scope scope;
+        try {
+            scope = readScope(tenant, actor, locator, true);
+            if (scope.sessionFileScope() != null && "SSH_LOCAL".equals(scope.kind())) {
+                // The transactional descriptor checks only the saved SSH identity.
+                var row = JdbcSessionWorktreeStore.find(jdbc, tenant, locator.sessionId());
+                if (row == null || !"READY".equals(row.state()) || !row.plan().isSsh()
+                        || !row.workspaceId().equals(scope.binding().getWorkspaceId())
+                        || !row.plan().storageId().equals(scope.binding().getStorageId())
+                        || row.plan().workspaceGeneration() != scope.binding().getWorkspaceGeneration()
+                        || !row.worktreeId().equals(scope.sessionFileScope().get("worktreeId"))
+                        || !Long.valueOf(row.revision()).equals(scope.sessionFileScope().get("worktreeRevision"))) {
+                    throw WorkspaceGitProtocol.invalidScope();
+                }
+                worktreeFiles.verify(row.plan(), row.identityJson());
+                if (!scope.equals(readScope(tenant, actor, locator, true))) {
+                    throw changed();
+                }
+            }
+        } catch (ManagedAgentException failure) {
+            if (failure.getCode().startsWith("worktree_")) {
+                throw WorkspaceGitProtocol.invalidScope();
+            }
+            throw failure;
+        }
+        if (scope.sessionFileScope() == null && scope.binding().getCwdRelative().startsWith(".qwen-managed-worktrees/")) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+        return scope;
+    }
+
+    private Map<String, Object> localProbe(Map<String, String> root, ContextBinding binding,
+            Map<String, Object> sessionFileScope) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("protocolVersion", 1);
         request.put("operation", "probe");
@@ -407,6 +474,12 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         if (sessionFileScope != null) {
             request.put("sessionFileScope", sessionFileScope);
         }
+        return request;
+    }
+
+    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding,
+            Map<String, Object> sessionFileScope, Map<String, Object> github) {
+        var request = localProbe(root, binding, sessionFileScope);
         request.put("github", github);
         return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(),
                 properties.getRuntimeBroker().getWorkerEntry(), request);

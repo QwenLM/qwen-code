@@ -39,6 +39,31 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
         return exchange(node, entry, request, true);
     }
 
+    @Override
+    public Map<String, Object> readGit(String node, String entry, Map<String, Object> request) {
+        if (node == null || node.isBlank() || entry == null || entry.isBlank()) {
+            throw unsupported();
+        }
+        byte[] input = JsonCodec.encode(request);
+        if (input.length > 65536) {
+            throw new RuntimeBrokerException(400, "invalid_request", "Git request too large.", false);
+        }
+        requireLocalCapability(node, entry, "workspaceGit");
+        return gitResult(HostCommandRunner.run(List.of(node, entry, "managed-runtime-bootstrap"),
+                input, Duration.ofSeconds(30), MAX_GITHUB_RESPONSE_BYTES));
+    }
+
+    public static Map<String, Object> gitResult(HostCommandRunner.Result exchange) {
+        if (exchange.exitCode() == 0 && exchange.stdout().length <= MAX_GITHUB_RESPONSE_BYTES) {
+            var envelope = JsonCodec.parseObject(exchange.stdout(), "Workspace Git response");
+            if (envelope.size() == 3 && Integer.valueOf(1).equals(envelope.get("protocolVersion"))
+                    && Boolean.TRUE.equals(envelope.get("ok")) && envelope.get("result") instanceof Map<?, ?> result) {
+                return JsonCodec.parseObject(JsonCodec.encode(result), "Workspace Git result");
+            }
+        }
+        throw new RuntimeBrokerException(502, "workspace_git_unavailable", "Workspace Git operation failed.", true);
+    }
+
     public static Map<String, Object> github(String node, String entry, Map<String, Object> request) {
         if (node == null || node.isBlank() || entry == null || entry.isBlank()) {
             throw unsupported();
