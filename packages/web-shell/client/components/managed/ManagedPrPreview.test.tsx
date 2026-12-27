@@ -232,14 +232,22 @@ it.each([
   expect(screen.queryByRole('link')).toBeNull();
   expect(fetch).toHaveBeenCalledOnce();
 });
-it('rejects a non-string verdict even if it coerces to a valid key', async () => {
+it.each([
+  ['mismatched preview', { ...checks, previewId: 'other' }],
+  ['unknown kind', { ...checks, kind: 'unknown' }],
+  [
+    'non-string verdict',
+    { ...checks, ci: { ...checks.ci, value: ['passing'] } },
+  ],
+] as const)('reports a %s as unavailable CI', async (_, response) => {
   const { fetch } = mount();
-  fetch.mockResolvedValueOnce(
-    Response.json({ ...checks, ci: { ...checks.ci, value: ['passing'] } }),
-  );
+  fetch.mockResolvedValueOnce(Response.json(response));
   fireEvent.click(await screen.findByText('Load CI'));
-  await screen.findByRole('alert');
+  expect((await screen.findByRole('alert')).textContent).toMatch(
+    /CI temporarily unavailable/i,
+  );
   expect(screen.queryByRole('link')).toBeNull();
+  expect(screen.queryByText('Retry CI')).toBeNull();
 });
 
 it.each([

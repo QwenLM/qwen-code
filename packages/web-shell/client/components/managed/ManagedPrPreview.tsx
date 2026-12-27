@@ -265,7 +265,7 @@ function PreviewBody({
               result.number !== number ||
               result.headSha !== headSha
             )
-              return clear();
+              return clear(false, 'managed.prPreviewUnavailable');
             if (!remaining(result.remainingMs, sent)) return;
             if (
               result.kind === 'previewUnavailable' &&
@@ -283,7 +283,7 @@ function PreviewBody({
               typeof result.ci.value !== 'string' ||
               !Object.hasOwn(labels, result.ci.value)
             )
-              return clear();
+              return clear(false, 'managed.prPreviewUnavailable');
             setData(
               (old) =>
                 old && {

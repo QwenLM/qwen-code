@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -217,6 +218,17 @@ class ManagedGitHubPrPreviewTest {
             assertThatThrownBy(() -> read(false)).isInstanceOf(ManagedAgentException.class);
         });
         assertThat(first).containsEntry("kind", "preview");
+    }
+
+    @Test
+    void observedIdentityChangeFencesAnEarlierInFlightSummary() {
+        var first = read(false);
+        assertThatThrownBy(() -> overlap(false, false, () -> {
+            request.putAll(Map.of("previewId", first.get("previewId"), "headSha", SHA, "number", 3));
+            doThrow(new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace changed"))
+                    .when(executor).preview(any(), any(), any(), any(), any(), any());
+            assertThatThrownBy(() -> read(true)).isInstanceOf(ManagedAgentException.class);
+        })).hasCauseInstanceOf(ManagedAgentException.class);
     }
 
     @Test
