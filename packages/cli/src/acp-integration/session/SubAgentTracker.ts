@@ -24,6 +24,8 @@ import { TOOL_LIFECYCLE_DRAIN_MS } from '@qwen-code/qwen-code-core/telemetry/too
 import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { DAEMON_PERMISSION_CANCEL_REASON_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
+import { readPermissionRejectionReason } from '@qwen-code/acp-bridge/permission';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 import type { AgentIdentity, SessionContext, SubagentMeta } from './types.js';
@@ -40,6 +42,7 @@ import {
   interactionMetaFields,
   type PermissionPersistencePolicy,
   requestPermissionWithAbort,
+  unattendedPermissionNotice,
   resolvePermissionOutcome,
   stripFallbackQuestionData,
   toPermissionOptions,
@@ -89,7 +92,10 @@ export class SubAgentTracker {
     private readonly client: AgentSideConnection,
     parentToolCallId: string,
     subagentType: string,
-    private readonly onPermissionCancel?: () => void,
+    private readonly onPermissionCancel?: (
+      rejectionReason?: string,
+      notice?: string,
+    ) => void,
     private readonly permissionRequester: PermissionRequester = (
       params,
       signal,
@@ -456,7 +462,11 @@ export class SubAgentTracker {
 
         let outcome: ToolConfirmationOutcome;
         let answers: Record<string, string> | undefined;
+        let rejectionReason: string | undefined;
+        let cancelReason: unknown;
         if (elicitationResult) {
+          cancelReason =
+            elicitationResult._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
           outcome = elicitationResult.outcome;
           answers = elicitationResult.answers;
         } else {
@@ -472,14 +482,28 @@ export class SubAgentTracker {
             offeredPermissionOptions,
             fullConfirmationDetails,
           ));
+          rejectionReason = readPermissionRejectionReason(output, outcome);
+          cancelReason =
+            output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
         }
         if (isObsolete()) return;
-        await event.respond(outcome, { answers });
+        const notice =
+          outcome === ToolConfirmationOutcome.Cancel
+            ? unattendedPermissionNotice(cancelReason)
+            : undefined;
+        const cancelMessage = notice ?? rejectionReason;
+        await event.respond(outcome, {
+          answers,
+          ...(cancelMessage !== undefined ? { cancelMessage } : {}),
+        });
         if (
           outcome === ToolConfirmationOutcome.Cancel &&
           !parentSignal.aborted
         ) {
-          this.onPermissionCancel?.();
+          this.onPermissionCancel?.(
+            notice ? undefined : rejectionReason,
+            notice,
+          );
         }
       } catch (error) {
         if (isObsolete()) return;

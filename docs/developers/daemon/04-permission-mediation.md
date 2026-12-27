@@ -96,7 +96,7 @@ Each pending request is keyed by `requestId` and carries:
 
 ### Resolved FIFO
 
-`MAX_RESOLVED_PERMISSION_RECORDS = 512`. Eviction is FIFO via `resolvedOrder.shift()` (DeepSeek review #4335 / 3271627446 — mirrors `PermissionAuditRing`). Stores only `{requestId, sessionId, outcome}`, so 512 records stay under 100 KB across normal UI reconnect/race windows.
+`MAX_RESOLVED_PERMISSION_RECORDS = 512`. Eviction is FIFO via `resolvedOrder.shift()` (DeepSeek review #4335 / 3271627446 — mirrors `PermissionAuditRing`). The cache keeps request, session, prompt and resolver identifiers with the selected option ID or cancellation code. It excludes answer metadata and free-text rejection reasons. The limit counts records. Memory usage depends on identifier lengths.
 
 ## Workflow
 
@@ -355,6 +355,8 @@ A client responds to `session/request_permission` with a standard JSON-RPC respo
   "error": { "code": -32000, "message": "user declined" }
 }
 ```
+
+To explain a cancellation, set `result._meta["qwen-code/rejectionReason"]` to an optional string of up to 1024 Unicode code points. This also applies when selecting the offered `cancel` option. The reason can appear in model history on the next prompt. Omit secrets. See [ACP permission rejection feedback](../../design/acp-permission-rejection.md).
 
 ### Failure recovery in `resolveClientResponse`
 
