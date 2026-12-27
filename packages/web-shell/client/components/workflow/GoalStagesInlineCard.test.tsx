@@ -391,7 +391,10 @@ describe('GoalStagesInlineCard', () => {
     });
     const renderCard = (
       snapshot: GoalSnapshotV2,
-      goalContextOverrides: { readOnly?: boolean } = {},
+      goalContextOverrides: {
+        readOnly?: boolean;
+        onConfirmContinue?: (stageId: string, pendingAction?: string) => void;
+      } = {},
     ) => {
       act(() => {
         root.render(
@@ -473,6 +476,17 @@ describe('GoalStagesInlineCard', () => {
     renderCard(limitedSnapshot(6), { readOnly: true });
     expect(resumeBtn()).toBeNull();
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+
+    const blocked = limitedSnapshot(7);
+    blocked.goal = {
+      ...blocked.goal!,
+      status: 'blocked',
+      lastReason: 'Review plan.md and confirm execution',
+    };
+    renderCard(blocked, { readOnly: true, onConfirmContinue: vi.fn() });
+    expect(
+      container.querySelector('[data-testid="goal-stages-inline-confirm"]'),
+    ).toBeNull();
 
     act(() => root.unmount());
     container.remove();

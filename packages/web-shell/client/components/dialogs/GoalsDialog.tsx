@@ -279,6 +279,9 @@ export function GoalsDialog({
   );
   /** Sessions the daemon could not probe; their goals are missing from `goals`. */
   const [droppedCount, setDroppedCount] = useState(0);
+  const [unreliableWorkspaces, setUnreliableWorkspaces] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{
     item: DaemonGoal;
@@ -293,8 +296,9 @@ export function GoalsDialog({
         item.sessionId === confirm.item.sessionId &&
         item.workspaceCwd === confirm.item.workspaceCwd,
     )?.snapshot.goal;
-  const listReliable =
-    droppedCount === 0 && loadError === null && !showSkippedNotice;
+  const listReliable = !unreliableWorkspaces.has(
+    confirm?.item.workspaceCwd ?? '',
+  );
   const stale = pending
     ? confirm?.action === 'clear'
       ? current
@@ -390,6 +394,7 @@ export function GoalsDialog({
     try {
       let list: DaemonGoal[];
       let dropped = 0;
+      let unreliable = new Set<string>();
       const failures: string[] = [];
       if (lockedWorkspace) {
         const result = await actions.listGoals(lockedWorkspaceId);
@@ -400,6 +405,7 @@ export function GoalsDialog({
           workspaceCwd: lockedWorkspace.cwd,
         }));
         dropped = result.droppedCount;
+        if (dropped > 0) unreliable = new Set([lockedWorkspace.cwd]);
       } else if (isMultiWorkspace) {
         // Fan out over every operable workspace and tag each goal with its
         // workspace so cards can badge it. One workspace failing must not
@@ -411,16 +417,23 @@ export function GoalsDialog({
             try {
               const result = await actions.listGoals(actionId);
               return {
+                workspaceCwd: ws.cwd,
                 goals: result.goals.map((goal) => ({
                   ...goal,
                   workspaceCwd: ws.cwd,
                 })),
                 droppedCount: result.droppedCount,
+                reliable: result.droppedCount === 0,
               };
             } catch (err) {
               const message = err instanceof Error ? err.message : String(err);
               failures.push(`${workspaceDisplayLabel(ws.cwd)}: ${message}`);
-              return { goals: [] as DaemonGoal[], droppedCount: 0 };
+              return {
+                workspaceCwd: ws.cwd,
+                goals: [] as DaemonGoal[],
+                droppedCount: 0,
+                reliable: false,
+              };
             }
           }),
         );
@@ -436,17 +449,24 @@ export function GoalsDialog({
         }
         list = results.flatMap((result) => result.goals);
         dropped = results.reduce((sum, result) => sum + result.droppedCount, 0);
+        unreliable = new Set(
+          results
+            .filter((result) => !result.reliable)
+            .map((result) => result.workspaceCwd),
+        );
       } else {
         // The one workspace of a single-project daemon: its goals' sessions
         // are restored there, not in a standalone or Live context. Daemons
         // that advertise no workspace list keep the untagged legacy shape.
         const sole = workspaceList.find((ws) => ws.primary);
         const result = await actions.listGoals();
+        const workspaceCwd = sole && workspaceList.length === 1 ? sole.cwd : '';
         list =
           sole && workspaceList.length === 1
             ? result.goals.map((goal) => ({ ...goal, workspaceCwd: sole.cwd }))
             : result.goals;
         dropped = result.droppedCount;
+        if (dropped > 0) unreliable = new Set([workspaceCwd]);
       }
       if (!mountedRef.current || seq !== reloadSeqRef.current) return;
       // Each workspace's listing is newest-first; the merged list re-sorts so
@@ -454,6 +474,7 @@ export function GoalsDialog({
       list.sort((a, b) => b.setAt - a.setAt);
       setGoals(list);
       setDroppedCount(dropped);
+      setUnreliableWorkspaces(unreliable);
       setLoadError(failures.length > 0 ? failures.join('; ') : null);
     } catch (err) {
       if (!mountedRef.current || seq !== reloadSeqRef.current) return;

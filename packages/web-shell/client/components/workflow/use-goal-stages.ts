@@ -450,6 +450,7 @@ export function useGoalStagesWorkflow({
   const {
     acknowledgeLocally,
     applyServerStages,
+    goalReadOnly,
     goalSnapshot,
     rollbackLocalAck,
     sessionActions,
@@ -488,6 +489,7 @@ export function useGoalStagesWorkflow({
 
   const handleConfirmContinue = useCallback(
     (stageId: string, pendingAction?: string) => {
+      if (goalReadOnly) return;
       const owner = sessionOwnerGuard.capture();
       const beforeGoal = goalSnapshotRef.current?.goal;
       const trimmedAction = pendingAction?.trim();
@@ -619,6 +621,7 @@ export function useGoalStagesWorkflow({
     [
       acknowledgeLocally,
       applyServerStages,
+      goalReadOnly,
       goalSnapshotRef,
       refreshGoal,
       resumePinnedGoal,
@@ -650,9 +653,15 @@ export function useGoalStagesWorkflow({
             hasPendingApproval: approvalOverlayActive,
             isTurnRunning: state.isTurnRunning,
             blockedBannerAcknowledged: state.blockedBannerAcknowledged,
-            onPause: () => runGoalControl('pause'),
-            onResume: (expected) => runGoalControl('resume', expected),
-            onConfirmContinue: handleConfirmContinue,
+            onPause: state.goalReadOnly
+              ? undefined
+              : () => runGoalControl('pause'),
+            onResume: state.goalReadOnly
+              ? undefined
+              : (expected) => runGoalControl('resume', expected),
+            onConfirmContinue: state.goalReadOnly
+              ? undefined
+              : handleConfirmContinue,
             stageDetails: state.adaptedGoalStages?.stageDetails,
             stages: state.effectiveGoalStages,
             messages: toolActivityMessages,

@@ -339,4 +339,84 @@ describe('workflow Goal resume confirmation', () => {
       container.querySelector('[data-testid="workflow-goal-resume"]'),
     ).toBeNull();
   });
+
+  it('hides confirm-continue actions in workflow surfaces for read-only goals', () => {
+    const onConfirmContinue = vi.fn();
+    const blocked = limitedSnapshot(2);
+    blocked.goal = {
+      ...blocked.goal!,
+      status: 'blocked',
+      lastReason: 'Review plan.md and confirm execution',
+    };
+    const render = (
+      todos: ReturnType<typeof adaptGoalStages>['todos'],
+      stageDetails?: ReturnType<typeof adaptGoalStages>['stageDetails'],
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionWorkflowInspector
+              todos={todos}
+              tools={[]}
+              tasks={[]}
+              artifacts={[]}
+              onSelectedTodoIdChange={vi.fn()}
+              onExpandGraph={vi.fn()}
+              onOpenSubagent={vi.fn()}
+              goalContext={{
+                snapshot: blocked,
+                onResume: vi.fn(),
+                onPause: vi.fn(),
+                onConfirmContinue,
+                readOnly: true,
+                stageDetails,
+              }}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    render([]);
+    expect(
+      container.querySelector('[data-testid="workflow-goal-confirm-continue"]'),
+    ).toBeNull();
+
+    const pendingAdapted = adaptGoalStages(
+      [
+        {
+          id: '1',
+          subject: 'Review plan',
+          description: 'Review plan before edits',
+          status: 'in_progress',
+          blocks: [],
+          blockedBy: [],
+          pendingAction: 'Review plan.md and confirm execution',
+        },
+      ],
+      { goalStatus: 'blocked' },
+    );
+    render(pendingAdapted.todos, pendingAdapted.stageDetails);
+    expect(
+      container.querySelector('[data-testid="workflow-confirm-continue-1"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="workflow-goal-confirm-continue"]'),
+    ).toBeNull();
+
+    const completedAdapted = adaptGoalStages([
+      {
+        id: '1',
+        subject: 'Audit repository',
+        description: 'Inspect layout',
+        status: 'completed',
+        blocks: [],
+        blockedBy: [],
+      },
+    ]);
+    render(completedAdapted.todos, completedAdapted.stageDetails);
+    expect(
+      container.querySelector('[data-testid="workflow-goal-confirm-continue"]'),
+    ).toBeNull();
+  });
 });

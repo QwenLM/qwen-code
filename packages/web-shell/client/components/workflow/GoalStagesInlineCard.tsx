@@ -287,7 +287,7 @@ export function GoalStagesInlineCard({
               </div>
             )}
           </div>
-          {goalContext.onConfirmContinue && (
+          {goalContext.onConfirmContinue && !goalContext.readOnly && (
             <button
               type="button"
               className={styles.confirmButton}

@@ -180,7 +180,7 @@ function GoalEmptyInspector({
             data-testid="workflow-goal-attention"
           >
             <p>{goal.lastReason || t('goal.blocked')}</p>
-            {goalContext.onConfirmContinue && (
+            {goalContext.onConfirmContinue && !goalContext.readOnly && (
               <button
                 className={styles.confirmContinueButton}
                 data-plan-interactive

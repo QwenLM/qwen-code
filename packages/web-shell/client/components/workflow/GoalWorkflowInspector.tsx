@@ -118,6 +118,9 @@ export function GoalWorkflowInspector({
       canResumeGoal(goal) &&
       goalContext.onResume,
   );
+  const canConfirmContinue = Boolean(
+    goalContext.onConfirmContinue && !goalContext.readOnly,
+  );
   const goalBlockedWithoutStageAction = Boolean(
     goalBlockedUnacknowledged &&
       !attentionEntries.some((entry) => Boolean(entry.pendingAction)),
@@ -459,8 +462,7 @@ export function GoalWorkflowInspector({
                           aria-hidden="true"
                         />
                       </button>
-                      {(stageArtifacts.length > 0 ||
-                        goalContext.onConfirmContinue) && (
+                      {(stageArtifacts.length > 0 || canConfirmContinue) && (
                         <div className={styles.attentionActionFooter}>
                           {stageArtifacts.length > 0 && (
                             <div
@@ -482,7 +484,7 @@ export function GoalWorkflowInspector({
                               ))}
                             </div>
                           )}
-                          {goalContext.onConfirmContinue && (
+                          {canConfirmContinue && (
                             <button
                               className={styles.confirmContinueButton}
                               data-plan-interactive
@@ -538,26 +540,25 @@ export function GoalWorkflowInspector({
                         : t('workflow.tabs.attention')}
                     </span>
                   </div>
-                  {goalBlockedWithoutStageAction &&
-                    goalContext.onConfirmContinue && (
-                      <div className={styles.attentionActionFooter}>
-                        <button
-                          className={styles.confirmContinueButton}
-                          data-plan-interactive
-                          data-testid="workflow-goal-confirm-continue"
-                          disabled={goalContext.busy}
-                          onClick={() =>
-                            goalContext.onConfirmContinue?.(
-                              effectiveSelectedTodoId ?? '',
-                              goal?.lastReason,
-                            )
-                          }
-                          type="button"
-                        >
-                          {t('workflow.goal.confirmContinue')}
-                        </button>
-                      </div>
-                    )}
+                  {goalBlockedWithoutStageAction && canConfirmContinue && (
+                    <div className={styles.attentionActionFooter}>
+                      <button
+                        className={styles.confirmContinueButton}
+                        data-plan-interactive
+                        data-testid="workflow-goal-confirm-continue"
+                        disabled={goalContext.busy}
+                        onClick={() =>
+                          goalContext.onConfirmContinue?.(
+                            effectiveSelectedTodoId ?? '',
+                            goal?.lastReason,
+                          )
+                        }
+                        type="button"
+                      >
+                        {t('workflow.goal.confirmContinue')}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </section>

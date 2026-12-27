@@ -119,9 +119,26 @@ function findButton(label: string): HTMLButtonElement | undefined {
 
 async function mount(
   goals: MockGoal[],
-  opts: { onError?: (error: unknown, message: string) => void } = {},
+  opts: {
+    onError?: (error: unknown, message: string) => void;
+    workspaces?: Array<{
+      id: string;
+      cwd: string;
+      primary: boolean;
+      trusted: boolean;
+      displayName?: string;
+    }>;
+    listGoalsImpl?: (workspaceId?: string) => Promise<{
+      goals: MockGoal[];
+      droppedCount: number;
+    }>;
+  } = {},
 ) {
-  actions.listGoals.mockResolvedValue({ goals, droppedCount: 0 });
+  if (opts.listGoalsImpl) {
+    actions.listGoals.mockImplementation(opts.listGoalsImpl);
+  } else {
+    actions.listGoals.mockResolvedValue({ goals, droppedCount: 0 });
+  }
   actions.clearGoal.mockResolvedValue({ cleared: true });
   actions.controlGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },
@@ -136,6 +153,7 @@ async function mount(
           onCreateGoal={vi.fn()}
           onOpenSession={vi.fn()}
           onError={opts.onError ?? vi.fn()}
+          {...(opts.workspaces ? { workspaces: opts.workspaces } : {})}
         />
       </I18nProvider>,
     );
@@ -375,6 +393,89 @@ describe('GoalsDialog confirmation edge cases', () => {
     ).not.toBeNull();
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('closes a confirmation when skipped workspaces coexist and its goal disappears', async () => {
+    const onError = vi.fn();
+    let primaryGoals: MockGoal[] = [stopped({ limitKind: 'token_budget' })];
+    await mount([], {
+      onError,
+      workspaces: [
+        {
+          id: 'ws-primary',
+          cwd: '/work/primary',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'ws-untrusted',
+          cwd: '/work/untrusted',
+          primary: false,
+          trusted: false,
+        },
+      ],
+      listGoalsImpl: async (workspaceId) =>
+        workspaceId === undefined
+          ? { goals: primaryGoals, droppedCount: 0 }
+          : { goals: [], droppedCount: 0 },
+    });
+    expect(
+      document.querySelector('[data-testid="goals-skipped"]'),
+    ).not.toBeNull();
+    click(findButton('Authorize and resume'));
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    primaryGoals = [];
+    click(findButton('Refresh'));
+    await flush();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'The goal changed. Review it and try again.',
+      }),
+      'The goal changed. Review it and try again.',
+    );
+  });
+
+  it('closes a healthy workspace confirmation when another workspace fails', async () => {
+    const onError = vi.fn();
+    let primaryGoals: MockGoal[] = [stopped({ limitKind: 'token_budget' })];
+    await mount([], {
+      onError,
+      workspaces: [
+        {
+          id: 'ws-primary',
+          cwd: '/work/primary',
+          primary: true,
+          trusted: true,
+          displayName: 'Primary',
+        },
+        {
+          id: 'ws-second',
+          cwd: '/work/second',
+          primary: false,
+          trusted: true,
+          displayName: 'Second',
+        },
+      ],
+      listGoalsImpl: async (workspaceId) => {
+        if (workspaceId === undefined) {
+          return { goals: primaryGoals, droppedCount: 0 };
+        }
+        throw new Error('bridge down');
+      },
+    });
+    click(findButton('Authorize and resume'));
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    primaryGoals = [];
+    click(findButton('Refresh'));
+    await flush();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'The goal changed. Review it and try again.',
+      }),
+      'The goal changed. Review it and try again.',
+    );
   });
 
   it('keeps a confirmation open when the polling refresh rejects', async () => {
