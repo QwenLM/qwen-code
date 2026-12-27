@@ -517,6 +517,7 @@ class HostedGateTestSupportTest {
         Files.writeString(directory.resolve("extra.log"), "harness-log");
 
         List<String> seenRequests = new CopyOnWriteArrayList<>();
+        List<String> seenQueries = new CopyOnWriteArrayList<>();
         AtomicBoolean ignoreCursor = new AtomicBoolean();
         AtomicReference<Throwable> serverFailure = new AtomicReference<>();
         HttpServer server = HttpServer.create(
@@ -536,6 +537,7 @@ class HostedGateTestSupportTest {
                     assertThat(uri).isIn(
                             "/v1/agents/sessions/sess-1/events?stream=true",
                             "/v1/agents/sessions/sess-1/events?stream=true&after=0");
+                    seenQueries.add(exchange.getRequestURI().getRawQuery());
                     String header = exchange.getRequestHeaders()
                             .getFirst("Last-Event-ID");
                     if (header != null) {
@@ -613,6 +615,12 @@ class HostedGateTestSupportTest {
                     .isInstanceOf(AssertionError.class)
                     .hasMessageContaining("no gap, no duplicate");
             assertThat(serverFailure.get()).isNull();
+            if ("public".equals(surface)) {
+                assertThat(seenQueries)
+                        .as("only the resume sends the conflicting after=0")
+                        .containsExactly("stream=true",
+                                "stream=true&after=0", "stream=true");
+            }
         } finally {
             driver.stop(evidenceDir, List.of("extra.log"), null, null, null);
             server.stop(0);
