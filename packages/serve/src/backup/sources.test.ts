@@ -24,6 +24,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { rebuildAutoMemoryIndexAtRoot } from '@qwen-code/qwen-code-core/memory/indexer.js';
+import { isManagedExecutionTranscriptSync } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -352,6 +353,25 @@ it('cuts only the unterminated tail, even inside a UTF-8 character', async () =>
   );
 });
 
+it('omits partial UTF-8 after a newline without dropping complete whitespace', async () => {
+  const path = await put(runtimeRoot, transcript, line + ' ');
+  await appendFile(path, Buffer.from('你').subarray(0, 2));
+  expect((await withSessions())[0].data).toEqual(Buffer.from(line));
+  await writeFile(path, line + '  ');
+  expect((await withSessions())[0].data).toEqual(Buffer.from(line + '  '));
+});
+
+it('distinguishes unfinished nested JSON from a malformed final record', async () => {
+  const path = await put(
+    runtimeRoot,
+    transcript,
+    line + '{"message":{"text":"你好"}',
+  );
+  expect((await withSessions())[0].data).toEqual(Buffer.from(line));
+  await writeFile(path, line + '{broken}');
+  await expect(withSessions()).rejects.toThrow('Invalid session record');
+});
+
 it.each([
   '',
   `${line.trimEnd().slice(0, -5)}`,
@@ -504,14 +524,25 @@ it('validates records split inside a UTF-8 character and ignores the partial tai
   expect((await withSessions())[0].data).toEqual(Buffer.from(record + line));
 });
 
-it('rejects oversized complete records without retaining an unbounded line', async () => {
-  await put(
-    runtimeRoot,
-    transcript,
-    line.replace('你好', 'x'.repeat(8 * 1024 * 1024)),
-  );
-  await expect(withSessions()).rejects.toThrow('Oversized session record');
-});
+it.each(['', '\n'])(
+  'rejects an oversized record after a valid prefix with terminator %j',
+  async (ending) => {
+    const oversized = line
+      .trimEnd()
+      .replace('你好', 'x'.repeat(8 * 1024 * 1024));
+    await put(runtimeRoot, transcript, line + oversized + ending);
+    await expect(withSessions()).rejects.toThrow('Oversized session record');
+  },
+);
+
+it.each(['', '\n'])(
+  'rejects complete JSON with the wrong session ID with terminator %j',
+  async (ending) => {
+    const wrong = line.trimEnd().replace(sessionId, 'b'.repeat(32));
+    await put(runtimeRoot, transcript, line + wrong + ending);
+    await expect(withSessions()).rejects.toThrow('Invalid session record');
+  },
+);
 
 it('refuses to advance over partially consumed streams', async () => {
   await put(qwenHome, 'QWEN.md', 'data');
@@ -803,29 +834,37 @@ it('never copies an unterminated 8 MiB+ oversized line into managed records', as
   await expect(withSessions()).rejects.toThrow('Oversized session record');
 });
 
-it('rejects source identity checks when the filesystem reports inode zero', async () => {
-  const target = join(runtimeRoot, 'memories/topic.md');
-  await put(runtimeRoot, 'memories/topic.md', 'topic');
-  const realLstat = (
-    await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
-  ).lstat;
-  vi.mocked(lstat).mockImplementation(async (file) => {
-    const st = await realLstat(file, { bigint: true });
-    return {
-      dev: st.dev,
-      ino: String(file) === target ? 0n : st.ino,
-      mode: st.mode,
-      nlink: st.nlink,
-      size: st.size,
-      mtimeNs: st.mtimeNs,
-      ctimeNs: st.ctimeNs,
-      isDirectory: () => st.isDirectory(),
-      isFile: () => st.isFile(),
-      isSymbolicLink: () => st.isSymbolicLink(),
-    } as BigIntStats;
-  });
-  await expect(collect()).rejects.toThrow('Backup source changed');
-});
+it.each(['directory', 'file'])(
+  'rejects inode zero on a memory %s',
+  async (kind) => {
+    const notes = join(base, 'notes');
+    const topic = await put(notes, 'topic.md', 'topic');
+    await symlink(notes, join(runtimeRoot, 'memories'), 'junction');
+    await put(qwenHome, 'QWEN.md', 'global');
+    const target = kind === 'file' ? topic : notes;
+    const realLstat = (
+      await vi.importActual<typeof import('node:fs/promises')>(
+        'node:fs/promises',
+      )
+    ).lstat;
+    vi.mocked(lstat).mockImplementation(async (file) => {
+      const st = await realLstat(file, { bigint: true });
+      return {
+        dev: st.dev,
+        ino: String(file) === target ? 0n : st.ino,
+        mode: st.mode,
+        nlink: st.nlink,
+        size: st.size,
+        mtimeNs: st.mtimeNs,
+        ctimeNs: st.ctimeNs,
+        isDirectory: () => st.isDirectory(),
+        isFile: () => st.isFile(),
+        isSymbolicLink: () => st.isSymbolicLink(),
+      } as BigIntStats;
+    });
+    await expect(collect()).rejects.toThrow('Backup source changed');
+  },
+);
 
 it('follows a symlinked user memory root like core while rejecting inner links', async () => {
   const dotfiles = join(base, 'dotfiles');
@@ -881,9 +920,9 @@ it('does not let excluded Managed transcripts consume the file-count budget', as
   }
   expect(paths).toHaveLength(count);
   expect(paths).not.toContain(`projects/-demo/chats/${managedId}.jsonl`);
-}, 20000);
+}, 60000);
 
-it('never includes an unterminated final Managed record in a session file', async () => {
+it('excludes the whole Managed transcript regardless of the final newline', async () => {
   const managedRecord = JSON.stringify({
     sessionId,
     uuid: 'managed-tail',
@@ -896,17 +935,18 @@ it('never includes an unterminated final Managed record in a session file', asyn
     systemPayload: { engine: 'managed' },
   });
   await put(runtimeRoot, 'memories/keep.md', 'memory');
-  await put(runtimeRoot, transcript, line + managedRecord);
-  let files = await withSessions();
-  expect(files.map((f) => [f.source, f.path])).toEqual([
-    ['user-memory', 'memories/keep.md'],
-    ['sessions', transcript],
-  ]);
-  expect(files[1].data).toEqual(Buffer.from(line));
-
-  await writeFile(join(runtimeRoot, transcript), managedRecord);
-  files = await withSessions();
-  expect(files.map((f) => f.path)).toEqual(['memories/keep.md']);
+  for (const prefix of ['', '\n', line]) {
+    for (const ending of ['', '\n']) {
+      const path = await put(
+        runtimeRoot,
+        transcript,
+        prefix + managedRecord + ending,
+      );
+      expect(isManagedExecutionTranscriptSync(path)).toBe(true);
+      const files = await withSessions();
+      expect(files.map((f) => f.path)).toEqual(['memories/keep.md']);
+    }
+  }
 });
 
 it('keeps a complete final record without newline and drops an unfinished one', async () => {

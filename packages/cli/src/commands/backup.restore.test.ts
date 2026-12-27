@@ -9,7 +9,7 @@ import { mkdirSync, statSync, type BigIntStats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { restoreBackup } from './backup-restore.js';
 
 vi.mock('node:child_process', async (original) => {
@@ -213,35 +213,55 @@ it.runIf(process.platform === 'linux')(
   },
 );
 
-it.each(['ENOENT', 'EACCES', 'ENOEXEC'])(
-  'falls back to exclusive-non-atomic when python3 cannot run (%s)',
-  async (code) => {
+it.skipIf(process.platform === 'linux')(
+  'uses exclusive copying without starting a helper on non-Linux systems',
+  async () => {
     const warning = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-    vi.mocked(spawnSync).mockReturnValue(
-      spawnResult(null, Object.assign(new Error(`spawn ${code}`), { code })),
-    );
     expect(await restoreBackup(target, files)).toBe('exclusive-non-atomic');
+    expect(spawnSync).not.toHaveBeenCalled();
     expect(warning).toHaveBeenCalledWith(expect.stringContaining('Non-atomic'));
     for (const file of files) {
-      expect(await fs.readFile(path.join(target, file.path), 'utf8')).toBe(
-        file.data.toString(),
+      expect(await fs.readFile(path.join(target, file.path))).toEqual(
+        file.data,
       );
     }
-    expect(await fs.readdir(root)).toEqual(['new']);
   },
 );
 
-it('refuses fallback after an ambiguous child exit or signal', async () => {
-  for (const result of [
-    spawnResult(1),
-    spawnResult(null, undefined, 'SIGKILL'),
-  ]) {
-    vi.mocked(spawnSync).mockReturnValueOnce(result);
-    await expect(restoreBackup(target, files)).rejects.toThrow(
-      'Exclusive publication failed',
-    );
-    expect(await fs.readdir(root)).toEqual([]);
-  }
+describe.runIf(process.platform === 'linux')('Linux publication helper', () => {
+  it.each(['ENOENT', 'EACCES', 'ENOEXEC'])(
+    'falls back to exclusive-non-atomic when python3 cannot run (%s)',
+    async (code) => {
+      const warning = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      vi.mocked(spawnSync).mockReturnValue(
+        spawnResult(null, Object.assign(new Error(`spawn ${code}`), { code })),
+      );
+      expect(await restoreBackup(target, files)).toBe('exclusive-non-atomic');
+      expect(spawnSync).toHaveBeenCalledOnce();
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining('Non-atomic'),
+      );
+      for (const file of files) {
+        expect(await fs.readFile(path.join(target, file.path), 'utf8')).toBe(
+          file.data.toString(),
+        );
+      }
+      expect(await fs.readdir(root)).toEqual(['new']);
+    },
+  );
+
+  it('refuses fallback after an ambiguous child exit or signal', async () => {
+    for (const result of [
+      spawnResult(1),
+      spawnResult(null, undefined, 'SIGKILL'),
+    ]) {
+      vi.mocked(spawnSync).mockReturnValueOnce(result);
+      await expect(restoreBackup(target, files)).rejects.toThrow(
+        'Exclusive publication failed',
+      );
+      expect(await fs.readdir(root)).toEqual([]);
+    }
+  });
 });
 
 it('refuses restore on volumes that report inode zero', async () => {

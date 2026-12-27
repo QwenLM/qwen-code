@@ -14,10 +14,9 @@ import {
   realpath,
 } from 'node:fs/promises';
 import { isAbsolute, join, parse, resolve } from 'node:path';
-import { isManagedFirstRecord } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
 import { hasVerifiableInode } from '@qwen-code/qwen-code-core/utils/file-identity.js';
 import type { BackupStreamFile } from './engine.js';
-import { isSessionBackupPath, sessionValidator } from './session-snapshot.js';
+import { isSessionBackupPath, scanSession } from './session-snapshot.js';
 
 export { isSessionBackupPath };
 
@@ -161,89 +160,21 @@ async function* scan(
       let stable = opened;
       const first = session ? createHash('sha256') : undefined;
       if (first) {
-        size = 0;
-        let offset = 0;
-        let parts: Buffer[] = [];
-        let pendingLength = 0;
-        let discarding = false;
-        let managed = false;
-        for await (const chunk of readChunks(file, length)) {
-          first.update(chunk);
-          const newline = chunk.lastIndexOf(10);
-          if (newline >= 0) size = offset + newline + 1;
-          offset += chunk.length;
-          for (let start = 0; start < chunk.length; ) {
-            const end = chunk.indexOf(10, start);
-            if (discarding) {
-              if (end < 0) break;
-              discarding = false;
-              parts = [];
-              pendingLength = 0;
-              start = end + 1;
-              continue;
-            }
-            const part = chunk.subarray(start, end < 0 ? chunk.length : end);
-            parts.push(part);
-            pendingLength += part.length;
-            if (end < 0) {
-              if (pendingLength > 8 * 1024 * 1024) {
-                discarding = true;
-                parts = [];
-                pendingLength = 0;
-              }
-              break;
-            }
-            const line =
-              parts.length === 1
-                ? parts[0]
-                : Buffer.concat(parts, pendingLength);
-            parts = [];
-            pendingLength = 0;
-            try {
-              if (isManagedFirstRecord(JSON.parse(line.toString('utf8'))))
-                managed = true;
-            } catch {
-              // Complete invalid records are rejected by the second pass.
-            }
-            if (managed) break;
-            start = end + 1;
-          }
-          if (managed) break;
-        }
-        if (managed) return;
-        if (!discarding && pendingLength > 0) {
-          try {
-            const tailLine =
-              parts.length === 1
-                ? parts[0]
-                : Buffer.concat(parts, pendingLength);
-            sessionValidator(path)(
-              Buffer.concat([tailLine, Buffer.from('\n')]),
-            );
-            if (isManagedFirstRecord(JSON.parse(tailLine.toString('utf8')))) {
-              if (!size) return;
-            } else {
-              size = length;
-            }
-          } catch {
-            // An unfinished final record without a newline is omitted.
-          }
-        }
+        const prefix = await scanSession(path, readChunks(file, length), first);
+        if (prefix === undefined) return;
+        size = prefix;
         stable = await file.stat(statOptions);
         checkIdentity(opened, stable);
-        if (!size) throw new Error('No complete session records');
         reserve();
       }
       let complete = false;
       async function* chunks() {
         const verify = session ? createHash('sha256') : undefined;
-        const validate = session ? sessionValidator(path) : undefined;
         let left = size;
         for await (const chunk of readChunks(file, length)) {
           verify?.update(chunk);
           if (!left) continue;
           const data = chunk.subarray(0, left);
-          validate?.(data);
           left -= data.length;
           yield data;
         }
@@ -289,7 +220,8 @@ async function* scan(
       physical = await realpath(directory);
       stat = await optionalStat(physical);
     }
-    if (!stat?.isDirectory() || !hasVerifiableInode(stat.ino)) return;
+    if (!stat?.isDirectory()) return;
+    if (!hasVerifiableInode(stat.ino)) throw new Error('Backup source changed');
     directories.set(physical, stat);
     sources.push({ root, physical, path, kind });
   }

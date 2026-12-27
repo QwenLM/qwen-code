@@ -9,7 +9,10 @@ import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Argv, CommandModule } from 'yargs';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
+import {
+  getMemoryBaseDir,
+  USER_AUTO_MEMORY_DIRNAME,
+} from '@qwen-code/qwen-code-core/memory/paths.js';
 import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
 import {
@@ -175,7 +178,12 @@ async function run(options: Options) {
     if (!path.isAbsolute(target)) throw new Error();
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const sources = await sourceRoots();
-    const protectedRoots = Object.values(sources);
+    // Both destination checks resolve each root. The collector follows this
+    // link even when its target is outside the configured memory base.
+    const protectedRoots = [
+      ...Object.values(sources),
+      path.join(sources.memoryRoot, USER_AUTO_MEMORY_DIRNAME),
+    ];
     const excluded = [...protectedRoots, target];
     if (action === 'restore') {
       step = 'validate restore destination';

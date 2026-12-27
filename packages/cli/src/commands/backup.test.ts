@@ -247,6 +247,31 @@ it('refuses existing, linked and protected destinations and a wrong recovery key
   await expect(fs.stat(to)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('keeps restored data, repositories and keys outside linked user memory', async () => {
+  const memories = path.join(runtime, 'memories');
+  const notes = path.join(root, 'notes');
+  await fs.rename(memories, notes);
+  await fs.symlink(notes, memories, 'junction');
+  await run('init', '--to', target);
+  const { snapshotId, fileCount } = await run('create', '--to', target);
+  expect(fileCount).toBe(2);
+  const recovered = path.join(notes, 'recovered');
+  await expect(
+    run('restore', snapshotId, '--from', target, '--to', recovered),
+  ).rejects.toThrow('validate restore destination');
+  expect(await fs.readdir(notes)).toEqual(['topic.md']);
+
+  const nestedRepo = path.join(notes, 'repo');
+  await fs.mkdir(nestedRepo);
+  await expect(run('init', '--to', nestedRepo)).rejects.toThrow(
+    'overlaps protected root',
+  );
+  expect(await fs.readdir(nestedRepo)).toEqual([]);
+  key = path.join(notes, 'key');
+  await fs.writeFile(key, randomBytes(32), { mode: 0o600 });
+  await expect(run('list', '--from', target)).rejects.toThrow('read private');
+});
+
 it('uses the global runtime setting and verifies all objects before creating output', async () => {
   vi.stubEnv('QWEN_RUNTIME_DIR', undefined);
   await fs.writeFile(
