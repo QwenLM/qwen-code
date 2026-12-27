@@ -97,6 +97,13 @@ function isPathWithin(target: string, boundaryReal: string): boolean {
   return target === boundaryReal || target.startsWith(boundaryReal + path.sep);
 }
 
+function configIsRegularOrAbsent(dir: string, name: string): boolean {
+  return (
+    fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.isFile() ??
+    true
+  );
+}
+
 const GIT_METADATA_MAX_BYTES = 8 * 1024;
 
 function readBoundedMetadataFile(filePath: string): string | undefined {
@@ -196,13 +203,10 @@ function isDotGitWithin(gitRootReal: string, boundaryReal: string): boolean {
       return false;
     }
   }
-  const isConfigFile = (dir: string, name: string) =>
-    fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.isFile() ??
-    true;
-  if (!isConfigFile(gitDirReal, 'config.worktree')) return false;
+  if (!configIsRegularOrAbsent(gitDirReal, 'config.worktree')) return false;
   const commonDirFile = path.join(gitDirReal, 'commondir');
   if (!fs.lstatSync(commonDirFile, { throwIfNoEntry: false })) {
-    return isConfigFile(gitDirReal, 'config');
+    return configIsRegularOrAbsent(gitDirReal, 'config');
   }
   const commonContent = readBoundedMetadataFile(commonDirFile);
   if (commonContent === undefined) {
@@ -215,7 +219,7 @@ function isDotGitWithin(gitRootReal: string, boundaryReal: string): boolean {
   const commonDirReal = fs.realpathSync(path.resolve(gitDirReal, commonRel));
   return (
     isPathWithin(commonDirReal, boundaryReal) &&
-    isConfigFile(commonDirReal, 'config')
+    configIsRegularOrAbsent(commonDirReal, 'config')
   );
 }
 
