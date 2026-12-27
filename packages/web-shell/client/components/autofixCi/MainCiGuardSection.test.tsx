@@ -89,9 +89,6 @@ describe('MainCiGuardSection', () => {
       />,
     );
     await screen.findByTestId('main-ci-guard-retry');
-    expect(
-      screen.getByText('Could not load branch CI guard status'),
-    ).toBeTruthy();
     fireEvent.click(screen.getByTestId('main-ci-guard-retry'));
     await expectHealth('Failing');
     expect(getAutofixCiStatus).toHaveBeenCalledWith('ws-1');

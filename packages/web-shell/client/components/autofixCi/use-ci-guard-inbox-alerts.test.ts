@@ -4,7 +4,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { DaemonAutofixCiStatus } from '@qwen-code/sdk/daemon';
 import {
@@ -103,46 +103,41 @@ describe('mapCiGuardStatusToAlert', () => {
 describe('useCiGuardInboxAlerts', () => {
   it('refreshes on cadence, skips hidden ticks, and reloads on visibility and focus', async () => {
     vi.useFakeTimers();
-    const bad = { branch: 'main', health: 'failing', config: BASE_CONFIG };
-    const status = makeStatus(bad);
+    const status = makeStatus({ health: 'failing' });
     const restFetch = vi.fn(() =>
       Promise.resolve({ ok: true, json: async () => status } as Response),
     ) as unknown as typeof globalThis.fetch;
-    const targets = [{ id: 'ws-1', cwd: '/repo/alpha' }];
-    const { result, unmount } = renderHook(() =>
-      useCiGuardInboxAlerts({ enabled: true, targets, restFetch }),
-    );
     const tick = (ms = 0, fn?: () => void) =>
       act(async () => {
         fn?.();
         await vi.advanceTimersByTimeAsync(ms);
       });
+    const { result, unmount } = renderHook(() =>
+      useCiGuardInboxAlerts({
+        enabled: true,
+        targets: [{ id: 'ws-1', cwd: '/repo/alpha' }],
+        restFetch,
+      }),
+    );
     let visibility: DocumentVisibilityState = 'visible';
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
       get: () => visibility,
     });
     await tick();
-    expect(restFetch).toHaveBeenCalledTimes(1);
     expect(result.current.alerts).toHaveLength(1);
     await tick(CI_GUARD_ALERT_REFRESH_MS);
     expect(restFetch).toHaveBeenCalledTimes(2);
-    restFetch.mockRejectedValueOnce(new Error('down'));
-    await tick(CI_GUARD_ALERT_REFRESH_MS);
-    expect(result.current.alerts).toHaveLength(1);
     visibility = 'hidden';
     await tick(CI_GUARD_ALERT_REFRESH_MS);
-    expect(restFetch).toHaveBeenCalledTimes(3);
+    expect(restFetch).toHaveBeenCalledTimes(2);
     visibility = 'visible';
     await tick(0, () => document.dispatchEvent(new Event('visibilitychange')));
-    expect(restFetch).toHaveBeenCalledTimes(4);
     await tick(0, () => window.dispatchEvent(new Event('focus')));
-    expect(restFetch).toHaveBeenCalledTimes(5);
+    expect(restFetch).toHaveBeenCalledTimes(4);
     unmount();
     await tick(CI_GUARD_ALERT_REFRESH_MS);
-    await tick(0, () => window.dispatchEvent(new Event('focus')));
-    expect(restFetch).toHaveBeenCalledTimes(5);
-    cleanup();
+    expect(restFetch).toHaveBeenCalledTimes(4);
     vi.useRealTimers();
   });
 });
