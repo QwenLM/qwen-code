@@ -380,7 +380,7 @@ import {
   buildComposerCompressionStripProps,
   hasComposerSubmissionAttachments,
 } from './components/composer/composer-compression-strip-policy';
-import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
+import { useSessionRecovery } from './components/SessionRecoveryBanner';
 import { withModelRetry } from './components/TurnModelSwitch';
 import { buildRecoveryModels } from './components/recoveryModels';
 import { SessionLimitBanner } from './components/SessionLimitBanner';
@@ -723,6 +723,11 @@ import { DeleteSessionDialog } from './components/dialogs/DeleteSessionDialog';
 import { ReleaseSessionDialog } from './components/dialogs/ReleaseSessionDialog';
 import { AddWorkspaceDialog } from './components/dialogs/AddWorkspaceDialog';
 import { WorkspaceExecutionSelect } from './components/workspaces/WorkspaceExecutionSelect';
+import { PersonalWorkerCatalogContext } from './components/managed/compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  AppPersonalWorkerBindDialog,
+  useAppPersonalWorkerBridge,
+} from './components/managed/compute-nodes/AppPersonalWorkerBridge';
 import { WorkspaceAddStatusDialog } from './components/dialogs/WorkspaceAddStatusDialog';
 import { StandaloneContext } from './config/standalone';
 import { PromptLinkFeature } from './components/PromptLinkFeature';
@@ -785,6 +790,7 @@ import {
   mobileDrawerKeepsEscape,
 } from './components/sidebar/sidebar-drawer-overlays';
 import {
+  daemonWorkspacePresentation,
   isAgentCollaborationEnabledForWorkspace,
   workspaceLabel,
   disambiguateWorkspaceLabels,
@@ -861,6 +867,7 @@ import {
   type getTranslator,
   isRtlLanguage,
   languageDirection,
+  browserLanguage,
   languageSettingToWebShellLanguage,
   languageLabel,
   normalizeLanguage,
@@ -3061,9 +3068,8 @@ function areSessionIdsEqual(
 function getInitialLanguage(): WebShellLanguage {
   if (typeof window === 'undefined') return 'en';
   const params = new URLSearchParams(window.location.search);
-  return normalizeLanguage(
-    params.get('language') ?? params.get('lang') ?? navigator.language,
-  );
+  const explicit = params.get('language') ?? params.get('lang');
+  return explicit ? normalizeLanguage(explicit) : browserLanguage();
 }
 
 function cockpitViewRequested(): boolean {
@@ -4317,6 +4323,16 @@ export function App({
   }, []);
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
+  const personalWorkerBridge = useAppPersonalWorkerBridge({
+    managedAgentProvider,
+    managedProviderKey,
+    workspaceBaseUrl: workspace.baseUrl,
+    workspaceToken: workspace.token,
+    workspaceClient: workspace.client,
+    managedWorkspaces: managedWorkspaceCatalog?.workspaces,
+    selectedLanguage,
+    managedModeLabel: t('managed.managedMode'),
+  });
   const imageProxyConfig = useMergedImageProxyConfig(
     workspace.baseUrl,
     workspace.token,
@@ -4581,49 +4597,47 @@ export function App({
       workspaces.some((entry) => entry.kind === 'live' && entry.cwd === cwd),
     [workspaces],
   );
-  const composerWorkspacesRef = useRef<
-    | Array<{
-        id: string;
-        cwd: string;
-        label: string;
-        primary: boolean;
-        trusted: boolean;
-        hostOrigin?: string;
-      }>
-    | undefined
-  >(undefined);
-  const nextComposerWorkspaces = !lockedWorkspaceCwd
-    ? [
-        ...ordinaryWorkspaces.map((entry) => ({
-          id: entry.id,
-          cwd: entry.cwd,
-          label: managedAgentProvider
-            ? `${workspaceLabel(entry)} · ${t('managed.localMode')}`
-            : workspaceLabel(entry),
-          primary: entry.primary,
-          trusted: entry.trusted,
-          hostOrigin: focusedHostOrigin,
-        })),
-        // Fan-out hosts offer their own live workspaces in the same picker
-        // (#13727); composite ids keep a cwd that exists on two hosts one
-        // selectable option each — selection routes through the hosted
-        // callback with the option's hostOrigin.
-        ...fanoutOrigins.flatMap((origin) =>
-          (workspacesByOrigin.get(origin) ?? [])
-            .filter((entry) => entry.kind !== 'live')
-            .map((entry) => ({
-              id: `${origin}${entry.id}`,
-              cwd: entry.cwd,
-              label: managedAgentProvider
-                ? `${workspaceLabel(entry)} · ${t('managed.localMode')}`
-                : workspaceLabel(entry),
-              primary: entry.primary,
-              trusted: entry.trusted,
-              hostOrigin: origin,
-            })),
-        ),
-      ]
+  const composerWorkspacesRef = useRef<WorkspaceSelectorOption[] | undefined>(
+    undefined,
+  );
+  const localModeLabel = managedAgentProvider
+    ? t('managed.localMode')
     : undefined;
+  const nextComposerWorkspaces: WorkspaceSelectorOption[] | undefined =
+    !lockedWorkspaceCwd
+      ? [
+          ...ordinaryWorkspaces.map((entry) => ({
+            id: entry.id,
+            cwd: entry.cwd,
+            ...daemonWorkspacePresentation(
+              entry,
+              localModeLabel,
+              focusedHostOrigin === window.location.origin
+                ? personalWorkerBridge.localExecutionBadge
+                : undefined,
+            ),
+            primary: entry.primary,
+            trusted: entry.trusted,
+            hostOrigin: focusedHostOrigin,
+          })),
+          // Fan-out hosts offer their own live workspaces in the same picker
+          // (#13727); composite ids keep a cwd that exists on two hosts one
+          // selectable option each — selection routes through the hosted
+          // callback with the option's hostOrigin.
+          ...fanoutOrigins.flatMap((origin) =>
+            (workspacesByOrigin.get(origin) ?? [])
+              .filter((entry) => entry.kind !== 'live')
+              .map((entry) => ({
+                id: `${origin}${entry.id}`,
+                cwd: entry.cwd,
+                ...daemonWorkspacePresentation(entry, localModeLabel),
+                primary: entry.primary,
+                trusted: entry.trusted,
+                hostOrigin: origin,
+              })),
+          ),
+        ]
+      : undefined;
   const currentComposerWorkspaces = composerWorkspacesRef.current;
   if (
     currentComposerWorkspaces?.length !== nextComposerWorkspaces?.length ||
@@ -4636,7 +4650,9 @@ export function App({
         current.label !== next.label ||
         current.primary !== next.primary ||
         current.trusted !== next.trusted ||
-        current.hostOrigin !== next.hostOrigin
+        current.hostOrigin !== next.hostOrigin ||
+        current.tooltip !== next.tooltip ||
+        current.executionBadge !== next.executionBadge
       );
     })
   ) {
@@ -15696,6 +15712,7 @@ export function App({
     hooksDialogWorkspaceCwd !== undefined ||
     (modelManagementPolicy.allowAdd && showAuthDialog) ||
     showAddWorkspaceDialog ||
+    personalWorkerBridge.bindDialogOpen ||
     managedWorkspaceCreationOpen ||
     scratchOutcomeUnknown !== 'clear' ||
     externalInteractionBlockCount > 0;
@@ -26598,7 +26615,28 @@ export function App({
     useWorkspaceSkillSnapshot,
     workspaceContextActive,
   ]);
+  const languageAction = useMemo(
+    () =>
+      !sessionWriteBlocked &&
+      settingsAvailable &&
+      languageSetting &&
+      (providedLanguage === undefined || onLanguageChange) &&
+      isSettingVisible(LANGUAGE_SETTING_KEY, settingsPresentation)
+        ? { label: t('language.set'), change: handleSettingsLanguageChange }
+        : undefined,
+    [
+      sessionWriteBlocked,
+      settingsAvailable,
+      languageSetting,
+      providedLanguage,
+      onLanguageChange,
+      settingsPresentation,
+      t,
+      handleSettingsLanguageChange,
+    ],
+  );
   const appCommandPalette = useAppCommandPalette({
+    languageAction,
     workspaceSettings: targetedWorkspaceSettings,
     settingsAvailable,
     settingsPresentation,
@@ -27091,6 +27129,16 @@ export function App({
     recoveryLock,
     () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
   );
+  const sessionRecovery = useSessionRecovery({
+    t,
+    recoveryModels,
+    recoveryLock,
+    blocked:
+      isDisabled ||
+      isStartingNewSessionSuggestion ||
+      interactionBlocked ||
+      sessionHasActivePrompt,
+  });
   const {
     activeSession: activeHeaderPrSession,
     headerSession: headerPrSession,
@@ -27367,13 +27415,10 @@ export function App({
     managedAgentProvider &&
     managedWorkspaceCatalog &&
     managedWorkspaceCatalog.providerKey === managedProviderKey &&
-    managedWorkspaceCatalog.workspaces.map((item) => ({
-      key: item.workspaceId,
-      disabled: !item.canCreateSession,
-      searchText: `${item.displayName} ${t('managed.managedMode')}`,
-      onSelect: () => handleSelectManagedWorkspace(item.workspaceId),
-      label: `${item.displayName} · ${t('managed.managedMode')}`,
-    }));
+    personalWorkerBridge.buildManagedMenuItems(
+      managedWorkspaceCatalog.workspaces,
+      handleSelectManagedWorkspace,
+    );
   const composerWorkspaceSelector = composerWorkspaceSelectorProps({
     enabled: composerWorkspaceSelectEnabled,
     workspaceActionVisible: visibleComposerToolbarActions.includes('workspace'),
@@ -28805,6 +28850,9 @@ export function App({
       {/* prettier-ignore */}
       <BrandProvider value={resolvedBrand}>
       <I18nProvider language={selectedLanguage}>
+        <PersonalWorkerCatalogContext.Provider
+          value={personalWorkerBridge.catalog}
+        >
         <McpAppMessagesContext.Provider value={mcpAppMessages.context}>
         <McpAppModelContextContext.Provider value={mcpAppModelContext}>
         <McpAppHostContext.Provider value={workspace.baseUrl}>
@@ -29315,8 +29363,17 @@ export function App({
                 displayNameEnabled={
                   workspaceAddLocationIsConnected && workspaceDisplayNameSupported
                 }
+                remoteWorkerTarget={personalWorkerBridge.getAddWorkspaceRemoteWorkerTarget(
+                  closeAddWorkspaceDialog,
+                )}
               />
             ))}
+          <AppPersonalWorkerBindDialog
+            bridge={personalWorkerBridge}
+            showAddWorkspaceDialog={showAddWorkspaceDialog}
+            onSelectManagedWorkspace={handleSelectManagedWorkspace}
+            lockedWorkspaceCwd={Boolean(lockedWorkspaceCwd)}
+          />
           {scratchOutcomeUnknown !== 'clear' && (
             <DialogShell
               title={t('sidebar.scratchOutcomeUnknownTitle')}
@@ -31826,16 +31883,7 @@ export function App({
                             onStopAll={stopAllSessionAgents}
                           />
                         )}
-                        <SessionRecoveryBanner
-                          recoveryModels={recoveryModels}
-                          recoveryLock={recoveryLock}
-                          blocked={
-                            isDisabled ||
-                            isStartingNewSessionSuggestion ||
-                            interactionBlocked ||
-                            sessionHasActivePrompt
-                          }
-                        />
+                        {sessionRecovery?.banner}
                         {sessionLimitReached && workspaceContextActive && (
                           <SessionLimitBanner
                             onRelease={() => setShowReleaseDialog(true)}
@@ -31864,6 +31912,7 @@ export function App({
                             ? slashPolicy.resolveSlashCommand
                             : undefined,
                           addMenuScopeKey: composerMenuScopeKey,
+                          continueAction: sessionRecovery?.continueAction,
                           continuationDraft,
                           liveVoicePortalContainer:
                             collapsedComposerVoice.liveVoicePortalContainer,
@@ -32520,6 +32569,7 @@ export function App({
         </McpAppHostContext.Provider>
         </McpAppModelContextContext.Provider>
         </McpAppMessagesContext.Provider>
+        </PersonalWorkerCatalogContext.Provider>
       </I18nProvider>
       </BrandProvider>
     </ThemeProvider>

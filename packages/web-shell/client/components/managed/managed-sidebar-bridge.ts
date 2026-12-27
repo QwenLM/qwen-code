@@ -20,6 +20,15 @@ import type {
   ManagedSessionSearchMatch,
   ManagedSessionSearchResult,
 } from './managed-agent-provider';
+import {
+  hasWorkerWorkspaceContext,
+  usePersonalWorkerCatalog,
+} from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  formatPersonalWorkerBadgeText,
+  formatPersonalWorkerTooltip,
+} from './compute-nodes/personal-worker-workspace-meta';
+import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 
 export const MANAGED_WORKSPACE_FILTER_PREFIX = 'managed:';
 export const MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS = 300;
@@ -79,6 +88,9 @@ export interface ManagedSidebarWorkspaceOption {
   readonly workspaceId: string;
   readonly label: string;
   readonly count?: number;
+  readonly executionLabel?: string;
+  readonly remoteWorker?: boolean;
+  readonly title?: string;
 }
 
 export interface ManagedSidebarSearchCandidate {
@@ -86,6 +98,7 @@ export interface ManagedSidebarSearchCandidate {
   readonly title: string;
   readonly workspaceId?: string;
   readonly workspaceLabel?: string;
+  readonly workspaceSearchText?: string;
   readonly updatedAt?: number;
   readonly snippet?: string;
   readonly matchStart?: number;
@@ -375,6 +388,7 @@ export function matchesManagedSearchQuery(
     title: string;
     workspaceId?: string;
     workspaceLabel?: string;
+    workspaceSearchText?: string;
     snippet?: string;
   },
   query: string,
@@ -383,7 +397,7 @@ export function matchesManagedSearchQuery(
   if (!normalized) return true;
   if (
     foldManagedSearchCase(
-      `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`,
+      `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''} ${candidate.workspaceSearchText ?? ''}`,
     ).includes(normalized)
   ) {
     return true;
@@ -556,6 +570,34 @@ export function useManagedSidebarBridge({
     () => buildManagedWorkspaceLabelMap(knownWorkspaces),
     [knownWorkspaces],
   );
+  const personalWorkerCatalog = usePersonalWorkerCatalog();
+  const workspaceSearchLabels = useMemo(() => {
+    if (!personalWorkerCatalog.workspaces.length) return workspaceLabelMap;
+    const labels = new Map(workspaceLabelMap);
+    const nodes = new Map(
+      personalWorkerCatalog.nodes.map((node) => [
+        node.nodeId,
+        node.displayName,
+      ]),
+    );
+    for (const {
+      workspaceId,
+      displayName,
+      nodeId,
+      canonicalRoot,
+    } of personalWorkerCatalog.workspaces) {
+      const name = workspaceLabelMap.get(workspaceId) ?? displayName;
+      labels.set(
+        workspaceId,
+        `${name} · ${nodes.get(nodeId)?.trim() || nodeId} · ${canonicalRoot}`,
+      );
+    }
+    return labels;
+  }, [
+    workspaceLabelMap,
+    personalWorkerCatalog.nodes,
+    personalWorkerCatalog.workspaces,
+  ]);
   const handleKnownWorkspacesChange = useCallback(
     (next: ManagedAgentWorkspace[]) => {
       setKnownWorkspaces(next);
@@ -568,7 +610,7 @@ export function useManagedSidebarBridge({
     const localMatches = filterManagedNavigationSessionsForQuery(
       unfilteredSessions,
       listTitleQuery,
-      workspaceLabelMap,
+      workspaceSearchLabels,
     );
     const merged = new Map<string, ManagedAgentSessionSummary>();
     for (const s of sessions) merged.set(s.sessionId, s);
@@ -581,7 +623,7 @@ export function useManagedSidebarBridge({
     navigationSummaries,
     sessions,
     unfilteredSessions,
-    workspaceLabelMap,
+    workspaceSearchLabels,
   ]);
   const callbackRef = useRef(onSidebarSnapshotChange);
   callbackRef.current = onSidebarSnapshotChange;
@@ -602,14 +644,41 @@ export function useManagedSidebarBridge({
     },
     [],
   );
-  const workspaces = useMemo(
-    () =>
-      knownWorkspaces.map((ws) => ({
+  const workerCopy = useWorkerWorkspaceMessages();
+  const workspaces = useMemo(() => {
+    const hasWorkerContext = hasWorkerWorkspaceContext(
+      personalWorkerCatalog,
+      knownWorkspaces,
+    );
+    return knownWorkspaces.map((ws): ManagedSidebarWorkspaceOption => {
+      const label = ws.displayName || ws.workspaceId;
+      const workerMeta = personalWorkerCatalog.getWorkspaceMeta(ws.workspaceId);
+      if (workerMeta) {
+        return {
+          workspaceId: ws.workspaceId,
+          label,
+          remoteWorker: true,
+          executionLabel: formatPersonalWorkerBadgeText(workerMeta, workerCopy),
+          title: formatPersonalWorkerTooltip(
+            label,
+            workerMeta,
+            workerCopy,
+            ws.defaultCwdRelative,
+          ),
+        };
+      }
+      return {
         workspaceId: ws.workspaceId,
-        label: ws.displayName || ws.workspaceId,
-      })),
-    [knownWorkspaces],
-  );
+        label,
+        ...(hasWorkerContext
+          ? {
+              executionLabel: workerCopy.localBadge,
+              title: workerCopy.tooltipLocal(label),
+            }
+          : {}),
+      };
+    });
+  }, [knownWorkspaces, personalWorkerCatalog, workerCopy]);
   const searchCandidates = useMemo(() => {
     const map = new Map<string, ManagedAgentSessionSummary>();
     for (const s of unfilteredSessions) map.set(s.sessionId, s);
@@ -641,6 +710,9 @@ export function useManagedSidebarBridge({
           workspaceLabel: wsId
             ? (workspaceLabelMap.get(wsId) ?? wsId)
             : undefined,
+          workspaceSearchText: wsId
+            ? workspaceSearchLabels.get(wsId)
+            : undefined,
           updatedAt: s.updatedAt,
           ...contentSnippet,
           onSelect: () => selectRef.current(s.sessionId, wsId),
@@ -653,6 +725,7 @@ export function useManagedSidebarBridge({
     searchMatches,
     unfilteredSessions,
     workspaceLabelMap,
+    workspaceSearchLabels,
   ]);
   const hasCallback = onSidebarSnapshotChange !== undefined;
   useEffect(() => {
@@ -689,6 +762,7 @@ export function useManagedSidebarBridge({
   return {
     navigationSessions,
     workspaceLabelMap,
+    workspaceSearchLabels,
     handleKnownWorkspacesChange,
     managedWorkspaceFilterId,
   };

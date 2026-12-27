@@ -20,8 +20,6 @@ import type {
   RefObject,
   DragEvent as ReactDragEvent,
   ChangeEvent as ReactChangeEvent,
-  MouseEvent as ReactMouseEvent,
-  PointerEvent as ReactPointerEvent,
 } from 'react';
 import { Tooltip as TooltipPrimitive } from 'radix-ui';
 import { useOptionalComposerWorkspace } from '../hooks/useComposerWorkspace.js';
@@ -189,6 +187,7 @@ import {
   ComposerVoiceControls,
   useComposerVoiceBridge,
 } from './composer/ComposerVoiceControls';
+import { useComposerButtonPress } from './composer/useComposerButtonPress';
 import { useSimpleComposerPress } from './composer/useSimpleComposerPress';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
@@ -202,6 +201,7 @@ import {
   ChevronRightIcon,
   GitBranchIcon,
   PanelBottomCloseIcon,
+  PlayIcon,
   SettingsIcon,
   Settings2Icon,
   FolderClosedIcon,
@@ -335,6 +335,7 @@ interface ChatEditorProps {
   cycleModeOnTab?: boolean;
   onToggleShortcuts?: () => void;
   onCancel?: () => void;
+  continueAction?: { label: string; pending: boolean; onClick: () => void };
   isRunning?: boolean;
   isPreparing?: boolean;
   /** First Esc armed a cancel — the send button shows an "Esc to stop" hint. */
@@ -2910,30 +2911,8 @@ export const ChatEditor = memo(
     const gitModeDraft = gitModeDraftProp ?? internalGitModeDraft;
     const setGitModeDraft = onGitModeDraftChange ?? setInternalGitModeDraft;
     const isMobile = Boolean(core.mobileComposer);
-    // Touch-down blur guard shared by the mobile Send and Stop controls. Do
-    // not dismiss the software keyboard between touch-down and click: the
-    // resulting viewport resize would move the control out from under the same
-    // tap before its click is dispatched (#12462).
-    //
-    // Gate it on the pointer that started the press, not the composer backend:
-    // the history-search panel closes on an *unprevented* window `mousedown`
-    // (useComposerCore's outside handler bails on `defaultPrevented`), so
-    // swallowing a real mouse press would leave the panel open over the
-    // just-sent draft. A finger always emits `touchstart` first — which closes
-    // the panel — before the compatibility `mousedown`, so only touch presses
-    // suppress the blur.
-    const pressWasTouchRef = useRef(false);
-    const touchDownGuard = {
-      onTouchStart: () => {
-        pressWasTouchRef.current = true;
-      },
-      onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
-        pressWasTouchRef.current = event.pointerType !== 'mouse';
-      },
-      onMouseDown: (event: ReactMouseEvent<HTMLButtonElement>) => {
-        if (pressWasTouchRef.current) event.preventDefault();
-      },
-    };
+    const { touchDownGuard, recordContinuePress, isRepeatedStopPress } =
+      useComposerButtonPress();
     const [mobileFocused, setMobileFocused] = useState(false);
     const mobileFocus = useMobileEditingFocus();
     const [expandedEditor, setExpandedEditor] = useState(false);
@@ -3298,8 +3277,11 @@ export const ChatEditor = memo(
     // must stay usable throughout (mobile/simple have no other composer exit).
     const cancelPreparing = isPreparing || core.pendingImageBatchCount > 0;
     const composerPreparing = cancelPreparing || core.submitPreparing;
-    const simpleIdle =
-      isSimple && !core.hasContent && !isRunning && !composerPreparing;
+    const idle = !core.hasContent && !isRunning && !composerPreparing;
+    const continueAction =
+      idle && !voiceActive ? props.continueAction : undefined;
+    const showPrimaryButton = !idle || voiceActive || Boolean(continueAction);
+    const simpleIdle = isSimple && idle;
     const replyQuotes = core.replyQuotes ?? [];
     const simpleEditing =
       isSimple &&
@@ -3909,6 +3891,9 @@ export const ChatEditor = memo(
             showAddMenuAction: Boolean(showAddMenuAction),
             mobileVoiceActive,
             liveVoiceSupported: voiceBridge.liveVoiceSupported,
+            liveInlineAllowed:
+              voiceBridge.liveVoiceSupported &&
+              (!showPrimaryButton || voiceBridge.liveVoiceActive),
           });
         const itemVisibility = getToolbarItemVisibilityWithHysteresis({
           availableWidth: labelBudget,
@@ -3999,6 +3984,7 @@ export const ChatEditor = memo(
       voiceActive,
       mobileVoiceActive,
       showMobileStopButton,
+      showPrimaryButton,
       voiceBridge.liveVoiceSupported,
       voiceBridge.liveVoiceActive,
       modelLabelReady,
@@ -4861,6 +4847,7 @@ export const ChatEditor = memo(
                   liveVoicePortalContainer={liveVoicePortalContainer}
                   liveVoicePortalVariant={collapsedVoice?.livePortalVariant}
                   hideInactiveLiveTrigger={
+                    showPrimaryButton ||
                     isSimple ||
                     (isMobile &&
                       Boolean(showAddMenuAction) &&
@@ -4910,6 +4897,10 @@ export const ChatEditor = memo(
               </button>
             )}
             <button
+              type="button"
+              hidden={!showPrimaryButton}
+              data-web-shell-composer-continue={continueAction ? '' : undefined}
+              aria-disabled={continueAction?.pending || undefined}
               className={
                 submitLoading || stopAffordance
                   ? `${styles.sendBtn} ${styles.sendBtnRunning}${
@@ -4918,42 +4909,59 @@ export const ChatEditor = memo(
                   : styles.sendBtn
               }
               disabled={
-                submitLoading
-                  ? true
-                  : stopAffordance
-                    ? !onCancel
-                    : core.submitBlocked || (!core.hasContent && !voiceActive)
+                continueAction
+                  ? disabled
+                  : submitLoading ||
+                    (stopAffordance
+                      ? !onCancel
+                      : core.submitBlocked ||
+                        (!core.hasContent && !voiceActive))
               }
-              data-web-shell-composer-submit
+              data-web-shell-composer-submit={continueAction ? undefined : true}
               {...touchDownGuard}
+              onKeyDown={(e) => {
+                // Key auto-repeat must not activate the Stop button that replaces Play.
+                if (e.repeat && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault();
+                }
+              }}
               onClick={(e) => {
                 e.stopPropagation();
+                if (continueAction) {
+                  if (continueAction.pending) return;
+                  recordContinuePress(e);
+                  continueAction.onClick();
+                  return;
+                }
                 if (submitLoading) {
                   return;
                 }
                 if (stopAffordance) {
-                  onCancel?.();
+                  if (!isRepeatedStopPress(e)) onCancel?.();
                   return;
                 }
                 core.submitText();
               }}
               aria-label={
-                submitLoading
+                continueAction?.label ??
+                (submitLoading
                   ? t('common.loading')
                   : stopAffordance
                     ? cancelArmed && !isMobile
                       ? t('stream.cancelArmed')
                       : t(isMobile ? 'composerMobile.stop' : 'stream.cancel')
-                    : t('editor.send')
+                    : t('editor.send'))
               }
               title={
                 isRunning && cancelArmed && !isMobile
                   ? t('stream.cancelArmed')
-                  : undefined
+                  : continueAction?.label
               }
             >
-              {submitLoading ? (
+              {submitLoading || continueAction?.pending ? (
                 <LoadingIcon />
+              ) : continueAction ? (
+                <PlayIcon size={16} fill="currentColor" aria-hidden="true" />
               ) : stopAffordance ? (
                 cancelArmed && !isMobile ? (
                   <span className={styles.escLabel} aria-hidden="true">
