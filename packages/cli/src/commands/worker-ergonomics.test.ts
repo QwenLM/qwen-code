@@ -54,6 +54,7 @@ vi.mock('../worker/personal-worker-service.js', async (importOriginal) => {
     restartPersonalWorkerService: serviceMocks.restartPersonalWorkerService,
     readPersonalWorkerServiceLogs: serviceMocks.readPersonalWorkerServiceLogs,
     getInstalledWorkerConfigPath: serviceMocks.getInstalledWorkerConfigPath,
+    getServiceConfigForDisconnect: serviceMocks.getInstalledWorkerConfigPath,
   };
 });
 
@@ -583,7 +584,19 @@ describe('worker service subcommands and connect --install-service', () => {
     await fs.mkdir(root);
     const configPath = await seedConfig(base, [root]);
 
-    serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(configPath);
+    serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(null);
+    await expect(
+      runWorkerCli(['disconnect', '--config', configPath]),
+    ).rejects.toThrow(/Cannot identify.*qwen worker service uninstall/);
+    expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
+
+    serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(undefined);
+    const lock = lockfile.lock;
+    vi.spyOn(lockfile, 'lock').mockImplementationOnce(async (...args) => {
+      const release = await lock(...args);
+      serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(configPath);
+      return release;
+    });
     await expect(
       runWorkerCli(['disconnect', '--config', configPath]),
     ).rejects.toThrow(/qwen worker service uninstall/);

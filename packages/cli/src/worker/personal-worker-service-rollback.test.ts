@@ -11,12 +11,12 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const spawnMocks = vi.hoisted(() => ({
-  spawnSync: vi.fn(),
+  execFile: vi.fn(),
   spawn: vi.fn(),
 }));
 
 vi.mock('node:child_process', () => ({
-  spawnSync: spawnMocks.spawnSync,
+  execFile: spawnMocks.execFile,
   spawn: spawnMocks.spawn,
 }));
 
@@ -61,25 +61,16 @@ async function makeHomeAndConfig(prefix: string) {
 }
 
 describe('personal worker service rollback and log buffer', () => {
-  it('passes a 32 MiB maxBuffer to default spawnSync for journalctl non-follow logs', async () => {
+  it('passes a 32 MiB maxBuffer to execFile for journalctl non-follow logs', async () => {
     const largeOutput = `${'worker log line\n'.repeat(140_000)}`;
     expect(largeOutput.length).toBeGreaterThan(2 * 1024 * 1024);
-    spawnMocks.spawnSync.mockImplementation(
+    spawnMocks.execFile.mockImplementation(
       (
         _cmd: string,
         _args: readonly string[],
-        opts?: { maxBuffer?: number },
-      ) =>
-        opts?.maxBuffer !== undefined && opts.maxBuffer >= largeOutput.length
-          ? { status: 0, stdout: largeOutput, stderr: '' }
-          : {
-              status: null,
-              stdout: '',
-              stderr: '',
-              error: Object.assign(new Error('spawnSync ENOBUFS'), {
-                code: 'ENOBUFS',
-              }),
-            },
+        _opts: unknown,
+        done: (error: null, stdout: string, stderr: string) => void,
+      ) => done(null, largeOutput, ''),
     );
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'pw-log-buf-'));
     tempDirs.push(home);
@@ -88,10 +79,11 @@ describe('personal worker service rollback and log buffer', () => {
       env: { platform: 'linux', homedir: home, env: {} },
     });
     expect(res.output.length).toBeGreaterThan(2 * 1024 * 1024);
-    expect(spawnMocks.spawnSync).toHaveBeenCalledWith(
+    expect(spawnMocks.execFile).toHaveBeenCalledWith(
       'journalctl',
       ['--user', '-u', SYSTEMD_UNIT_NAME, '-n', '10000', '--no-pager'],
       expect.objectContaining({ maxBuffer: 32 * 1024 * 1024 }),
+      expect.any(Function),
     );
   });
 

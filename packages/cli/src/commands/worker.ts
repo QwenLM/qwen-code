@@ -36,6 +36,7 @@ import {
   getPersonalWorkerServiceTarget,
   installPersonalWorkerService,
   getInstalledWorkerConfigPath,
+  getServiceConfigForDisconnect,
   readPersonalWorkerServiceLogs,
   resolveWorkerProgramArguments,
   restartPersonalWorkerService,
@@ -526,13 +527,21 @@ export const workerCommand: CommandModule = {
           }),
         async (argv) => {
           const configPath = resolvePersonalWorkerConfigPath(argv.config);
-          const serviceConfig = await getInstalledWorkerConfigPath();
-          if (serviceConfig === configPath) {
-            throw new Error(
-              `The installed personal worker service uses ${configPath} and would keep restarting without it. Run "qwen worker service uninstall" before "qwen worker disconnect".`,
-            );
-          }
-          const deleted = await deletePersonalWorkerConfig(configPath);
+          const deleted = await deletePersonalWorkerConfig(
+            configPath,
+            async () => {
+              const serviceConfig = await getServiceConfigForDisconnect();
+              if (serviceConfig === null || serviceConfig === configPath) {
+                const reason =
+                  serviceConfig === null
+                    ? 'Cannot identify the config used by the installed personal worker service.'
+                    : `The installed personal worker service uses ${configPath} and would keep restarting without it.`;
+                throw new Error(
+                  `${reason} Run "qwen worker service uninstall" before "qwen worker disconnect".`,
+                );
+              }
+            },
+          );
           process.stdout.write(
             deleted
               ? `Removed personal worker config at ${configPath}.\n`
@@ -717,7 +726,8 @@ export const workerCommand: CommandModule = {
                     configPath: argv.config,
                     signal: sig.signal,
                   });
-                  writeServiceInstallSummary(installed);
+                  if (!sig.signal.aborted)
+                    writeServiceInstallSummary(installed);
                 } catch (error) {
                   if (!sig.signal.aborted) throw error;
                   process.stderr.write(
@@ -833,7 +843,7 @@ function writeServiceInstallSummary(
   );
   if (installed.running === false) {
     process.stderr.write(
-      'Warning: the service manager accepted the job, but the worker is not running. Check "qwen worker service status" and "qwen worker service logs" — it may have exited immediately.\n',
+      'Warning: the service manager accepted the job, but the worker is not running yet. Check "qwen worker service status" and "qwen worker service logs" — it may still be starting or may have exited.\n',
     );
   }
   process.stdout.write('  Check startup: qwen worker service status\n');
