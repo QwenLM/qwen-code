@@ -555,7 +555,7 @@ export function buildLoopbackReverseTunnelCommand(
   return {
     host: bindHost,
     port,
-    command: `ssh -N -R ${bindHost}:${port}:${bindHost}:${port} <user>@<remote-host>`,
+    command: `ssh -N -o ExitOnForwardFailure=yes -R "${bindHost}:${port}:${bindHost}:${port}" user@remote-host`,
   };
 }
 

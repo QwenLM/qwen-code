@@ -319,17 +319,16 @@ export const WorkerPairingDialog = React.forwardRef<
         gatewayOrigin ||
         client.baseUrl ||
         '';
-      if (
-        !issued.enrollmentToken.trim() ||
-        hasEnrollControlChars(issued.enrollmentToken)
-      ) {
-        throw new Error('Worker gateway returned an invalid enrollment token.');
+      try {
+        buildWorkerEnrollCommand(
+          issued.enrollmentToken,
+          targetOrigin,
+          root.trim(),
+        );
+      } catch {
+        setEnrollError(copy.invalidEnrollmentToken);
+        return;
       }
-      buildWorkerEnrollCommand(
-        issued.enrollmentToken,
-        targetOrigin,
-        root.trim(),
-      );
       setEnrollment(issued);
       setNowMs(Date.now());
     } catch (error) {

@@ -24,7 +24,7 @@ import {
   SYSTEMD_UNIT_NAME,
   getPersonalWorkerServiceTarget,
   installPersonalWorkerService,
-  isPersonalWorkerServiceInstalled,
+  getInstalledWorkerConfigPath,
   readPersonalWorkerServiceLogs,
   uninstallPersonalWorkerService,
   type PersonalWorkerServiceEnv,
@@ -115,6 +115,8 @@ describe('personal worker service rollback and log buffer', () => {
         env: {
           ...env,
           runCommand: (_cmd, args) => {
+            if (args[0] === 'bootout')
+              return { status: 0, stdout: '', stderr: '' };
             if (args[0] === 'bootstrap') {
               bootstrapCalls += 1;
               return bootstrapCalls === 1
@@ -138,14 +140,137 @@ describe('personal worker service rollback and log buffer', () => {
         configPath,
         env: {
           ...env,
-          runCommand: (_cmd, args) =>
-            args[0] === 'bootstrap'
+          runCommand: (_cmd, args) => {
+            if (args[0] === 'bootout')
+              return { status: 0, stdout: '', stderr: '' };
+            return args[0] === 'bootstrap'
               ? { status: 1, stdout: '', stderr: 'still broken' }
-              : { status: 113, stdout: '', stderr: 'Could not find service' },
+              : { status: 113, stdout: '', stderr: 'Could not find service' };
+          },
         },
       }),
     ).rejects.toThrow(/restoring previous launchd service also failed/);
     expect(LAUNCHD_LABEL).toBe('com.qwen.personal-worker');
+  });
+
+  it('restarts the old launch agent if the new plist cannot be written', async () => {
+    const { home, configPath } = await makeHomeAndConfig('pw-plist-write-');
+    const calls: string[] = [];
+    const env: PersonalWorkerServiceEnv = {
+      platform: 'darwin',
+      homedir: home,
+      uid: 501,
+      env: {},
+      sleep: async () => {},
+      runCommand: (_cmd, args) => {
+        calls.push(args[0]);
+        if (args[0] === 'print') {
+          return calls.length === 2
+            ? { status: 1, stdout: '', stderr: 'transient' }
+            : { status: 113, stdout: '', stderr: 'Could not find service' };
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      },
+    };
+    const { servicePath } = getPersonalWorkerServiceTarget(env);
+    await fs.mkdir(path.dirname(servicePath), { recursive: true });
+    await fs.writeFile(servicePath, 'previous');
+    const spy = vi
+      .spyOn(fs, 'rename')
+      .mockRejectedValueOnce(new Error('write failed'));
+    try {
+      await expect(
+        installPersonalWorkerService({ configPath, env }),
+      ).rejects.toThrow('write failed');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(calls).toEqual(['bootout', 'print', 'print', 'bootstrap']);
+    expect(await fs.readFile(servicePath, 'utf8')).toBe('previous');
+  });
+
+  it('restores the loaded agent if cancelled during bootout', async () => {
+    const { home, configPath } = await makeHomeAndConfig('pw-cancel-install-');
+    const controller = new AbortController();
+    const calls: string[] = [];
+    const env: PersonalWorkerServiceEnv = {
+      platform: 'darwin',
+      uid: 501,
+      homedir: home,
+      env: {},
+      runCommand: (_cmd, args) => {
+        calls.push(args[0]);
+        if (args[0] === 'bootout') controller.abort();
+        return {
+          status: args[0] === 'print' ? 113 : 0,
+          stdout: '',
+          stderr: '',
+        };
+      },
+    };
+    const { servicePath } = getPersonalWorkerServiceTarget(env);
+    await fs.mkdir(path.dirname(servicePath), { recursive: true });
+    await fs.writeFile(servicePath, 'previous');
+    await expect(
+      installPersonalWorkerService({
+        configPath,
+        env,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(calls).toEqual(['bootout', 'print', 'bootstrap']);
+    expect(await fs.readFile(servicePath, 'utf8')).toBe('previous');
+  });
+
+  it('removes the new unit and reports both errors if disable fails during rollback', async () => {
+    const { home, configPath } = await makeHomeAndConfig('pw-disable-failure-');
+    const env: PersonalWorkerServiceEnv = {
+      platform: 'linux',
+      homedir: home,
+      env: {},
+      runCommand: (_cmd, args) => {
+        const failed = ['restart', 'disable'].includes(args[1]);
+        return {
+          status: failed ? 1 : 0,
+          stdout: '',
+          stderr: failed ? `${args[1]} error` : '',
+        };
+      },
+    };
+    await expect(
+      installPersonalWorkerService({ configPath, env }),
+    ).rejects.toThrow(/restart error.*disable error/);
+    await expect(
+      fs.stat(getPersonalWorkerServiceTarget(env).servicePath),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not restart a running unit if daemon-reload fails', async () => {
+    const { home, configPath } = await makeHomeAndConfig('pw-systemd-reload-');
+    const calls: string[] = [];
+    const env: PersonalWorkerServiceEnv = {
+      platform: 'linux',
+      homedir: home,
+      env: {},
+      runCommand: (_cmd, args) => {
+        calls.push(args[1]);
+        return calls.length === 2
+          ? { status: 1, stdout: '', stderr: 'reload failed' }
+          : {
+              status: 0,
+              stdout: 'ActiveState=active\nUnitFileState=enabled\n',
+              stderr: '',
+            };
+      },
+    };
+    const { servicePath } = getPersonalWorkerServiceTarget(env);
+    await fs.mkdir(path.dirname(servicePath), { recursive: true });
+    await fs.writeFile(servicePath, 'previous');
+    await expect(
+      installPersonalWorkerService({ configPath, env }),
+    ).rejects.toThrow('reload failed');
+    expect(calls).toEqual(['show', 'daemon-reload', 'daemon-reload']);
+    expect(await fs.readFile(servicePath, 'utf8')).toBe('previous');
   });
 
   it('restores previous systemd unit and restarts it when reinstall fails', async () => {
@@ -168,6 +293,13 @@ describe('personal worker service rollback and log buffer', () => {
           ...env,
           runCommand: (_cmd, args) => {
             calls.push([...args]);
+            if (args[1] === 'show') {
+              return {
+                status: 0,
+                stdout: 'ActiveState=active\nUnitFileState=enabled\n',
+                stderr: '',
+              };
+            }
             if (args[1] === 'restart') {
               restartCalls += 1;
               return restartCalls === 1
@@ -309,7 +441,7 @@ describe('personal worker service rollback and log buffer', () => {
     });
     expect(res.removed).toBe(true);
     expect(printCalls).toBe(3);
-    expect(isPersonalWorkerServiceInstalled(env)).toBe(false);
+    expect(await getInstalledWorkerConfigPath(env)).toBeUndefined();
 
     await fs.writeFile(target.servicePath, '<plist/>', 'utf8');
     await expect(
@@ -323,6 +455,6 @@ describe('personal worker service rollback and log buffer', () => {
         },
       }),
     ).rejects.toThrow(/Timed out waiting for launchd to unload/);
-    expect(isPersonalWorkerServiceInstalled(env)).toBe(true);
+    expect(await getInstalledWorkerConfigPath(env)).not.toBeUndefined();
   });
 });

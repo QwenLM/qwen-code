@@ -118,13 +118,15 @@ describe('WorkerPairingDialog loopback SSH tunnel guidance & --token-stdin', () 
     expect(
       portalRoot.querySelector('[data-testid="loopback-tunnel-command"]')
         ?.textContent,
-    ).toBe('ssh -N -R 127.0.0.1:8780:127.0.0.1:8780 <user>@<remote-host>');
+    ).toBe(
+      'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:8780:127.0.0.1:8780" user@remote-host',
+    );
 
     await act(async () => {
       findButtonByText(portalRoot, 'Copy SSH command')!.click();
     });
     expect(writeClipboardMock).toHaveBeenCalledWith(
-      'ssh -N -R 127.0.0.1:8780:127.0.0.1:8780 <user>@<remote-host>',
+      'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:8780:127.0.0.1:8780" user@remote-host',
     );
 
     // Editing server to a non-loopback HTTPS URL hides the tunnel callout.
@@ -145,7 +147,9 @@ describe('WorkerPairingDialog loopback SSH tunnel guidance & --token-stdin', () 
     expect(
       portalRoot.querySelector('[data-testid="loopback-tunnel-command"]')
         ?.textContent,
-    ).toBe('ssh -N -R [::1]:8780:[::1]:8780 <user>@<remote-host>');
+    ).toBe(
+      'ssh -N -o ExitOnForwardFailure=yes -R "[::1]:8780:[::1]:8780" user@remote-host',
+    );
 
     // Generate enrollment command and verify Step 2 keeps tunnel guidance and uses --token-stdin.
     const rootInput = portalRoot.querySelector<HTMLInputElement>(
@@ -169,7 +173,9 @@ describe('WorkerPairingDialog loopback SSH tunnel guidance & --token-stdin', () 
     expect(
       portalRoot.querySelector('[data-testid="loopback-tunnel-command"]')
         ?.textContent,
-    ).toBe('ssh -N -R 127.0.0.1:8780:127.0.0.1:8780 <user>@<remote-host>');
+    ).toBe(
+      'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:8780:127.0.0.1:8780" user@remote-host',
+    );
   });
 
   it('resolves managed-local Worker Gateway port 8780 over daemon port 4170 in Step 1, Step 2, and Device Code tab', async () => {
@@ -210,7 +216,9 @@ describe('WorkerPairingDialog loopback SSH tunnel guidance & --token-stdin', () 
       expect(
         portalRoot.querySelector('[data-testid="loopback-tunnel-command"]')
           ?.textContent,
-      ).toBe('ssh -N -R 127.0.0.1:8780:127.0.0.1:8780 <user>@<remote-host>');
+      ).toBe(
+        'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:8780:127.0.0.1:8780" user@remote-host',
+      );
     });
 
     // Device code tab also shows Worker Gateway port 8780 (not 4170).
@@ -226,7 +234,9 @@ describe('WorkerPairingDialog loopback SSH tunnel guidance & --token-stdin', () 
     expect(
       portalRoot.querySelector('[data-testid="loopback-tunnel-command"]')
         ?.textContent,
-    ).toBe('ssh -N -R 127.0.0.1:8780:127.0.0.1:8780 <user>@<remote-host>');
+    ).toBe(
+      'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:8780:127.0.0.1:8780" user@remote-host',
+    );
 
     // Switch back to Enrollment token tab and verify Step 2 uses 8780.
     const enrollTab = Array.from(
@@ -256,7 +266,9 @@ describe('WorkerPairingDialog loopback SSH tunnel guidance & --token-stdin', () 
     expect(
       portalRoot.querySelector('[data-testid="loopback-tunnel-command"]')
         ?.textContent,
-    ).toBe('ssh -N -R 127.0.0.1:8780:127.0.0.1:8780 <user>@<remote-host>');
+    ).toBe(
+      'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:8780:127.0.0.1:8780" user@remote-host',
+    );
   });
 
   it.each([
@@ -276,13 +288,13 @@ describe('WorkerPairingDialog loopback SSH tunnel guidance & --token-stdin', () 
       label: 'Windows smart quote',
       token: 'tok_\u2019_bad',
       rootPath: 'C:\\Projects\\ok',
-      expectedError: /unsupported shell characters/,
+      expectedError: /invalid enrollment token/,
     },
     {
       label: 'Windows cmd.exe metacharacter',
       token: 'tok&calc',
       rootPath: 'C:\\Projects\\ok',
-      expectedError: /unsupported shell characters/,
+      expectedError: /invalid enrollment token/,
     },
   ])(
     'rejects gateway enrollment token with $label without crashing render',
@@ -330,6 +342,35 @@ describe('WorkerPairingDialog loopback SSH tunnel guidance & --token-stdin', () 
     },
   );
 
+  it('localizes invalid enrollment responses in Chinese', async () => {
+    const client = createWorkerGatewayClient({
+      fetch: async () => jsonResponse({ enrollmentToken: 'bad\n' }),
+    });
+    await renderWithShell(
+      <WorkerPairingDialog
+        open
+        onOpenChange={() => {}}
+        client={client}
+        gatewayOrigin="https://gw.example.com"
+      />,
+      'zh-CN',
+    );
+    await act(async () => {
+      setInputValue(
+        portalRoot.querySelector<HTMLInputElement>('#worker-enrollment-root')!,
+        '/srv/app',
+      );
+    });
+    await act(async () => {
+      portalRoot
+        .querySelector<HTMLButtonElement>('button[type="submit"]')!
+        .click();
+    });
+    expect(portalRoot.querySelector('[role="alert"]')?.textContent).toContain(
+      '注册令牌无效',
+    );
+  });
+
   it('renders localized Chinese loopback tunnel guidance in narrow layout and device-code tab', async () => {
     const client = createWorkerGatewayClient({
       fetch: vi.fn(async () => jsonResponse({})),
@@ -350,13 +391,14 @@ describe('WorkerPairingDialog loopback SSH tunnel guidance & --token-stdin', () 
     )!;
     expect(guidance.textContent).toContain('需要连接远端机器？');
     expect(guidance.textContent).toContain('端口 8780');
+    expect(guidance.textContent).toContain('将 user@remote-host 替换');
     expect(findButtonByText(guidance, '复制 SSH 命令')).toBeDefined();
 
     const cmdEl = portalRoot.querySelector(
       '[data-testid="loopback-tunnel-command"]',
     )!;
     expect(cmdEl.textContent).toBe(
-      'ssh -N -R 127.0.0.1:8780:127.0.0.1:8780 <user>@<remote-host>',
+      'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:8780:127.0.0.1:8780" user@remote-host',
     );
     expect(cmdEl.className).toContain('break-all');
     expect(cmdEl.className).toContain('overflow-x-auto');
@@ -374,6 +416,8 @@ describe('WorkerPairingDialog loopback SSH tunnel guidance & --token-stdin', () 
     expect(
       portalRoot.querySelector('[data-testid="loopback-tunnel-command"]')
         ?.textContent,
-    ).toBe('ssh -N -R 127.0.0.1:8780:127.0.0.1:8780 <user>@<remote-host>');
+    ).toBe(
+      'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:8780:127.0.0.1:8780" user@remote-host',
+    );
   });
 });

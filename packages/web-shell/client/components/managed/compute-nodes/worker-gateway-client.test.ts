@@ -596,34 +596,40 @@ describe('worker-gateway-client', () => {
     expect(buildLoopbackReverseTunnelCommand('http://127.0.0.1:8780')).toEqual({
       host: '127.0.0.1',
       port: 8780,
-      command: 'ssh -N -R 127.0.0.1:8780:127.0.0.1:8780 <user>@<remote-host>',
+      command:
+        'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:8780:127.0.0.1:8780" user@remote-host',
     });
     expect(buildLoopbackReverseTunnelCommand('http://localhost:4170/')).toEqual(
       {
         host: '127.0.0.1',
         port: 4170,
-        command: 'ssh -N -R 127.0.0.1:4170:127.0.0.1:4170 <user>@<remote-host>',
+        command:
+          'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:4170:127.0.0.1:4170" user@remote-host',
       },
     );
     expect(buildLoopbackReverseTunnelCommand('http://127.0.0.2:9000')).toEqual({
       host: '127.0.0.2',
       port: 9000,
-      command: 'ssh -N -R 127.0.0.2:9000:127.0.0.2:9000 <user>@<remote-host>',
+      command:
+        'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.2:9000:127.0.0.2:9000" user@remote-host',
     });
     expect(buildLoopbackReverseTunnelCommand('http://[::1]:8780')).toEqual({
       host: '[::1]',
       port: 8780,
-      command: 'ssh -N -R [::1]:8780:[::1]:8780 <user>@<remote-host>',
+      command:
+        'ssh -N -o ExitOnForwardFailure=yes -R "[::1]:8780:[::1]:8780" user@remote-host',
     });
     expect(buildLoopbackReverseTunnelCommand('https://127.0.0.1')).toEqual({
       host: '127.0.0.1',
       port: 443,
-      command: 'ssh -N -R 127.0.0.1:443:127.0.0.1:443 <user>@<remote-host>',
+      command:
+        'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:443:127.0.0.1:443" user@remote-host',
     });
     expect(buildLoopbackReverseTunnelCommand('http://localhost')).toEqual({
       host: '127.0.0.1',
       port: 80,
-      command: 'ssh -N -R 127.0.0.1:80:127.0.0.1:80 <user>@<remote-host>',
+      command:
+        'ssh -N -o ExitOnForwardFailure=yes -R "127.0.0.1:80:127.0.0.1:80" user@remote-host',
     });
     for (const nonLoopback of [
       '',

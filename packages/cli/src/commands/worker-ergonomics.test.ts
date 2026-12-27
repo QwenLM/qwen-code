@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import lockfile from 'proper-lockfile';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import {
@@ -34,7 +35,8 @@ const serviceMocks = vi.hoisted(() => ({
   getPersonalWorkerServiceStatus: vi.fn(),
   restartPersonalWorkerService: vi.fn(),
   readPersonalWorkerServiceLogs: vi.fn(),
-  isPersonalWorkerServiceInstalled: vi.fn(() => false),
+  getInstalledWorkerConfigPath:
+    vi.fn<() => Promise<string | null | undefined>>(),
 }));
 
 vi.mock('../worker/personal-worker-service.js', async (importOriginal) => {
@@ -51,12 +53,11 @@ vi.mock('../worker/personal-worker-service.js', async (importOriginal) => {
     getPersonalWorkerServiceStatus: serviceMocks.getPersonalWorkerServiceStatus,
     restartPersonalWorkerService: serviceMocks.restartPersonalWorkerService,
     readPersonalWorkerServiceLogs: serviceMocks.readPersonalWorkerServiceLogs,
-    isPersonalWorkerServiceInstalled:
-      serviceMocks.isPersonalWorkerServiceInstalled,
+    getInstalledWorkerConfigPath: serviceMocks.getInstalledWorkerConfigPath,
   };
 });
 
-import { workerCommand } from './worker.js';
+import { connectPersonalWorker, workerCommand } from './worker.js';
 
 const tempDirs: string[] = [];
 
@@ -78,7 +79,7 @@ afterEach(async () => {
     'worker',
     'start',
   ]);
-  serviceMocks.isPersonalWorkerServiceInstalled.mockReturnValue(false);
+  serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(undefined);
   for (const dir of tempDirs.splice(0)) {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
@@ -158,13 +159,15 @@ describe('worker roots subcommands', () => {
     });
 
     // Add rootB when no background service is installed -> foreground restart hint.
-    serviceMocks.isPersonalWorkerServiceInstalled.mockReturnValue(false);
+    serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(undefined);
     const addOut = await runWorkerCli([
       'roots',
       'add',
       rootB,
+      '--restart',
       `--config=${configPath}`,
     ]);
+    expect(serviceMocks.restartPersonalWorkerService).not.toHaveBeenCalled();
     expect(addOut).toContain(`+ ${rootB}`);
     expect(addOut).toContain('qwen worker start');
     expect(addOut).not.toContain('qpw_secret_never_printed');
@@ -174,7 +177,7 @@ describe('worker roots subcommands', () => {
     ]);
 
     // Remove rootA with installed service -> service restart hint.
-    serviceMocks.isPersonalWorkerServiceInstalled.mockReturnValue(true);
+    serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(configPath);
     const removeOut = await runWorkerCli([
       'roots',
       'remove',
@@ -193,6 +196,96 @@ describe('worker roots subcommands', () => {
     ).rejects.toThrow(/Refusing to remove the last allowed root/);
   });
 
+  it('does not restart a worker using a different config', async () => {
+    const base = await makeTempDir('qwen-worker-mismatch-');
+    const configPath = await seedConfig(base, ['/existing']);
+    const repo = path.join(base, 'repo');
+    await fs.mkdir(repo);
+    serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue('/other.json');
+    const out = await runWorkerCli([
+      'roots',
+      'add',
+      repo,
+      '--restart',
+      '--config',
+      configPath,
+    ]);
+    expect(out).toContain('/other.json');
+    expect(serviceMocks.restartPersonalWorkerService).not.toHaveBeenCalled();
+  });
+
+  it('does not commit pairing if cancelled while acquiring the config lock', async () => {
+    const base = await makeTempDir('pw-cancel-');
+    const repo = path.join(base, 'repo');
+    await fs.mkdir(repo);
+    const configPath = await seedConfig(base, [repo]);
+    const original = await fs.readFile(configPath, 'utf8');
+    const controller = new AbortController();
+    const lock = lockfile.lock;
+    vi.spyOn(lockfile, 'lock').mockImplementationOnce(async (...args) => {
+      const release = await lock(...args);
+      controller.abort();
+      return release;
+    });
+    await expect(
+      connectPersonalWorker({
+        configPath,
+        serverUrl: 'https://gateway.example.com',
+        roots: [repo],
+        allowShell: false,
+        enrollmentToken: 'test-pairing',
+        signal: controller.signal,
+        fetchImpl: async () =>
+          Response.json({ nodeId: 'new', deviceToken: 'fixture-device' }),
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(await fs.readFile(configPath, 'utf8')).toBe(original);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'uses one physical config across pairing, status, roots and disconnect',
+    async () => {
+      const base = await makeTempDir('qwen-worker-link-');
+      const physical = path.join(base, 'real');
+      const repo = path.join(base, 'repo');
+      await fs.mkdir(repo);
+      await fs.mkdir(path.join(physical, 'sub'), { recursive: true });
+      await fs.symlink(path.join(physical, 'sub'), path.join(base, 'alias'));
+      const args = ['--config', `${base}/alias/../worker.json`];
+      const target = path.join(physical, 'worker.json');
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json({
+          nodeId: 'paired',
+          displayName: 'Test',
+          deviceToken: 'fixture-device',
+        }),
+      );
+      await runWorkerCli([
+        'connect',
+        '--server=https://gateway.example.com',
+        '--token=test-pairing',
+        '--root',
+        repo,
+        ...args,
+      ]);
+      expect(JSON.parse(await runWorkerCli(['status', ...args]))).toMatchObject(
+        {
+          configPath: target,
+          nodeId: 'paired',
+        },
+      );
+      expect(
+        JSON.parse(await runWorkerCli(['roots', 'list', '--json', ...args]))
+          .configPath,
+      ).toBe(target);
+      expect(await runWorkerCli(['disconnect', ...args])).toContain(target);
+      expect(await loadPersonalWorkerConfig(target)).toBeNull();
+      expect(
+        await loadPersonalWorkerConfig(path.join(base, 'worker.json')),
+      ).toBeNull();
+    },
+  );
+
   it('restarts the installed service when --restart is passed to roots add', async () => {
     const base = await makeTempDir('qwen-worker-roots-restart-');
     const rootA = path.join(base, 'repo-a');
@@ -200,6 +293,7 @@ describe('worker roots subcommands', () => {
     await fs.mkdir(rootA);
     await fs.mkdir(rootB);
     const configPath = await seedConfig(base, [rootA]);
+    serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(configPath);
     serviceMocks.restartPersonalWorkerService.mockResolvedValue({
       platform: 'darwin',
       manager: 'launchd',
@@ -239,6 +333,7 @@ describe('worker service subcommands and connect --install-service', () => {
     ]);
     expect(serviceMocks.installPersonalWorkerService).toHaveBeenCalledWith({
       configPath: '/Users/me/.qwen/personal-worker.json',
+      signal: expect.any(AbortSignal),
     });
     expect(installOut).toContain('com.qwen.personal-worker');
     expect(installOut).toContain('personal-worker.out.log');
@@ -330,8 +425,9 @@ describe('worker service subcommands and connect --install-service', () => {
     ]);
     expect(serviceMocks.installPersonalWorkerService).toHaveBeenCalledWith({
       configPath,
+      signal: expect.any(AbortSignal),
     });
-    expect(out).toContain('Installed and started personal worker service');
+    expect(out).toContain('Installed personal worker service');
     expect(out).not.toMatch(/tok_enroll_stdin|device_secret_123/);
 
     serviceMocks.installPersonalWorkerService.mockRejectedValueOnce(

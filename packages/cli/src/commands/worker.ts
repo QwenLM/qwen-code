@@ -5,7 +5,6 @@
  */
 
 import os from 'node:os';
-import path from 'node:path';
 import { addAbortSignal } from 'node:stream';
 import type { Argv, CommandModule } from 'yargs';
 import { delay } from '@qwen-code/qwen-code-core/utils/retry.js';
@@ -35,7 +34,7 @@ import {
   getPersonalWorkerServiceStatus,
   getPersonalWorkerServiceTarget,
   installPersonalWorkerService,
-  isPersonalWorkerServiceInstalled,
+  getInstalledWorkerConfigPath,
   readPersonalWorkerServiceLogs,
   resolveWorkerProgramArguments,
   restartPersonalWorkerService,
@@ -99,14 +98,14 @@ export async function connectPersonalWorker(
     options.allowInsecureHttp === true,
   );
   assertPersonalWorkerShellTransportSecure(normalizedUrl, options.allowShell);
-  const configPath = path.resolve(
+  const rawConfigPath =
     resolveExplicitConfigPath(options.configPath) ??
-      defaultPersonalWorkerConfigPath(),
-  );
+    defaultPersonalWorkerConfigPath();
+  const configPath = resolvePhysicalConfigPath(rawConfigPath);
   const rawRoots = options.roots.length > 0 ? options.roots : [process.cwd()];
   const allowedRoots = await canonicalizeAllowedRoots(rawRoots, {
     allowUnsafeRoot: options.allowUnsafeRoot === true,
-    configPath,
+    configPath: rawConfigPath,
   });
   if (allowedRoots.length === 0) {
     throw new Error(
@@ -254,7 +253,7 @@ export async function connectPersonalWorker(
     allowShell: options.allowShell,
     ...(options.allowInsecureHttp ? { allowInsecureHttp: true } : {}),
   };
-  await savePersonalWorkerConfig(config, configPath);
+  await savePersonalWorkerConfig(config, configPath, options.signal);
   onLog(
     `Paired personal worker "${config.displayName}" (${config.nodeId}). Config saved to ${configPath}.`,
   );
@@ -375,8 +374,10 @@ export const workerCommand: CommandModule = {
               try {
                 const installed = await installPersonalWorkerService({
                   configPath: explicitConfig,
+                  signal: sig.signal,
                 });
                 writeServiceInstallSummary(installed);
+                if (sig.signal.aborted) process.exitCode = sig.exitCode();
               } catch (serviceError) {
                 throw new Error(
                   `Pairing succeeded and credentials were saved to config, but installing the background service failed (${
@@ -384,7 +385,7 @@ export const workerCommand: CommandModule = {
                       ? serviceError.message
                       : String(serviceError)
                   }). Run "qwen worker service install --config ${shellQuoteConfigPath(
-                    path.resolve(
+                    resolvePhysicalConfigPath(
                       resolveExplicitConfigPath(explicitConfig) ??
                         defaultPersonalWorkerConfigPath(),
                     ),
@@ -401,6 +402,8 @@ export const workerCommand: CommandModule = {
             if (sig.signal.aborted) {
               if (!paired) {
                 process.stderr.write('Personal worker pairing cancelled.\n');
+              } else if (argv.installService && error instanceof Error) {
+                process.stderr.write(`${error.message}\n`);
               }
               process.exitCode = sig.exitCode();
               return;
@@ -435,10 +438,10 @@ export const workerCommand: CommandModule = {
               describe: 'Permit broad roots when overriding --root',
             }),
         async (argv) => {
-          const configPath = resolvePhysicalConfigPath(
+          const rawConfigPath =
             resolveExplicitConfigPath(argv.config) ??
-              defaultPersonalWorkerConfigPath(),
-          );
+            defaultPersonalWorkerConfigPath();
+          const configPath = resolvePhysicalConfigPath(rawConfigPath);
           const loaded = await loadPersonalWorkerConfig(configPath);
           if (!loaded) {
             throw new Error(
@@ -451,7 +454,7 @@ export const workerCommand: CommandModule = {
                   argv.root.map((entry) => String(entry)),
                   {
                     allowUnsafeRoot: argv.allowUnsafeRoot === true,
-                    configPath,
+                    configPath: rawConfigPath,
                   },
                 )
               : loaded.allowedRoots;
@@ -488,9 +491,10 @@ export const workerCommand: CommandModule = {
             describe: 'Path to personal worker config file',
           }),
         async (argv) => {
-          const configPath =
+          const configPath = resolvePhysicalConfigPath(
             resolveExplicitConfigPath(argv.config) ??
-            defaultPersonalWorkerConfigPath();
+              defaultPersonalWorkerConfigPath(),
+          );
           const loaded = await loadPersonalWorkerConfig(configPath);
           if (!loaded) {
             process.stdout.write(
@@ -523,10 +527,17 @@ export const workerCommand: CommandModule = {
             describe: 'Path to personal worker config file',
           }),
         async (argv) => {
-          const configPath =
+          const configPath = resolvePhysicalConfigPath(
             resolveExplicitConfigPath(argv.config) ??
-            defaultPersonalWorkerConfigPath();
+              defaultPersonalWorkerConfigPath(),
+          );
+          const serviceConfig = await getInstalledWorkerConfigPath();
           const deleted = await deletePersonalWorkerConfig(configPath);
+          if (deleted && serviceConfig === configPath) {
+            process.stderr.write(
+              'The background worker still uses this config. Run "qwen worker service uninstall" to stop it.\n',
+            );
+          }
           process.stdout.write(
             deleted
               ? `Removed personal worker config at ${configPath}.\n`
@@ -554,9 +565,10 @@ export const workerCommand: CommandModule = {
                     describe: 'Output allowed roots as JSON',
                   }),
               async (argv) => {
-                const configPath =
+                const configPath = resolvePhysicalConfigPath(
                   resolveExplicitConfigPath(argv.config) ??
-                  defaultPersonalWorkerConfigPath();
+                    defaultPersonalWorkerConfigPath(),
+                );
                 const loaded = await loadPersonalWorkerConfig(configPath);
                 if (!loaded) {
                   throw new Error(
@@ -632,7 +644,10 @@ export const workerCommand: CommandModule = {
                   `Allowed roots (${result.configPath}):\n${result.allowedRoots.map((r) => `  - ${r}`).join('\n')}\n`,
                 );
                 if (result.added.length > 0) {
-                  await notifyOrRestartAfterRootsChange(argv.restart === true);
+                  await notifyOrRestartAfterRootsChange(
+                    result.configPath,
+                    argv.restart === true,
+                  );
                 }
               },
             )
@@ -676,7 +691,10 @@ export const workerCommand: CommandModule = {
                   `Allowed roots (${result.configPath}):\n${result.allowedRoots.map((r) => `  - ${r}`).join('\n')}\n`,
                 );
                 if (result.removed.length > 0) {
-                  await notifyOrRestartAfterRootsChange(argv.restart === true);
+                  await notifyOrRestartAfterRootsChange(
+                    result.configPath,
+                    argv.restart === true,
+                  );
                 }
               },
             )
@@ -701,10 +719,22 @@ export const workerCommand: CommandModule = {
                   describe: 'Path to personal worker config file',
                 }),
               async (argv) => {
-                const installed = await installPersonalWorkerService({
-                  configPath: argv.config,
-                });
-                writeServiceInstallSummary(installed);
+                const sig = createSignalAbortController();
+                try {
+                  const installed = await installPersonalWorkerService({
+                    configPath: argv.config,
+                    signal: sig.signal,
+                  });
+                  writeServiceInstallSummary(installed);
+                } catch (error) {
+                  if (!sig.signal.aborted) throw error;
+                  process.stderr.write(
+                    `${error instanceof Error ? error.message : String(error)}\n`,
+                  );
+                } finally {
+                  if (sig.signal.aborted) process.exitCode = sig.exitCode();
+                  sig.dispose();
+                }
               },
             )
             .command(
@@ -807,8 +837,9 @@ function writeServiceInstallSummary(
   installed: InstallPersonalWorkerServiceResult,
 ): void {
   process.stdout.write(
-    `Installed and started personal worker service "${installed.serviceName}" (${installed.manager}).\n`,
+    `Installed personal worker service "${installed.serviceName}" (${installed.manager}).\n`,
   );
+  process.stdout.write('  Check startup: qwen worker service status\n');
   process.stdout.write(`  Service file: ${installed.servicePath}\n`);
   process.stdout.write(`  Config file:  ${installed.configPath}\n`);
   if (installed.platform === 'darwin') {
@@ -825,8 +856,22 @@ function writeServiceInstallSummary(
 }
 
 async function notifyOrRestartAfterRootsChange(
+  configPath: string,
   restart: boolean,
 ): Promise<void> {
+  const serviceConfig = await getInstalledWorkerConfigPath();
+  if (serviceConfig === undefined) {
+    process.stdout.write(
+      'Note: If a personal worker is currently running, restart it ("qwen worker start") to apply the updated roots.\n',
+    );
+    return;
+  }
+  if (serviceConfig !== configPath) {
+    process.stdout.write(
+      `The installed service uses ${serviceConfig ?? 'an unknown config'}. It was not restarted. Check "qwen worker service status" before applying these roots.\n`,
+    );
+    return;
+  }
   if (restart) {
     const restarted = await restartPersonalWorkerService();
     process.stdout.write(
@@ -834,15 +879,9 @@ async function notifyOrRestartAfterRootsChange(
     );
     return;
   }
-  if (isPersonalWorkerServiceInstalled()) {
-    process.stdout.write(
-      'Note: Personal worker service is installed. Run "qwen worker service restart" (or pass --restart) to apply the updated roots.\n',
-    );
-  } else {
-    process.stdout.write(
-      'Note: If a personal worker is currently running, restart it ("qwen worker start") to apply the updated roots.\n',
-    );
-  }
+  process.stdout.write(
+    'Note: Personal worker service is installed. Run "qwen worker service restart" (or pass --restart) to apply the updated roots.\n',
+  );
 }
 
 function createSignalAbortController(): {

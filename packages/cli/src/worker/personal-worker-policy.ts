@@ -5,10 +5,17 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { constants, promises as fs, realpathSync } from 'node:fs';
+import {
+  constants,
+  promises as fs,
+  lstatSync,
+  readlinkSync,
+  realpathSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
+import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 
 export interface PersonalWorkerConfig {
   version: 1;
@@ -35,7 +42,7 @@ export function defaultPersonalWorkerConfigPath(
 ): string {
   const override = env['QWEN_PERSONAL_WORKER_CONFIG']?.trim();
   if (override) {
-    return path.resolve(override);
+    return override;
   }
   return path.join(homedir, '.qwen', 'personal-worker.json');
 }
@@ -174,50 +181,56 @@ export function resolveCanonicalMaybe(targetPath: string): string {
  * lexically, so load/save/lock/containment all agree on the physical file target.
  */
 export function resolvePhysicalConfigPath(rawPath: string): string {
-  const uncollapsed = (
-    path.isAbsolute(rawPath) ? rawPath : `${process.cwd()}/${rawPath}`
-  ).replace(/\/+$/, '');
-  try {
-    return realpathSync.native(uncollapsed);
-  } catch {
-    const parts: string[] = [];
-    let cur = uncollapsed;
-    for (;;) {
-      const idx = Math.max(cur.lastIndexOf('/'), cur.lastIndexOf('\\'));
-      if (idx < 0) break;
-      const base = cur.slice(idx + 1);
-      cur = idx === 0 ? '/' : cur.slice(0, idx);
-      try {
-        const realDir = realpathSync.native(cur);
-        return path.join(realDir, ...(base ? [base] : []), ...parts.reverse());
-      } catch {
-        if (base) parts.push(base);
-        if (cur === '/') break;
+  let current = path.isAbsolute(rawPath)
+    ? rawPath
+    : `${process.cwd()}${path.sep}${rawPath}`;
+  const suffix: string[] = [];
+  let links = 0;
+  for (;;) {
+    try {
+      const resolved = path.join(
+        realpathSync.native(current),
+        ...suffix.reverse(),
+      );
+      if (!suffix.includes('..')) return resolved;
+      // Normalizing a missing/../ prefix can expose another existing link.
+      current = resolved;
+      suffix.length = 0;
+    } catch (error) {
+      const parent = path.dirname(current);
+      if (
+        (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
+        parent === current
+      ) {
+        throw error;
       }
+      // A disconnect can leave an alias pointing at a missing config file.
+      if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        if (++links > 40) throw new Error('Too many config symlinks.');
+        const link = readlinkSync(current);
+        current = path.isAbsolute(link) ? link : `${parent}${path.sep}${link}`;
+        continue;
+      }
+      suffix.push(path.basename(current));
+      current = parent;
     }
-    return path.resolve(rawPath);
   }
 }
 
 export async function writeFileAtomic(
   filePath: string,
   content: string,
-  mode = 0o600,
-  dirMode?: number,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const dir = path.dirname(filePath);
-  await fs.mkdir(
-    dir,
-    dirMode === undefined
-      ? { recursive: true }
-      : { recursive: true, mode: dirMode },
-  );
+  const mode = 0o600;
+  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tempPath = `${filePath}.tmp.${process.pid}.${randomUUID()}`;
   try {
     await fs.writeFile(tempPath, content, { encoding: 'utf8', mode });
     if (process.platform !== 'win32') {
       await fs.chmod(tempPath, mode);
     }
+    signal?.throwIfAborted();
     await fs.rename(tempPath, filePath);
   } catch (error) {
     await fs.unlink(tempPath).catch(() => {});
@@ -235,16 +248,6 @@ function getHomeCandidates(): string[] {
   }
 }
 
-function resolveQwenHomeEnvPath(raw: string): string {
-  if (raw === '~') {
-    return path.resolve(os.homedir());
-  }
-  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
-    return path.resolve(path.join(os.homedir(), raw.slice(2)));
-  }
-  return path.resolve(raw);
-}
-
 function getQwenStateDirs(): string[] {
   const qwenDirs = new Set<string>();
   for (const home of getHomeCandidates()) {
@@ -252,16 +255,9 @@ function getQwenStateDirs(): string[] {
     qwenDirs.add(qwenDir);
     qwenDirs.add(resolveCanonicalMaybe(qwenDir));
   }
-  const envQwenHome = process.env['QWEN_HOME']?.trim();
-  if (envQwenHome && !hasControlChars(envQwenHome)) {
-    try {
-      const resolved = resolveQwenHomeEnvPath(envQwenHome);
-      qwenDirs.add(resolved);
-      qwenDirs.add(resolveCanonicalMaybe(resolved));
-    } catch {
-      // Ignore when QWEN_HOME cannot be resolved.
-    }
-  }
+  const globalDir = getGlobalQwenDirLite();
+  qwenDirs.add(globalDir);
+  qwenDirs.add(resolveCanonicalMaybe(globalDir));
   return [...qwenDirs];
 }
 
@@ -313,7 +309,15 @@ export async function canonicalizeAllowedRoots(
     ? path.resolve(options.configPath)
     : undefined;
   const protectedConfigPaths = options.configPath
-    ? [resolvedConfigPath!, resolvePhysicalConfigPath(options.configPath)]
+    ? [
+        resolvedConfigPath!,
+        // The directory entry and the file it links to can have different parents.
+        path.join(
+          resolvePhysicalConfigPath(path.dirname(options.configPath)),
+          path.basename(options.configPath),
+        ),
+        resolvePhysicalConfigPath(options.configPath),
+      ]
     : [];
   const result: string[] = [];
   const seen = new Set<string>();
@@ -564,7 +568,7 @@ export async function loadPersonalWorkerConfig(
 ): Promise<PersonalWorkerConfig | null> {
   let raw: string;
   try {
-    raw = await fs.readFile(configPath, 'utf8');
+    raw = await fs.readFile(resolvePhysicalConfigPath(configPath), 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return null;
@@ -605,20 +609,39 @@ export async function loadPersonalWorkerConfig(
 export async function savePersonalWorkerConfig(
   config: PersonalWorkerConfig,
   configPath = defaultPersonalWorkerConfigPath(),
+  signal?: AbortSignal,
 ): Promise<void> {
-  await writeFileAtomic(
+  const target = resolvePhysicalConfigPath(configPath);
+  await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  await withPersonalWorkerConfigLock(target, (lockSignal) => {
+    signal?.throwIfAborted();
+    return writeWorkerConfig(
+      config,
+      target,
+      signal ? AbortSignal.any([signal, lockSignal]) : lockSignal,
+    );
+  });
+}
+
+function writeWorkerConfig(
+  config: PersonalWorkerConfig,
+  configPath: string,
+  signal: AbortSignal,
+): Promise<void> {
+  return writeFileAtomic(
     configPath,
     `${JSON.stringify(config, null, 2)}\n`,
-    0o600,
-    0o700,
+    signal,
   );
 }
 
 export async function deletePersonalWorkerConfig(
   configPath = defaultPersonalWorkerConfigPath(),
 ): Promise<boolean> {
+  const target = resolvePhysicalConfigPath(configPath);
   try {
-    await fs.unlink(configPath);
+    await fs.access(path.dirname(target));
+    await withPersonalWorkerConfigLock(target, () => fs.unlink(target));
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -668,23 +691,15 @@ export async function addPersonalWorkerRoots(
     allowUnsafeRoot?: boolean;
   },
 ): Promise<AddPersonalWorkerRootsResult> {
-  const configPath = resolvePhysicalConfigPath(
+  const rawConfigPath =
     resolveExplicitConfigPath(options?.configPath) ??
-      defaultPersonalWorkerConfigPath(),
-  );
-  return withPersonalWorkerConfigLock(configPath, async () => {
-    const loaded = await loadPersonalWorkerConfig(configPath);
-    if (!loaded) {
-      throw new Error(
-        `No personal worker configuration found at ${configPath}. Run "qwen worker connect --server <url>" first.`,
-      );
-    }
+    defaultPersonalWorkerConfigPath();
+  const configPath = resolvePhysicalConfigPath(rawConfigPath);
+  return withExistingConfig(configPath, async (loaded, signal) => {
     const canonicalInputs = await canonicalizeAllowedRoots(rawDirs, {
       allowUnsafeRoot: options?.allowUnsafeRoot === true,
       requireAbsolute: true,
-      configPath:
-        resolveExplicitConfigPath(options?.configPath) ??
-        defaultPersonalWorkerConfigPath(),
+      configPath: rawConfigPath,
     });
     if (canonicalInputs.length === 0) {
       throw new Error('At least one directory path is required.');
@@ -711,7 +726,7 @@ export async function addPersonalWorkerRoots(
         ? [...loaded.allowedRoots, ...added]
         : loaded.allowedRoots;
     if (added.length > 0) {
-      await savePersonalWorkerConfig({ ...loaded, allowedRoots }, configPath);
+      await writeWorkerConfig({ ...loaded, allowedRoots }, configPath, signal);
     }
     return {
       configPath,
@@ -732,13 +747,7 @@ export async function removePersonalWorkerRoots(
     resolveExplicitConfigPath(options?.configPath) ??
       defaultPersonalWorkerConfigPath(),
   );
-  return withPersonalWorkerConfigLock(configPath, async () => {
-    const loaded = await loadPersonalWorkerConfig(configPath);
-    if (!loaded) {
-      throw new Error(
-        `No personal worker configuration found at ${configPath}. Run "qwen worker connect --server <url>" first.`,
-      );
-    }
+  return withExistingConfig(configPath, async (loaded, signal) => {
     const parsedTargets: Array<{ display: string; keys: string[] }> = [];
     const seenTargets = new Set<string>();
     for (const raw of rawDirs) {
@@ -803,9 +812,10 @@ export async function removePersonalWorkerRoots(
     }
 
     if (removed.length > 0) {
-      await savePersonalWorkerConfig(
+      await writeWorkerConfig(
         { ...loaded, allowedRoots: remaining },
         configPath,
+        signal,
       );
     }
 
@@ -818,17 +828,43 @@ export async function removePersonalWorkerRoots(
   });
 }
 
+async function withExistingConfig<T>(
+  configPath: string,
+  fn: (config: PersonalWorkerConfig, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const missing = () =>
+    new Error(
+      `No personal worker configuration found at ${configPath}. Run "qwen worker connect --server <url>" first.`,
+    );
+  // A lock next to a missing parent would retry ENOENT until the timeout.
+  await fs
+    .access(path.dirname(configPath))
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') throw missing();
+      throw error;
+    });
+  return withPersonalWorkerConfigLock(configPath, async (signal) => {
+    const config = await loadPersonalWorkerConfig(configPath);
+    if (!config) throw missing();
+    return fn(config, signal);
+  });
+}
+
 async function withPersonalWorkerConfigLock<T>(
   configPath: string,
-  fn: () => Promise<T>,
+  fn: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
+  const controller = new AbortController();
   const release = await lockfile.lock(configPath, {
     realpath: false,
     stale: 10_000,
-    retries: { retries: 25, minTimeout: 40, maxTimeout: 200 },
+    retries: { retries: 60, minTimeout: 40, maxTimeout: 200 },
+    onCompromised: (error) => controller.abort(error),
   });
   try {
-    return await fn();
+    const result = await fn(controller.signal);
+    controller.signal.throwIfAborted();
+    return result;
   } finally {
     await release().catch(() => {});
   }

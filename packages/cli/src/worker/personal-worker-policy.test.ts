@@ -7,6 +7,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import lockfile from 'proper-lockfile';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   addPersonalWorkerRoots,
@@ -26,6 +27,7 @@ import {
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
@@ -265,6 +267,13 @@ describe('personal-worker-policy', () => {
         await expect(canonicalizeAllowedRoots([realBase])).rejects.toThrow(
           /Refusing to authorize private Qwen state directory/,
         );
+        const state = path.join(fakeHome, 'qwen', 'state');
+        await fs.mkdir(state, { recursive: true });
+        vi.stubEnv('HOME', fakeHome);
+        vi.stubEnv('QWEN_HOME', '~\\qwen\\state');
+        await expect(canonicalizeAllowedRoots([state])).rejects.toThrow(
+          /private Qwen state/,
+        );
         vi.stubEnv('QWEN_HOME', customQwenHome);
       }
 
@@ -446,7 +455,7 @@ describe('personal-worker-policy', () => {
       ).resolves.toEqual([await fs.realpath(customDir)]);
 
       const symlinkAlias = path.join(base, 'alias-to-config');
-      await fs.symlink(customDir, symlinkAlias);
+      await fs.symlink(customDir, symlinkAlias, 'junction');
       await expect(
         addPersonalWorkerRoots([symlinkAlias], { configPath }),
       ).rejects.toThrow(/containing the personal worker config file/);
@@ -480,7 +489,9 @@ describe('personal-worker-policy', () => {
         },
         realCfg,
       );
-      const linkCfg = path.join(repo, 'worker.json');
+      const alias = path.join(base, 'alias');
+      await fs.symlink(repo, alias, 'junction');
+      const linkCfg = path.join(alias, 'worker.json');
       await fs.symlink(realCfg, linkCfg);
       await expect(
         addPersonalWorkerRoots([repo], { configPath: linkCfg }),
@@ -489,6 +500,70 @@ describe('personal-worker-policy', () => {
       await fs.rm(base, { recursive: true, force: true });
     }
   });
+
+  it('reports a missing config even when its directory is absent', async () => {
+    const base = await makeTempDir('pw-absent-');
+    const configPath = path.join(base, 'absent', 'worker.json');
+    await expect(
+      addPersonalWorkerRoots([base], { configPath }),
+    ).rejects.toThrow(/Run "qwen worker connect/);
+    expect(await deletePersonalWorkerConfig(configPath)).toBe(false);
+  });
+
+  it.each(['disconnect', 'pair'])(
+    'serializes %s with a pending roots write',
+    async (action) => {
+      const base = await makeTempDir('pw-serial-');
+      const configPath = path.join(base, 'worker.json');
+      const repo = path.join(base, 'repo');
+      await fs.mkdir(repo);
+      const config: PersonalWorkerConfig = {
+        version: 1,
+        serverUrl: 'https://gateway.example.com',
+        nodeId: 'old',
+        deviceToken: 'dummy-old',
+        displayName: 'Test',
+        allowedRoots: [path.join(base, 'original')],
+        allowShell: false,
+      };
+      await savePersonalWorkerConfig(config, configPath);
+      const replacement = {
+        ...config,
+        nodeId: 'new',
+        deviceToken: 'dummy-new',
+      };
+      const rename = fs.rename;
+      let resume!: () => void;
+      const blocked = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const move = vi
+        .spyOn(fs, 'rename')
+        .mockImplementationOnce(async (...args) => {
+          await blocked;
+          await rename(...args);
+        });
+      const roots = addPersonalWorkerRoots([repo], { configPath });
+      await vi.waitFor(() => expect(move).toHaveBeenCalled());
+      const lock = vi.spyOn(lockfile, 'lock');
+      const commit =
+        action === 'disconnect'
+          ? deletePersonalWorkerConfig(configPath)
+          : savePersonalWorkerConfig(replacement, configPath);
+      try {
+        await vi.waitFor(() =>
+          expect(lock).toHaveBeenCalledWith(configPath, expect.anything()),
+        );
+        expect(await loadPersonalWorkerConfig(configPath)).toEqual(config);
+      } finally {
+        resume();
+        await Promise.all([roots, commit]);
+      }
+      expect(await loadPersonalWorkerConfig(configPath)).toEqual(
+        action === 'disconnect' ? null : replacement,
+      );
+    },
+  );
 
   it('serializes concurrent roots add calls so no root update is lost', async () => {
     const base = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-lock-'));
@@ -516,44 +591,56 @@ describe('personal-worker-policy', () => {
       ]);
       const reloaded = await loadPersonalWorkerConfig(cfg);
       expect(reloaded?.allowedRoots).toEqual(
-        expect.arrayContaining([r0, rA, rB]),
+        expect.arrayContaining([
+          r0,
+          await fs.realpath(rA),
+          await fs.realpath(rB),
+        ]),
       );
     } finally {
       await fs.rm(base, { recursive: true, force: true });
     }
   });
 
-  it('rejects symlink-ancestor plus dot-dot config paths without lexical resolution split', async () => {
-    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-dotdot-'));
-    try {
-      const realDir = path.join(base, 'real-dir');
-      const sub = path.join(realDir, 'sub');
-      await fs.mkdir(sub, { recursive: true });
-      const realCfg = path.join(realDir, 'worker.json');
-      await savePersonalWorkerConfig(
-        {
-          version: 1,
-          serverUrl: 'http://127.0.0.1:8780',
-          nodeId: 'pw_dotdot',
-          deviceToken: 'tok_dotdot',
-          displayName: 'DotDot',
-          allowedRoots: [sub],
-          allowShell: false,
-        },
-        realCfg,
-      );
-      const link = path.join(base, 'link-to-sub');
-      await fs.symlink(sub, link);
-      const rawCfg = `${link}/../worker.json`;
-      await expect(
-        addPersonalWorkerRoots([realDir], { configPath: rawCfg }),
-      ).rejects.toThrow(/containing the personal worker config file/);
-      const after = await loadPersonalWorkerConfig(realCfg);
-      expect(after?.allowedRoots).toEqual([sub]);
-    } finally {
-      await fs.rm(base, { recursive: true, force: true });
-    }
-  });
+  it.skipIf(process.platform === 'win32')(
+    'rejects symlink-ancestor plus dot-dot config paths without lexical resolution split',
+    async () => {
+      const base = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-dotdot-'));
+      try {
+        const realDir = path.join(base, 'real-dir');
+        const sub = path.join(realDir, 'sub');
+        await fs.mkdir(sub, { recursive: true });
+        const realCfg = path.join(realDir, 'worker.json');
+        await savePersonalWorkerConfig(
+          {
+            version: 1,
+            serverUrl: 'http://127.0.0.1:8780',
+            nodeId: 'pw_dotdot',
+            deviceToken: 'tok_dotdot',
+            displayName: 'DotDot',
+            allowedRoots: [sub],
+            allowShell: false,
+          },
+          realCfg,
+        );
+        const link = path.join(base, 'link-to-sub');
+        await fs.symlink(sub, link);
+        const rawCfg = `${link}/../worker.json`;
+        const alias = path.join(base, 'worker-link.json');
+        await fs.symlink(realCfg, alias);
+        expect(
+          resolvePhysicalConfigPath(`${base}/missing/../worker-link.json`),
+        ).toBe(await fs.realpath(realCfg));
+        await expect(
+          addPersonalWorkerRoots([realDir], { configPath: rawCfg }),
+        ).rejects.toThrow(/containing the personal worker config file/);
+        const after = await loadPersonalWorkerConfig(realCfg);
+        expect(after?.allowedRoots).toEqual([sub]);
+      } finally {
+        await fs.rm(base, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('serializes file-symlink config aliases to one lock and physical write target without losing updates', async () => {
     const base = await fs.mkdtemp(
@@ -596,6 +683,10 @@ describe('personal-worker-policy', () => {
       for (const d of dirs) {
         expect(reloaded?.allowedRoots).toContain(await fs.realpath(d));
       }
+      expect(await deletePersonalWorkerConfig(aliasCfg)).toBe(true);
+      expect(await loadPersonalWorkerConfig(realCfg)).toBeNull();
+      await savePersonalWorkerConfig(reloaded!, aliasCfg);
+      expect(await loadPersonalWorkerConfig(realCfg)).toEqual(reloaded);
       expect((await fs.lstat(aliasCfg)).isSymbolicLink()).toBe(true);
     } finally {
       await fs.rm(base, { recursive: true, force: true });
@@ -607,6 +698,10 @@ describe('personal-worker-policy', () => {
       await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-order-')),
     );
     try {
+      if (process.platform !== 'win32') {
+        const literal = `${base}/a\\b/worker.json`;
+        expect(resolvePhysicalConfigPath(literal)).toBe(literal);
+      }
       expect(resolvePhysicalConfigPath(`${base}/newdir/worker.json`)).toBe(
         path.join(base, 'newdir', 'worker.json'),
       );

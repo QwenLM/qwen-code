@@ -24,7 +24,7 @@ import {
   getPersonalWorkerServiceStatus,
   getPersonalWorkerServiceTarget,
   installPersonalWorkerService,
-  isPersonalWorkerServiceInstalled,
+  getInstalledWorkerConfigPath,
   readPersonalWorkerServiceLogs,
   resolveWorkerProgramArguments,
   restartPersonalWorkerService,
@@ -287,6 +287,11 @@ describe('personal-worker-service templates, escaping, and entry resolution', ()
     ).toThrow(/TypeScript dev entry/);
     expect(() =>
       resolveWorkerProgramArguments({
+        env: { ...baseEnv, cliEntry: path.join(devScriptsDir, 'start.js') },
+      }),
+    ).toThrow(/dev launcher/);
+    expect(() =>
+      resolveWorkerProgramArguments({
         env: {
           ...baseEnv,
           env: { QWEN_CODE_CLI: devLauncher },
@@ -330,6 +335,95 @@ describe('personal-worker-service templates, escaping, and entry resolution', ()
     );
   });
 });
+
+describe.each(['darwin', 'linux'] as const)(
+  '%s service definition',
+  (platform) => {
+    it('preserves an unreadable definition without touching the manager', async () => {
+      const home = await makeTempDir('pw-service-unreadable-');
+      await writeValidConfig(home);
+      const env = {
+        platform,
+        homedir: home,
+        uid: 501,
+        env: {},
+        runCommand: vi.fn(),
+      };
+      const { servicePath } = getPersonalWorkerServiceTarget(env);
+      await fs.mkdir(path.dirname(servicePath), { recursive: true });
+      await fs.writeFile(servicePath, 'previous');
+      const read = fs.readFile;
+      const spy = vi
+        .spyOn(fs, 'readFile')
+        .mockImplementation(async (file, options) => {
+          if (file === servicePath)
+            throw Object.assign(new Error('cannot read definition'), {
+              code: 'EACCES',
+            });
+          return read(file, options);
+        });
+      try {
+        await expect(
+          installPersonalWorkerService({ env }),
+        ).rejects.toMatchObject({ code: 'EACCES' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(env.runCommand).not.toHaveBeenCalled();
+      expect(await read(servicePath, 'utf8')).toBe('previous');
+    });
+
+    it('identifies the installed config and separates read and manager errors', async () => {
+      const home = await makeTempDir('pw-service-status-');
+      await writeValidConfig(home, { nodeId: 'other' });
+      const { configPath } = await writeValidConfig(
+        path.join(
+          home,
+          process.platform === 'win32' ? 'a & b $100%' : 'a & "b" $100%',
+        ),
+        { nodeId: 'custom' },
+      );
+      const env: PersonalWorkerServiceEnv = {
+        platform,
+        homedir: home,
+        uid: 501,
+        env: {},
+        cliEntry: '/opt/qwen/cli.js',
+        runCommand: (_cmd, args) =>
+          args[0] === 'print'
+            ? { status: 113, stdout: '', stderr: 'Could not find service' }
+            : { status: 0, stdout: '', stderr: '' },
+      };
+      const { servicePath } = await installPersonalWorkerService({
+        configPath,
+        env,
+      });
+      env.runCommand = () => ({
+        status: 1,
+        stdout: '',
+        stderr: 'manager unavailable',
+      });
+      expect(await getPersonalWorkerServiceStatus({ env })).toMatchObject({
+        configPath,
+        serviceConfigPath: configPath,
+        worker: { nodeId: 'custom' },
+        state: 'unknown',
+        managerError: 'manager unavailable',
+      });
+      await fs.writeFile(configPath, '{"deviceToken":"test-secret",bad}');
+      const broken = await getPersonalWorkerServiceStatus({ env });
+      expect(broken).toMatchObject({
+        configPresent: true,
+        configError: expect.any(String),
+      });
+      expect(JSON.stringify(broken)).not.toContain('test-secret');
+      await fs.writeFile(servicePath, 'unrecognized');
+      const unknown = await getPersonalWorkerServiceStatus({ env });
+      expect(unknown.serviceConfigPath).toBeNull();
+      expect(unknown).not.toHaveProperty('worker');
+    });
+  },
+);
 
 describe('personal-worker-service macOS launchd lifecycle', () => {
   it('installs plist with 0600 mode, handles bootout wait and transient bootstrap retry, and parses multi-word state', async () => {
@@ -375,7 +469,7 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
 
     const result = await installPersonalWorkerService({ env });
     expect(result.serviceName).toBe(LAUNCHD_LABEL);
-    expect(isPersonalWorkerServiceInstalled(env)).toBe(true);
+    expect(await getInstalledWorkerConfigPath(env)).not.toBeUndefined();
     expect(printChecks).toBe(2);
     expect(bootstrapAttempts).toBe(2);
     expect(sleep).toHaveBeenCalledTimes(2);
@@ -493,7 +587,7 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
         },
       }),
     ).rejects.toThrow(/launchctl bootout failed/);
-    expect(isPersonalWorkerServiceInstalled(baseEnv)).toBe(true);
+    expect(await getInstalledWorkerConfigPath(baseEnv)).not.toBeUndefined();
 
     // Status 113 confirms unloaded -> removes plist while keeping config.
     const uninstalled = await uninstallPersonalWorkerService({
@@ -506,7 +600,7 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
       },
     });
     expect(uninstalled.removed).toBe(true);
-    expect(isPersonalWorkerServiceInstalled(baseEnv)).toBe(false);
+    expect(await getInstalledWorkerConfigPath(baseEnv)).toBeUndefined();
     expect(await fs.readFile(configPath, 'utf8')).toContain('pw_node_svc');
 
     // Restart falls back to bootstrap when kickstart reports not loaded.
@@ -538,6 +632,16 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
     });
     expect(tailed.output).toContain('line2\nline3\n');
     expect(tailed.output).not.toContain('line1');
+    await fs.writeFile(
+      target.stdoutLogPath!,
+      'x'.repeat(2 * 1024 * 1024) + '\nlast\n',
+    );
+    const capped = await readPersonalWorkerServiceLogs({
+      lines: 50,
+      env: baseEnv,
+    });
+    expect(capped.output).toContain('truncated');
+    expect(capped.output).toContain('last');
 
     const streamCalls: Array<{ cmd: string; args: readonly string[] }> = [];
     const runStreamingCommand: StreamingCommandRunner = async (cmd, args) => {
@@ -622,7 +726,7 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
     await restartPersonalWorkerService({ env });
     const uninstalled = await uninstallPersonalWorkerService({ env });
     expect(uninstalled.removed).toBe(true);
-    expect(isPersonalWorkerServiceInstalled(env)).toBe(false);
+    expect(await getInstalledWorkerConfigPath(env)).toBeUndefined();
   });
 
   it('keeps systemd unit on D-Bus error or activating state during uninstall, and removes when confirmed stopped', async () => {
@@ -648,7 +752,7 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
         },
       }),
     ).rejects.toThrow(/unable to verify unit state/);
-    expect(isPersonalWorkerServiceInstalled(baseEnv)).toBe(true);
+    expect(await getInstalledWorkerConfigPath(baseEnv)).not.toBeUndefined();
 
     // ActiveState=activating (still starting) must preserve unit file.
     await expect(
@@ -666,7 +770,7 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
         },
       }),
     ).rejects.toThrow(/unit is still activating/);
-    expect(isPersonalWorkerServiceInstalled(baseEnv)).toBe(true);
+    expect(await getInstalledWorkerConfigPath(baseEnv)).not.toBeUndefined();
 
     // Confirmed inactive -> removes unit file and verifies daemon-reload.
     await expect(
@@ -689,7 +793,7 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
         },
       }),
     ).rejects.toThrow(/daemon-reload failed: reload failed/);
-    expect(isPersonalWorkerServiceInstalled(baseEnv)).toBe(false);
+    expect(await getInstalledWorkerConfigPath(baseEnv)).toBeUndefined();
   });
 
   it('rolls back systemd unit on restart failure, propagates QWEN_PERSONAL_WORKER_CONFIG, and handles unsupported platforms', async () => {
@@ -749,7 +853,9 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
     await expect(
       installPersonalWorkerService({ env: { platform: 'win32' } }),
     ).rejects.toThrow(/supported on macOS \(launchd\) and Linux/);
-    expect(isPersonalWorkerServiceInstalled({ platform: 'win32' })).toBe(false);
+    expect(
+      await getInstalledWorkerConfigPath({ platform: 'win32' }),
+    ).toBeUndefined();
     await expect(
       readPersonalWorkerServiceLogs({ lines: 0, env: baseEnv }),
     ).rejects.toThrow(/--lines must be an integer/);

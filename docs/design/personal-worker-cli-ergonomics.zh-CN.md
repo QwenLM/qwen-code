@@ -31,34 +31,35 @@
 ### 1. 根目录管理（`qwen worker roots`）与策略加固
 
 - **策略加固（`packages/cli/src/worker/personal-worker-policy.ts`）**：
-  - 扩展 `isUnsafeRoot`，默认拒绝文件系统根目录、`os.homedir()` 及其祖先目录（如 `/Users`、`/home`、`C:\Users`）、`~/.qwen`（含其子目录及软链 `~/.qwen` 的父级目录）以及 `QWEN_HOME`（若设置，含其子目录与祖先目录），除非显式传入 `--allow-unsafe-root`。此外 `canonicalizeAllowedRoots` 支持可选 `configPath`，同时校验配置文件词法写入路径（`path.resolve`）与解析软链后的真实路径，拒绝任何包含其中之一的根路径，避免自定义 `--config` 位于 `~/.qwen` 之外或软链被原子重命名替换时泄露 `deviceToken`；该校验同时覆盖 `worker connect`、`worker start --root` 覆盖参数与 `worker roots add`。
+  - 扩展 `isUnsafeRoot`，默认拒绝文件系统根目录、`os.homedir()` 及其祖先目录（如 `/Users`、`/home`、`C:\Users`）、`~/.qwen`（含其子目录及软链 `~/.qwen` 的父级目录）以及 `QWEN_HOME`（若设置，含其子目录与祖先目录），除非显式传入 `--allow-unsafe-root`。此外 `canonicalizeAllowedRoots` 支持可选 `configPath`，同时校验配置文件的词法路径、解析父目录后保留文件名的路径和完整的物理目标，拒绝任何包含其中之一的根路径，避免自定义 `--config` 位于 `~/.qwen` 之外或软链被原子重命名替换时泄露 `deviceToken`；该校验同时覆盖 `worker connect`、`worker start --root` 覆盖参数与 `worker roots add`。
   - 扩展 `canonicalizeAllowedRoots`，支持 `{ allowUnsafeRoot?, requireAbsolute?, configPath? }` 选项对象（同时兼容原有布尔参数），使根目录变更命令强制要求显式绝对路径。
   - 通过 `resolveExplicitConfigPath` 拒绝空 `--config ""`，并与 `personal-worker-service.ts` 复用原子 `0o600` 写入（`writeFileAtomic`）与 `resolveCanonicalMaybe`。
   - 新增 `addPersonalWorkerRoots` 与 `removePersonalWorkerRoots`：
     - 要求已存在有效的 `personal-worker.json`（支持 `--config`）。
     - `add` 通过 `canonicalizeAllowedRoots(..., { allowUnsafeRoot, requireAbsolute: true })` 校验所有输入路径、规范化符号链接并去重；有新增时以 `0o600` 原子写回，完整保留 `deviceToken`、`nodeId`、`serverUrl`、`displayName`、`allowShell` 和 `allowInsecureHttp`。
-    - `add` 与 `remove` 先用内核 `realpathSync.native` 将配置路径解析为物理真实目标（绝不先用 `path.resolve` 词法折叠 `link/..`），并在同一物理路径上用 `proper-lockfile` 串行化读改写事务，使文件软链别名或 `link/..` 别名调用共享同一个 `.lock` 而互不丢更新；包含性检查同时比对原始词法路径与物理路径；`remove` 要求显式绝对路径且不含控制字符，每个路径仅执行一次 `realpath` 并在目录已从磁盘删除时回退至 `path.resolve` 以便清理失效路径；当实际移除了目录时严禁导致 `allowedRoots` 为空（若列表本已为空且未匹配到任何项则按未配置正常返回），仅在有实际移除时原子写回 `0o600` 配置。
+    - 配对保存、断开连接、`add` 和 `remove` 使用同一物理配置路径和 `proper-lockfile` 锁。先通过 `realpathSync.native` 解析已存在的前缀，保留 `link/..` 语义和 POSIX 文件名中的反斜杠。配对等待网关时不持锁。`remove` 支持清理已删除的绝对目录，拒绝移除最后一个根目录。
 - **CLI 子命令（`packages/cli/src/commands/worker.ts`）**：
   - `qwen worker roots list [--config <path>] [--json]`
   - `qwen worker roots add <dirs..> [--config <path>] [--allow-unsafe-root] [--restart]`
   - `qwen worker roots remove <dirs..> [--config <path>] [--restart]`
   - 清晰汇报新增/已存在或移除/未配置目录以及当前 `allowedRoots`，绝不打印 `deviceToken`。
-  - 当根目录发生变更时：若传入 `--restart`，则重启已安装的后台服务；否则只读检测服务是否已安装，并输出对应重启提示（`qwen worker service restart` 或重启前台 `qwen worker start`）。
+  - 仅当服务使用相同的配置文件且显式传入 `--restart` 时才重启。未安装服务时提示手动重启，配置不匹配或无法识别时给出警告。
 
 ### 2. 后台服务管理（`qwen worker service`）
 
 - **服务管理模块（`packages/cli/src/worker/personal-worker-service.ts`）**：
+  - 仅在 `ENOENT` 时视为首次安装。无法读取旧服务文件时，在改动服务前退出。状态查询从已安装的启动命令识别配置路径，分别报告配置错误和服务管理器错误。
   - **macOS（`launchd`）**：
     - Label：`com.qwen.personal-worker`
     - Plist 路径：`~/Library/LaunchAgents/com.qwen.personal-worker.plist`（权限 `0o600`）
-    - 日志路径：`~/.qwen/logs/personal-worker.out.log` 与 `~/.qwen/logs/personal-worker.err.log`（日志目录权限 `0o700`）
+    - 日志路径：`~/.qwen/logs/personal-worker.out.log` 与 `~/.qwen/logs/personal-worker.err.log`（新建目录权限为 `0o700`，保留已有共享目录的权限）
     - 启用 `RunAtLoad`、`KeepAlive`、`ThrottleInterval=5`，对 `ProgramArguments` 做完整 XML 转义，并在 `EnvironmentVariables` 中仅写入净化后的 `PATH`（不含任何凭据）。
-    - 优雅处理 `launchctl bootout`/`bootstrap` 竞态：`bootout` 后通过 3 秒有界轮询 `launchctl print` 确认旧注册已卸载（超时给出明确报错），再执行 `bootstrap`，对瞬态竞态错误（状态码 `5`/`37`、`Input/output error`、`already in progress`）自动重试；失败时回滚或清理 plist 文件，并在重装修复旧 plist 时重新 `bootstrap` 以恢复先前运行态。
+    - 优雅处理 `launchctl bootout`/`bootstrap` 竞态：`bootout` 后通过 3 秒有界轮询 `launchctl print` 确认旧注册已卸载（超时给出明确报错），再执行 `bootstrap`，对瞬态竞态错误（状态码 `5`/`37`、`Input/output error`、`already in progress`）自动重试；失败时回滚或清理 plist 文件，仅在本次确实卸载了旧服务时重新 `bootstrap` 以恢复运行态。
   - **Linux（`systemd --user`）**：
     - Unit：`qwen-personal-worker.service`，写入 `$XDG_CONFIG_HOME/systemd/user/`（默认 `~/.config/systemd/user/`，权限 `0o600`）
     - 配置 `Type=simple`、按 systemd 规则转义的 `ExecStart`、净化后的 `Environment="PATH=..."`、`Restart=on-failure`、`RestartSec=5`、`SuccessExitStatus=143`（与 `worker.ts` 收到 `SIGTERM` 退出码 `143` 对齐）以及 `StandardOutput=journal` / `StandardError=journal`。
-    - 依次执行 `systemctl --user daemon-reload`、`enable`、`restart`；失败时新装单元执行 `disable --now` 后删除 unit 文件，重装则先读取旧单元 `ActiveState`/`UnitFileState`，失败时恢复旧 unit 文件、执行并校验 `daemon-reload`、恢复原先 enabled/disabled 状态并重启或停止单元以匹配原先激活态。
-  - **入口解析与零凭据保证**：优先使用已校验的可执行 `QWEN_CODE_CLI` 稳定启动器（经 `isUnusableScriptEntry` 校验脚本后缀具备 `#!` shebang，并拒绝指向 `.ts`/`.tsx` 的符号链接及 `scripts/dev.js`，避免指向会被托管 npm 更新清理的版本目录）；在 Bun AOT 独立二进制（`isCompiledBun`）下省略虚拟 `/$bunfs/...` `argv[1]`；在解释执行的 Node 环境下若 `cliEntry` 缺失或指向 `.ts`/`.tsx` 开发入口则快速失败。仅当 `--config` 或 `QWEN_PERSONAL_WORKER_CONFIG` 不同于 `~/.qwen/personal-worker.json` 时附加 `--config <resolvedPath>`，凭据始终只保存在 `0o600` 的 `personal-worker.json` 中。
+    - 依次执行 `systemctl --user daemon-reload`、`enable`、`restart`；失败时新装单元执行 `disable --now` 后删除 unit 文件，重装则先读取旧单元 `ActiveState`/`UnitFileState`，失败时恢复旧 unit 文件、执行并校验 `daemon-reload`、按已执行的步骤恢复启用状态，只有尝试过重启才恢复原先的运行状态。
+  - **入口解析与零凭据保证**：优先使用已校验的可执行 `QWEN_CODE_CLI` 稳定启动器（经 `isUnusableScriptEntry` 校验脚本后缀具备 `#!` shebang，并拒绝指向 `.ts`/`.tsx` 的符号链接及 `scripts/dev.js` 和 `scripts/start.js`，避免指向会被托管 npm 更新清理的版本目录）；在 Bun AOT 独立二进制（`isCompiledBun`）下省略虚拟 `/$bunfs/...` `argv[1]`；在解释执行的 Node 环境下若 `cliEntry` 缺失或指向 `.ts`/`.tsx` 开发入口则快速失败。仅当 `--config` 或 `QWEN_PERSONAL_WORKER_CONFIG` 不同于 `~/.qwen/personal-worker.json` 时附加 `--config <resolvedPath>`，凭据始终只保存在 `0o600` 的 `personal-worker.json` 中。
   - **子命令集合**：
     - `qwen worker service install [--config <path>]`（安装前先校验配置文件有效）
     - `qwen worker service uninstall`（macOS 执行 `bootout` 后轮询 `launchctl print`（最长 3 秒）且仅将状态 `113`/未找到视为已卸载（瞬态错误继续轮询），确认任务真正离开 launchd 域后再删除 plist，超时则保留 plist 并明确报错；Linux 仅在 `disable --now` 成功或 `systemctl --user show --property=LoadState,ActiveState` 明确确认 `not-found`/`inactive`/`failed` 时删除 unit 并校验 `daemon-reload`；保留 `personal-worker.json`）
@@ -71,7 +72,7 @@
 ### 3. Web Shell 回环 SSH 反向隧道指引与 `--token-stdin`
 
 - **`buildLoopbackReverseTunnelCommand(gatewayUrl)`（`packages/web-shell/client/components/managed/compute-nodes/worker-gateway-client.ts`）**：
-  - 识别回环网关地址（`127.0.0.0/8`、`localhost`、`::1`、`[::1]`）及有效端口（显式端口或 `http:`/`https:` 默认端口 80/443），生成 `ssh -N -R <bindHost>:<port>:<bindHost>:<port> <user>@<remote-host>`（`localhost` 映射为 `127.0.0.1`，IPv6 回环使用 `[::1]`）；非回环或无效 URL 返回 `null`。
+  - 识别回环网关地址（`127.0.0.0/8`、`localhost`、`::1`、`[::1]`）及有效端口（显式端口或 `http:`/`https:` 默认端口 80/443），生成 `ssh -N -o ExitOnForwardFailure=yes -R "<bindHost>:<port>:<bindHost>:<port>" user@remote-host`（`localhost` 映射为 `127.0.0.1`，IPv6 回环使用 `[::1]`）；非回环或无效 URL 返回 `null`。
 - **同源 `managed-local` 网关端口发现（`client.getGatewayPublicUrl`）**：
   - 当 `WorkerPairingDialog` 在同源 daemon 客户端下打开（例如 `DaemonStatusDialog` 传入 daemon 地址 `http://127.0.0.1:4170`）时，尽力查询 `/managed/local/ops/status` 解析真实 Worker Gateway `publicUrl`（如 `http://127.0.0.1:8780`），在用户未手动编辑网关地址前自动更新，确保第一步、第二步和设备码标签页全部展示真实网关端口。
 - **`buildWorkerEnrollCommand(enrollmentToken, gatewayOrigin, root)`**：
@@ -89,6 +90,8 @@
 - **服务定义中不导出完整 `process.env`**：导出当前 Shell 的全部环境变量可能将 API Key 等敏感变量写入服务文件；仅写入净化后的 `PATH` 即可保证最小服务环境下找到 `node`/`git` 且不泄露任何密钥。
 
 ## 约束与风险
+
+- **macOS 日志**：`launchd` 不自动轮换这两个文件，长期运行时需由运维人员配置轮换。单次读取限制为每个文件 2 MiB，截断导致行数不足时会提示。
 
 - **Linux 无头环境**：未开启 `loginctl enable-linger` 时，`systemd --user` 会在用户退出登录后停止用户服务；`service install` 会明确提示该命令。
 - **CLI 入口路径变更**：服务定义优先使用稳定的 `QWEN_CODE_CLI` 启动器（可在托管 npm 版本清理后继续生效）或在 `isCompiledBun()` 场景下直接使用独立编译的 Bun 二进制，仅在解释执行的 Node 环境下回退记录 `[nodeExecPath, cliEntry]`；若迁移 Node 或 Qwen Code 安装位置，重新执行 `qwen worker service install` 即可刷新。
