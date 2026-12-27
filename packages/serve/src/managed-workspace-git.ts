@@ -213,6 +213,11 @@ async function checkout(
     identity.push(signature(info));
   }
   identity.push(await metadataIdentity(common, git));
+  const indexInfo = await stat(path.join(git, 'index'));
+  if (indexInfo) {
+    requireScope(indexInfo.isFile());
+    identity.push(signature(indexInfo));
+  }
   const head = await stat(path.join(git, 'HEAD'));
   if (!head?.isFile()) throw new Error('Invalid checkout');
   identity.push(signature(head));

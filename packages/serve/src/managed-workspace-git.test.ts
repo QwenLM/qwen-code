@@ -431,5 +431,93 @@ describe.skipIf(process.platform === 'win32')(
       await fs.rmdir(path.join(root, '.git/objects/info'));
       expect(await run()).toEqual({ protocolVersion: 1, ...result });
     });
+    it('refuses a symlinked Git index and accepts a missing index', async () => {
+      const victim = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'managed-git-victim-')),
+      );
+      try {
+        git(
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@e',
+          'commit',
+          '--allow-empty',
+          '-qm',
+          'base',
+        );
+        execFileSync('git', ['init', '-q', '-b', 'main', victim]);
+        execFileSync('git', [
+          '-C',
+          victim,
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@e',
+          'commit',
+          '--allow-empty',
+          '-qm',
+          'victim',
+        ]);
+        await fs.writeFile(
+          path.join(victim, 'victim-only-index-entry.txt'),
+          'v\n',
+        );
+        execFileSync('git', [
+          '-C',
+          victim,
+          'add',
+          'victim-only-index-entry.txt',
+        ]);
+
+        const indexPath = path.join(root, '.git/index');
+        await fs.rm(indexPath);
+        await fs.symlink(path.join(victim, '.git/index'), indexPath);
+
+        const statusReader = vi.fn(async (repoRoot: string) => {
+          execFileSync('git', ['status', '--porcelain=v1'], {
+            cwd: repoRoot,
+            env: {
+              PATH: process.env['PATH'],
+              GIT_CONFIG_NOSYSTEM: '1',
+              GIT_CONFIG_GLOBAL: '/dev/null',
+              GIT_OPTIONAL_LOCKS: '0',
+            },
+          });
+          return {
+            operation: 'status' as const,
+            data: {
+              v: 2 as const,
+              branch: 'main',
+              detached: false,
+              hasHead: true,
+              staged: 1,
+              unstaged: 0,
+              untracked: 0,
+              conflicted: 0,
+            },
+          };
+        });
+        expect(
+          await runManagedWorkspaceGit(
+            root,
+            'src',
+            { protocolVersion: 1, operation: 'status' },
+            await identity(root),
+            undefined,
+            statusReader,
+          ),
+        ).toEqual({
+          protocolVersion: 1,
+          error: { code: 'workspace_git_scope_invalid' },
+        });
+        expect(statusReader).not.toHaveBeenCalled();
+
+        await fs.unlink(indexPath);
+        expect(await run()).toEqual({ protocolVersion: 1, ...result });
+      } finally {
+        await fs.rm(victim, { recursive: true, force: true });
+      }
+    });
   },
 );
