@@ -189,6 +189,128 @@ describe('managed workspace GitHub repository resolution guards', () => {
     });
   });
 
+  it('ignores top-level remote.pushDefault in local and global config', async () => {
+    const ws = path.join(tmp, 'ws');
+    await initRepo(ws, 'https://github.com/victim/repo.git');
+    git(ws, 'config', 'remote.pushDefault', 'origin');
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/victim/repo',
+    });
+    await fs.writeFile(
+      path.join(home, '.gitconfig'),
+      '[remote]\n\tpushDefault = other\n',
+    );
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/victim/repo',
+    });
+    git(
+      ws,
+      'config',
+      'remote.upstream.url',
+      'https://github.com/team/repo.git',
+    );
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/team/repo',
+    });
+  });
+
+  it('never silently skips an unparsed preferred remote for a lower-priority fork', async () => {
+    const ws = path.join(tmp, 'ws');
+    await initRepo(ws, 'https://github.com/fork-owner/fork.git');
+    git(
+      ws,
+      'remote',
+      'add',
+      'upstream',
+      'git+ssh://git@github.com/acme/upstream.git',
+    );
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/acme/upstream',
+    });
+
+    git(
+      ws,
+      'config',
+      'remote.upstream.url',
+      'git://github.com/acme/upstream.git',
+    );
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'unresolved',
+    });
+  });
+
+  it('lets worktree-scoped gh-resolved override local gh-resolved', async () => {
+    const ws = path.join(tmp, 'ws');
+    const mainDir = path.join(ws, 'main');
+    const wtDir = path.join(ws, 'wt');
+    await initRepo(mainDir, 'https://github.com/base/app.git');
+    git(
+      mainDir,
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'init',
+    );
+    git(mainDir, 'config', 'extensions.worktreeConfig', 'true');
+    git(mainDir, 'config', 'remote.origin.gh-resolved', 'base');
+    git(mainDir, 'worktree', 'add', '-q', '-b', 'wt-override', wtDir);
+    git(
+      wtDir,
+      'config',
+      '--worktree',
+      'remote.origin.gh-resolved',
+      'forker/forkrepo',
+    );
+    expect(await resolveRepo(findGitRootWithin(wtDir, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/forker/forkrepo',
+    });
+  });
+
+  it('supports pushurl-only remotes with gh-resolved and ignores empty gh-resolved', async () => {
+    const ws = path.join(tmp, 'ws');
+    await initRepo(ws, 'https://github.com/owner/origin.git');
+    git(
+      ws,
+      'config',
+      'remote.onlypush.pushurl',
+      'https://github.com/pushonly/pushonly.git',
+    );
+    git(ws, 'config', 'remote.onlypush.gh-resolved', 'victim/repo');
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/victim/repo',
+    });
+
+    git(ws, 'config', 'remote.onlypush.gh-resolved', 'base');
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/pushonly/pushonly',
+    });
+
+    git(ws, 'config', 'remote.onlypush.gh-resolved', '');
+    git(
+      ws,
+      'config',
+      'remote.empty.url',
+      'https://github.com/empty/remote.git',
+    );
+    git(ws, 'config', 'remote.empty.gh-resolved', '');
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/owner/origin',
+    });
+  });
+
   it('honors worktree-scoped gh-resolved in a real linked worktree', async () => {
     const ws = path.join(tmp, 'ws');
     const mainDir = path.join(ws, 'main');

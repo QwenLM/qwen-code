@@ -255,7 +255,11 @@ function remoteKey({ slug, endpoint }: ParsedRemoteTarget): string {
 function parseRemoteTargetFromUrl(
   rawUrl: string,
 ): ParsedRemoteTarget | undefined {
-  const webUrl = normalizeRemoteToWebUrl(rawUrl);
+  const webUrl = normalizeRemoteToWebUrl(
+    /^(?:git\+ssh|git\+https):\/\//i.test(rawUrl.trim())
+      ? rawUrl.trim().slice(4)
+      : rawUrl,
+  );
   if (!webUrl) return undefined;
   const endpoint = parseEndpointHost(webUrl);
   if (!endpoint) return undefined;
@@ -335,27 +339,31 @@ async function readLocalGitRemotes(
     if (!namesOut.endsWith('\0')) return undefined;
     for (const key of namesOut.split('\0').slice(0, -1)) {
       const dot = key.lastIndexOf('.');
-      if (!key.startsWith('remote.') || dot <= 'remote.'.length) {
+      // Top-level remote.* settings such as remote.pushDefault have no subsection.
+      if (!key.startsWith('remote.') || dot < 0) {
         return undefined;
       }
+      if (dot <= 'remote.'.length) continue;
       remoteNames.add(key.slice('remote.'.length, dot));
     }
   }
-  const remotes = new Map<string, { url?: string; ghResolved?: string }>();
+  const remotes = new Map<
+    string,
+    { url?: string; pushUrl?: string; ghResolved?: string }
+  >();
   if (resolvedOut) {
     if (!resolvedOut.endsWith('\0')) return undefined;
     for (const record of resolvedOut.split('\0').slice(0, -1)) {
       const nl = record.indexOf('\n');
-      if (nl <= 0) return undefined;
-      const key = record.slice(0, nl);
-      const val = record.slice(nl + 1);
-      if (!key.startsWith('remote.') || !key.endsWith('.gh-resolved') || !val) {
+      const key = nl < 0 ? record : record.slice(0, nl);
+      const val = nl < 0 ? '' : record.slice(nl + 1);
+      if (!key.startsWith('remote.') || !key.endsWith('.gh-resolved')) {
         return undefined;
       }
       const name = key.slice('remote.'.length, -'.gh-resolved'.length);
       if (!name || !remoteNames.has(name)) return undefined;
       const entry = remotes.get(name) ?? {};
-      if (entry.ghResolved !== undefined) return undefined;
+      // `git config --get-regexp` emits values in precedence order (lowest first), so the last wins.
       entry.ghResolved = val;
       remotes.set(name, entry);
     }
@@ -377,11 +385,16 @@ async function readLocalGitRemotes(
     // Partial clones append ` [<filter>]` to the fetch line, e.g. `(fetch) [blob:none]`.
     const match = /^(.*) \((fetch|push)\)(?: \[[^\]]*\])?$/.exec(rest);
     if (!match?.[1]) return undefined;
-    if (match[2] !== 'fetch') continue;
     const url = match[1].trim();
-    if (!url || fetchSeen.has(name)) return undefined;
-    fetchSeen.add(name);
+    if (!url) return undefined;
     const entry = remotes.get(name) ?? {};
+    if (match[2] !== 'fetch') {
+      if (!entry.pushUrl) entry.pushUrl = url;
+      remotes.set(name, entry);
+      continue;
+    }
+    if (fetchSeen.has(name)) return undefined;
+    fetchSeen.add(name);
     entry.url = url;
     remotes.set(name, entry);
   }
@@ -414,11 +427,15 @@ export async function resolveVerifiedWorkspaceRepo(
   for (const [name, entry] of remotes) {
     if (
       entry.ghResolved !== undefined &&
+      entry.ghResolved !== '' &&
       entry.ghResolved.toLowerCase() !== 'other'
     ) {
       ghResolvedEntries.push({
         name,
-        target: parseGhResolvedTarget(entry.ghResolved, entry.url),
+        target: parseGhResolvedTarget(
+          entry.ghResolved,
+          entry.url ?? entry.pushUrl,
+        ),
       });
     }
   }
@@ -440,20 +457,35 @@ export async function resolveVerifiedWorkspaceRepo(
   //    multi-remote checkouts with unfamiliar names.
   if (!selected) {
     const parsedByName = new Map<string, ParsedRemoteTarget>();
+    let unparsedCandidates = 0;
     for (const [name, entry] of remotes) {
       if (!entry.url || entry.ghResolved?.toLowerCase() === 'other') continue;
       const target = parseRemoteTargetFromUrl(entry.url);
       if (target) parsedByName.set(name, target);
+      else unparsedCandidates += 1;
     }
     if (parsedByName.size === 0) {
       return { kind: 'unresolved' };
     }
     for (const preferred of ['upstream', 'github', 'origin']) {
+      const raw = remotes.get(preferred);
+      if (
+        raw &&
+        raw.url &&
+        raw.ghResolved?.toLowerCase() !== 'other' &&
+        !parsedByName.has(preferred)
+      ) {
+        // An unparsed higher-priority remote must not fall back to a lower-priority repo.
+        return { kind: 'unresolved' };
+      }
       const hit = parsedByName.get(preferred);
       if (hit) {
         selected = hit;
         break;
       }
+    }
+    if (!selected && unparsedCandidates > 0) {
+      return { kind: 'unresolved' };
     }
     if (!selected) {
       const distinct = new Map<string, ParsedRemoteTarget>();
