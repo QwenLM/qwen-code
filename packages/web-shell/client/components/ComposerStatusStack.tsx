@@ -1,9 +1,6 @@
 import type { ComponentProps } from 'react';
-import {
-  GoalStatusStrip,
-  hasVisibleGoal,
-  type GoalStatusStripProps,
-} from './GoalStatusStrip';
+import { GoalStatusStrip, type GoalStatusStripProps } from './GoalStatusStrip';
+import { hasVisibleGoal } from '../utils/goalGate';
 import { QueuedPromptDisplay } from './QueuedPromptDisplay';
 import {
   ComposerCompressionStrip,

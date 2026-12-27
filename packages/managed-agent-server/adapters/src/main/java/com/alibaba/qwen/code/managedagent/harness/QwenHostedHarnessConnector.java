@@ -1207,32 +1207,46 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     public ContextCompressionSubmission prepareContextCompression(String tenantId, String sessionId,
             Map<String, Object> body) {
         requireReadyForNewWork(tenantId, sessionId, false);
-        var preparedClient = client();
-        if (!HarnessFeature.CONTEXT_COMPRESSION.in(preparedClient.capabilities().getFeatures())) {
+        var features = client().capabilities().getFeatures();
+        if (!HarnessFeature.CONTEXT_COMPRESSION.in(features)) {
             throw new ManagedAgentException(
                     409, "unsupported_feature",
                     "Hosted context compression is unavailable.");
         }
         if (body != null && body.get("modelSelection") instanceof Map<?, ?> selection
                 && selection.get("reasoningEffort") != null
-                && !HarnessFeature.REASONING_EFFORT.in(preparedClient.capabilities().getFeatures())) {
+                && !HarnessFeature.REASONING_EFFORT.in(features)) {
             throw new ManagedAgentException(
                     409, "unsupported_feature",
                     "Hosted reasoning effort is unavailable.");
         }
-        reattachTakenOver(tenantId, sessionId);
-        HarnessSessionRef ref = attachment(tenantId, sessionId, true);
+        HarnessSessionRef ref = passiveAdmissionAttachment(tenantId, sessionId, false);
+        var preparedClient = client();
+        PoolCall call = placementCall(tenantId, sessionId);
         return () -> {
-            return preparedClient.compressContext(ref, body);
+            try {
+                return preparedClient.compressContext(ref, body);
+            } catch (DaemonHttpException error) {
+                if (!evictVanished(tenantId, sessionId, ref, error)) {
+                    throw error;
+                }
+                if (call != null) {
+                    if (call.recoveringAdmission()) {
+                        throw error;
+                    }
+                    throw new HarnessAttachmentLostFailure(HarnessSdkValues.runtime(error));
+                }
+                return client().compressContext(passiveAdmissionAttachment(tenantId, sessionId, false), body);
+            }
         };
     }
 
     @Override
     public Map<String, Object> readContextCompression(String tenantId, String sessionId,
             String operationId) {
-        reattachTakenOver(tenantId, sessionId);
-        HarnessSessionRef ref = attachment(tenantId, sessionId, true);
-        return client().readContextCompression(ref, operationId);
+        return withAttachment(tenantId, sessionId,
+                () -> passiveAdmissionAttachment(tenantId, sessionId, false),
+                ref -> client().readContextCompression(ref, operationId));
     }
 
     @Override

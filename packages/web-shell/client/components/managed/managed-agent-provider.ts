@@ -20,6 +20,7 @@ import type {
   DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon';
 import type { components } from './generated/managed-agent-api';
+import type { WorkspaceGitReadClient } from './managed-workspace-git';
 import type {
   DirectoryListResult,
   PersonalWorkspaceRecord,
@@ -1120,6 +1121,7 @@ export interface ManagedAgentProvider {
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedSessionWorktree>;
   };
+  readonly workspaceGit?: WorkspaceGitReadClient;
   readonly githubPrs?: {
     bindSessionPr(
       request: {
