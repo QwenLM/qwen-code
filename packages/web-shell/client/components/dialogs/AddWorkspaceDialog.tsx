@@ -261,6 +261,7 @@ export function AddWorkspaceDialog({
   const [highlight, setHighlight] = useState(-1);
   const [hostSep, setHostSep] = useState('/');
   const [browsing, setBrowsing] = useState(false);
+  const [folderFields, setFolderFields] = useState<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const browseButtonRef = useRef<HTMLButtonElement>(null);
   const suggestionListRef = useRef<HTMLUListElement | null>(null);
@@ -1018,27 +1019,27 @@ export function AddWorkspaceDialog({
     !showRemoteWorkerChoice || executionTarget === 'local';
   const folderBrowser =
     showWorkspaceForm && browseDirectories && source === 'directory';
-  // After rotation the source selectors can fill the whole scroll area.
-  // Align once on entry, leaving subsequent scrolling to the user.
+  // The dialog can finish resizing after the orientation change. Scroll only
+  // the fields on entry to a short layout so the header and actions stay put.
   useEffect(() => {
-    if (!folderBrowser || !coarsePointer) return;
-    const landscape = window.matchMedia(
-      '(orientation: landscape) and (max-height: 32rem)',
-    );
-    const revealPath = () => {
+    if (!folderFields || typeof ResizeObserver === 'undefined') return;
+    let compact = false;
+    const observer = new ResizeObserver(() => {
+      const wasCompact = compact;
+      // Below the normal list height (max-h-56), the selectors can hide every row.
+      compact = folderFields.clientHeight < 224;
       const input = inputRef.current;
-      if (!landscape.matches || !input) return;
+      if (!compact || wasCompact || !input) return;
       const active = getShadowAwareActiveElement(input);
       if (active instanceof HTMLInputElement && active !== input) return;
-      input.scrollIntoView({ block: 'start' });
-    };
-    const frame = window.requestAnimationFrame(revealPath);
-    landscape.addEventListener('change', revealPath);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      landscape.removeEventListener('change', revealPath);
-    };
-  }, [coarsePointer, folderBrowser]);
+      const offset =
+        input.getBoundingClientRect().top -
+        folderFields.getBoundingClientRect().top;
+      folderFields.scrollTop += offset - 4; // Keep the focus ring inside p-1.
+    });
+    observer.observe(folderFields);
+    return () => observer.disconnect();
+  }, [folderFields]);
 
   const listHeight = coarsePointer ? 'min-h-28' : 'max-sm:min-h-28';
   const showList =
@@ -1154,6 +1155,7 @@ export function AddWorkspaceDialog({
           <>
             {/* The Git and autocomplete lists float outside their fields. */}
             <div
+              ref={folderBrowser && coarsePointer ? setFolderFields : undefined}
               className={
                 folderBrowser
                   ? '-m-1 flex min-h-0 flex-col gap-6 overflow-y-auto p-1 max-sm:gap-3'
@@ -1293,10 +1295,7 @@ export function AddWorkspaceDialog({
                             ref={inputRef}
                             id="add-workspace-path"
                             type="text"
-                            className={cn(
-                              touchInputClass,
-                              folderBrowser && 'scroll-mt-1',
-                            )}
+                            className={touchInputClass}
                             placeholder={pathPlaceholder}
                             value={path}
                             onChange={(e) => {
