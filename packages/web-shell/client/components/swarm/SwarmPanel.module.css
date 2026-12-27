@@ -1522,11 +1522,10 @@
   min-height: 28px;
   min-width: 28px;
   padding: 0 9px;
-  border: 1px solid
-    color-mix(in srgb, var(--swarm-accent-fail) 42%, transparent);
+  border: 1px solid color-mix(in srgb, var(--swarm-accent-err) 42%, transparent);
   border-radius: 7px;
-  background: color-mix(in srgb, var(--swarm-accent-fail) 10%, transparent);
-  color: var(--swarm-accent-fail);
+  background: color-mix(in srgb, var(--swarm-accent-err) 10%, transparent);
+  color: var(--swarm-accent-err);
   font-size: var(
     --web-shell-text-3xs,
     calc(11px * var(--web-shell-font-scale, 1))
@@ -1536,7 +1535,7 @@
 }
 
 .stopButton:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--swarm-accent-fail) 18%, transparent);
+  background: color-mix(in srgb, var(--swarm-accent-err) 18%, transparent);
 }
 
 .stopButton:disabled {
@@ -1604,7 +1603,7 @@
 }
 
 .boardComposerError {
-  color: var(--swarm-accent-fail);
+  color: var(--swarm-accent-err);
   font-size: var(
     --web-shell-text-3xs,
     calc(11px * var(--web-shell-font-scale, 1))

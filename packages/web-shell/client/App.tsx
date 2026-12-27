@@ -22947,13 +22947,13 @@ export function App({
     loadedSkills,
     useWorkspaceSkillSnapshot,
   });
-  const artifactsCommandShadowed =
-    additionalSlashCommands.some((command) => command.name === 'artifacts') ||
+  const commandShadowed = (name: string) =>
+    additionalSlashCommands.some((command) => command.name === name) ||
     retainedCommands.some(
-      (command) =>
-        command.name === 'artifacts' && command.source !== 'builtin-command',
+      (cmd) => cmd.name === name && cmd.source !== 'builtin-command',
     ) ||
-    composerSkills.some((skill) => skill.name === 'artifacts');
+    composerSkills.some((skill) => skill.name === name);
+  const artifactsCommandShadowed = commandShadowed('artifacts');
   const artifactsAvailable =
     workspaceContextActive &&
     projectFeaturesAvailable &&
@@ -23029,6 +23029,7 @@ export function App({
     ],
   );
 
+  const swarmShadowed = commandShadowed('swarm');
   const swarmAvailable =
     workspaceContextActive && !managedMode && Boolean(composerWorkspaceCwd);
   const handleSwarmCommand = useWebShellSwarmCommand({
@@ -23517,7 +23518,7 @@ export function App({
             openWorkflows();
             return true;
           }
-          if (cmd.toLowerCase() === 'swarm') {
+          if (!swarmShadowed && cmd.toLowerCase() === 'swarm') {
             return handleSwarmCommand(
               text,
               hasCommandAttachments,
@@ -24790,6 +24791,7 @@ export function App({
       openArtifacts,
       artifactsAvailable,
       artifactsCommandShadowed,
+      swarmShadowed,
       hiddenCommands,
       loadSidebarSession,
       pushToast,
@@ -26552,7 +26554,7 @@ export function App({
         getLocalCommands(t, {
           artifactsAvailable,
           sideTaskAvailable: sideTasksAvailable,
-          swarmAvailable,
+          swarmAvailable: swarmAvailable && !swarmShadowed,
           subscriptionAvailable,
           sendAvailable: sendCommandAvailable,
           sendDaemonAvailable,
@@ -26611,6 +26613,7 @@ export function App({
     sendDaemonAvailable,
     sideTasksAvailable,
     swarmAvailable,
+    swarmShadowed,
     t,
     useWorkspaceSkillSnapshot,
     workspaceContextActive,

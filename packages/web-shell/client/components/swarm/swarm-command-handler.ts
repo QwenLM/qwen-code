@@ -127,11 +127,11 @@ export function useWebShellSwarmCommand({
             connectionRef.current.sessionId !== sessionId)
         )
           return;
-        if (!existing) commitAccepted?.();
         if (snap.state === 'not_found' || snap.unchanged || !snap.swarm) {
           pushToast('info', t('swarm.command.empty'));
           return;
         }
+        if (parsed.kind === 'start') commitAccepted?.();
         onOpenSwarm(
           swarmOpenRequest(
             snap.swarm,
@@ -151,7 +151,7 @@ export function useWebShellSwarmCommand({
         .finally(() => {
           pending.current = false;
         });
-      return Boolean(existing);
+      return Boolean(existing) && (parsed.kind !== 'start' || !commitAccepted);
     },
     [
       actions,

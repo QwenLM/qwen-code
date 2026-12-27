@@ -172,6 +172,7 @@ export interface DaemonSessionSwarmStopResponse {
 }
 
 export interface DaemonSessionSwarmPostRequest {
+  swarmId?: string;
   text: string;
   requestId?: string;
 }
@@ -186,6 +187,7 @@ export interface DaemonSessionSwarmPostResponse {
 }
 
 export interface DaemonSessionSwarmDirectRequest {
+  swarmId?: string;
   memberName: string;
   text: string;
 }

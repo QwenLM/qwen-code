@@ -1774,8 +1774,8 @@ export class DaemonSessionClient {
     );
   }
 
-  stopSwarm(): Promise<DaemonSessionSwarmStopResponse> {
-    return this.client.stopSessionSwarm(this.sessionId, this.clientId);
+  stopSwarm(swarmId?: string): Promise<DaemonSessionSwarmStopResponse> {
+    return this.client.stopSessionSwarm(this.sessionId, this.clientId, swarmId);
   }
 
   postSwarmMessage(

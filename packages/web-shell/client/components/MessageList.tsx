@@ -6794,9 +6794,10 @@ export const MessageList = memo(
           const links = { sourceSessionId, workspaceCwd, onTurnOutputOpen };
           if (displayItem.type === 'turn_collapse') {
             const { turnCollapse, tools } = displayItem;
-            const hasLinks = editableUserTurn.swarmTurns.has(
-              turnCollapse.turnId,
-            );
+            const showLinks =
+              import.meta.env.MODE !== 'transcript' &&
+              turnCollapse.collapsed &&
+              !editableUserTurn.swarmTurns.has(turnCollapse.turnId);
             return (
               <>
                 <TurnCollapseRow
@@ -6805,7 +6806,7 @@ export const MessageList = memo(
                   onToggleCollapse={handleToggleCollapse}
                   layout={turnLayout}
                 />
-                {turnCollapse.collapsed && !hasLinks && (
+                {showLinks && (
                   <swarm.SwarmOpenActionRow tools={tools} {...links} />
                 )}
               </>
@@ -7016,7 +7017,9 @@ export const MessageList = memo(
             />
           );
           const { message } = displayItem;
-          const swarmId = editableUserTurn.swarmTurns.get(message.id);
+          const swarmId =
+            import.meta.env.MODE !== 'transcript' &&
+            editableUserTurn.swarmTurns.get(message.id);
           if (!swarmId || message.role !== 'user') return row;
           return (
             <>

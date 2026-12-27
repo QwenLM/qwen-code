@@ -71,11 +71,12 @@ export function makeSessionSwarmRequests(
     stopSessionSwarm(
       sessionId: string,
       clientId?: string,
+      swarmId?: string,
     ): Promise<DaemonSessionSwarmStopResponse> {
       return jsonRequest<DaemonSessionSwarmStopResponse>(
         `/session/${encodeURIComponent(sessionId)}/swarm/stop`,
         'POST /session/:id/swarm/stop',
-        { method: 'POST', body: {}, clientId },
+        { method: 'POST', body: { swarmId }, clientId },
       );
     },
 

@@ -1045,8 +1045,12 @@ export interface DaemonSessionActions {
     goal?: string;
     swarmId?: string;
   }): Promise<SwarmSnapshotResponse>;
-  stopSwarm?(): Promise<{ stopped: boolean }>;
-  postSwarmMessage?(request: { text: string; requestId?: string }): Promise<{
+  stopSwarm?(swarmId?: string): Promise<{ stopped: boolean }>;
+  postSwarmMessage?(request: {
+    swarmId?: string;
+    text: string;
+    requestId?: string;
+  }): Promise<{
     seq: number;
     head: number;
     mentions: string[];
@@ -1055,6 +1059,7 @@ export interface DaemonSessionActions {
     warnings?: string[];
   }>;
   sendSwarmDirectMessage?(request: {
+    swarmId?: string;
     memberName: string;
     text: string;
   }): Promise<{ memberName: string; workerSessionId: string }>;

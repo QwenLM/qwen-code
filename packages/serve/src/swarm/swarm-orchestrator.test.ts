@@ -141,7 +141,17 @@ function createFakeRuntime(baseDir: string, workspaceCwd: string) {
           return { modelId: req.modelId };
         },
       ),
-      getSessionSummary: vi.fn(() => ({ modelId: 'qwen-test' })),
+      getSessionContextStatus: vi.fn(async () => ({
+        state: {
+          models: {
+            currentModelId: 'qwen-test',
+            availableModels: [
+              { modelId: 'qwen-test' },
+              { modelId: 'qwen-pro', name: 'Pro' },
+            ],
+          },
+        },
+      })),
     },
   } as unknown as WorkspaceRuntime;
 
@@ -179,6 +189,168 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     expect(parsed.mentions).toEqual(['alice']);
     expect(parsed.all).toBe(true);
     expect(parsed.refs).toEqual([12, 34]);
+  });
+
+  it('reserves the coordinator and ID before the first write and restores the selected history', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime);
+    const starts = await Promise.allSettled([
+      swarm.activateSwarm('one', { swarmId: 'shared' }),
+      swarm.activateSwarm('two', { swarmId: 'shared' }),
+      swarm.activateSwarm('one', { swarmId: 'other' }),
+    ]);
+    expect(starts.map((r) => r.status)).toEqual([
+      'fulfilled',
+      'rejected',
+      'rejected',
+    ]);
+    await expect(
+      swarm.activateSwarm('two', { swarmId: 'shared' }),
+    ).rejects.toThrow('already in use');
+    await expect(swarm.stopSwarm('two')).resolves.toEqual({ stopped: false });
+    await swarm.postMessageForSession('one', { text: 'first' });
+    await fs.appendFile(
+      path.join(tmpDir, 'swarms', 'one', 'shared', 'board.jsonl'),
+      '{"seq":',
+    );
+    await swarm.postMessageForSession('one', { text: 'second' });
+    expect(await swarm.getSnapshot('one')).toMatchObject({
+      head: 2,
+      posts: [{ text: 'first' }, { text: 'second' }],
+    });
+    await swarm.stopSwarm('one');
+    expect(
+      await swarm.activateSwarm('one', { goal: 'new goal' }),
+    ).toMatchObject({
+      head: 0,
+      swarm: { swarmId: expect.not.stringMatching(/^shared$/) },
+    });
+    await swarm.stopSwarm('one');
+    await swarm.activateSwarm('one', { swarmId: 'shared' });
+    await swarm.stopSwarm('one');
+    expect(await swarm.getSnapshot('one')).toMatchObject({
+      state: 'persisted',
+      head: 2,
+      swarm: { swarmId: 'shared' },
+    });
+    await expect(
+      SwarmStore.openLatest(tmpDir, 'one', 'shared', '/elsewhere'),
+    ).rejects.toThrow('workspace');
+  });
+
+  it('bounds concurrent worker registration and releases bindings when sessions end', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    const add = (name: string, n = 1) =>
+      swarm.addWorkers('demo', 'coordinator', { name, brief: 'check', n });
+    await expect(add('huge', Number.MAX_SAFE_INTEGER)).rejects.toThrow(
+      'workers',
+    );
+    await add('reader', 7);
+    const final = await Promise.allSettled([add('one'), add('two')]);
+    expect(final.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const worker = 'worker-session-1';
+    await expect(swarm.activateSwarm(worker)).rejects.toThrow(
+      'already belongs',
+    );
+    const event = (type: string) =>
+      fake.ensureStream(worker).push({ type } as BridgeEvent);
+    const readMember = async () =>
+      (await swarm.getStatus('demo', 'coordinator')).members.find(
+        (m) => m.name === 'reader-1',
+      );
+    event('permission_request');
+    await vi.waitFor(async () =>
+      expect((await readMember())?.awaitingApproval).toBe(true),
+    );
+    event('permission_resolved');
+    await vi.waitFor(async () =>
+      expect((await readMember())?.awaitingApproval).toBe(false),
+    );
+    event('session_died');
+    await vi.waitFor(async () =>
+      expect((await readMember())?.state).toBe('stopped'),
+    );
+    expect(fake.registry.hasFirstPartySession('swarm', worker)).toBe(false);
+    await add('replacement');
+    fake.ensureStream('coord').push({ type: 'session_closed' } as BridgeEvent);
+    await vi.waitFor(() =>
+      expect(swarm.getActiveSwarmForSession('coord')).toBeUndefined(),
+    );
+    expect(fake.registry.hasFirstPartySession('swarm', 'coord')).toBe(false);
+  });
+
+  it('only marks admitted private prompts as sent and reports verified plan progress', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    expect(await swarm.listModels('demo', true)).toMatchObject({
+      currentModel: 'qwen-test',
+      models: [
+        { id: 'qwen-test', isCurrent: true },
+        { id: 'qwen-pro', label: 'Pro' },
+      ],
+    });
+    const task = {
+      id: 'api',
+      title: 'API',
+      owners: ['reviewer'],
+      status: 'done' as const,
+    };
+    const update = (verified: boolean) =>
+      swarm.updatePlan('demo', 'coordinator', {
+        upsertWorkItems: [
+          verified ? { ...task, verificationState: 'passed' } : task,
+        ],
+      });
+    expect((await update(false)).doneWorkItems).toBe(0);
+    expect((await update(true)).doneWorkItems).toBe(1);
+    await swarm.addWorkers('demo', 'coordinator', {
+      name: 'reviewer',
+      brief: 'check',
+    });
+    const events = vi.fn();
+    swarm.subscribe(events);
+    vi.mocked(fake.runtime.bridge.sendPrompt).mockRejectedValueOnce(
+      new Error('queue full'),
+    );
+    await expect(
+      swarm.sendDirectMessageForSession('coord', {
+        memberName: 'reviewer',
+        text: 'note',
+      }),
+    ).rejects.toThrow('queue full');
+    expect(events).not.toHaveBeenCalled();
+    const store = swarm.getActiveSwarmForSession('coord')!.store;
+    vi.spyOn(store, 'updateRoster').mockRejectedValueOnce(
+      new Error('disk full'),
+    );
+    await expect(swarm.stopSwarm('coord')).rejects.toThrow('disk full');
+    expect(fake.closedSessions).toEqual(['worker-session-1']);
+    expect(swarm.getActiveSwarmForSession('coord')).toBeUndefined();
+  });
+
+  it('closes an unregistered worker when the requested model was declined', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime);
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    vi.mocked(fake.runtime.bridge.spawnOrAttach).mockResolvedValueOnce({
+      sessionId: 'declined',
+      modelApplied: false,
+    } as Awaited<ReturnType<typeof fake.runtime.bridge.spawnOrAttach>>);
+    await expect(
+      swarm.addWorkers('demo', 'coordinator', {
+        name: 'reviewer',
+        brief: 'check',
+        model: 'other',
+      }),
+    ).rejects.toThrow('requested Swarm worker model');
+    expect(fake.closedSessions).toEqual(['declined']);
+    expect((await swarm.getStatus('demo', 'coordinator')).members).toHaveLength(
+      1,
+    );
+    await swarm.stopSwarm('coord');
   });
 
   it('rolls back an isolated worker if the bound bridge rejects spawn', async () => {
@@ -295,6 +467,18 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       },
     })) as { result: { isError?: boolean } };
     expect(coordModelResp.result.isError).toBe(true);
+
+    expect(
+      await coordSender({
+        jsonrpc: '2.0',
+        id: 27,
+        method: 'tools/call',
+        params: {
+          name: 'swarm_plan',
+          arguments: { threads: [{ id: 'incomplete' }] },
+        },
+      }),
+    ).toMatchObject({ result: { isError: true } });
 
     // 4. Coordinator adds an isolated-worktree worker via MCP
     const addResp = (await coordSender!({

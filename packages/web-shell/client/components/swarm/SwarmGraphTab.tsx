@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -28,6 +28,20 @@ import styles from './SwarmPanel.module.css';
 type GraphViewMode = 'hive' | 'mentions';
 type ReplayPacing = 'even' | 'wall';
 type ReplaySpeed = 1 | 2 | 4;
+
+function graphButton(label: string, activate: () => void) {
+  return {
+    role: 'button',
+    tabIndex: 0,
+    'aria-label': label,
+    onKeyDown(event: KeyboardEvent<SVGElement>) {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      event.stopPropagation();
+      activate();
+    },
+  };
+}
 
 export interface SwarmGraphTabProps {
   snapshot: SwarmHydratedSnapshot;
@@ -195,10 +209,15 @@ export function SwarmGraphTab({
     const cx = 220;
     const cy = 155;
     const hexRadius = 48;
-    const ringRadius = 104;
+    const count = hive.clusters.length;
+    const ringRadius = Math.max(
+      104,
+      52 / Math.sin(Math.PI / Math.max(2, count)),
+    );
+    const padding = ringRadius - 104;
+    const viewBox = `${-padding} ${-padding} ${440 + 2 * padding} ${310 + 2 * padding}`;
     const coords = new Map<string, { x: number; y: number }>();
     coords.set(hive.center.id, { x: cx, y: cy });
-    const count = hive.clusters.length;
     hive.clusters.forEach((cluster, index) => {
       const angle = (2 * Math.PI * index) / Math.max(1, count) - Math.PI / 2;
       coords.set(cluster.id, {
@@ -206,7 +225,7 @@ export function SwarmGraphTab({
         y: cy + ringRadius * Math.sin(angle),
       });
     });
-    return { cx, cy, hexRadius, coords };
+    return { cx, cy, hexRadius, coords, viewBox };
   }, [hive.center.id, hive.clusters]);
 
   // Precompute Mentions circular node coordinates
@@ -437,9 +456,9 @@ export function SwarmGraphTab({
         <>
           <div className={styles.svgFrame} data-testid="swarm-hive-svg-frame">
             <svg
-              viewBox="0 0 440 310"
+              viewBox={hiveLayout.viewBox}
               className={styles.svgCanvas}
-              role="img"
+              role="group"
               aria-label={t('swarm.graph.viewHive')}
             >
               <defs>
@@ -524,19 +543,21 @@ export function SwarmGraphTab({
                 const dashDone =
                   perim * Math.max(0, Math.min(1, cluster.ratio));
                 const isSelected = focusedHexId === cluster.id;
+                const selectCluster = () =>
+                  setFocusedHexId((cur) =>
+                    cur === cluster.id ? null : cluster.id,
+                  );
 
                 return (
                   <g
                     key={cluster.id}
                     style={{ cursor: 'pointer' }}
                     data-testid={`swarm-hive-hex-${cluster.id}`}
-                    onClick={() =>
-                      setFocusedHexId((cur) =>
-                        cur === cluster.id ? null : cluster.id,
-                      )
-                    }
+                    onClick={selectCluster}
                   >
                     <polygon
+                      {...graphButton(cluster.title, selectCluster)}
+                      aria-pressed={isSelected}
                       points={hexPoints(pos.x, pos.y, r)}
                       fill={
                         cluster.isCenter
@@ -606,6 +627,9 @@ export function SwarmGraphTab({
                       return (
                         <g
                           key={member.name}
+                          {...graphButton(member.name, () =>
+                            handleMemberActivate(member),
+                          )}
                           data-testid={`swarm-hive-member-${member.name}`}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -696,7 +720,7 @@ export function SwarmGraphTab({
               <svg
                 viewBox="0 0 440 310"
                 className={styles.svgCanvas}
-                role="img"
+                role="group"
                 aria-label={t('swarm.graph.viewMentions')}
               >
                 <defs>
@@ -812,6 +836,9 @@ export function SwarmGraphTab({
                   return (
                     <g
                       key={node.name}
+                      {...graphButton(node.name, () =>
+                        handleMemberActivate(node.member, node.name),
+                      )}
                       style={{ cursor: 'pointer' }}
                       opacity={node.inactive ? 0.5 : 1}
                       data-testid={`swarm-mention-node-${node.name}`}

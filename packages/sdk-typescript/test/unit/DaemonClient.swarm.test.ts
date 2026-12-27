@@ -39,6 +39,42 @@ function recordingFetch(
 }
 
 describe('DaemonClient Swarm API', () => {
+  it('pins board, private and stop actions to the displayed Swarm', async () => {
+    const bodies: unknown[] = [];
+    const { fetch, calls } = recordingFetch((_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return jsonResponse(200, {});
+    });
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const session = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'coord',
+        workspaceCwd: '/ws',
+        clientId: 'client-1',
+        created: false,
+      },
+    });
+    const swarmId = 'sw-1';
+    await session.postSwarmMessage({ swarmId, text: 'board' });
+    await session.sendSwarmDirectMessage({
+      swarmId,
+      memberName: 'api',
+      text: 'private',
+    });
+    await session.stopSwarm(swarmId);
+    await session.stopSwarm();
+    expect(bodies).toEqual([
+      { swarmId, text: 'board' },
+      { swarmId, memberName: 'api', text: 'private' },
+      { swarmId },
+      {},
+    ]);
+    expect(
+      calls.every((call) => call.headers['x-qwen-client-id'] === 'client-1'),
+    ).toBe(true);
+  });
+
   it('reads session Swarm snapshot with optional swarmId, sinceSeq, etag, and rosterKey', async () => {
     const response = {
       state: 'live' as const,

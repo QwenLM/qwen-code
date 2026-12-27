@@ -25,14 +25,18 @@ type SessionSwarmClientShape = {
     sessionId: string,
     query?: SwarmSnapshotQuery,
   ) => Promise<SwarmSnapshotResponse>;
-  stopSessionSwarm?: (sessionId: string) => Promise<{ stopped: boolean }>;
+  stopSessionSwarm?: (
+    sessionId: string,
+    clientId?: string,
+    swarmId?: string,
+  ) => Promise<{ stopped: boolean }>;
   postSessionSwarmMessage?: (
     sessionId: string,
-    request: { text: string },
+    request: { text: string; swarmId: string },
   ) => Promise<unknown>;
   sendSessionSwarmDirectMessage?: (
     sessionId: string,
-    request: { memberName: string; text: string },
+    request: { memberName: string; text: string; swarmId: string },
   ) => Promise<unknown>;
   sessionSwarmEvents?: (
     sessionId: string,
@@ -128,37 +132,71 @@ export function SwarmPanelTabHost({
   const handleStopSwarm = useCallback(async () => {
     if (tab.sessionId && tab.sessionId !== connection.sessionId) {
       const client = workspace.client as unknown as SessionSwarmClientShape;
-      await client.stopSessionSwarm?.(tab.sessionId);
+      await client.stopSessionSwarm?.(tab.sessionId, undefined, tab.swarmId);
       return;
     }
-    await actions.stopSwarm?.();
-  }, [actions, connection.sessionId, tab.sessionId, workspace.client]);
+    await actions.stopSwarm?.(tab.swarmId);
+  }, [
+    actions,
+    connection.sessionId,
+    tab.sessionId,
+    tab.swarmId,
+    workspace.client,
+  ]);
 
   const handlePostBoardMessage = useCallback(
     async (text: string) => {
       if (tab.sessionId && tab.sessionId !== connection.sessionId) {
         const client = workspace.client as unknown as SessionSwarmClientShape;
-        await client.postSessionSwarmMessage?.(tab.sessionId, { text });
+        if (!client.postSessionSwarmMessage)
+          throw new Error('Swarm board posting unavailable.');
+        await client.postSessionSwarmMessage(tab.sessionId, {
+          text,
+          swarmId: tab.swarmId,
+        });
         return;
       }
-      await actions.postSwarmMessage?.({ text });
+      if (!actions.postSwarmMessage)
+        throw new Error('Swarm board posting unavailable.');
+      await actions.postSwarmMessage({ text, swarmId: tab.swarmId });
     },
-    [actions, connection.sessionId, tab.sessionId, workspace.client],
+    [
+      actions,
+      connection.sessionId,
+      tab.sessionId,
+      tab.swarmId,
+      workspace.client,
+    ],
   );
 
   const handleSendDirectMessage = useCallback(
     async (memberName: string, text: string) => {
       if (tab.sessionId && tab.sessionId !== connection.sessionId) {
         const client = workspace.client as unknown as SessionSwarmClientShape;
-        await client.sendSessionSwarmDirectMessage?.(tab.sessionId, {
+        if (!client.sendSessionSwarmDirectMessage)
+          throw new Error('Swarm direct messaging unavailable.');
+        await client.sendSessionSwarmDirectMessage(tab.sessionId, {
+          swarmId: tab.swarmId,
           memberName,
           text,
         });
         return;
       }
-      await actions.sendSwarmDirectMessage?.({ memberName, text });
+      if (!actions.sendSwarmDirectMessage)
+        throw new Error('Swarm direct messaging unavailable.');
+      await actions.sendSwarmDirectMessage({
+        memberName,
+        text,
+        swarmId: tab.swarmId,
+      });
     },
-    [actions, connection.sessionId, tab.sessionId, workspace.client],
+    [
+      actions,
+      connection.sessionId,
+      tab.sessionId,
+      tab.swarmId,
+      workspace.client,
+    ],
   );
 
   return (

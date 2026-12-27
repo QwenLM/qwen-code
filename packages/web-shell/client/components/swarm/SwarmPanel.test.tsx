@@ -377,6 +377,13 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     expect(direct).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('swarm-tab-graph'));
     rerenderPanel({ navigation: { tab: 'board' } });
+    expect(
+      ((await screen.findByTestId('swarm-composer-input')) as HTMLInputElement)
+        .value,
+    ).toBe('For API only');
+    expect(
+      (screen.getByTestId('swarm-composer-target') as HTMLSelectElement).value,
+    ).toBe('api');
     fireEvent.click(screen.getByTestId('swarm-refresh-button'));
     await screen.findByText('History · Read only');
     expect(screen.queryByTestId('swarm-board-composer')).toBeNull();
@@ -605,11 +612,17 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     expect(screen.getByTestId('swarm-hive-legend').textContent).toContain(
       'not a task dependency DAG',
     );
-    fireEvent.click(screen.getByTestId('swarm-hive-hex-thread-api'));
+    const cluster = screen
+      .getByTestId('swarm-hive-hex-thread-api')
+      .querySelector('[role=button]')!;
+    expect(cluster.getAttribute('tabindex')).toBe('0');
+    fireEvent.keyDown(cluster, { key: 'Enter' });
     expect(screen.getByTestId('swarm-hive-focused-cluster')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('swarm-graph-mode-mentions'));
-    fireEvent.click(screen.getByTestId('swarm-mention-node-api'));
+    const member = screen.getByTestId('swarm-mention-node-api');
+    expect(member.getAttribute('aria-label')).toBe('api');
+    fireEvent.keyDown(member, { key: ' ' });
     expect(onOpenMemberSession).toHaveBeenCalledWith({
       sessionId: 'conv-api',
       workspaceCwd: '/repo',

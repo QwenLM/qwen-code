@@ -276,6 +276,7 @@ export function isWorkItemInReview(item: SwarmWorkItem): boolean {
   if (item.verificationState === 'passed') return false;
   if (item.verificationState === 'failed') return false;
   return (
+    (item.status === 'done' && item.verificationState === 'unverified') ||
     item.submissionState === 'submitted' ||
     item.verificationState === 'pending' ||
     item.verificationState === 'in_progress'

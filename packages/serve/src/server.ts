@@ -4855,6 +4855,7 @@ export function createServeApp(
 
   registerSessionSwarmRoutes(app, {
     workspaceRegistry,
+    sseAdmissionCaps,
     mutate,
     daemonLog,
   });

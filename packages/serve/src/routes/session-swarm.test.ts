@@ -19,6 +19,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { SWARM_MCP_SERVER_NAME } from '../swarm/index.js';
+import { resolveSseAdmissionCaps } from '../daemon-status.js';
 import { registerSessionSwarmRoutes } from './session-swarm.js';
 
 const execFileAsync = promisify(execFile);
@@ -226,6 +227,34 @@ describe('session-swarm routes', () => {
     expect(await stopRes.json()).toEqual({ stopped: true });
   });
 
+  it('rejects stale panel mutations after the coordinator switches Swarms', async () => {
+    const url = `${baseUrl}/session/sess-secondary/swarm`;
+    const send = (op: string, swarmId: string) =>
+      fetch(`${url}/${op}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          swarmId,
+          memberName: 'reviewer',
+          text: 'private',
+        }),
+      });
+    expect((await send('activate', 'first')).status).toBe(200);
+    expect((await send('stop', 'first')).status).toBe(200);
+    expect((await send('activate', 'second')).status).toBe(200);
+    for (const action of ['post', 'direct', 'stop']) {
+      const result = await send(action, 'first');
+      expect(result.status).toBe(409);
+      expect(await result.json()).toMatchObject({ code: 'swarm_changed' });
+    }
+    expect(await (await fetch(url)).json()).toMatchObject({
+      state: 'live',
+      swarm: { swarmId: 'second' },
+      head: 0,
+    });
+    expect((await send('stop', 'second')).status).toBe(200);
+  });
+
   it('runs full live HTTP + SSE + real git worktree + first-party MCP lifecycle', async () => {
     const repoDir = path.join(tmpDir, 'git-repo');
     const stateDir = path.join(tmpDir, 'git-state');
@@ -253,6 +282,7 @@ describe('session-swarm routes', () => {
     app.use(express.json());
     registerSessionSwarmRoutes(app, {
       workspaceRegistry: createWorkspaceRegistry([gitRuntime]),
+      sseAdmissionCaps: resolveSseAdmissionCaps({ maxSseConnections: 1 }),
       mutate: () => (_req, _res, next) => next(),
     });
     const liveServer = await new Promise<Server>((resolve) => {
@@ -260,8 +290,22 @@ describe('session-swarm routes', () => {
     });
     const addr = liveServer.address() as { port: number };
     const url = `http://127.0.0.1:${addr.port}`;
+    const sseAbort = new AbortController();
 
     try {
+      expect(
+        (
+          await fetch(`${url}/session/unknown/swarm/activate`, {
+            method: 'POST',
+          })
+        ).status,
+      ).toBe(404);
+      expect((await fetch(`${url}/session/unknown/swarm/events`)).status).toBe(
+        404,
+      );
+      await expect(
+        fs.stat(path.join(stateDir, 'swarms', 'unknown')),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
       // Zero MCP attached before explicit activation
       expect(
         gitRuntime.clientMcpSenderRegistry.hasSession(
@@ -272,11 +316,11 @@ describe('session-swarm routes', () => {
 
       // Connect SSE stream
       const sseEvents: Array<{ v?: number; reason?: string }> = [];
-      const sseAbort = new AbortController();
+      const res = await fetch(`${url}/session/coord-git/swarm/events`, {
+        signal: sseAbort.signal,
+      });
+      expect(res.status).toBe(200);
       const sseTask = (async () => {
-        const res = await fetch(`${url}/session/coord-git/swarm/events`, {
-          signal: sseAbort.signal,
-        });
         const reader = res.body!.getReader();
         const dec = new TextDecoder();
         for (;;) {
@@ -291,7 +335,11 @@ describe('session-swarm routes', () => {
           }
         }
       })().catch(() => {});
-      await new Promise((r) => setTimeout(r, 50));
+      const extra = await fetch(`${url}/session/coord-git/swarm/events`, {
+        signal: sseAbort.signal,
+      });
+      expect(extra.status).toBe(503);
+      expect(extra.headers.get('retry-after')).toBe('5');
 
       // Activate Swarm -> attaches first-party MCP on-demand
       const act = await fetch(`${url}/session/coord-git/swarm/activate`, {
@@ -396,6 +444,7 @@ describe('session-swarm routes', () => {
         ]),
       );
     } finally {
+      sseAbort.abort();
       await new Promise<void>((r) => liveServer.close(() => r()));
     }
   });

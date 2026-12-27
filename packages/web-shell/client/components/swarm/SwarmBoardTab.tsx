@@ -16,6 +16,12 @@ const LONG_POST_CHAR_LIMIT = 320;
 const LONG_POST_LINE_LIMIT = 6;
 
 export interface SwarmBoardTabProps {
+  composerDraft: string;
+  setComposerDraft: (text: string) => void;
+  composerTarget: string;
+  setComposerTarget: (target: string) => void;
+  composerSending: boolean;
+  setComposerSending: (sending: boolean) => void;
   posts: readonly SwarmBoardMessage[];
   members: readonly SwarmMemberRecord[];
   head: number;
@@ -69,6 +75,12 @@ function renderTextWithSeqRefs(
 }
 
 export function SwarmBoardTab({
+  composerDraft,
+  setComposerDraft,
+  composerTarget,
+  setComposerTarget,
+  composerSending,
+  setComposerSending,
   posts,
   members,
   head,
@@ -87,9 +99,6 @@ export function SwarmBoardTab({
   const [follow, setFollow] = useState(true);
   const [expandedSeqs, setExpandedSeqs] = useState<Record<number, boolean>>({});
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
-  const [composerTarget, setComposerTarget] = useState('');
-  const [composerDraft, setComposerDraft] = useState('');
-  const [composerSending, setComposerSending] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
   const postRefs = useRef<Map<number, HTMLElement>>(new Map());
   const bottomRef = useRef<HTMLDivElement | null>(null);

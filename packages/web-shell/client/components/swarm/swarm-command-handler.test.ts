@@ -131,5 +131,13 @@ describe('swarm-command-handler', () => {
     expect(pushToast).toHaveBeenCalledWith('info', 'Swarm 已停止。');
     expect(ensureSession).toHaveBeenCalledOnce();
     expect(retainDraft).toHaveBeenCalledOnce();
+    actions.activateSwarm.mockRejectedValueOnce(new Error('Session busy'));
+    await act(async () => {
+      expect(result.current('/swarm try again', false, false, commit)).toBe(
+        false,
+      );
+    });
+    expect(pushToast).toHaveBeenCalledWith('error', 'Session busy');
+    expect(commit).toHaveBeenCalledOnce();
   });
 });

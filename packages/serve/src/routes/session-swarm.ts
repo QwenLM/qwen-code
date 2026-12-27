@@ -5,9 +5,8 @@
  */
 
 /**
- * Daemon-first Swarm HTTP + SSE routes, all strictly live-session-owner scoped
- * via `requireSessionRuntime` + `requireTrustedWorkspaceRuntime` (never falling
- * back to the primary workspace):
+ * Mutations and SSE require a live owner. Snapshots can also be read from a
+ * uniquely owned persisted session in a trusted workspace.
  *
  *   GET  /session/:id/swarm           -> SwarmSnapshotResponse
  *   POST /session/:id/swarm/activate  -> SwarmSnapshotResponse (attaches first-party 'swarm' MCP)
@@ -18,6 +17,14 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
+import type { SseAdmissionCaps } from '../daemon-status.js';
+import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
+import {
+  createWorkspaceRuntimeSessionService,
+  runWithWorkspaceRuntimeStorage,
+} from '../workspace-runtime-storage.js';
+import { setDaemonTelemetryWorkspace } from '../server/telemetry.js';
+import { sendAmbiguousSessionOwnerResponse } from './session-routing-errors.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type {
   WorkspaceRegistry,
@@ -36,6 +43,7 @@ export interface RegisterSessionSwarmRoutesDeps {
   workspaceRegistry: WorkspaceRegistry;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   daemonLog?: DaemonLogger;
+  sseAdmissionCaps?: SseAdmissionCaps;
 }
 
 function parseSnapshotQuery(req: Request):
@@ -130,6 +138,7 @@ export function registerSessionSwarmRoutes(
     req: Request,
     res: Response,
     route: string,
+    persistedOwner?: WorkspaceRuntime,
   ): { sessionId: string; runtime: WorkspaceRuntime } | undefined => {
     const rawId = req.params['id'];
     const sessionId = typeof rawId === 'string' ? rawId : '';
@@ -140,13 +149,16 @@ export function registerSessionSwarmRoutes(
       });
       return undefined;
     }
-    const runtime = requireSessionRuntime({
-      sessionId,
-      route,
-      res,
-      workspaceRegistry: deps.workspaceRegistry,
-      ...(deps.daemonLog ? { daemonLog: deps.daemonLog } : {}),
-    });
+    const runtime =
+      persistedOwner ??
+      requireSessionRuntime({
+        requireLiveOwner: true,
+        sessionId,
+        route,
+        res,
+        workspaceRegistry: deps.workspaceRegistry,
+        ...(deps.daemonLog ? { daemonLog: deps.daemonLog } : {}),
+      });
     if (!runtime) return undefined;
     if (!requireTrustedWorkspaceRuntime(runtime, res)) return undefined;
     if (runtime.generationGuard?.closed) {
@@ -156,11 +168,49 @@ export function registerSessionSwarmRoutes(
       });
       return undefined;
     }
+    if (persistedOwner) setDaemonTelemetryWorkspace(res, runtime.workspaceCwd);
     return { sessionId, runtime };
   };
 
   app.get('/session/:id/swarm', async (req: Request, res: Response) => {
-    const resolved = resolveSession(req, res, 'GET /session/:id/swarm');
+    const route = 'GET /session/:id/swarm';
+    const id = req.params['id'];
+    const owners: WorkspaceRuntime[] = [];
+    if (
+      typeof id === 'string' &&
+      isValidSwarmSessionId(id) &&
+      deps.workspaceRegistry.resolveLiveSessionOwner(id).kind === 'not_found'
+    ) {
+      for (const runtime of deps.workspaceRegistry.list()) {
+        if (!runtime.trusted || runtime.generationGuard?.closed) continue;
+        const storedId = await runWithWorkspaceRuntimeStorage(runtime, () =>
+          createWorkspaceRuntimeSessionService(
+            runtime,
+          ).resolveOwnedPersistedSessionId(id),
+        );
+        if (storedId === 'conflict') {
+          res
+            .status(409)
+            .json({
+              code: 'session_conflict',
+              error: 'Conflicting persisted session.',
+            });
+          return;
+        }
+        if (storedId === id) owners.push(runtime);
+      }
+      if (owners.length > 1) {
+        sendAmbiguousSessionOwnerResponse(
+          res,
+          route,
+          id,
+          owners,
+          deps.daemonLog,
+        );
+        return;
+      }
+    }
+    const resolved = resolveSession(req, res, route, owners[0]);
     if (!resolved) return;
 
     const query = parseSnapshotQuery(req);
@@ -197,6 +247,34 @@ export function registerSessionSwarmRoutes(
       });
     }
   });
+
+  function resolveMutation(req: Request, res: Response, route: string) {
+    const resolved = resolveSession(req, res, route);
+    if (!resolved) return undefined;
+    const expected = readJsonBody(req)['swarmId'];
+    const orchestrator = getSwarmOrchestrator(resolved.runtime);
+    if (expected !== undefined) {
+      if (typeof expected !== 'string' || !isValidSwarmId(expected)) {
+        res
+          .status(400)
+          .json({ code: 'invalid_swarm_id', error: 'Invalid swarmId.' });
+        return undefined;
+      }
+      if (
+        orchestrator.getActiveSwarmForSession(resolved.sessionId)?.swarmId !==
+        expected
+      ) {
+        res
+          .status(409)
+          .json({
+            code: 'swarm_changed',
+            error: 'This Swarm is no longer active.',
+          });
+        return undefined;
+      }
+    }
+    return { sessionId: resolved.sessionId, orchestrator };
+  }
 
   app.post(
     '/session/:id/swarm/activate',
@@ -247,12 +325,17 @@ export function registerSessionSwarmRoutes(
     '/session/:id/swarm/stop',
     deps.mutate({ strict: true }),
     async (req: Request, res: Response) => {
-      const resolved = resolveSession(req, res, 'POST /session/:id/swarm/stop');
+      const resolved = resolveMutation(
+        req,
+        res,
+        'POST /session/:id/swarm/stop',
+      );
       if (!resolved) return;
 
       try {
-        const orchestrator = getSwarmOrchestrator(resolved.runtime);
-        const result = await orchestrator.stopSwarm(resolved.sessionId);
+        const result = await resolved.orchestrator.stopSwarm(
+          resolved.sessionId,
+        );
         res.status(200).json(result);
       } catch (error) {
         res.status(500).json({
@@ -267,7 +350,11 @@ export function registerSessionSwarmRoutes(
     '/session/:id/swarm/post',
     deps.mutate({ strict: true }),
     async (req: Request, res: Response) => {
-      const resolved = resolveSession(req, res, 'POST /session/:id/swarm/post');
+      const resolved = resolveMutation(
+        req,
+        res,
+        'POST /session/:id/swarm/post',
+      );
       if (!resolved) return;
 
       const body = readJsonBody(req);
@@ -285,8 +372,7 @@ export function registerSessionSwarmRoutes(
           : undefined;
 
       try {
-        const orchestrator = getSwarmOrchestrator(resolved.runtime);
-        const result = await orchestrator.postMessageForSession(
+        const result = await resolved.orchestrator.postMessageForSession(
           resolved.sessionId,
           {
             text,
@@ -307,7 +393,7 @@ export function registerSessionSwarmRoutes(
     '/session/:id/swarm/direct',
     deps.mutate({ strict: true }),
     async (req: Request, res: Response) => {
-      const resolved = resolveSession(
+      const resolved = resolveMutation(
         req,
         res,
         'POST /session/:id/swarm/direct',
@@ -327,8 +413,7 @@ export function registerSessionSwarmRoutes(
       }
 
       try {
-        const orchestrator = getSwarmOrchestrator(resolved.runtime);
-        const result = await orchestrator.sendDirectMessageForSession(
+        const result = await resolved.orchestrator.sendDirectMessageForSession(
           resolved.sessionId,
           { memberName, text },
         );
@@ -346,6 +431,18 @@ export function registerSessionSwarmRoutes(
     const resolved = resolveSession(req, res, 'GET /session/:id/swarm/events');
     if (!resolved) return;
 
+    if (
+      !checkSseAdmission({
+        surface: 'restEvents',
+        req,
+        res,
+        caps: deps.sseAdmissionCaps,
+        daemonLog: deps.daemonLog,
+        logContext: { sessionId: resolved.sessionId },
+      })
+    )
+      return;
+    const release = countSseStream('restEvents', req, res);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -360,7 +457,7 @@ export function registerSessionSwarmRoutes(
           `event: swarm_updated\ndata: ${JSON.stringify({ v: 1, ...event })}\n\n`,
         );
       } catch {
-        unsubscribe();
+        cleanup();
       }
     });
 
@@ -368,17 +465,21 @@ export function registerSessionSwarmRoutes(
       try {
         res.write(': keepalive\n\n');
       } catch {
-        clearInterval(keepalive);
-        unsubscribe();
+        cleanup();
       }
     }, 25_000);
     keepalive.unref?.();
 
-    const cleanup = () => {
+    let removeCloseListener: (() => void) | undefined;
+    function cleanup() {
+      removeCloseListener?.();
       clearInterval(keepalive);
       unsubscribe();
-    };
-    req.on('close', cleanup);
+      release();
+      if (!res.writableEnded && !res.destroyed) res.end();
+    }
+    removeCloseListener = resolved.runtime.generationGuard?.onClose?.(cleanup);
+    if (res.destroyed) cleanup();
     res.on('close', cleanup);
   });
 }

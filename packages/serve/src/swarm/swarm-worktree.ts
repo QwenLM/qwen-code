@@ -143,6 +143,9 @@ export async function spawnSwarmWorker(
       ),
     });
     sessionId = session.sessionId;
+    if (options.model && session.modelApplied === false) {
+      throw new Error('Could not apply the requested Swarm worker model.');
+    }
     if (worktreeMeta && canonicalPath) {
       await wtInit.ensureSessionInWorktree({
         bridge,

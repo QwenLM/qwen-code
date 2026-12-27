@@ -193,7 +193,6 @@ export interface SwarmAddParams {
   n?: number;
   tasks?: string[];
   model?: string;
-  fork?: string;
   workspace?: SwarmWorkspaceMode;
   role?: Exclude<SwarmMemberRole, 'coordinator'>;
 }

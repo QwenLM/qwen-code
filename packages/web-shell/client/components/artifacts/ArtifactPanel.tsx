@@ -1684,6 +1684,7 @@ export function ArtifactPanel({
             />
           ) : activeTab.kind === 'swarm' ? (
             <SwarmPanelTabHost
+              key={activeTab.id}
               tab={activeTab}
               workspaceCwd={workspaceCwd}
               messages={teamPanelMessages ?? []}

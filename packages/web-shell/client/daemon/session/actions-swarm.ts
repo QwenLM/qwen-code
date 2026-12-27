@@ -26,7 +26,7 @@ type SwarmCapableSessionClient = DaemonSessionClient & {
   activateSwarm?: (
     request?: DaemonSessionSwarmActivateRequest,
   ) => Promise<SwarmSnapshotResponse>;
-  stopSwarm?: () => Promise<DaemonSessionSwarmStopResponse>;
+  stopSwarm?: (swarmId?: string) => Promise<DaemonSessionSwarmStopResponse>;
   postSwarmMessage?: (
     request: DaemonSessionSwarmPostRequest,
   ) => Promise<DaemonSessionSwarmPostResponse>;
@@ -110,14 +110,17 @@ export function createSwarmSessionActions(sessionRef: {
       );
     },
 
-    async stopSwarm(): Promise<DaemonSessionSwarmStopResponse> {
+    async stopSwarm(swarmId?: string): Promise<DaemonSessionSwarmStopResponse> {
       const session = sessionRef.current as
         | SwarmCapableSessionClient
         | undefined;
       if (!session || typeof session.stopSwarm !== 'function') {
         return { stopped: false };
       }
-      return withActionTimeout(session.stopSwarm(), 'Stop swarm timed out');
+      return withActionTimeout(
+        session.stopSwarm(swarmId),
+        'Stop swarm timed out',
+      );
     },
 
     async postSwarmMessage(

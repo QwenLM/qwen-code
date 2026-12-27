@@ -98,6 +98,9 @@ export function SwarmPanel({
     string | null
   >(null);
   const [boardFromFilter, setBoardFromFilter] = useState('');
+  const [composerDraft, setComposerDraft] = useState('');
+  const [composerTarget, setComposerTarget] = useState('');
+  const [composerSending, setComposerSending] = useState(false);
   const [boardJumpTargetSeq, setBoardJumpTargetSeq] = useState<number | null>(
     null,
   );
@@ -133,6 +136,9 @@ export function SwarmPanel({
     setRefreshing(false);
     setSelectedOverviewMember(null);
     setBoardFromFilter('');
+    setComposerDraft('');
+    setComposerTarget('');
+    setComposerSending(false);
     setBoardJumpTargetSeq(null);
     setLastSeenHead(0);
     setStopError(false);
@@ -142,6 +148,7 @@ export function SwarmPanel({
 
   const fetchSwarm = useCallback(
     async (opts?: { forceFull?: boolean }) => {
+      if (instanceKeyRef.current !== instanceKey) return;
       if (!isConnectedRef.current) {
         setStaleReason('disconnected');
         setLoading(false);
@@ -153,7 +160,7 @@ export function SwarmPanel({
       }
       inFlightRef.current = true;
       pendingRefetchRef.current = false;
-      const capturedKey = instanceKeyRef.current;
+      const capturedKey = instanceKey;
       setRefreshing(true);
 
       const current = snapshotRef.current;
@@ -192,7 +199,7 @@ export function SwarmPanel({
         }
       }
     },
-    [getSwarm, sessionId, swarmId],
+    [getSwarm, sessionId, swarmId, instanceKey],
   );
 
   // Preserve last snapshot & switch header pill to Reconnecting on disconnect.
@@ -470,6 +477,12 @@ export function SwarmPanel({
           />
         ) : activeTab === 'board' ? (
           <SwarmBoardTab
+            composerDraft={composerDraft}
+            setComposerDraft={setComposerDraft}
+            composerTarget={composerTarget}
+            setComposerTarget={setComposerTarget}
+            composerSending={composerSending}
+            setComposerSending={setComposerSending}
             posts={snapshot.posts}
             members={snapshot.members}
             head={snapshot.head}

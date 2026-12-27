@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { z } from 'zod';
 import {
   SWARM_COORDINATOR_NAME,
   SWARM_MAX_LIVE_WORKERS,
@@ -130,7 +131,7 @@ export interface SwarmMcpToolBackend {
 
 const SWARM_TOOL_DEF = {
   name: 'swarm',
-  description: `Manage persistent Swarm peer workers sharing an ordered public message board. Actions: add (spawn worker(s), max ${SWARM_MAX_LIVE_WORKERS} live workers excluding coordinator; supports workspace "inherit"|"share"|"branch", n, tasks, model, fork), status, models, model (switch waiting/stopped worker model), kill (permanently terminate worker and remove isolated worktree; land work first), title (Coordinator only).`,
+  description: `Manage persistent Swarm peer workers sharing an ordered public message board. Actions: add (spawn worker(s), max ${SWARM_MAX_LIVE_WORKERS} live workers excluding coordinator; supports workspace "inherit"|"share"|"branch", n, tasks, model), status, models, model (switch waiting/stopped worker model), kill (permanently terminate worker and remove isolated worktree; land work first), title (Coordinator only).`,
   inputSchema: {
     type: 'object',
     properties: {
@@ -151,22 +152,19 @@ const SWARM_TOOL_DEF = {
       },
       n: {
         type: 'integer',
+        maximum: SWARM_MAX_LIVE_WORKERS,
         minimum: 1,
         description: 'Number of homogeneous copies (<name>-1..n) for add.',
       },
       tasks: {
         type: 'array',
+        maxItems: SWARM_MAX_LIVE_WORKERS,
         items: { type: 'string' },
         description: 'Per-worker slice targets (<name>-1..k) for add.',
       },
       model: {
         type: 'string',
         description: 'Model ID to pin for add or switch to for model.',
-      },
-      fork: {
-        type: 'string',
-        description:
-          'Existing member name (or "coordinator") to fork conversation history from on add.',
       },
       workspace: {
         type: 'string',
@@ -196,72 +194,48 @@ const SWARM_TOOL_DEF = {
   },
 };
 
+const planId = z
+  .string()
+  .min(1)
+  .refine((id) => !isPrototypeKey(id));
+const planEntry = {
+  id: planId,
+  title: z.string(),
+  description: z.string().optional(),
+};
+const planPatch = z.strictObject({
+  goal: z.string().describe('High-level Swarm goal.').optional(),
+  goalSummary: z
+    .string()
+    .describe('Concise summary of the goal and current milestone.')
+    .optional(),
+  threads: z
+    .array(z.strictObject({ ...planEntry, workItemIds: z.array(planId) }))
+    .optional(),
+  upsertWorkItems: z
+    .array(
+      z.strictObject({
+        ...planEntry,
+        owners: z.array(z.string()),
+        status: z.enum(['queued', 'running', 'blocked', 'done', 'stopped']),
+        submissionState: z
+          .enum(['not_submitted', 'submitted', 'rejected'])
+          .optional(),
+        verificationState: z
+          .enum(['unverified', 'pending', 'in_progress', 'passed', 'failed'])
+          .optional(),
+        blockedReason: z.string().optional(),
+      }),
+    )
+    .optional(),
+  removeWorkItemIds: z.array(planId).optional(),
+});
+
 const SWARM_PLAN_TOOL_DEF = {
   name: 'swarm_plan',
   description:
     'Coordinator-only tool for atomic partial updates to the Swarm plan (plan.json) powering Overview and workstream progress. Keep submissionState and verificationState separate.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      goal: { type: 'string', description: 'High-level Swarm goal.' },
-      goalSummary: {
-        type: 'string',
-        description: 'Concise summary of the goal and current milestone.',
-      },
-      threads: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            id: { type: 'string' },
-            title: { type: 'string' },
-            description: { type: 'string' },
-            workItemIds: { type: 'array', items: { type: 'string' } },
-          },
-          required: ['id', 'title', 'workItemIds'],
-          additionalProperties: false,
-        },
-      },
-      upsertWorkItems: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            id: { type: 'string' },
-            title: { type: 'string' },
-            description: { type: 'string' },
-            owners: { type: 'array', items: { type: 'string' } },
-            status: {
-              type: 'string',
-              enum: ['queued', 'running', 'blocked', 'done', 'stopped'],
-            },
-            submissionState: {
-              type: 'string',
-              enum: ['not_submitted', 'submitted', 'rejected'],
-            },
-            verificationState: {
-              type: 'string',
-              enum: [
-                'unverified',
-                'pending',
-                'in_progress',
-                'passed',
-                'failed',
-              ],
-            },
-            blockedReason: { type: 'string' },
-          },
-          required: ['id', 'title', 'owners', 'status'],
-          additionalProperties: false,
-        },
-      },
-      removeWorkItemIds: {
-        type: 'array',
-        items: { type: 'string' },
-      },
-    },
-    additionalProperties: false,
-  },
+  inputSchema: z.toJSONSchema(planPatch, { target: 'draft-7' }),
 };
 
 const POST_MESSAGE_TOOL_DEF = {
@@ -546,6 +520,9 @@ export class SwarmMcpServer {
         if (!brief.trim()) {
           return toolError('`brief` is required for swarm action "add".');
         }
+        if (args['fork'] !== undefined) {
+          return toolError('Forking Swarm conversations is unsupported.');
+        }
         const res = await this.backend.addWorkers(
           context.swarmId,
           context.memberName,
@@ -563,7 +540,6 @@ export class SwarmMcpServer {
             ...(typeof args['model'] === 'string'
               ? { model: args['model'] }
               : {}),
-            ...(typeof args['fork'] === 'string' ? { fork: args['fork'] } : {}),
             ...(args['workspace'] === 'inherit' ||
             args['workspace'] === 'share' ||
             args['workspace'] === 'branch'
@@ -729,33 +705,12 @@ export class SwarmMcpServer {
         'Only the Swarm Coordinator may call `swarm_plan`. Post status updates to the board with `post_message` instead.',
       );
     }
-    const patch: SwarmPlanPatch = {
-      ...(typeof args['goal'] === 'string' ? { goal: args['goal'] } : {}),
-      ...(typeof args['goalSummary'] === 'string'
-        ? { goalSummary: args['goalSummary'] }
-        : {}),
-      ...(Array.isArray(args['threads'])
-        ? { threads: args['threads'] as SwarmPlanPatch['threads'] }
-        : {}),
-      ...(Array.isArray(args['upsertWorkItems'])
-        ? {
-            upsertWorkItems: args[
-              'upsertWorkItems'
-            ] as SwarmPlanPatch['upsertWorkItems'],
-          }
-        : {}),
-      ...(Array.isArray(args['removeWorkItemIds'])
-        ? {
-            removeWorkItemIds: args['removeWorkItemIds'].filter(
-              (id): id is string => typeof id === 'string',
-            ),
-          }
-        : {}),
-    };
+    const patch = planPatch.safeParse(args);
+    if (!patch.success) return toolError(patch.error.message);
     const res = await this.backend.updatePlan(
       context.swarmId,
       context.memberName,
-      patch,
+      patch.data,
     );
     return toolSuccess(
       `Swarm plan updated (rev ${res.revision}): ${res.doneWorkItems}/${res.totalWorkItems} work items done across ${res.threadsCount} thread(s).`,

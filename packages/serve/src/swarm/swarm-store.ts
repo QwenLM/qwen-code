@@ -254,11 +254,6 @@ export class SwarmStore {
     await atomicWriteJson(store.rosterPath, [coordinator]);
     await atomicWriteJson(store.planPath, initialPlan);
     await fs.writeFile(store.boardPath, '', { flag: 'a' });
-    await SwarmStore.setActiveSwarmId(
-      options.sessionRuntimeBaseDir,
-      options.sessionId,
-      swarmId,
-    );
     return { store, meta };
   }
 
@@ -291,6 +286,7 @@ export class SwarmStore {
     sessionRuntimeBaseDir: string,
     sessionId: string,
     swarmId?: string,
+    workspaceCwd?: string,
   ): Promise<SwarmStore | null> {
     const resolvedId =
       swarmId && isValidSwarmId(swarmId)
@@ -299,18 +295,28 @@ export class SwarmStore {
     if (!resolvedId) return null;
     const store = new SwarmStore(sessionRuntimeBaseDir, sessionId, resolvedId);
     const meta = await store.readMeta();
-    return meta ? store : null;
+    if (!meta) return null;
+    if (
+      meta.sessionId !== sessionId ||
+      meta.swarmId !== resolvedId ||
+      (workspaceCwd !== undefined && meta.workspaceCwd !== workspaceCwd)
+    ) {
+      throw new Error('Swarm does not belong to this session and workspace.');
+    }
+    return store;
   }
 
   static async readPersistedSnapshot(
     sessionRuntimeBaseDir: string,
     sessionId: string,
     options: SwarmReadSnapshotOptions = {},
+    workspaceCwd?: string,
   ): Promise<SwarmSnapshotResponse> {
     const store = await SwarmStore.openLatest(
       sessionRuntimeBaseDir,
       sessionId,
       options.swarmId,
+      workspaceCwd,
     );
     if (!store) {
       return {
@@ -358,6 +364,10 @@ export class SwarmStore {
   }
 
   async readBoard(): Promise<SwarmBoardMessage[]> {
+    return (await this.readBoardFile()).posts;
+  }
+
+  private async readBoardFile() {
     try {
       const raw = await fs.readFile(this.boardPath, 'utf8');
       const posts: SwarmBoardMessage[] = [];
@@ -374,9 +384,10 @@ export class SwarmStore {
           // Ignore partial trailing line
         }
       }
-      return posts;
+      return { posts, separator: raw && !raw.endsWith('\n') ? '\n' : '' };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT')
+        return { posts: [], separator: '' };
       throw err;
     }
   }
@@ -393,7 +404,7 @@ export class SwarmStore {
     deduplicated: boolean;
   }> {
     return this.runSerialized(async () => {
-      const existing = await this.readBoard();
+      const { posts: existing, separator } = await this.readBoardFile();
       if (input.requestId) {
         const dup = existing.find(
           (p) => p.agent === input.agent && p.requestId === input.requestId,
@@ -422,7 +433,11 @@ export class SwarmStore {
           : {}),
       };
       await fs.mkdir(this.dir, { recursive: true });
-      await fs.appendFile(this.boardPath, `${JSON.stringify(post)}\n`, 'utf8');
+      await fs.appendFile(
+        this.boardPath,
+        `${separator}${JSON.stringify(post)}\n`,
+        'utf8',
+      );
 
       const roster = await this.readRoster();
       const sender = roster.find((m) => m.name === input.agent);
