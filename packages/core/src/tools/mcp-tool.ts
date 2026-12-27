@@ -125,13 +125,16 @@ const MCP_REQUEST_TIMEOUT_CODE = -32001;
 
 // Structural dead-session signal. Per the MCP spec, an HTTP server that no
 // longer recognizes a request's `mcp-session-id` (the canonical state right
-// after a restart) MUST answer the POST with 404; the SDK surfaces that as
-// a `StreamableHTTPError` whose `code` is the HTTP status. The prose a
-// server wraps the 404 in is NOT spec-pinned — "Unknown session" is just as
-// dead as "Session not found" — so the structural code must trigger
-// recovery on its own, alongside `MCP_DEAD_SESSION_ERROR_PATTERN` (which
-// only covers enumerated phrasings) (issue #9944).
+// after a restart) MUST answer the POST with 404. The v2 SDK
+// (`@modelcontextprotocol/client`) surfaces that as `SdkHttpError` with
+// `status === 404` (and a string `code`), while legacy transports report
+// numeric `code === 404`. The prose a server wraps the 404 in is NOT
+// spec-pinned — "Unknown session" or an empty body is just as dead as
+// "Session not found" — so the structural 404 must trigger recovery on its
+// own, alongside `MCP_DEAD_SESSION_ERROR_PATTERN` (which only covers
+// enumerated phrasings) (issues #9944, #22754).
 const MCP_DEAD_SESSION_HTTP_CODE = 404;
+const MCP_METHOD_NOT_FOUND_CODE = -32601;
 
 function isMcpRequestTimeout(error: unknown): boolean {
   return (
@@ -157,13 +160,67 @@ function isMcpSdkRequestTimeout(error: unknown): boolean {
   );
 }
 
+function isJsonRpcMethodNotFoundText(text: string): boolean {
+  const jsonStart = text.indexOf('{');
+  if (jsonStart === -1) return false;
+  try {
+    const payload = JSON.parse(text.slice(jsonStart)) as {
+      jsonrpc?: unknown;
+      error?: { code?: unknown };
+    };
+    return (
+      payload.jsonrpc === '2.0' &&
+      payload.error?.code === MCP_METHOD_NOT_FOUND_CODE
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getSdkHttpErrorStatus(error: Error): number | undefined {
+  const data = (error as { data?: unknown }).data;
+  if (typeof data === 'object' && data !== null) {
+    const dataStatus = (data as { status?: unknown }).status;
+    if (typeof dataStatus === 'number') return dataStatus;
+  }
+  const status = (error as { status?: unknown }).status;
+  return typeof status === 'number' ? status : undefined;
+}
+
 function isMcpDeadSessionHttpError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
+  if (typeof error !== 'object' || error === null) return false;
+
+  if (error instanceof Error && error.name === 'SdkHttpError') {
+    if (getSdkHttpErrorStatus(error) !== MCP_DEAD_SESSION_HTTP_CODE) {
+      return false;
+    }
+    // Keep parity with `isBenignMcpMethodNotFound` in mcp-client.ts, which
+    // treats HTTP 404 carrying a JSON-RPC -32601 body as benign.
+    const data = (error as { data?: unknown }).data;
+    const responseText =
+      typeof data === 'object' &&
+      data !== null &&
+      typeof (data as { text?: unknown }).text === 'string'
+        ? (data as { text: string }).text
+        : error.message;
+    return !isJsonRpcMethodNotFoundText(responseText);
+  }
+
+  // Legacy numeric HTTP status code (e.g. v1 StreamableHTTPError).
+  // ProtocolError carries a JSON-RPC reply code, not an HTTP transport status.
+  if (error instanceof Error && error.name === 'ProtocolError') {
+    return false;
+  }
+  if (
     'code' in error &&
     (error as { code?: unknown }).code === MCP_DEAD_SESSION_HTTP_CODE
-  );
+  ) {
+    return !(
+      error instanceof Error && isJsonRpcMethodNotFoundText(error.message)
+    );
+  }
+
+  return false;
 }
 
 /**

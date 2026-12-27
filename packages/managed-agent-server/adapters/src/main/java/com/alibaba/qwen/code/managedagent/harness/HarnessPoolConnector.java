@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCol
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessPreparationFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -1121,7 +1122,30 @@ public class HarnessPoolConnector implements HarnessConnector {
             Map<String, Object> body) {
         Selected selected = select(tenant, session, true);
         var submission = call(selected, leaf -> leaf.prepareContextCompression(tenant, session, body));
-        return () -> call(selected, leaf -> submission.submit());
+        return () -> {
+            try {
+                return call(selected, leaf -> submission.submit());
+            } catch (HarnessAttachmentLostFailure lost) {
+                Selected target;
+                ContextCompressionSubmission prepared;
+                try {
+                    Selected fresh = select(tenant, session, true);
+                    var selectedCall = fresh.call();
+                    var retry = new QwenHostedHarnessConnector.PoolCall(tenant, session, selectedCall.placement(),
+                            selectedCall.writerToken(), selectedCall.registeredWorkspaceId(), true);
+                    target = new Selected(fresh.placement(), fresh.channel(), retry);
+                    prepared = call(target, leaf -> leaf.prepareContextCompression(tenant, session, body));
+                } catch (RuntimeException error) {
+                    if (error instanceof HarnessClaimWait
+                            || error instanceof HarnessAttachmentLostFailure
+                            || error instanceof HarnessPreparationFailure) {
+                        throw error;
+                    }
+                    throw new HarnessPreparationFailure(HarnessSdkValues.runtime(error));
+                }
+                return call(target, leaf -> prepared.submit());
+            }
+        };
     }
 
     @Override
@@ -1327,7 +1351,7 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public Map<String, Object> readContextCompression(String tenant, String session, String operation) {
-        return call(tenant, session, leaf -> leaf.readContextCompression(tenant, session, operation));
+        return admissionCall(tenant, session, leaf -> leaf.readContextCompression(tenant, session, operation));
     }
 
     @Override
