@@ -300,6 +300,8 @@ function collectDroppedFiles(dataTransfer: DataTransfer): File[] {
   return files;
 }
 
+const TOUCH_DOUBLE_TAP_WINDOW_MS = 350;
+
 const ACTIVE_TOOLBAR_ACTIONS = [
   'approvalMode',
   'plan',
@@ -2920,6 +2922,7 @@ export const ChatEditor = memo(
     // the panel — before the compatibility `mousedown`, so only touch presses
     // suppress the blur.
     const pressWasTouchRef = useRef(false);
+    const ignoreStopTapUntil = useRef(0);
     const touchDownGuard = {
       onTouchStart: () => {
         pressWasTouchRef.current = true;
@@ -4945,16 +4948,25 @@ export const ChatEditor = memo(
               }}
               onClick={(e) => {
                 e.stopPropagation();
+                const tap = pressWasTouchRef.current && e.detail > 0;
                 if (continueAction) {
-                  if (!continueAction.pending) continueAction.onClick();
+                  if (continueAction.pending) return;
+                  ignoreStopTapUntil.current = tap
+                    ? e.timeStamp + TOUCH_DOUBLE_TAP_WINDOW_MS
+                    : 0;
+                  continueAction.onClick();
                   return;
                 }
                 if (submitLoading) {
                   return;
                 }
                 if (stopAffordance) {
-                  // Ignore the trailing activation of a multi-click/tap that began on Play/Send.
-                  if (e.detail <= 1) onCancel?.();
+                  // WebKit reports detail 1 for both taps. Only consume the
+                  // trailing tap so the next deliberate Stop still works.
+                  const repeatedTap =
+                    tap && e.timeStamp < ignoreStopTapUntil.current;
+                  ignoreStopTapUntil.current = 0;
+                  if (!repeatedTap && e.detail <= 1) onCancel?.();
                   return;
                 }
                 core.submitText();

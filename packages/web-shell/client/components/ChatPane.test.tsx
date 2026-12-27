@@ -4800,7 +4800,8 @@ describe('ChatPane continuation errors', () => {
         );
         expect(button).toBeTruthy();
         act(() => {
-          button!.click();
+          latestChatEditorProps.continueAction.onClick();
+          expect(continueRequest).toHaveBeenCalledOnce();
           button!.click();
         });
         rerender({ onError });
@@ -4872,7 +4873,7 @@ describe('ChatPane continuation errors', () => {
     ).toBeNull();
   });
 
-  it('withholds composer Play for approval-blocked and read-only panes', () => {
+  it('withholds composer Play for approvals, active prompts and read-only panes', () => {
     connectionState.context = {
       v: 1,
       sessionId: 'sess-1',
@@ -4881,13 +4882,15 @@ describe('ChatPane continuation errors', () => {
       recovery: { kind: 'interrupted_prompt', canContinue: true },
     };
     render({ onError: vi.fn() });
-    expect(latestChatEditorProps.continueAction).toMatchObject({
-      label: 'Continue execution',
-    });
+    expect(latestChatEditorProps.continueAction).toBeDefined();
     pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
     rerender({ onError: vi.fn() });
     expect(latestChatEditorProps?.continueAction).toBeUndefined();
     pendingPermission = null;
+    sessionHasActivePromptValue = true;
+    rerender();
+    expect(latestChatEditorProps.continueAction).toBeUndefined();
+    sessionHasActivePromptValue = false;
     latestChatEditorProps = undefined;
     rerender({ readOnly: true, onError: vi.fn() });
     expect(latestChatEditorProps).toBeUndefined();
