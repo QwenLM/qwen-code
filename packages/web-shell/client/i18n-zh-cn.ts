@@ -1326,6 +1326,28 @@ export const ZH: Messages = {
   'approval.explanationThinking': '思考中…',
   'approval.explanationFailed': '解释失败',
   'approval.reExplain': '重新解释',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'approval.autoMode.external_read':
+          '在自动模式下，读取工作区外的文件需要手动批准。',
+        'approval.autoMode.external_write':
+          '在自动模式下，写入工作区外的文件需要手动批准。',
+        'approval.autoMode.external_directory':
+          '在自动模式下，在工作区外执行命令需要手动批准。',
+        'approval.autoMode.safety_check':
+          '在自动模式下，改写提交需要手动批准。',
+        'approval.autoMode.classifier_blocked_retry':
+          '自动模式之前已拦截过此操作。请手动审核。',
+        'approval.autoMode.consecutive_block': (vars) =>
+          `自动模式连续拒绝此操作的次数已达上限${vars?.['detail'] ?? ''}。请手动审核。`,
+        'approval.autoMode.total_denial': (vars) =>
+          `自动模式在本次会话中的拒绝次数已达上限${vars?.['detail'] ?? ''}。请手动审核。`,
+        'approval.autoMode.consecutive_unavailable':
+          '自动模式连续多次无法判断操作是否安全。请手动审核本次操作。',
+        'approval.autoMode.classifier_unavailable': (vars) =>
+          `自动模式无法判断此操作是否安全${vars?.['detail'] ?? ''}。请手动审核。如需在不使用分类器的情况下继续，建议切换到默认模式。`,
+      }),
   'approval.option.allowOnce': '允许一次',
   'approval.option.approvalScopes': '同意选项',
   'approval.option.allowOnceAndSwitchToDefault': '允许一次并切换到默认模式',
@@ -5387,6 +5409,13 @@ export const ZH: Messages = {
   'channels.platform.configureNamed': (v) => `配置${v?.platform ?? '频道'}`,
   'channels.status.stopped': '已停止',
   'channels.status.starting': '启动中',
+  'channels.health.all': '全部',
+  'channels.health.filter': '按运行状态筛选',
+  'channels.health.inbound': '最近接收',
+  'channels.health.outbound': '最近发送',
+  'channels.health.poll': '最近轮询',
+  'channels.health.none': '暂无匹配的收发或轮询记录',
+  'channels.health.noneTruncated': '当前日志窗口内无匹配的收发或轮询记录',
   'channels.status.connected': '已连接',
   'channels.status.partial': '部分连接',
   'channels.status.error': '错误',
@@ -5412,14 +5441,15 @@ export const ZH: Messages = {
   'channels.action.start': '启动',
   'channels.action.stop': '停止',
   'channels.action.restart': '重启',
+  'channels.action.restartNamed': (v) => `重启${v?.name ?? '频道'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Qwen Code 启动时自动连接：${v?.name ?? '频道'}`,
   'channels.action.retry': '重试',
   'channels.action.edit': '编辑',
   'channels.action.editNamed': (v) => `编辑${v?.name ?? '频道'}`,
   'channels.action.moreNamed': (v) => `${v?.name ?? '频道'}的更多操作`,
   'channels.action.delete': '删除',
   'channels.action.deleteNamed': (v) => `删除${v?.name ?? '频道'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `让 ${v?.['name'] ?? ''} 随服务启动`,
   'channels.delete.title': (v) => `删除${v?.name ?? '频道'}？`,
   'channels.delete.description':
     '该频道将停止运行，并从当前工作区移除。此操作无法撤销。',

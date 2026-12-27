@@ -6,6 +6,7 @@
 
 import { execFile, spawn } from 'node:child_process';
 import { constants, existsSync, promises as fs } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { isUnusableScriptEntry } from '@qwen-code/qwen-code-core/services/shellContextEnv.js';
@@ -31,6 +32,8 @@ const BOOTOUT_POLL_ATTEMPTS = 30;
 const BOOTOUT_POLL_MS = 100;
 const BOOTSTRAP_RETRIES = 3;
 const BOOTSTRAP_RETRY_MS = 200;
+const POST_BOOTSTRAP_POLL_ATTEMPTS = 4;
+const POST_BOOTSTRAP_POLL_MS = 250;
 const MAX_LOG_TAIL_BYTES = 2 * 1024 * 1024;
 const TS_ENTRY_RE = /\.tsx?$/i;
 const BUNFS_RE = /^\/\$bunfs\//i;
@@ -418,9 +421,14 @@ export async function getInstalledWorkerConfigPath(
   const platform = env.platform ?? process.platform;
   if (platform !== 'darwin' && platform !== 'linux') return undefined;
   const target = getPersonalWorkerServiceTarget(env);
-  const definition = await readServiceDefinition(target.servicePath).catch(
-    () => undefined,
-  );
+  let definition: string | null;
+  try {
+    definition = await readServiceDefinition(target.servicePath);
+  } catch {
+    // Installed but unreadable: report unidentifiable, never "absent", so
+    // disconnect refuses instead of deleting a config the supervisor needs.
+    return null;
+  }
   if (definition === null) return undefined;
   if (!definition) return null;
   let config: string | undefined;
@@ -487,7 +495,7 @@ async function restoreOrRemove(
 }
 
 async function capDarwinLogFile(filePath: string): Promise<void> {
-  let handle;
+  let handle: FileHandle | undefined;
   try {
     const stat = await fs.lstat(filePath);
     if (!stat.isFile() || stat.size <= MAX_LOG_TAIL_BYTES) return;
@@ -515,7 +523,11 @@ async function capDarwinLogFile(filePath: string): Promise<void> {
       );
     }
   } finally {
-    await handle?.close();
+    await handle?.close().catch((error: unknown) => {
+      process.stderr.write(
+        `Warning: could not close log file ${filePath}: ${String(error)}\n`,
+      );
+    });
   }
 }
 
@@ -595,8 +607,14 @@ async function installLockedService(
     const domain = `gui/${target.uid}`;
     const ref = `${domain}/${target.serviceName}`;
     await fs.mkdir(target.logDir!, { recursive: true, mode: 0o700 });
-    if ((await fs.lstat(target.logDir!)).isDirectory()) {
-      await fs.chmod(target.logDir!, 0o700);
+    try {
+      if ((await fs.lstat(target.logDir!)).isDirectory()) {
+        await fs.chmod(target.logDir!, 0o700);
+      }
+    } catch (error) {
+      process.stderr.write(
+        `Warning: could not tighten permissions on ${target.logDir!}: ${String(error)}\n`,
+      );
     }
     const plist = buildLaunchAgentPlist({
       label: target.serviceName,
@@ -642,13 +660,27 @@ async function installLockedService(
       }
       throw error;
     }
-    const post = await runLaunchctl(serviceEnv, ['print', ref]);
+    // launchd spawns RunAtLoad jobs asynchronously after bootstrap returns;
+    // poll briefly so a healthy install is not reported as exited.
+    let running: boolean | undefined;
+    for (let attempt = 1; ; attempt++) {
+      if (signal.aborted) break;
+      const post = await runLaunchctl(serviceEnv, ['print', ref]);
+      running = isLaunchdNotFound(post)
+        ? false
+        : parseLaunchctlPrint(post)?.running;
+      if (
+        running === true ||
+        signal.aborted ||
+        attempt >= POST_BOOTSTRAP_POLL_ATTEMPTS
+      )
+        break;
+      await sleep(POST_BOOTSTRAP_POLL_MS);
+    }
     return {
       ...targetIdentity(target),
       configPath,
-      running: isLaunchdNotFound(post)
-        ? false
-        : parseLaunchctlPrint(post)?.running,
+      running,
       stdoutLogPath: target.stdoutLogPath,
       stderrLogPath: target.stderrLogPath,
     };
