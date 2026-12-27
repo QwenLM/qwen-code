@@ -326,6 +326,55 @@ class ManagedActionStoreTest {
                 .anySatisfy(target -> assertThat(target.operationId()).isEqualTo(operationId));
     }
 
+    @Test
+    void requestedActionsProjectOnlyTerminalResponseFailureCodes() {
+        project("requested", null, 1, 1000);
+        assertThat(actions.find(TENANT, SESSION, ACTION).orElseThrow().responseFailureCode()).isNull();
+        assertThat(actions.list(TENANT, SESSION, null, null, 10))
+                .singleElement()
+                .extracting(action -> action.responseFailureCode())
+                .isNull();
+
+        var admitted = admit("idem", "digest", response("allow"), 10);
+        String operationId = admitted.operation().operationId();
+        assertThat(actions.find(TENANT, SESSION, ACTION).orElseThrow().responseFailureCode()).isNull();
+        lease(operationId);
+        assertThat(actions.find(TENANT, SESSION, ACTION).orElseThrow().responseFailureCode()).isNull();
+
+        markFailed(operationId, "action_response_delivery_failed", 10, 0);
+        assertThat(actions.find(TENANT, SESSION, ACTION).orElseThrow().responseFailureCode())
+                .isEqualTo("action_response_delivery_failed");
+        assertThat(actions.list(TENANT, SESSION, null, null, 10))
+                .singleElement()
+                .extracting(action -> action.responseFailureCode())
+                .isEqualTo("action_response_delivery_failed");
+        jdbc.update("UPDATE ma_session SET is_publication_retention_registered = 1"
+                + " WHERE tenant_id = ? AND session_id = ?", TENANT, SESSION);
+        assertThat(actions.listWithChildren(TENANT, SESSION, null, null, null, 10))
+                .singleElement()
+                .extracting(row -> row.action().responseFailureCode())
+                .isEqualTo("action_response_delivery_failed");
+
+        // Re-admission clears the terminal failure while the retried delivery settles.
+        admit("idem", "digest", response("allow"), 20);
+        assertThat(actions.find(TENANT, SESSION, ACTION).orElseThrow().responseFailureCode()).isNull();
+        assertThat(actions.list(TENANT, SESSION, null, null, 10))
+                .singleElement()
+                .extracting(action -> action.responseFailureCode())
+                .isNull();
+
+        markFailed(operationId, "action_response_decision_expired", 1, 1);
+        assertThat(actions.find(TENANT, SESSION, ACTION).orElseThrow().responseFailureCode())
+                .isEqualTo("action_response_decision_expired");
+        assertThat(actions.list(TENANT, SESSION, null, null, 10))
+                .singleElement()
+                .extracting(action -> action.responseFailureCode())
+                .isEqualTo("action_response_decision_expired");
+
+        project("decided", response("allow"), 2, 1000);
+        assertThat(actions.find(TENANT, SESSION, ACTION).orElseThrow().responseFailureCode()).isNull();
+    }
+
     // A migration fence on the Session's storage holds the resurrection
     // back: a fresh admission would refuse it 409 workspace_unavailable, so
     // the replay keeps returning the recorded terminal failure — and its
