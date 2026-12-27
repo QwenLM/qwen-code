@@ -46,6 +46,20 @@ describe('isGoalGateBlocked', () => {
         goalState: { v: 2, goal: goal({ status: 'active' }), activity: 'idle' },
       }),
     ).toBe(true);
+    expect(
+      isGoalGateBlocked({
+        sessionId: 's1',
+        goalState: { v: 2, goal: goal({ status: 'active' }), activity: 'idle' },
+        goalReadOnly: true,
+      }),
+    ).toBe(false);
+    expect(
+      isGoalGateBlocked({
+        sessionId: 's1',
+        goalState: null,
+        goalReadOnly: true,
+      }),
+    ).toBe(true);
     expect(isGoalGateBlocked({ goalState: undefined })).toBe(false);
   });
 });

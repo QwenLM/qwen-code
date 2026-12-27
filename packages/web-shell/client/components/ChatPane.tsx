@@ -893,6 +893,7 @@ export function ChatPane({
       isGoalGateBlocked({
         sessionId: connectionRef.current.sessionId,
         goalState: connectionRef.current.goalState,
+        goalReadOnly: connectionRef.current.goalReadOnly,
       }),
     onBlocked: () => {
       onImageIngestionNotice?.('warning', t('queue.commandBlocked'));
@@ -1176,7 +1177,11 @@ export function ChatPane({
       goalControlOwnerRef.current = { opId, sessionId: busySessionId };
       setGoalControlBusy(true);
       try {
-        const snapshot = (await actions.getGoal()).snapshot;
+        const goalResponse = await actions.getGoal();
+        if (goalResponse.readOnly) {
+          throw new Error(t('goals.error.goalUnavailable'));
+        }
+        const snapshot = goalResponse.snapshot;
         const goal = snapshot.goal;
         if (
           (action === 'replace' || action === 'edit') &&
@@ -1617,6 +1622,7 @@ export function ChatPane({
         isGoalGateBlocked({
           sessionId: connection.sessionId,
           goalState: connection.goalState,
+          goalReadOnly: connection.goalReadOnly,
         });
       if (commandBlockedByGoal) return false;
       if (
@@ -1788,6 +1794,7 @@ export function ChatPane({
                 isGoalGateBlocked({
                   sessionId: current.sessionId,
                   goalState: current.goalState,
+                  goalReadOnly: current.goalReadOnly,
                 })
               )
                 return;
@@ -1837,6 +1844,7 @@ export function ChatPane({
       sessionOwnerGuard,
       catalogOwnerCwd,
       clearFollowup,
+      connection.goalReadOnly,
       connection.goalState,
       connection.loadingTranscript,
       connection.sessionId,
@@ -3165,6 +3173,7 @@ export function ChatPane({
                                   ? {
                                       snapshot: liveGoalSnapshot,
                                       busy: goalControlBusy,
+                                      readOnly: connection.goalReadOnly,
                                       onEdit: () => {
                                         setGoalEditError(null);
                                         setGoalEditOpen(true);
