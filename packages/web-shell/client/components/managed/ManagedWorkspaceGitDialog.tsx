@@ -2,6 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { GitDiffHunks } from '../changes/GitDiffHunks';
+import {
+  delegateOverlayEscape,
+  isImeComposingEscape,
+  isTopOverlay,
+  useOverlayLayer,
+} from '../overlays/overlay-stack';
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
@@ -23,6 +29,21 @@ export function ManagedWorkspaceGitDialog({ client, locator, onClose }: Props) {
   const { t } = useI18n();
   const [open, setOpen] = useState(true);
   const opener = useRef<Element | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const closedRef = useRef(false);
+  const closeDialog = useCallback(() => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    setOpen(false);
+    onCloseRef.current();
+  }, []);
+  const shellId = useOverlayLayer({
+    active: open,
+    band: 'modal',
+    preserveImeEscape: true,
+    onEscape: closeDialog,
+  });
   const target =
     'sessionId' in locator
       ? { sessionId: locator.sessionId }
@@ -31,14 +52,24 @@ export function ManagedWorkspaceGitDialog({ client, locator, onClose }: Props) {
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) {
-          setOpen(false);
-          onClose();
-        }
+        if (!next) closeDialog();
       }}
     >
       <DialogContent
         aria-describedby={undefined}
+        onEscapeKeyDown={(event) => {
+          if (event.defaultPrevented) return;
+          if (isImeComposingEscape(event)) {
+            event.preventDefault();
+            return;
+          }
+          if (!isTopOverlay(shellId)) {
+            delegateOverlayEscape(event);
+            return;
+          }
+          event.preventDefault();
+          closeDialog();
+        }}
         onOpenAutoFocus={(event) => {
           opener.current = getShadowAwareActiveElement(event.target as Element);
         }}
@@ -217,8 +248,22 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
       });
     return () => controller.abort();
   }, [read, history, pageRequest]);
-  if (failed && !result)
-    return <p role="alert">{t(history ? 'gitLog.error' : 'gitDiff.error')}</p>;
+  if (failed && !result) {
+    return (
+      <div className="space-y-2">
+        <p role="alert">{t(history ? 'gitLog.error' : 'gitDiff.error')}</p>
+        <Button
+          variant="outline"
+          onClick={() => {
+            setFailed(false);
+            setPageRequest({ skip: 0 });
+          }}
+        >
+          {t('common.retry')}
+        </Button>
+      </div>
+    );
+  }
   if (!result)
     return (
       <p role="status">{t(history ? 'gitLog.loading' : 'gitDiff.loading')}</p>

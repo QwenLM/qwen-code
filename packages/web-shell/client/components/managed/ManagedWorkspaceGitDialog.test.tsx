@@ -359,7 +359,11 @@ describe('Managed workspace Git', () => {
       expect(portal.contains(document.activeElement)).toBe(true);
       await act(async () => {
         document.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
         );
       });
       expect(portal.querySelector('[role=dialog]')).toBeNull();
@@ -436,6 +440,139 @@ describe('Managed workspace Git', () => {
     expect(fetch).toHaveBeenCalledTimes(4);
     expect(portal.querySelectorAll('ol li')).toHaveLength(2);
   });
+  it('rejects malformed collection payloads at the client boundary instead of crashing render', async () => {
+    fetch
+      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+      .mockResolvedValueOnce(response({ operation: 'diff', data: diff }))
+      .mockResolvedValueOnce(
+        response({
+          operation: 'log',
+          data: { v: 1, available: true, entries: null, hasMore: false },
+        }),
+      );
+    await render();
+    await click('History');
+    expect(portal.querySelector('[role=alert]')?.textContent).toContain(
+      'Failed to load history',
+    );
+    expect(portal.querySelector('dialog, [role=dialog]')).not.toBeNull();
+  });
+  it('keeps the dialog open on IME-composing Escape and closes on the next normal Escape', async () => {
+    fetch
+      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+      .mockResolvedValueOnce(response({ operation: 'diff', data: diff }));
+    await render();
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          isComposing: true,
+          bubbles: true,
+        }),
+      );
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(portal.querySelector('[role=dialog]')).not.toBeNull();
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(portal.querySelector('[role=dialog]')).toBeNull();
+  });
+  it('retries a failed first-page diff in place', async () => {
+    fetch
+      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { code: 'workspace_files_busy' } },
+          { status: 503 },
+        ),
+      )
+      .mockResolvedValueOnce(response({ operation: 'diff', data: diff }));
+    await render();
+    expect(portal.querySelector('[role=alert]')?.textContent).toContain(
+      'Failed to load changes',
+    );
+    await click('Try again');
+    expect(portal.textContent).toContain('3 files · +5 −2');
+    expect(requests().map((r) => r.operation)).toEqual([
+      'status',
+      'diff',
+      'diff',
+    ]);
+  });
+  it('preserves loaded history and offers retry when a later page returns available:false', async () => {
+    const entry = {
+      sha: 'abcd',
+      shortSha: 'abc',
+      authorDate: 1,
+      authorName: 'Alice',
+      authorEmail: 'a@b.c',
+      parents: [],
+      subject: 'page one subject',
+    };
+    fetch
+      .mockResolvedValueOnce(response({ operation: 'status', data: status }))
+      .mockResolvedValueOnce(response({ operation: 'diff', data: diff }))
+      .mockResolvedValueOnce(
+        response({
+          operation: 'log',
+          data: { v: 1, available: true, entries: [entry], hasMore: true },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          operation: 'log',
+          data: { v: 1, available: false, entries: [], hasMore: false },
+        }),
+      );
+    await render();
+    await click('History');
+    await click('Load more');
+    expect(portal.textContent).toContain('page one subject');
+    expect(portal.querySelector('[role=alert]')?.textContent).toContain(
+      'Failed to load history',
+    );
+    expect(button('Try again')).toBeDefined();
+  });
+  it('rejects wrong versions, wrong file paths and missing diff arrays at the client method', async () => {
+    fetch
+      .mockResolvedValueOnce(
+        Response.json({ operation: 'status', data: { ...status, v: 1 } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          operation: 'diffFile',
+          data: { v: 1, path: 'other', available: true, hunks: [] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          operation: 'diff',
+          data: { v: 1, available: true, filesCount: 3 },
+        }),
+      );
+    await expect(
+      client.readWorkspaceGit({ ...session, operation: 'status' }),
+    ).rejects.toThrow('Invalid workspace Git response');
+    await expect(
+      client.readWorkspaceGit({
+        ...session,
+        operation: 'diffFile',
+        path: 'a.ts',
+      }),
+    ).rejects.toThrow('Invalid workspace Git response');
+    await expect(
+      client.readWorkspaceGit({ ...session, operation: 'diff' }),
+    ).rejects.toThrow('Invalid workspace Git response');
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
   it('closes by Escape and ignores a late status even before host unmount', async () => {
     const pending = Promise.withResolvers<Response>();
     fetch.mockReturnValueOnce(pending.promise);
@@ -444,7 +581,11 @@ describe('Managed workspace Git', () => {
     expect(portal.contains(document.activeElement)).toBe(true);
     await act(async () => {
       document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
       );
     });
     expect(onClose).toHaveBeenCalledOnce();

@@ -398,11 +398,17 @@ export class JavaManagedAgentClient {
       signal,
     );
     if (
+      !result ||
+      typeof result !== 'object' ||
+      !result.data ||
       result.operation !== request.operation ||
       result.data.v !== (request.operation === 'status' ? 2 : 1) ||
+      (result.operation === 'diff' && !Array.isArray(result.data.files)) ||
+      (result.operation === 'log' && !Array.isArray(result.data.entries)) ||
       (result.operation === 'diffFile' &&
         request.operation === 'diffFile' &&
-        result.data.path !== request.path)
+        (result.data.path !== request.path ||
+          !Array.isArray(result.data.hunks)))
     ) {
       throw new Error('Invalid workspace Git response');
     }
