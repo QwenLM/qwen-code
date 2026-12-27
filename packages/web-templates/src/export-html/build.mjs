@@ -981,7 +981,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // and macOS (Node 24.12.0), with component CSS unchanged at 2,062,472,
 // third-party inputs unchanged, and the forbidden-input guard passing.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_824;
+// Merged main 6f787d08bb with #22750's stats-unavailable copy move
+// (`stats.unavailable` added to the EN, ZH-CN and AR transcript catalogs,
+// +203 bytes over the 2,163,524-byte main measurement) measures 2,163,727
+// injected JS bytes on Node 22.23.3 and CI Node 22.23.4, with component CSS
+// at 2,068,155 bytes, third-party inputs unchanged, and
+// FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_163_727;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
