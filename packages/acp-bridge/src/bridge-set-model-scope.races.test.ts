@@ -517,6 +517,7 @@ describe('bridge session/set_model turn-boundary races', () => {
             )) {
               if (event.type === 'model_switched') return event;
             }
+            throw new Error('event stream ended');
           })();
           await handle.agentConnection.extNotification(
             'qwen/notify/session/model-update',
