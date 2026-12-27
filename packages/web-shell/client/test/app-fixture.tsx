@@ -367,6 +367,7 @@ function activeGoalSnapshot(
 }
 
 type ChatEditorTestProps = {
+  continueAction?: { label: string; pending: boolean; onClick: () => void };
   slashArgumentCompleter?: import('../completions/slashCompletion').SlashArgumentCompleter;
   onDraftReplaced?: () => void;
   btwEnabled?: boolean;

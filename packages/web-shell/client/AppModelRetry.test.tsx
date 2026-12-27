@@ -85,7 +85,12 @@ describe('App model switch recovery wiring', () => {
       '[data-testid="session-recovery-banner"] button',
     );
     expect(continueButton?.textContent).toBe('Continue execution');
+    const composer = testState.latestChatEditorProps;
+    expect(composer).toMatchObject({
+      continueAction: { label: 'Continue execution', pending: false },
+    });
     await act(async () => {
+      composer!.continueAction!.onClick();
       continueButton!.click();
       await Promise.resolve();
     });
