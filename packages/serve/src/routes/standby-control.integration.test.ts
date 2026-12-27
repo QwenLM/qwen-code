@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ChannelFactoryStartupContext } from '@qwen-code/acp-bridge/channel';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import { createSpawnChannelFactory } from '@qwen-code/acp-bridge/spawnChannel';
 import { StandbyChannelPool } from '@qwen-code/acp-bridge/standbyChannelPool';
@@ -107,7 +108,26 @@ describe('createServeApp({ standbyOnly: true }) integration regressions', () => 
       },
     });
     standbyBridge.bindLiveChildCheck(reg, pool, registry);
-    return { app, pool, registry, reg, bindState };
+    const primaryFactory = standbyBridge.wrapPrimaryChannelFactory(
+      createSpawnChannelFactory({
+        sourceEnv: { ...childEnv, PRIMARY_OVERLAY_ENV: 'primary-overlay' },
+        processRegistry: reg,
+        ...standbyBridge.getChannelFactoryOptions(pool),
+      }),
+      pDir,
+      () => registry.primary,
+    );
+    return {
+      app,
+      pool,
+      registry,
+      reg,
+      bindState,
+      pDir,
+      standbyBridge,
+      bridgeDeps,
+      primaryFactory,
+    };
   };
 
   it('C1: blocks duplicate replenish during slow init and recovers cleanly after failed claim', async () => {
@@ -680,5 +700,124 @@ describe('createServeApp({ standbyOnly: true }) integration regressions', () => 
     const unavailable = await bindCwd(app, dirA);
     expect(unavailable.status).toBe(409);
     expect(unavailable.body.code).toBe('WORKSPACE_UNAVAILABLE');
+  });
+
+  it('claims warming standby with directBind on lazy primary session spawn without hijacking secondary binds or leaking pending entries', async () => {
+    // 1. Unbound primary session spawn with overlay env + warming pool claims standby via directBind.
+    const live = makeLiveSetup(0);
+    live.pool.scheduleInitialWarmup();
+    expect(live.bindState?.isBound()).toBe(false);
+    const startup: ChannelFactoryStartupContext = {};
+    const ch = await live.primaryFactory(
+      live.pDir,
+      undefined,
+      undefined,
+      startup,
+    );
+    try {
+      expect(ch.pid).toBeGreaterThan(0);
+      expect(live.pool.snapshot()).toMatchObject({
+        lastClaimResult: 'hit',
+        claimsSucceeded: 1,
+        claimsMissed: 0,
+        warmupsStarted: 1,
+        state: 'idle',
+      });
+      expect(live.pool.standbyOwnedProcessCount).toBe(0);
+      expect(live.bindState?.isBinding()).toBe(true);
+      expect(startup.onStartupSettled).toBeTypeOf('function');
+      startup.onStartupSettled!({ ok: true, channel: ch });
+      expect(live.bindState?.isBound()).toBe(true);
+      expect(live.bindState?.isBoundWorkspaceCwd(live.pDir)).toBe(true);
+      expect(await bindCode(live.app, makeDir('lo-'))).toBe(ALREADY_BOUND);
+      await sleep(40);
+      expect(live.pool.snapshot().warmupsStarted).toBe(1);
+    } finally {
+      await ch.kill().catch(() => ch.killSync());
+    }
+
+    // 1b. Already-ready standby pool + overlay env claims exact parked PID instead of miss_fingerprint.
+    const ready = makeLiveSetup(0);
+    ready.pool.scheduleInitialWarmup();
+    expect(await ready.pool.waitForReady(5_000)).toBe(true);
+    const readyPid = ready.pool.snapshot().pid!;
+    const readyCh = await ready.primaryFactory(ready.pDir);
+    try {
+      expect(readyCh.pid).toBe(readyPid);
+      expect(ready.pool.snapshot()).toMatchObject({
+        lastClaimResult: 'hit',
+        claimsSucceeded: 1,
+        claimsMissed: 0,
+        warmupsStarted: 1,
+        state: 'idle',
+      });
+      expect(ready.pool.standbyOwnedProcessCount).toBe(0);
+      expect(ready.bindState?.isBoundWorkspaceCwd(ready.pDir)).toBe(true);
+    } finally {
+      await readyCh.kill().catch(() => readyCh.killSync());
+    }
+
+    // 2. Spawn failure before consume rolls back latch and cleans up temporary entry without clobbering existing ones.
+    const aborted = makeLiveSetup(0);
+    const ac = new AbortController();
+    ac.abort(new Error('spawn aborted'));
+    await expect(
+      aborted.primaryFactory(aborted.pDir, undefined, ac.signal),
+    ).rejects.toThrow('spawn aborted');
+    expect(aborted.bindState?.isBound()).toBe(false);
+    expect(aborted.bindState?.isBinding()).toBe(false);
+    expect(
+      aborted.standbyBridge
+        .getChannelFactoryOptions(aborted.pool)
+        .consumeDirectBindRequest?.(aborted.pDir),
+    ).toBeUndefined();
+
+    const existing = { standbyOnlyLightweightBootstrap: false };
+    const releaseExisting = aborted.bridgeDeps.registerPendingDirectBind(
+      aborted.pDir,
+      existing,
+    );
+    try {
+      await expect(
+        aborted.primaryFactory(aborted.pDir, undefined, ac.signal),
+      ).rejects.toThrow('spawn aborted');
+      expect(
+        aborted.standbyBridge
+          .getChannelFactoryOptions(aborted.pool)
+          .consumeDirectBindRequest?.(aborted.pDir),
+      ).toBe(existing);
+    } finally {
+      releaseExisting();
+    }
+
+    // 3. Secondary already bound -> primary spawn must NOT register directBind or hijack replenished standby.
+    const sec = makeLiveSetup(0);
+    sec.pool.scheduleInitialWarmup();
+    expect(await sec.pool.waitForReady(5_000)).toBe(true);
+    const secDir = makeDir('ls-');
+    expect((await bindCwd(sec.app, secDir)).status).toBe(200);
+    await sec.registry.getByWorkspaceCwd(secDir)!.bridge.shutdown?.();
+    await vi.waitFor(
+      () => {
+        expect(sec.pool.snapshot()).toMatchObject({
+          state: 'ready',
+          warmupsStarted: 2,
+        });
+      },
+      { timeout: 5_000 },
+    );
+    const pCh = await sec.primaryFactory(sec.pDir);
+    try {
+      expect(sec.pool.snapshot()).toMatchObject({
+        state: 'ready',
+        lastClaimResult: 'miss_fingerprint',
+        claimsSucceeded: 1,
+        warmupsStarted: 2,
+      });
+      expect(sec.bindState?.isBoundWorkspaceCwd(secDir)).toBe(true);
+      expect(sec.bindState?.isBoundWorkspaceCwd(sec.pDir)).toBe(false);
+    } finally {
+      await pCh.kill().catch(() => pCh.killSync());
+    }
   });
 });

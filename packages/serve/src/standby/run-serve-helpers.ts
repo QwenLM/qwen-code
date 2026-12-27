@@ -167,6 +167,18 @@ export function createServeStandbyRuntimeBridge(
   let standbyBindStateRef: StandbyBindStateReader | undefined;
   let hasLiveBoundChildRef: () => boolean = () => false;
 
+  const registerPendingDirectBind = (
+    canonicalWorkspaceCwd: string,
+    request: PendingDirectBindRequest,
+  ): (() => void) => {
+    pendingDirectBinds.set(canonicalWorkspaceCwd, request);
+    return () => {
+      if (pendingDirectBinds.get(canonicalWorkspaceCwd) === request) {
+        pendingDirectBinds.delete(canonicalWorkspaceCwd);
+      }
+    };
+  };
+
   return {
     getStandbyPoolOptions(opts, shouldPreheat, pinnedExecutionSandbox) {
       return {
@@ -201,23 +213,38 @@ export function createServeStandbyRuntimeBridge(
           primaryWorkspaceCwd,
           getExpectedRuntime,
         );
-        if (latch && startup) {
-          startup.onStartupSettled = (outcome) => {
-            if (outcome.ok) {
-              latch.commit(outcome.channel.pid);
-            } else {
-              latch.rollback(outcome.error);
-            }
-          };
-          return await inner(workspaceCwd, overrides, signal, startup);
-        }
+        const releaseDirectBind =
+          latch && !pendingDirectBinds.has(workspaceCwd)
+            ? registerPendingDirectBind(workspaceCwd, {
+                standbyOnlyLightweightBootstrap: true,
+              })
+            : undefined;
         try {
-          const channel = await inner(workspaceCwd, overrides, signal, startup);
-          latch?.commit(channel.pid);
-          return channel;
-        } catch (error) {
-          latch?.rollback(error);
-          throw error;
+          if (latch && startup) {
+            startup.onStartupSettled = (outcome) => {
+              if (outcome.ok) {
+                latch.commit(outcome.channel.pid);
+              } else {
+                latch.rollback(outcome.error);
+              }
+            };
+            return await inner(workspaceCwd, overrides, signal, startup);
+          }
+          try {
+            const channel = await inner(
+              workspaceCwd,
+              overrides,
+              signal,
+              startup,
+            );
+            latch?.commit(channel.pid);
+            return channel;
+          } catch (error) {
+            latch?.rollback(error);
+            throw error;
+          }
+        } finally {
+          releaseDirectBind?.();
         }
       };
     },
@@ -242,14 +269,7 @@ export function createServeStandbyRuntimeBridge(
       return {
         disposeUnpublishedWorkspaceRuntime,
         ...(standbyPool ? { standbyPool } : {}),
-        registerPendingDirectBind: (canonicalWorkspaceCwd, request) => {
-          pendingDirectBinds.set(canonicalWorkspaceCwd, request);
-          return () => {
-            if (pendingDirectBinds.get(canonicalWorkspaceCwd) === request) {
-              pendingDirectBinds.delete(canonicalWorkspaceCwd);
-            }
-          };
-        },
+        registerPendingDirectBind,
         onStandbyBindStateReady: (reader) => {
           standbyBindStateRef = reader;
         },
