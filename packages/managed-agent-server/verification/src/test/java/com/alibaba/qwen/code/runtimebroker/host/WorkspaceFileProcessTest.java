@@ -422,11 +422,15 @@ class WorkspaceFileProcessTest {
         assertThat(live.exitCode()).isZero();
         assertThat(identity.exitCode()).isZero();
         assertThat(identity.stdout()).isEqualTo(live.stdout());
-            var keysRun = HostCommandRunner.runGitIdentity(
+        var keysRun = HostCommandRunner.runGitIdentity(
                 List.of(nodePath(), "-p", "Object.keys(process.env).sort().join(',')"), input);
         assertThat(keysRun.exitCode()).isZero();
         var allowedKeys = java.util.Set.of("path", "home", "systemroot");
         for (String key : new String(keysRun.stdout(), java.nio.charset.StandardCharsets.UTF_8).trim().split(",")) {
+            // macOS can add this key even when Node starts with an empty environment.
+            if ("__CF_USER_TEXT_ENCODING".equals(key) && System.getProperty("os.name").startsWith("Mac")) {
+                continue;
+            }
             assertThat(allowedKeys.contains(key.toLowerCase(java.util.Locale.ROOT))).as("env key %s", key).isTrue();
         }
     }

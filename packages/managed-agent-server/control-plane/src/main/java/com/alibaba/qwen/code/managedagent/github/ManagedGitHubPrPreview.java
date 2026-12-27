@@ -84,7 +84,7 @@ public final class ManagedGitHubPrPreview {
             if (!detail && (handles.size() >= 128 || pending.size() >= 128)) {
                 throw unavailable();
             }
-            generation = detail ? handle.sequence() : ++sequence;
+            generation = ++sequence;
             if (!detail) {
                 pending.put(generation, owner);
             }
@@ -103,6 +103,7 @@ public final class ManagedGitHubPrPreview {
             return executor.preview(tenant, actor, owner.workspace(), detail ? handle.scope() : null,
                     worker, () -> credentials.workspaceToken(tenant, workspace));
         });
+        boolean scopeChanged = false;
         try {
             Thread.ofVirtual().name("github-pr-preview").start(task);
             var result = task.get(deadline - clock.getAsLong(), TimeUnit.NANOSECONDS);
@@ -117,8 +118,11 @@ public final class ManagedGitHubPrPreview {
             return summary(owner, id, result, expires, deadline, observed, generation);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-        } catch (ExecutionException | TimeoutException | RuntimeException failure) {
-            // A failed observation revokes only its own request; sibling tabs keep their handles.
+        } catch (ExecutionException failure) {
+            scopeChanged = failure.getCause() instanceof ManagedAgentException error
+                    && ("workspace_file_scope_changed".equals(error.getCode()) || "workspace_not_found".equals(error.getCode()));
+        } catch (TimeoutException | RuntimeException failure) {
+            // A transient failure says nothing about other tabs' previews.
         } finally {
             task.cancel(true);
         }
@@ -127,6 +131,11 @@ public final class ManagedGitHubPrPreview {
                 handles.remove(id, handle);
             } else {
                 pending.remove(generation);
+            }
+            if (scopeChanged) {
+                // Fence older summaries without invalidating a refresh started after this read.
+                handles.values().removeIf(h -> h.sequence() < generation && h.owner().equals(owner));
+                pending.entrySet().removeIf(e -> e.getKey() < generation && e.getValue().equals(owner));
             }
         }
         throw unavailable();

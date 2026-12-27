@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -69,6 +70,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     private final ObjectMapper mapper;
     private final Semaphore reads = new Semaphore(4);
     private final Semaphore githubReads = new Semaphore(2);
+    private final Semaphore previewProbes = new Semaphore(2);
 
     public WorkspaceFileStore(JdbcManagedWorkspaceRegistry registry, WorkspaceStorageGuard guard,
             SshWorkspaceFiles ssh, ManagedAgentSettings properties, @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
@@ -468,7 +470,10 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         }
         if ((result.size() != 1 && !(result.size() == 2 && result.get("qwenVersion") instanceof String))
                 || !(result.get("github") instanceof Map<?, ?> contents)
-                || !key.equals(contents.get("gitIdentity")) || !key.equals(previewIdentity(root, before))
+                || !(contents.get("gitIdentity") instanceof String observed) || !observed.matches("[0-9a-f]{64}")) {
+            throw unavailable();
+        }
+        if (!key.equals(observed) || !key.equals(previewIdentity(root, before))
                 || !credential.equals(credentials.get())) {
             throw changed();
         }
@@ -481,20 +486,35 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
 
     private void requirePreviewScope(String tenant, String actor, Locator locator, Scope before, Map<String, String> root) {
         Scope current = readScope(tenant, actor, locator, true);
-        if (!before.revision().equals(current.revision()) || !root.equals(guard.fileRoot(current.binding()))
-                || Thread.currentThread().isInterrupted()) {
+        if (!before.revision().equals(current.revision()) || !root.equals(guard.fileRoot(current.binding()))) {
             throw changed();
+        }
+        if (Thread.currentThread().isInterrupted()) {
+            throw unavailable();
         }
     }
 
     private String previewIdentity(Map<String, String> root, Scope scope) {
-        var result = localGitHub(root, scope.binding(), null, Map.of("protocolVersion", 1, "operation", "listIdentity"));
-        if (result.size() == 1 && result.get("github") instanceof Map<?, ?> identity && identity.size() == 3
-                && Integer.valueOf(1).equals(identity.get("protocolVersion")) && "ok".equals(identity.get("kind"))
-                && identity.get("key") instanceof String key && key.matches("[0-9a-f]{64}")) {
-            return key;
+        if (!previewProbes.tryAcquire()) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "GitHub identity probe is busy; try again.");
         }
-        throw changed();
+        try {
+            var result = localGitHub(root, scope.binding(), null, Map.of("protocolVersion", 1, "operation", "listIdentity"));
+            if (result.get("github") instanceof Map<?, ?> identity && "ok".equals(identity.get("kind"))
+                    && identity.get("key") instanceof String key && key.matches("[0-9a-f]{64}")) {
+                return key;
+            }
+            throw unavailable();
+        } catch (RuntimeBrokerException failure) {
+            // listIdentity reserves the retryable 503 for two different keys in a single probe.
+            if (failure.getStatusCode() == 503 && failure.isRetryable()
+                    && "workspace_github_unavailable".equals(failure.getCode())) {
+                throw changed();
+            }
+            throw failure;
+        } finally {
+            previewProbes.release();
+        }
     }
 
     private void acquireGitHubRead() {

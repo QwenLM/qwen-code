@@ -642,10 +642,11 @@ export function GoalsDialog({
           // not bump the revision, so the version check passes and the edit
           // dead-ends in an error toast. Gate the affordance the way
           // pause/resume are gated.
-          const canEdit = goal.status !== 'complete';
-          const canPause = goal.status === 'active';
+          const readOnly = item.readOnly === true;
+          const canEdit = !readOnly && goal.status !== 'complete';
+          const canPause = !readOnly && goal.status === 'active';
           // Shared with `GoalStatusStrip` so the two gates cannot drift apart.
-          const canResume = canResumeGoal(goal);
+          const canResume = !readOnly && canResumeGoal(goal);
           const tokenLabel = getGoalTokenLabel(goal, t);
           const activeTimeMs = getGoalActiveTimeMs(item.snapshot, now);
           const tone = goalStatusTone(goal.status);
@@ -758,16 +759,18 @@ export function GoalsDialog({
                       <Play size={15} aria-hidden="true" />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className={styles.iconAction}
-                    onClick={() => void control(item, 'clear')}
-                    disabled={busy}
-                    title={t('goals.clear')}
-                    aria-label={t('goals.clear')}
-                  >
-                    <Trash2 size={15} aria-hidden="true" />
-                  </button>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      className={styles.iconAction}
+                      onClick={() => void control(item, 'clear')}
+                      disabled={busy}
+                      title={t('goals.clear')}
+                      aria-label={t('goals.clear')}
+                    >
+                      <Trash2 size={15} aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
               </div>
 

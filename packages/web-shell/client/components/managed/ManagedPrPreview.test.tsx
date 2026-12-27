@@ -174,8 +174,21 @@ it('loads only the selected head on demand, keeping the focused control and usin
   fireEvent.click(screen.getByText('Open full list'));
   expect(full).toHaveBeenCalledOnce();
 });
-it('keeps the row only on an explicit bound retry response', async () => {
-  const { fetch } = mount();
+async function mountWithConfirmedSibling() {
+  const second = {
+    ...row,
+    number: 43,
+    url: 'https://github.com/team/repo/pull/43',
+  };
+  const { fetch } = mount({ ...page, rows: [row, second] });
+  fetch.mockResolvedValueOnce(Response.json({ ...checks, number: 43 }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Load CI #43' }));
+  await screen.findByRole('button', { name: 'Checks passing #43' });
+  return fetch;
+}
+
+it('offers retry only on the incomplete row and preserves the confirmed sibling and its observation time', async () => {
+  const fetch = await mountWithConfirmedSibling();
   fetch.mockResolvedValueOnce(
     Response.json({
       ...common,
@@ -185,10 +198,15 @@ it('keeps the row only on an explicit bound retry response', async () => {
       headSha: row.headSha,
     }),
   );
-  fireEvent.click(await screen.findByText('Load CI'));
-  fetch.mockResolvedValueOnce(Response.json({ ...checks, previewId: 'other' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Load CI #42' }));
   expect(await screen.findByText('CI temporarily unavailable')).toBeTruthy();
-  fireEvent.click(screen.getByText('Retry CI'));
+  const confirmed = screen.getByRole('button', { name: 'Checks passing #43' });
+  expect(confirmed.closest('li')?.textContent).toContain(
+    new Date(checks.observedAt).toLocaleTimeString(),
+  );
+  expect(screen.getAllByRole('button', { name: /Retry CI/ })).toHaveLength(1);
+  fetch.mockResolvedValueOnce(Response.json({ ...checks, previewId: 'other' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Retry CI #42' }));
   await screen.findByRole('alert');
   expect(screen.queryByRole('link')).toBeNull();
 });
@@ -232,14 +250,22 @@ it.each([
   expect(screen.queryByRole('link')).toBeNull();
   expect(fetch).toHaveBeenCalledOnce();
 });
-it('rejects a non-string verdict even if it coerces to a valid key', async () => {
+it.each([
+  ['mismatched preview', { ...checks, previewId: 'other' }],
+  ['unknown kind', { ...checks, kind: 'unknown' }],
+  [
+    'non-string verdict',
+    { ...checks, ci: { ...checks.ci, value: ['passing'] } },
+  ],
+] as const)('reports a %s as unavailable CI', async (_, response) => {
   const { fetch } = mount();
-  fetch.mockResolvedValueOnce(
-    Response.json({ ...checks, ci: { ...checks.ci, value: ['passing'] } }),
-  );
+  fetch.mockResolvedValueOnce(Response.json(response));
   fireEvent.click(await screen.findByText('Load CI'));
-  await screen.findByRole('alert');
+  expect((await screen.findByRole('alert')).textContent).toMatch(
+    /CI temporarily unavailable/i,
+  );
   expect(screen.queryByRole('link')).toBeNull();
+  expect(screen.queryByText('Retry CI')).toBeNull();
 });
 
 it.each([
@@ -294,24 +320,16 @@ it.each(['focus', 'response'])(
     if (event === 'focus') fireEvent.focus(window);
     else await act(async () => finish(Response.json(checks)));
     expect(screen.queryByRole('link')).toBeNull();
-    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(
+      /CI temporarily unavailable/i,
+    );
   },
 );
 
 it.each(['network', 'http409'])(
   'clears detail %s failure with availability notice (not eligibility advice) and recovers via Refresh with a new previewId',
   async (mode) => {
-    const second = {
-      ...row,
-      number: 43,
-      url: 'https://github.com/team/repo/pull/43',
-    };
-    const { fetch } = mount({ ...page, rows: [row, second] });
-    fetch.mockResolvedValueOnce(Response.json({ ...checks, number: 43 }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Load CI #43' }));
-    expect(
-      await screen.findByRole('button', { name: 'Checks passing #43' }),
-    ).toBeTruthy();
+    const fetch = await mountWithConfirmedSibling();
 
     if (mode === 'network') {
       fetch.mockRejectedValueOnce(new Error('network blip'));
