@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
 import type { Message } from '../adapters/types';
@@ -20,6 +20,15 @@ export function useMockAppTranscriptSummary(
   messages: readonly Message[],
   opts: UseAppTranscriptSummaryOptions,
 ): AppTranscriptSummaryResult {
+  const latestBlocksRef = useRef(blocks);
+  latestBlocksRef.current = blocks;
+  const latestMessagesRef = useRef(messages);
+  latestMessagesRef.current = messages;
+  const getLatestMessages = useCallback(
+    () => latestMessagesRef.current as Message[],
+    [],
+  );
+  const getLatestBlocks = useCallback(() => latestBlocksRef.current, []);
   const trackAttachmentActivity = useMemo(createAttachmentActivityTracker, []);
   const { attachmentDeps } = collectAttachmentAndToolDeps(blocks);
   return {
@@ -46,7 +55,7 @@ export function useMockAppTranscriptSummary(
       toolActivityMessages: messages,
       compressionReconcileBlocks: blocks,
     },
-    getLatestMessages: () => messages as Message[],
-    getLatestBlocks: () => blocks,
+    getLatestMessages,
+    getLatestBlocks,
   };
 }
