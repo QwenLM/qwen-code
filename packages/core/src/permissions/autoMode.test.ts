@@ -166,6 +166,9 @@ describe('isAutoModeProtectedWritePath', () => {
     ['/repo/.qwen/skills/my-skill/SKILL.md', true],
     ['/repo/.qwen/worktrees/feat/src/index.ts', false],
     ['/repo/.qwen/memory/notes.md', false],
+    // The user-level auto-memory store is global-only: a project-local
+    // `.qwen/memories/` directory is not a runtime store.
+    ['/repo/.qwen/memories/notes.md', true],
     ['/home/user/.qwen/projects/proj/memory/user.md', false],
     ['/home/user/.qwen/plans/plan.md', false],
     ['/repo/.qwen/todo.md', false],
@@ -220,6 +223,31 @@ describe('isAutoModeProtectedWritePath', () => {
         path.join(globalQwen, 'projects/proj/memory/user.md'),
       ),
     ).toBe(false);
+    // User-level auto-memory (`~/.qwen/memories/`) is an agent-writable
+    // runtime store, like the project memory paths above.
+    expect(
+      isAutoModeProtectedWritePath(
+        path.join(globalQwen, 'memories/user/role.md'),
+      ),
+    ).toBe(false);
+    expect(
+      isAutoModeProtectedWritePath(path.join(globalQwen, 'memories')),
+    ).toBe(false);
+    // Traversal out of the memory store stays protected, and context
+    // filenames keep their protection inside it.
+    expect(
+      isAutoModeProtectedWritePath(
+        path.join(globalQwen, 'memories/../settings.json'),
+      ),
+    ).toBe(true);
+    expect(
+      isAutoModeProtectedWritePath(path.join(globalQwen, 'memories/QWEN.md')),
+    ).toBe(true);
+    expect(
+      isAutoModeProtectedWritePath(
+        path.join(globalQwen, 'memories/.qwen/settings.json'),
+      ),
+    ).toBe(true);
   });
 
   it('resolves symlinks pointing to protected targets', () => {
@@ -258,6 +286,14 @@ describe('isAutoModeProtectedWritePath', () => {
       expect(
         isAutoModeProtectedWritePath(path.join(tmp, 'memory/user.md')),
       ).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath(path.join(tmp, 'memories/user/role.md')),
+      ).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, 'memories/../settings.json'),
+        ),
+      ).toBe(true);
       expect(
         isAutoModeProtectedWritePath(path.join(tmp, 'memory/../settings.json')),
       ).toBe(true);
@@ -349,6 +385,17 @@ describe('shouldForceAutoModeReviewForAllow', () => {
     expect(
       shouldForceAutoModeReviewForAllow(
         onFile(ToolNames.EDIT, '/repo/notes.txt'),
+        '/repo',
+      ),
+    ).toBe(false);
+    // An explicit allow rule for user auto-memory must not be overridden
+    // by the protected-path review.
+    expect(
+      shouldForceAutoModeReviewForAllow(
+        onFile(
+          ToolNames.EDIT,
+          path.join(os.homedir(), '.qwen/memories/user/role.md'),
+        ),
         '/repo',
       ),
     ).toBe(false);

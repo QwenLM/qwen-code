@@ -261,6 +261,26 @@ function matchesGlobalQwenSurface(normalizedPath: string): boolean {
   return false;
 }
 
+/**
+ * The user-level auto-memory store (`memories/` under the global Qwen dir)
+ * is an agent-writable runtime store, like the project memory paths. Only
+ * the global root is exempt: a project-local `.qwen/memories/` directory is
+ * not a runtime store and stays protected.
+ */
+function isGlobalUserMemorySubpath(
+  normalizedPath: string,
+  segments: string[],
+  qwenSegmentIndex: number,
+  relativePath: string,
+): boolean {
+  if (!/^memories(?:\/|$)/.test(relativePath)) return false;
+  if (relativePath.split('/').includes('..')) return false;
+  const qwenRoot =
+    (normalizedPath.startsWith('/') ? '/' : '') +
+    segments.slice(0, qwenSegmentIndex + 1).join('/');
+  return getNormalizedGlobalQwenPrefixes().includes(qwenRoot);
+}
+
 function matchesDangerousPath(normalizedPath: string): boolean {
   const segments = normalizedPath.split('/').filter(Boolean);
   if (segments.length === 0) return false;
@@ -277,6 +297,8 @@ function matchesDangerousPath(normalizedPath: string): boolean {
     if (segment === '.qwen') {
       const relativePath = segments.slice(i + 1).join('/');
       if (isSafeProjectQwenSubpath(relativePath)) continue;
+      if (isGlobalUserMemorySubpath(normalizedPath, segments, i, relativePath))
+        continue;
     }
     return true;
   }
