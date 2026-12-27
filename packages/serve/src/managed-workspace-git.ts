@@ -18,8 +18,11 @@ import {
 
 const MAX_METADATA_ENTRIES = 20_000;
 const MAX_METADATA_DEPTH = 32;
+// Leave margin under Java's 30s worker kill so errors still return an envelope.
+const WORKER_DEADLINE_MS = 22_000;
 
 class MetadataLimitError extends Error {}
+class MetadataBudgetError extends Error {}
 
 function parseQuery(raw: unknown): Query | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
@@ -128,7 +131,7 @@ async function resolvePointer(baseDir: string, rawTarget: string) {
   return resolved;
 }
 
-async function metadataIdentity(common: string, git: string) {
+async function metadataIdentity(common: string, git: string, deadline: number) {
   const hash = createHash('sha256');
   const hasReftable = Boolean(
     (await stat(path.join(common, 'reftable')))?.isDirectory(),
@@ -164,6 +167,7 @@ async function metadataIdentity(common: string, git: string) {
     parent: string,
     name: string,
   ): Promise<void> {
+    if (Date.now() > deadline) throw new MetadataBudgetError();
     const info = await stat(file);
     requireScope(info);
     if ((parent === common || parent === git) && /^sharedindex\./i.test(name)) {
@@ -188,13 +192,15 @@ async function metadataIdentity(common: string, git: string) {
     }
   }
   await visit(common, 0, '', '');
+  if (Date.now() > deadline) throw new MetadataBudgetError();
   return hash.digest('hex');
 }
 
 async function checkout(
   root: string,
   base: string,
-  scope?: SessionWorkspaceFileScope,
+  scope: SessionWorkspaceFileScope | undefined,
+  deadline: number,
 ) {
   const boundary = scope
     ? path.join(root, '.qwen-managed-worktrees', scope.worktreeId)
@@ -255,7 +261,7 @@ async function checkout(
       requireScope((await stat(path.join(git, name)))?.isFile());
     }
   }
-  identity.push(await metadataIdentity(common, git));
+  identity.push(await metadataIdentity(common, git, deadline));
   return { repo, identity: JSON.stringify(identity) };
 }
 
@@ -270,6 +276,7 @@ export async function runManagedWorkspaceGit(
   const failure = (code: string) => ({ protocolVersion: 1, error: { code } });
   const query = parseQuery(rawRequest);
   if (!query) return failure('invalid_request');
+  const deadline = Date.now() + WORKER_DEADLINE_MS;
   try {
     const dirs = await workspaceFileDirectories(
       root,
@@ -278,7 +285,7 @@ export async function runManagedWorkspaceGit(
       sessionScope,
       true,
     );
-    const before = await checkout(root, dirs.base, sessionScope);
+    const before = await checkout(root, dirs.base, sessionScope, deadline);
     if (!before) return failure('workspace_git_not_repository');
     if (
       query.operation === 'diffFile' &&
@@ -287,7 +294,7 @@ export async function runManagedWorkspaceGit(
       return failure('invalid_request');
     let response: Record<string, unknown>;
     try {
-      const result = await read(before.repo, query);
+      const result = await read(before.repo, query, deadline);
       response =
         result.operation === query.operation
           ? {
@@ -308,13 +315,23 @@ export async function runManagedWorkspaceGit(
     await dirs.verify();
     requireScope(
       before.identity ===
-        (await checkout(root, dirs.base, sessionScope))?.identity,
+        (await checkout(root, dirs.base, sessionScope, deadline))?.identity,
     );
     if (query.operation === 'diffFile')
       requireScope(await validDiffPath(before.repo, query.path));
     return response;
   } catch (error) {
-    if (error instanceof MetadataLimitError)
+    if (
+      error instanceof MetadataLimitError ||
+      error instanceof MetadataBudgetError
+    )
+      return failure('workspace_git_unavailable');
+    const code =
+      error instanceof Error && 'code' in error ? error.code : undefined;
+    if (
+      typeof code === 'string' &&
+      /^(?:EACCES|EPERM|EIO|EMFILE|ENFILE)$/.test(code)
+    )
       return failure('workspace_git_unavailable');
     return failure('workspace_git_scope_invalid');
   }

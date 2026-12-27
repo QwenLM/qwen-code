@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { constants, createWriteStream } from 'node:fs';
 import {
   lstat,
@@ -18,7 +18,6 @@ import {
 import { devNull, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
   isSameFileIdentity,
@@ -81,7 +80,11 @@ export type Result =
   | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
   | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
   | { operation: 'log'; data: Public<DaemonGitLog> };
-export type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
+export type GitReader = (
+  repoRoot: string,
+  query: Query,
+  deadline?: number,
+) => Promise<Result>;
 
 class ReadError extends Error {
   constructor(
@@ -95,7 +98,28 @@ class ReadError extends Error {
   }
 }
 
-const run = promisify(execFile);
+const MAX_STDOUT_BYTES = 32 * 1024 * 1024;
+// Keep serialized payloads below Java's 2 MiB worker response cap after escaping.
+const RESULT_JSON_BUDGET = 1_800_000;
+function isJavaBlankBranch(name: string): boolean {
+  for (const ch of name) {
+    const c = ch.codePointAt(0) ?? 0;
+    if (
+      !(
+        c === 0x20 ||
+        c === 0x1680 ||
+        (c >= 0x2000 && c <= 0x2006) ||
+        (c >= 0x2008 && c <= 0x200a) ||
+        c === 0x2028 ||
+        c === 0x2029 ||
+        c === 0x205f ||
+        c === 0x3000
+      )
+    )
+      return false;
+  }
+  return true;
+}
 // Diff needs both rename endpoints and counts non-queryable rows as hidden.
 const scope = ['--', ':(top,exclude,icase).qwen-managed-worktrees'];
 const statusScope = [
@@ -117,13 +141,88 @@ const diff = [
 const others = ['ls-files', '-z', '--others', '--exclude-standard'];
 type Git = (...args: string[]) => Promise<string>;
 
+function execGit(
+  argv: string[],
+  options: { cwd: string; timeout: number; env: NodeJS.ProcessEnv },
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', argv, {
+      cwd: options.cwd,
+      env: options.env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let failure: ReadError | undefined;
+    let settled = false;
+    const timer = setTimeout(() => {
+      failure ??= new ReadError('workspace_git_unavailable', 'timeout');
+      child.kill('SIGKILL');
+    }, options.timeout);
+    const finish = (complete: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // Grandchildren may still hold the pipes open; do not wait for EOF.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      complete();
+    };
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (failure) return;
+      size += chunk.length;
+      if (size > MAX_STDOUT_BYTES) {
+        failure = new ReadError('workspace_git_unavailable', 'output_limit');
+        chunks.length = 0;
+        child.kill('SIGKILL');
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.stderr?.on('data', () => {});
+    child.on('error', () => {
+      finish(() =>
+        reject(
+          failure ?? new ReadError('workspace_git_unavailable', 'internal'),
+        ),
+      );
+    });
+    child.on('exit', (code) => {
+      finish(() => {
+        if (failure) reject(failure);
+        else if (code !== 0)
+          reject(new ReadError('workspace_git_unavailable', 'git_exit'));
+        else resolve(Buffer.concat(chunks).toString('utf8'));
+      });
+    });
+  });
+}
+
 function reader(root: string, deadline: number, indexFile?: string): Git {
   return async (...args) => {
     const timeout = Math.min(5000, deadline - Date.now());
     if (timeout <= 0)
       throw new ReadError('workspace_git_unavailable', 'timeout');
-    const { stdout } = await run(
-      'git',
+    const env: NodeJS.ProcessEnv = {
+      PATH: process.env['PATH'],
+      ...(process.env['SYSTEMROOT']
+        ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
+        : {}),
+      LC_ALL: 'C',
+      HOME: devNull,
+      XDG_CONFIG_HOME: devNull,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: devNull,
+      GIT_ATTR_NOSYSTEM: '1',
+      GIT_OPTIONAL_LOCKS: '0',
+      GIT_NO_REPLACE_OBJECTS: '1',
+      GIT_NO_LAZY_FETCH: '1',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_ALLOW_PROTOCOL: '',
+      ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}),
+    };
+    return execGit(
       [
         '--git-dir=.git',
         '--work-tree=.',
@@ -143,32 +242,8 @@ function reader(root: string, deadline: number, indexFile?: string): Git {
         'color.ui=false',
         ...args,
       ],
-      {
-        cwd: root,
-        timeout,
-        maxBuffer: 32 * 1024 * 1024,
-        windowsHide: true,
-        env: {
-          PATH: process.env['PATH'],
-          ...(process.env['SYSTEMROOT']
-            ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
-            : {}),
-          LC_ALL: 'C',
-          HOME: devNull,
-          XDG_CONFIG_HOME: devNull,
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: devNull,
-          GIT_ATTR_NOSYSTEM: '1',
-          GIT_OPTIONAL_LOCKS: '0',
-          GIT_NO_REPLACE_OBJECTS: '1',
-          GIT_NO_LAZY_FETCH: '1',
-          GIT_TERMINAL_PROMPT: '0',
-          GIT_ALLOW_PROTOCOL: '',
-          ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}),
-        },
-      },
+      { cwd: root, timeout, env },
     );
-    return stdout;
   };
 }
 
@@ -354,6 +429,58 @@ async function summary(
   };
 }
 
+type Hunks = Public<DaemonWorkspaceGitDiffHunks>['hunks'];
+
+function jsonPrefix(text: string, budgetBytes: number): string {
+  if (budgetBytes <= 2) return '';
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (Buffer.byteLength(JSON.stringify(text.slice(0, mid))) <= budgetBytes)
+      lo = mid;
+    else hi = mid - 1;
+  }
+  const before = text.charCodeAt(lo - 1);
+  if (lo > 0 && before >= 0xd800 && before <= 0xdbff) lo--;
+  return text.slice(0, lo);
+}
+
+function fitHunks(hunks: Hunks): { hunks: Hunks; truncated: boolean } {
+  let used = 2;
+  let truncated = false;
+  const fitted: Hunks = [];
+  for (const hunk of hunks) {
+    used += 96;
+    const lines: string[] = [];
+    let kept = 0;
+    for (const line of hunk.lines) {
+      const cost = Buffer.byteLength(JSON.stringify(line)) + 1;
+      if (used + cost > RESULT_JSON_BUDGET) {
+        if (kept === 0 && !fitted.length) {
+          const prefix = jsonPrefix(line, RESULT_JSON_BUDGET - used);
+          if (prefix) {
+            lines.push(prefix);
+            used += Buffer.byteLength(JSON.stringify(prefix)) + 1;
+          }
+        }
+        truncated = true;
+        break;
+      }
+      lines.push(line);
+      used += cost;
+      kept++;
+    }
+    if (lines.length || hunk.lines.length === 0)
+      fitted.push({ ...hunk, lines });
+    if (kept < hunk.lines.length) {
+      truncated = true;
+      break;
+    }
+  }
+  return { hunks: fitted, truncated };
+}
+
 async function fileDiff(
   root: string,
   git: Git,
@@ -431,6 +558,9 @@ async function fileDiff(
       });
     }
   }
+  const fitted = fitHunks(result.hunks);
+  result.hunks = fitted.hunks;
+  if (fitted.truncated) result.truncated = true;
   result.available = result.hunks.length > 0;
   return result;
 }
@@ -469,26 +599,60 @@ async function history(
       refs,
       parents,
     ] = fields.slice(i, i + 8);
+    const authorDate = Number(date);
+    if (!Number.isSafeInteger(authorDate)) throw new ReadError();
     entries.push({
       sha,
       shortSha,
       authorName,
       authorEmail,
-      authorDate: Number(date),
+      authorDate,
       subject,
       ...(refs ? { refs } : {}),
       parents: parents ? parents.split(' ') : [],
     });
   }
+  const page: typeof entries = [];
+  let used = 2;
+  let cutByBudget = false;
+  for (const entry of entries.slice(0, limit)) {
+    let item = entry;
+    let cost = Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (used + cost > RESULT_JSON_BUDGET && !page.length) {
+      const copy = { ...item };
+      delete copy.refs;
+      const overhead = Buffer.byteLength(
+        JSON.stringify({ ...copy, subject: '' }),
+      );
+      item = {
+        ...copy,
+        subject: jsonPrefix(
+          copy.subject,
+          Math.max(0, RESULT_JSON_BUDGET - used - overhead),
+        ),
+      };
+      cost = Buffer.byteLength(JSON.stringify(item)) + 1;
+    }
+    if (used + cost > RESULT_JSON_BUDGET) {
+      cutByBudget = true;
+      break;
+    }
+    page.push(item);
+    used += cost;
+  }
   return {
     v: 1,
     available,
-    entries: entries.slice(0, limit),
-    hasMore: entries.length > limit,
+    entries: page,
+    hasMore: cutByBudget ? page.length > 0 : entries.length > limit,
   };
 }
 
-export const readWorkspaceGit: GitReader = async (root, raw) => {
+export const readWorkspaceGit: GitReader = async (
+  root,
+  raw,
+  suppliedDeadline,
+) => {
   let indexTemp: string | undefined;
   try {
     const query = querySchema.parse(raw);
@@ -499,7 +663,10 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
     const marker = await stat(join(root, '.git'));
     if (!marker) throw new ReadError('workspace_git_not_repository');
     if (!marker.isFile() && !marker.isDirectory()) throw new ReadError();
-    const deadline = Date.now() + 25000;
+    const deadline = Math.min(
+      Date.now() + 25000,
+      suppliedDeadline ?? Number.POSITIVE_INFINITY,
+    );
     const scanGit = reader(root, deadline);
     const keys = records(
       await scanGit('config', '--no-includes', '--name-only', '--list', '-z'),
@@ -541,7 +708,7 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
       const name = branch.detached
         ? (await git('rev-parse', '--short', 'HEAD')).trim()
         : branch.branch;
-      if (!name) throw new ReadError();
+      if (!name || isJavaBlankBranch(name)) throw new ReadError();
       return {
         operation,
         data: { ...branch, v: 2, branch: name, ...parseStatusEntries(tokens) },

@@ -1,0 +1,292 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  promises as fsPromises,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runManagedWorkspaceGit } from './managed-workspace-git.js';
+import { readWorkspaceGit, type Query } from './workspace-git-read.js';
+
+const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+
+let root: string;
+function gitEnv(env: Record<string, string>, ...args: string[]) {
+  return execFileSync(REAL_GIT, args, {
+    cwd: root,
+    encoding: 'utf8',
+    input: undefined,
+    env: {
+      PATH: process.env['PATH'],
+      HOME: root,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: devNull,
+      ...env,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+function git(...args: string[]) {
+  return gitEnv({}, ...args);
+}
+function commitFile(path: string, text: string) {
+  const full = join(root, path);
+  mkdirSync(join(full, '..'), { recursive: true });
+  writeFileSync(full, text);
+  git('add', '--', path);
+  git(
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.org',
+    'commit',
+    '-qm',
+    'commit',
+  );
+}
+async function identity(dir: string) {
+  const s = await fsPromises.stat(dir, { bigint: true });
+  return { device: String(s.dev), inode: String(s.ino) };
+}
+async function runManaged(raw: unknown, reader = readWorkspaceGit) {
+  return runManagedWorkspaceGit(
+    root,
+    '.',
+    raw,
+    await identity(root),
+    undefined,
+    reader,
+  );
+}
+function serializedSize(value: unknown) {
+  return Buffer.byteLength(JSON.stringify(value));
+}
+
+describe.skipIf(process.platform === 'win32')(
+  'worker Git protocol budgets and deadline parity',
+  () => {
+    beforeEach(() => {
+      root = realpathSync(mkdtempSync(join(tmpdir(), 'git-protocol-')));
+      git('init', '-qb', 'main');
+      commitFile('base.txt', 'base\n');
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    it('rejects Java-blank branch names while allowing non-breaking space', async () => {
+      git('checkout', '-qb', '\u3000');
+      await expect(
+        readWorkspaceGit(root, { operation: 'status' }),
+      ).rejects.toMatchObject({ code: 'workspace_git_unavailable' });
+      expect(
+        await runManaged({ protocolVersion: 1, operation: 'status' }),
+      ).toEqual({
+        protocolVersion: 1,
+        error: { code: 'workspace_git_unavailable' },
+      });
+      git('checkout', '-qb', '\u00a0');
+      expect(
+        await readWorkspaceGit(root, { operation: 'status' }),
+      ).toMatchObject({
+        operation: 'status',
+        data: { branch: '\u00a0' },
+      });
+    });
+
+    it('refuses author dates that cannot round-trip as exact safe integers', async () => {
+      gitEnv(
+        {
+          GIT_AUTHOR_DATE: '@9223372036854775296 +0000',
+          GIT_COMMITTER_DATE: '@9223372036854775296 +0000',
+        },
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.org',
+        'commit',
+        '--allow-empty',
+        '-qm',
+        'extreme',
+      );
+      await expect(
+        readWorkspaceGit(root, { operation: 'log' }),
+      ).rejects.toMatchObject({ code: 'workspace_git_unavailable' });
+      expect(
+        await runManaged({ protocolVersion: 1, operation: 'log' }),
+      ).toMatchObject({ error: { code: 'workspace_git_unavailable' } });
+    });
+
+    it('bounds diffFile JSON size under 2 MiB when control characters expand', async () => {
+      writeFileSync(
+        join(root, 'base.txt'),
+        ('\x01'.repeat(885) + '\n').repeat(400),
+      );
+      const r = await readWorkspaceGit(root, {
+        operation: 'diffFile',
+        path: 'base.txt',
+      });
+      expect(r.data).toMatchObject({ available: true, truncated: true });
+      expect(serializedSize(r)).toBeLessThan(1_900_000);
+
+      writeFileSync(join(root, 'one-line.txt'), '\x01'.repeat(500_000));
+      const untracked = await readWorkspaceGit(root, {
+        operation: 'diffFile',
+        path: 'one-line.txt',
+      });
+      expect(untracked.data).toMatchObject({
+        available: true,
+        truncated: true,
+      });
+      expect(serializedSize(untracked)).toBeLessThan(1_900_000);
+    });
+
+    it('paginates log by serialized byte budget while preserving hasMore', async () => {
+      const tree = git('write-tree');
+      let parent = git('rev-parse', 'HEAD');
+      for (let i = 0; i < 175; i++) {
+        parent = git(
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.org',
+          'commit-tree',
+          tree,
+          '-p',
+          parent,
+          '-m',
+          `commit-${i}-` + 'x'.repeat(12_000),
+        );
+      }
+      git('update-ref', 'refs/heads/main', parent);
+      const first = await readWorkspaceGit(root, {
+        operation: 'log',
+        limit: 200,
+      });
+      if (first.operation !== 'log') throw new Error('unexpected operation');
+      expect(first.data.entries.length).toBeGreaterThan(0);
+      expect(first.data.entries.length).toBeLessThan(175);
+      expect(first.data.hasMore).toBe(true);
+      expect(serializedSize(first)).toBeLessThan(1_900_000);
+      const second = await readWorkspaceGit(root, {
+        operation: 'log',
+        skip: first.data.entries.length,
+        limit: 200,
+      });
+      if (second.operation !== 'log') throw new Error('unexpected operation');
+      expect(second.data.entries[0]?.sha).not.toBe(
+        first.data.entries.at(-1)?.sha,
+      );
+    });
+
+    it('trims a single oversized commit subject into one Java-valid entry', async () => {
+      const tree = git('write-tree');
+      const sha = execFileSync(
+        REAL_GIT,
+        ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit-tree', tree],
+        {
+          cwd: root,
+          input: 's'.repeat(2_500_000),
+          encoding: 'utf8',
+          env: { PATH: process.env['PATH'], HOME: root },
+        },
+      ).trim();
+      git('update-ref', 'refs/heads/main', sha);
+      const r = await readWorkspaceGit(root, { operation: 'log', limit: 10 });
+      if (r.operation !== 'log') throw new Error('unexpected operation');
+      expect(r.data.entries.length).toBe(1);
+      expect(serializedSize(r)).toBeLessThan(1_900_000);
+    });
+
+    it('hard-kills SIGTERM-ignoring git and settles even if a grandchild holds stdout', async () => {
+      const fakeBin = join(root, 'fakebin');
+      const pidFile = join(root, 'bg.pid');
+      mkdirSync(fakeBin);
+      const script = `#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "status" ]; then
+    sleep 30 &
+    echo $! > "${pidFile}"
+    exec perl -e '$SIG{TERM}="IGNORE"; sleep 60'
+  fi
+done
+exec "${REAL_GIT}" "$@"
+`;
+      writeFileSync(join(fakeBin, 'git'), script);
+      chmodSync(join(fakeBin, 'git'), 0o755);
+      vi.stubEnv('PATH', `${fakeBin}:${process.env['PATH']}`);
+      const started = Date.now();
+      try {
+        await expect(
+          readWorkspaceGit(root, { operation: 'status' }),
+        ).rejects.toMatchObject({ code: 'workspace_git_unavailable' });
+      } finally {
+        vi.stubEnv('PATH', process.env['PATH']);
+        try {
+          process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL');
+        } catch {
+          // Background helper already exited.
+        }
+      }
+      expect(Date.now() - started).toBeLessThan(12_000);
+    }, 20_000);
+
+    it('passes a total deadline into the reader and fails budget overruns as unavailable', async () => {
+      const seen: Array<number | undefined> = [];
+      const reader = async (dir: string, q: Query, deadline?: number) => {
+        seen.push(deadline);
+        return readWorkspaceGit(dir, q);
+      };
+      expect(
+        await runManaged({ protocolVersion: 1, operation: 'status' }, reader),
+      ).toMatchObject({ operation: 'status' });
+      expect(typeof seen[0]).toBe('number');
+
+      const realNow = Date.now.bind(Date);
+      let calls = 0;
+      vi.spyOn(Date, 'now').mockImplementation(() => {
+        calls++;
+        return calls <= 3 ? realNow() : realNow() + 60_000;
+      });
+      expect(
+        await runManaged({ protocolVersion: 1, operation: 'status' }, reader),
+      ).toEqual({
+        protocolVersion: 1,
+        error: { code: 'workspace_git_unavailable' },
+      });
+    });
+
+    it('maps filesystem errno failures to unavailable rather than scope_invalid', async () => {
+      const target = join(root, '.git', 'refs');
+      const realLstat = fsPromises.lstat.bind(fsPromises);
+      vi.spyOn(fsPromises, 'lstat').mockImplementation((p, opts) => {
+        if (String(p) === target)
+          return Promise.reject(
+            Object.assign(new Error('denied'), { code: 'EACCES' }),
+          );
+        return realLstat(p, opts as never);
+      });
+      expect(
+        await runManaged({ protocolVersion: 1, operation: 'status' }),
+      ).toEqual({
+        protocolVersion: 1,
+        error: { code: 'workspace_git_unavailable' },
+      });
+    });
+  },
+);
