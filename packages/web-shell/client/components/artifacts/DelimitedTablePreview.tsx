@@ -95,7 +95,10 @@ export default function DelimitedTablePreview({
   renderSource,
 }: DelimitedTablePreviewProps) {
   const { t } = useI18n();
-  const [content, setContent] = useState<string | null>(previewContent ?? null);
+  const [{ content, complete }, setContent] = useState<{
+    content: string | null;
+    complete: boolean;
+  }>({ content: previewContent ?? null, complete: false });
   const [sizeBytes, setSizeBytes] = useState<number | undefined>(
     previewSizeBytes,
   );
@@ -158,16 +161,16 @@ export default function DelimitedTablePreview({
       const measuredBytes =
         previewSizeBytes ?? new TextEncoder().encode(previewContent).byteLength;
       setSizeBytes(measuredBytes);
-      setContent(previewContent);
+      setContent({ content: previewContent, complete: false });
       return undefined;
     }
 
     if (previewOnly || !workspaceActions) {
-      setContent(null);
+      setContent({ content: null, complete: false });
       return undefined;
     }
 
-    setContent(null);
+    setContent({ content: null, complete: false });
     setSizeBytes(undefined);
 
     const load = async () => {
@@ -187,7 +190,10 @@ export default function DelimitedTablePreview({
       if (cancelled) return;
       if (!initial.truncated) {
         setSizeBytes(initial.sizeBytes ?? stat.sizeBytes);
-        setContent(initial.content);
+        setContent({
+          content: initial.content,
+          complete: initial.truncated === false,
+        });
         return;
       }
       const blob = await readWorkspaceFileAsBlob(
@@ -207,7 +213,7 @@ export default function DelimitedTablePreview({
       );
       if (cancelled) return;
       setSizeBytes(blob.size);
-      setContent(decoded);
+      setContent({ content: decoded, complete: true });
     };
 
     void load().catch((reason: unknown) => {
@@ -427,12 +433,16 @@ export default function DelimitedTablePreview({
       sourceRowIndex: visibleRows[row]!.sourceRowIndex,
     });
   };
-  const range = delimitedSelection(
-    selectedCoord,
-    visibleRows,
-    headerCells,
-    searchQuery,
-    activeSortState,
+  const range = useMemo(
+    () =>
+      delimitedSelection(
+        selectedCoord,
+        visibleRows,
+        headerCells,
+        searchQuery,
+        activeSortState,
+      ),
+    [selectedCoord, visibleRows, headerCells, searchQuery, activeSortState],
   );
   const inspectedCell = useMemo<InspectedSpreadsheetCell | undefined>(() => {
     if (!selectedCoord || !parsed) return undefined;
@@ -699,8 +709,24 @@ export default function DelimitedTablePreview({
                 source: parsed.delimiter === '\t' ? 'TSV' : 'CSV',
                 path: workspacePath,
                 version: artifactVersion,
+                totalRows:
+                  complete && !parsed.truncated
+                    ? allDataRows.length
+                    : undefined,
+                returnedRows: allDataRows.length,
+                filteredRows: normalizedQuery ? visibleRows.length : undefined,
                 previewTruncated: parsed.truncated,
                 ...range.sample,
+                locate: (sourceRow, col) => {
+                  const row = visibleRows.findIndex(
+                    (item) => item.sourceRowIndex === sourceRow - 1,
+                  );
+                  if (row < 0) return;
+                  pendingFocusRef.current = { row, col };
+                  select(row, col, false);
+                  if (typeof scrollRef.current?.scrollTo === 'function')
+                    virtualizer.scrollToIndex(row, { align: 'auto' });
+                },
               }
             }
             onClear={() => setSelectedCoord(undefined)}

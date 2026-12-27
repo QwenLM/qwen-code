@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { SetStateAction } from 'react';
 import type { RefObject, ReactNode } from 'react';
 import type { StateEffect } from '@codemirror/state';
@@ -119,6 +126,7 @@ export interface UseAtMentionMenuOptions {
   shellKind?: ShellKind;
   workspaceActionsRef: RefObject<AtMentionWorkspaceActions | undefined>;
   workspaceKey?: string;
+  assetSource?: WebShellAtProvider;
   workspaceClient?: object;
   builtinProviders?: WebShellBuiltinAtProvidersConfig;
   providers?: readonly WebShellAtProvider[];
@@ -422,6 +430,7 @@ export function useAtMentionMenu({
   shellKind,
   workspaceActionsRef,
   workspaceKey,
+  assetSource,
   workspaceClient,
   builtinProviders,
   providers = EMPTY_PROVIDERS,
@@ -544,7 +553,7 @@ export function useAtMentionMenu({
     [],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     abortRef.current?.abort();
     abortRef.current = null;
     if (searchTimerRef.current) {
@@ -555,7 +564,13 @@ export function useAtMentionMenu({
     builtinCacheRef.current = createBuiltinProviderCache();
     stateRef.current = null;
     setState(null);
-  }, [workspaceKey, workspaceClient, currentSessionId, sessionProviderEnabled]);
+  }, [
+    workspaceKey,
+    workspaceClient,
+    currentSessionId,
+    sessionProviderEnabled,
+    assetSource,
+  ]);
 
   const clearPendingLoad = useCallback(() => {
     abortRef.current?.abort();
