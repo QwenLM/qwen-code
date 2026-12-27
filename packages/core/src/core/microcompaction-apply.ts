@@ -13,13 +13,15 @@
 import fsPromises from 'node:fs/promises';
 import type { Content } from '@google/genai';
 import type { Config } from '../config/config.js';
-import { isManagedMemoryPath } from '../memory/paths.js';
 import {
   formatMicrocompactionLog,
+  markEvictedMemoryBodies,
   microcompactHistory,
+  preserveManagedMemoryReads,
   type MicrocompactMeta,
   type ModelPruneRejection,
 } from '../services/microcompaction/microcompact.js';
+import { notePromptCacheRewrite } from '../telemetry/prompt-cache-break-tracking.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { LlmChat } from './llm-chat.js';
 
@@ -115,15 +117,14 @@ export async function applyMicrocompactionResult(
   }
   // setHistory conservatively clears loaded-skill tracking.
   targetChat.setHistory(historyAfter, targetChat.getCompletedToolCallIds());
-  await disarmFileReadCacheAfterEviction(config, meta, logTag);
-  const memoryManager = config.getMemoryManager();
-  if (meta.unresolvedEvictedMemoryBodies > 0) {
-    memoryManager.markAllMemoryBodiesEvictedFromHistory();
-  } else {
-    memoryManager.markMemoryBodiesEvictedFromHistory(
-      meta.evictedMemoryBodies ?? [],
-    );
+  // Every microcompaction installs its history here, so the prompt cache
+  // check hears of each one: pre-send, and a prune the model asked for. A
+  // forked chat leaves no note (see LlmChat.tryCompress).
+  if (!targetChat.isForkedChat) {
+    notePromptCacheRewrite('microcompaction', config);
   }
+  await disarmFileReadCacheAfterEviction(config, meta, logTag);
+  markEvictedMemoryBodies(config.getMemoryManager(), meta);
 }
 
 /**
@@ -153,9 +154,6 @@ export async function pruneModelToolResult(
     };
   }
 
-  const projectRoot = config.getProjectRoot();
-  const targetDir = config.getTargetDir?.() ?? projectRoot;
-  const owner = config.getProjectMemoryOwner?.();
   const history = targetChat.getHistoryShallow?.() ?? targetChat.getHistory();
   const mcResult = microcompactHistory(
     history,
@@ -166,8 +164,7 @@ export async function pruneModelToolResult(
         callId: trimmedCallId,
         summary,
       },
-      preserveReadFileResult: (filePath) =>
-        isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
+      preserveReadFileResult: preserveManagedMemoryReads(config),
     },
   );
   // `meta` is absent only when the plan rejected the target; a prune that

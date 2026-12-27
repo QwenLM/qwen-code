@@ -64,6 +64,8 @@ import {
   formatMicrocompactionLog,
   microcompactHistory,
   type MicrocompactOptions,
+  markEvictedMemoryBodies,
+  preserveManagedMemoryReads,
 } from '../services/microcompaction/microcompact.js';
 import {
   applyMicrocompactionResult,
@@ -160,7 +162,6 @@ import {
   renderAutoMemoryFocusedSubtree,
   toAutoMemoryRef,
 } from '../memory/tree.js';
-import { isManagedMemoryPath } from '../memory/paths.js';
 import { isProjectSkillPath } from '../skills/skill-paths.js';
 import {
   ToolNames,
@@ -3888,9 +3889,6 @@ export class LlmClient {
     opts?: MicrocompactOptions,
   ): Promise<boolean> {
     try {
-      const projectRoot = this.config.getProjectRoot();
-      const targetDir = this.config.getTargetDir?.() ?? projectRoot;
-      const owner = this.config.getProjectMemoryOwner?.();
       // Microcompaction replaces the entries it clears and keeps the rest.
       const history = [...this.peekHistory()];
       const mcResult = microcompactHistory(
@@ -3899,8 +3897,7 @@ export class LlmClient {
         this.config.getClearContextOnIdle(),
         {
           ...opts,
-          preserveReadFileResult: (filePath) =>
-            isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
+          preserveReadFileResult: preserveManagedMemoryReads(this.config),
         },
       );
       if (!mcResult.meta) {
@@ -7002,14 +6999,7 @@ export class LlmClient {
         microcompactMeta,
         'compress-fast',
       );
-      const memoryManager = this.config.getMemoryManager();
-      if (microcompactMeta.unresolvedEvictedMemoryBodies > 0) {
-        memoryManager.markAllMemoryBodiesEvictedFromHistory();
-      } else {
-        memoryManager.markMemoryBodiesEvictedFromHistory(
-          microcompactMeta.evictedMemoryBodies ?? [],
-        );
-      }
+      markEvictedMemoryBodies(this.config.getMemoryManager(), microcompactMeta);
     }
     this.config.getMemoryManager().resetExhaustedBodyRefsForCurrentTurn();
     // The fast path rewrites history too, so the delivery state derived from
