@@ -157,10 +157,7 @@
   overflow-wrap: anywhere;
 }
 
-.outcome[data-outcome='failed'],
-.outcome[data-outcome='failed_ambiguous'],
-.outcome[data-outcome='repo_failed'],
-.outcome[data-outcome='cursor_aged_out'] {
+.outcome[data-result='failed'] {
   color: var(--destructive);
 }
 

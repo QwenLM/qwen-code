@@ -600,6 +600,11 @@ export function ChannelEventsPage({
                         ? targetUrl
                         : undefined;
                     const rowKey = `${event.at}-${event.channel}-${index}`;
+                    const resultBucket = eventResult(
+                      event.outcome,
+                      event.reason,
+                      event.error,
+                    );
                     const deniedActor =
                       SENDER_DENIED_REASONS.has(event.reason ?? '') &&
                       event.actor &&
@@ -629,6 +634,7 @@ export function ChannelEventsPage({
                         <span
                           className={styles.outcome}
                           data-outcome={event.outcome}
+                          data-result={resultBucket}
                         >
                           {outcomeLabel(event.outcome, event.reason)}
                         </span>
@@ -812,11 +818,7 @@ export function ChannelEventsPage({
                         {event.error ? (
                           <span
                             className={
-                              eventResult(
-                                event.outcome,
-                                event.reason,
-                                event.error,
-                              ) === 'filtered'
+                              resultBucket === 'filtered'
                                 ? styles.errorMuted
                                 : styles.error
                             }

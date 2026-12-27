@@ -163,8 +163,9 @@ async function installResultEventsPage(
 for (const width of [1440, 390, 320]) {
   test.describe(`Channel event results at ${width}px`, () => {
     test.use({ viewport: { width, height: 844 }, hasTouch: width < 768 });
+    const resultSmoke = width === 1440 ? ' @smoke' : '';
 
-    test('filters the loaded window and keeps recovery separate from failure', async ({
+    test(`filters the loaded window and keeps recovery separate from failure${resultSmoke}`, async ({
       page,
       baseURL,
       context,
@@ -284,7 +285,8 @@ for (const width of [1440, 390, 320]) {
       await expect(page.getByTestId('channel-events-list')).toHaveCount(0);
     });
 
-    test('shows a truncated empty window instead of an empty journal', async ({
+    const emptySmoke = width === 390 ? ' @smoke' : '';
+    test(`shows a truncated empty window instead of an empty journal${emptySmoke}`, async ({
       page,
       baseURL,
     }) => {

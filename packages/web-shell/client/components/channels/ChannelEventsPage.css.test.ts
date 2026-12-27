@@ -74,8 +74,9 @@ describe('ChannelEventsPage container layout contract', () => {
     ).toBe(false);
   });
 
-  it('tints every failure outcome, including repository and cursor failures', () => {
+  it('tints the failure bucket regardless of outcome spelling', () => {
     const tinted = new Set<string>();
+    const attributeSelectors = new Set<string>();
     root.walkDecls('color', (decl) => {
       const parent = decl.parent;
       if (
@@ -88,12 +89,30 @@ describe('ChannelEventsPage container layout contract', () => {
         if (selector.startsWith('.outcome')) tinted.add(selector);
       }
     });
-    expect([...tinted].sort()).toEqual([
-      ".outcome[data-outcome='cursor_aged_out']",
-      ".outcome[data-outcome='failed']",
-      ".outcome[data-outcome='failed_ambiguous']",
-      ".outcome[data-outcome='repo_failed']",
+    root.walkRules((rule) => {
+      for (const selector of rule.selectors.map(tidy)) {
+        if (selector.startsWith('.outcome[')) attributeSelectors.add(selector);
+      }
+    });
+    expect([...tinted].sort()).toEqual([".outcome[data-result='failed']"]);
+    expect([...attributeSelectors].sort()).toEqual([
+      ".outcome[data-result='failed']",
     ]);
+  });
+
+  it('keeps hints on their own full-width row with muted text', () => {
+    const declarations: Record<string, string> = {};
+    root.walkRules((rule) => {
+      if (!rule.selectors.map(tidy).includes('.hint')) return;
+      rule.walkDecls((decl) => {
+        declarations[decl.prop] = tidy(decl.value);
+      });
+    });
+    expect(declarations).toMatchObject({
+      'grid-column': '1 / -1',
+      color: 'var(--muted-foreground)',
+      'overflow-wrap': 'anywhere',
+    });
   });
 
   it('uses a neutral cause color for filtered errors', () => {

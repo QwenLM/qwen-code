@@ -415,6 +415,78 @@ describe('channel event window states', () => {
     expect(row?.textContent).not.toContain('Recovered');
   });
 
+  it('stamps each outcome chip with its result bucket', async () => {
+    eventsState.current.data = {
+      events: [
+        event({ outcome: 'failed', at: '2026-11-02T02:00:00.000Z' }),
+        event({ outcome: 'failed_ambiguous', at: '2026-11-02T02:01:00.000Z' }),
+        event({ outcome: 'repo_failed', at: '2026-11-02T02:02:00.000Z' }),
+        event({ outcome: 'cursor_aged_out', at: '2026-11-02T02:03:00.000Z' }),
+        event({
+          type: 'poll',
+          outcome: 'degraded',
+          reason: 'watch_budget_low',
+          at: '2026-11-02T02:04:00.000Z',
+        }),
+        event({
+          type: 'poll',
+          outcome: 'degraded',
+          reason: 'watch_budget_recovered',
+          at: '2026-11-02T02:05:00.000Z',
+        }),
+        event({
+          outcome: 'skipped',
+          reason: 'github_api_error',
+          at: '2026-11-02T02:06:00.000Z',
+        }),
+        event({
+          type: 'task',
+          outcome: 'retired',
+          reason: 'dead_letter',
+          error: 'delivery failed after 3 attempts: boom',
+          at: '2026-11-02T02:07:00.000Z',
+        }),
+        event({
+          type: 'task',
+          outcome: 'retired',
+          reason: 'dead_letter',
+          error:
+            'all matching bound sessions authored this comment (authorExclude)',
+          at: '2026-11-02T02:08:00.000Z',
+        }),
+      ],
+      truncated: false,
+    };
+    await renderPage();
+    const failedChips = Array.from(
+      container.querySelectorAll('[data-outcome][data-result="failed"]'),
+    );
+    expect(failedChips).toHaveLength(7);
+    expect(
+      new Set(failedChips.map((chip) => chip.getAttribute('data-outcome'))),
+    ).toEqual(
+      new Set([
+        'failed',
+        'failed_ambiguous',
+        'repo_failed',
+        'cursor_aged_out',
+        'degraded',
+        'skipped',
+        'retired',
+      ]),
+    );
+    expect(
+      container.querySelector(
+        '[data-outcome="degraded"][data-result="success"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-outcome="retired"][data-result="filtered"]',
+      ),
+    ).not.toBeNull();
+  });
+
   it('uses the dead-letter cause when filtering and advising', async () => {
     eventsState.current.data = {
       events: [
