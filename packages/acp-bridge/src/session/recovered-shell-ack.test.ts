@@ -62,12 +62,7 @@ describe('recovered shell ack helpers', () => {
     expect(extMethod).not.toHaveBeenCalled();
   });
   it('orders folded notices before newer live events', () => {
-    const modLog = {
-      id: 9,
-      v: 1,
-      type: 'mod_log',
-      data: {},
-    } satisfies BridgeEvent;
+    const modLog: BridgeEvent = { id: 9, v: 1, type: 'mod_log', data: {} };
     expect(
       includeRecoveredShellNotices(
         [notice(4, 'bg_recorded'), notice(8, 'bg_bbbb0002'), modLog],
