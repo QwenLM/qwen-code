@@ -40,6 +40,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.quote;
@@ -69,6 +70,7 @@ class HostedHookMessageDisplayReloadIT {
     private final List<JsonNode> modelRequests = new CopyOnWriteArrayList<>();
     private final AtomicReference<Throwable> modelFailure =
             new AtomicReference<>();
+    private final AtomicInteger cutReplyRequests = new AtomicInteger();
     private final CountDownLatch holdReply = new CountDownLatch(1);
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     private Path temporary;
@@ -126,6 +128,10 @@ class HostedHookMessageDisplayReloadIT {
                 Map.of("version", 1, "catalogs", List.of(
                         catalog("fg13f-hooks", program, "hook-suppress",
                                 "MessageDisplay"),
+                        catalog("fg13f-stop-hooks", program, "hook-solo",
+                                "Stop"),
+                        catalog("fg13f-hold-hooks", program, "hook-release",
+                                "Stop"),
                         catalog("question-hooks", program, "hook-solo",
                                 "PreToolUse", "PermissionRequest",
                                 "PostToolUse"))));
@@ -316,32 +322,67 @@ class HostedHookMessageDisplayReloadIT {
         assertThat(modelFailure.get()).isNull();
     }
 
-    // A crash during the reply blocks the Turn, and only the user's cancel can
+    // A crash while a Stop Hook runs blocks the Turn (Step 2 must not ask the
+    // model again once a Stop Hook has started), and only the user's cancel can
     // free the Session. The result must reach the ledger as well.
     @Test
     @Timeout(300)
     void cancelFreesAHookSessionOfALostHarnessOnMySql() throws Exception {
-        String agent = api("POST", "/v1/agents", definition(), "definition",
-                202).path("id").asText();
+        String agent = api("POST", "/v1/agents",
+                definition("fg13f-hold-hooks"), "definition", 202)
+                .path("id").asText();
         String session = createSession(agent, "cancel");
-        String first = submit(session, "FG13F_HOLD");
-        waitFor(() -> assertThat(modelRequests).hasSize(1));
+        String first = submit(session, "FG13F_STOP_HOLD");
+        waitFor(() -> assertThat(events("hook.call")).hasSize(1));
 
         replaceHarness();
         waitFor(() -> assertThat(jdbc.queryForObject(
                 "SELECT error_code FROM ma_turn WHERE tenant_id = ?"
                         + " AND turn_id = ?", String.class, tenant, first))
                 .isEqualTo("hosted_harness_recovery_blocked"));
+        assertThat(modelRequests).hasSize(1);
         api("POST", "/v1/agents/sessions/" + session + "/events",
                 Map.of("type", "agent.session.cancel", "turn_id", first),
                 "cancel", 202);
         waitFor(() -> assertThat(turnStatus(session, first))
                 .isEqualTo("CANCELLED"));
 
+        Files.writeString(Path.of(evidence + ".release"), "release");
         String second = submit(session, "FG13F_TURN2");
         waitFor(() -> assertThat(turnStatus(session, second))
                 .isEqualTo("COMPLETED"));
         assertThat(modelRequests).hasSize(2);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    // Step 2: a crash while the model streams a reply in a Hooks Session lets
+    // the next Harness ask for that reply again, retract the old partial text,
+    // and run the Stop Hook once for the complete replacement reply.
+    @Test
+    @Timeout(300)
+    void cutoffReplyInAHookSessionIsRequestedAgainOnMySql() throws Exception {
+        String agent = api("POST", "/v1/agents",
+                definition("fg13f-stop-hooks"), "definition", 202)
+                .path("id").asText();
+        String session = createSession(agent, "cutoff");
+        String first = submit(session, "FG13F_CUT_REPLY");
+        waitFor(() -> assertThat(publicRows(session))
+                .anyMatch(row -> row.contains("FG13F_PARTIAL_OLD")));
+
+        replaceHarness();
+        waitFor(() -> assertThat(turnStatus(session, first))
+                .isEqualTo("COMPLETED"));
+        assertThat(modelRequests).hasSize(2);
+        assertThat(publicRows(session))
+                .as("old partial text is retracted")
+                .noneMatch(row -> row.contains("FG13F_PARTIAL_OLD"));
+        assertThat(publicRows(session))
+                .as("replacement reply reaches the ledger")
+                .anyMatch(row -> row.contains("FG13F_RECOVERED"));
+        assertThat(events("hook.call")).hasSize(1);
+        assertThat(events("hook.call").getFirst()
+                .at("/input/last_assistant_message").asText())
+                .isEqualTo("FG13F_RECOVERED");
         assertThat(modelFailure.get()).isNull();
     }
 
@@ -422,12 +463,16 @@ class HostedHookMessageDisplayReloadIT {
     }
 
     private Map<String, Object> definition() {
+        return definition("fg13f-hooks");
+    }
+
+    private Map<String, Object> definition(String catalogId) {
         return Map.of("model", Map.of(), "instructions",
                 "Reply to the prompt.",
                 "tools", List.of(Map.of("type", "hosted_profile", "profile",
                         PROFILE)),
                 "permission_policy", Map.of("approval_mode", "yolo"),
-                "hook_catalog", Map.of("catalog_id", "fg13f-hooks",
+                "hook_catalog", Map.of("catalog_id", catalogId,
                         "catalog_revision", 1, "definition_digest",
                         catalogDigest()));
     }
@@ -475,10 +520,23 @@ class HostedHookMessageDisplayReloadIT {
                 }
             }
             assertThat(prompt).isNotBlank();
-            if ("FG13F_HOLD".equals(prompt)) {
+            if ("FG13F_CUT_REPLY".equals(prompt)
+                    && cutReplyRequests.incrementAndGet() == 1) {
+                var partial = json.createObjectNode().put("id", "hook-cutoff")
+                        .put("object", "chat.completion.chunk").put("created", 0)
+                        .put("model", "hook-message-fixture");
+                var partialChoice = partial.putArray("choices").addObject()
+                        .put("index", 0);
+                partialChoice.putObject("delta").put("role", "assistant")
+                        .put("content", "FG13F_PARTIAL_OLD");
+                partialChoice.putNull("finish_reason");
+                byte[] chunkBytes = ("data: " + json.writeValueAsString(partial)
+                        + "\n\n").getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type",
                         "text/event-stream");
                 exchange.sendResponseHeaders(200, 0);
+                exchange.getResponseBody().write(chunkBytes);
+                exchange.getResponseBody().flush();
                 holdReply.await();
                 return;
             }
@@ -506,8 +564,11 @@ class HostedHookMessageDisplayReloadIT {
                                 : "{\"file_path\":\"step.txt\","
                                         + "\"content\":\"step\"}");
             } else {
-                delta.put("content", "FG13F_TURN2".equals(prompt)
-                        ? "FG13F_DONE" : SECRET);
+                String content = "FG13F_TURN2".equals(prompt) ? "FG13F_DONE"
+                        : "FG13F_CUT_REPLY".equals(prompt) ? "FG13F_RECOVERED"
+                        : "FG13F_STOP_HOLD".equals(prompt) ? "FG13F_STOP_REPLY"
+                        : SECRET;
+                delta.put("content", content);
             }
             choice.putNull("finish_reason");
             String first = "data: " + json.writeValueAsString(chunk) + "\n\n";

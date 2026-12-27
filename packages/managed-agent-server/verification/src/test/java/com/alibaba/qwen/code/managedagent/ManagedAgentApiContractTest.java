@@ -203,6 +203,8 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.AgentDefinition.class, List.of("AgentDefinition")),
                     entry(ApiModels.PermissionResponse.class, List.of("ActionResponseRequest")),
                     entry(ApiModels.WebShellPermissionResponse.class, List.of("WebShellActionResponseRequest")),
+                    entry(ApiModels.WebShellActionBatchRequest.class, List.of("WebShellActionBatchRequest")),
+                    entry(ApiModels.WebShellActionBatchTarget.class, List.of("WebShellActionBatchTarget")),
                     entry(ApiModels.WebShellActionQueryRequest.class, List.of("WebShellActionQueryRequest")),
                     entry(ApiModels.WebShellActionGetRequest.class, List.of("WebShellActionGetRequest")),
                     entry(ApiModels.WebShellActionRespondRequest.class, List.of("WebShellActionRespondRequest")),
@@ -2645,6 +2647,8 @@ class ManagedAgentApiContractTest {
         String lookup = "{\"sessionId\":\"%s\",\"actionId\":\"%s\"}".formatted(session, journal.id);
         exchange(drift, "queryWebShellActions", 200, post(WEB_SHELL + "/actions/query").header(TENANT, tenant),
                 "{\"sessionId\":\"%s\"}".formatted(session));
+        exchange(drift, "queryWebShellActionsBatch", 200, post(WEB_SHELL + "/actions/query-batch").header(TENANT, tenant),
+                "{\"targets\":[{\"sessionId\":\"%s\"},{\"sessionId\":\"%s\"}]}".formatted(session, UUID.randomUUID()));
         exchange(drift, "getWebShellAction", 200, post(WEB_SHELL + "/actions/get").header(TENANT, tenant), lookup);
         String body = "{\"kind\":\"permission\",\"input_revision\":1,\"policy_revision\":\"hosted-tool-approval/1\",\"option_id\":\"allow\"}";
         exchange(drift, "respondToSessionAction", 202, post(path + "/" + journal.id + "/responses")
@@ -3775,7 +3779,7 @@ class ManagedAgentApiContractTest {
                         .isEqualTo(session.get("last_event_id").asLong());
                 JsonNode webCapabilities = json("""
                                 {"tasks":true,"artifacts":false,"actions":false,"workspaceTurns":false,"sessionClose":true,
-                                 "sessionArchive":true,"sessionUnarchive":true,"sessionDelete":true,"cwdChange":false,"modelChange":false,"approvalModeChange":false,"inputAttachments":false,"rename":true,"contextCompression":false,"diagnostics":true,"btw":false,"recap":false,"clientFiles":false}
+                                 "sessionArchive":true,"sessionUnarchive":true,"sessionDelete":true,"cwdChange":false,"modelChange":false,"approvalModeChange":false,"inputAttachments":false,"rename":true,"contextCompression":false,"diagnostics":true,"actionQueryBatch":false,"btw":false,"recap":false,"clientFiles":false}
                                 """);
                 assertThat(other.get("capabilities")).isEqualTo(webCapabilities);
             }

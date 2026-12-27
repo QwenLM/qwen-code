@@ -933,7 +933,7 @@ const DAEMON_PATH_SEGMENTS: readonly string[] = [
   '/workspace/[^/?#]+/sessions/?',
   '/workspace/[^?#]+/(?:sessions/search|session-groups)/?',
   '/workspaces/[^/?#]+/(?:voice|providers|settings(?:/vision-bridge)?|skills|mcp|extensions|memory|hooks|open|channel-types|channels(?:/[^/?#]+(?:/(?:pairing-requests(?:/approve)?|pairing-approvals))?)?|sessions(?:/(?:live-state|search))?|session-groups|goals|session/[^/?#]+/metadata|models(?:/test)?)/?',
-  '/workspaces/[^?#]+/git(?:/(?:branches|checkout|branch|push|pull|commit|diff|log|remotes|remote(?:/remove)?))?/?',
+  '/workspaces/[^?#]+/git(?:/(?:branches|checkout|branch|push|pull|commit|conflict-preflight|diff|log|remotes|remote(?:/remove)?))?/?',
   '/workspaces/[^?#]+/github/(?:prs(?:/(?:resolve|create))?|default-branch)/?',
   '/session/[^/?#]+/(?:metadata|artifacts|transcript|pending-prompts(?:/[^/?#]+)?|goal|status|stats|tasks|saved-workflows/[^/?#]+|mid-turn-message|mid-turn-messages(?:/[^/?#]+)?|btw/stream(?:/[^/?#]+)?|load|resume|branch|prompt|permission/[^/?#]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)/?',
 ];
@@ -1098,7 +1098,9 @@ function isDaemonRoute(method: string, path: string): boolean {
   }
   if (
     method === 'GET' &&
-    /^\/workspaces\/.+\/git\/(branches|diff|log|remotes)\/?$/.test(path)
+    /^\/workspaces\/.+\/git\/(branches|conflict-preflight|diff|log|remotes)\/?$/.test(
+      path,
+    )
   )
     return true;
   if (
@@ -2036,6 +2038,20 @@ export async function handleDaemonRoute(
       instances: { ...scenario.channels.instances, [name]: instance },
     };
     await json(route, { snapshot: scenario.channels, instance });
+    return;
+  }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/.+\/git\/conflict-preflight\/?$/.test(path)
+  ) {
+    await json(route, {
+      v: 1,
+      status: 'unavailable',
+      reason: 'not_a_git_repo',
+      isShallow: false,
+      conflictedFiles: [],
+      truncated: false,
+    });
     return;
   }
   if (method === 'GET' && /^\/workspaces\/.+\/git\/?$/.test(path)) {
