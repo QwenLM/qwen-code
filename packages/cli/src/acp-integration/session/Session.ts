@@ -549,7 +549,6 @@ import {
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import {
   persistLegacyGlobalReasoningSelection,
-  persistModelReasoningPreference,
   seedLegacyReasoningDefault,
   type PersistedReasoningScope,
   type PersistReasoningPreferenceResult,
@@ -13026,10 +13025,7 @@ export class Session implements SessionContext {
     if (!this.canBestEffortPersistReasoning()) {
       return { persisted: false };
     }
-    return persistModelReasoningPreference({
-      config: this.config,
-      settings: this.settings,
-      selection,
+    return this.effortPersistence.persistReasoningPreference(selection, {
       bestEffort: true,
       defaultReasoning: this.getDefaultReasoningConfig(),
       toggleOnly: this.isCurrentModelToggleOnlyReasoning(),
@@ -13048,10 +13044,7 @@ export class Session implements SessionContext {
     if (!this.canBestEffortPersistReasoning()) {
       return { persisted: false };
     }
-    return persistModelReasoningPreference({
-      config: this.config,
-      settings: this.settings,
-      selection,
+    return this.effortPersistence.persistReasoningPreference(selection, {
       bestEffort: false,
       defaultReasoning: this.getDefaultReasoningConfig(),
       toggleOnly: this.isCurrentModelToggleOnlyReasoning(),

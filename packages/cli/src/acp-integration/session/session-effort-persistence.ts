@@ -36,6 +36,10 @@ import {
   getSessionModelRouteIdentity,
   recordDaemonSessionModelFromConfig,
 } from '../session-model-persistence.js';
+import {
+  persistModelReasoningPreference,
+  type PersistReasoningPreferenceResult,
+} from './reasoning-preference-persistence.js';
 
 export interface SessionReasoningPolicy {
   supports: (value: ReasoningSelection | undefined) => boolean;
@@ -191,6 +195,26 @@ export class SessionEffortPersistence {
     }
     this.selection = selection;
     this.reconcile(this.config.getModel(), { persist: false });
+  }
+
+  persistReasoningPreference(
+    selection: ReasoningSelection,
+    options: {
+      bestEffort: boolean;
+      defaultReasoning: ContentGeneratorConfig['reasoning'];
+      toggleOnly: boolean;
+    },
+  ): PersistReasoningPreferenceResult {
+    const result = persistModelReasoningPreference({
+      config: this.config,
+      settings: this.settings,
+      selection,
+      ...options,
+    });
+    if (result.persisted) {
+      this.workspaceModel = this.settings.merged.model;
+    }
+    return result;
   }
 
   async setSelection(selection: ReasoningSelection | undefined): Promise<void> {

@@ -503,7 +503,6 @@ import {
   applyHotReloadModelSwitch,
   resolveHotReloadModelSwitch,
   type ModelReasoningConfiguration,
-  type ReasoningSelection,
 } from './model-configuration.js';
 import { commitSessionReasoningPersistence } from './session/reasoning-preference-persistence.js';
 import {
@@ -18609,7 +18608,6 @@ class QwenAgent implements Agent {
     settings: LoadedSettings,
     authType: AuthType,
     isInitialAuth?: boolean,
-    sessionSelection?: ReasoningSelection,
     subscriptionFallbackModel?: string,
   ): Promise<void> {
     if (subscriptionFallbackModel === undefined) {
@@ -18621,11 +18619,9 @@ class QwenAgent implements Agent {
         subscriptionFallbackModel,
       );
     }
-    const selection =
-      sessionSelection ??
-      (config.hasWorkspaceModelReasoningPreference?.()
-        ? undefined
-        : parseReasoningSelection(settings.merged.model?.reasoningEffort));
+    const selection = config.hasWorkspaceModelReasoningPreference?.()
+      ? undefined
+      : parseReasoningSelection(settings.merged.model?.reasoningEffort);
     if (!selection || selection === REASONING_EFFORT_DEFAULT) {
       return;
     }
@@ -18643,8 +18639,7 @@ class QwenAgent implements Agent {
     ) {
       return;
     }
-    if (restoreFixedReasoningSelection(config, settings, sessionSelection))
-      return;
+    if (restoreFixedReasoningSelection(config, settings, undefined)) return;
     const resolved = generation && resolveReasoningForModel(config, generation);
     if (generation && modelReasoning && !modelReasoning.toggleOnly) {
       clearReasoningRequestOverrides(generation, config);
@@ -18771,7 +18766,6 @@ class QwenAgent implements Agent {
         settings,
         selectedType,
         true,
-        undefined,
         allowSubscriptionStartupFallback
           ? getSubscriptionStartupFallbackModel(settings, selectedType, config)
           : undefined,
