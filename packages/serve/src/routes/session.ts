@@ -4713,6 +4713,7 @@ export function registerSessionRoutes(
                   sessionId: targetSessionId,
                   workspaceCwd: runtime.workspaceCwd,
                   historyReplay: 'response',
+                  deferShellAck: true,
                   ...(clientId !== undefined ? { clientId } : {}),
                 });
                 restored = {
@@ -4756,6 +4757,11 @@ export function registerSessionRoutes(
                   );
                   return;
                 }
+                res.once('finish', () => {
+                  const ack =
+                    runtime.bridge.ackRecoveredShells?.(targetSessionId);
+                  if (ack) void ack.catch(() => undefined);
+                });
                 res.status(201).json(redactSdkSurfaceReplay(restored, true));
                 return;
               } catch (error) {

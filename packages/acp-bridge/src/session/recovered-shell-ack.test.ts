@@ -70,8 +70,8 @@ describe('recovered shell ack helpers', () => {
     } satisfies BridgeEvent;
     expect(
       includeRecoveredShellNotices(
-        [notice(8, 'bg_bbbb0002'), modLog],
-        [],
+        [notice(4, 'bg_recorded'), notice(8, 'bg_bbbb0002'), modLog],
+        [notice(2, 'bg_recorded')],
         [notice(3, 'bg_bbbb0001')],
       ).map((event) => event.id),
     ).toEqual([3, 8, 9]);
@@ -83,6 +83,7 @@ describe('recovered shell ack helpers', () => {
       includeRecoveredShellNotices([notice(1, 'bg_aaaa0001')], [page], []),
     ).toEqual([]);
     await ackLoadedShells(entry, 'load', { compactedReplay: [page] }, false);
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(extMethod).toHaveBeenCalledWith(ackMethod, {
       sessionId: 'sess-1',
       taskIds: ['bg_aaaa0001'],

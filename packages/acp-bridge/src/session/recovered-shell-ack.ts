@@ -186,7 +186,13 @@ export async function ackLoadedShells(
   if (taskIds.length === 0) return;
   const deferAck =
     typeof defer === 'boolean' ? defer : defer.deferShellAck === true;
-  await ackShells(entry, connection, 'load', deferAck, taskIds);
+  if (deferAck) {
+    await ackShells(entry, connection, 'load', true, taskIds);
+    return;
+  }
+  setImmediate(() => {
+    void sendRecoveredShellAck(connection, entry.sessionId, taskIds);
+  });
 }
 
 export function ackShellsOnSubscribe(

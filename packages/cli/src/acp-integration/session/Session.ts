@@ -2258,7 +2258,8 @@ export class Session implements SessionContext {
   // on a session whose registries are already unregistered.
   private disposed = false;
   private closing = false;
-  closeMovedShellReason = movedShellReasonForCloseMode();
+  shutdownPrepared = false;
+  private closeMovedShellReason = movedShellReasonForCloseMode();
   private closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
   private historyMutationActive = false;
   private pendingDeletedApiPromptIds: Set<string> | undefined;
@@ -11152,9 +11153,7 @@ export class Session implements SessionContext {
   }
 
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
-    if (item.kind === 'shell' || item.kind === 'agent') {
-      item.enqueuedAt ??= Date.now();
-    }
+    if (['shell', 'agent'].includes(item.kind)) item.enqueuedAt ??= Date.now();
     const backgroundQueue = this.notificationQueue.filter(
       (queued) => queued.kind !== 'peer',
     );
@@ -11190,7 +11189,7 @@ export class Session implements SessionContext {
     this.notificationQueue.push(item);
     const displayOnlyRecord =
       this.disposed ||
-      this.closeMovedShellReason === 'daemon_shutdown' ||
+      this.shutdownPrepared ||
       (this.closing && this.closeMovedShellReason !== undefined);
     this.config.getChatRecordingService()?.recordBackgroundTaskCompleted?.({
       displayText: item.displayText,

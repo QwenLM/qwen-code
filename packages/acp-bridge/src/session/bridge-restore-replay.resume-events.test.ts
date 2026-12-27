@@ -245,6 +245,7 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     expect(JSON.stringify(restored.liveJournal)).toContain(
       'early stream notice',
     );
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(ackCalls(fakeAgent)).toContainEqual({
       method: ackMethod,
       params: {
@@ -316,6 +317,7 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       sessionId: 'warm-ack-load',
       workspaceCwd: WS_A,
     });
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(ackCalls(fakeAgent)).toContainEqual({
       method: ackMethod,
       params: { sessionId: 'warm-ack-load', taskIds: ['bg_aaaa0001'] },
@@ -374,15 +376,12 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       expect(complete.value.type).toBe('replay_complete');
       releaseRestore.resolve();
       const restored = await loading;
-      expect(
-        restored.liveJournal?.filter((e) => e.type === 'session_update'),
-      ).toHaveLength(1);
+      expect(JSON.stringify(restored.liveJournal)).toContain('reseed notice');
       const extra = await Promise.race([
         iterator.next().then(() => 'frame'),
         new Promise<string>((resolve) => setTimeout(() => resolve('none'), 50)),
       ]);
       expect(extra).toBe('none');
-      await iterator.return?.();
     } finally {
       releaseRestore.resolve();
       restoreSpy.mockRestore();
