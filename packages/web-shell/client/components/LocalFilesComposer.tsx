@@ -12,6 +12,7 @@ import {
   useState,
   type RefObject,
 } from 'react';
+import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { LocalListResult } from '../local-files/local-directory';
 import type { LocalFilesBridgeApi } from '../local-files/useLocalFilesBridge';
 import type {
@@ -23,6 +24,24 @@ import {
   escapeAtReferenceText,
   sanitizeInsertText,
 } from '../hooks/useAtMentionSources';
+import { useI18n } from '../i18n';
+import { hasStaleLocalFile } from '../utils/composerTag';
+
+export function useLocalFileReferenceGuard(
+  pushToast: (tone: 'warning', message: string) => void,
+) {
+  const { t } = useI18n();
+  const grantRef = useRef<string | undefined>(undefined);
+  const refuseStale = useCallback(
+    (annotations?: readonly DaemonInputAnnotation[]) => {
+      if (!hasStaleLocalFile(annotations, grantRef.current)) return false;
+      pushToast('warning', t('localFiles.staleReference'));
+      return true;
+    },
+    [pushToast, t],
+  );
+  return { grantRef, refuseStale };
+}
 
 export interface LocalFilesComposerContext {
   slot: HTMLDivElement | null;

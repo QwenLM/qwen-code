@@ -236,9 +236,9 @@ import {
 import { SessionPreview } from './components/SessionPreview';
 import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
-import { hasStaleLocalFile } from './utils/composerTag';
 import {
   LocalFilesComposer,
+  useLocalFileReferenceGuard,
   useLocalFilesComposer,
 } from './components/LocalFilesComposer';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
@@ -14611,16 +14611,8 @@ export function App({
       workspace.client,
     ],
   );
-  const localFilesGrantRef = useRef<string | undefined>(undefined);
-  const refuseStaleLocalFile = useCallback(
-    (annotations?: readonly DaemonInputAnnotation[]) => {
-      if (!hasStaleLocalFile(annotations, localFilesGrantRef.current))
-        return false;
-      pushToast('warning', t('localFiles.staleReference'));
-      return true;
-    },
-    [pushToast, t],
-  );
+  const { grantRef: localFilesGrantRef, refuseStale: refuseStaleLocalFile } =
+    useLocalFileReferenceGuard(pushToast);
   const refuseModelSetup = useCallback(
     (text: string) => {
       if (
