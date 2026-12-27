@@ -75,7 +75,34 @@ function isSetConfigCallee(expr: ts.Expression): boolean {
   return false;
 }
 
-function unwrapCalleeRoot(expr: ts.Expression): string | null {
+/**
+ * Same-file `const alias = ...` bindings, so a platform-conditional helper
+ * such as `const itOnUnix = onWin32 ? it.skip : it` is recognised as the
+ * registration it forwards to.
+ */
+function collectRegistrationAliases(
+  sf: ts.SourceFile,
+): ReadonlyMap<string, ts.Expression> {
+  const aliases = new Map<string, ts.Expression>();
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer !== undefined
+    ) {
+      aliases.set(node.name.text, node.initializer);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return aliases;
+}
+
+function resolveRegistrationRoot(
+  expr: ts.Expression,
+  aliases: ReadonlyMap<string, ts.Expression>,
+  seen: ReadonlySet<string> = new Set(),
+): string | null {
   let cur: ts.Expression = expr;
   while (true) {
     if (ts.isParenthesizedExpression(cur)) cur = cur.expression;
@@ -83,12 +110,29 @@ function unwrapCalleeRoot(expr: ts.Expression): string | null {
     else if (ts.isElementAccessExpression(cur)) cur = cur.expression;
     else if (ts.isCallExpression(cur)) cur = cur.expression;
     else if (ts.isTaggedTemplateExpression(cur)) cur = cur.tag;
-    else break;
+    else if (ts.isConditionalExpression(cur)) {
+      const whenTrue = resolveRegistrationRoot(cur.whenTrue, aliases, seen);
+      const whenFalse = resolveRegistrationRoot(cur.whenFalse, aliases, seen);
+      return whenTrue !== null && whenTrue === whenFalse ? whenTrue : null;
+    } else break;
   }
-  return ts.isIdentifier(cur) ? cur.text : null;
+  if (!ts.isIdentifier(cur)) return null;
+  if (cur.text === 'it' || cur.text === 'test' || cur.text === 'describe') {
+    return cur.text;
+  }
+  const initializer = aliases.get(cur.text);
+  if (initializer === undefined || seen.has(cur.text)) return null;
+  return resolveRegistrationRoot(
+    initializer,
+    aliases,
+    new Set(seen).add(cur.text),
+  );
 }
 
-function isVitestRegistrationCall(node: ts.CallExpression): boolean {
+function isVitestRegistrationCall(
+  node: ts.CallExpression,
+  aliases: ReadonlyMap<string, ts.Expression>,
+): boolean {
   if (
     node.parent &&
     ts.isCallExpression(node.parent) &&
@@ -96,8 +140,7 @@ function isVitestRegistrationCall(node: ts.CallExpression): boolean {
   ) {
     return false;
   }
-  const root = unwrapCalleeRoot(node.expression);
-  return root === 'it' || root === 'test' || root === 'describe';
+  return resolveRegistrationRoot(node.expression, aliases) !== null;
 }
 
 function parseScriptKind(filePath: string): ts.ScriptKind {
@@ -183,10 +226,11 @@ export function findPerTestTimeoutCaps(
   filePath = 'fixture.ts',
 ): PerTestTimeoutCapMatch[] {
   const sf = asSourceFile(source, filePath);
+  const aliases = collectRegistrationAliases(sf);
   const matches: PerTestTimeoutCapMatch[] = [];
 
   const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && isVitestRegistrationCall(node)) {
+    if (ts.isCallExpression(node) && isVitestRegistrationCall(node, aliases)) {
       const lastIndex = node.arguments.length - 1;
       for (let i = 1; i < node.arguments.length; i += 1) {
         const arg = node.arguments[i];

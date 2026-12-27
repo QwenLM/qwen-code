@@ -112,6 +112,25 @@ describe('vitest timeout guard scanner', () => {
       { line: 10, timeoutMs: 40_000 },
     ]);
   });
+
+  it('resolves aliased and platform-conditional registration callees', () => {
+    const sample = `
+      const itOnUnix = process.platform === 'win32' ? it.skip : it;
+      const itOnUnixWithZip = zipAvailable ? itOnUnix : it.skip;
+      itOnUnix('aliased cap', () => {}, 15_000);
+      itOnUnixWithZip('nested alias cap', () => {}, 20_000);
+      (onWindows ? it.skip : it)('conditional callee cap', () => {}, 30_000);
+      itOnUnix.each([1])('aliased curried cap', () => {}, 35_000);
+      const notARegistration = buildRunner;
+      notARegistration('unrelated call', () => {}, 5_000);
+    `;
+    expect(findPerTestTimeoutCaps(sample, 90_000)).toEqual([
+      { line: 4, timeoutMs: 15_000 },
+      { line: 5, timeoutMs: 20_000 },
+      { line: 6, timeoutMs: 30_000 },
+      { line: 7, timeoutMs: 35_000 },
+    ]);
+  });
 });
 
 function flatClampViolations(src: string, filePath: string): string[] {
@@ -128,7 +147,10 @@ function flatClampViolations(src: string, filePath: string): string[] {
     .map((match) => `${filePath}:${match.line} (${match.literalMs}ms)`);
 }
 
-describe('core and cli suites do not clamp below the 60s slow-host ceiling', () => {
+// The CLI lane collects from the package root, so the guard must too.
+const CORE_CLI_TEST_ROOTS = ['packages/core', 'packages/cli'];
+
+describe('core and cli suites carry no flat setConfig clamp below the 60s ceiling', () => {
   it('flags a flat hookTimeout clamp through the same scan the repo loop uses', () => {
     expect(
       flatClampViolations(
@@ -138,9 +160,27 @@ describe('core and cli suites do not clamp below the 60s slow-host ceiling', () 
     ).toEqual(['packages/core/src/fixture.test.ts:1 (15000ms)']);
   });
 
+  it('flags a flat testTimeout clamp through the same scan the repo loop uses', () => {
+    expect(
+      flatClampViolations(
+        'vi.setConfig({ testTimeout: 15_000 });',
+        'packages/core/src/fixture.test.ts',
+      ),
+    ).toEqual(['packages/core/src/fixture.test.ts:1 (15000ms)']);
+  });
+
+  it('collects lane-run test files outside the package src trees', () => {
+    const scanned = CORE_CLI_TEST_ROOTS.flatMap((root) =>
+      collectTestFiles(join(REPO_ROOT, root)).map((filePath) =>
+        relative(REPO_ROOT, filePath),
+      ),
+    );
+    expect(scanned).toContain(join('packages', 'cli', 'index.test.ts'));
+  });
+
   it('forbids flat literal setConfig testTimeout or hookTimeout values under 60_000 in packages/core and packages/cli', () => {
     const violations: string[] = [];
-    for (const root of ['packages/core/src', 'packages/cli/src']) {
+    for (const root of CORE_CLI_TEST_ROOTS) {
       for (const filePath of collectTestFiles(join(REPO_ROOT, root))) {
         const src = readFileSync(filePath, 'utf8');
         if (!/testTimeout|hookTimeout/.test(src)) continue;
