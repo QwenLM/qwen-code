@@ -19,6 +19,7 @@ import type {
   ManagedRuntimeSkillOwner,
 } from './managed-extension-types';
 import type { components } from './generated/managed-agent-api';
+import type { Locator, Query, Result } from './managed-workspace-git';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import type {
   ManagedWorkspaceFileQueryRequest,
@@ -395,6 +396,82 @@ export class JavaManagedAgentClient {
     signal: AbortSignal,
   ): Promise<Schemas['WebShellPrPreviewChecks']> {
     return this.post('/workspaces/github/prs/preview-checks', request, signal);
+  }
+
+  async readWorkspaceGit(
+    request: Locator & Query,
+    signal?: AbortSignal,
+  ): Promise<Result> {
+    const result = await this.post<Result>(
+      '/workspaces/git/read',
+      request,
+      signal,
+    );
+    const nonNegativeInt = (value: unknown) =>
+      Number.isInteger(value) && (value as number) >= 0;
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      !result.data ||
+      result.operation !== request.operation ||
+      result.data.v !== (request.operation === 'status' ? 2 : 1) ||
+      (result.operation === 'status' &&
+        (typeof result.data.branch !== 'string' ||
+          !result.data.branch ||
+          typeof result.data.detached !== 'boolean' ||
+          typeof result.data.hasHead !== 'boolean' ||
+          !nonNegativeInt(result.data.staged) ||
+          !nonNegativeInt(result.data.unstaged) ||
+          !nonNegativeInt(result.data.untracked) ||
+          !nonNegativeInt(result.data.conflicted))) ||
+      (result.operation !== 'status' &&
+        typeof result.data.available !== 'boolean') ||
+      (result.operation === 'diff' &&
+        (!nonNegativeInt(result.data.filesCount) ||
+          !nonNegativeInt(result.data.linesAdded) ||
+          !nonNegativeInt(result.data.linesRemoved) ||
+          !nonNegativeInt(result.data.hiddenCount) ||
+          !Array.isArray(result.data.files) ||
+          result.data.files.some(
+            (file) =>
+              typeof file?.path !== 'string' ||
+              !file.path ||
+              (file.oldPath !== undefined &&
+                typeof file.oldPath !== 'string') ||
+              (file.added !== undefined && !nonNegativeInt(file.added)) ||
+              (file.removed !== undefined && !nonNegativeInt(file.removed)) ||
+              typeof file.isBinary !== 'boolean' ||
+              typeof file.isUntracked !== 'boolean' ||
+              typeof file.isDeleted !== 'boolean' ||
+              typeof file.truncated !== 'boolean',
+          ))) ||
+      (result.operation === 'log' &&
+        (!Array.isArray(result.data.entries) ||
+          typeof result.data.hasMore !== 'boolean' ||
+          (result.data.hasMore && result.data.entries.length === 0) ||
+          result.data.entries.some(
+            (entry) =>
+              typeof entry?.sha !== 'string' ||
+              typeof entry.shortSha !== 'string' ||
+              typeof entry.subject !== 'string' ||
+              typeof entry.authorName !== 'string' ||
+              !Number.isFinite(entry.authorDate),
+          ))) ||
+      (result.operation === 'diffFile' &&
+        request.operation === 'diffFile' &&
+        (result.data.path !== request.path ||
+          !Array.isArray(result.data.hunks) ||
+          result.data.hunks.some(
+            (hunk) =>
+              !Number.isInteger(hunk?.oldStart) ||
+              !Number.isInteger(hunk.newStart) ||
+              !Array.isArray(hunk.lines) ||
+              hunk.lines.some((line) => typeof line !== 'string'),
+          )))
+    ) {
+      throw new Error('Invalid workspace Git response');
+    }
+    return result;
   }
 
   listWorkspaceGitHubPrs(
