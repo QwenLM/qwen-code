@@ -309,4 +309,56 @@ describe('WorkspaceFileSystem - extra roots', () => {
       path.join(workspace, '.git', 'config'),
     );
   });
+
+  it('refuses extra roots that are or sit inside checkout metadata', async () => {
+    const gitDir = path.join(extra, '.git');
+    await fsp.mkdir(path.join(gitDir, 'objects'), { recursive: true });
+    await fsp.writeFile(path.join(gitDir, 'config'), 'secret\n');
+    const sessionDir = path.join(extra, '.qwen-session');
+    await fsp.mkdir(sessionDir);
+    await fsp.writeFile(path.join(sessionDir, 'state.json'), 'secret\n');
+    const gitLink = path.join(scratch, 'git-link');
+    await fsp.symlink(gitDir, gitLink, 'junction');
+    const factory = makeFactory();
+
+    // A metadata directory named directly, nested inside one, or
+    // reached through a symlink admits nothing: the base factory
+    // comes back unchanged and the skip is logged.
+    for (const entry of [
+      gitDir,
+      path.join(gitDir, 'objects'),
+      sessionDir,
+      gitLink,
+    ]) {
+      expect(factory.forAdditionalRoots!([entry])).toBe(factory);
+    }
+    const lines = vi
+      .mocked(writeStderrLine)
+      .mock.calls.map((call) => String(call[0]));
+    expect(lines).toContainEqual(
+      expect.stringContaining('checkout metadata directory'),
+    );
+
+    const fs = factory.forAdditionalRoots!([
+      gitDir,
+      sessionDir,
+      gitLink,
+    ]).forRequest({ route: 'TEST /op' });
+    await expect(
+      fs.resolve(path.join(gitDir, 'config'), 'read'),
+    ).rejects.toMatchObject({ kind: 'path_outside_workspace' });
+    await expect(fs.resolve(gitDir, 'read')).rejects.toMatchObject({
+      kind: 'path_outside_workspace',
+    });
+    await expect(
+      fs.resolve(path.join(sessionDir, 'state.json'), 'read'),
+    ).rejects.toMatchObject({ kind: 'path_outside_workspace' });
+
+    const scoped = factory.forFileScope!(workspace, [gitDir]).forRequest({
+      route: 'TEST /op',
+    });
+    await expect(
+      scoped.resolve(path.join(gitDir, 'config'), 'read'),
+    ).rejects.toMatchObject({ kind: 'path_outside_workspace' });
+  });
 });

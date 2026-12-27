@@ -82,6 +82,7 @@ import {
 import { PathMutexRegistry } from './path-mutex-registry.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 
+const CHECKOUT_METADATA_SEGMENT = /^(\.git|\.qwen-session)$/i;
 const GLOB_RESOLVE_CONCURRENCY = 32;
 const BUILTIN_GLOB_IGNORES = ['**/node_modules/**', '**/.git/**'];
 
@@ -648,7 +649,11 @@ export function createWorkspaceFileSystemFactory(
 
   // Extra roots are user-configured directories, so a stale entry must
   // never break the primary boundary: keep only existing directories
-  // not already inside a base root (those are already readable). A
+  // not already inside a base root (those are already readable). An
+  // entry that is, or sits inside, a checkout-metadata directory
+  // (`.git`, `.qwen-session`) is refused outright: admitted as a
+  // root, its own contents would carry no metadata segment below
+  // the root for the read guard to catch. A
   // root containing the primary is admitted, matching Settings and
   // agent tools: the primary stays first, so relative paths still
   // resolve against it, and longest-match root selection keeps
@@ -686,6 +691,14 @@ export function createWorkspaceFileSystemFactory(
         }
       } catch {
         logSkippedRoot(entry, 'unreadable or missing');
+        continue;
+      }
+      if (
+        canonical
+          .split(path.sep)
+          .some((part) => CHECKOUT_METADATA_SEGMENT.test(part))
+      ) {
+        logSkippedRoot(entry, 'checkout metadata directory');
         continue;
       }
       if (base.some((root) => isWithinRoot(canonical, root))) {
@@ -1060,7 +1073,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
     return path
       .relative(containing.path, p)
       .split(path.sep)
-      .some((part) => /^(\.git|\.qwen-session)$/i.test(part));
+      .some((part) => CHECKOUT_METADATA_SEGMENT.test(part));
   }
 
   private ignoreVerdict(
