@@ -70,32 +70,37 @@ export function filterPendingResponses(
   clientId: string,
   actions: ManagedAgentPendingAction[],
   sequence: number,
-  localSubmission: (action: ManagedAgentPendingAction) => boolean = () => false,
+  previous: (
+    action: ManagedAgentPendingAction,
+  ) => ManagedAgentPendingAction | undefined = () => undefined,
 ) {
   const { attempts, expired } = reservations(provider);
   for (const action of actions) {
     if (action.responseFailureCode === 'action_response_decision_expired')
       expired.add(terminalKey(provider, action));
   }
-  return actions.filter((action) => {
-    if (expired.has(terminalKey(provider, action))) return false;
+  const visible: ManagedAgentPendingAction[] = [];
+  for (const action of actions) {
+    if (expired.has(terminalKey(provider, action))) continue;
     const entry = attempts.get(target(provider, action));
-    if (!entry) return true;
     if (
-      entry.completed &&
+      entry?.completed &&
       entry.clientId === clientId &&
       entry.identity === provider.actions?.responseScope?.identity &&
       entry.expiresAt === action.expiresAt
     )
-      return false;
-    // A previous mount's failure must not reopen the card. The submitting
-    // hook still needs its own row to reconcile the eventual settlement.
-    return (
-      action.responseFailureCode !== 'action_response_delivery_failed' ||
-      localSubmission(action) ||
-      (!entry.busy && entry.sequence <= sequence)
-    );
-  });
+      continue;
+    // Ignore stale evidence without dropping a current draft or reviving a hidden row.
+    if (
+      action.responseFailureCode === 'action_response_delivery_failed' &&
+      entry &&
+      (entry.busy || entry.sequence > sequence)
+    ) {
+      const prior = previous(action);
+      if (prior) visible.push({ ...prior, responseFailureCode: undefined });
+    } else visible.push(action);
+  }
+  return visible;
 }
 
 export function canResumeResponse(

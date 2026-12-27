@@ -1416,6 +1416,45 @@ describe('useManagedActions', () => {
     expect(hook.latest?.action).toBeUndefined();
   });
 
+  it('preserves the draft and newer disconnect when a pre-retry failure read lands late', async () => {
+    const q = pendingQuestion();
+    const failed = {
+      ...q,
+      responseFailureCode: 'action_response_delivery_failed',
+    };
+    const stale = Promise.withResolvers<ManagedAgentPendingAction[]>();
+    const listPending = vi
+      .fn()
+      .mockResolvedValueOnce([failed])
+      .mockReturnValueOnce(stale.promise);
+    const respond = vi.fn().mockRejectedValue(new Error('offline'));
+    const provider = {
+      actions: { listPending, respond },
+    } as unknown as ManagedAgentProvider;
+    const hook = mount(provider, { enabled: true, events: [] });
+    await vi.waitFor(() => expect(hook.latest?.action).toEqual(failed));
+    const draft = { q1: { optionIds: ['q1o2'], text: '' } };
+    act(() => hook.latest!.setQuestionDraft(q, draft));
+    hook.rerender({ events: [update(5)] });
+    await vi.waitFor(() => expect(listPending).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await expect(
+        hook.latest!.respond(q, {
+          kind: 'question',
+          answers: [
+            { questionId: 'q1', optionIds: ['q1o2'] },
+            { questionId: 'q2', text: 'test' },
+          ],
+        }),
+      ).rejects.toThrow('offline');
+    });
+    await act(async () => stale.resolve([failed]));
+    expect(hook.latest?.action?.actionId).toBe(q.actionId);
+    expect(hook.latest?.questionDraft).toEqual(draft);
+    expect(hook.latest?.answerError).toMatchObject({ message: 'offline' });
+    expect(respond).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps an answered approval hidden when the latest response failed with a non-readmissible code', async () => {
     let listed: ManagedAgentPendingAction[] = [pending];
     const listPending = vi.fn(async () => listed);

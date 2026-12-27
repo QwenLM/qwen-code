@@ -395,7 +395,14 @@ export function useManagedActions(
           clientId,
           listedActions,
           responseAtStart,
-          (entry) => inFlight.current.get(managedActionKey(entry)) === owner,
+          (entry) =>
+            current.current.actions.find(
+              (previous) =>
+                managedActionKey(previous) === managedActionKey(entry) &&
+                previous.expiresAt === entry.expiresAt &&
+                previous.kind === entry.kind &&
+                previous.functionCallId === entry.functionCallId,
+            ),
         );
         finishInboxRead(actions);
         setPending({ owner, actions });
