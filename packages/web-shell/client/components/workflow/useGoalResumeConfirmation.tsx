@@ -46,7 +46,9 @@ export function useGoalResumeConfirmation({
   );
 
   useEffect(() => {
-    if (pendingStale) setPending(null);
+    if (!pendingStale) return;
+    restoreFocusRef.current = true;
+    setPending(null);
   }, [pendingStale]);
 
   useEffect(() => {
@@ -56,7 +58,14 @@ export function useGoalResumeConfirmation({
     if (!active || active === document.body || !active.isConnected) {
       focusFallbackRef.current?.()?.focus();
     }
-  }, [busy, goal?.goalId, goal?.revision, goal?.status]);
+  }, [
+    busy,
+    goal?.goalId,
+    goal?.revision,
+    goal?.status,
+    goal?.limitKind,
+    pendingStale,
+  ]);
 
   const requestResume = useCallback(() => {
     if (!onResume) return;

@@ -7,6 +7,7 @@ import type { GoalSnapshotV2 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { adaptGoalStages } from './goal-stages-adapter';
 import { SessionWorkflowInspector } from './SessionWorkflowInspector';
+import { useGoalResumeConfirmation } from './useGoalResumeConfirmation';
 
 function limitedSnapshot(
   revision: number,
@@ -28,6 +29,30 @@ function limitedSnapshot(
       updatedAt: 2_000,
     },
   };
+}
+
+function FocusFallbackHarness({ snapshot }: { snapshot: GoalSnapshotV2 }) {
+  const { requestResume, confirmDialog } = useGoalResumeConfirmation({
+    goal: snapshot.goal,
+    onResume: vi.fn(),
+    focusFallback: () =>
+      document.querySelector<HTMLElement>(
+        '[data-testid="workflow-focus-fallback"]',
+      ),
+  });
+  return (
+    <div>
+      {snapshot.goal?.status === 'usage_limited' && (
+        <button data-testid="workflow-resume-trigger" onClick={requestResume}>
+          Resume
+        </button>
+      )}
+      <button data-testid="workflow-focus-fallback" type="button">
+        Fallback
+      </button>
+      {confirmDialog}
+    </div>
+  );
 }
 
 describe('workflow Goal resume confirmation', () => {
@@ -148,5 +173,33 @@ describe('workflow Goal resume confirmation', () => {
       status: 'usage_limited',
       limitKind: 'turn_budget',
     });
+  });
+
+  it('restores fallback focus when an external state change invalidates the confirmation', () => {
+    const render = (snapshot: GoalSnapshotV2) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <FocusFallbackHarness snapshot={snapshot} />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    render(limitedSnapshot(2));
+    click('[data-testid="workflow-resume-trigger"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    const active = limitedSnapshot(3);
+    active.goal = {
+      ...active.goal!,
+      status: 'active',
+      limitKind: undefined,
+    };
+    render(active);
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-testid="workflow-focus-fallback"]'),
+    );
   });
 });
