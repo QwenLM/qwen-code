@@ -1699,6 +1699,32 @@ describe('serve rate limit env parsing', () => {
     expect(stderr).not.toContain('flag-broker-secret');
   });
 
+  it('rejects a parsed scratch root in managed web mode without raw serve arguments', async () => {
+    const original = process.argv;
+    mockRunManagedWebServe.mockClear();
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`process.exit(${code}) called`);
+    });
+    const handler = serveCommand.handler;
+    if (!handler) throw new Error('serve handler missing');
+    const argv = buildParser().parseSync(
+      '--managed-web-config=cfg --scratch-root=/tmp/scratch',
+    );
+    try {
+      process.argv = [process.execPath, 'qwen'];
+      await expect(
+        handler(argv as Parameters<typeof handler>[0]),
+      ).rejects.toThrow('process.exit(1) called');
+      expect(stderr.mock.calls.flat().join('')).toContain(
+        '--managed-web-config cannot be combined with daemon execution',
+      );
+      expect(mockRunManagedWebServe).not.toHaveBeenCalled();
+    } finally {
+      process.argv = original;
+    }
+  });
+
   it('rejects --managed-only without --managed before dispatch', async () => {
     vi.spyOn(process, 'exit').mockImplementation((code) => {
       throw new Error(`process.exit(${code}) called`);

@@ -30,7 +30,7 @@
 
 1. **非敏感发现记录扩展：** 在 `DaemonDiscoveryManagedLocal` 中新增严格白名单校验的可选字段 `approvalMode?: 'default' | 'auto-edit'` 与 `managedOnly?: boolean`，并经 `managed-local-serve.ts` -> `managed-local-web.ts` -> `run-qwen-serve.ts` 透传发布。
 2. **后台启动（`qwen daemon start --managed`）：** 支持 `--managed`、`--managed-data-dir`、`--managed-approval-mode` 与 `--managed-only`，提供前置参数与鉴权校验、规范化 `dataDirectory` 冲突检测、放宽的冷启动超时（120 秒）、子进程早退日志尾部诊断，以及 loopback 有/无显式 token 下的 `--wait` 正确收敛。
-3. **托管重启（`qwen daemon restart`）：** 正式支持 `managedLocal` 记录重启，同时保持 HTTPS 拒绝、`hostedBy` 防自杀守卫、非 loopback 强鉴权、不兼容参数覆盖拦截、`dataDirectory`/`approvalMode`/`managedOnly`/`conversationsDir`/`startupWorkspaces` 精确回放，以及 SQL writer 租约接管提示。
+3. **托管重启（`qwen daemon restart`）：** 正式支持 `managedLocal` 记录重启，同时保持 HTTPS 拒绝、`hostedBy` 防自杀守卫、非 loopback 强鉴权、不兼容参数覆盖拦截、`dataDirectory`/`approvalMode`/`managedOnly`/`conversationsDir`/`scratchRoot`/`startupWorkspaces` 精确回放，以及 SQL writer 租约接管提示。
 4. **优雅停机窗口（`qwen daemon stop`）：** 对 `managedLocal` 实例将 SIGTERM 优雅退出等待时间放宽至 75 秒（覆盖前门与顺序停机的两个子进程），避免过早触发 `--force` 强杀。
 5. **多源安全日志查看（`qwen daemon logs --source`）：** 新增 `--source daemon|server|harness`（默认 `daemon`），对 `<dataDirectory>/logs/{server,harness}.log` 执行目录包含校验、防软链与常规文件校验，并同时支持 `--lines` 与 `--follow`。
 6. **状态清晰标识（`qwen daemon status`）：** 双轨实例保持 `[managed-local]` 标记，`managedOnly === true` 时显示 `[managed-local:only]`，`--json` 输出完整非敏感 `managedLocal` 对象。
@@ -83,23 +83,23 @@ export interface DaemonDiscoveryManagedLocal {
 
 ### 4.1 `qwen daemon start`
 
-| 选项                         | 类型    | 默认值  | 校验与语义                                                                                                                     |
-| ---------------------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `--managed`                  | boolean | `false` | 后台分离启动 `qwen serve --managed`。与 `--no-web` 互斥。                                                                      |
-| `--managed-data-dir`         | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；去空白后非空；不含 NUL 与 `path.delimiter`；展开 `~/` 并解析为绝对路径。                   |
-| `--managed-approval-mode`    | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；spawn 前校验为 `'default'` 或 `'auto-edit'`（`'yolo'` 直接报错并给出指引）。               |
-| `--managed-only`             | boolean | `false` | 仅限配合 `--managed`；与 `--conversations-dir` 互斥；支持重复指定显式 `--workspace` 目录且不导入启动目录或历史。               |
-| `--managed-db-url`           | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；spawn 前经 `validateAndFormatMySqlJdbcUrl` 做 fail-closed 校验。                           |
-| `--managed-db-username`      | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；去空白后非空；不含 NUL 字节。                                                              |
-| `--managed-db-password`      | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；与 `--managed-db-password-file` 互斥；输出 stderr 警告；仅通过环境变量而非子进程参数传递。 |
-| `--managed-db-password-file` | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；去空白后非空；不含 NUL 字节；展开 `~/` 并按调用方 `cwd` 解析为绝对路径；spawn 前校验可读。 |
+| 选项                         | 类型    | 默认值  | 校验与语义                                                                                                                                   |
+| ---------------------------- | ------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--managed`                  | boolean | `false` | 后台分离启动 `qwen serve --managed`。与 `--no-web` 互斥。                                                                                    |
+| `--managed-data-dir`         | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；去空白后非空；不含 NUL 与 `path.delimiter`；展开 `~/` 并解析为绝对路径。                                 |
+| `--managed-approval-mode`    | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；spawn 前校验为 `'default'` 或 `'auto-edit'`（`'yolo'` 直接报错并给出指引）。                             |
+| `--managed-only`             | boolean | `false` | 仅限配合 `--managed`；不能与 `--conversations-dir` 或 `--scratch-root` 同时使用；支持重复指定显式 `--workspace` 目录且不导入启动目录或历史。 |
+| `--managed-db-url`           | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；spawn 前经 `validateAndFormatMySqlJdbcUrl` 做 fail-closed 校验。                                         |
+| `--managed-db-username`      | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；去空白后非空；不含 NUL 字节。                                                                            |
+| `--managed-db-password`      | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；与 `--managed-db-password-file` 互斥；输出 stderr 警告；仅通过环境变量而非子进程参数传递。               |
+| `--managed-db-password-file` | string  | 未设置  | 仅限配合 `--managed`；仅允许传一次；去空白后非空；不含 NUL 字节；展开 `~/` 并按调用方 `cwd` 解析为绝对路径；spawn 前校验可读。               |
 
 其他 spawn 前守卫：
 
 - **spawn 前数据库配置预校验：** `--managed` 模式下，`handleStart` 在派生后台子进程前即解析有效数据库配置（`CLI > QWEN_MANAGED_LOCAL_DB_* > managed.database`），对缺 URL 的部分凭据、缺用户名、不可读/权限过宽的密码文件或未设置的 `passwordEnv` 立即快速失败，避免白白拉起后台进程。相对的 `managed.database.passwordFile` 路径在该预校验与重启守卫中均按后台实例的工作目录解析（双轨为主 `--workspace`，`--managed-only` 为调用目录），与子进程行为一致。
 - **重复 `dataDirectory` 冲突检测：** `--managed` 模式下解析目标数据目录（显式 `--managed-data-dir` 或默认 `<Qwen home>/managed-local`），通过现有祖先前缀 `realpath` 规范化后，与全部存活的本机 `managedLocal` 记录比对。只要已有存活实例占用同一规范化数据目录，**无论是否传了 `--port`** 都立即拒绝并提示冲突端口，避免白白拉起子进程去撞 `.launcher.lock` / H2 独占锁。
 - **重复主工作区检测：** 双轨 `--managed`（`!managedOnly`）在未传 `--port` 时保留常规主工作区冲突检查；`--managed-only` 单独校验显式 Managed 工作区，不存在旧主工作区。
-- **子进程参数构造（`buildDaemonStartArgs`）：** `managed: true` 时生成 `serve --managed --port <port> --hostname <hostname> --no-token-qr`，按需附带 `--managed-data-dir`、`--managed-approval-mode`、`--managed-db-url`、`--managed-db-username`、`--managed-db-password-file`（绝不附带 `--managed-db-password`），以及 `--managed-only`（后接显式 `--workspace ...`）或 `--conversations-dir` + `--workspace ...`。绝不附带 `--no-web` 或多余的 `--require-auth`。每个生成的双轨参数均与 `SUPPORTED_MANAGED_LOCAL_FLAGS` 对齐。对于 `-` 前缀值（如 `--managed-db-username=-ops`）以单个 `--flag=value` 参数输出，避免 yargs 回放时把值当成新参数。
+- **子进程参数构造（`buildDaemonStartArgs`）：** `managed: true` 时生成 `serve --managed --port <port> --hostname <hostname> --no-token-qr`，按需附带 `--managed-data-dir`、`--managed-approval-mode`、`--managed-db-url`、`--managed-db-username`、`--managed-db-password-file`（绝不附带 `--managed-db-password`），以及 `--managed-only`（后接显式 `--workspace ...`）或 `--conversations-dir`、显式指定的 `--scratch-root` 和 `--workspace ...`。绝不附带 `--no-web` 或多余的 `--require-auth`。每个生成的双轨参数均与 `SUPPORTED_MANAGED_LOCAL_FLAGS` 对齐。对于 `-` 前缀值（如 `--managed-db-username=-ops`）以单个 `--flag=value` 参数输出，避免 yargs 回放时把值当成新参数。
 - **子进程环境变量（`buildDaemonStartEnv` + `applyManagedDatabaseChildEnv`）：** 保留宿主 `QWEN_MANAGED_LOCAL_DB_*`（并将相对路径 `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE` 按调用方 `cwd` 规范化），通过 `QWEN_MANAGED_LOCAL_DB_PASSWORD` 透传 CLI `--managed-db-password` 同时清除被覆盖的环境变量密码源，并继续剥离父会话/worker 归属变量（`QWEN_CODE_MANAGED_RUNTIME`、`QWEN_CODE_AGENT_ID`、`QWEN_CODE_SESSION_ID` 等）及所有 `QWEN_CODE_PRIVATE_*` 私有标记。在 loopback 无显式 token 启动 `--managed` 时，会删除继承的空/全空白 `QWEN_SERVER_TOKEN`，确保 `serve --managed` 正常回退复用 `state.json`。
 - **启动输出：** 人类可读摘要展示模式信息（`managed-local` 或 `managed-local (managed-only)`、`approval`、`db=h2|mysql(<target>)`、`data`）及 `qwen daemon logs --port <port> --source server|harness` 提示；`--json` 输出包含发现记录上的 `managedLocal`，并对纯 Managed 记录以 `managedOnlyWorkspaces` 作为 `workspaces`（旧记录回退 `workspaces`）。
 
@@ -114,7 +114,7 @@ export interface DaemonDiscoveryManagedLocal {
 - **保留既有守卫：** 先拒绝 HTTPS；停机前执行 `hostedBy` 父链检查防止自杀重启；若提供了 token，停机前先经 `rejectsToken` 向运行中 daemon 验证。
 - **托管模式覆盖拦截：** 对 `managedLocal` 记录拒绝 `--no-web` 与 `--no-require-auth`；`--managed-db-*` 仅允许用于 `managedLocal` 记录，普通 daemon 一律拒绝。
 - **停机前数据库兼容性守卫（`validateManagedLocalRestartDatabase`）：** 在停止运行中 `managedLocal` 实例前，先通过共享的有界 no-follow 只读快照读取器（`inspectManagedLocalStorageState`）一次性检查并读取记录中的 `dataDirectory`（路径不存在视为缺失，软链接、非目录、软链接或非普通文件形态的 `storage-meta.json`、无法验证文件身份的元数据与检查错误直接拒绝，超大元数据视为损坏），再解析重启后生效的数据库配置（`--managed-db-* > QWEN_MANAGED_LOCAL_DB_* > managed.database`，共享 resolver 会在任何进程运行前拒绝最终密码中的 NUL 字节），并与发现记录及同一份磁盘快照中的绑定引擎/目标比对，最后将该快照同步传入 `checkManagedLocalMySqlRestartCompatibility`，确保整个守卫仅做一次规范化与一次元数据读取。若 MySQL 实例缺少配置、目标库不匹配、运行实例标记 `databasePasswordProtected` 但替换密码为空、仅从磁盘推断出 MySQL（升级前缺少数据库引擎元数据的发现记录）且替换密码为空又未显式配置任何密码来源（显式空密码仍允许，当前记录的无密码到无密码重启也仍允许）、发现记录与数据目录不一致、元数据损坏或缺少 `databaseTarget`、存在 H2 数据库文件或 H2 引擎元数据，或 H2 实例尝试切换进 MySQL，则在停机前直接拒绝，避免误杀健康实例。
-- **回放计划（`startArgs`）：** 回放 `daemon start --managed --port <port> --hostname <hostname> --wait`，按记录附带 `--managed-data-dir`、`--managed-approval-mode`、显式传入的 `--managed-db-url`/`--managed-db-username`/`--managed-db-password-file`（`--managed-db-password` 仅走环境变量），以及 `--managed-only`（将记录的 `managedOnlyWorkspaces` 回放为重复 `--workspace`，绝不回退到内部 `startupWorkspaces`；缺少该字段的旧记录不回放并给出提示）或 `--conversations-dir` + `startupWorkspaces`。纯 Managed 回放路径会在异步 token/数据库探测之后、停服之前再次校验。
+- **回放计划（`startArgs`）：** 回放 `daemon start --managed --port <port> --hostname <hostname> --wait`，按记录附带 `--managed-data-dir`、`--managed-approval-mode`、显式传入的 `--managed-db-url`/`--managed-db-username`/`--managed-db-password-file`（`--managed-db-password` 仅走环境变量），以及 `--managed-only`（将记录的 `managedOnlyWorkspaces` 回放为重复 `--workspace`，绝不回退到内部 `startupWorkspaces`；缺少该字段的旧记录不回放并给出提示）或 `--conversations-dir`、记录中存在的 `--scratch-root` 和 `startupWorkspaces`。纯 Managed 回放路径会在异步 token/数据库探测之后、停服之前再次校验。
 - **租约接管提示：** 停机前明确提示：重启后继续活跃的 Managed 会话可能需要等待原 SQL writer 租约到期（默认 60 秒）。
 - **持久化 token 侧车安全：** 若旧 PID 存在 `--save-token` 侧车文件，而本次 loopback 重启未显式提供 token（新实例回退使用 `state.json` 的 `publicToken`），`runDaemonRestart` **不会**把旧侧车 token 错误复制到新 PID，而是打印明确警告。
 

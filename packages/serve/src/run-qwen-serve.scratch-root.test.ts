@@ -47,6 +47,67 @@ describe('runQwenServe scratch root configuration', () => {
     fs.rmSync(temporary, { recursive: true, force: true });
   });
 
+  async function start(scratchRoot?: string, conversationsDir?: string) {
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(() =>
+      makeRuntimeBridge(),
+    );
+    handle = await runQwenServe(
+      {
+        hostname: '127.0.0.1',
+        port: 0,
+        mode: 'http-bridge',
+        token: 'scratch-test',
+        workspace,
+        serveWebShell: false,
+        scratchRoot,
+        conversationsDir,
+      },
+      {
+        preheatBridge: false,
+        daemonLogBaseDir: path.join(temporary, 'debug'),
+      },
+    );
+    await handle.runtimeReady;
+    return handle;
+  }
+
+  function registerWorkspace(handle: RunHandle) {
+    const endpoint = `${handle.url}/workspaces`;
+    return (body: { cwd: string } | { kind: 'scratch' }) =>
+      fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer scratch-test',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+  }
+
+  it.each(['workspace', 'alias', 'reserved'])(
+    'keeps serving without creating a conflicting default scratch root (%s)',
+    async (kind) => {
+      const link = path.join(temporary, 'link');
+      if (kind === 'alias') fs.symlinkSync(workspace, link, 'junction');
+      const parent =
+        kind === 'alias' ? link : kind === 'workspace' ? workspace : temporary;
+      const home = path.join(parent, '.qwen');
+      vi.stubEnv('QWEN_HOME', home);
+      const root = path.join(home, 'scratch-workspaces');
+      const running = await start(
+        undefined,
+        kind === 'reserved' ? home : undefined,
+      );
+      expect(fs.existsSync(root)).toBe(false);
+      const response = await registerWorkspace(running)({ kind: 'scratch' });
+      expect(response.status).toBe(501);
+      expect(await response.json()).toMatchObject({
+        code: 'scratch_not_available',
+      });
+      expect(fs.existsSync(root)).toBe(false);
+    },
+  );
+
   it.each(['default', 'explicit'])(
     'protects only the %s scratch root during workspace registration',
     async (source) => {
@@ -56,25 +117,8 @@ describe('runQwenServe scratch root configuration', () => {
       const defaultRoot = path.join(home, '.qwen', 'scratch-workspaces');
       const selected = path.join(temporary, 'separate scratch');
       const root = source === 'explicit' ? selected : defaultRoot;
-      vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(() =>
-        makeRuntimeBridge(),
-      );
-      handle = await runQwenServe(
-        {
-          hostname: '127.0.0.1',
-          port: 0,
-          mode: 'http-bridge',
-          token: 'scratch-test',
-          workspace,
-          serveWebShell: false,
-          ...(source === 'explicit' ? { scratchRoot: selected } : {}),
-        },
-        {
-          preheatBridge: false,
-          daemonLogBaseDir: path.join(temporary, 'debug'),
-        },
-      );
-      const port = Number(new URL(handle.url).port);
+      const running = await start(source === 'explicit' ? selected : undefined);
+      const port = Number(new URL(running.url).port);
       const discovery = readDaemonDiscoveries().entries.find(
         (entry) => entry.record.port === port,
       );
@@ -82,16 +126,7 @@ describe('runQwenServe scratch root configuration', () => {
       expect(discovery?.record.scratchRoot).toBe(
         source === 'explicit' ? fs.realpathSync.native(selected) : undefined,
       );
-      const endpoint = `${handle.url}/workspaces`;
-      const register = (body: { cwd: string } | { kind: 'scratch' }) =>
-        fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: 'Bearer scratch-test',
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(body),
-        });
+      const register = registerWorkspace(running);
       const existing = await register({ cwd: home });
       expect(existing.status).toBe(source === 'explicit' ? 201 : 409);
       expect(await existing.json()).toMatchObject(
@@ -147,24 +182,23 @@ describe('runQwenServe scratch root configuration', () => {
         reserved: path.join(temporary, 'conversations', 'nested'),
       };
       const listen = vi.spyOn(net.Server.prototype, 'listen');
-      await expect(
-        runQwenServe(
-          {
-            port: 0,
-            hostname: '127.0.0.1',
-            mode: 'http-bridge',
-            workspace,
-            scratchRoot: roots[kind],
-            conversationsDir: path.join(temporary, 'conversations'),
+      const startup = runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace,
+          scratchRoot: roots[kind],
+          conversationsDir: path.join(temporary, 'conversations'),
+        },
+        {
+          workspaceRegistrationStore: store,
+          httpServerFactory: () => {
+            throw new Error('listener created');
           },
-          {
-            workspaceRegistrationStore: store,
-            httpServerFactory: () => {
-              throw new Error('listener created');
-            },
-          },
-        ),
-      ).rejects.toThrow(/--scratch-root/);
+        },
+      );
+      await expect(startup).rejects.toThrow(/--scratch-root/);
       expect(listen).not.toHaveBeenCalled();
       if (
         kind === 'startup' ||
@@ -172,6 +206,16 @@ describe('runQwenServe scratch root configuration', () => {
         kind === 'restored' ||
         kind === 'reserved'
       ) {
+        const conflict =
+          kind === 'reserved'
+            ? path.dirname(roots.reserved)
+            : kind === 'restored'
+              ? directory
+              : workspace;
+        await expect(startup).rejects.toThrow(JSON.stringify(conflict));
+        if (kind === 'reserved') {
+          await expect(startup).rejects.toThrow(JSON.stringify(roots.reserved));
+        }
         expect(fs.existsSync(roots[kind])).toBe(false);
       }
       expect(

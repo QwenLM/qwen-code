@@ -665,6 +665,7 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       ),
     ).toThrow(/--workspace must not have leading or trailing whitespace/u);
     for (const badArgv of [
+      managedOnlyBaseArgv({ 'scratch-root': '/tmp/scratch' }),
       managedOnlyBaseArgv({ 'max-sessions': 16 }),
       managedOnlyBaseArgv({ 'max-connections': 128 }),
       managedOnlyBaseArgv({ 'load-admission': false }),

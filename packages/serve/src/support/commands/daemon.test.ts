@@ -131,46 +131,64 @@ describe('qwen daemon command', () => {
     );
   });
 
+  async function startWithRoots(flags: string[]) {
+    const tempDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-start-root-'),
+    );
+    const exitCode = process.exitCode;
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.stubEnv('QWEN_HOME', tempDir);
+    vi.stubEnv('QWEN_RUNTIME_DIR', tempDir);
+    vi.mocked(spawn).mockClear();
+    try {
+      await yargs([])
+        .exitProcess(false)
+        .fail(false)
+        .command(daemonCommand)
+        .parseAsync([
+          'daemon',
+          'start',
+          '--no-web',
+          '--workspace',
+          tempDir,
+          ...flags,
+        ]);
+      return {
+        exitCode: process.exitCode,
+        stderr: stderr.mock.calls.map(([text]) => String(text)).join(''),
+      };
+    } finally {
+      process.exitCode = exitCode;
+      stderr.mockRestore();
+      vi.unstubAllEnvs();
+      await fsp.rm(tempDir, { recursive: true, force: true });
+    }
+  }
+
   it.each(['--conversations-dir', '--scratch-root'])(
     'rejects repeated %s values before spawning a daemon',
     async (flag) => {
-      const tempDir = await fsp.mkdtemp(
-        path.join(os.tmpdir(), 'qwen-start-root-'),
-      );
-      const exitCode = process.exitCode;
-      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-      vi.stubEnv('QWEN_HOME', tempDir);
-      vi.stubEnv('QWEN_RUNTIME_DIR', tempDir);
-      vi.mocked(spawn).mockClear();
-      try {
-        await yargs([])
-          .exitProcess(false)
-          .fail(false)
-          .command(daemonCommand)
-          .parseAsync([
-            'daemon',
-            'start',
-            '--workspace',
-            tempDir,
-            flag,
-            path.join(tempDir, 'root-a'),
-            flag,
-            path.join(tempDir, 'root-b'),
-          ]);
-
-        expect(process.exitCode).toBe(1);
-        expect(stderr.mock.calls.map(([text]) => String(text)).join('')).toBe(
-          `qwen daemon: pass ${flag} once.\n`,
-        );
-        expect(spawn).not.toHaveBeenCalled();
-      } finally {
-        process.exitCode = exitCode;
-        stderr.mockRestore();
-        vi.unstubAllEnvs();
-        await fsp.rm(tempDir, { recursive: true, force: true });
-      }
+      const result = await startWithRoots([
+        flag,
+        path.resolve('root-a'),
+        flag,
+        path.resolve('root-b'),
+      ]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toBe(`qwen daemon: pass ${flag} once.\n`);
+      expect(spawn).not.toHaveBeenCalled();
     },
   );
+
+  it('passes the scratch root to the spawned daemon as one argument', async () => {
+    const root = path.resolve('persistent', 'Qwen scratch');
+    await startWithRoots(['--scratch-root', root]);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const args = vi.mocked(spawn).mock.calls[0][1] as readonly string[];
+    const index = args.indexOf('--scratch-root');
+    expect(index).toBeGreaterThan(-1);
+    expect(args[index + 1]).toBe(root);
+  });
 
   describe('restart', () => {
     const cli = '/opt/qwen/index.js';

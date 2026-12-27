@@ -3917,12 +3917,16 @@ async function runQwenServeImpl(
   // The fast path can listen before building the runtime. Reject an invalid
   // operator choice here, once restored registrations are also known.
   const startupCwds = workspaceInputs.map((workspace) => workspace.cwd);
+  const reservedRootFor = (candidate: string) =>
+    isReservedConversationWorkspace(candidate)
+      ? liveConversationWorkspace.rootPath
+      : undefined;
   const explicitScratchRoot =
     opts.scratchRoot !== undefined
       ? prepareExplicitScratchRoot(
           opts.scratchRoot,
           startupCwds,
-          isReservedConversationWorkspace,
+          reservedRootFor,
         )
       : undefined;
 
@@ -5315,6 +5319,7 @@ async function runQwenServeImpl(
         prepareManagedScratchRoot(
           path.join(core.Storage.getGlobalQwenDir(), 'scratch-workspaces'),
           startupCwds,
+          reservedRootFor,
         );
     } catch (err) {
       writeStderrLine(

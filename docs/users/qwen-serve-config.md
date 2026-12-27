@@ -381,7 +381,7 @@ To register a home directory that contains `$QWEN_HOME`, choose a private scratc
 qwen serve --workspace /work/project --scratch-root "/srv/qwen scratch"
 ```
 
-Pass one absolute path when launching `qwen serve` or `qwen daemon start`. A subsequent `qwen daemon restart` reuses the recorded canonical path. The daemon creates the directory if needed. Use a real directory owned by the daemon user with owner-only access (`0700` on POSIX). Keep it separate from startup and restored workspaces and outside the reserved Conversations directory. A retained direct `scratch-*` child can still be registered as an ordinary workspace. An invalid explicit root stops startup before the daemon listens.
+Pass one absolute path when launching `qwen serve` or `qwen daemon start`. A subsequent `qwen daemon restart` reuses the recorded canonical path. The daemon creates the directory if needed. Use a directory owned by the daemon user with owner-only access (`0700` on POSIX). The scratch root itself cannot be a symbolic link. Keep it separate from startup and restored workspaces and outside the reserved Conversations directory. A retained direct `scratch-*` child can still be registered as an ordinary workspace. An invalid explicit root stops startup before the daemon listens.
 
 Without the flag, scratch workspaces stay under `$QWEN_HOME/scratch-workspaces`. Changing `QWEN_RUNTIME_DIR` alone does not change this default. If the default cannot be used, the daemon still starts with scratch creation disabled. The flag also applies to the local daemon in a combined `--managed` launch. It is unavailable with `--managed-only` or `--managed-web-config`.
 

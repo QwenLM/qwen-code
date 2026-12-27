@@ -95,13 +95,38 @@ function hasVerifiableInode(ino: number): boolean {
  * later requests can fail closed if the path is replaced.
  */
 export function prepareManagedScratchRoot(
-  root: string,
+  input: string,
   startupWorkspaceCwds: readonly string[],
+  reservedRootFor?: (candidate: string) => string | undefined,
 ): ManagedScratchRoot {
+  const checkLocation = (candidate: string) => {
+    const reserved = reservedRootFor?.(candidate);
+    if (reserved !== undefined) {
+      throw new Error(
+        `Managed scratch root ${JSON.stringify(candidate)} is reserved for Conversations at ${JSON.stringify(reserved)}.`,
+      );
+    }
+    const conflict = startupWorkspaceCwds.find(
+      (cwd) => !isScratchRootCompatible(cwd, candidate),
+    );
+    if (conflict !== undefined) {
+      throw new Error(
+        `Managed scratch root ${JSON.stringify(candidate)} conflicts with startup workspace ${JSON.stringify(conflict)}.`,
+      );
+    }
+  };
+
+  // Check both the requested path and its existing prefix before mkdir can
+  // create a directory through a symlink. Verify the actual location again
+  // after creating and identifying the root.
+  const root = resolve(input);
+  checkLocation(root);
+  const projected = realpathNearestExisting(root);
+  if (!isSamePath(projected, root)) checkLocation(projected);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const before = lstatSync(root);
   validateRootStats(before);
-  const canonicalRoot = realpathSync.native(resolve(root));
+  const canonicalRoot = realpathSync.native(root);
   const after = lstatSync(canonicalRoot);
   validateRootStats(after);
   if (!hasVerifiableInode(after.ino)) {
@@ -112,13 +137,7 @@ export function prepareManagedScratchRoot(
   if (before.dev !== after.dev || before.ino !== after.ino) {
     throw new Error('Managed scratch root identity changed during validation');
   }
-  if (
-    startupWorkspaceCwds.some(
-      (cwd) => !isScratchRootCompatible(cwd, canonicalRoot),
-    )
-  ) {
-    throw new Error('Managed scratch root conflicts with a startup workspace');
-  }
+  checkLocation(canonicalRoot);
   return {
     canonicalRoot,
     device: after.dev,
@@ -130,7 +149,7 @@ export function prepareManagedScratchRoot(
 export function prepareExplicitScratchRoot(
   input: string,
   startupWorkspaceCwds: readonly string[],
-  isReserved: (candidate: string) => boolean,
+  reservedRootFor: (candidate: string) => string | undefined,
 ): ManagedScratchRoot {
   if (
     typeof input !== 'string' ||
@@ -141,28 +160,12 @@ export function prepareExplicitScratchRoot(
       'Invalid --scratch-root: expected a fully qualified absolute path without NUL.',
     );
   }
-  // Strip trailing separators before lstat. Check the existing prefix too,
-  // so mkdir does not create directories through an alias into a workspace.
-  const root = resolve(input);
-  const checkReservation = (candidate: string) => {
-    if (isReserved(candidate)) {
-      throw new Error('path is reserved for Conversations.');
-    }
-  };
   try {
-    for (const candidate of new Set([root, realpathNearestExisting(root)])) {
-      checkReservation(candidate);
-      if (
-        startupWorkspaceCwds.some(
-          (cwd) => !isScratchRootCompatible(cwd, candidate),
-        )
-      ) {
-        throw new Error('path conflicts with a startup workspace.');
-      }
-    }
-    const accepted = prepareManagedScratchRoot(root, startupWorkspaceCwds);
-    checkReservation(accepted.canonicalRoot);
-    return accepted;
+    return prepareManagedScratchRoot(
+      input,
+      startupWorkspaceCwds,
+      reservedRootFor,
+    );
   } catch (error) {
     throw new Error(
       `Invalid --scratch-root: ${error instanceof Error ? error.message : String(error)}`,
