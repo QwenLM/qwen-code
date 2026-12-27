@@ -100,6 +100,29 @@ describe('ChannelEventsPage container layout contract', () => {
     ]);
   });
 
+  it('lets channel and type badges grow so scaled text is not clipped', () => {
+    const declarations: Record<string, Record<string, string>> = {};
+    root.walkRules((rule) => {
+      for (const selector of rule.selectors.map(tidy)) {
+        if (selector !== '.channel' && selector !== '.type') continue;
+        rule.walkDecls((decl) => {
+          declarations[selector] ??= {};
+          declarations[selector][decl.prop] = tidy(decl.value);
+        });
+      }
+    });
+    expect(declarations['.channel']).toMatchObject({
+      display: 'block',
+      height: 'auto',
+      overflow: 'hidden',
+      'text-overflow': 'ellipsis',
+    });
+    expect(declarations['.type']).toMatchObject({
+      height: 'auto',
+      'white-space': 'nowrap',
+    });
+  });
+
   it('keeps hints on their own full-width row with muted text', () => {
     const declarations: Record<string, string> = {};
     root.walkRules((rule) => {

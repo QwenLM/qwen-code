@@ -19,7 +19,22 @@ const longMarker =
 const channelName = 'github-monitor-production';
 const githubConfig = { type: 'github', baseUrl: 'https://github.com' };
 
-const events = [
+interface ResultEventFixture {
+  type: string;
+  outcome: string;
+  reason?: string;
+  actor?: string;
+  error?: string;
+  repository?: string;
+  number?: number;
+  thread?: string;
+  sessionId?: string;
+  detail?: { body?: string };
+  channel: string;
+  at: string;
+}
+
+const events: ResultEventFixture[] = [
   { type: 'task', outcome: longOutcome, reason: 'unknown_reason' },
   {
     type: 'inbound',
@@ -124,6 +139,7 @@ async function installResultEventsPage(
   page: Parameters<typeof installMockDaemon>[0],
   baseURL: string,
   empty: EmptyWindow = false,
+  fixtureEvents: ResultEventFixture[] = events,
 ) {
   await installMockDaemon(
     page,
@@ -152,7 +168,7 @@ async function installResultEventsPage(
     const type = url.searchParams.get('type');
     return route.fulfill({
       json: {
-        events: events.filter((e) => !type || type === e.type),
+        events: fixtureEvents.filter((e) => !type || type === e.type),
         truncated: true,
         channelLinkMeta: { [channelName]: githubConfig },
       },
@@ -317,6 +333,120 @@ for (const width of [1440, 390, 320]) {
         page.getByText('Older events are not shown.', { exact: true }),
       ).toHaveCount(0);
     });
+  });
+}
+
+const fontScaleEvents: ResultEventFixture[] = [
+  {
+    type: 'inbound',
+    outcome: 'skipped',
+    reason: 'sender_denied',
+    actor: 'alice',
+    channel: 'git-ops',
+    at: new Date(0).toISOString(),
+  },
+  {
+    type: 'outbound',
+    outcome: 'failed_ambiguous',
+    reason: 'review_requested',
+    error: 'socket hang up',
+    repository: 'owner/repo',
+    number: 42,
+    thread: 'pr:42',
+    channel: channelName,
+    at: new Date(1000).toISOString(),
+  },
+];
+
+for (const { width, language } of [
+  { width: 390, language: 'en-US' },
+  { width: 1024, language: 'zh-CN' },
+  { width: 1440, language: 'zh-CN' },
+]) {
+  test(`keeps channel badge text unclipped at maximum font scale (${width}px ${language})`, async ({
+    page,
+    baseURL,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await installResultEventsPage(page, baseURL!, false, fontScaleEvents);
+    await page.goto(`/channel-events?language=${language}`);
+    await page.evaluate(() => {
+      window.localStorage.setItem('qwen-code-web-shell-font-scale', 'xxlarge');
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'qwen-code-web-shell-font-scale',
+          newValue: 'xxlarge',
+        }),
+      );
+    });
+    const rows = page.getByTestId('channel-events-list').getByRole('listitem');
+    await expect(rows).toHaveCount(2);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const badge = document.querySelector(
+            '[data-testid="channel-events-list"] [data-slot="badge"]',
+          );
+          return badge ? parseFloat(getComputedStyle(badge).fontSize) : 0;
+        }),
+      )
+      .toBeGreaterThan(17);
+    await expectBadgeRowsSeparated(rows);
+    await expectRowsFit(rows);
+
+    const metrics = await rows.evaluateAll((items) =>
+      items.flatMap((item) =>
+        Array.from(
+          item.querySelectorAll<HTMLElement>('[data-slot="badge"]'),
+        ).map((badge) => {
+          const range = document.createRange();
+          range.selectNodeContents(badge);
+          const text = range.getBoundingClientRect();
+          const box = badge.getBoundingClientRect();
+          const style = getComputedStyle(badge);
+          return {
+            text: badge.textContent?.trim() ?? '',
+            display: style.display,
+            overflowX: style.overflowX,
+            textOverflow: style.textOverflow,
+            fontSize: parseFloat(style.fontSize),
+            textLeft: text.left,
+            textRight: text.right,
+            textTop: text.top,
+            textBottom: text.bottom,
+            badgeLeft: box.left,
+            badgeRight: box.right,
+            badgeTop: box.top,
+            badgeBottom: box.bottom,
+            badgeHeight: box.height,
+            scrollWidth: badge.scrollWidth,
+            clientWidth: badge.clientWidth,
+          };
+        }),
+      ),
+    );
+    expect(metrics).toHaveLength(4);
+    for (const chip of metrics) {
+      expect(chip.fontSize).toBeGreaterThan(17);
+      expect(chip.textTop).toBeGreaterThanOrEqual(chip.badgeTop - 0.5);
+      expect(chip.textBottom).toBeLessThanOrEqual(chip.badgeBottom + 0.5);
+    }
+    const heights = metrics.map((chip) => chip.badgeHeight);
+    expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(1);
+
+    for (const label of ['git-ops', channelName]) {
+      const chip = metrics.find((entry) => entry.text === label);
+      expect(chip).toBeDefined();
+      expect(chip!.display).toBe('block');
+      expect(chip!.overflowX).toBe('hidden');
+      expect(chip!.textOverflow).toBe('ellipsis');
+      if (label === 'git-ops') {
+        expect(chip!.textLeft).toBeGreaterThanOrEqual(chip!.badgeLeft - 0.5);
+        expect(chip!.textRight).toBeLessThanOrEqual(chip!.badgeRight + 0.5);
+      } else {
+        expect(chip!.scrollWidth).toBeGreaterThan(chip!.clientWidth);
+      }
+    }
   });
 }
 

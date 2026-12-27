@@ -138,6 +138,7 @@
 
 .channel {
   display: block;
+  height: auto;
   min-width: 0;
   max-width: min(100%, 160px);
   overflow: hidden;
@@ -146,6 +147,7 @@
 }
 
 .type {
+  height: auto;
   white-space: nowrap;
 }
 
