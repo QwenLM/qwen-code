@@ -36,7 +36,7 @@ describe('AddWorkspaceDialog touch input sizing', () => {
     vi.useRealTimers();
   });
 
-  function checkActions(touch: boolean) {
+  function checkActions(touch: boolean, folderBrowser = true) {
     const submit = document.querySelector<HTMLButtonElement>(
       'button[type="submit"]',
     )!;
@@ -44,6 +44,9 @@ describe('AddWorkspaceDialog touch input sizing', () => {
     expect(actions).toHaveLength(2);
     for (const button of actions) {
       expect(button.classList.contains('h-11')).toBe(touch);
+      expect(button.classList.contains('sm:flex-none')).toBe(
+        !touch || !folderBrowser,
+      );
     }
     const header = document.querySelectorAll(
       'button[aria-label="Fullscreen"], button[data-dialog-close]',
@@ -113,6 +116,7 @@ describe('AddWorkspaceDialog touch input sizing', () => {
       expect(dirBrowseBtn.className.split(/\s+/)).toContain('h-11');
 
       await selectGitSource();
+      checkActions(true, false);
       for (const id of [
         '#add-workspace-git-url',
         '#add-workspace-git-target',

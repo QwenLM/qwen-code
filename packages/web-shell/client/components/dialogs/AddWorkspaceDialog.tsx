@@ -1042,6 +1042,11 @@ export function AddWorkspaceDialog({
   }, [folderFields]);
 
   const listHeight = coarsePointer ? 'min-h-28' : 'max-sm:min-h-28';
+  const actionClass = cn(
+    'flex-1',
+    (!folderBrowser || !coarsePointer) && 'sm:flex-none',
+    touchButtonClass,
+  );
   const showList =
     !browsing && (browseDirectories || listOpen) && suggestions.length > 0;
   const showGitSuggestions =
@@ -1721,7 +1726,7 @@ export function AddWorkspaceDialog({
                 <Button
                   type="button"
                   variant="outline"
-                  className={cn('flex-1 sm:flex-none', touchButtonClass)}
+                  className={actionClass}
                   onClick={handleClose}
                   disabled={submitting}
                 >
@@ -1729,7 +1734,7 @@ export function AddWorkspaceDialog({
                 </Button>
                 <Button
                   type="submit"
-                  className={cn('flex-1 sm:flex-none', touchButtonClass)}
+                  className={actionClass}
                   disabled={
                     submitting ||
                     browsing ||

@@ -567,6 +567,9 @@ test.describe('phone folder browser', () => {
     await expect(fullscreen).toBeInViewport({ ratio: 1 });
     await expect(add).toBeInViewport({ ratio: 1 });
     await expect(cancel).toBeInViewport({ ratio: 1 });
+    expect((await add.boundingBox())!.width).toBe(
+      (await cancel.boundingBox())!.width,
+    );
     expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(112);
     expect((await options.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await fullscreen.tap();
