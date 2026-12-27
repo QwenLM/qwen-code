@@ -106,6 +106,20 @@ describe('inspectHookHealth', () => {
     ).toEqual({ status: 'ok' });
   });
 
+  it('does not infer a literal dollar from another argument with the same resolved path', () => {
+    const script = join(tmpRoot(), '$HOME', 'missing.js');
+    const literal = join(tmpRoot(), '$$HOME', 'missing.js');
+    expect(
+      inspectHookHealth(
+        command({
+          command: 'node',
+          args: [script, script],
+          argsForDisplay: [literal, script],
+        }),
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
   it.each([
     ['$$HOME/$BIN', '$HOME/$BIN'],
     ['$$$HOME/missing', '$$HOME/missing'],

@@ -174,6 +174,25 @@ describe('checkHookHealth (read-only static)', () => {
     },
   );
 
+  it('defers a repeated script path with ambiguous dollar escaping', () => {
+    const script = path.join('$HOME', 'missing.js');
+    expect(
+      checkHookHealth(
+        {
+          type: 'command',
+          command: process.execPath,
+          args: ['--inspect', script, script],
+          argsForDisplay: [
+            '--inspect',
+            path.join('$$HOME', 'missing.js'),
+            script,
+          ],
+        },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
   it('probes literal dollars under the workspace but defers mixed unresolved paths', () => {
     const exec = {
       type: 'command',
