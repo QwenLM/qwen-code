@@ -5,9 +5,8 @@
  */
 
 import { execFile } from 'node:child_process';
-import { constants } from 'node:fs';
+import { constants, createWriteStream } from 'node:fs';
 import {
-  copyFile,
   lstat,
   mkdtemp,
   open,
@@ -18,10 +17,16 @@ import {
 } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
+  isSameFileIdentity,
+  openNoFollowWithParentIdentity,
+} from '@qwen-code/qwen-code-core/noFollowOpen';
+import {
   analyzeIndexStatBaseline,
+  fingerprintEquals,
   readIndexFingerprint,
 } from '@qwen-code/qwen-code-core/services/git-shadow-index-cache.js';
 import {
@@ -44,6 +49,7 @@ import type {
   DaemonWorkspaceGitDiffHunks,
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
+import { workspaceFilePath } from './managed-workspace-files.js';
 
 const querySchema = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('status') }),
@@ -83,8 +89,9 @@ class ReadError extends Error {
       | 'invalid_request'
       | 'workspace_git_not_repository'
       | 'workspace_git_unavailable' = 'workspace_git_unavailable',
+    cause?: 'timeout' | 'output_limit' | 'git_exit' | 'internal',
   ) {
-    super(code);
+    super(code, { cause });
   }
 }
 
@@ -106,7 +113,8 @@ type Git = (...args: string[]) => Promise<string>;
 function reader(root: string, deadline: number, indexFile?: string): Git {
   return async (...args) => {
     const timeout = Math.min(5000, deadline - Date.now());
-    if (timeout <= 0) throw new ReadError();
+    if (timeout <= 0)
+      throw new ReadError('workspace_git_unavailable', 'timeout');
     const { stdout } = await run(
       'git',
       [
@@ -164,38 +172,14 @@ async function stat(path: string) {
   });
 }
 
-function validRenameSource(path: string): boolean {
-  return (
-    !/^[a-z]:/i.test(path) &&
-    !path.startsWith('/') &&
-    !path.includes('\0') &&
-    path.split('/').every((s, i) => {
-      const lower = s.toLowerCase();
-      return (
-        !!s &&
-        s !== '.' &&
-        s !== '..' &&
-        lower !== '.git' &&
-        (i !== 0 || lower !== reserved)
-      );
-    })
-  );
-}
-
 function validQueryPath(path: string): boolean {
-  if (/^[a-z]:|[\\\0]/i.test(path) || /\p{Cs}/u.test(path)) return false;
-  return path
-    .toLowerCase()
-    .split('/')
-    .every(
-      (part) =>
-        part !== '' &&
-        part !== '.' &&
-        part !== '..' &&
-        part !== '.git' &&
-        part !== '.qwen-child-workspaces' &&
-        !part.startsWith('.qwen-managed-'),
-    );
+  if (path === '.' || /^[a-z]:/i.test(path)) return false;
+  try {
+    workspaceFilePath(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function canDiffFile(root: string, path: string) {
@@ -213,18 +197,37 @@ async function canDiffFile(root: string, path: string) {
 
 async function copyIndex(dir: string, target: string) {
   const source = join(dir, 'index');
-  const info = await stat(source);
-  if (!info) return;
-  if (!info.isFile()) throw new ReadError();
-  await copyFile(source, target);
+  const info = await readIndexFingerprint(source);
+  if (!info) {
+    if (await stat(source)) throw new ReadError();
+    return;
+  }
+  if (!info.size) throw new ReadError();
+  const handle = await open(
+    source,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    if (!fingerprintEquals(info, await handle.stat({ bigint: true })))
+      throw new ReadError();
+    // Keep the fingerprint's size bound even if the source grows during the copy.
+    const size = Number(info.size);
+    const output = createWriteStream(target, { flags: 'wx', mode: 0o600 });
+    await pipeline(
+      handle.createReadStream({ end: size - 1, autoClose: false }),
+      output,
+    );
+    if (output.bytesWritten !== size) throw new ReadError();
+  } finally {
+    await handle.close();
+  }
   // Git uses the index timestamp to decide when to recheck equal-size edits.
-  const seconds = Math.floor(info.mtimeMs / 1000);
+  const seconds = Number(info.mtimeNs / 1_000_000_000n);
   await utimes(target, seconds, seconds);
 
   // Git refreshes shared indexes even with optional locks off. Check the
   // copy because stale shared files can outlive a switch back to a full index.
   if ((await readdir(dir)).some((name) => /^sharedindex\./i.test(name))) {
-    if (!(await readIndexFingerprint(target))) throw new ReadError();
     const bytes = await readFile(target);
     if (
       !analyzeIndexStatBaseline(bytes, 20) &&
@@ -244,14 +247,19 @@ async function untracked(root: string, path: string, keep = false) {
   const file = join(root, path);
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    if (!(await stat(file))?.isFile()) return null;
-    handle = await open(
-      file,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
-    const info = await handle.stat();
-    if (!info.isFile()) return null;
-    const cap = Math.min(info.size, MAX_DIFF_SIZE_BYTES);
+    if (!(await canDiffFile(root, path))) return null;
+    const before = await lstat(file, { bigint: true });
+    if (!before.isFile()) return null;
+    handle = await openNoFollowWithParentIdentity(file, { nonBlocking: true });
+    const info = await handle.stat({ bigint: true });
+    // O_NOFOLLOW only covers the last component. Recheck parents after open.
+    if (
+      !info.isFile() ||
+      !isSameFileIdentity(before, info) ||
+      !(await canDiffFile(root, path))
+    )
+      return null;
+    const cap = Math.min(Number(info.size), MAX_DIFF_SIZE_BYTES);
     const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, cap));
     const kept = keep ? Buffer.allocUnsafe(cap) : undefined;
     let offset = 0;
@@ -318,13 +326,11 @@ async function summary(
   const files: Public<DaemonWorkspaceGitDiff>['files'] = [];
   for (const [path, row] of perFileStats) {
     // Keep files.length + hiddenCount == filesCount and emit only rows diffFile can serve.
-    const { oldPath, ...rest } = row;
-    if (oldPath && !validRenameSource(oldPath)) continue;
+    if (row.oldPath && !validQueryPath(row.oldPath)) continue;
     if (!(await canDiffFile(root, path).catch(() => false))) continue;
     files.push({
       path,
-      ...(oldPath !== undefined && validQueryPath(oldPath) ? { oldPath } : {}),
-      ...rest,
+      ...row,
       isDeleted: row.isDeleted ?? false,
       isUntracked: row.isUntracked ?? false,
       truncated: row.truncated ?? false,
@@ -376,7 +382,7 @@ async function fileDiff(
     }
     if (renames[i + 2] !== path) continue;
     oldPath = renames[i + 1];
-    if (!validRenameSource(oldPath)) return result;
+    if (!validQueryPath(oldPath)) return result;
     break;
   }
   const patch = renamedAway
@@ -391,7 +397,8 @@ async function fileDiff(
         literal,
         oldPath ? `:(top,literal)${oldPath}` : excludeChildren,
       );
-  if (Buffer.byteLength(patch) > MAX_DIFF_SIZE_BYTES) throw new ReadError();
+  if (Buffer.byteLength(patch) > MAX_DIFF_SIZE_BYTES)
+    throw new ReadError('workspace_git_unavailable', 'output_limit');
   const truncated = new Set<string>();
   result.hunks = parseGitDiff(patch, truncated).get(path) ?? [];
   if (truncated.has(path)) result.truncated = true;
@@ -555,11 +562,17 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
     };
   } catch (error) {
     if (error instanceof ReadError) throw error;
-    throw new ReadError(
-      error instanceof z.ZodError
-        ? 'invalid_request'
-        : 'workspace_git_unavailable',
-    );
+    if (error instanceof z.ZodError) throw new ReadError('invalid_request');
+    // execFile errors include the full command, stdout and stderr.
+    if (error instanceof Error && 'code' in error) {
+      if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+        throw new ReadError('workspace_git_unavailable', 'output_limit');
+      if ('killed' in error && error.killed)
+        throw new ReadError('workspace_git_unavailable', 'timeout');
+      if (typeof error.code === 'number')
+        throw new ReadError('workspace_git_unavailable', 'git_exit');
+    }
+    throw new ReadError('workspace_git_unavailable', 'internal');
   } finally {
     if (indexTemp)
       await rm(indexTemp, { recursive: true, force: true }).catch(() => {});

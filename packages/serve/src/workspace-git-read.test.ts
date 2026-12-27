@@ -15,11 +15,13 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { copyFile, open } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   fetchGitDiff,
@@ -28,6 +30,8 @@ import {
   getGitWorkingTreeStatus,
 } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import { readWorkspaceGit, type Query } from './workspace-git-read.js';
+
+vi.mock('node:fs/promises', { spy: true });
 
 let root: string;
 function git(...args: string[]) {
@@ -329,6 +333,8 @@ it('rejects malformed queries, symlink components and reserved paths', async () 
     'C:x',
     'a\\b',
     'a\0b',
+    'a\nb',
+    'a\tb',
     'a//b',
     './a',
     'a/..',
@@ -373,11 +379,17 @@ it('ignores ambient Git settings and rejects local and worktree executable confi
     ['--local', 'merge..driver'],
     ['--local', 'remote..promisor'],
     ['--local', 'include.path'],
+    ['--local', 'includeIf.onbranch:main.path'],
+    ['--local', 'core.attributesFile'],
+    ['--local', 'core.excludesFile'],
+    ['--local', 'core.worktree'],
+    ['--local', 'extensions.partialClone'],
+    ['--local', 'diff.orderFile'],
     ['--local', 'diff.external'],
     ['--local', 'core.hooksPath'],
     ['--local', 'core.fsmonitor'],
   ]) {
-    git('config', scope, key, 'touch marker');
+    git('config', scope, key, key === 'core.worktree' ? root : 'touch marker');
     await expect(read({ operation: 'status' })).rejects.toMatchObject({
       code: 'workspace_git_unavailable',
     });
@@ -386,7 +398,13 @@ it('ignores ambient Git settings and rejects local and worktree executable confi
   expect(existsSync(join(root, 'marker'))).toBe(false);
 });
 
-it('counts conflicts but withholds transient diffs', async () => {
+it.each([
+  ['merge', 'side'],
+  ['cherry-pick', 'side'],
+  ['revert', 'side'],
+  ['rebase', '--merge', 'side'],
+  ['rebase', '--apply', 'side'],
+])('counts conflicts but withholds diffs during %s %s', async (...args) => {
   write('a', 'base');
   commit();
   git('checkout', '-qb', 'side');
@@ -396,14 +414,7 @@ it('counts conflicts but withholds transient diffs', async () => {
   write('a', 'main');
   commit('main');
   expect(() =>
-    git(
-      '-c',
-      'user.name=Test',
-      '-c',
-      'user.email=test@example.org',
-      'merge',
-      'side',
-    ),
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args),
   ).toThrow();
   expect(await read({ operation: 'status' })).toMatchObject({
     conflicted: 1,
@@ -426,7 +437,10 @@ it('fails closed on excessive patch output', async () => {
   write('a', 'x'.repeat(2100000));
   await expect(
     read({ operation: 'diffFile', path: 'a' }),
-  ).rejects.toMatchObject({ code: 'workspace_git_unavailable' });
+  ).rejects.toMatchObject({
+    code: 'workspace_git_unavailable',
+    cause: 'output_limit',
+  });
 });
 
 it('keeps working when git warns on stderr about an unreadable untracked directory', async () => {
@@ -450,23 +464,23 @@ it('keeps working when git warns on stderr about an unreadable untracked directo
 it('hides paths outside the shared path grammar from diff rows while preserving totals', async () => {
   const text = 'one\ntwo\nthree\nfour\nfive\nsix\n';
   write('a', 'one\n');
-  write('old\\name', text);
+  write('oldname', text);
   commit();
   write('a', 'two\n');
-  git('mv', 'old\\name', 'newname');
+  git('mv', 'oldname', 'newname');
   write('newname', text.replace('three', 'THREE'));
   write('back\\slash.txt', 'hello\nworld\n');
+  write('line\nbreak', 'hello\n');
   write('.qwen-managed-extra', 'internal\n');
   const diff = await read({ operation: 'diff' });
   expect(diff).toMatchObject({
     available: true,
-    filesCount: 4,
-    hiddenCount: 2,
+    filesCount: 5,
+    hiddenCount: 3,
   });
   if (!('files' in diff)) throw new Error('Expected files');
   expect(diff.files.map((f) => f.path).sort()).toEqual(['a', 'newname']);
   for (const f of diff.files) {
-    expect(f).not.toHaveProperty('oldPath');
     const r = await readWorkspaceGit(root, {
       operation: 'diffFile',
       path: f.path,
@@ -682,6 +696,19 @@ it('detects equal-size edits sharing the original index timestamp', async () => 
   expect(statSync(index).mtimeMs).toBe(time * 1000);
 });
 
+it('rejects an oversized index before opening or copying its contents', async () => {
+  commit();
+  const path = join(root, '.git/index');
+  truncateSync(path, 64 * 1024 * 1024 + 1);
+  vi.mocked(open).mockClear();
+  vi.mocked(copyFile).mockClear();
+  await expect(read({ operation: 'status' })).rejects.toMatchObject({
+    code: 'workspace_git_unavailable',
+  });
+  expect(open).not.toHaveBeenCalled();
+  expect(copyFile).not.toHaveBeenCalled();
+});
+
 it('leaves split-index shared files and index untouched across all four operations', async () => {
   write('a', 'one\n');
   commit();
@@ -742,11 +769,21 @@ it.each([
         expect.objectContaining({ path: to, added: 1, isUntracked: !staged }),
       ]),
     });
-    expect(await read({ operation: 'diffFile', path: from })).toMatchObject({
-      hunks: [{ lines: ['-old'] }],
+    expect(await read({ operation: 'diffFile', path: from })).toEqual({
+      v: 1,
+      path: from,
+      available: true,
+      hunks: [
+        { oldStart: 1, oldLines: 1, newStart: 0, newLines: 0, lines: ['-old'] },
+      ],
     });
-    expect(await read({ operation: 'diffFile', path: to })).toMatchObject({
-      hunks: [{ lines: ['+new'] }],
+    expect(await read({ operation: 'diffFile', path: to })).toEqual({
+      v: 1,
+      path: to,
+      available: true,
+      hunks: [
+        { oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, lines: ['+new'] },
+      ],
     });
   }
 });
@@ -829,19 +866,27 @@ it('isolates rename hunks from large additions under the former path', async () 
   });
 });
 
-it('serves diffFile for a rename out of a nested reserved-named directory', async () => {
+it.each([
+  '.qwen-child-workspaces/old',
+  'sub/.QWEN-managed-extra/old',
+  'sub/.qwen-managed-worktrees/old',
+  'old\\name',
+  'old\tname',
+])('hides a rename with a non-queryable source %j', async (oldPath) => {
   const text = 'one\ntwo\nthree\nfour\nfive\nsix\n';
-  mkdirSync(join(root, 'sub/.qwen-managed-worktrees'), { recursive: true });
-  write('sub/.qwen-managed-worktrees/nested', text);
+  mkdirSync(dirname(join(root, oldPath)), { recursive: true });
+  write(oldPath, text);
   commit();
-  git('mv', 'sub/.qwen-managed-worktrees/nested', 'newname');
+  git('mv', oldPath, 'newname');
   write('newname', text.replace('three', 'THREE'));
   expect(await read({ operation: 'diff' })).toMatchObject({
-    files: [expect.objectContaining({ path: 'newname' })],
+    filesCount: 1,
+    hiddenCount: 1,
+    files: [],
   });
   expect(await read({ operation: 'diffFile', path: 'newname' })).toMatchObject({
-    available: true,
-    hunks: [{ lines: expect.arrayContaining(['-three', '+THREE']) }],
+    available: false,
+    hunks: [],
   });
 });
 
@@ -851,5 +896,6 @@ it('never converts a broken index into clean status or echoes diagnostics', asyn
   await expect(read({ operation: 'status' })).rejects.toMatchObject({
     code: 'workspace_git_unavailable',
     message: 'workspace_git_unavailable',
+    cause: 'git_exit',
   });
 });
