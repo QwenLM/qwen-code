@@ -62,6 +62,28 @@ import { TEAM_PANEL_MESSAGES_AR } from './components/team/team-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_AR } from './components/new-session-policy-messages.js';
 
 export const AR: Messages = {
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'goals.filterAll': 'الكل',
+        'goals.filterActive': 'قيد التنفيذ',
+        'goals.attention': 'تحتاج إلى إجراء',
+        'goals.search': 'البحث في الأهداف أو الجلسات',
+        'goals.allWorkspaces': 'كل مساحات العمل',
+        'goals.sort': 'ترتيب الأهداف',
+        'goals.newest': 'الأحدث أولاً',
+        'goals.budgetSort': 'الأعلى استهلاكاً للميزانية',
+        'goals.reset': 'إعادة ضبط عوامل التصفية',
+        'goals.noMatches': 'لا توجد أهداف مطابقة.',
+        'goals.confirmClear':
+          'مسح الهدف؟ سيتوقف التنفيذ التلقائي مع الاحتفاظ بالمحادثة.',
+        'goals.confirmRenew': 'تسمح المتابعة بميزانية جديدة للتنفيذ التلقائي.',
+        'goals.renew': 'السماح والمتابعة',
+        'goals.details': 'تفاصيل الهدف',
+        'goals.blockedHint': 'افتح الجلسة لحل المشكلة قبل المتابعة.',
+        'goals.limitedHint': 'تحقق من السبب في الجلسة قبل إعادة المحاولة.',
+        'goals.error.goalChanged': 'تغيّر الهدف. راجع الهدف ثم حاول مرة أخرى.',
+      }),
   ...AR_TRANSCRIPT_MESSAGES,
   ...AR_INTERACTIVE_MESSAGES,
   ...BROWSER_NOTIFICATION_MESSAGES_AR,

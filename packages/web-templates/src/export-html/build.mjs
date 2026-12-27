@@ -988,15 +988,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // injected JS bytes across the transcript-inlined EN/ZH-CN/AR catalogs,
 // measuring 2,163,733 bytes with component CSS unchanged at 2,068,155,
 // third-party inputs unchanged, and the forbidden-input guard passing.
-// Re-track with the same 713 / 1,713 margins.
+// PR #22582's transcript-side parsing (AST-backed trailing Answer JSON
+// stripping, shell command gate, and secondary transcript readers) adds
+// 16,785 bytes, measuring 2,180,518 injected JS bytes on Node 22.23.4 and
+// Node 26.12.1 (component CSS 2,068,155), with the forbidden-input guard
+// passing and third-party inputs unchanged. Re-track with the same 713 /
+// 1,713 margins.
 // Daemon log viewer copy reaches the eager EN/ZH-CN/AR catalogs; the transcript
 // build swaps the message module for an empty stub, so only the catalog
 // import/spread lands here. On this workspace (Linux, Node 26.12.1) merged main
-// bef98f2268f15 (#22299/#22712/#22735 and related) with the daemon log viewer
-// measures 2,162,862 injected JS bytes with component CSS at 2,069,097, the
-// third-party input mix unchanged from merged main, and the forbidden-input
-// guard passing. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_162_862;
+// 1320f5004d124 with the daemon log viewer measures 2,178,743 injected JS bytes
+// with component CSS at 2,070,354, the third-party input mix unchanged from
+// merged main, and the forbidden-input guard passing. Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_743;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
