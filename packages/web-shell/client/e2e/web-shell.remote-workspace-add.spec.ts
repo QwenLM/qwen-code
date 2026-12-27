@@ -518,6 +518,19 @@ test.describe('phone folder browser', () => {
     await expect(list).toBeInViewport({ ratio: 1 });
     const box = (await list.boundingBox())!;
     expect((await path.boundingBox())!.width).toBeCloseTo(box.width, 0);
+    // WebKit can lose a fraction of a pixel subtracting two viewport
+    // coordinates after rotation. Read the laid-out border box directly.
+    const borderBoxHeight = (locator: Locator) =>
+      locator.evaluate(
+        (element) =>
+          new Promise<number>((resolve) => {
+            const observer = new ResizeObserver(([entry]) => {
+              observer.disconnect();
+              resolve(entry.borderBoxSize[0].blockSize);
+            });
+            observer.observe(element, { box: 'border-box' });
+          }),
+      );
     // Chromium can round a scrollable list's intersection by half a pixel.
     const expectRowInList = async (option: Locator) => {
       const row = (await option.boundingBox())!;
@@ -558,7 +571,7 @@ test.describe('phone folder browser', () => {
     await expect(options).toHaveCount(1);
     await expect(options).toHaveText('child/');
     await expect(options).toBeInViewport({ ratio: 1 });
-    expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(112);
+    expect(await borderBoxHeight(list)).toBeGreaterThanOrEqual(112);
     expect((await options.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
     await page.setViewportSize({ width: 852, height: 393 });
@@ -570,7 +583,7 @@ test.describe('phone folder browser', () => {
     expect((await add.boundingBox())!.width).toBe(
       (await cancel.boundingBox())!.width,
     );
-    expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(112);
+    expect(await borderBoxHeight(list)).toBeGreaterThanOrEqual(112);
     expect((await options.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await fullscreen.tap();
     await expect(dialog).toHaveAttribute('data-fullscreen', 'true');
@@ -580,10 +593,10 @@ test.describe('phone folder browser', () => {
     await expect(path).toHaveValue('/srv/project-0/child/');
     const status = dialog.getByRole('status');
     await expect(status).toHaveText('No subfolders in this directory.');
-    expect((await status.boundingBox())!.height).toBeGreaterThanOrEqual(112);
+    expect(await borderBoxHeight(status)).toBeGreaterThanOrEqual(112);
     await page.setViewportSize({ width: 393, height: 852 });
     await expect(status).toBeInViewport({ ratio: 1 });
-    expect((await status.boundingBox())!.height).toBeGreaterThanOrEqual(112);
+    expect(await borderBoxHeight(status)).toBeGreaterThanOrEqual(112);
     await expect(add).toBeInViewport({ ratio: 1 });
     await add.tap();
     const added = await waitForRequest(
