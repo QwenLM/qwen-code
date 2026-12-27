@@ -4790,9 +4790,14 @@
               "modelAtTurnBoundary": {
                 "type": "boolean",
                 "description": "Queue the switch for the next turn boundary while a prompt, Goal turn, or background turn is active. Non-boolean values return 400."
+              },
+              "qwenModelSwitchGuard": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Guard token for a guarded switch. Cannot be combined with `modelAtTurnBoundary: true` or `cancelPendingModel` (400)."
               }
             },
-            "description": "Optional request metadata: `qwen.session.modelPersistDefault`, `modelAtTurnBoundary`, `cancelPendingModel`, and the model switch guard."
+            "description": "Optional request metadata: `qwen.session.modelPersistDefault`, `modelAtTurnBoundary`, `cancelPendingModel`, and the model switch guard. When present, `_meta` must be an object or null; any other type returns 400."
           }
         },
         "allOf": [

@@ -5281,7 +5281,7 @@ Request:
 { "modelId": "qwen-staging" }
 ```
 
-Optional `_meta` fields:
+When present, `_meta` must be an object or null; any other type returns 400. Optional `_meta` fields:
 
 - `qwen.session.modelPersistDefault: false` keeps the user/workspace `settings.json` model unchanged (session-only switch).
 - `modelAtTurnBoundary: true` asks the daemon to apply the switch at the next turn boundary; it must be a boolean and a non-boolean value returns 400. While a prompt, Goal turn, or background turn is active the request returns 200 with `_meta.modelBoundary` (`{ revision, epoch, id?, modelId? }`) and publishes `model_pending_changed`; a newer request replaces the single pending intent. When idle the switch applies immediately. At the turn boundary the daemon drains the pending intent through the model-change queue before dispatching the next prompt.

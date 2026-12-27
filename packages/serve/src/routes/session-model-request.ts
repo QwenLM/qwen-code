@@ -11,10 +11,14 @@ export function parseModelSwitchRequest(
 ): { ok: true; modelId: string } | { ok: false; error: string } {
   const modelId = body['modelId'];
   const meta = body['_meta'];
-  const metaRecord =
-    meta && typeof meta === 'object' && !Array.isArray(meta)
-      ? (meta as Record<string, unknown>)
-      : undefined;
+  if (
+    meta !== undefined &&
+    meta !== null &&
+    (typeof meta !== 'object' || Array.isArray(meta))
+  ) {
+    return { ok: false, error: '`_meta` must be an object or null' };
+  }
+  const metaRecord = meta ? (meta as Record<string, unknown>) : undefined;
   if (
     metaRecord !== undefined &&
     'modelAtTurnBoundary' in metaRecord &&
@@ -33,7 +37,7 @@ export function parseModelSwitchRequest(
   if (
     metaRecord !== undefined &&
     MODEL_SWITCH_GUARD_META_KEY in metaRecord &&
-    (metaRecord['modelAtTurnBoundary'] === true || hasCancelPendingModel)
+    (metaRecord['modelAtTurnBoundary'] === true || cancelValid)
   ) {
     return {
       ok: false,

@@ -76,6 +76,8 @@ describe('createServeApp', () => {
         { modelId: 'qwen3-coder', _meta: { cancelPendingModel: 'intent' } },
         { modelId: '', _meta: { cancelPendingModel: false } },
         { modelId: 'qwen3-coder', _meta: { modelAtTurnBoundary: 'true' } },
+        { modelId: 'qwen3-coder', _meta: 'bad' },
+        { modelId: 'qwen3-coder', _meta: [] },
         {
           modelId: 'qwen3-coder',
           _meta: { qwenModelSwitchGuard: 'token', modelAtTurnBoundary: true },
