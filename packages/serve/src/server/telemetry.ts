@@ -1794,6 +1794,7 @@ export function daemonTelemetryMiddleware(
             // request chart and slow-route hotspots).
             const successfulLongLivedSse =
               (route.route === 'GET /session/:id/events' ||
+                route.route === 'GET /session/:id/swarm/events' ||
                 route.route === 'GET /events/multiplex') &&
               res.statusCode === 200 &&
               res.headersSent;

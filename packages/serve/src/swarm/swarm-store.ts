@@ -21,9 +21,16 @@ import {
 
 const SWARM_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const SESSION_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+// Swarm directories are siblings of this marker, so its name cannot be a swarm
+// id: accepting it would mkdir over the marker and break every later read.
+const ACTIVE_MARKER_NAME = 'active.json';
 
 export function isValidSwarmId(id: string | undefined): id is string {
-  return typeof id === 'string' && SWARM_ID_REGEX.test(id);
+  return (
+    typeof id === 'string' &&
+    id !== ACTIVE_MARKER_NAME &&
+    SWARM_ID_REGEX.test(id)
+  );
 }
 
 export function isValidSwarmSessionId(id: string | undefined): id is string {
@@ -59,7 +66,9 @@ export function parseBoardMentions(text: string): {
   refs: number[];
 } {
   const stripped = text
-    .replace(/```[\s\S]*?```/g, ' ')
+    // Both fence forms; an unclosed opener counts as code to the end, since a
+    // mention we fail to strip wakes a member while an over-strip only quiets.
+    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, ' ')
     .replace(/`[^`\n]*`/g, ' ');
   const mentions = new Set<string>();
   let all = false;
@@ -264,7 +273,7 @@ export class SwarmStore {
   ): Promise<void> {
     const activePath = path.join(
       swarmsRootForSession(sessionRuntimeBaseDir, sessionId),
-      'active.json',
+      ACTIVE_MARKER_NAME,
     );
     await atomicWriteJson(activePath, { swarmId, updatedAt: Date.now() });
   }
@@ -276,7 +285,7 @@ export class SwarmStore {
     if (!isValidSwarmSessionId(sessionId)) return null;
     const activePath = path.join(
       swarmsRootForSession(sessionRuntimeBaseDir, sessionId),
-      'active.json',
+      ACTIVE_MARKER_NAME,
     );
     const active = await readJsonOrNull<{ swarmId?: string }>(activePath);
     return isValidSwarmId(active?.swarmId) ? active.swarmId : null;
@@ -468,6 +477,16 @@ export class SwarmStore {
         updatedAt: now,
       };
 
+      const removedThreadIds = new Set(patch.removeThreadIds ?? []);
+      const nextThreads = existing.threads.filter(
+        (thread) => !removedThreadIds.has(thread.id),
+      );
+      for (const input of patch.threads ?? []) {
+        const at = nextThreads.findIndex((thread) => thread.id === input.id);
+        if (at >= 0) nextThreads[at] = { ...nextThreads[at]!, ...input };
+        else nextThreads.push(input);
+      }
+
       const nextItems: Record<string, SwarmWorkItem> = {
         ...existing.workItems,
       };
@@ -495,7 +514,7 @@ export class SwarmStore {
           patch.goalSummary !== undefined
             ? patch.goalSummary
             : existing.goalSummary,
-        threads: patch.threads !== undefined ? patch.threads : existing.threads,
+        threads: nextThreads,
         workItems: nextItems,
         updatedAt: now,
       };

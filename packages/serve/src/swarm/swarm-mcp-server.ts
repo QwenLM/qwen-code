@@ -211,7 +211,11 @@ const planPatch = z.strictObject({
     .optional(),
   threads: z
     .array(z.strictObject({ ...planEntry, workItemIds: z.array(planId) }))
+    .describe(
+      'Thread groups to add or replace by id. Groups you do not list are kept.',
+    )
     .optional(),
+  removeThreadIds: z.array(planId).optional(),
   upsertWorkItems: z
     .array(
       z.strictObject({

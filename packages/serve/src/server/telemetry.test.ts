@@ -1013,21 +1013,22 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
   });
 
   it('does not record successful SSE connection lifetime as HTTP request latency', () => {
-    const recordRequest = vi.fn();
-    const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
-    const res = mockRes(200);
+    // Both long-lived subscription streams: a swarm stream left open for hours
+    // must not land in the latency histogram as one request sample.
+    for (const url of ['/session/abc/events', '/session/abc/swarm/events']) {
+      vi.clearAllMocks();
+      const recordRequest = vi.fn();
+      const mw = daemonTelemetryMiddleware(() => '/ws', recordRequest);
+      const res = mockRes(200);
 
-    mw(
-      mockReq('GET', '/session/abc/events'),
-      res,
-      vi.fn() as unknown as NextFunction,
-    );
-    setDaemonTelemetryWorkspace(res, '/ws');
-    res.emit('close');
+      mw(mockReq('GET', url), res, vi.fn() as unknown as NextFunction);
+      setDaemonTelemetryWorkspace(res, '/ws');
+      res.emit('close');
 
-    expect(coreMocks.recordDaemonHttpResponse).toHaveBeenCalledTimes(1);
-    expect(coreMocks.recordDaemonHttpRequest).not.toHaveBeenCalled();
-    expect(recordRequest).not.toHaveBeenCalled();
+      expect(coreMocks.recordDaemonHttpResponse).toHaveBeenCalledTimes(1);
+      expect(coreMocks.recordDaemonHttpRequest).not.toHaveBeenCalled();
+      expect(recordRequest).not.toHaveBeenCalled();
+    }
   });
 
   it('records bounded request-scoped GET text/event-stream routes such as artifact-library in recordRequest and OTel (R3-3)', () => {

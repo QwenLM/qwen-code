@@ -756,4 +756,187 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     ).toContain('please look');
     await swarm.stopSwarm('coord');
   });
+
+  it('ignores tilde fences and an unclosed fence when extracting mentions', () => {
+    expect(parseBoardMentions('~~~\n@all #99\n~~~\nhi @alice')).toEqual({
+      mentions: ['alice'],
+      all: false,
+      refs: [],
+    });
+    expect(parseBoardMentions('```\n@dave')).toEqual({
+      mentions: [],
+      all: false,
+      refs: [],
+    });
+  });
+
+  it('refuses the reserved active-swarm marker as a swarm id', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await expect(
+      swarm.activateSwarm('coord', { swarmId: 'active.json' }),
+    ).rejects.toThrow('Invalid swarm id');
+    // Nothing may be created where the marker file belongs: a directory there
+    // makes every later read of this session's swarm fail.
+    await expect(
+      fs.stat(path.join(tmpDir, 'swarms', 'coord', 'active.json')),
+    ).rejects.toThrow();
+  });
+
+  it('merges plan threads by id and removes only the named ones', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    const plan = async () =>
+      (await swarm.getActiveSwarmForSession('coord')!.store.readPlan())!;
+    const group = (id: string, title: string, workItemIds: string[] = []) => ({
+      id,
+      title,
+      workItemIds,
+    });
+
+    await swarm.updatePlan('demo', 'coordinator', {
+      threads: [group('t1', 'Api'), group('t2', 'Docs')],
+    });
+    // No tool hands the current thread list back to the coordinator, so a patch
+    // naming one group must not drop the others.
+    await swarm.updatePlan('demo', 'coordinator', {
+      threads: [group('t3', 'Web')],
+    });
+    expect((await plan()).threads.map((thread) => thread.id)).toEqual([
+      't1',
+      't2',
+      't3',
+    ]);
+
+    await swarm.updatePlan('demo', 'coordinator', {
+      threads: [group('t2', 'Docs v2', ['w1'])],
+      removeThreadIds: ['t1'],
+    });
+    expect((await plan()).threads).toEqual([
+      group('t2', 'Docs v2', ['w1']),
+      group('t3', 'Web'),
+    ]);
+    await swarm.stopSwarm('coord');
+  });
+
+  it('keeps an unseen mention deliverable after a sparse seqs read', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    await swarm.addWorkers('demo', 'coordinator', {
+      name: 'reviewer',
+      brief: 'check',
+    });
+    const reviewer = async () =>
+      (await swarm.getActiveSwarmForSession('coord')!.store.readRoster()).find(
+        (m) => m.name === 'reviewer',
+      )!;
+
+    fake.ensureStream('worker-session-1').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(async () =>
+      expect((await reviewer()).state).toBe('waiting'),
+    );
+
+    await swarm.postMessage('demo', 'coordinator', { text: '@reviewer first' });
+    await vi.waitFor(async () =>
+      expect((await reviewer()).lastDeliveredSeq).toBe(2),
+    );
+    // The member is mid-turn, so this mention waits for its turn to end.
+    await swarm.postMessage('demo', 'coordinator', {
+      text: '@reviewer second',
+    });
+
+    // Following a #seq reference returns a sparse selection; it must not mark
+    // the posts below it delivered.
+    await swarm.readBoard('demo', 'reviewer', { seqs: [3] });
+    expect((await reviewer()).lastDeliveredSeq).toBe(2);
+
+    fake.ensureStream('worker-session-1').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(async () =>
+      expect((await reviewer()).lastDeliveredSeq).toBe(3),
+    );
+    expect(
+      fake.prompts.filter((p) => p.sessionId === 'worker-session-1').at(-1)
+        ?.text,
+    ).toContain('second');
+    await swarm.stopSwarm('coord');
+  });
+
+  it('hands the stall wake back when the coordinator prompt is rejected', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 5 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    const active = () => swarm.getActiveSwarmForSession('coord')!;
+    const coordinator = async () =>
+      (await active().store.readRoster()).find(
+        (m) => m.name === 'coordinator',
+      )!;
+    const coordPrompts = () =>
+      vi
+        .mocked(fake.runtime.bridge.sendPrompt)
+        .mock.calls.filter(([sessionId]) => sessionId === 'coord').length;
+
+    await swarm.updatePlan('demo', 'coordinator', {
+      upsertWorkItems: [
+        { id: 'w1', title: 'Ship', owners: ['coordinator'], status: 'queued' },
+      ],
+    });
+    vi.mocked(fake.runtime.bridge.sendPrompt).mockRejectedValueOnce(
+      new Error('queue full'),
+    );
+    fake.ensureStream('coord').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+
+    await vi.waitFor(() => expect(coordPrompts()).toBe(1));
+    await vi.waitFor(async () =>
+      expect((await coordinator()).state).toBe('waiting'),
+    );
+    expect(active().lastStallWakeHead).toBe(-1);
+
+    // A later stall on the same activation must still be able to wake it.
+    await swarm.postMessage('demo', 'coordinator', { text: 'anything left?' });
+    await vi.waitFor(() => expect(coordPrompts()).toBe(2));
+    expect(await coordinator()).toMatchObject({ state: 'working' });
+    expect(active().lastStallWakeHead).toBe(1);
+    await swarm.stopSwarm('coord');
+  });
+
+  it('rolls a worker back when its brief is rejected before admission', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    const memberNames = async () =>
+      (await swarm.getActiveSwarmForSession('coord')!.store.readRoster()).map(
+        (m) => m.name,
+      );
+
+    vi.mocked(fake.runtime.bridge.sendPrompt).mockRejectedValueOnce(
+      new Error('queue full'),
+    );
+    await expect(
+      swarm.addWorkers('demo', 'coordinator', {
+        name: 'reviewer',
+        brief: 'check',
+      }),
+    ).rejects.toThrow('queue full');
+
+    // The member never received its brief, so it must not stay in the roster
+    // holding a live-worker slot that can never be woken.
+    expect(await memberNames()).toEqual(['coordinator']);
+    expect(fake.closedSessions).toContain('worker-session-1');
+
+    // The name is reusable, so the coordinator can retry the same add.
+    await swarm.addWorkers('demo', 'coordinator', {
+      name: 'reviewer',
+      brief: 'check',
+    });
+    expect(await memberNames()).toEqual(['coordinator', 'reviewer']);
+    await swarm.stopSwarm('coord');
+  });
 });

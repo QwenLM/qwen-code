@@ -574,6 +574,8 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     const coordinator = roster.find((m) => m.name === SWARM_COORDINATOR_NAME);
     if (!coordinator?.sessionId) return;
 
+    const priorStallWakeHead = active.lastStallWakeHead;
+    const priorState = coordinator.state;
     active.lastStallWakeHead = head;
     await active.store.updateRoster((members) => {
       const c = members.find((x) => x.name === SWARM_COORDINATOR_NAME);
@@ -584,11 +586,24 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     });
     if (active.disposed) return;
     this.emitUpdated(active, head, 'stall_wake_coordinator');
-    await this.sendSessionPrompt(
-      coordinator.sessionId,
-      'Swarm · Check pending work',
-      buildWakePrompt(SWARM_COORDINATOR_NAME, [], true),
-    );
+    try {
+      await this.sendSessionPrompt(
+        coordinator.sessionId,
+        'Swarm · Check pending work',
+        buildWakePrompt(SWARM_COORDINATOR_NAME, [], true),
+      );
+    } catch (error) {
+      // The wake never reached the queue: hand the head back so a later tick
+      // retries, and un-pin the coordinator so `anyWorking` stops masking it.
+      active.lastStallWakeHead = priorStallWakeHead;
+      await active.store.updateRoster((members) => {
+        const c = members.find((x) => x.name === SWARM_COORDINATOR_NAME);
+        if (c?.state !== 'working') return;
+        c.state = priorState;
+        c.updatedAt = Date.now();
+      });
+      throw error;
+    }
   }
 
   async activateSwarm(
@@ -977,15 +992,29 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
 
       if (active.disposed) throw new Error('Swarm has stopped.');
       this.watchMemberSession(active, workerSessionId, target.name);
-      await this.sendSessionPrompt(
-        workerSessionId,
-        target.brief,
-        buildWorkerBriefPrompt(
-          target.name,
-          postResult.post,
-          checkout?.worktreePath,
-        ),
-      );
+      try {
+        await this.sendSessionPrompt(
+          workerSessionId,
+          target.brief,
+          buildWorkerBriefPrompt(
+            target.name,
+            postResult.post,
+            checkout?.worktreePath,
+          ),
+        );
+      } catch (error) {
+        // The brief never reached the queue, so undo this add: a member left
+        // `working` with its binding holds a live-worker slot and never wakes.
+        // The brief post stays on the board; the name becomes reusable.
+        const roster = await active.store.readRoster();
+        const member = roster.find((m) => m.name === target.name);
+        if (member) await this.closeWorker(active, member, false);
+        await active.store.updateRoster((members) => {
+          const at = members.findIndex((x) => x.name === target.name);
+          if (at >= 0) members.splice(at, 1);
+        });
+        throw error;
+      }
 
       added.push({
         name: target.name,
@@ -1455,7 +1484,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     const head = allPosts.length > 0 ? allPosts[allPosts.length - 1]!.seq : 0;
 
     let messages: SwarmBoardMessage[];
-    if (params.seqs && params.seqs.length > 0) {
+    // A `seqs` read is a sparse selection: its highest seq says nothing about
+    // the posts below, so advancing the delivery cursor would drop them.
+    const sparse = params.seqs !== undefined && params.seqs.length > 0;
+    if (sparse) {
       const wanted = new Set(params.seqs);
       messages = allPosts.filter((p) => wanted.has(p.seq));
     } else {
@@ -1474,7 +1506,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       await active.store.updateRoster((members) => {
         const m = members.find((x) => x.name === callerName);
         if (m) {
-          m.lastDeliveredSeq = Math.max(m.lastDeliveredSeq ?? 0, maxRead);
+          if (!sparse) {
+            m.lastDeliveredSeq = Math.max(m.lastDeliveredSeq ?? 0, maxRead);
+          }
           m.lastReadSeq = Math.max(m.lastReadSeq ?? 0, maxRead);
         }
       });

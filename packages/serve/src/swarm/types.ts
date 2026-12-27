@@ -145,6 +145,7 @@ export interface SwarmPlanPatch {
   goal?: string;
   goalSummary?: string;
   threads?: SwarmThreadGroup[];
+  removeThreadIds?: string[];
   upsertWorkItems?: SwarmWorkItemInput[];
   removeWorkItemIds?: string[];
 }
