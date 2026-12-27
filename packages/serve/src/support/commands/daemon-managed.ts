@@ -516,12 +516,6 @@ export function validateManagedStartOptions(
 
   const managedOnly = argv['managed-only'] === true;
   if (managedOnly) {
-    const hasWorkspace = Array.isArray(argv.workspace)
-      ? argv.workspace.length > 0
-      : argv.workspace !== undefined;
-    if (hasWorkspace) {
-      return { error: '--managed-only cannot be combined with --workspace.' };
-    }
     if (argv['conversations-dir'] !== undefined) {
       return {
         error: '--managed-only cannot be combined with --conversations-dir.',
@@ -876,7 +870,9 @@ export function buildManagedLocalRestartPlan(
 
   const managedOnly = managedLocal.managedOnly === true;
   let workspaces: string[] | undefined;
-  if (!managedOnly) {
+  if (managedOnly) {
+    workspaces = record.managedOnlyWorkspaces;
+  } else {
     workspaces = record.startupWorkspaces?.length
       ? record.startupWorkspaces
       : record.workspaces.length <= 1
@@ -902,6 +898,11 @@ export function buildManagedLocalRestartPlan(
   }
 
   const notices: string[] = [];
+  if (managedOnly && record.managedOnlyWorkspaces === undefined) {
+    notices.push(
+      'restarting a managed-only daemon started by an older qwen that did not record its explicit Managed workspaces; no --workspace directories will be replayed. Start a replacement with `qwen daemon start --managed --managed-only --workspace <path>` if needed.',
+    );
+  }
   if (options.token) {
     notices.push(
       '--token is visible in this shell process list; prefer QWEN_SERVER_TOKEN.',
@@ -983,13 +984,11 @@ export function buildManagedLocalRestartPlan(
   });
   if (managedOnly) {
     startArgs.push('--managed-only');
-  } else {
-    if (record.conversationsDir !== undefined) {
-      startArgs.push('--conversations-dir', record.conversationsDir);
-    }
-    for (const workspace of workspaces!) {
-      startArgs.push('--workspace', workspace);
-    }
+  } else if (record.conversationsDir !== undefined) {
+    startArgs.push('--conversations-dir', record.conversationsDir);
+  }
+  for (const workspace of workspaces ?? []) {
+    startArgs.push('--workspace', workspace);
   }
 
   const managedDatabaseCli: ManagedLocalDatabaseCliInput = {

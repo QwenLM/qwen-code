@@ -544,6 +544,14 @@ public class SurfaceAdmissionAcceptanceTest {
                                 .doesNotContain(legacy)
                                 .doesNotContain(strangerOwned);
                     }
+                } else if (entry == SurfaceRegistry.WEBSHELL_ACTION_QUERY_BATCH) {
+                    for (String actor : new String[] {STRANGER, null}) {
+                        var response = expect(entry, actor, 200, null).getResponse();
+                        assertThat(JSON.readTree(response.getContentAsString())).isEqualTo(JSON.readTree(
+                                "{\"results\":[{\"sessionId\":\"%s\",\"error\":\"session_not_found\"}]}".formatted(bound)));
+                    }
+                    var response = expect(entry, READER, 200, null).getResponse();
+                    assertThat(JSON.readTree(response.getContentAsString()).at("/results/0/page/data").isArray()).isTrue();
                 } else {
                     // Every other reader family entry hides a bound
                     // Session below the grant and admits the reader. The
@@ -2190,7 +2198,9 @@ public class SurfaceAdmissionAcceptanceTest {
                     + "\",\"idempotencyKey\":\"" + nextKey() + "\"}";
             case SESSION_OPERATION_GET -> "{\"sessionId\":\"" + session
                     + "\",\"operationId\":\"op_0000000000000000\"}";
-            case ACTION_LIST -> "{\"sessionId\":\"" + session + "\"}";
+            case ACTION_LIST -> entry == SurfaceRegistry.WEBSHELL_ACTION_QUERY_BATCH
+                    ? "{\"targets\":[{\"sessionId\":\"%s\"}]}".formatted(session)
+                    : "{\"sessionId\":\"" + session + "\"}";
             case ACTION_GET -> "{\"sessionId\":\"" + session
                     + "\",\"actionId\":\"" + pendingAction + "\"}";
             case ACTION_RESPOND -> {

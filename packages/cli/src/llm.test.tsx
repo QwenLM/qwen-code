@@ -1178,69 +1178,89 @@ describe('llm.tsx main function', () => {
   // `{ ...process.env, ...childEnv }` with childEnv last, so an accepted
   // marker must ride in the childEnv argument — the pre-spawn scrub keeps it
   // out of process.env by design.
-  it('carries the Conversations marker into the sandbox handoff when provenance is accepted', async () => {
-    const originalArgv = process.argv;
-    process.argv = ['node', 'script.js', '--acp'];
-    const processExitSpy = vi
-      .spyOn(process, 'exit')
-      .mockImplementation((code) => {
-        throw new MockProcessExitError(code);
-      });
-    const { loadCliConfig } = await import('./config/config.js');
-    const { parseArguments } = await import('./config/parse-arguments.js');
-    const { loadSettings } = await import('./config/settings.js');
-    const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
-    const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
-    vi.mocked(start_sandbox).mockClear();
-    vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
-    vi.stubEnv('QWEN_CODE_PRIVATE_ACP_CAPABILITY', 'private-capability');
-    vi.stubEnv('QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME', '1');
-
-    vi.mocked(loadSettings).mockReturnValue({
-      user: userSettings,
-      errors: [],
-      merged: { advanced: {}, security: { auth: {} }, ui: {} },
-      setValue: vi.fn(),
-      forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
-      migrationWarnings: [],
-      getSystemHooks: () => undefined,
-      getUserHooks: () => undefined,
-      getProjectHooks: () => undefined,
-    } as never);
-    vi.mocked(loadSandboxConfig).mockResolvedValue({
-      command: 'sandbox-exec',
-      image: 'ghcr.io/qwenlm/qwen-code:1.0.0',
-    });
-    vi.mocked(loadCliConfig).mockImplementation(
-      async () =>
-        ({
-          getModelsConfig: () => ({ getCurrentAuthType: () => null }),
-          getSessionId: () => '123e4567-e89b-12d3-a456-426614174000',
-        }) as unknown as Config,
-    );
-    vi.mocked(start_sandbox).mockImplementation(
-      (async () => 0) as unknown as typeof start_sandbox,
-    );
-
-    try {
-      try {
-        await main();
-      } catch (e) {
-        if (!(e instanceof MockProcessExitError)) throw e;
+  it.each([
+    ['cold spawn', undefined, undefined],
+    [
+      'claimed standby child',
+      {
+        privateParentCapability: 'private-capability',
+        conversationsRuntime: true,
+      },
+      { forwardStdin: true },
+    ],
+  ])(
+    'carries the Conversations marker into the sandbox handoff when provenance is accepted (%s)',
+    async (_label, standbyBind, expectedSandboxOpts) => {
+      const originalArgv = process.argv;
+      process.argv = ['node', 'script.js', '--acp'];
+      const processExitSpy = vi
+        .spyOn(process, 'exit')
+        .mockImplementation((code) => {
+          throw new MockProcessExitError(code);
+        });
+      const { loadCliConfig } = await import('./config/config.js');
+      const { parseArguments } = await import('./config/parse-arguments.js');
+      const { loadSettings } = await import('./config/settings.js');
+      const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
+      const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
+      vi.mocked(start_sandbox).mockClear();
+      vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
+      standbyBindStub.value = standbyBind;
+      if (!standbyBind) {
+        vi.stubEnv('QWEN_CODE_PRIVATE_ACP_CAPABILITY', 'private-capability');
+        vi.stubEnv('QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME', '1');
       }
-    } finally {
-      process.argv = originalArgv;
-      delete process.env['QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME'];
-      vi.unstubAllEnvs();
-      processExitSpy.mockRestore();
-    }
 
-    expect(start_sandbox).toHaveBeenCalledOnce();
-    expect(vi.mocked(start_sandbox).mock.calls[0]?.[4]).toEqual({
-      QWEN_CODE_PRIVATE_ACP_CAPABILITY: 'private-capability',
-      QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME: '1',
-    });
-  });
+      vi.mocked(loadSettings).mockReturnValue({
+        user: userSettings,
+        errors: [],
+        merged: { advanced: {}, security: { auth: {} }, ui: {} },
+        setValue: vi.fn(),
+        forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
+        migrationWarnings: [],
+        getSystemHooks: () => undefined,
+        getUserHooks: () => undefined,
+        getProjectHooks: () => undefined,
+      } as never);
+      vi.mocked(loadSandboxConfig).mockResolvedValue({
+        command: 'sandbox-exec',
+        image: 'ghcr.io/qwenlm/qwen-code:1.0.0',
+      });
+      vi.mocked(loadCliConfig).mockImplementation(
+        async () =>
+          ({
+            getModelsConfig: () => ({ getCurrentAuthType: () => null }),
+            getSessionId: () => '123e4567-e89b-12d3-a456-426614174000',
+          }) as unknown as Config,
+      );
+      vi.mocked(start_sandbox).mockImplementation(
+        (async () => 0) as unknown as typeof start_sandbox,
+      );
+
+      try {
+        try {
+          await main();
+        } catch (e) {
+          if (!(e instanceof MockProcessExitError)) throw e;
+        }
+      } finally {
+        standbyBindStub.value = undefined;
+        process.argv = originalArgv;
+        delete process.env['QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME'];
+        vi.unstubAllEnvs();
+        processExitSpy.mockRestore();
+      }
+
+      expect(start_sandbox).toHaveBeenCalledOnce();
+      expect(vi.mocked(start_sandbox).mock.calls[0]?.[4]).toEqual({
+        QWEN_CODE_PRIVATE_ACP_CAPABILITY: 'private-capability',
+        QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME: '1',
+      });
+      expect(vi.mocked(start_sandbox).mock.calls[0]?.[5]).toEqual(
+        expectedSandboxOpts,
+      );
+    },
+  );
 
   // The container mounts only the user settings dir and reads passthrough
   // vars from `process.env`, so an operator opt-out that lives in a System

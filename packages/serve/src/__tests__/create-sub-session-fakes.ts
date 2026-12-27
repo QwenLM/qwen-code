@@ -51,6 +51,8 @@ export function makeFakeBridge(opts?: {
   reapedParentAttached?: boolean;
   reapedParentHasActivePrompt?: boolean;
   reapedParentCurrentCwd?: string;
+  /** Canonical id `resumeSession` reports for a reaped parent. */
+  reapedParentResumedAs?: string;
   /** Make `resumeSession` throw for the reaped parent even though it exists,
    * exercising recovery failure after the directory was materialized. */
   resumeSessionRejects?: string;
@@ -280,7 +282,10 @@ export function makeFakeBridge(opts?: {
           state: {},
         };
       }
-      if (req.sessionId !== opts?.reapedParentSessionId) {
+      if (
+        !opts?.reapedParentSessionId ||
+        req.sessionId.toLowerCase() !== opts.reapedParentSessionId.toLowerCase()
+      ) {
         throw new SessionNotFoundError(req.sessionId);
       }
       if (opts?.resumeSessionRejects) {
@@ -288,7 +293,7 @@ export function makeFakeBridge(opts?: {
       }
       parentRestored = true;
       return {
-        sessionId: req.sessionId,
+        sessionId: opts.reapedParentResumedAs ?? req.sessionId,
         workspaceCwd: req.workspaceCwd,
         attached: opts?.reapedParentAttached ?? false,
         clientId: 'recovery-client',
@@ -413,7 +418,11 @@ export function makeFakeBridge(opts?: {
       },
     ) => {
       operations.push(`notify:${sessionId}`);
-      if (sessionId === opts?.reapedParentSessionId && !parentRestored) {
+      if (
+        opts?.reapedParentSessionId &&
+        sessionId.toLowerCase() === opts.reapedParentSessionId.toLowerCase() &&
+        !parentRestored
+      ) {
         throw new SessionNotFoundError(sessionId);
       }
       await opts?.beforeNotificationAck?.();
