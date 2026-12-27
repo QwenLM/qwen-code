@@ -7,6 +7,33 @@ import { dataResultMessages } from './data-result-messages';
 import { sqlResultMessages } from './sql-result-messages';
 import { sanitizeControlChars } from './toolFormatting';
 
+const statusMessages = {
+  success: 'succeeded',
+  error: 'failed',
+  cancelled: 'cancelled',
+} as const;
+
+function localeFor(language: string) {
+  return language === 'en' ? 'en-US' : language;
+}
+
+function formatDuration(durationMs: number, language: string) {
+  const format = (
+    unit: 'millisecond' | 'second' | 'minute' | 'hour',
+    value: number,
+  ) =>
+    new Intl.NumberFormat(localeFor(language), {
+      style: 'unit',
+      unit,
+      unitDisplay: 'short',
+      maximumFractionDigits: 1,
+    }).format(value);
+  if (durationMs < 1000) return format('millisecond', durationMs);
+  if (durationMs < 60_000) return format('second', durationMs / 1000);
+  if (durationMs < 3_600_000) return format('minute', durationMs / 60_000);
+  return format('hour', durationMs / 3_600_000);
+}
+
 function CopySql({ sql }: { sql: string }) {
   const { language, t } = useI18n();
   const [status, setStatus] = useState<'pending' | 'copied' | 'copyFailed'>();
@@ -47,12 +74,24 @@ export function SqlResultPreview({
 }) {
   const { language } = useI18n();
   const [wrap, setWrap] = useState(true);
-  const { displaySql, rows, truncated, totalRows, source, resultId, revision } =
-    result;
+  const {
+    displaySql,
+    rows,
+    truncated,
+    totalRows,
+    source,
+    resultId,
+    revision,
+    execution,
+  } = result;
   if (!displaySql) return null;
   const sql = sanitizeControlChars(displaySql);
   const m = dataResultMessages[language];
   const labels = sqlResultMessages[language];
+  const statusKey = execution?.status
+    ? statusMessages[execution.status]
+    : undefined;
+  const executionStatus = statusKey ? m[statusKey] : undefined;
   return (
     <div className="min-w-0 space-y-2 text-xs text-foreground [overflow-wrap:anywhere]">
       <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
@@ -80,6 +119,34 @@ export function SqlResultPreview({
         {revision && (
           <span>
             {m.revision}: <bdi>{sanitizeControlChars(revision)}</bdi>
+          </span>
+        )}
+        {executionStatus && (
+          <span>
+            {m.status}: <bdi>{executionStatus}</bdi>
+          </span>
+        )}
+        {execution?.durationMs !== undefined && (
+          <span>
+            {m.duration}:{' '}
+            <bdi>{formatDuration(execution.durationMs, language)}</bdi>
+          </span>
+        )}
+        {execution?.timestamp && (
+          <span>
+            {m.time}:{' '}
+            <bdi>
+              <time dateTime={execution.timestamp}>
+                {new Date(execution.timestamp).toLocaleString(
+                  localeFor(language),
+                )}
+              </time>
+            </bdi>
+          </span>
+        )}
+        {execution?.engine && (
+          <span>
+            {m.engine}: <bdi>{sanitizeControlChars(execution.engine)}</bdi>
           </span>
         )}
       </div>

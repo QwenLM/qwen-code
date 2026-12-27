@@ -154,6 +154,32 @@ it('renders real ACP result and SDK transcript events in expanded generic detail
   expect(host.querySelector('[role="region"] a')).toBeNull();
 });
 
+it('accepts v2 execution metadata and shows it only in the shared SQL view', async () => {
+  const v2 =
+    'data-result/v2 ' +
+    JSON.stringify({
+      ...data,
+      execution: {
+        status: 'success',
+        durationMs: 2500,
+        timestamp: '2026-12-28T10:15:30Z',
+        engine: 'DuckDB',
+      },
+    });
+  render(replay(v2));
+  expect(host.querySelector('table')).not.toBeNull();
+  expect(host.textContent).not.toContain('DuckDB');
+  await click('SQL');
+  expect(host.querySelector('[aria-label="SQL"] code')?.textContent).toBe(
+    data.displaySql,
+  );
+  expect(host.textContent).toContain('Status: Succeeded');
+  expect(host.textContent).toContain('Engine: DuckDB');
+  expect(host.querySelector('time')?.getAttribute('datetime')).toBe(
+    '2026-12-28T10:15:30Z',
+  );
+});
+
 it('keeps the full column name available in fields even when the sticky heading is ellipsized', async () => {
   const name = 'W'.repeat(128);
   render(replay(wire.replace('label', name)));
