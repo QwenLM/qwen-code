@@ -199,9 +199,11 @@ export async function mergePageTelemetry(
   sessionId: string,
   index: TranscriptIndex,
   records: ChatRecord[],
+  activeTelemetry?: { sidecar: ChatRecord[] },
 ): Promise<ChatRecord[]> {
   if (!records.length) return records;
-  const { sidecar } = await readActiveTelemetry(storage, sessionId, index);
+  const { sidecar } =
+    activeTelemetry ?? (await readActiveTelemetry(storage, sessionId, index));
   const pageTelemetry = selectPageTelemetrySidecarRecords(
     sidecar,
     records,
@@ -212,13 +214,11 @@ export async function mergePageTelemetry(
     : records;
 }
 
-export async function resolveTelemetryBeforeRecordPosition(
-  storage: Storage,
-  sessionId: string,
+export function resolveTelemetryBeforeRecordPosition(
+  sidecar: ChatRecord[],
   index: TranscriptIndex,
   beforeRecordId: string,
-): Promise<number> {
-  const { sidecar } = await readActiveTelemetry(storage, sessionId, index);
+): number {
   const record = sidecar.find((item) => item.uuid === beforeRecordId);
   if (!record) return -1;
   if (record.parentUuid === null) {

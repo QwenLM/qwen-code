@@ -1000,4 +1000,99 @@ describe('session transcript reader telemetry sidecar compatibility', () => {
       }
     }
   });
+
+  it('reuses one active sidecar read per readPage when resolving beforeRecordId on uncached (>8 MiB) sidecars', async () => {
+    const workspaceDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'telemetry-sidecar-reuse-'),
+    );
+    tempDirs.push(workspaceDir);
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
+    const sessionId = '550e8400-e29b-41d4-a716-4466554400aa';
+    const promptId = `${sessionId}########p1`;
+    const reader = new SessionTranscriptReader(
+      workspaceDir,
+      undefined,
+      path.join(workspaceDir, '.runtime'),
+      { allowPersistedIndexCache: false },
+    );
+    const transcriptPath = reader.getSessionFilePath(sessionId);
+    const chatsDir = path.dirname(transcriptPath);
+    await fsp.mkdir(chatsDir, { recursive: true });
+
+    const mainLines: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      mainLines.push(
+        JSON.stringify({
+          uuid: `m-${i}`,
+          parentUuid: i === 0 ? null : `m-${i - 1}`,
+          sessionId,
+          timestamp: `2026-12-27T00:00:${String(i).padStart(2, '0')}.000Z`,
+          type: 'user',
+          promptId,
+          cwd: workspaceDir,
+          version: '0.32.0',
+          message: { role: 'user', parts: [{ text: `prompt ${i}` }] },
+        }),
+      );
+    }
+    fs.writeFileSync(transcriptPath, `${mainLines.join('\n')}\n`);
+
+    const padding = 'x'.repeat(4_000);
+    const telLines: string[] = [];
+    for (let i = 0; i < 2_600; i++) {
+      telLines.push(
+        JSON.stringify({
+          uuid: i === 1_200 ? 'tel-anchor' : `tel-${i}`,
+          parentUuid: i === 1_200 ? 'm-8' : `m-${i % 19}`,
+          sessionId,
+          timestamp: '2026-12-27T00:00:08.500Z',
+          type: 'system',
+          subtype: 'ui_telemetry',
+          cwd: workspaceDir,
+          version: '0.32.0',
+          systemPayload: {
+            uiEvent: {
+              'event.name': 'qwen-code.api_response',
+              'event.timestamp': '2026-12-27T00:00:08.500Z',
+              execution_id: `exec-${i}-${padding}`,
+              prompt_id: promptId,
+              model: 'qwen3',
+              duration_ms: 5,
+            },
+          },
+        }),
+      );
+    }
+    const sidecarPath = sessionTelemetrySidecarPath(chatsDir, sessionId);
+    fs.writeFileSync(sidecarPath, `${telLines.join('\n')}\n`);
+    expect(fs.statSync(sidecarPath).size).toBeGreaterThan(8 * 1024 * 1024);
+
+    // Prime the main transcript index in memory while keeping sidecar uncached.
+    await reader.readPage(sessionId, { direction: 'backward', limit: 10 });
+
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    const countSidecarOpens = (): number =>
+      openSpy.mock.calls.filter((c) => String(c[0]) === sidecarPath).length;
+
+    try {
+      openSpy.mockClear();
+      const bySidecar = await reader.readPage(sessionId, {
+        beforeRecordId: 'tel-anchor',
+        limit: 5,
+      });
+      expect(countSidecarOpens()).toBe(1);
+
+      openSpy.mockClear();
+      const byParent = await reader.readPage(sessionId, {
+        beforeRecordId: 'm-8',
+        limit: 5,
+      });
+      expect(countSidecarOpens()).toBe(1);
+      expect(bySidecar.records.map((r) => r.uuid)).toEqual(
+        byParent.records.map((r) => r.uuid),
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });
