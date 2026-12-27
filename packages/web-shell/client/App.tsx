@@ -52,6 +52,7 @@ import {
   type WebShellSettingsRouteOptions,
 } from './navigation';
 import { runNavigationWithGuard } from './unsaved-navigation-guard';
+import { useNavigateToPlugins } from './app-guarded-navigation';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
@@ -12084,19 +12085,12 @@ export function App({
     },
     [showChat],
   );
-  const navigateToPlugins = useCallback(
-    (tab: 'extensions' | 'mcp' | 'skills', workspaceCwd?: string) => {
-      runNavigationWithGuard(() => {
-        setPluginInitialTab(tab);
-        if (workspaceCwd !== undefined) {
-          setPluginWorkspaceCwd(workspaceCwd);
-        }
-        setPluginNavigationRequest((n) => (n ?? 0) + 1);
-        closeMobileDrawer();
-        openPanel('plugins');
-      });
-    },
-    [closeMobileDrawer, openPanel],
+  const navigateToPlugins = useNavigateToPlugins(
+    setPluginInitialTab,
+    setPluginWorkspaceCwd,
+    setPluginNavigationRequest,
+    closeMobileDrawer,
+    openPanel,
   );
   const {
     settingsInitialCategory,
@@ -12222,12 +12216,10 @@ export function App({
   ]);
   const returnToChat = useCallback(() => {
     runNavigationWithGuard(() => {
-      if (
-        navigationRef.current &&
-        navigationRef.current.route.page !== 'chat'
-      ) {
+      const currentNavigation = navigationRef.current;
+      if (currentNavigation && currentNavigation.route.page !== 'chat') {
         if (pendingCustomPanelRef.current) closePanel();
-        navigationRef.current.returnToChat();
+        currentNavigation.returnToChat();
       } else {
         closePanel();
         showChat();
@@ -22010,15 +22002,12 @@ export function App({
   const openCockpit = useCallback((): boolean => {
     if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
-    let opened = false;
-    runNavigationWithGuard(() => {
+    return !runNavigationWithGuard(() => {
       if (!cockpitViewRequested()) updateCockpitLocation(true);
       setActivePanel(null);
       closeTasksPanel();
       setMainView('cockpit');
-      opened = true;
     });
-    return opened;
   }, [
     approvalOverlayActive,
     closeTasksPanel,
