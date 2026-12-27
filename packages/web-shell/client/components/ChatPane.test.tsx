@@ -1752,22 +1752,51 @@ describe('ChatPane', () => {
     ).toBe(false);
   });
 
-  it('reports an edit failure after the edited Goal disappears', async () => {
-    const current = {
-      v: 2 as const,
-      activity: 'running' as const,
-      goal: {
-        goalId: 'goal-1',
-        revision: 5,
-        objective: 'ship it',
-        status: 'active' as const,
-        evidenceCursor: { recordId: 'record-1' },
-        turnCount: 1,
-        activeTimeMs: 10,
-        createdAt: 1,
-        updatedAt: 1,
-      },
+  const activeGoalSnapshot = {
+    v: 2 as const,
+    activity: 'running' as const,
+    goal: {
+      goalId: 'goal-1',
+      revision: 5,
+      objective: 'ship it',
+      status: 'active' as const,
+      evidenceCursor: { recordId: 'record-1' },
+      turnCount: 1,
+      activeTimeMs: 10,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  };
+
+  it('hides goal controls when goalReadOnly is true and blocks controlGoal if getGoal returns readOnly', async () => {
+    connectionState = {
+      ...connectionState,
+      goalState: activeGoalSnapshot,
+      goalReadOnly: true,
     };
+    render();
+    expect(
+      container?.querySelector('button[aria-label="Pause goal"]'),
+    ).toBeNull();
+    await act(async () => latestOnSubmit?.('/review staged'));
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    connectionState = { ...connectionState, goalReadOnly: false };
+    getGoal.mockResolvedValueOnce({
+      snapshot: activeGoalSnapshot,
+      readOnly: true,
+    });
+    rerender();
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-label="Pause goal"]')!
+        .click();
+    });
+    expect(getGoal).toHaveBeenCalledTimes(1);
+    expect(controlGoal).not.toHaveBeenCalled();
+  });
+
+  it('reports an edit failure after the edited Goal disappears', async () => {
+    const current = activeGoalSnapshot;
     const pendingGoal = deferred<{
       snapshot: { v: 2; activity: 'idle'; goal: null };
     }>();
