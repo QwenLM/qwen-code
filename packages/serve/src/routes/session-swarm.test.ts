@@ -15,11 +15,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { ClientMcpSenderRegistry } from '../acp-http/client-mcp-sender-registry.js';
 import {
+  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { SWARM_MCP_SERVER_NAME } from '../swarm/index.js';
 import { resolveSseAdmissionCaps } from '../daemon-status.js';
+import { getSseOccupancy } from '../sse-occupancy.js';
 import { registerSessionSwarmRoutes } from './session-swarm.js';
 
 const execFileAsync = promisify(execFile);
@@ -40,6 +42,7 @@ function createRuntime(opts: {
     sessionRuntimeBaseDir: opts.baseDir,
     primary: opts.primary,
     trusted: opts.trusted,
+    generationGuard: createWorkspaceGenerationGuard(),
     clientMcpSenderRegistry: registry,
     bridge: {
       hasSession: vi.fn((id: string) => sessionSet.has(id)),
@@ -430,9 +433,10 @@ describe('session-swarm routes', () => {
         ),
       ).toBe(false);
 
-      await new Promise((r) => setTimeout(r, 50));
-      sseAbort.abort();
+      expect(getSseOccupancy().bySurface.restEvents).toBe(1);
+      gitRuntime.generationGuard!.close();
       await sseTask;
+      expect(getSseOccupancy().bySurface.restEvents).toBe(0);
       expect(sseEvents.every((e) => e.v === 1)).toBe(true);
       expect(sseEvents.map((e) => e.reason)).toEqual(
         expect.arrayContaining([
