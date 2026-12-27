@@ -98,10 +98,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     private final ThreadLocal<PoolCall> poolCall = new ThreadLocal<>();
 
     record PoolCall(String tenantId, String sessionId, HostedHarnessPlacement placement, String writerToken,
-            boolean recoveringAdmission) {
-        PoolCall(String tenantId, String sessionId, HostedHarnessPlacement placement, String writerToken) {
-            this(tenantId, sessionId, placement, writerToken, false);
-        }
+            String registeredWorkspaceId, boolean recoveringAdmission) {
     }
 
     void configureHolder(String instanceId, HostedHarnessClient negotiated, ManagedSessionSkills skills) {
@@ -153,6 +150,20 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         return call;
     }
 
+    private SessionRecord requirePlacedSession(String tenantId, String sessionId) {
+        PoolCall call = placementCall(tenantId, sessionId);
+        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        if (call != null) {
+            var binding = session.workspace();
+            if (!tenantId.equals(session.tenantId()) || !sessionId.equals(session.sessionId())
+                    || (binding != null && !tenantId.equals(binding.getTenantId()))
+                    || !Objects.equals(call.registeredWorkspaceId(), binding == null ? null : binding.getWorkspaceId())) {
+                throw new IllegalStateException("Harness operation has no matching placement");
+            }
+        }
+        return session;
+    }
+
     private HostedHarnessPlacement placementDescriptor(SessionRecord session) {
         PoolCall call = placementCall(session.tenantId(), session.sessionId());
         return call == null ? null : call.placement();
@@ -160,7 +171,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private AttachmentKey attachmentKey(String tenantId, String sessionId) {
         PoolCall call = placementCall(tenantId, sessionId);
-        return new AttachmentKey(tenantId, sessionId, call == null ? 0 : call.placement().getPlacementEpoch());
+        return new AttachmentKey(tenantId, call == null ? null : call.registeredWorkspaceId(), sessionId,
+                call == null ? 0 : call.placement().getPlacementEpoch());
     }
 
     private volatile boolean closed;
@@ -483,7 +495,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private JsonNode doSettleLifecycle(
             StoreModels.OperationRecord operation, String phase) {
-        SessionRecord session = sessions.requireSession(operation.tenantId(), operation.sessionId());
+        SessionRecord session = requirePlacedSession(operation.tenantId(), operation.sessionId());
         if (operation.lifecycleProtocolVersion() < 0 || operation.lifecycleProtocolVersion() > 2) {
             throw new IllegalArgumentException("Unknown lifecycle protocol");
         }
@@ -555,7 +567,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public void runLifecycleChildOperation(StoreModels.OperationRecord operation,
             Map<String, Object> body) {
-        SessionRecord session = sessions.requireSession(operation.tenantId(), operation.sessionId());
+        SessionRecord session = requirePlacedSession(operation.tenantId(), operation.sessionId());
         if (operation.lifecycleProtocolVersion() != 2) {
             requireShellApproval(session);
         }
@@ -718,7 +730,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private SessionRecord requireAttachable(String tenantId, String sessionId, boolean loadExisting,
             boolean passiveManagedRuntimeRecovery, boolean actionResponse) {
-        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        SessionRecord session = requirePlacedSession(tenantId, sessionId);
         requireShellApproval(session);
         if (session.publicChildAgentsVersion() == 1 && !supportsPublicChildAgents()) {
             throw publicChildRecoveryUnavailable();
@@ -1100,7 +1112,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     private HarnessSessionRef extensionAttachment(String tenantId, String sessionId) {
         HarnessSessionRef attached = attachments.get(attachmentKey(tenantId, sessionId));
         if (attached == null) {
-            SessionRecord session = sessions.requireSession(tenantId, sessionId);
+            SessionRecord session = requirePlacedSession(tenantId, sessionId);
             createOrLoad(tenantId, sessionId, session.harnessBootId() != null, true);
             attached = attachments.get(attachmentKey(tenantId, sessionId));
         }
@@ -1376,7 +1388,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     private Admission doCancelManagedRuntime(String tenantId,
             String sessionId, String promptId, String checkpointId,
             String activationId) {
-        HarnessSessionRef ref = sessions.requireSession(tenantId, sessionId).workspace() == null
+        HarnessSessionRef ref = requirePlacedSession(tenantId, sessionId).workspace() == null
                 ? cancellationAttachment(tenantId, sessionId)
                 : cancellationAttachment(tenantId, sessionId, promptId);
         PromptReceipt receipt = client().cancelManagedRuntime(
@@ -1399,7 +1411,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
             String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
-        requireShellApproval(sessions.requireSession(tenantId, sessionId));
+        requireShellApproval(requirePlacedSession(tenantId, sessionId));
         HostedHarnessClient source = client();
         if (!holderBootId.equals(source.capabilities().getBootId())) {
             throw new IllegalStateException("Original Harness generation is unavailable");
@@ -1491,7 +1503,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private void doCancel(String tenantId, String sessionId) {
-        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        SessionRecord session = requirePlacedSession(tenantId, sessionId);
         requireShellApproval(session);
         if (session.workspace() != null) {
             throw new IllegalStateException("Hosted Workspace cancellation requires the original promptId");
@@ -1554,7 +1566,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         // resolves first, the client reads after it.
         Supplier<HarnessSessionRef> resolve = () -> {
             if (!attachments.containsKey(attachmentKey(tenantId, sessionId))
-                    && sessions.requireSession(tenantId, sessionId)
+                    && requirePlacedSession(tenantId, sessionId)
                             .harnessBootId() != null) {
                 // Relay writes reattach the original Session without
                 // driving the parent's parked Turn.
@@ -1624,7 +1636,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private HarnessSessionRef loadCommittedStopAttachment(String tenantId,
             String sessionId, boolean stopMessages) {
-        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        SessionRecord session = requirePlacedSession(tenantId, sessionId);
         requireShellApproval(session);
         AttachmentKey key = attachmentKey(tenantId, sessionId);
         HarnessSessionRef cached = attachments.get(key);
@@ -1682,7 +1694,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
      */
     private void reattachTakenOver(String tenantId, String sessionId) {
         if (!attachments.containsKey(attachmentKey(tenantId, sessionId))
-                && sessions.requireSession(tenantId, sessionId)
+                && requirePlacedSession(tenantId, sessionId)
                         .harnessBootId() != null) {
             recoverManagedRuntime(tenantId, sessionId, false);
         }
@@ -1781,7 +1793,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         AttachmentKey key = attachmentKey(tenantId, sessionId);
         HarnessSessionRef attachment = attachments.get(key);
         if (attachment == null) {
-            SessionRecord session = sessions.requireSession(tenantId,
+            SessionRecord session = requirePlacedSession(tenantId,
                     sessionId);
             try {
                 createOrLoad(tenantId, sessionId,
@@ -1811,7 +1823,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
      */
     private HarnessSessionRef automationAttachment(String tenantId,
             String sessionId) {
-        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        SessionRecord session = requirePlacedSession(tenantId, sessionId);
         requireShellApproval(session);
         AttachmentKey key = attachmentKey(tenantId, sessionId);
         HarnessSessionRef attachment = attachments.get(key);
@@ -1842,7 +1854,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         AttachmentKey key = attachmentKey(tenantId, sessionId);
         HarnessSessionRef attached = attachments.get(key);
         if (attached == null) {
-            SessionRecord session = sessions.requireSession(tenantId, sessionId);
+            SessionRecord session = requirePlacedSession(tenantId, sessionId);
             doCreateOrLoad(tenantId, sessionId, !initialize || session.harnessBootId() != null, false, false, true);
             attached = mcpManagementAttachments.get(key);
         }
@@ -1850,7 +1862,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private HarnessSessionRef attachment(String tenantId, String sessionId, boolean newWork) {
-        requireShellApproval(sessions.requireSession(tenantId, sessionId));
+        requireShellApproval(requirePlacedSession(tenantId, sessionId));
         return checkedAttachment(tenantId, sessionId, newWork);
     }
 
@@ -1867,7 +1879,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private HarnessSessionRef cancellationAttachment(String tenantId, String sessionId) {
-        requireShellApproval(sessions.requireSession(tenantId, sessionId));
+        requireShellApproval(requirePlacedSession(tenantId, sessionId));
         AttachmentKey key = attachmentKey(tenantId, sessionId);
         HarnessSessionRef attached = attachments.get(key);
         if (attached == null) {
@@ -1878,7 +1890,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private HarnessSessionRef cancellationAttachment(String tenantId, String sessionId, String promptId) {
-        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        SessionRecord session = requirePlacedSession(tenantId, sessionId);
         requireShellApproval(session);
         requireTargetedCancellation(promptId);
         AttachmentKey key = attachmentKey(tenantId, sessionId);
@@ -1900,7 +1912,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private SessionRecord requireReadyForNewWork(String tenantId, String sessionId, boolean actionResponse) {
-        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        SessionRecord session = requirePlacedSession(tenantId, sessionId);
         requireShellApproval(session);
         if (session.workspace() != null) {
             if (!isWorkspaceFilesAvailable()) {
@@ -2126,7 +2138,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public Attachment recoverManagedFailureCancellation(String tenantId,
             String sessionId, String turnId, String dispatchOwner, String promptId) {
-        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        SessionRecord session = requirePlacedSession(tenantId, sessionId);
         requireShellApproval(session);
         if (session.workspace() == null || !isWorkspaceFilesAvailable()
                 || actions == null) {
@@ -2201,7 +2213,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 || !"cleanup_pending".equals(evidence.getState())) {
             return false;
         }
-        workspaceExecution.authorizePassiveAttachment(sessions.requireSession(tenantId, sessionId));
+        workspaceExecution.authorizePassiveAttachment(requirePlacedSession(tenantId, sessionId));
         client().recheckRecoveryCleanup(ref, promptId);
         return true;
     }
@@ -2211,7 +2223,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         var key = attachmentKey(tenantId, sessionId);
         var ref = attachments.get(key);
         if (ref == null) {
-            var session = sessions.requireSession(tenantId, sessionId);
+            var session = requirePlacedSession(tenantId, sessionId);
             var childContext = new PublicChildContext(session);
             AgentDefinitionCompiler.Compiled compiled = compiledDefinition(session, childContext);
             if (session.workspace() == null || !isWorkspaceFilesAvailable()
@@ -2321,7 +2333,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private SessionRecord requireRecoverableSession(String tenantId,
             String sessionId, boolean cancellation) {
-        SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        SessionRecord session = requirePlacedSession(tenantId, sessionId);
         requireShellApproval(session);
         if (session.workspace() != null) {
             if (!isWorkspaceFilesAvailable()) {
@@ -2884,6 +2896,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     record CachedAttachmentRefs(HarnessSessionRef attachment, HarnessSessionRef management) {
     }
 
-    record AttachmentKey(String tenantId, String sessionId, long placementEpoch) {
+    record AttachmentKey(String tenantId, String registeredWorkspaceId, String sessionId, long placementEpoch) {
     }
 }
