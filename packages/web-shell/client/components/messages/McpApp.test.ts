@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { getMcpAppDisplay } from './McpApp';
 import {
   applySandboxCspQuery,
-  getMcpAppDisplay,
   resolveMcpAppSandboxUrl,
-} from './McpApp';
+} from '../../mcp-app/McpAppFrame';
 
 describe('MCP App host helpers', () => {
   it('recognizes a complete app display', () => {

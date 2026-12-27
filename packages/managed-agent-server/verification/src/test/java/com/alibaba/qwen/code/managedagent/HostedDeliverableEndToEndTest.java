@@ -66,7 +66,7 @@ class HostedDeliverableEndToEndTest {
         Path cliEntry = repoRoot.resolve("packages/cli/dist/index.js")
                 .toAbsolutePath().normalize();
         Path harnessModule = repoRoot.resolve(
-                "packages/cli/dist/src/serve/hosted-workspace-tool-turn.js")
+                "packages/serve/dist/hosted-workspace-tool-turn.js")
                 .toAbsolutePath().normalize();
         Path coreStoreModule = repoRoot.resolve(
                 "packages/core/dist/src/managed-runtime/http-managed-session-store.js")
@@ -411,10 +411,10 @@ class HostedDeliverableEndToEndTest {
                 "packages/core/dist/src/hooks/types.js")
                 .toUri().toString();
         String toolTurnUri = repoRoot.resolve(
-                "packages/cli/dist/src/serve/hosted-workspace-tool-turn.js")
+                "packages/serve/dist/hosted-workspace-tool-turn.js")
                 .toUri().toString();
         String brokerUri = repoRoot.resolve(
-                "packages/cli/dist/src/serve/hosted-workspace-broker.js")
+                "packages/serve/dist/hosted-workspace-broker.js")
                 .toUri().toString();
         return """
                 import fs from 'node:fs/promises';

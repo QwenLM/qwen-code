@@ -7,7 +7,10 @@
 import type { InputModalities } from './contentGenerator.js';
 import { normalize } from './tokenLimits.js';
 import { lookupModelCatalog } from '../models/model-catalog.js';
-import { parseModelReasoningCapabilities } from './reasoning-effort.js';
+import {
+  parseModelReasoningCapabilities,
+  reasoningModelName,
+} from './reasoning-effort.js';
 
 const FULL_MULTIMODAL: InputModalities = {
   image: true,
@@ -204,10 +207,32 @@ export function isTieredEffortQwenPrefix(model: string | undefined): boolean {
   if (!model) {
     return false;
   }
-  const normalized = model.toLowerCase();
+  const normalized = reasoningModelName(model).toLowerCase();
   return (
     normalized.startsWith('qwen-latest-series-invite-') ||
     normalized.startsWith('qwen4')
+  );
+}
+
+// Keep toggle-only models and unverified 3.8 aliases exact. A provider
+// starting with "qwen" must not select a protocol for an unrelated model.
+export function qwenReasoningModelId(model: string): string {
+  if (!model.includes('/')) return model;
+  const name = reasoningModelName(model);
+  return name === 'qwen3.8-max' ||
+    name === 'qwen3.8-flash' ||
+    isTieredEffortQwenPrefix(name)
+    ? name
+    : '';
+}
+
+export function isQwenReasoningModel(model: string): boolean {
+  // Keep the existing family gate for e.g. qwen/qwen3.7-plus without
+  // granting a toggle-only manifest entry to an unverified route.
+  return isQwenFamilyWireModel(
+    isQwenFamilyWireModel(model)
+      ? reasoningModelName(model)
+      : qwenReasoningModelId(model),
   );
 }
 
@@ -222,7 +247,7 @@ export function isQwen4NativeEffortModel(model: string | undefined): boolean {
   if (!model) {
     return false;
   }
-  const normalized = model.toLowerCase();
+  const normalized = reasoningModelName(model).toLowerCase();
   return (
     normalized.startsWith('qwen4-max') || normalized.startsWith('qwen4-35b')
   );
@@ -243,15 +268,15 @@ export function isTieredEffortWireModel(
   const reasoning = parseModelReasoningCapabilities(configuredReasoning);
   if (reasoning) {
     return (
-      isQwenFamilyWireModel(model) &&
+      isQwenReasoningModel(model) &&
       !reasoning.toggleOnly &&
       reasoning.disableField === 'reasoning_effort'
     );
   }
-  const normalized = model.toLowerCase();
+  const normalized = qwenReasoningModelId(model).toLowerCase();
   return (
     normalized.startsWith('qwen3.8-max') ||
     normalized.startsWith('qwen3.8-flash') ||
-    isTieredEffortQwenPrefix(model)
+    isTieredEffortQwenPrefix(normalized)
   );
 }

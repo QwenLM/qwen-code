@@ -566,3 +566,135 @@ The same fork limit applies to the two web-shell lanes: a fork run cannot read
 `MAINTAINER_ECS_RUNNER_DISABLED`, so its escape is editing that lane's `runs-on`
 selector on `main` and triggering a fresh event. The switch does reach their
 same-repository runs.
+
+## Host-side zero-key OpenAI pool proxy
+
+External fork PR reviews run automatically on untrusted pull requests. To give
+those runs multi-upstream pool routing and shared 429 failover without placing
+real upstream model API keys inside untrusted containers, run
+`.github/scripts/ci/review-openai-proxy.cjs` as a hardened host-side systemd
+service listening only on the Docker bridge IP (`172.17.0.1:17892`):
+
+- **Zero real upstream keys in containers**: when the repository sets both the
+  `HZ15_OPENAI_PROXY_TOKEN` secret and the `QWEN_FORK_OPENAI_PROXY_URL`
+  variable (for example `http://172.17.0.1:17892`), `qwen-code-pr-review.yml`
+  withholds `REVIEW_OPENAI_API_KEY`, `REVIEW_OPENAI_API_KEY_CANARY`, and
+  `QWEN_OPENAI_POOL_JSON` from untrusted fork jobs. The container's root-owned
+  loopback proxy authenticates to the host-side proxy with the bridge-scoped
+  token and forwards `x-qwen-pool-seed: <PR_NUMBER>`.
+- **Isolation boundaries**: the host-side proxy runs under `DynamicUser=true`
+  with `LoadCredential=` reading root-only `0600` credential files, accepts
+  connections only from `br+` bridges (all non-`br+` traffic is rejected by
+  `iptables`), caps per-container concurrent connections at 32 (`xt_connlimit`),
+  enforces a `10s` header timeout (with a `5s` sweep interval, closing stalled
+  partial-header connections within ~`15s`) and a `5s` keep-alive timeout
+  against Slowloris stalls, rejects unauthenticated requests (including
+  non-review fork jobs on the same host) with `401` before reading the request
+  body, and allows only `/chat/completions` and `/responses` (`403` otherwise).
+
+### Install the host-side pool service
+
+On the execution host (requires Node.js `>=22` and `systemd >=250`):
+
+```sh
+sudo install -d -m 0755 /usr/local/lib/qwen-hz15-openai-pool
+sudo install -d -m 0700 /etc/qwen-hz15-openai-pool
+sudo install -m 0755 .github/scripts/ci/review-openai-proxy.cjs \
+  /usr/local/lib/qwen-hz15-openai-pool/review-openai-proxy.cjs
+
+# Place the upstream pool JSON array (same schema as QWEN_OPENAI_POOL_JSON)
+# at /etc/qwen-hz15-openai-pool/pool.json with mode 0600, and generate a
+# bridge-only bearer token:
+sudo sh -c 'umask 077 && openssl rand -hex 32 > /etc/qwen-hz15-openai-pool/token'
+```
+
+Write `/etc/qwen-hz15-openai-pool/env` (`0644`):
+
+```ini
+OPENAI_PROXY_BIND_HOST=172.17.0.1
+OPENAI_PROXY_PORT=17892
+UPSTREAM_POOL_RUNNER_ENV=self-hosted
+UPSTREAM_POOL_WEIGHTS=pai-eas-1=35,pai-eas-2=35,bailian-1=15,bailian-2=15
+OPENAI_PROXY_PER_REQUEST_SEED=1
+OPENAI_PROXY_TIMEOUT_MS=240000
+OPENAI_PROXY_COOLDOWN_MS=60000
+```
+
+Install `/etc/systemd/system/qwen-hz15-openai-pool.service` (`0644`). If the
+host runs an optional persistent network-isolation unit (such as a local
+`qwen-ephemeral-network-guard.service` that inserts the catch-all
+`INPUT -i br+ -j REJECT` rule), keep `Wants=`/`After=` ordered after it so the
+bridge `ACCEPT` rule stays above the catch-all `REJECT`; on a fresh host without
+that unit, the unit below starts cleanly with only `docker.service`:
+
+```ini
+[Unit]
+Description=Zero-key multi-upstream OpenAI pool proxy for Qwen ephemeral runners
+Requires=docker.service
+Wants=qwen-ephemeral-network-guard.service
+After=docker.service qwen-ephemeral-network-guard.service
+PartOf=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/qwen-hz15-openai-pool/env
+LoadCredential=pool:/etc/qwen-hz15-openai-pool/pool.json
+LoadCredential=token:/etc/qwen-hz15-openai-pool/token
+Environment=UPSTREAM_POOL_FILE=%d/pool
+Environment=PROXY_TOKEN_FILE=%d/token
+ExecStartPre=/usr/local/bin/node --check /usr/local/lib/qwen-hz15-openai-pool/review-openai-proxy.cjs
+ExecStartPre=+/bin/sh -ec 'iptables -w -C INPUT ! -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j REJECT || iptables -w -I INPUT 1 ! -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j REJECT'
+ExecStartPre=+/bin/sh -ec 'iptables -w -C INPUT -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j ACCEPT || iptables -w -I INPUT 1 -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j ACCEPT'
+ExecStartPre=+/bin/sh -ec 'iptables -w -C INPUT -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m connlimit --connlimit-above 32 --connlimit-mask 32 -m comment --comment qwen-hz15-openai-pool -j REJECT --reject-with tcp-reset || iptables -w -I INPUT 1 -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m connlimit --connlimit-above 32 --connlimit-mask 32 -m comment --comment qwen-hz15-openai-pool -j REJECT --reject-with tcp-reset'
+ExecStart=/usr/local/bin/node /usr/local/lib/qwen-hz15-openai-pool/review-openai-proxy.cjs
+ExecStopPost=-+/usr/sbin/iptables -w -D INPUT -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m connlimit --connlimit-above 32 --connlimit-mask 32 -m comment --comment qwen-hz15-openai-pool -j REJECT --reject-with tcp-reset
+ExecStopPost=-+/usr/sbin/iptables -w -D INPUT -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j ACCEPT
+ExecStopPost=-+/usr/sbin/iptables -w -D INPUT ! -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j REJECT
+DynamicUser=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=2G
+CPUQuota=200%
+TasksMax=256
+LimitNOFILE=4096
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable and verify:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now qwen-hz15-openai-pool.service
+sudo journalctl -u qwen-hz15-openai-pool.service -n 20 --no-pager
+```
+
+### Wire GitHub settings, rotate keys, and roll back
+
+1. **Sync the bridge token** (never echo the token to terminal logs) and set the
+   repository variable:
+   ```sh
+   ssh root@<exec-host> 'tr -d "\r\n" < /etc/qwen-hz15-openai-pool/token' \
+     | gh secret set HZ15_OPENAI_PROXY_TOKEN --repo QwenLM/qwen-code
+   gh variable set QWEN_FORK_OPENAI_PROXY_URL --repo QwenLM/qwen-code \
+     --body 'http://172.17.0.1:17892'
+   ```
+2. **Verify from a disposable `br+` container** before routing traffic: confirm
+   non-`br+` access to `172.17.0.1:17892` is rejected, unauthenticated requests
+   return `401`, `/v1/models` returns `403`, and an authenticated
+   `/v1/chat/completions` probe returns `200`.
+3. **Rotate upstream pool keys**: update `/etc/qwen-hz15-openai-pool/pool.json`
+   (`0600`) and run `sudo systemctl restart qwen-hz15-openai-pool.service`
+   (update `QWEN_OPENAI_POOL_JSON` separately if trusted lanes share the same
+   pool).
+4. **Rotate the bridge token**: overwrite `/etc/qwen-hz15-openai-pool/token`,
+   re-run the `gh secret set HZ15_OPENAI_PROXY_TOKEN` pipe above, and restart
+   `qwen-hz15-openai-pool.service`.
+5. **Emergency rollback**: clear or delete `QWEN_FORK_OPENAI_PROXY_URL` to
+   immediately fall back to the single-endpoint fork proxy without editing
+   workflows.

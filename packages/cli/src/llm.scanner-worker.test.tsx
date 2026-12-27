@@ -80,7 +80,7 @@ vi.mock('./config/parse-arguments.js', () => ({
   parseArguments: vi.fn(),
 }));
 
-vi.mock('./config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: vi.fn(),
   isDebugMode: vi.fn(() => false),
   buildDisabledSkillNamesProvider: vi.fn(() => () => new Set<string>()),

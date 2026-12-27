@@ -10,7 +10,10 @@ import {
   truncateHeadForPtlRetry,
 } from '../compression-v2/ptl-retry.js';
 import { createUserMessage } from '../protocol/transcript/conversions.js';
-import type { ModelAbandonedToolCall } from '../provider/event/modelCompleteEvent.js';
+import type {
+  ModelMessage,
+  ModelAbandonedToolCall,
+} from '../provider/event/modelCompleteEvent.js';
 import type {
   AssistantMessage,
   Message,
@@ -19,10 +22,11 @@ import { MALFORMED_TOOL_USE_RETRY_PROMPT } from './malformed-tool-use.js';
 
 import {
   createContinuationState,
+  getPendingTurnMessages,
   type QueryRuntimeState,
 } from './query-runtime-state.js';
 
-export const MAX_OUTPUT_TOKENS_RECOVERY_LIMIT = 2;
+export const MAX_ESCALATED_OUTPUT_TOKENS = 128_000;
 
 export function buildMalformedToolUseRecoveryState(options: {
   state: QueryRuntimeState;
@@ -62,20 +66,61 @@ export function shouldRecoverFromMaxOutputTokens(stopReason: string | null) {
   return stopReason === 'max_tokens';
 }
 
+export type OutputLimitScene = 'tool_cut' | 'thinking_only' | 'other';
+
+export function getOutputLimitScene(
+  message: ModelMessage | undefined,
+): OutputLimitScene {
+  if (message?.abandonedToolCalls?.length) return 'tool_cut';
+  const blocks = message?.blocks ?? [];
+  return blocks.some(
+    (block) => block.type === 'thinking' || block.type === 'redacted_thinking',
+  ) &&
+    !blocks.some(
+      (block) =>
+        block.type === 'tool_use' ||
+        (block.type === 'text' && block.text.trim()),
+    )
+    ? 'thinking_only'
+    : 'other';
+}
+
+export function outputLimitRecoverySkipReason(
+  businessLimit: number | undefined,
+  alreadyAttempted: boolean,
+  currentLimit: number | undefined,
+):
+  | 'business_limit'
+  | 'already_attempted'
+  | 'at_cap'
+  | 'unknown_limit'
+  | undefined {
+  if (businessLimit !== undefined) return 'business_limit';
+  if (alreadyAttempted) return 'already_attempted';
+  if (currentLimit === undefined) return 'unknown_limit';
+  if (currentLimit >= MAX_ESCALATED_OUTPUT_TOKENS) return 'at_cap';
+  return undefined;
+}
+
 export function buildMaxOutputTokensRecoveryState(options: {
   state: QueryRuntimeState;
   promptId: string;
   permissionMode?: string;
   abandonedToolCalls?: readonly ModelAbandonedToolCall[];
-}): QueryRuntimeState | null {
-  const { state, promptId, permissionMode, abandonedToolCalls } = options;
-  if (state.maxOutputTokensRecoveryCount >= MAX_OUTPUT_TOKENS_RECOVERY_LIMIT) {
-    return null;
-  }
+  escalation: NonNullable<QueryRuntimeState['outputTokenEscalation']>;
+}): QueryRuntimeState {
+  const { state, promptId, permissionMode, abandonedToolCalls, escalation } =
+    options;
 
-  const basePrompt = `Output token limit hit. Resume directly — no apology or recap.
+  const basePrompt =
+    escalation.scene === 'thinking_only'
+      ? `Output token limit hit before any answer or complete tool call.
+Restart from the visible conversation and verified tool results.
+Keep reasoning brief and produce an answer or a complete tool call promptly.
+Do not attempt to resume the discarded thinking block.`
+      : `Output token limit hit. Resume directly — no apology or recap.
 Continue from the last verifiable point in the visible conversation and tool results.
-Break the remaining work into smaller pieces.`;
+Break the remaining work into smaller pieces and continue until the original task is complete. Do not stop after completing only one piece.`;
   const abandonedLines = abandonedToolCalls
     ?.filter((call) => call.id || call.name)
     .map((call) => {
@@ -88,7 +133,7 @@ Break the remaining work into smaller pieces.`;
 
 The following tool calls were cut off by the output limit and were not executed:
 ${abandonedLines.join('\n')}
-Reissue them in smaller pieces if still needed.`
+Reissue them in smaller pieces if still needed. Do not repeat tool calls that already completed.`
       : basePrompt;
 
   const recoveryMessage = createUserMessage(prompt, {
@@ -103,56 +148,23 @@ Reissue them in smaller pieces if still needed.`
     {
       messages: [...state.messages, recoveryMessage],
       pendingUserMessageUuid: recoveryMessage.uuid,
-      maxOutputTokensRecoveryCount: state.maxOutputTokensRecoveryCount + 1,
       maxOutputTokensOverride: undefined,
-    },
-    {
-      reason: 'max_output_tokens_recovery',
-      attempt: state.maxOutputTokensRecoveryCount + 1,
-    },
-  );
-}
-
-export function getEscalatedMaxOutputTokens(options: {
-  currentOverride?: number;
-  requestedMaxOutputTokens?: number;
-  modelMaxOutputTokens?: number;
-}): number | null {
-  const { currentOverride, requestedMaxOutputTokens, modelMaxOutputTokens } =
-    options;
-
-  if (requestedMaxOutputTokens !== undefined) {
-    return null;
-  }
-
-  const current = currentOverride;
-  if (!modelMaxOutputTokens || modelMaxOutputTokens <= 0) {
-    return null;
-  }
-  if (current === undefined) {
-    return null;
-  }
-  if (modelMaxOutputTokens <= current) {
-    return null;
-  }
-  return modelMaxOutputTokens;
-}
-
-export function buildMaxOutputTokensEscalationState(options: {
-  state: QueryRuntimeState;
-  nextMaxOutputTokens: number;
-}): QueryRuntimeState {
-  return createContinuationState(
-    options.state,
-    {
-      messages: options.state.messages,
-      maxOutputTokensOverride: options.nextMaxOutputTokens,
+      outputTokenEscalation: escalation,
     },
     {
       reason: 'max_output_tokens_escalate',
-      nextMaxOutputTokens: options.nextMaxOutputTokens,
+      nextMaxOutputTokens: escalation.limit,
     },
   );
+}
+
+export function getEscalatedMaxOutputTokens(
+  current: number | undefined,
+): number | null {
+  if (current === undefined || current >= MAX_ESCALATED_OUTPUT_TOKENS) {
+    return null;
+  }
+  return Math.min(current * 2, MAX_ESCALATED_OUTPUT_TOKENS);
 }
 
 export function buildPromptTooLongRecoveryState(options: {
@@ -169,12 +181,10 @@ export function buildPromptTooLongRecoveryState(options: {
     return null;
   }
 
-  const nextPendingUserMessage = truncated.at(-1);
-  const pendingUserMessageUuid =
-    nextPendingUserMessage?.type === 'user' &&
-    nextPendingUserMessage.uuid === state.pendingUserMessageUuid
-      ? nextPendingUserMessage.uuid
-      : undefined;
+  const pendingUserMessageUuid = getPendingTurnMessages({
+    ...state,
+    messages: truncated,
+  })?.[0].uuid;
 
   const nextAttempt = currentCount + 1;
 
@@ -185,6 +195,7 @@ export function buildPromptTooLongRecoveryState(options: {
       pendingUserMessageUuid,
       preProjectedMessages: undefined,
       preProjectedMessageCount: undefined,
+      preProjectedProjectInstructionRemainingBytes: undefined,
       compressionState: {
         ...(state.compressionState ?? { promptTooLongRetryCount: 0 }),
         promptTooLongRetryCount: nextAttempt,
@@ -229,6 +240,7 @@ export function buildReactiveCompactRecoveryState(options: {
       // the freshly compacted history.
       preProjectedMessages: undefined,
       preProjectedMessageCount: undefined,
+      preProjectedProjectInstructionRemainingBytes: undefined,
     },
     { reason: 'reactive_compact_retry' },
   );

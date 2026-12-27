@@ -60,6 +60,7 @@ describe('workspace-prs-s1-messages', () => {
       ['zh-TW', messagesReal.WORKSPACE_PRS_S1_MESSAGES_ZH_TW],
       ['ru', messagesReal.WORKSPACE_PRS_S1_MESSAGES_RU],
       ['ar', messagesReal.WORKSPACE_PRS_S1_MESSAGES_AR],
+      ['ja', messagesReal.WORKSPACE_PRS_S1_MESSAGES_JA],
     ] as const;
 
     for (const [locale, catalog] of catalogs) {
@@ -116,6 +117,13 @@ describe('workspace-prs-s1-messages', () => {
         retry: 'إعادة المحاولة',
         updatedAt: 'تم التحديث 2m ago',
         refreshFailed: 'فشل تحديث طلبات السحب',
+      },
+      ja: {
+        refresh: '更新',
+        refreshing: '更新中…',
+        retry: '再試行',
+        updatedAt: '更新: 2m ago',
+        refreshFailed: 'プルリクエストを更新できませんでした',
       },
     } as const;
 

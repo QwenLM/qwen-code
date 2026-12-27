@@ -8,6 +8,7 @@
 import { renderWithProviders } from '../../test-utils/render.js';
 import { createMockSettings } from '../../test-utils/settings.js';
 import {
+  CompressionStatus,
   makeFakeConfig,
   CoreToolCallStatus,
   Kind,
@@ -31,6 +32,7 @@ import {
 import { useAlternateBuffer } from '../hooks/useAlternateBuffer.js';
 import {
   MAIN_SCREEN_HISTORY_WINDOW_STEP,
+  MAX_DETAILED_TRANSCRIPT_INITIAL_ITEMS,
   MAX_MAIN_SCREEN_HISTORY_ITEMS,
   MAX_MAIN_SCREEN_RAW_HISTORY_ITEMS,
   SHELL_COMMAND_NAME,
@@ -676,32 +678,35 @@ describe('MainContent', () => {
     unmount();
   });
 
-  it('renders all retained history in the detailed transcript and replaces the terminal on each switch', async () => {
+  it('caps main-screen detailed transcript to 30 items by default, expands to the 200-item safety cap on Ctrl+E, and avoids remounting AppHeader', async () => {
     const hiddenCount = MAIN_SCREEN_HISTORY_WINDOW_STEP + 3;
-    const history = Array.from(
-      { length: MAX_MAIN_SCREEN_HISTORY_ITEMS + hiddenCount },
-      (_, index) => ({
-        id: index + 1,
-        type: 'user' as const,
-        text: `screen-history-${index}`,
-      }),
-    );
+    const totalHistory = MAX_MAIN_SCREEN_HISTORY_ITEMS + hiddenCount;
+    const history = Array.from({ length: totalHistory }, (_, index) => ({
+      id: index + 1,
+      type: 'user' as const,
+      text: `screen-history-${index}`,
+    }));
     let setConversationScreen!: Dispatch<
       SetStateAction<UIState['conversationScreen']>
     >;
+    let setShowAllInTranscript!: Dispatch<SetStateAction<boolean>>;
 
     const ConversationScreenHarness = () => {
       const outerState = useUIState();
       const [conversationScreen, setConversationScreenState] = useState<
         UIState['conversationScreen']
       >('prompt');
+      const [showAllInTranscript, setShowAllInTranscriptState] =
+        useState(false);
       setConversationScreen = setConversationScreenState;
+      setShowAllInTranscript = setShowAllInTranscriptState;
 
       return (
         <UIStateContext.Provider
           value={{
             ...outerState,
             conversationScreen,
+            showAllInTranscript,
             constrainHeight:
               conversationScreen === 'transcript'
                 ? false
@@ -713,6 +718,7 @@ describe('MainContent', () => {
       );
     };
 
+    appHeaderMountCounter.mounts = 0;
     const { lastFrame, unmount } = await renderWithProviders(
       <ConversationScreenHarness />,
       {
@@ -724,28 +730,305 @@ describe('MainContent', () => {
       },
     );
 
+    const lastIdx = totalHistory - 1;
+    const firstDefaultTranscriptIdx =
+      totalHistory - MAX_DETAILED_TRANSCRIPT_INITIAL_ITEMS;
+
     await waitFor(() =>
-      expect(lastFrame()).toContain(
-        `screen-history-${MAX_MAIN_SCREEN_HISTORY_ITEMS + hiddenCount - 1}`,
-      ),
+      expect(lastFrame()).toContain(`screen-history-${lastIdx}`),
     );
     expect(lastFrame()).not.toContain('screen-history-0');
+    expect(appHeaderMountCounter.mounts).toBe(1);
     expect(mockInkApp.requestTranscriptReplacement).not.toHaveBeenCalled();
 
+    // Enter detailed transcript (`ctrl+o`): capped to recent 30 items, AppHeader stays mounted.
     act(() => setConversationScreen('transcript'));
 
     await waitFor(() =>
       expect(mockInkApp.requestTranscriptReplacement).toHaveBeenCalledTimes(1),
     );
-    await waitFor(() => expect(lastFrame()).toContain('screen-history-0'));
+    await waitFor(() =>
+      expect(lastFrame()).toContain(
+        `Showing latest ${MAX_DETAILED_TRANSCRIPT_INITIAL_ITEMS} of ${MAX_MAIN_SCREEN_HISTORY_ITEMS} items · Ctrl+E to show all`,
+      ),
+    );
+    expect(lastFrame()).toContain(
+      `screen-history-${firstDefaultTranscriptIdx}`,
+    );
+    expect(lastFrame()).not.toContain(
+      `screen-history-${firstDefaultTranscriptIdx - 1}`,
+    );
+    expect(appHeaderMountCounter.mounts).toBe(1);
 
-    act(() => setConversationScreen('prompt'));
+    // Toggle show-all (`ctrl+e`): expands up to the 200-item main-screen safety cap
+    // and removes the top truncation banner so no misleading hint sits above item #1.
+    act(() => setShowAllInTranscript(true));
 
     await waitFor(() =>
       expect(mockInkApp.requestTranscriptReplacement).toHaveBeenCalledTimes(2),
     );
     await waitFor(() =>
-      expect(lastFrame()).not.toContain('screen-history-0'),
+      expect(lastFrame()).toContain(`screen-history-${hiddenCount}`),
+    );
+    expect(lastFrame()).not.toContain('Showing latest');
+    expect(lastFrame()).not.toContain('previous messages');
+    expect(lastFrame()).not.toContain('screen-history-0');
+    expect(appHeaderMountCounter.mounts).toBe(1);
+
+    // Exit transcript (`ctrl+o`): returns to prompt cleanly without remounting AppHeader.
+    act(() => {
+      setShowAllInTranscript(false);
+      setConversationScreen('prompt');
+    });
+
+    await waitFor(() =>
+      expect(mockInkApp.requestTranscriptReplacement).toHaveBeenCalledTimes(3),
+    );
+    expect(appHeaderMountCounter.mounts).toBe(1);
+    unmount();
+  });
+
+  it('shows item-based truncation banner when collapsed and omits any top banner above the first message when expanded', async () => {
+    const history: UIState['history'] = [
+      { id: 1, type: 'user', text: 'first-user-prompt' },
+      ...Array.from({ length: 36 }, (_, index) => ({
+        id: index + 2,
+        type: 'gemini' as const,
+        text: `assistant-step-${index + 1}`,
+      })),
+    ];
+
+    let setShowAllInTranscript!: Dispatch<SetStateAction<boolean>>;
+    const TranscriptBannerHarness = () => {
+      const outerState = useUIState();
+      const [showAllInTranscript, setShowAllInTranscriptState] =
+        useState(false);
+      setShowAllInTranscript = setShowAllInTranscriptState;
+
+      return (
+        <UIStateContext.Provider
+          value={{
+            ...outerState,
+            conversationScreen: 'transcript',
+            showAllInTranscript,
+            constrainHeight: false,
+          }}
+        >
+          <MainContent />
+        </UIStateContext.Provider>
+      );
+    };
+
+    const { lastFrame, unmount } = await renderWithProviders(
+      <TranscriptBannerHarness />,
+      {
+        uiState: {
+          ...defaultMockUiState,
+          history,
+        } as Partial<UIState>,
+      },
+    );
+
+    await waitFor(() =>
+      expect(lastFrame()).toContain(
+        `Showing latest ${MAX_DETAILED_TRANSCRIPT_INITIAL_ITEMS} of ${history.length} items · Ctrl+E to show all`,
+      ),
+    );
+    expect(lastFrame()).not.toContain('first-user-prompt');
+
+    act(() => setShowAllInTranscript(true));
+
+    await waitFor(() => expect(lastFrame()).toContain('first-user-prompt'));
+    expect(lastFrame()).not.toContain('Showing latest');
+    expect(lastFrame()).not.toContain('previous messages');
+    unmount();
+  });
+
+  it('expands only the latest thinking block in default detailed transcript and expands all on showAllInTranscript', async () => {
+    mockUseSettings.mockReturnValue(
+      mockSettingsWithUi({ inlineThinkingMode: 'full' }),
+    );
+    const makeLines = (prefix: string) =>
+      Array.from({ length: 12 }, (_, i) => `${prefix}-line-${i + 1}`).join(
+        '\n',
+      );
+    const history: UIState['history'] = [
+      { id: 1, type: 'user', text: 'first prompt' },
+      {
+        id: 2,
+        type: 'thinking',
+        thought: {
+          subject: 'older-thought-header',
+          description: makeLines('older-thought'),
+        },
+      },
+      { id: 3, type: 'gemini', text: 'first reply' },
+      {
+        id: 4,
+        type: 'thinking',
+        thought: {
+          subject: 'latest-thought-header',
+          description: makeLines('latest-thought'),
+        },
+      },
+      { id: 5, type: 'gemini', text: 'second reply' },
+    ];
+
+    let setShowAllInTranscript!: Dispatch<SetStateAction<boolean>>;
+    const ThinkingTranscriptHarness = () => {
+      const outerState = useUIState();
+      const [showAllInTranscript, setShowAllInTranscriptState] =
+        useState(false);
+      setShowAllInTranscript = setShowAllInTranscriptState;
+
+      return (
+        <UIStateContext.Provider
+          value={{
+            ...outerState,
+            conversationScreen: 'transcript',
+            showAllInTranscript,
+            constrainHeight: false,
+          }}
+        >
+          <MainContent />
+        </UIStateContext.Provider>
+      );
+    };
+
+    const { lastFrame, unmount } = await renderWithProviders(
+      <ThinkingTranscriptHarness />,
+      {
+        uiState: {
+          ...defaultMockUiState,
+          history,
+        } as Partial<UIState>,
+      },
+    );
+
+    // Default detailed transcript: latest thinking expanded, older thinking folded with Ctrl+E hint.
+    await waitFor(() => expect(lastFrame()).toContain('latest-thought-line-6'));
+    expect(lastFrame()).toContain('older-thought-header');
+    expect(lastFrame()).toContain('(Ctrl+E)');
+    expect(lastFrame()).not.toContain('older-thought-line-6');
+
+    // Pressing Ctrl+E (`showAllInTranscript = true`) expands older thinking blocks too.
+    act(() => setShowAllInTranscript(true));
+    await waitFor(() => expect(lastFrame()).toContain('older-thought-line-6'));
+    expect(lastFrame()).toContain('latest-thought-line-6');
+    unmount();
+  });
+
+  it('does not trigger a transcript replacement when toggling showAllInTranscript on a short session with nothing hidden or folded', async () => {
+    let setShowAllInTranscript!: Dispatch<SetStateAction<boolean>>;
+    const ShortTranscriptHarness = () => {
+      const outerState = useUIState();
+      const [showAllInTranscript, setShowAllInTranscriptState] =
+        useState(false);
+      setShowAllInTranscript = setShowAllInTranscriptState;
+
+      return (
+        <UIStateContext.Provider
+          value={{
+            ...outerState,
+            conversationScreen: 'transcript',
+            showAllInTranscript,
+            constrainHeight: false,
+          }}
+        >
+          <MainContent />
+        </UIStateContext.Provider>
+      );
+    };
+
+    const { unmount } = await renderWithProviders(<ShortTranscriptHarness />, {
+      uiState: {
+        ...defaultMockUiState,
+        history: [
+          { id: 1, type: 'user', text: 'short question' },
+          { id: 2, type: 'gemini', text: 'short answer' },
+        ],
+      } as Partial<UIState>,
+    });
+
+    expect(mockInkApp.requestTranscriptReplacement).not.toHaveBeenCalled();
+
+    act(() => setShowAllInTranscript(true));
+    act(() => setShowAllInTranscript(false));
+
+    expect(mockInkApp.requestTranscriptReplacement).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('starts main-screen prompt rendering from the latest successful compression boundary and shows a hint', async () => {
+    const history: UIState['history'] = [
+      { id: 1, type: 'user', text: 'before-compact-msg' },
+      { id: 2, type: 'gemini', text: 'before-compact-reply' },
+      {
+        id: 3,
+        type: 'compression',
+        compression: {
+          isPending: false,
+          originalTokenCount: 50000,
+          newTokenCount: 5000,
+          compressionStatus: null,
+        },
+      },
+      { id: 4, type: 'user', text: 'after-compact-msg' },
+    ];
+
+    const { lastFrame, unmount } = await renderWithProviders(<MainContent />, {
+      uiState: {
+        ...defaultMockUiState,
+        history,
+      } as Partial<UIState>,
+    });
+
+    await waitFor(() => expect(lastFrame()).toContain('after-compact-msg'));
+    expect(lastFrame()).not.toContain('before-compact-msg');
+    expect(lastFrame()).toContain(
+      'Earlier messages before compaction hidden (2)',
+    );
+    unmount();
+  });
+
+  it('does not hide prior messages when a compression item is NOOP or failed', async () => {
+    const history: UIState['history'] = [
+      { id: 1, type: 'user', text: 'earlier-visible-msg' },
+      {
+        id: 2,
+        type: 'compression',
+        compression: {
+          isPending: false,
+          originalTokenCount: 0,
+          newTokenCount: 0,
+          compressionStatus: CompressionStatus.NOOP,
+        },
+      },
+      {
+        id: 3,
+        type: 'compression',
+        compression: {
+          isPending: false,
+          originalTokenCount: 10000,
+          newTokenCount: 12000,
+          compressionStatus:
+            CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
+        },
+      },
+      { id: 4, type: 'user', text: 'later-msg' },
+    ];
+
+    const { lastFrame, unmount } = await renderWithProviders(<MainContent />, {
+      uiState: {
+        ...defaultMockUiState,
+        history,
+      } as Partial<UIState>,
+    });
+
+    await waitFor(() => expect(lastFrame()).toContain('later-msg'));
+    expect(lastFrame()).toContain('earlier-visible-msg');
+    expect(lastFrame()).not.toContain(
+      'Earlier messages before compaction hidden',
     );
     unmount();
   });

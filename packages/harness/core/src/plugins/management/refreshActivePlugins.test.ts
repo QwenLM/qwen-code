@@ -12,6 +12,24 @@ import { refreshActivePlugins } from './refreshActivePlugins.js';
 vi.mock('../refresh.js', () => ({ clearAllPluginCaches: vi.fn() }));
 
 describe('refreshActivePlugins', () => {
+  it.each(['added', 'removed'])(
+    'refreshes memory when rule plugins are %s',
+    async (change) => {
+      const rulePlugin = { name: 'rules', rulesPath: '/plugins/rules' };
+      const refresh = vi.fn(async () => {});
+      const config = {
+        ...configWithReload(async () => ({
+          enabled: change === 'added' ? [rulePlugin] : [],
+          errors: [],
+        })),
+        getEnabledPlugins: () => (change === 'removed' ? [rulePlugin] : []),
+        getMemoryContextManager: () => ({ refresh }),
+      } as unknown as Config;
+      await refreshActivePlugins({ config, reason: 'reload-command' });
+      expect(refresh).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([true, false])(
     'reloads agent resources from refreshed plugins (registry present: %s)',
     async (hasRegistry) => {
@@ -71,8 +89,15 @@ function pluginConfig(
   mcp: { startPlugins: ReturnType<typeof vi.fn>; stopPlugin: ReturnType<typeof vi.fn> },
 ): Config {
   return {
-    getEnabledPlugins: () => oldPlugins,
-    reloadPlugins: async () => ({ enabled: reloadedPlugins, errors: [] }),
+    getEnabledPlugins: () =>
+      oldPlugins.map((p) => ({ ...p, manifest: { name: p.name } })),
+    reloadPlugins: async () => ({
+      enabled: reloadedPlugins.map((p) => ({
+        ...p,
+        manifest: { name: p.name },
+      })),
+      errors: [],
+    }),
     getSessionMcpManager: () => mcp,
     getHookSystem: () => undefined,
     getAgentRegistry: () => undefined,
@@ -102,6 +127,27 @@ describe('refreshActivePlugins MCP 刷新', () => {
     expect(startPlugins).toHaveBeenCalledWith([
       expect.objectContaining({ name: 'slow' }),
     ]);
+  });
+
+  it('moves only overlapping MCP names back to the user plugin on a targeted project refresh', async () => {
+    const personal = { command: 'personal' };
+    const user = { name: 'demo', source: 'user', path: '/user', mcpServers: { personal } };
+    const project = { name: 'demo', source: 'project', path: '/project', mcpServers: { echo: { command: 'project' } } };
+    const restored = { ...user, mcpServers: { personal, echo: { command: 'user' } } };
+    const startPlugins = vi.fn(async () => {});
+    const stopPlugin = vi.fn(async () => {});
+    const config = pluginConfig([project], [restored], { startPlugins, stopPlugin });
+    config.getEnabledMcpPlugins = vi.fn()
+      .mockReturnValueOnce([project, user].map((p) => ({ ...p, manifest: { name: p.name } })))
+      .mockReturnValueOnce([{ ...restored, manifest: { name: restored.name } }]);
+
+    await refreshActivePlugins({ config, reason: 'sync-install', pluginIds: ['demo@project'] });
+
+    expect(stopPlugin).toHaveBeenCalledTimes(2);
+    expect(startPlugins).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ id: 'demo@user', mcpServers: restored.mcpServers }),
+    ]);
+    expect(stopPlugin.mock.invocationCallOrder[1]).toBeLessThan(startPlugins.mock.invocationCallOrder[0]!);
   });
 
   it('does not restart a plugin whose MCP config is unchanged but reordered', async () => {

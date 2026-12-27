@@ -98,9 +98,11 @@ ALTER TABLE ma_tool_execution
 
 - **`TurnExecutionStore`**:
   - `mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings)` — compare-and-set merge without a transaction, updating only `ma_turn.phase_timings_json`: a Turn's first write is one conditional UPDATE, and a write that lost a race re-reads the column and retries (at most three attempts, best effort).
-- **`SessionQueryStore`** (returns `TurnPhaseDiagnostics(String turnId, String promptId, TurnPhaseTimings phaseTimings, String traceId)`):
+- **`SessionQueryStore`** (returns `TurnPhaseDiagnostics(String turnId, String promptId, TurnPhaseTimings phaseTimings, String traceId)` and `TurnPhaseDiagnosticsPage(List<TurnPhaseDiagnostics> items, boolean hasMore)`):
   - `findTurnPhaseDiagnostics(String tenantId, String sessionId, String turnId)`
   - `listTurnPhaseDiagnostics(String tenantId, String sessionId)`
+  - `listTurnPhaseDiagnosticsPage(String tenantId, String sessionId, String afterTurnId, int limit)` — SQL keyset pagination using `uk_ma_turn_business_key` (anchor check) and `idx_ma_turn_session_created` (`LIMIT limit + 1`).
+  - `findTurnPhaseDiagnosticsByTurnIds(String tenantId, String sessionId, Collection<String> turnIds)` — SQL `turn_id IN (...)` batched lookup ordered by `gmt_create ASC, turn_id ASC`.
   - `findTurnPhaseDiagnosticsByPromptIds(String tenantId, String sessionId, Collection<String> promptIds)`
 - **`ToolExecutionRepository`** (returns `ToolExecutionPhaseDiagnostics(String executionCallId, String turnId, String toolCallId, ToolPhaseTimings phaseTimings, String traceId)`):
   - `mergePhaseTimings(String executionCallId, ToolPhaseTimings timings)` — transactional row-locked merge updating only `ma_tool_execution.phase_timings_json`, with best-effort multi-tenant `approvalWaitMs` backfill from settled `ma_session_record` `ACTION` rows.
@@ -118,15 +120,19 @@ ALTER TABLE ma_tool_execution
 
 - **Configuration toggle (`qwen.managed-agent.diagnostics.expose-trace-id`, default `true`):**
   - Declared in `ManagedAgentSettings.Diagnostics`, `ManagedAgentProperties.Diagnostics`, and `application.yml`, synchronized with `packages/managed-agent-server/configuration-descriptions.json` and the generated EN/ZH configuration references.
-  - When `false`, both Turn and Tool diagnostic responses return `traceId: null`. When `true`, only a non-zero 32-char lowercase hex `traceId` validated via `TraceContext.normalizeTraceId` is emitted; `tracestate` and `spanId` are never exposed.
+  - When `false`, Turn and Tool diagnostic responses return `traceId: null`, and component-timing diagnostics (`component-timings` / `session-component-timings/query`) redact `recentTurns[].traceId`, `recentTurns[].traceUrl`, and `slowCalls[].traceId` to `null` while keeping all timing fields. On turn-timings pages whose entries only carry a redacted `traceId`, `availability` reports `not_recorded` so hidden trace presence is not leaked. When `true`, only a non-zero 32-char lowercase hex `traceId` validated via `TraceContext.normalizeTraceId` is emitted; `tracestate` and `spanId` are never exposed.
+- **Persistence toggle (`qwen.managed-agent.diagnostics.phase-timings-persistence-enabled`, default `true`, follow-up #21706):**
+  - Declared alongside `expose-trace-id` in `ManagedAgentSettings.Diagnostics`, `ManagedAgentProperties.Diagnostics`, and `application.yml` (`QWEN_MANAGED_AGENT_DIAGNOSTICS_PHASE_TIMINGS_PERSISTENCE_ENABLED`), synchronized with `configuration-descriptions.json` and the EN/ZH configuration references.
+  - When `false`, the three writers stop at the persistence layer: `AgentTurnPhaseTimings.mergeTurnPhaseTimings` (Turn dispatch and retries), `JdbcToolExecutionPhaseTimings.merge*` (Tool execution), and the approval-wait backfill in `JdbcManagedActionStore`. None of them issues `phase_timings_json` SQL. Callers still collect timings in memory, so OpenTelemetry spans, span attributes, Micrometer metrics, and `traceparent` propagation are unchanged.
+  - Schema validation and diagnostic reads are unchanged. Both V7 columns stay required, timings recorded before the toggle was turned off stay visible, and new Turns and Tools report `phaseTimings: null`, so Web Shell Trajectory shows only P0 Turn phases, executor-measured `executionDurationMs`, and the optional `traceId` for them.
 - **Dual-surface read-only Turn phase timings endpoints (`Cache-Control: private, no-store`, strictly gated by `sessions.requireReadableSession` with uniform 404 for cross-tenant/unauthorized actors):**
-  - Public: `GET /v1/agents/sessions/{sessionId}/turn-timings` (optional `turn_id` single-turn filter, or subject-bound `cursor` + `limit` in `1..100`, default `20`).
-  - WebShell: `POST /api/agent/web-shell/v1/session-turn-timings/query` (`WebShellTurnTimingsQueryRequest`: required `sessionId`, optional `turnIds` up to 100 items, `cursor`, `limit` in `1..100`, unknown fields rejected).
+  - Public: `GET /v1/agents/sessions/{sessionId}/turn-timings` (optional `turn_id` single-turn filter, or subject-bound `cursor` + `limit` in `1..100`, default `20`; `cursor` and `turn_id` are mutually exclusive and combining them returns HTTP 400 `invalid_cursor`).
+  - WebShell: `POST /api/agent/web-shell/v1/session-turn-timings/query` (`WebShellTurnTimingsQueryRequest`: required `sessionId`, optional `turnIds` up to 100 items, `cursor` mutually exclusive with `turnIds` returning HTTP 400 `invalid_cursor`, `limit` in `1..100` — defaults to `20` when paginating without `turnIds`, returns all matching requested `turnIds` up to 100 when `limit` is omitted, and caps at `limit` with `nextCursor` omitted and `hasMore: true` only when matches exceed `limit`; unknown fields rejected).
   - Response `ManagedDiagnosticTurnTimingsPage`: `{ schemaVersion: 1, sessionId, availability: "available" | "partial" | "not_recorded" | "unsupported", items: [{ turnId, promptId, phaseTimings, traceId }], hasMore, nextCursor }`.
 - **Incremental `session-activity/query` (`kind=tools`) enrichment:**
   - `ManagedSessionActivityService` optionally injects `ToolExecutionRepository` and runs tenant-scoped batched lookups by `(tenantId, session.sessionId())` (joining `ma_runtime_binding` on `(binding_id, runtime_generation)` with Java-side tenant re-verification), matching by `executionCallId` first and unambiguously by `functionCallId` (excluding `:process` child rows) second, gracefully degrading to `null` when the repository is not wired. Appends optional `phaseTimings` and toggle-gated `traceId` without modifying existing `measurements.executionDurationMs` or any other legacy fields.
 - **OpenAPI, `SurfaceRegistry`, `capability-parity`, and Web Shell TS Provider/Client:**
-  - Updated `managed-agent-public-api.openapi.json` (bumping `info.version` to `1.150.0`), `SurfaceRegistry` (`SESSION_TURN_TIMINGS`), `SurfaceAdmissionAcceptanceTest`, `ManagedAgentApiContractTest`, `managed-surface.txt`, and `packages/cli/src/serve/capability-parity.ts`, and regenerated `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`.
+  - Updated `managed-agent-public-api.openapi.json` (advancing `info.version`), `SurfaceRegistry` (`SESSION_TURN_TIMINGS`), `SurfaceAdmissionAcceptanceTest`, `ManagedAgentApiContractTest`, `managed-surface.txt`, and `packages/cli/src/serve/capability-parity.ts`, and regenerated `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`.
   - Exported `ManagedTurnPhaseTimings`, `ManagedToolPhaseTimings`, `ManagedDiagnosticTurnTimingItem`, `ManagedDiagnosticTurnTimingsPage`, `ManagedDiagnosticToolActivity`, and `ManagedDiagnosticTurnTimingsQuery` from `managed-agent-provider.ts`, adding optional `listTurnTimings?(sessionId, options?)` on `ManagedDiagnosticsProvider`.
   - Wired `/api/agent/web-shell/v1/session-turn-timings/query` in `java-managed-agent-client.ts` and `java-managed-agent-provider.ts` with `enableTurnTimings?: boolean` capability gating, `requireDiagnosticSnapshot` identity verification, and backwards compatibility with legacy servers lacking the new fields.
 
@@ -163,11 +169,17 @@ ALTER TABLE ma_tool_execution
 
 ### S4 Acceptance Criteria (This Slice)
 
-1. `qwen.managed-agent.diagnostics.expose-trace-id` defaults to `true`, forces `traceId: null` across Turn and Tool diagnostics when `false`, and passes `generate-managed-agent-configuration-reference.mjs --check` with synchronized `configuration-descriptions.json` and EN/ZH reference docs.
+1. `qwen.managed-agent.diagnostics.expose-trace-id` defaults to `true`, forces `traceId: null` across Turn and Tool diagnostics and redacts component-timing `recentTurns[].traceId`/`traceUrl` and `slowCalls[].traceId` when `false`, and passes `generate-managed-agent-configuration-reference.mjs --check` with synchronized `configuration-descriptions.json` and EN/ZH reference docs.
 2. `GET /v1/agents/sessions/{sessionId}/turn-timings` and `POST /api/agent/web-shell/v1/session-turn-timings/query` return identical `ManagedDiagnosticTurnTimingsPage` payloads with `Cache-Control: private, no-store`, enforce uniform 404 on cross-tenant/unauthorized access, and validate `turnIds`/`limit`/`cursor` bounds.
 3. `session-activity/query` (`kind=tools`) merges tool `phaseTimings` and `traceId` without altering existing `measurements.executionDurationMs`, degrades cleanly to `null` when `ToolExecutionRepository` is absent, and leaves `kind=files|skills` unchanged.
 4. `ManagedAgentApiContractTest`, `SurfaceRegistryGateTest`, `SurfaceAdmissionAcceptanceTest`, `ManagedSurfaceCaptureTest`, `ModuleArchitectureTest`, `ClassSizeRatchetTest`, both Checkstyle profiles, SpotBugs, and `packages/cli` `capability-parity.test.ts` all pass.
 5. `packages/web-shell` regenerates `managed-agent-api.ts` with zero drift, passes focused provider/client/boundary tests plus package typecheck/build, and remains compatible with legacy servers omitting the new fields.
+
+### Follow-up #21706 Acceptance Criteria (Phase Timings Persistence Toggle)
+
+1. Omitting `qwen.managed-agent.diagnostics.phase-timings-persistence-enabled` or setting it to `true` keeps persistence and diagnostics unchanged.
+2. When set to `false`, Turn timing merges, Tool timing merges, and the approval-wait backfill issue no `phase_timings_json` SQL, and the columns stay `NULL` for new rows.
+3. The toggle changes neither schema validation nor previously persisted timings.
 
 ### S1 / S3 / S5 Acceptance Criteria (Locally Verified)
 

@@ -1,0 +1,954 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { timingSafeEqual } from 'node:crypto';
+import { access } from 'node:fs/promises';
+import {
+  RequestError,
+  type InitializeRequest,
+  type InitializeResponse,
+  type NewSessionRequest,
+  type NewSessionResponse,
+  type PromptRequest,
+  type PromptResponse,
+} from '@agentclientprotocol/sdk';
+import {
+  CHANNEL_LIVENESS_META_KEY,
+  EXTERNAL_TOOL_GUARD_READY_META_KEY,
+  INVOCATION_CONTEXT_META_KEY,
+  PRIVATE_PARENT_CAPABILITY_META_KEY,
+  REQUESTED_SESSION_ID_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
+import {
+  CHILD_NOTIFICATIONS,
+  MID_TURN_SEND_NOW_METHOD,
+  PROMPT_CANCEL_METHOD,
+  SERVE_CONTROL_EXT_METHODS,
+  SERVE_STATUS_EXT_METHODS,
+} from '@qwen-code/acp-protocol/child/methods.js';
+import { AcpServer, type AcpServerParams } from '@qwen-code/cli/acp';
+import {
+  CoreEvent,
+  coreEvents,
+  getSessionTranscriptPath,
+} from '@qwen-code/core';
+import {
+  CHANNEL_LIVENESS_VERSION,
+  TOOL_GUARD_REQUIRED_VALUE,
+} from './daemon-protocol.js';
+import type { DaemonMidTurnPlugin, MidTurnEvent } from './daemon-mid-turn.js';
+import {
+  handleCancelPendingPrompt,
+  type ActivePromptHandle,
+} from './ext/cancel-pending-prompt.js';
+import { handleChannelPing } from './ext/channel-ping.js';
+import {
+  describeApprovalMode,
+  handleSessionApprovalMode,
+} from './ext/session-approval-mode.js';
+import { handleSessionClose } from './ext/session-close.js';
+import { handleSessionContextUsage } from './ext/session-context-usage.js';
+import { handleSessionSupportedCommands } from './ext/session-supported-commands.js';
+import {
+  handleSessionTitle,
+  type SessionTitleSource,
+} from './ext/session-title.js';
+import {
+  handleSessionTurnStatus,
+  SessionTurnLedger,
+  truncateTurnText,
+} from './ext/session-turn-status.js';
+import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
+import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
+import {
+  normalizeSessionId,
+  parseRequestedSessionId,
+  sessionIdConflict,
+} from './session-id.js';
+import type { UpdateMetaTracker } from './update-meta.js';
+
+type ThreadUserMessage = Parameters<
+  AcpServerParams['manager']['submitMessage']
+>[2];
+
+type ExtHandler = (
+  params: Record<string, unknown>,
+) => Record<string, unknown> | Promise<Record<string, unknown>>;
+
+interface ActivePromptRecord extends ActivePromptHandle {
+  readonly promptId: string | undefined;
+  readonly startedAt: number;
+  readonly promptText: string | undefined;
+  readonly originatorClientId: string | undefined;
+  resultText: string;
+  cancelledAt: number | undefined;
+  cancelReason: 'user' | undefined;
+}
+
+export interface QwenAcpServerOptions {
+  /** The secret a private parent must repeat in `initialize`. */
+  readonly parentCapability: string | undefined;
+  readonly toolGuardInstalled: boolean;
+  readonly midTurn?: DaemonMidTurnPlugin;
+  readonly updateMeta?: UpdateMetaTracker;
+}
+
+export class QwenAcpServer extends AcpServer {
+  private parentState: 'pending' | 'accepted' | 'rejected' = 'pending';
+  private readonly reportedModes = new WeakMap<object, string>();
+  private readonly reportedModels = new Map<string, string>();
+  private readonly reportedTitles = new Map<string, string>();
+  private readonly titleSources = new Map<
+    string,
+    { source: SessionTitleSource; token: symbol }
+  >();
+  private readonly startingSessionIds = new Set<string>();
+  private readonly mcpUnsubscribers = new Map<
+    string,
+    { readonly session: object; readonly unsubscribe: () => void }
+  >();
+  private unsubscribeManager: (() => void) | undefined;
+  private readonly activePrompts = new Map<string, Set<ActivePromptRecord>>();
+  private readonly executingPromptIds = new Map<string, string>();
+  private readonly turnLedger = new SessionTurnLedger();
+  private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
+  private readonly onSessionTitleChanged: (payload: {
+    sessionId: string;
+    title: string;
+  }) => void;
+  private disposed = false;
+
+  constructor(
+    params: AcpServerParams,
+    private readonly options: QwenAcpServerOptions,
+  ) {
+    super(params);
+    this.onSessionTitleChanged = ({ sessionId, title }) => {
+      if (!this.manager.isLive(sessionId)) return;
+      this.emitTitleUpdate(sessionId, title);
+    };
+    coreEvents.on(CoreEvent.SessionTitleChanged, this.onSessionTitleChanged);
+    this.unsubscribeManager = this.manager.subscribe?.((event) => {
+      if (event.type === 'sessionOpened') {
+        this.attachSessionMcpListener(event.sessionId);
+        return;
+      }
+      if (event.type === 'sessionRenamed') {
+        this.emitTitleUpdate(event.sessionId, event.title);
+        return;
+      }
+      if (
+        event.type === 'sessionClosed' ||
+        event.type === 'sessionTerminated'
+      ) {
+        this.detachStaleSessionMcpListener(event.sessionId);
+        this.cleanupSession(event.sessionId);
+      }
+    });
+    options.updateMeta?.setMessageReader(
+      (sessionId) =>
+        this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
+    );
+    options.midTurn?.connect(params.connection, {
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      submit: async (sessionId, uuid, content) => {
+        await this.manager.submitMessage(
+          this.getCallContext(sessionId),
+          sessionId,
+          {
+            type: 'user',
+            message: {
+              role: 'user',
+              content: content as ThreadUserMessage['message']['content'],
+            },
+            parent_tool_use_id: null,
+            uuid,
+          },
+        );
+      },
+      // Not the manager's method, which is async: this must take effect before
+      // the kernel looks for the next turn.
+      recall: (sessionId, uuid) =>
+        void this.manager.requireSession(sessionId).cancelQueuedMessage(uuid),
+    });
+    this.extHandlers = new Map<string, ExtHandler>([
+      [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],
+      [
+        SERVE_STATUS_EXT_METHODS.workspaceResource,
+        createWorkspaceResourceHandler(),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionClose,
+        (request) =>
+          handleSessionClose(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            persist: (sessionId) =>
+              this.manager.requireSession(sessionId).persistSessionCheckpoint(),
+            close: (sessionId) => this.closeSession({ sessionId }),
+          }),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
+        (request) =>
+          handleSessionApprovalMode(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            config: (sessionId) =>
+              this.manager.requireSession(sessionId).requireConfig(),
+            setPlanMode: (sessionId, active) =>
+              this.manager.setPlanMode(
+                this.getCallContext(sessionId),
+                sessionId,
+                active,
+              ),
+          }),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionTitle,
+        async (request) => {
+          const rawId =
+            typeof request['sessionId'] === 'string'
+              ? normalizeSessionId(request['sessionId'])
+              : undefined;
+          const token = Symbol();
+          try {
+            return await handleSessionTitle(request, {
+              isLive: (sessionId) => this.manager.isLive(sessionId),
+              getCurrentTitle: (sessionId) =>
+                this.manager
+                  .requireSession(sessionId)
+                  .requireConfig()
+                  .topicState.getTopic(),
+              markTitleSource: (sessionId, source) => {
+                this.titleSources.set(normalizeSessionId(sessionId), {
+                  source,
+                  token,
+                });
+              },
+              setTitle: (sessionId, title) =>
+                this.manager.setSessionTitle(
+                  this.getCallContext(sessionId),
+                  sessionId,
+                  title,
+                ),
+              persistTitle: async (sessionId, title) => {
+                const projectRoot = this.manager
+                  .requireSession(sessionId)
+                  .requireConfig()
+                  .getSessionArtifactProjectRoot();
+                try {
+                  await this.manager.renameSession(
+                    projectRoot,
+                    sessionId,
+                    title,
+                  );
+                  return true;
+                } catch {
+                  return false;
+                }
+              },
+            });
+          } finally {
+            if (rawId && this.titleSources.get(rawId)?.token === token) {
+              this.titleSources.delete(rawId);
+            }
+          }
+        },
+      ],
+      [
+        SERVE_STATUS_EXT_METHODS.sessionContextUsage,
+        (request) =>
+          handleSessionContextUsage(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            getWorkspaceCwd: (sessionId) => {
+              const config = this.manager
+                .requireSession(sessionId)
+                .requireConfig();
+              return config.getWorkingDir?.() ?? config.getTargetDir();
+            },
+            getWorkspaceRoot: (sessionId) =>
+              this.manager
+                .requireSession(sessionId)
+                .requireConfig()
+                .getSessionArtifactProjectRoot(),
+            getModel: (sessionId) =>
+              this.manager.requireSession(sessionId).requireConfig().getModel(),
+            getContextWindowSize: (sessionId) =>
+              this.manager
+                .requireSession(sessionId)
+                .requireConfig()
+                .getEffectiveContextWindow(undefined),
+            collectReport: async (sessionId) => {
+              const session = this.manager.requireSession(sessionId);
+              const config = session.requireConfig();
+              const runner = session.peekQueryRunner();
+              return config.getContextUsageService().collect({
+                config,
+                getMessages: () => runner?.getMessages() ?? [],
+                getToolRegistry: () =>
+                  runner?.getToolRegistry() ?? config.getToolRegistry(),
+                ensureSystemPrompt: () =>
+                  runner
+                    ? runner.resolveMainModelSystemPrompt()
+                    : Promise.resolve(config.getSystemPrompt?.()),
+                signal: this.getCallContext(sessionId).signal,
+              });
+            },
+            getSdkContextUsage: (sessionId) =>
+              this.manager.getContextUsage(
+                this.getCallContext(sessionId),
+                sessionId,
+              ),
+          }),
+      ],
+      [
+        SERVE_STATUS_EXT_METHODS.sessionSupportedCommands,
+        (request) =>
+          handleSessionSupportedCommands(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            getCachedCommands: (sessionId) =>
+              this.options.updateMeta?.getAvailableCommands(sessionId),
+            getSkills: (sessionId) =>
+              this.manager
+                .requireSession(sessionId)
+                .requireConfig()
+                .getSkillManager()
+                .getAllSkills()
+                .map((skill) => ({
+                  name: skill.name,
+                  description: skill.description,
+                })),
+          }),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionTurnStatus,
+        (request) =>
+          handleSessionTurnStatus(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            findTurnResult: (sessionId, promptId) =>
+              this.turnLedger.find(sessionId, promptId),
+          }),
+      ],
+      [
+        PROMPT_CANCEL_METHOD,
+        (request) =>
+          handleCancelPendingPrompt(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            getActivePrompts: (sessionId) => [
+              ...(this.activePrompts.get(sessionId) ?? []),
+            ],
+            cancel: (sessionId) => this.cancel({ sessionId }),
+          }),
+      ],
+      [MID_TURN_SEND_NOW_METHOD, (request) => this.sendMidTurnNow(request)],
+      ...createWorkspaceStatusHandlers({
+        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+        getSessionConfig: (sessionId) =>
+          this.manager.get?.(sessionId)?.requireConfig?.(),
+        listDaemonMcpServers:
+          typeof this.manager.listMcpServers === 'function'
+            ? () => this.manager.listMcpServers()
+            : undefined,
+        getDaemonMcpServer:
+          typeof this.manager.getMcpServer === 'function'
+            ? (serverId) => this.manager.getMcpServer(serverId)
+            : undefined,
+        listDaemonMcpResources:
+          typeof this.manager.listMcpServerResources === 'function'
+            ? (serverId) => this.manager.listMcpServerResources(serverId)
+            : undefined,
+      }),
+    ]);
+  }
+
+  override async initialize(
+    args: InitializeRequest,
+  ): Promise<InitializeResponse> {
+    this.verifyParent(args._meta?.[PRIVATE_PARENT_CAPABILITY_META_KEY]);
+    const response = await super.initialize(args);
+    const meta: Record<string, unknown> = {};
+    const liveness = args._meta?.[CHANNEL_LIVENESS_META_KEY] as
+      | { v?: unknown }
+      | null
+      | undefined;
+    if (liveness?.v === CHANNEL_LIVENESS_VERSION) {
+      meta[CHANNEL_LIVENESS_META_KEY] = { v: CHANNEL_LIVENESS_VERSION };
+    }
+    if (this.options.toolGuardInstalled) {
+      meta[EXTERNAL_TOOL_GUARD_READY_META_KEY] = TOOL_GUARD_REQUIRED_VALUE;
+    }
+    return Object.keys(meta).length > 0
+      ? { ...response, _meta: { ...response._meta, ...meta } }
+      : response;
+  }
+
+  override async newSession(
+    params: NewSessionRequest,
+  ): Promise<NewSessionResponse> {
+    const sessionId = requestedSessionId(params);
+    if (sessionId === undefined) return super.newSession(params);
+    if (
+      this.startingSessionIds.has(sessionId) ||
+      this.manager.isLive(sessionId)
+    ) {
+      throw sessionIdConflict(sessionId, 'is already active or starting');
+    }
+    this.startingSessionIds.add(sessionId);
+    try {
+      if (await exists(getSessionTranscriptPath(params.cwd, sessionId))) {
+        throw sessionIdConflict(sessionId, 'already exists');
+      }
+      return await super.newSession(params);
+    } finally {
+      this.startingSessionIds.delete(sessionId);
+    }
+  }
+
+  override async prompt(params: PromptRequest): Promise<PromptResponse> {
+    const sessionId = normalizeSessionId(params.sessionId);
+    const invocation = readInvocationContext(params._meta);
+    const promptId = params.messageId ?? invocation.promptId;
+    const forwardedParams: PromptRequest =
+      params.messageId === undefined && promptId !== undefined
+        ? { ...params, messageId: promptId }
+        : params;
+
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+    const record: ActivePromptRecord = {
+      promptId,
+      startedAt: Date.now(),
+      promptText: extractPromptText(params.prompt),
+      originatorClientId: invocation.originatorClientId,
+      resultText: '',
+      cancelledAt: undefined,
+      cancelReason: undefined,
+      settled,
+      markCancelled(cancelledAt, reason) {
+        this.cancelledAt ??= cancelledAt;
+        if (reason) this.cancelReason = reason;
+      },
+    };
+    const active = this.activePromptsFor(sessionId);
+    active.add(record);
+    const renameToken = isExplicitRenamePrompt(record.promptText)
+      ? Symbol()
+      : undefined;
+    if (renameToken) {
+      this.titleSources.set(sessionId, {
+        source: 'manual',
+        token: renameToken,
+      });
+    }
+
+    try {
+      const response = await super.prompt(forwardedParams);
+      const effectivePromptId = promptId ?? response.userMessageId ?? undefined;
+      if (effectivePromptId) {
+        const promptSlice = truncateTurnText(record.promptText);
+        const resultSlice = truncateTurnText(record.resultText);
+        const state =
+          response.stopReason === 'cancelled' ? 'cancelled' : 'completed';
+        this.turnLedger.record(sessionId, {
+          promptId: effectivePromptId,
+          state,
+          stopReason: response.stopReason,
+          startedAt: record.startedAt,
+          ...(record.cancelledAt !== undefined
+            ? { cancelledAt: record.cancelledAt }
+            : {}),
+          ...(record.cancelReason !== undefined
+            ? { cancelReason: record.cancelReason }
+            : {}),
+          endedAt: Date.now(),
+          ...(promptSlice.text !== undefined
+            ? { promptText: promptSlice.text }
+            : {}),
+          ...(promptSlice.truncated ? { promptTextTruncated: true } : {}),
+          ...(resultSlice.text !== undefined
+            ? { resultText: resultSlice.text }
+            : {}),
+          ...(resultSlice.truncated ? { resultTruncated: true } : {}),
+          ...(record.originatorClientId !== undefined
+            ? { originatorClientId: record.originatorClientId }
+            : {}),
+        });
+      }
+      return response;
+    } catch (error) {
+      if (promptId) {
+        const promptSlice = truncateTurnText(record.promptText);
+        const resultSlice = truncateTurnText(record.resultText);
+        const code =
+          typeof error === 'object' && error !== null && 'code' in error
+            ? (error as { code?: unknown }).code
+            : undefined;
+        this.turnLedger.record(sessionId, {
+          promptId,
+          state: 'error',
+          error: {
+            message: error instanceof Error ? error.message : String(error),
+            ...(typeof code === 'string' || typeof code === 'number'
+              ? { code }
+              : {}),
+          },
+          startedAt: record.startedAt,
+          ...(record.cancelledAt !== undefined
+            ? { cancelledAt: record.cancelledAt }
+            : {}),
+          ...(record.cancelReason !== undefined
+            ? { cancelReason: record.cancelReason }
+            : {}),
+          endedAt: Date.now(),
+          ...(promptSlice.text !== undefined
+            ? { promptText: promptSlice.text }
+            : {}),
+          ...(promptSlice.truncated ? { promptTextTruncated: true } : {}),
+          ...(resultSlice.text !== undefined
+            ? { resultText: resultSlice.text }
+            : {}),
+          ...(resultSlice.truncated ? { resultTruncated: true } : {}),
+          ...(record.originatorClientId !== undefined
+            ? { originatorClientId: record.originatorClientId }
+            : {}),
+        });
+      }
+      throw error;
+    } finally {
+      if (
+        renameToken &&
+        this.titleSources.get(sessionId)?.token === renameToken
+      ) {
+        this.titleSources.delete(sessionId);
+      }
+      active.delete(record);
+      if (active.size === 0) this.activePrompts.delete(sessionId);
+      resolveSettled();
+    }
+  }
+
+  async extMethod(
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const handler = this.extHandlers.get(method);
+    if (!handler) throw RequestError.methodNotFound(method);
+    return handler(params);
+  }
+
+  protected override resolveNewSessionId(params: NewSessionRequest): string {
+    return requestedSessionId(params) ?? super.resolveNewSessionId(params);
+  }
+
+  /**
+   * Ends the turn. The daemon asks for this only while it holds a message, and
+   * prompts with what it holds as soon as the turn is over.
+   */
+  private async sendMidTurnNow(
+    request: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const { sessionId } = request;
+    if (typeof sessionId !== 'string' || sessionId.length === 0) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Invalid or missing sessionId',
+      );
+    }
+    const normalizedId = normalizeSessionId(sessionId);
+    // Not just an interrupt, which would show the aborted turn as an error.
+    if (this.manager.isLive(normalizedId)) {
+      await this.cancel({ sessionId: normalizedId });
+    }
+    return {};
+  }
+
+  /** Puts the messages the last turn did not read ahead of the prompt. */
+  protected override decorateUserMessage(
+    params: PromptRequest,
+    message: ThreadUserMessage,
+  ): ThreadUserMessage {
+    const [first] = params.prompt;
+    // A command has to stay the first text of its message.
+    if (first?.type === 'text' && first.text.trimStart().startsWith('/')) {
+      return message;
+    }
+    const held =
+      this.options.midTurn?.takeHeld(params.sessionId, message.uuid!) ?? [];
+    if (held.length === 0) return message;
+    const { content } = message.message;
+    return {
+      ...message,
+      message: {
+        ...message.message,
+        content: [
+          ...held,
+          ...(typeof content === 'string'
+            ? [{ type: 'text', text: content }]
+            : content),
+        ] as ThreadUserMessage['message']['content'],
+      },
+    };
+  }
+
+  /**
+   * Forwards high-frequency W1 session events to the daemon (mode, model,
+   * last-user-prompt, live usage metadata, and mid-turn queue tracking).
+   */
+  protected override onThreadEvent(
+    sessionId: string,
+    event: MidTurnEvent & {
+      commandUuid?: string;
+      state?: string;
+      notice?: { kind: string; currentModel?: unknown };
+    },
+  ): void {
+    const sessionKey = normalizeSessionId(sessionId);
+    this.options.midTurn?.onThreadEvent(sessionId, event);
+    this.options.updateMeta?.onThreadEvent(sessionId, event);
+    if (
+      event.kind === 'commandLifecycle' &&
+      typeof event.commandUuid === 'string'
+    ) {
+      if (event.state === 'started') {
+        this.executingPromptIds.set(sessionKey, event.commandUuid);
+      } else if (
+        (event.state === 'completed' ||
+          event.state === 'cancelled' ||
+          event.state === 'discarded') &&
+        this.executingPromptIds.get(sessionKey) === event.commandUuid
+      ) {
+        this.executingPromptIds.delete(sessionKey);
+      }
+    }
+    this.captureResultDelta(sessionKey, event);
+
+    if (this.options.parentCapability === undefined) return;
+
+    if (event.kind === 'messageReplay') {
+      const inbound = event.message as { isSynthetic?: boolean } | undefined;
+      if (inbound?.isSynthetic !== true) {
+        void this.connection
+          .extNotification(CHILD_NOTIFICATIONS.lastUserPrompt, {
+            v: 1,
+            sessionId,
+            timestamp: new Date().toISOString(),
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (event.notice?.kind === 'availableModelsChanged') {
+      const currentModel = event.notice.currentModel;
+      if (typeof currentModel !== 'string' || currentModel.length === 0) {
+        return;
+      }
+      const previous = this.reportedModels.get(sessionKey);
+      this.reportedModels.set(sessionKey, currentModel);
+      if (previous !== undefined && previous !== currentModel) {
+        void this.connection
+          .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
+            v: 1,
+            sessionId,
+            currentModelId: currentModel,
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (
+      event.notice?.kind === 'mcpServerUpdated' &&
+      !this.mcpUnsubscribers.has(sessionKey) &&
+      this.manager.isLive(sessionId)
+    ) {
+      this.emitSessionMcpChanged(sessionId);
+      return;
+    }
+    if (
+      (event.notice?.kind !== 'statusChanged' &&
+        event.notice?.kind !== 'planModeChanged') ||
+      !this.manager.isLive(sessionId)
+    ) {
+      return;
+    }
+    const config = this.manager.requireSession(sessionId).requireConfig();
+    const { mode, planExecutionMode } = describeApprovalMode(config);
+    const key = `${mode}:${planExecutionMode}`;
+    if (this.reportedModes.get(config) === key) return;
+    this.reportedModes.set(config, key);
+    void this.connection
+      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
+        v: 1,
+        sessionId,
+        currentModeId: mode,
+        ...(planExecutionMode ? { planExecutionMode } : {}),
+      })
+      .catch(() => {
+        // Advisory: the connection is gone, and the daemon with it.
+      });
+  }
+
+  private attachSessionMcpListener(sessionId: string): void {
+    if (this.options.parentCapability === undefined) return;
+    const key = normalizeSessionId(sessionId);
+    this.detachSessionMcpListener(key);
+    const session = this.manager.get?.(sessionId);
+    const mcpManager = session?.getSessionMcpManager?.();
+    if (!session || !mcpManager) return;
+    const unsubscribe = mcpManager.onServerEvent((_key, event) => {
+      if (
+        event.type !== 'status' &&
+        event.type !== 'tools' &&
+        event.type !== 'prompts' &&
+        event.type !== 'resources'
+      ) {
+        return;
+      }
+      if (!this.manager.isLive(sessionId)) return;
+      this.emitSessionMcpChanged(sessionId);
+    });
+    this.mcpUnsubscribers.set(key, { session, unsubscribe });
+  }
+
+  private detachStaleSessionMcpListener(sessionId: string): void {
+    const key = normalizeSessionId(sessionId);
+    const entry = this.mcpUnsubscribers.get(key);
+    if (!entry) return;
+    // A late sessionClosed from an earlier retiring generation must not detach
+    // a listener already attached to a freshly reopened session with the same id.
+    if (
+      this.manager.isLive(sessionId) &&
+      this.manager.get?.(sessionId) === entry.session
+    ) {
+      return;
+    }
+    this.detachSessionMcpListener(key);
+  }
+
+  private detachSessionMcpListener(sessionKey: string): void {
+    const entry = this.mcpUnsubscribers.get(sessionKey);
+    if (!entry) return;
+    this.mcpUnsubscribers.delete(sessionKey);
+    entry.unsubscribe();
+  }
+
+  private emitSessionMcpChanged(sessionId: string): void {
+    void this.connection
+      .extNotification(CHILD_NOTIFICATIONS.mcpChanged, { sessionId })
+      .catch(() => {
+        // Advisory: the connection is gone, and the daemon with it.
+      });
+  }
+
+  private emitTitleUpdate(sessionId: string, title: string): void {
+    if (!title) return;
+    const key = normalizeSessionId(sessionId);
+    const titleSource = this.titleSources.get(key)?.source ?? 'auto';
+    const dedupeKey = `${titleSource}:${title}`;
+    if (this.reportedTitles.get(key) === dedupeKey) return;
+    this.reportedTitles.set(key, dedupeKey);
+
+    void this.connection
+      .sessionUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: 'session_info_update',
+          title,
+        },
+      })
+      .catch(() => {});
+
+    if (this.options.parentCapability === undefined) return;
+    void this.connection
+      .extNotification(CHILD_NOTIFICATIONS.titleUpdate, {
+        v: 1,
+        sessionId,
+        title,
+        titleSource,
+      })
+      .catch(() => {});
+  }
+
+  private captureResultDelta(sessionKey: string, event: MidTurnEvent): void {
+    if (event.kind !== 'threadMessage') return;
+    const target = this.resolvePromptForDelta(sessionKey);
+    if (!target) return;
+    const message = event.message as
+      | {
+          type?: string;
+          subtype?: string;
+          num_turns?: number;
+          result?: unknown;
+          event?: {
+            type?: string;
+            delta?: { type?: string; text?: string };
+          };
+        }
+      | undefined;
+    if (
+      message?.type === 'stream_event' &&
+      message.event?.type === 'content_block_delta' &&
+      message.event.delta?.type === 'text_delta' &&
+      typeof message.event.delta.text === 'string'
+    ) {
+      const remaining = 16_385 - target.resultText.length;
+      if (remaining > 0) {
+        target.resultText += message.event.delta.text.slice(0, remaining);
+      }
+      return;
+    }
+    if (
+      message?.type === 'result' &&
+      message.subtype === 'success' &&
+      message.num_turns === 0 &&
+      typeof message.result === 'string' &&
+      message.result.trim().length > 0 &&
+      target.resultText.length === 0
+    ) {
+      target.resultText = message.result.slice(0, 16_385);
+    }
+  }
+
+  private resolvePromptForDelta(
+    sessionKey: string,
+  ): ActivePromptRecord | undefined {
+    const active = this.activePrompts.get(sessionKey);
+    if (!active || active.size === 0) return undefined;
+    if (active.size === 1) return active.values().next().value;
+    const executingId = this.executingPromptIds.get(sessionKey);
+    if (executingId) {
+      for (const record of active) {
+        if (record.promptId === executingId) return record;
+      }
+    }
+    return active.values().next().value;
+  }
+
+  private activePromptsFor(sessionId: string): Set<ActivePromptRecord> {
+    let set = this.activePrompts.get(sessionId);
+    if (!set) {
+      set = new Set();
+      this.activePrompts.set(sessionId, set);
+    }
+    return set;
+  }
+
+  private cleanupSession(sessionId: string): void {
+    const key = normalizeSessionId(sessionId);
+    this.reportedModels.delete(key);
+    this.reportedTitles.delete(key);
+    this.titleSources.delete(key);
+    this.activePrompts.delete(key);
+    this.executingPromptIds.delete(key);
+    this.turnLedger.clearSession(key);
+    this.options.updateMeta?.clearSession(key);
+  }
+
+  override async dispose(): Promise<void> {
+    this.cleanupListeners();
+    await super.dispose();
+  }
+
+  private cleanupListeners(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.unsubscribeManager?.();
+    this.unsubscribeManager = undefined;
+    for (const { unsubscribe } of this.mcpUnsubscribers.values()) {
+      unsubscribe();
+    }
+    this.mcpUnsubscribers.clear();
+    coreEvents.off(CoreEvent.SessionTitleChanged, this.onSessionTitleChanged);
+    this.options.updateMeta?.dispose();
+  }
+
+  private verifyParent(supplied: unknown): void {
+    if (this.parentState === 'pending') {
+      this.parentState = matchesCapability(
+        this.options.parentCapability,
+        supplied,
+      )
+        ? 'accepted'
+        : 'rejected';
+    }
+    if (this.parentState === 'rejected') {
+      throw RequestError.invalidParams(
+        undefined,
+        'Invalid private ACP parent capability',
+      );
+    }
+  }
+}
+
+function readInvocationContext(
+  meta: Record<string, unknown> | null | undefined,
+): {
+  promptId?: string;
+  originatorClientId?: string;
+} {
+  const raw = meta?.[INVOCATION_CONTEXT_META_KEY];
+  if (!raw || typeof raw !== 'object') return {};
+  const record = raw as Record<string, unknown>;
+  const promptId =
+    typeof record['promptId'] === 'string' && record['promptId'].length > 0
+      ? record['promptId']
+      : undefined;
+  const originatorClientId =
+    typeof record['originatorClientId'] === 'string' &&
+    record['originatorClientId'].length > 0
+      ? record['originatorClientId']
+      : undefined;
+  return { promptId, originatorClientId };
+}
+
+function extractPromptText(
+  blocks: PromptRequest['prompt'],
+): string | undefined {
+  const texts: string[] = [];
+  for (const block of blocks) {
+    if (block.type === 'text' && block.text) texts.push(block.text);
+  }
+  return texts.length > 0 ? texts.join('\n') : undefined;
+}
+
+function isExplicitRenamePrompt(promptText: string | undefined): boolean {
+  return (
+    promptText !== undefined && /^\/rename\s+\S/.test(promptText.trimStart())
+  );
+}
+
+function requestedSessionId(params: NewSessionRequest): string | undefined {
+  return parseRequestedSessionId(
+    params._meta?.[REQUESTED_SESSION_ID_META_KEY],
+    REQUESTED_SESSION_ID_META_KEY,
+  );
+}
+
+function matchesCapability(
+  expected: string | undefined,
+  supplied: unknown,
+): boolean {
+  if (expected === undefined) return true;
+  if (typeof supplied !== 'string') return false;
+  const expectedBytes = Buffer.from(expected);
+  const suppliedBytes = Buffer.from(supplied);
+  return (
+    suppliedBytes.length === expectedBytes.length &&
+    timingSafeEqual(suppliedBytes, expectedBytes)
+  );
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await access(file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}

@@ -138,7 +138,7 @@ class WorkspaceRuntimeWebTerminalTest {
         Fixture fixture = fixture(true, true);
         var session = fixture.store().requireSession(TENANT, fixture.sessionId());
         // Without a wired repository the placement check stands.
-        assertThat(fixture.resolver().terminalCapable(session)).isTrue();
+        assertThat(fixture.resolver().localTerminalCapable(session)).isTrue();
         // A binding recorded at the measured digest is refused by the relay's
         // admission, so the hint must not advertise a terminal for it.
         var repository = org.mockito.Mockito.mock(
@@ -161,7 +161,7 @@ class WorkspaceRuntimeWebTerminalTest {
                 org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(binding));
         fixture.resolver().setBindingRepository(repository);
-        assertThat(fixture.resolver().terminalCapable(session)).isFalse();
+        assertThat(fixture.resolver().localTerminalCapable(session)).isFalse();
     }
 
     private static com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord binding(
@@ -198,7 +198,7 @@ class WorkspaceRuntimeWebTerminalTest {
                 org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(terminalBinding));
         fixture.resolver().setBindingRepository(repository);
-        assertThat(fixture.resolver().terminalCapable(session)).isTrue();
+        assertThat(fixture.resolver().localTerminalCapable(session)).isTrue();
     }
 
     @Test
@@ -221,7 +221,7 @@ class WorkspaceRuntimeWebTerminalTest {
                 org.mockito.ArgumentMatchers.isNull(),
                 org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(measured, terminal));
-        assertThat(fixture.resolver().terminalCapable(session)).isTrue();
+        assertThat(fixture.resolver().localTerminalCapable(session)).isTrue();
         // Reversed ids: the newest READY row is measured, so the hint is false
         // even though an older terminal row exists.
         var olderTerminal = binding("b-1", ready,
@@ -234,7 +234,7 @@ class WorkspaceRuntimeWebTerminalTest {
                 org.mockito.ArgumentMatchers.isNull(),
                 org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(olderTerminal, newerMeasured));
-        assertThat(fixture.resolver().terminalCapable(session)).isFalse();
+        assertThat(fixture.resolver().localTerminalCapable(session)).isFalse();
     }
 
     @Test
@@ -268,7 +268,7 @@ class WorkspaceRuntimeWebTerminalTest {
                 org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(terminalBinding));
         fixture.resolver().setBindingRepository(repository);
-        assertThat(fixture.resolver().terminalCapable(session)).isTrue();
+        assertThat(fixture.resolver().localTerminalCapable(session)).isTrue();
     }
 
     @Test
@@ -289,7 +289,7 @@ class WorkspaceRuntimeWebTerminalTest {
                 org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(draining));
         fixture.resolver().setBindingRepository(repository);
-        assertThat(fixture.resolver().terminalCapable(session)).isFalse();
+        assertThat(fixture.resolver().localTerminalCapable(session)).isFalse();
     }
 
     @Test
@@ -311,7 +311,7 @@ class WorkspaceRuntimeWebTerminalTest {
                 org.mockito.ArgumentMatchers.eq(100)))
                 .thenReturn(List.of(terminalBinding));
         fixture.resolver().setBindingRepository(repository);
-        assertThat(fixture.resolver().terminalCapable(session)).isTrue();
+        assertThat(fixture.resolver().localTerminalCapable(session)).isTrue();
         org.mockito.Mockito.verify(repository).findByHarnessSession(
                 org.mockito.ArgumentMatchers.eq(TENANT),
                 org.mockito.ArgumentMatchers.eq(fixture.sessionId()),

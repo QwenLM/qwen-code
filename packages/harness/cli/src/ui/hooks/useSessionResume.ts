@@ -35,6 +35,58 @@ import {
   applyWorktreeStartupRequest,
   type WorktreeStartupRequest,
 } from '../../utils/worktreeStartupRequest.js';
+import inkInstances from '../../ink/instances.js';
+
+/** Yield a macrotask before converting/loading large resumes so the
+ * "Resuming..." indicator paints before synchronous conversion work starts. */
+const LARGE_RESUME_YIELD_THRESHOLD = 30;
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+function estimateHistoryItemChars(item: HistoryItemWithoutId): number {
+  let max = 0;
+  if ('text' in item && typeof item.text === 'string') {
+    max = Math.max(max, item.text.length);
+  }
+  if ('thought' in item && item.thought && typeof item.thought === 'object') {
+    const t = item.thought as { subject?: unknown; description?: unknown };
+    if (typeof t.subject === 'string') max = Math.max(max, t.subject.length);
+    if (typeof t.description === 'string') {
+      max = Math.max(max, t.description.length);
+    }
+  }
+  if (item.type === 'tool_group') {
+    for (const tool of item.tools) {
+      const rd = tool.resultDisplay;
+      if (typeof rd === 'string') {
+        max = Math.max(max, rd.length);
+      } else if (rd && typeof rd === 'object') {
+        if ('fileDiff' in rd && typeof rd.fileDiff === 'string') {
+          max = Math.max(max, rd.fileDiff.length);
+        }
+        if ('summary' in rd && typeof rd.summary === 'string') {
+          max = Math.max(max, rd.summary.length);
+        }
+      }
+    }
+  }
+  return max;
+}
+
+function estimateMaxHistoryItemChars(
+  items: readonly HistoryItemWithoutId[],
+): number {
+  let max = 0;
+  for (let i = 0; i < items.length; i++) {
+    const len = estimateHistoryItemChars(items[i]);
+    if (len > max) max = len;
+  }
+  return max;
+}
 
 const WORKTREE_STARTUP_FAILURE_MESSAGE =
   'The requested worktree could not be entered. Automatic input is paused. Send a new prompt to continue in the current directory and resume queued input, or restart to retry. Resubmit the initial CLI prompt if you still want to run it.';
@@ -276,6 +328,14 @@ export function useSessionResume({
       setIsResuming(true);
       let runtimeSwitchCommitted = false;
       try {
+        // Yield a macrotask for large resumes so React + Ink can paint the
+        // loading indicator before synchronous conversion / state work starts.
+        if (
+          uiHistory.length > LARGE_RESUME_YIELD_THRESHOLD ||
+          resumedData.messages.length > LARGE_RESUME_YIELD_THRESHOLD
+        ) {
+          await yieldToEventLoop();
+        }
         if (onProjectResume && needsProjectRebuild(config, resumedData)) {
           if (resumeOptions.endOutgoingSession) {
             await config
@@ -457,17 +517,53 @@ export function useSessionResume({
 
         // Load the resumed state into the UI and runtime message chain.
         setQuittingMessages(null);
-        // Bulk-load in one state update: a long resumed session can carry
-        // 1000+ history items, and per-item addItem() calls would schedule
-        // that many state updates (each copying the growing history array),
-        // driving the CPU spike users see while a big session resumes.
-        historyManagerRef.current.loadHistoryItems(
-          mergeResumedHistory(uiHistory, resumedSubagentHistory),
+        const mergedHistory = mergeResumedHistory(
+          uiHistory,
+          resumedSubagentHistory,
         );
+        const maxItemChars = estimateMaxHistoryItemChars(mergedHistory);
+        const bufferMode =
+          typeof config.getUseAlternateBuffer === 'function' &&
+          config.getUseAlternateBuffer()
+            ? 'alt'
+            : typeof config.getUseTerminalBuffer === 'function' &&
+                config.getUseTerminalBuffer()
+              ? 'terminal'
+              : 'main';
+
+        const scheduleFirstFrameLog = (mountedItems: number) => {
+          const ink = inkInstances.get(process.stdout);
+          if (!ink) return;
+          const commitStartedAt = performance.now();
+          ink.onceFrame((event) => {
+            runLogger.log(
+              '[session.resume] ui_render.first_frame',
+              `target_session=${resumedData.sessionId}`,
+              `buffer_mode=${bufferMode}`,
+              `total_items=${mergedHistory.length}`,
+              `mounted_items=${mountedItems}`,
+              `max_item_chars=${maxItemChars}`,
+              `elapsed_since_commit_ms=${Math.round(performance.now() - commitStartedAt)}`,
+              `duration_ms=${Math.round(event.durationMs)}`,
+              `commit_ms=${Math.round(event.phases?.commit ?? 0)}`,
+              `yoga_ms=${Math.round(event.phases?.yoga ?? 0)}`,
+              `renderer_ms=${Math.round(event.phases?.renderer ?? 0)}`,
+              `write_ms=${Math.round(event.phases?.write ?? 0)}`,
+            );
+          });
+        };
+
+        // Bulk-load the merged history in one atomic state update (aligned with CC).
+        // Rendering stays bounded via per-item render caps, main-screen history
+        // windowing, alt-buffer viewport virtualization, and detailed transcript cap.
+        scheduleFirstFrameLog(mergedHistory.length);
+        historyManagerRef.current.loadHistoryItems(mergedHistory);
         runLogger.log(
           '[session.resume] ui_history.loaded',
           `target_session=${resumedData.sessionId}`,
           `ui_history_items=${uiHistory.length}`,
+          `max_item_chars=${maxItemChars}`,
+          `buffer_mode=${bufferMode}`,
           `subagent_traces=${resumedSubagentHistory.length}`,
         );
         // Resume replaces the active session identity. Clear the old native
@@ -568,17 +664,35 @@ export function useSessionResume({
       !hasLoadedResumedSession.current
     ) {
       hasLoadedResumedSession.current = true;
-      const historyData = convertMessagesToHistoryFormats(
-        resumedSessionData.messages,
-      );
-      void loadHistoryForResume(historyData.uiHistory, resumedSessionData, {
-        ...initialResumeOptions,
-        endOutgoingSession: false,
-      }).then(async (success) => {
-        await onInitialResumeComplete?.(success);
-        if (success) setIsRestoringProject(false);
-      });
+      let started = false;
+      const runStartupResume = () => {
+        started = true;
+        const historyData = convertMessagesToHistoryFormats(
+          resumedSessionData.messages,
+        );
+        void loadHistoryForResume(historyData.uiHistory, resumedSessionData, {
+          ...initialResumeOptions,
+          endOutgoingSession: false,
+        }).then(async (success) => {
+          await onInitialResumeComplete?.(success);
+          if (success) setIsRestoringProject(false);
+        });
+      };
+
+      // For large startup resumes, yield one macrotask before converting the
+      // message list so the initial "Resuming..." indicator paints first.
+      if (resumedSessionData.messages.length > LARGE_RESUME_YIELD_THRESHOLD) {
+        const timer = setTimeout(runStartupResume, 0);
+        return () => {
+          clearTimeout(timer);
+          if (!started) {
+            hasLoadedResumedSession.current = false;
+          }
+        };
+      }
+      runStartupResume();
     }
+    return undefined;
   }, [
     resumedSessionData,
     isStartupHeld,

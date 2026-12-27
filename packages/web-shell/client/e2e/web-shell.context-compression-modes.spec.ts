@@ -154,7 +154,7 @@ test('context ring click pins the popover and keeps /compress-fast out of the ca
   await expect(popover).toBeHidden();
 });
 
-test('focus instructions pin the form, submit one /compress line, and slash hints show @smoke', async ({
+test('focus instructions pin the form, submit one /compress line, and slash hints show', async ({
   page,
 }, testInfo) => {
   const { scenario, daemon, submitted, ring, popover, setUsed } =
@@ -234,7 +234,7 @@ test('focus instructions pin the form, submit one /compress line, and slash hint
   await expect(page.locator('aside[aria-label="Right panel"]')).toBeVisible();
 });
 
-test('failed compression keeps the focus instructions and open form @smoke', async ({
+test('failed compression keeps the focus instructions and open form', async ({
   page,
 }, testInfo) => {
   const { submitted, ring, popover, failPrompt } = await setupContextPopover(

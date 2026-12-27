@@ -120,11 +120,12 @@ export function planCodeModeBindings(
       continue;
     }
     claimed.set(jsName, tool.name);
+    const schema = tool.schema;
     bindings.push({
       name: tool.name,
       jsName,
-      description: tool.description,
-      parametersJsonSchema: tool.schema.parametersJsonSchema,
+      description: schema.description ?? tool.description,
+      parametersJsonSchema: schema.parametersJsonSchema,
       ...(tool.codeModeResultSignature && {
         codeModeResultSignature: tool.codeModeResultSignature,
       }),

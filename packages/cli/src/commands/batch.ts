@@ -23,7 +23,7 @@ import {
   writeStderrLine,
   writeStdoutLine,
 } from '../utils/stdioHelpers.js';
-import { resolveProxy } from './channel/proxy.js';
+import { resolveProxy } from '@qwen-code/serve/support/commands/channel/proxy.js';
 import {
   runPlan,
   collectTask,

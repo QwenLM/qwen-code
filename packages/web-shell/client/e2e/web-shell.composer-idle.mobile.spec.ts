@@ -13,7 +13,7 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-test('idle chat keeps reading actions beside the input without moving Send @smoke', async ({
+test('idle chat keeps reading actions beside the input without moving Send', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

@@ -17,6 +17,7 @@ import semver from 'semver';
 import type { ArgumentsCamelCase, Argv, Options } from 'yargs';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { resolveWorkerRole } from '@qwen-code/serve/worker-roles.js';
 import {
   DEFAULT_COMMAND,
   DEFAULT_COMMAND_DESC,
@@ -50,8 +51,7 @@ type BootstrapRoute =
   | 'serve'
   | 'mcp'
   | 'memory'
-  | 'managed-runtime-worker'
-  | 'session-send-mcp'
+  | 'worker'
   | 'help'
   | 'version'
   | 'default';
@@ -92,6 +92,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['daemon <command>', 'Inspect and control local qwen serve daemons'],
   ['sessions <command>', 'Manage Qwen Code sessions'],
   ['update', 'Check for Qwen Code updates and install if available'],
+  ['worker <command>', 'Connect this machine as a Personal NAT Worker'],
 ] as const;
 
 export const MCP_COMMANDS = [
@@ -415,13 +416,10 @@ export function resolveBootstrapRoute(
   if (firstArg === 'mcp') {
     return 'mcp';
   }
-  if (firstArg === 'managed-runtime-worker') {
-    return 'managed-runtime-worker';
-  }
-  // The daemon spawns `agents session-send-mcp --url <endpoint>` per agent
-  // run; its stdout is an MCP stream, so it skips normal startup entirely.
-  if (firstArg === 'agents' && argv[1] === 'session-send-mcp') {
-    return 'session-send-mcp';
+  // Checked after the version intercept above, which owns every exact version
+  // token before `--`.
+  if (resolveWorkerRole(argv)) {
+    return 'worker';
   }
 
   return 'default';
@@ -608,37 +606,36 @@ export async function runCliEntry(
     }
     return;
   }
-  if (
-    rawArgv[0] === 'managed-runtime-bootstrap' &&
-    (rawArgv.length === 1 ||
-      (rawArgv.length === 2 &&
-        ['--help', '--workspace-file-upload'].includes(rawArgv[1]!)))
-  ) {
-    const { runManagedRuntimeBootstrap } = await import(
-      './serve/managed-runtime-bootstrap.js'
+  if (rawArgv.length === 1 && rawArgv[0] === '--inbox-restricted-worker') {
+    if (!process.connected) throw new Error('Private IPC required');
+    const { runRestrictedWorker } = await import(
+      './acp-integration/restricted-worker.js'
     );
-    await runManagedRuntimeBootstrap(
-      rawArgv[1] === '--help',
-      rawArgv[1] === '--workspace-file-upload',
-    );
-    return;
+    return runRestrictedWorker();
   }
-  if (
-    rawArgv.length === 2 &&
-    rawArgv[0] === 'managed-runtime-bootstrap-worker'
-  ) {
-    const { runManagedRuntimeBootstrapWorker } = await import(
-      './serve/managed-runtime-ssh-worker.js'
+
+  async function enableEntryCompileCache(publishToEnv: boolean): Promise<void> {
+    const { default: nodeModule } = await import('node:module');
+    const result = nodeModule.enableCompileCache?.();
+    if (!publishToEnv) return;
+    const { publishEntryCompileCache } = await import(
+      './config/compile-cache.js'
     );
-    await runManagedRuntimeBootstrapWorker(rawArgv[1]!);
-    return;
+    publishEntryCompileCache(
+      result,
+      nodeModule.constants?.compileCacheStatus?.ENABLED,
+    );
   }
-  // Bundles enter here directly; the npm wrapper dispatches before loading CLI.
-  if (rawArgv.length === 1 && rawArgv[0] === '--workspace-recovery-worker') {
-    const { runWorkspaceRecoveryWorker } = await import(
-      './serve/workspace-recovery-worker.js'
-    );
-    await runWorkspaceRecoveryWorker();
+  const workerRole = resolveWorkerRole(normalizeServeFastPathArgv(rawArgv));
+  if (workerRole?.skipsStartup) {
+    if (
+      normalizeServeFastPathArgv(rawArgv)[0] ===
+      'managed-runtime-bootstrap-worker'
+    ) {
+      await enableEntryCompileCache(false);
+      delete process.env['NODE_COMPILE_CACHE'];
+    }
+    await workerRole.run();
     return;
   }
 
@@ -658,6 +655,7 @@ export async function runCliEntry(
   if (managedUpdateVersion) {
     delete process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION'];
     delete process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'];
+    delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
     const { installManagedNpmUpdate } = await import(
       './utils/managed-npm-update.js'
     );
@@ -673,6 +671,7 @@ export async function runCliEntry(
     // serve route keeps it until either the fast path or full serve handler
     // has captured it into daemon-local options.
     delete process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'];
+    delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
   }
 
   if (route === 'version') {
@@ -700,24 +699,25 @@ export async function runCliEntry(
     }
   }
 
-  if (route === 'serve' || route === 'default') {
+  const isRuntimeWorker =
+    route === 'worker' &&
+    normalizeServeFastPathArgv(argv)[0] === 'managed-runtime-worker';
+  if (route === 'serve' || route === 'default' || isRuntimeWorker) {
     // The bin launcher only enables the cache for its in-process fast paths;
-    // direct `node dist/cli.js serve` and default CLI launches pay for
-    // compiling every loaded chunk on each start without it. Publishing the
-    // directory also lets the ACP/tool children they spawn reuse the cache.
-    const { default: nodeModule } = await import('node:module');
-    const { publishEntryCompileCache } = await import(
-      './config/compile-cache.js'
-    );
-    publishEntryCompileCache(
-      nodeModule.enableCompileCache?.(),
-      nodeModule.constants?.compileCacheStatus?.ENABLED,
-    );
+    // direct `node dist/cli.js serve`, default CLI, and managed-runtime-worker
+    // launches pay for compiling every loaded chunk on each start without it.
+    // Only `serve`/`default` publish the directory to env for ACP/tool
+    // children; worker launches keep `process.env` clean for workspace shells,
+    // including an inherited NODE_COMPILE_CACHE from the launching host.
+    await enableEntryCompileCache(!isRuntimeWorker);
+    if (isRuntimeWorker) delete process.env['NODE_COMPILE_CACHE'];
   }
 
   if (route === 'serve') {
     installBundledChunkResolver(import.meta.url);
-    const { tryRunServeFastPath } = await import('./serve/fast-path.js');
+    const { tryRunServeFastPath } = await import(
+      '@qwen-code/serve/fast-path.js'
+    );
     if (await tryRunServeFastPath(argv)) {
       return;
     }
@@ -727,46 +727,10 @@ export async function runCliEntry(
   } else if (route === 'mcp') {
     await runMcpFastPath(argv);
     return;
-  } else if (route === 'managed-runtime-worker') {
-    const { parseManagedRuntimeWorkerOptions } = await import(
-      './serve/managed-runtime-worker-options.js'
-    );
-    const options = parseManagedRuntimeWorkerOptions(argv.slice(1));
-    if (!options) {
-      writeStderrLine('Managed Runtime worker arguments are invalid.');
-      process.exitCode = 1;
-      return;
-    }
-    const { runManagedRuntimeAttestationWorker } = await import(
-      './serve/managed-runtime-attestation-worker.js'
-    );
-    if (options.standby) {
-      await runManagedRuntimeAttestationWorker(undefined, undefined, {
-        standby: true,
-      });
-    } else {
-      await runManagedRuntimeAttestationWorker(
-        options.bootPath,
-        options.containerPort,
-      );
-    }
-    return;
-  } else if (route === 'session-send-mcp') {
-    // Nothing on this path may write to stdout (the MCP stream) or read
-    // settings: Codex starts MCP servers with a minimal environment.
-    const { readSessionSendMcpUrl } = await import(
-      './commands/agents/session-send-mcp.js'
-    );
-    const url = readSessionSendMcpUrl(argv.slice(2));
-    if (!url) {
-      writeStderrLine('Usage: qwen agents session-send-mcp --url <endpoint>');
-      process.exitCode = 1;
-      return;
-    }
-    const { runSessionSendMcp } = await import(
-      './commands/agents/session-send-mcp-server.js'
-    );
-    await runSessionSendMcp(url);
+  } else if (route === 'worker') {
+    // Normalized again, as resolveBootstrapRoute does, so that this matches the
+    // role it matched.
+    await resolveWorkerRole(normalizeServeFastPathArgv(argv))!.run();
     return;
   } else if (route === 'help') {
     await printTopLevelHelp();

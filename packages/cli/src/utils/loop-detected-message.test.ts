@@ -41,6 +41,14 @@ describe('formatLoopDetectedMessage', () => {
     );
   });
 
+  it('explains a stalled tool sequence without recommending a larger cap', () => {
+    const message = formatLoopDetectedMessage({
+      loopType: LoopType.STALLED_TOOL_CALLS,
+    });
+    expect(message).toContain('no progress');
+    expect(message).not.toContain('maxToolCallsPerTurn');
+  });
+
   it('names the empty task_list polling breaker', () => {
     expect(
       formatLoopDetectedMessage({

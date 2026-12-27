@@ -84,7 +84,7 @@ To keep `DaemonStatusDialog.tsx` small, readable, and conflict-free:
 #### Native Scanner Health (`NativeScannerRow`)
 
 - Rendered inside the Runtime card only when `runtime.nativeScanner` is present.
-- Distinguishes five states: `disabled` (neutral), `available` (ok), `retired` (warning), `!available && sessionScanShipped` (warning fallback to JS), and `!available && !sessionScanShipped` (neutral JS scanner on ripgrep-only platforms, honoring the SDK contract that `sessionScanShipped: false` does not imply an unsupported platform).
+- Distinguishes five states: `disabled` (neutral), `available` (ok), `retired` (warning), `!available && sessionScanShipped` (warning fallback to JS), and `!available && !sessionScanShipped` (neutral JS scanner on platforms outside the native matrix, where JavaScript scanning is the normal path rather than a degradation).
 - Surfaces `expectedPackage` and `retiredReason` when available.
 
 #### Multi-Workspace and Per-Workspace Channel Workers (`WorkspacesCard`, `ChannelWorkersCard`)

@@ -157,77 +157,112 @@ const FD_SPEC: CommandReadOnlySpec = {
 /** Flags in jq that consume the next argument (hoisted to avoid per-call alloc). */
 const JQ_FLAGS_WITH_VALUE = new Set(['--indent', '--arg', '--argjson']);
 
-/**
- * Detects dangerous 'w' (write to file) or 'e' (execute) flags in a sed
- * s/// substitution command. Input must already have the address stripped,
- * so it starts with 's<delim>...'.
- */
-function hasUnsafeSedSubstitutionFlag(noAddr: string): boolean {
-  if (noAddr.length < 2 || noAddr[0] !== 's') return false;
-
-  const delimiter = noAddr[1];
-  if (/\s/.test(delimiter)) return false;
-
-  let pos = 2;
-  for (let part = 0; part < 2; part++) {
-    let foundDelimiter = false;
-    while (pos < noAddr.length) {
-      if (noAddr[pos] === '\\') {
-        pos += 2;
-        continue;
-      }
-      if (noAddr[pos] === delimiter) {
-        foundDelimiter = true;
-        pos++;
-        break;
-      }
-      pos++;
+function readSedDelimitedField(
+  script: string,
+  start: number,
+  delimiter: string,
+  pattern: boolean,
+): number {
+  for (let index = start; index < script.length; index++) {
+    const char = script[index];
+    if (char === delimiter) return index + 1;
+    // Character classes and continued lines need a dialect-aware parser.
+    if (char === '\n' || (pattern && char === '[')) return -1;
+    if (char === '\\') {
+      if (script[index + 1] === '\n') return -1;
+      index++;
     }
-    if (!foundDelimiter) return false;
   }
-
-  // Check flags directly without allocating a substring
-  while (pos < noAddr.length && /[a-zA-Z0-9]/.test(noAddr[pos])) {
-    if (noAddr[pos] === 'w' || noAddr[pos] === 'e') return true;
-    pos++;
-  }
-  return false;
+  return -1;
 }
 
-/**
- * Checks if a sed script contains dangerous commands:
- * w/W (write to file), e (execute), r/R (read external file),
- * or 'w'/'e' flags on s/// substitutions.
- */
-function hasDangerousSedCommand(script: string): boolean {
-  // Split on semicolons and newlines to get individual commands
-  // (simplified — doesn't handle escaped semicolons in s///)
-  const commands = script.split(/[;\n]/);
-  for (const cmd of commands) {
-    const trimmed = cmd.trim();
-    // Strip leading address (line numbers, /regex/, $, etc.)
-    // Addresses: N, N,N, /re/, /re/,/re/, $, 0~N, etc.
-    const noAddr = trimmed
-      .replace(/^[0-9~,$]*/, '')
-      .replace(/^\/(?:[^/\\]|\\.)*\/,?/, '')
-      .replace(/^\/(?:[^/\\]|\\.)*\//, '')
-      .trim();
+/** Accept only complete, inline commands with no external effects. */
+function isReadOnlySedScript(script: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x08\x0b-\x1f\x7f]/.test(script)) return false;
+  const addresses = /\d+/y;
+  const flags = /[gp0-9]*/y;
+  const skipWhitespace = (index: number) => {
+    while (script[index] === ' ' || script[index] === '\t') index++;
+    return index;
+  };
+  const addressEnd = (index: number) => {
+    if (script[index] === '/') {
+      return readSedDelimitedField(script, index + 1, '/', true);
+    }
+    if (script[index] === '$') return index + 1;
+    addresses.lastIndex = index;
+    return addresses.test(script) ? addresses.lastIndex : index;
+  };
 
-    // Check s/// substitution flags (w/e)
-    if (hasUnsafeSedSubstitutionFlag(noAddr)) {
-      return true;
+  let index = 0;
+  let commands = 0;
+  // Track each block's starting count to reject empty/unbalanced blocks without
+  // recursion. Inside blocks, only printing/filtering (p/d) is auto-approved.
+  const blocks: number[] = [];
+  while (index < script.length) {
+    index = skipWhitespace(index);
+    if (index === script.length) break;
+    if (script[index] === ';' || script[index] === '\n') {
+      index++;
+      continue;
+    }
+    if (script[index] === '}') {
+      const start = blocks.pop();
+      if (start === undefined || commands === start) return false;
+      index = skipWhitespace(index + 1);
+      if (
+        index < script.length &&
+        script[index] !== ';' &&
+        script[index] !== '\n' &&
+        script[index] !== '}'
+      ) {
+        return false;
+      }
+      continue;
+    }
+    const address = addressEnd(index);
+    if (address < 0) return false;
+    if (address !== index) {
+      index = skipWhitespace(address);
+      if (script[index] === ',') {
+        const start = skipWhitespace(index + 1);
+        const end = addressEnd(start);
+        if (end <= start) return false;
+        index = skipWhitespace(end);
+      }
+      if (script[index] === '!') index = skipWhitespace(index + 1);
     }
 
-    // Single-letter commands that are dangerous. GNU/BSD sed accept the file
-    // argument immediately after w/W/r/R, e.g. `1w/tmp/out`.
-    if (/^[wWrR](?:\s|$|[^a-zA-Z0-9_])/.test(noAddr)) {
-      return true;
+    const command = script[index++];
+    if (command === '{') {
+      blocks.push(commands);
+      continue;
     }
-    if (/^e(?:\s|$|[^a-zA-Z0-9_])/.test(noAddr)) {
-      return true;
+    if (command === 's') {
+      if (blocks.length > 0) return false;
+      const delimiter = script[index++];
+      if (!delimiter || !'/|#:;@,%=~'.includes(delimiter)) return false;
+      index = readSedDelimitedField(script, index, delimiter, true);
+      if (index < 0) return false;
+      index = readSedDelimitedField(script, index, delimiter, false);
+      if (index < 0) return false;
+      flags.lastIndex = index;
+      flags.exec(script);
+      index = flags.lastIndex;
+    } else if (command !== 'p' && command !== 'd') {
+      return false;
     }
+
+    commands++;
+    index = skipWhitespace(index);
+    if (index === script.length) break;
+    // GNU sed also permits the closing brace to terminate a p/d command.
+    if (script[index] === '}' && blocks.length > 0) continue;
+    if (script[index] !== ';' && script[index] !== '\n') return false;
+    index++;
   }
-  return false;
+  return commands > 0 && blocks.length === 0;
 }
 
 // ============================================================================
@@ -1958,87 +1993,66 @@ const SIMPLE_READ_ONLY_COMMANDS: Record<string, CommandReadOnlySpec> = {
       '--silent': 'none',
       '-e': 'string',
       '--expression': 'string',
+      // Keep these in the flag spec for file-path checks. The callback below
+      // requires authorization for every external script.
       '-f': 'string',
       '--file': 'string',
       '-E': 'none',
       '-r': 'none',
       '--regexp-extended': 'none',
       '--posix': 'none',
-      '-l': 'number',
-      '--line-length': 'number',
       '-u': 'none',
       '--unbuffered': 'none',
       '-z': 'none',
       '--null-data': 'none',
-      '--debug': 'none',
-      '--follow-symlinks': 'none',
       '-s': 'none',
       '--separate': 'none',
     },
-    // SECURITY: -i/--in-place writes files; sed script commands w/e/r/R/W can
-    // write files, execute commands, or read arbitrary files.
-    additionalIsDangerousCallback: (_rawCommand: string, args: string[]) => {
-      // Block -i/--in-place (in-place editing)
-      for (const a of args) {
-        if (
-          a === '-i' ||
-          a === '--in-place' ||
-          a.startsWith('-i') ||
-          a.startsWith('--in-place=')
-        ) {
-          return true;
-        }
-      }
-      // Collect sed script expressions from args.
-      // Scripts can come from: -e 'script', --expression='script', or bare positional.
-      const scripts: string[] = [];
-      let skipNext = false;
-      let foundScript = false;
+    additionalIsDangerousCallback: (rawCommand: string, args: string[]) => {
+      // Shell escape decoding can change the argv that sed receives.
+      if (rawCommand.includes("$'") || /\\\r?\n/.test(rawCommand)) return true;
+      let hasScript = false;
+      let hasOperand = false;
+      let optionsEnded = false;
       for (let i = 0; i < args.length; i++) {
-        if (skipNext) {
-          skipNext = false;
+        const arg = args[i];
+        if (!optionsEnded && arg === '--') {
+          optionsEnded = true;
           continue;
         }
-        const a = args[i];
-        if (a === '-e' || a === '--expression') {
-          if (i + 1 < args.length) {
-            scripts.push(args[i + 1]);
-            foundScript = true;
+        if (!optionsEnded && arg.startsWith('-') && arg !== '-') {
+          // GNU and BSD can assign different roles when flags follow operands.
+          if (hasOperand) return true;
+          if (
+            arg.startsWith('-f') ||
+            arg === '--file' ||
+            arg.startsWith('--file=')
+          ) {
+            return true;
           }
-          skipNext = true;
+          let script: string;
+          if (arg === '-e' || arg === '--expression') {
+            script = args[++i];
+          } else if (arg.startsWith('--expression=')) {
+            script = arg.slice('--expression='.length);
+          } else if (arg.startsWith('-e')) {
+            script = arg.slice(2);
+          } else {
+            // All other accepted options take no value.
+            if (arg.includes('=')) return true;
+            continue;
+          }
+          if (!script || !isReadOnlySedScript(script)) return true;
+          hasScript = true;
           continue;
         }
-        if (a.startsWith('--expression=')) {
-          scripts.push(a.slice('--expression='.length));
-          foundScript = true;
-          continue;
+        if (!hasScript) {
+          if (!isReadOnlySedScript(arg)) return true;
+          hasScript = true;
         }
-        // -f/--file takes a script file path — skip it
-        if (a === '-f' || a === '--file') {
-          foundScript = true;
-          skipNext = true;
-          continue;
-        }
-        if (a.startsWith('--file=')) {
-          foundScript = true;
-          continue;
-        }
-        // Skip known flags that take values
-        if (a === '-l' || a === '--line-length') {
-          skipNext = true;
-          continue;
-        }
-        if (a.startsWith('-') && a !== '--') continue;
-        // First non-flag, non-consumed positional is the script if no -e/-f was found
-        if (!foundScript) {
-          scripts.push(a);
-          foundScript = true;
-          continue;
-        }
-        // Remaining positionals are input files — don't check here
+        hasOperand = true;
       }
-      // Check scripts for dangerous sed commands
-      return scripts.some(hasDangerousSedCommand);
+      return !hasScript;
     },
   },
   // ---- Phase 4E: jq read-only subset ----

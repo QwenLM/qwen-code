@@ -93,7 +93,10 @@ Recovery reuses current G3 behavior. Requested approvals remain requested on a
 plain owner reattach. Durable allow/deny remains durable. Recovery may refuse
 at `model_start` or `shell_in_flight` with the existing recovery-blocked reason;
 no Shell is automatically replayed and no physical Workspace fence is cleared
-without verified recovery. This change does not promise full owner takeover.
+without verified recovery. This change does not promise full owner takeover. In a
+Session with Hooks, a new Harness instead waits for the command and continues the
+Turn; see
+[hosted-hook-turn-recovery](2026-12-24-hosted-hook-turn-recovery.md), §4.5.
 
 ## Capabilities and lifecycle
 

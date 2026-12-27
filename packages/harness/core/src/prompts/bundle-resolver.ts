@@ -44,7 +44,10 @@ function resolveBundle(
   if (localMode !== undefined) return localMode;
 
   // Lean 是显式开启的新路径；未配置时回退到安全的 Full。
-  return policy.bundleByModel[effectiveModel] ?? 'full';
+  const remote = Object.hasOwn(policy.bundleByModel, effectiveModel)
+    ? policy.bundleByModel[effectiveModel]
+    : undefined;
+  return remote ?? 'full';
 }
 
 /** Keep resolved behavior decisions alongside ordinary section gates. */

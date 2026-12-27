@@ -1386,6 +1386,46 @@ the last characters`;
     ).toBe('newest ordinary output');
   });
 
+  it('keeps a handle-only part protected after stripping its nested media twice', () => {
+    const part = makeToolResult('run_shell_command', 'retained output')
+      .parts![0]!;
+    part.functionResponse!.parts = [
+      { inlineData: { mimeType: 'image/png', data: 'BASE64IMAGE' } },
+    ];
+    setToolOutputRecovery(part, {
+      persistedOutputFiles: ['/tmp/tool-results/handle-only.output'],
+    });
+    const history: Content[] = [
+      makeToolCall('run_shell_command'),
+      { role: 'user', parts: [part] },
+      makeToolCall('run_shell_command'),
+      makeToolResult('run_shell_command', 'ordinary output'),
+    ];
+
+    const first = microcompactHistory(
+      history,
+      twoHoursAgo,
+      { ...DEFAULT_SETTINGS, toolResultsNumToKeep: 0 },
+      { force: true },
+    );
+    const stripped = first.history[1]!.parts![0]!;
+    expect(stripped.functionResponse!.parts).toBeUndefined();
+    expect(getToolOutputRecovery(stripped)?.persistedOutputFiles).toEqual([
+      '/tmp/tool-results/handle-only.output',
+    ]);
+
+    const second = microcompactHistory(
+      first.history,
+      twoHoursAgo,
+      { ...DEFAULT_SETTINGS, toolResultsNumToKeep: 0 },
+      { force: true },
+    );
+    expect(
+      second.history[1]!.parts![0]!.functionResponse!.response!['output'],
+    ).toBe('retained output');
+    expect(second.meta).toBeUndefined();
+  });
+
   it('still clears a bounded envelope that could not save a file', () => {
     const unsaved = `Tool output was too large and has been truncated.
 [Note: Full output could not be saved: session disk budget exhausted]
@@ -2248,9 +2288,10 @@ Full output sha256: ${'c'.repeat(64)}`;
     expect(cleared.endsWith(']')).toBe(true);
   });
 
-  it('strips nested media from non-compactable tool results (preserves text output)', () => {
+  it.each([4, 200_000])('strips only nested media (%i chars)', (size) => {
     // ask_user_question is NOT in COMPACTABLE_TOOLS — we want the user's
     // answer (response.output) preserved but the attached image dropped.
+    const output = 'x'.repeat(size);
     const oldNonCompactableWithImage: Content = {
       role: 'user',
       parts: [
@@ -2258,7 +2299,7 @@ Full output sha256: ${'c'.repeat(64)}`;
           functionResponse: {
             id: 'old',
             name: 'ask_user_question',
-            response: { output: 'user answered Yes' },
+            response: { output },
             parts: [
               {
                 inlineData: { mimeType: 'image/png', data: 'OLD_NESTED_IMG' },
@@ -2304,9 +2345,14 @@ Full output sha256: ${'c'.repeat(64)}`;
       parts?: unknown;
     };
     // Output text preserved.
-    expect(cleared.response.output).toBe('user answered Yes');
+    expect(cleared.response.output).toBe(output);
     // Nested media dropped.
     expect(cleared.parts).toBeUndefined();
+    expect(result.meta).toMatchObject({
+      mediaCleared: 1,
+      toolsCleared: 0,
+      tokensSaved: 1600,
+    });
     // Recent one still has its media.
     const recent = result.history[3]!.parts![0]!.functionResponse as {
       response: { output: string };

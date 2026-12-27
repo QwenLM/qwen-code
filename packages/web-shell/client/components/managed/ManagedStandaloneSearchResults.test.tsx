@@ -9,12 +9,14 @@ import { ThemeProvider, WebShellThemeId } from '../../themeContext';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import {
   computeManagedStandaloneSearchItems,
-  MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS,
   ManagedStandaloneSearchResults,
-  planManagedSessionListFetch,
-  syncManagedSessionSummary,
 } from './ManagedStandaloneSearchResults';
-import { replaceManagedSessionCatalog } from './managed-sidebar-bridge';
+import {
+  MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS,
+  planManagedSessionListFetch,
+  replaceManagedSessionCatalog,
+  syncManagedSessionSummary,
+} from './managed-sidebar-bridge';
 import { ManagedStandaloneSidebar } from './ManagedStandaloneSidebar';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -147,6 +149,27 @@ describe('replaceManagedSessionCatalog & syncManagedSessionSummary', () => {
       ['a', 'Fresh A'],
       ['c', 'Server C'],
     ]);
+  });
+
+  it('takes attention from the latest page, not the freshest detail', () => {
+    const detail = makeSession('a', { updatedAt: 200 });
+    const both = { ...detail, pendingApproval: true, pendingQuestion: true };
+    const rows = syncManagedSessionSummary([both], detail, false);
+    expect(rows).toEqual([both]);
+    expect(syncManagedSessionSummary(rows, detail, false)).toBe(rows);
+    const cleared = replaceManagedSessionCatalog(rows, [
+      { ...detail, updatedAt: 100, pendingApproval: false },
+    ]);
+    expect(cleared[0]?.updatedAt).toBe(200);
+    expect(cleared[0]?.pendingApproval).toBe(false);
+    expect(cleared[0]?.pendingQuestion).toBeUndefined();
+    expect(replaceManagedSessionCatalog(rows, [detail])).toEqual([detail]);
+    const moved = {
+      ...detail,
+      workspace: { workspaceId: 'other', cwdRelative: '.' },
+    };
+    expect(replaceManagedSessionCatalog(rows, [moved])).toEqual([moved]);
+    expect(syncManagedSessionSummary(rows, moved, false)).toEqual([moved]);
   });
 
   it('updates existing summaries and gates appending on allowAppend', () => {

@@ -27,7 +27,7 @@ for (const { width, language, theme } of [
 ]) {
   test.describe(`token usage ${width}px ${language} ${theme}`, () => {
     test.use({ hasTouch: width === 390, timezoneId: 'UTC' });
-    test(`token usage disclosure ${width}px ${language} ${theme} @smoke`, async ({
+    test(`token usage disclosure ${width}px ${language} ${theme}`, async ({
       page,
     }, testInfo) => {
       await page.setViewportSize({ width, height: 960 });

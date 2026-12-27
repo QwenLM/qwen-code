@@ -303,6 +303,50 @@ describe('PlanStateManager.copyPlanForResume', () => {
 
 // ─── isActive lifecycle tests ─────────────────────────────────────────────────
 
+describe('PlanStateManager.beginNewPlanIteration', () => {
+  let tempDir: string;
+  let plansDir: string;
+  let manager: PlanStateManager;
+  const SESSION = 'plan-iteration-session';
+
+  beforeEach(() => {
+    tempDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'plan-iteration-')),
+    );
+    plansDir = path.join(tempDir, 'plans');
+    fs.mkdirSync(plansDir, { recursive: true });
+    manager = new PlanStateManager();
+  });
+
+  afterEach(() => {
+    if (fs.existsSync(tempDir)) {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the same plan file while the first plan iteration is active', () => {
+    manager.enter();
+    const firstPath = manager.getPlanFilePath(plansDir, SESSION);
+
+    expect(manager.beginNewPlanIteration(SESSION, plansDir)).toBe(false);
+    expect(manager.getPlanFilePath(plansDir, SESSION)).toBe(firstPath);
+  });
+
+  it('allocates a fresh plan file after the previous iteration exited', () => {
+    manager.enter();
+    const firstPath = manager.getPlanFilePath(plansDir, SESSION);
+    fs.writeFileSync(firstPath, '# previous plan');
+    manager.exit();
+
+    expect(manager.beginNewPlanIteration(SESSION, plansDir)).toBe(true);
+
+    const nextPath = manager.getPlanFilePath(plansDir, SESSION);
+    expect(nextPath).not.toBe(firstPath);
+    expect(fs.readFileSync(firstPath, 'utf-8')).toBe('# previous plan');
+    expect(fs.existsSync(nextPath)).toBe(false);
+  });
+});
+
 describe('PlanStateManager.isActive', () => {
   let manager: PlanStateManager;
 

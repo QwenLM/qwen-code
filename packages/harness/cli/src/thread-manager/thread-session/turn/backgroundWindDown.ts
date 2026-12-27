@@ -7,7 +7,8 @@
 
 /**
  * 会话结束前的后台任务收尾：退出前排干排队的主线续跑，等待或强收仍在跑的后台任务，
- * print 阶段为每次后台子 Agent 执行和主会话的普通后台 Bash 单独计时，默认 600 秒，0 表示无限等待。
+ * print 阶段从主会话空闲（无运行中或待派发命令）起算等待上限，默认 600 秒，0 表示无限等待；
+ * 新一轮主线续跑会清零重计，仍在自身 deadlineAt（+5 秒宽限）内的后台 Bash 会继续持有等待。
  * retire 阶段收尾剩余后台任务，默认从进入该阶段起另计 10 秒硬上限。
  *
  * 到点必须真收：`close()` 返回后 daemon 还在跑，未收掉的任务会变成没有归属的孤儿执行。
@@ -21,6 +22,7 @@ import {
   isTerminalStatus,
   runLogger,
   type BackgroundWindDownPolicy,
+  type BashUnifiedTask,
   type TaskRegistry,
   type UnifiedTask,
 } from '@qwen-code/core';
@@ -62,22 +64,80 @@ export function isRunningBackgroundTask(task: UnifiedTask): boolean {
   return true;
 }
 
+function isMainBackgroundShell(task: UnifiedTask): task is BashUnifiedTask {
+  return (
+    task.type === 'local_bash' &&
+    task.kind !== 'monitor' &&
+    task.ownerAgentId === undefined &&
+    task.isBackgrounded
+  );
+}
+
+function isSubagentOwnedBackgroundShell(
+  task: UnifiedTask,
+  tasks: readonly UnifiedTask[],
+): task is BashUnifiedTask {
+  if (
+    task.type !== 'local_bash' ||
+    task.kind === 'monitor' ||
+    task.ownerAgentId === undefined ||
+    !task.isBackgrounded
+  ) {
+    return false;
+  }
+  return tasks.some(
+    (candidate) =>
+      candidate.type === 'local_agent' &&
+      candidate.isBackgrounded &&
+      candidate.agentId === task.ownerAgentId,
+  );
+}
+
+function isMainBackgroundMonitor(task: UnifiedTask): boolean {
+  return (
+    (task.type === 'monitor_ws' ||
+      (task.type === 'local_bash' && task.kind === 'monitor')) &&
+    task.ownerAgentId === undefined &&
+    task.isBackgrounded
+  );
+}
+
 export function isPrintBackgroundTask(task: UnifiedTask): boolean {
   return (
-    (task.type === 'local_agent' ||
-      (task.type === 'local_bash' && task.kind !== 'monitor' && task.ownerAgentId === undefined)) &&
-    task.isBackgrounded
+    (task.type === 'local_agent' && task.isBackgrounded) ||
+    isMainBackgroundShell(task) ||
+    isMainBackgroundMonitor(task)
+  );
+}
+
+/**
+ * True while any running main-session or background-subagent-owned background
+ * Bash command is still within its background `deadlineAt` (+ 5s grace so its
+ * own timer settles first).
+ */
+export function hasMainShellWithinDeadline(
+  tasks: readonly UnifiedTask[],
+  now: number,
+): boolean {
+  return tasks.some(
+    (task) =>
+      isRunningBackgroundTask(task) &&
+      (isMainBackgroundShell(task) ||
+        isSubagentOwnedBackgroundShell(task, tasks)) &&
+      task.deadlineAt !== undefined &&
+      now < task.deadlineAt + BACKGROUND_TASK_WIND_DOWN_GRACE_MS,
   );
 }
 
 // These shells enqueue both the SDK notification and the main agent's continuation on exit.
 function hasMainShellNotification(task: UnifiedTask): boolean {
-  return task.type === 'local_bash' && isPrintBackgroundTask(task) && task.completionBehavior !== 'silent';
+  return isMainBackgroundShell(task) && task.completionBehavior !== 'silent';
 }
 
 /** 会自己把结果以通知形式送出的后台任务类型。 */
 export function isNotificationBackedBackgroundTask(task: UnifiedTask): boolean {
   return (
+    task.type === 'monitor_ws' ||
     task.type === 'local_bash' ||
     task.type === 'local_agent' ||
     task.type === 'local_workflow'
@@ -172,6 +232,39 @@ export interface BackgroundWindDownParams {
   readonly hasQueuedContinuation: () => boolean;
   /** 排干排队的主线续跑，返回本轮排干条数（0 表示没有可排的）。 */
   readonly drainContinuations: () => Promise<number>;
+  /** 不可恢复错误（如 403/配额耗尽）已抑制通知唤醒时，跳过 deadlineAt 立即收尾。 */
+  readonly isWakeupSuppressed?: () => boolean;
+}
+
+async function awaitWindDownStops(
+  stops: Array<Promise<void>>,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<void> {
+  if (stops.length === 0 || signal.aborted) {
+    await Promise.resolve();
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled(stops),
+      new Promise<void>((resolve) => {
+        onAbort = () => resolve();
+        signal.addEventListener('abort', onAbort, { once: true });
+        timer = setTimeout(resolve, Math.max(0, timeoutMs));
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    if (onAbort !== undefined) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
 }
 
 /**
@@ -182,15 +275,19 @@ function windDownBackgroundTasks(
   params: BackgroundWindDownParams,
   tasks: UnifiedTask[],
   workflowTerminationReason?: 'headless_wait_ceiling',
-): Promise<void>[] {
-  const stops: Promise<void>[] = [];
+): Array<Promise<void>> {
+  const stops: Array<Promise<void>> = [];
   const { sessionId, taskRegistry, notifyStopped } = params;
   for (const task of tasks) {
     const reportStopped = () => notifyStopped({
       taskId: getTaskNotificationId(task),
       summary: task.description,
     });
-    if (task.type === 'local_bash' || task.type === 'local_agent') {
+    if (
+      task.type === 'local_bash' ||
+      task.type === 'local_agent' ||
+      task.type === 'monitor_ws'
+    ) {
       runLogger.log(
         `[thread-session] Stopping background ${task.type} ${task.id} during session wind-down.`,
         { sessionId },
@@ -231,19 +328,19 @@ function windDownBackgroundTasks(
 /** One entry per handled task execution. A null result means it drained successfully. */
 export type PrintBackgroundResult = Map<string, string | null>;
 
-export class PrintBackgroundStopError extends Error {}
-
 interface PrintExecutionWait {
   executionId: number;
-  deadline: number;
   stop?: 'pending' | 'confirmed' | 'failed';
+  stopDeadline?: number;
   error?: string;
 }
 
-type PrintWaitParams = Pick<
+export type PrintWaitParams = Pick<
   BackgroundWindDownParams,
-  'sessionId' | 'taskRegistry' | 'notifyStopped' | 'signal'
->;
+  'sessionId' | 'taskRegistry' | 'notifyStopped' | 'signal' | 'isWakeupSuppressed'
+> & {
+  readonly getTurnActivitySeq?: () => number;
+};
 
 // Retry an OS rejection once while the command pump and output channel are live.
 // A still-pending kill keeps its original promise and must never signal a reused PID.
@@ -253,6 +350,47 @@ async function stopPrintExecution(
   wait: PrintExecutionWait,
 ): Promise<void> {
   const { executionId } = wait;
+  const parkedSubagent =
+    task.type === 'local_agent' &&
+    !isRunningBackgroundTask(task) &&
+    params.taskRegistry.isWaitingForBackgroundShell(task);
+  if (parkedSubagent) {
+    const stopped = await ExecutionLifecycleService.stopShellsForAgent(
+      params.sessionId,
+      task.agentId,
+      task.toolUseId,
+    );
+    if (wait.stop !== 'pending' || params.signal.aborted) return;
+    if (!stopped) {
+      wait.stop = 'failed';
+      wait.error = 'timed out stopping child background shells';
+      return;
+    }
+    wait.stop = 'confirmed';
+    if (
+      !params.taskRegistry.claimAgentStoppedNotification(task.id, executionId)
+    ) {
+      return;
+    }
+    params.taskRegistry.update(
+      task.id,
+      {
+        status: 'killed',
+        endTime: Date.now(),
+        notified: true,
+        waitingForBackgroundShell: false,
+      },
+      executionId,
+    );
+    params.notifyStopped({
+      taskId: getTaskNotificationId(task),
+      summary: task.description,
+    });
+    return;
+  }
+  if (isMainBackgroundShell(task)) {
+    ExecutionLifecycleService.notePrintWaitCeiling(executionId);
+  }
   try {
     await ExecutionLifecycleService.kill(executionId);
   } catch (error) {
@@ -266,7 +404,10 @@ async function stopPrintExecution(
     runLogger.warn(`[thread-session] Retrying stop for background task ${task.id}.`, {
       sessionId: params.sessionId, error,
     });
-    wait.deadline = Math.min(wait.deadline, Date.now() + BACKGROUND_TASK_WIND_DOWN_GRACE_MS);
+    wait.stopDeadline = Math.min(
+      wait.stopDeadline ?? Infinity,
+      Date.now() + BACKGROUND_TASK_WIND_DOWN_GRACE_MS,
+    );
     try {
       await ExecutionLifecycleService.kill(executionId);
     } catch (retryError) {
@@ -280,6 +421,7 @@ async function stopPrintExecution(
   if (hasMainShellNotification(task)) return;
   if (task.type === 'local_agent' && !params.taskRegistry.claimAgentStoppedNotification(task.id, executionId)) return;
   const current = params.taskRegistry.get(task.id);
+  if (isMainBackgroundMonitor(task) && current?.notified) return;
   if (current?.executionId === executionId &&
       !(current.type === 'local_bash' && current.terminationError !== undefined)) {
     params.notifyStopped({ taskId: getTaskNotificationId(task), summary: task.description });
@@ -287,8 +429,9 @@ async function stopPrintExecution(
 }
 
 /**
- * Print leaves dispatch to the live command pump. A running turn keeps the
- * session open but cannot postpone another execution's deadline.
+ * Print leaves dispatch to the live command pump. The wait ceiling counts
+ * continuous main-session idle time after the last turn and resets whenever
+ * a queued command or continuation turn runs.
  */
 export async function waitForPrintBackgroundTasks(
   params: PrintWaitParams,
@@ -298,21 +441,44 @@ export async function waitForPrintBackgroundTasks(
   const executions = new Map<string, PrintExecutionWait>();
   const terminalWaits = new Map<string, TerminalNotificationWait>();
   const maxWait = waitCeilingMs > 0 ? waitCeilingMs : Infinity;
+  let backgroundWaitFirstIdle: number | null = null;
+  let lastTurnSeq = params.getTurnActivitySeq?.();
   while (!params.signal.aborted) {
     const now = Date.now();
+    const currentTurnSeq = params.getTurnActivitySeq?.();
+    const turnRanSinceLastPoll =
+      lastTurnSeq !== undefined &&
+      currentTurnSeq !== undefined &&
+      currentTurnSeq !== lastTurnSeq;
+    lastTurnSeq = currentTurnSeq;
+    const pendingCommands = hasPendingCommands();
+    if (pendingCommands) {
+      backgroundWaitFirstIdle = null;
+    } else if (turnRanSinceLastPoll || backgroundWaitFirstIdle === null) {
+      backgroundWaitFirstIdle = now;
+    }
+
+    const wakeupSuppressed = params.isWakeupSuppressed?.() === true;
+    const allTasks = params.taskRegistry.all();
+    const holdForShellDeadline =
+      !wakeupSuppressed && hasMainShellWithinDeadline(allTasks, now);
     const terminalTasks: UnifiedTask[] = [];
+    const activeCandidates: Array<{
+      task: UnifiedTask;
+      wait: PrintExecutionWait;
+    }> = [];
     let hasRunningTask = false;
     const result: PrintBackgroundResult = new Map();
-    for (const task of params.taskRegistry.all().filter(isPrintBackgroundTask)) {
+    for (const task of allTasks.filter(isPrintBackgroundTask)) {
       const { id, executionId } = task;
       let wait = executions.get(id);
       // A wake reuses the task ID. A different Bash task can reuse the OS PID.
       if (wait?.executionId !== executionId) {
-        wait = { executionId, deadline: now + maxWait };
+        wait = { executionId };
         executions.set(id, wait);
       }
       if (wait.stop === 'pending') {
-        if (now < wait.deadline) {
+        if (wait.stopDeadline === undefined || now < wait.stopDeadline) {
           hasRunningTask = true;
           continue;
         }
@@ -331,29 +497,47 @@ export async function waitForPrintBackgroundTasks(
         terminalTasks.push({ ...task, status: 'completed', notified: false });
         continue;
       }
-      if (!isRunningBackgroundTask(task) || wait.stop === 'confirmed') {
+      const waitingOnChildShell =
+        params.taskRegistry.isWaitingForBackgroundShell(task);
+      if (
+        (!isRunningBackgroundTask(task) && !waitingOnChildShell) ||
+        wait.stop === 'confirmed'
+      ) {
         if (wait.stop !== 'confirmed' || hasMainShellNotification(task) ||
             task.status === 'completed' || task.status === 'failed') terminalTasks.push(task);
         result.set(executionKey(task), null);
         continue;
       }
       hasRunningTask = true;
-      if (now < wait.deadline) continue;
-
-      runLogger.warn(
-        `[thread-session] Background task ${id} reached its print wait ceiling of ${waitCeilingMs}ms.`,
-        { sessionId: params.sessionId },
-      );
-      wait.stop = 'pending';
-      // A pending OS stop keeps its original request through the final grace period.
-      wait.deadline = now + TERMINAL_NOTIFICATION_WAIT_MS + BACKGROUND_TASK_WIND_DOWN_GRACE_MS;
-      void stopPrintExecution(params, task, wait);
+      activeCandidates.push({ task, wait });
     }
     terminalTasks.push(...params.taskRegistry.getSupersededNotifications());
     const awaitingNotification = hasPendingTerminalTaskNotifications(
       terminalWaits, terminalTasks, now, params.sessionId,
     );
-    if (!hasRunningTask && !awaitingNotification && !hasPendingCommands()) {
+    const ceilingExceeded =
+      ((wakeupSuppressed && !pendingCommands) ||
+        (Number.isFinite(maxWait) &&
+          backgroundWaitFirstIdle !== null &&
+          now - backgroundWaitFirstIdle >= maxWait &&
+          !holdForShellDeadline)) &&
+      !awaitingNotification;
+    if (ceilingExceeded) {
+      for (const { task, wait } of activeCandidates) {
+        runLogger.warn(
+          wakeupSuppressed
+            ? `[thread-session] Background task ${task.id} stopped after unrecoverable turn error suppressed task notifications.`
+            : `[thread-session] Background task ${task.id} reached its print wait ceiling of ${waitCeilingMs}ms.`,
+          { sessionId: params.sessionId },
+        );
+        wait.stop = 'pending';
+        // A pending OS stop keeps its original request through the final grace period.
+        wait.stopDeadline =
+          now + TERMINAL_NOTIFICATION_WAIT_MS + BACKGROUND_TASK_WIND_DOWN_GRACE_MS;
+        void stopPrintExecution(params, task, wait);
+      }
+    }
+    if (!hasRunningTask && !awaitingNotification && !pendingCommands) {
       for (const task of terminalTasks) {
         const key = executionKey(task);
         if (terminalWaits.get(key)?.expired && !result.get(key)) {
@@ -465,11 +649,14 @@ export async function drainBackgroundWorkBeforeClose(
       backgroundWaitStartedAt = null;
     }
 
+    const wakeupSuppressed = params.isWakeupSuppressed?.() === true;
     const waitCeiling = effectiveWaitCeilingMs(policy);
     const ceilingExceeded =
-      waitCeiling > 0 &&
-      backgroundWaitStartedAt !== null &&
-      now - backgroundWaitStartedAt >= waitCeiling;
+      wakeupSuppressed ||
+      (waitCeiling > 0 &&
+        backgroundWaitStartedAt !== null &&
+        now - backgroundWaitStartedAt >= waitCeiling &&
+        !hasMainShellWithinDeadline(tasks, now));
 
     // 硬界与等待上限分开判：`shouldStartWindDown` 要求还有运行中任务，管不到
     // 「没有运行中任务、只剩一个永远不来的终态通知」；那种状态只能等 240s 的 expired。
@@ -480,13 +667,12 @@ export async function drainBackgroundWorkBeforeClose(
       );
       // 硬界的语义就是「等不下去了」，理由无条件给；不看 ceilingExceeded——
       // `backgroundWaitStartedAt` 每排到一轮活就清零，两者到点不同步。
-      windDownBackgroundTasks(
+      const stops = windDownBackgroundTasks(
         params,
         runningBackgroundTasks,
         'headless_wait_ceiling',
       );
-      // Let synchronously settled kills publish their terminal notifications before draining.
-      await Promise.resolve();
+      await awaitWindDownStops(stops, 1_500, signal);
       await drainSafely();
       return;
     }
@@ -519,13 +705,20 @@ export async function drainBackgroundWorkBeforeClose(
           { sessionId },
         );
       }
-      windDownBackgroundTasks(
+      const stops = windDownBackgroundTasks(
         params,
         runningBackgroundTasks,
         ceilingExceeded ? 'headless_wait_ceiling' : undefined,
       );
-      // Let synchronously settled kills publish their terminal notifications before draining.
-      await Promise.resolve();
+      const remainingBoundMs =
+        policy.boundMs !== undefined
+          ? Math.max(1_500, startedAt + policy.boundMs - Date.now())
+          : BACKGROUND_TASK_WIND_DOWN_GRACE_MS;
+      await awaitWindDownStops(
+        stops,
+        Math.min(BACKGROUND_TASK_WIND_DOWN_GRACE_MS, remainingBoundMs),
+        signal,
+      );
       await drainSafely();
       return;
     }

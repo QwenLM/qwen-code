@@ -19,7 +19,10 @@ import type { CustomClient } from '../../client/customClient.js';
 import { ModelTransportManager } from '../transport/modelTransportManager.js';
 import { OPENAI_CHAT_COMPLETIONS } from '../transport/modelProtocol.js';
 import { tokenLimit, outputTokenLimit } from '../../core/tokenLimits.js';
-import type { ModelListOptions } from '../model/modelResolver.js';
+import type {
+  ModelListOptions,
+  MultimodalModelResolver,
+} from '../model/modelResolver.js';
 import {
   getDisplayString,
   isVisionSupportedModel,
@@ -27,7 +30,133 @@ import {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe('ModelProviderManager vision fallback', () => {
+  it('routes image understanding to the invoking model provider', async () => {
+    const primary = fakeProvider(new Map());
+    const main = model('example');
+    const caller = { ...model('caller'), source: 'other' };
+    const vision = { ...model('vision'), source: 'other' };
+    const owner = {
+      ...fakeProvider(new Map()),
+      providerId: caller.source,
+      select: vi.fn(async () => ({ model: vision, config: {} })),
+    };
+    const manager = new ModelProviderManager({
+      userProviders: [primary, owner],
+      modelTransportManager: new ModelTransportManager([]),
+      settingsService: new SettingsService(),
+    });
+    manager.setMainModel(main);
+
+    const selected = await manager.select({
+      purpose: 'image_understanding',
+      parentSelection: { model: caller, config: {} },
+    });
+    expect(selected.model).toBe(vision);
+  });
+
+  it('checks the input model first and only accepts a vision fallback from its provider', async () => {
+    const current = model('text');
+    const vision = {
+      ...model('vision'),
+      capabilities: { ...current.capabilities, vision: true },
+    };
+    const getMultimodalModel =
+      vi.fn<MultimodalModelResolver['getMultimodalModel']>();
+    const otherLookup = vi
+      .fn<MultimodalModelResolver['getMultimodalModel']>()
+      .mockResolvedValue(vision);
+    const owner = { ...fakeProvider(new Map()), getMultimodalModel };
+    const other = {
+      ...fakeProvider(new Map()),
+      providerId: 'other',
+      getMultimodalModel: otherLookup,
+    };
+    const manager = new ModelProviderManager({
+      userProviders: [
+        owner,
+        { ...fakeProvider(new Map()), providerId: 'plain' },
+        other,
+      ],
+      modelTransportManager: new ModelTransportManager([]),
+      settingsService: new SettingsService(),
+    });
+
+    await expect(
+      manager.isVisionSupportedWithFallback(undefined),
+    ).resolves.toBe(false);
+    await expect(manager.isVisionSupportedWithFallback(vision)).resolves.toBe(
+      true,
+    );
+    expect(getMultimodalModel).not.toHaveBeenCalled();
+    await expect(
+      manager.isVisionSupportedWithFallback({ ...current, source: 'plain' }),
+    ).resolves.toBe(false);
+
+    getMultimodalModel.mockResolvedValueOnce(vision);
+    await expect(manager.isVisionSupportedWithFallback(current)).resolves.toBe(
+      true,
+    );
+    for (const fallback of [{ ...vision, source: 'other' }, current, undefined]) {
+      getMultimodalModel.mockResolvedValueOnce(fallback);
+      await expect(
+        manager.isVisionSupportedWithFallback(current),
+      ).resolves.toBe(false);
+    }
+    expect(getMultimodalModel).toHaveBeenCalledWith('image_understanding');
+    expect(otherLookup).not.toHaveBeenCalled();
+  });
+});
+
 describe('ModelProviderManager config routing', () => {
+  it.each([
+    { source: 'qoder', expected: 64_000 },
+    { source: 'qoder', serverScene: 'byok_enterprise', expected: 64_000 },
+    { source: 'qoder', connection: {}, expected: 64_000 },
+    { source: 'custom', expected: 64_000 },
+  ])(
+    'bypasses the declared output limit only for escalation across providers: %j',
+    async ({ expected, ...fields }) => {
+      const entry = {
+        ...model('example'),
+        ...fields,
+        limits: { maxContextTokens: 40_000, maxOutputTokens: 32_000 },
+      };
+      const provider = fakeProvider(new Map());
+      Object.assign(provider, {
+        providerId: entry.source,
+        getModel: async () => entry,
+        select: async () => ({
+          model: entry,
+          config: {
+            reasoning: { effort: 'high' },
+            context: { maxOutputTokens: 32_000 },
+          },
+        }),
+      });
+      const manager = new ModelProviderManager({
+        userProviders: [provider],
+        modelTransportManager: new ModelTransportManager([]),
+        settingsService: new SettingsService(),
+      });
+      manager.setMainModel(entry);
+      const ordinary = await manager.select({
+        purpose: 'main',
+        overrideSelection: { config: { context: { maxOutputTokens: 64_000 } } },
+      });
+      expect(ordinary.config.context?.maxOutputTokens).toBe(32_000);
+      const escalated = await manager.select({
+        purpose: 'main',
+        modelResolution: ordinary,
+        adjustment: { kind: 'output-limit', maxOutputTokens: 64_000 },
+      });
+      expect(escalated.config.context?.maxOutputTokens).toBe(expected);
+      expect(escalated.model).toBe(entry);
+      expect(escalated.config.reasoning).toEqual(ordinary.config.reasoning);
+      expect(entry.limits.maxOutputTokens).toBe(32_000);
+    },
+  );
+
   it('keeps admission at the session boundary and rejects a reused resolution after access changes', async () => {
     const entry = { ...model('example'), displayName: 'Friendly' };
     const provider = fakeProvider(new Map());

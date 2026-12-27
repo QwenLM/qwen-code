@@ -749,10 +749,11 @@ function maskNonContent(
 /**
  * Length-preserving copy of a mask with `<summary>…</summary>` bodies blanked
  * (the tags stay). Nested `<summary>` tags are paired by depth so an inner
- * closer cannot end the outer summary early; when an enclosing `<details>`
- * closes with no `</summary>`, the summary is implicitly closed just before
- * that `</details>` (as the HTML parser does). Tags written inside summary
- * text must not drive the details depth scan.
+ * closer cannot end the outer summary early. A `</details>` outside nested
+ * `<details>` closes the accompanying `<details>` immediately the way the HTML
+ * parser pops the summary with it, so the summary body ends there and the
+ * closer stays unmasked for the details depth scan. Tags written inside
+ * summary text must not drive the details depth scan.
  */
 function maskSummaryBodies(masked: string): string {
   let out = '';
@@ -783,21 +784,9 @@ function maskSummaryBodies(masked: string): string {
     let cursor = openEnd + 1;
     let bodyEnd = masked.length;
     let resumeAt = masked.length;
-    let implicitEnd = -1;
-    let pastImplicit = false;
-    let resolved = false;
     while (cursor < masked.length) {
       const nextLt = masked.indexOf('<', cursor);
       if (nextLt === -1) break;
-      if (
-        pastImplicit &&
-        /[\r]?\n[ \t]*\r?\n/.test(masked.slice(cursor, nextLt))
-      ) {
-        bodyEnd = implicitEnd;
-        resumeAt = implicitEnd;
-        resolved = true;
-        break;
-      }
       if (!isHtmlTagStart(masked, nextLt)) {
         cursor = nextLt + 1;
         continue;
@@ -806,12 +795,6 @@ function maskSummaryBodies(masked: string): string {
       if (nextEnd === -1) break;
       const tag = masked.slice(nextLt, nextEnd + 1);
       if (/^<summary\b/i.test(tag)) {
-        if (pastImplicit) {
-          bodyEnd = implicitEnd;
-          resumeAt = implicitEnd;
-          resolved = true;
-          break;
-        }
         nestedSummaries += 1;
         cursor = nextEnd + 1;
         continue;
@@ -824,16 +807,9 @@ function maskSummaryBodies(masked: string): string {
         }
         bodyEnd = nextLt;
         resumeAt = nextEnd + 1;
-        resolved = true;
         break;
       }
       if (/^<details\b/i.test(tag)) {
-        if (pastImplicit) {
-          bodyEnd = implicitEnd;
-          resumeAt = implicitEnd;
-          resolved = true;
-          break;
-        }
         nestedDetails += 1;
         cursor = nextEnd + 1;
         continue;
@@ -844,22 +820,11 @@ function maskSummaryBodies(masked: string): string {
           cursor = nextEnd + 1;
           continue;
         }
-        if (pastImplicit) {
-          bodyEnd = implicitEnd;
-          resumeAt = implicitEnd;
-          resolved = true;
-          break;
-        }
-        implicitEnd = nextLt;
-        pastImplicit = true;
-        cursor = nextEnd + 1;
-        continue;
+        bodyEnd = nextLt;
+        resumeAt = nextLt;
+        break;
       }
       cursor = nextEnd + 1;
-    }
-    if (!resolved && implicitEnd !== -1) {
-      bodyEnd = implicitEnd;
-      resumeAt = implicitEnd;
     }
     out += blankSpan(masked.slice(openEnd + 1, bodyEnd));
     if (resumeAt > bodyEnd) {

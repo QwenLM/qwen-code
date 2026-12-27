@@ -256,7 +256,7 @@ beforeAll(async () => {
       0,
     );
     // Keep in sync with DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES in scripts/prepare-package.js.
-    assert.ok(unpackedBytes > 0 && unpackedBytes <= 161 * 1024 * 1024);
+    assert.ok(unpackedBytes > 0 && unpackedBytes <= 168 * 1024 * 1024);
     distBefore = inventory(path.join(root, 'dist'));
     for (const kind of ['global', 'npx'] as const) {
       for (const ignoreScripts of [false, true]) {

@@ -7,6 +7,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
+import { getRequestOnlyMemoryCatalog } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import { sanitizeChildEnv } from '@qwen-code/qwen-code-core/utils/sanitize-child-env.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
@@ -437,7 +438,11 @@ class CodexSubagentExecutor implements SubagentExecutor {
         [
           system,
           task,
-          system ? this.params.runtimeContext.getAutoMemoryContext() : '',
+          system
+            ? getRequestOnlyMemoryCatalog(
+                this.params.runtimeContext.getAutoMemoryContext(),
+              )
+            : '',
         ]
           .filter(Boolean)
           .join('\n\n'),

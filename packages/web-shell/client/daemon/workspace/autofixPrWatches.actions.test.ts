@@ -45,6 +45,7 @@ describe('autofix-pr watch workspace actions', () => {
     expect(await actions.listPrLinks!('/other')).toMatchObject({
       links: [],
       partial: true,
+      bindingsPartial: false,
     });
     expect(fetchMock.mock.calls[0][0]).toBe('/workspaces/%2Fother/pr-links');
     expect(workspaceByCwd).toHaveBeenCalledWith('/other');
@@ -399,7 +400,17 @@ describe('autofix-pr watch workspace actions', () => {
     expect(result).toEqual({
       links: [],
       partial: false,
+      bindingsPartial: false,
       journal: { events: [], truncated: true, channelLinkMeta: {} },
+    });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ links: [], partial: true }),
+    });
+    expect(await actions.listPrLinks!('/primary')).toMatchObject({
+      partial: true,
+      bindingsPartial: true,
     });
   });
 });

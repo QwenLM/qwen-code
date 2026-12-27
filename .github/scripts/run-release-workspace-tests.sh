@@ -20,7 +20,7 @@ workspace_args=()
 case "${group}" in
   cli)
     validate_shard "${shard}"
-    workspace_args=('--workspace=@qwen-code/qwen-code')
+    workspace_args=('--workspace=@qwen-code/qwen-code' '--workspace=@qwen-code/serve')
     ;;
   core)
     validate_shard "${shard}"
@@ -41,6 +41,7 @@ case "${group}" in
         const data = JSON.parse(fs.readFileSync(0, "utf8"));
         const dedicated = new Set([
           "@qwen-code/qwen-code",
+          "@qwen-code/serve",
           "@qwen-code/qwen-code-core",
           "@qwen-code/web-shell",
         ]);
