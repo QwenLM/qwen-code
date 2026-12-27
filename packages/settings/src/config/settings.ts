@@ -10,6 +10,17 @@ import { homedir } from 'node:os';
 import process from 'node:process';
 import { isValidAdvisorMaxUses } from '@qwen-code/qwen-code-core/config/config-constants.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  describeHookTimeout,
+  LEGACY_MILLISECOND_TIMEOUT_THRESHOLD,
+} from '@qwen-code/qwen-code-core/hooks/hook-timeout.js';
+import {
+  HookEventName,
+  HookType,
+  type HookDefinition,
+  isNonBlankHookCommand,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   FatalConfigError,
@@ -420,6 +431,50 @@ function getModelProvidersOverrideWarnings(
   ];
 }
 
+function getHookTimeoutWarnings(file: SettingsFile): string[] {
+  const events:
+    | Partial<Record<HookEventName, readonly HookDefinition[]>>
+    | undefined = file.originalSettings.hooks;
+  if (!events || file.rawJson === undefined) return [];
+
+  const warnings: string[] = [];
+  const filePath = stripAnsiAndControl(file.path).replace(
+    /[\p{Cf}\p{Zl}\p{Zp}]/gu,
+    '',
+  );
+  // Only print known event names and indices. A hook's name and command
+  // can contain private text or terminal controls from an untrusted repo.
+  for (const event of Object.values(HookEventName)) {
+    const groups = events[event];
+    if (!Array.isArray(groups)) continue;
+    for (const [i, group] of groups.entries()) {
+      if (!Array.isArray(group?.hooks)) continue;
+      for (const [j, hook] of group.hooks.entries()) {
+        if (
+          hook?.type !== HookType.Command ||
+          !isNonBlankHookCommand(hook.command)
+        ) {
+          continue;
+        }
+        const { source, timeoutMs } = describeHookTimeout(
+          HookType.Command,
+          hook.timeout,
+        );
+        if (source !== 'legacy-milliseconds' || timeoutMs === null) continue;
+        const seconds = timeoutMs / 1000;
+        // Larger values would still be read as milliseconds after conversion.
+        if (seconds >= LEGACY_MILLISECOND_TIMEOUT_THRESHOLD) continue;
+
+        warnings.push(
+          `Warning: hooks.${event}[${i}].hooks[${j}].timeout in ${filePath} would be read as ${timeoutMs} ms if this hook runs. ` +
+            `Use ${seconds} ${seconds === 1 ? 'second' : 'seconds'} to keep the same timeout.`,
+        );
+      }
+    }
+  }
+  return warnings;
+}
+
 /**
  * Collects warnings for ignored legacy and unknown settings keys,
  * as well as migration warnings.
@@ -449,6 +504,16 @@ export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
     for (const warning of getSettingsFileKeyWarnings(
       settingsObject,
       settingsFile.path,
+    )) {
+      warningSet.add(warning);
+    }
+  }
+
+  // Managed hooks also run in untrusted folders. Keep key warnings above
+  // limited to the user and workspace files.
+  for (const scope of Object.values(SettingScope)) {
+    for (const warning of getHookTimeoutWarnings(
+      loadedSettings.forScope(scope),
     )) {
       warningSet.add(warning);
     }
