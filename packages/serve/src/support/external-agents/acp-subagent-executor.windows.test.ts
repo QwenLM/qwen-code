@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
   legacyNpmLauncher,
   npm6Launcher,
@@ -40,10 +41,10 @@ vi.mock(
     ...(await original<
       typeof import('@qwen-code/qwen-code-core/utils/runtime-info.js')
     >()),
-    getJsInterpreterCommand: () => ({
+    getJsInterpreterCommand: vi.fn(() => ({
       command: 'C:\\Qwen Code\\node.exe',
       runtime: 'node',
-    }),
+    })),
   }),
 );
 
@@ -334,7 +335,18 @@ describe('Windows ACP spawn', () => {
   it('explains how to launch an explicit JavaScript file', async () => {
     files.set('d:\\work tree\\bin\\agent.js', '');
     await expect(create('.\\bin\\agent.js')).rejects.toThrow(
-      /node\.exe.*agent\.js/,
+      'Set executor.command to "C:\\Qwen Code\\node.exe" and put "D:\\work tree\\bin\\agent.js" first in executor.args.',
+    );
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the launcher error if the installation has no interpreter', async () => {
+    files.set('c:\\agent bin\\agent.cmd', 'echo %*');
+    vi.mocked(getJsInterpreterCommand).mockImplementationOnce(() => {
+      throw new Error('single-file executable');
+    });
+    await expect(create('agent')).rejects.toThrow(
+      'Unsupported Windows ACP launcher "C:\\agent bin\\agent.CMD". Set executor.command to the absolute path of a JavaScript interpreter',
     );
     expect(spawn).not.toHaveBeenCalled();
   });
@@ -369,7 +381,9 @@ describe('Windows ACP spawn', () => {
       files.set('c:\\agent bin\\agent.cmd', contents);
       files.set('c:\\agent bin\\script.js', '');
       files.set('c:\\other\\agent.exe', '');
-      await expect(create('agent')).rejects.toThrow(/node\.exe/);
+      await expect(create('agent')).rejects.toThrow(
+        'Set executor.command to "C:\\Qwen Code\\node.exe"',
+      );
       expect(spawn).not.toHaveBeenCalled();
     },
   );

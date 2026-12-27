@@ -21,11 +21,12 @@ function probeWith(
   versions: Record<string, string | Error>,
   env: NodeJS.ProcessEnv = { PATH: BIN },
   now = () => 0,
+  platform: NodeJS.Platform = 'linux',
 ) {
   const calls: string[] = [];
   const result = probeAgentPrograms({
     env,
-    platform: 'linux',
+    platform,
     isExecutable: (file) => files.includes(file),
     runVersion: async (executable) => {
       calls.push(executable);
@@ -136,6 +137,39 @@ describe('probeAgentPrograms', () => {
     );
     await third.result;
     expect(third.calls).toEqual([claude]);
+  });
+
+  it('caches by the effective Windows PATH and PATHEXT within the TTL', async () => {
+    const cmd = join('C:\\one', 'claude.CMD');
+    const exe = join('C:\\one', 'claude.EXE');
+    const other = join('C:\\two', 'claude.EXE');
+    const probe = (env: NodeJS.ProcessEnv) =>
+      probeWith([cmd, exe, other], {}, env, () => 0, 'win32');
+
+    const first = probe({ pAtH: 'C:\\one', PathExt: '.CMD' });
+    await first.result;
+    expect(first.calls).toEqual([cmd]);
+    expect(probe({ PATH: 'C:\\one', PATHEXT: '.CMD' }).result).toBe(
+      first.result,
+    );
+
+    const extension = probe({ pAtH: 'C:\\one', PathExt: '.EXE' });
+    await extension.result;
+    expect(extension.calls).toEqual([exe]);
+    const directory = probe({ pAtH: 'C:\\two', PathExt: '.EXE' });
+    await directory.result;
+    expect(directory.calls).toEqual([other]);
+  });
+
+  it('distinguishes empty PATHEXT from default Windows extensions', async () => {
+    const exe = join('C:\\one', 'claude.EXE');
+    const probe = (env: NodeJS.ProcessEnv) =>
+      probeWith([exe], {}, { PATH: 'C:\\one', ...env }, () => 0, 'win32');
+    const empty = await probe({ PATHEXT: '' }).result;
+    expect(empty.find((p) => p.program === 'claude')?.available).toBe(false);
+    const defaults = probe({});
+    await defaults.result;
+    expect(defaults.calls).toEqual([exe]);
   });
 });
 

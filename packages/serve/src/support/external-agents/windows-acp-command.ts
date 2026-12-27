@@ -18,6 +18,18 @@ const LAUNCHER = /\.(cmd|bat)$/i;
 
 const JAVASCRIPT = /\.[cm]?js$/i;
 
+function scriptGuidance(entry: string): string {
+  // Standalone installations need not put their interpreter on PATH.
+  let interpreter: string;
+  try {
+    interpreter = `"${getJsInterpreterCommand(import.meta.url).command}"`;
+  } catch {
+    // A single-file installation may have no interpreter.
+    interpreter = 'the absolute path of a JavaScript interpreter';
+  }
+  return `Set executor.command to ${interpreter} and put ${entry} first in executor.args.`;
+}
+
 function unavailableOnPath(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code;
   return (
@@ -137,9 +149,7 @@ export async function resolveWindowsAcpCommand(
         .filter(win32.isAbsolute)
         .map((dir) => win32.resolve(cwd, dir, command));
   if (explicit && JAVASCRIPT.test(command) && (await fileInfo(paths[0]))) {
-    throw new Error(
-      `Set executor.command to node.exe and put "${paths[0]}" first in executor.args.`,
-    );
+    throw new Error(scriptGuidance(`"${paths[0]}"`));
   }
   const extensions =
     EXECUTABLE.test(command) || LAUNCHER.test(command)
@@ -185,9 +195,8 @@ export async function resolveWindowsAcpCommand(
         };
       }
       throw new Error(
-        'Unsupported Windows ACP launcher "' +
-          file +
-          '". Set executor.command to node.exe and put the JavaScript entry point first in executor.args.',
+        `Unsupported Windows ACP launcher "${file}". ` +
+          scriptGuidance('the JavaScript entry point'),
       );
     }
   }

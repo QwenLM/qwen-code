@@ -27,13 +27,20 @@ launchers that disappear or become inaccessible during a PATH search.
 Report errors for explicit paths and the first readable launcher, including
 its target, so a broken launcher cannot silently select another installation.
 
+The program probe caches results for 60 seconds. Read the Windows `PATH`
+and `PATHEXT` keys case-insensitively for both the lookup and the cache.
+Changing either value must refresh the result immediately.
+
 Spawn a native `.exe` or `.com` directly. For a standard npm or pnpm Node
 launcher, resolve the quoted JavaScript entry point relative to the launcher
 and pass its absolute path to the installation's JavaScript interpreter. A
 compiled CLI cannot run arbitrary scripts. Append the original arguments
 unchanged to preserve empty arguments, quotes, spaces and shell
 metacharacters without starting a command interpreter. Reject unsupported
-batch launchers with guidance to configure `node.exe` and an explicit script.
+batch launchers and direct script paths with instructions to set
+`executor.command` to the resolved interpreter path and put the script
+first in `executor.args`. The interpreter may be outside `PATH`. If the
+installation has no interpreter, ask for an absolute interpreter path.
 Check the full npm or pnpm wrapper before resolving its target. A launcher
 larger than 64 KiB is rejected before reading it. Older cmd-shim wrappers can
 start their local environment in the fallback branch. Extra commands,

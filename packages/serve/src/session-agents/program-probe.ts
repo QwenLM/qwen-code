@@ -220,10 +220,11 @@ const cache = new Map<
   { at: number; result: Promise<HostProgramProbe[]> }
 >();
 
-function cacheKey(env: NodeJS.ProcessEnv): string {
+function cacheKey(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
   return JSON.stringify([
-    env['PATH'] ?? env['Path'] ?? '',
-    env['PATHEXT'] ?? '',
+    platform,
+    platform === 'win32' ? windowsEnv(env, 'PATH') : env['PATH'],
+    platform === 'win32' ? windowsEnv(env, 'PATHEXT') : undefined,
     ...PROGRAMS.map(({ envVar }) => env[envVar] ?? ''),
   ]);
 }
@@ -234,14 +235,15 @@ export function probeAgentPrograms(
 ): Promise<HostProgramProbe[]> {
   const env = options.env ?? process.env;
   const now = (options.now ?? Date.now)();
-  const key = cacheKey(env);
+  const platform = options.platform ?? process.platform;
+  const key = cacheKey(env, platform);
   const hit = cache.get(key);
   if (hit && now - hit.at < PROGRAM_PROBE_CACHE_MS) return hit.result;
   const resolved = {
     env,
     runVersion: options.runVersion ?? defaultRunVersion,
     isExecutable: options.isExecutable ?? defaultIsExecutable,
-    platform: options.platform ?? process.platform,
+    platform,
   };
   const result = Promise.all(
     PROGRAMS.map(({ program, envVar }) => probeOne(program, envVar, resolved)),
