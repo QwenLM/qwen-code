@@ -103,7 +103,6 @@ public final class ManagedGitHubPrPreview {
             return executor.preview(tenant, actor, owner.workspace(), detail ? handle.scope() : null,
                     worker, () -> credentials.workspaceToken(tenant, workspace));
         });
-        boolean busy = false;
         try {
             Thread.ofVirtual().name("github-pr-preview").start(task);
             var result = task.get(deadline - clock.getAsLong(), TimeUnit.NANOSECONDS);
@@ -118,20 +117,16 @@ public final class ManagedGitHubPrPreview {
             return summary(owner, id, result, expires, deadline, observed, generation);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-        } catch (ExecutionException failure) {
-            busy = failure.getCause() instanceof ManagedAgentException error
-                    && "workspace_files_busy".equals(error.getCode());
-        } catch (TimeoutException | RuntimeException failure) {
-            // A failed or ambiguous observation cannot authorize keeping the view.
+        } catch (ExecutionException | TimeoutException | RuntimeException failure) {
+            // A failed observation revokes only its own request; sibling tabs keep their handles.
         } finally {
             task.cancel(true);
         }
         synchronized (handles) {
-            boolean current = detail ? handles.remove(id, handle) : pending.remove(generation) != null;
-            // Tabs share a client ID. A full read pool says nothing about other previews' validity.
-            if (current && !busy) {
-                handles.values().removeIf(h -> h.sequence() < generation && h.owner().equals(owner));
-                pending.entrySet().removeIf(e -> e.getKey() < generation && e.getValue().equals(owner));
+            if (detail) {
+                handles.remove(id, handle);
+            } else {
+                pending.remove(generation);
             }
         }
         throw unavailable();

@@ -95,7 +95,7 @@ async function probe() {
     cwdRelative,
     { device, inode },
     undefined,
-    true,
+    false,
   );
   const env = {
     PATH: process.env['PATH'],

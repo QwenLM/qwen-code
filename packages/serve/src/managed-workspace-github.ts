@@ -295,7 +295,7 @@ export async function runManagedWorkspaceGitHub(
         cwdRelative,
         expected,
         undefined,
-        true,
+        false,
       );
       const env = buildManagedGitHubEnv(auth, undefined, root)!;
       const before = await readGitHubRepoIdentity(root, dirs, env);

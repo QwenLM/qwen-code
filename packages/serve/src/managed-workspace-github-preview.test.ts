@@ -175,7 +175,7 @@ describe('managed GitHub preview v1', () => {
       '.',
       identity,
       undefined,
-      true,
+      false,
     );
     const version = dirs.directoryVersion(root);
     return createHash('sha256')
@@ -426,6 +426,7 @@ describe('managed GitHub preview v1', () => {
       }),
     );
     expect(await run(checks)).toEqual(unavailable);
+    expect(gh).toHaveBeenCalledTimes(2);
   });
   it.each(['preview', 'previewChecks'])(
     'only retains a timed out detail request: %s',
@@ -479,6 +480,19 @@ describe('managed GitHub preview v1', () => {
     });
     try {
       expect(await run(checks)).toEqual(unavailable);
+    } finally {
+      git('remote', 'set-url', 'origin', 'https://github.com/org/repo.git');
+    }
+  });
+  it('rechecks the remote before permitting a confirmed detail verdict', async () => {
+    const { first, last } = pages();
+    gh.mockImplementationOnce(() => {
+      git('remote', 'set-url', 'origin', 'https://github.com/org/else.git');
+      return response({ pullRequest: row(first) });
+    }).mockResolvedValueOnce(response({ pullRequest: row(last) }));
+    try {
+      expect(await run(checks)).toEqual(unavailable);
+      expect(gh).toHaveBeenCalledTimes(2);
     } finally {
       git('remote', 'set-url', 'origin', 'https://github.com/org/repo.git');
     }
