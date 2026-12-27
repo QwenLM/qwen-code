@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -463,6 +464,94 @@ it('supports filenames starting with a double quote in hash-object input', async
   ]);
   const output = await patch(listed.snapshot);
   expect(output.operation).toBe('patch');
+});
+
+it.skipIf(process.platform !== 'darwin')(
+  'respects precomposed ignore rules for decomposed disk filenames',
+  async () => {
+    git('config', 'core.precomposeunicode', 'true');
+    write('track\u00e9.txt', 'clean tracked\n');
+    write('.gitignore', 'ignored\ncaf\u00e9.txt\n');
+    git('add', '.');
+    git('commit', '-qm', 'unicode base');
+    ctx.baseCommit = git('rev-parse', 'HEAD');
+
+    write('cafe\u0301.txt', 'IGNORED_UNICODE_SECRET\n');
+    write('edited', 'real edit\n');
+    const listed = await changes();
+    expect(listed.files.map((f) => f.path)).toEqual(['edited']);
+    expect(JSON.stringify(listed)).not.toContain('caf');
+    const output = await patch(listed.snapshot);
+    if (output.operation !== 'patch') throw new Error();
+    expect(output.data.patch).not.toContain('IGNORED_UNICODE_SECRET');
+  },
+);
+
+it('follows core.filemode and owner execute rules for file modes', async () => {
+  git('config', 'core.filemode', 'false');
+  git('update-index', '--chmod=+x', 'edited');
+  write('edited', 'edited changed\n');
+  const stagedMode = await changes();
+  expect(stagedMode.files).toContainEqual({ path: 'edited', status: 'M' });
+  git('commit', '-qm', 'index mode change');
+  const committedMode = await changes();
+  expect(committedMode.files).toContainEqual({ path: 'edited', status: 'M' });
+  const output = await patch(committedMode.snapshot);
+  if (output.operation !== 'patch') throw new Error();
+  expect(output.data.patch).toContain('new mode 100755');
+
+  git('config', 'core.filemode', 'true');
+  chmodSync(join(dir, 'cancel'), 0o654);
+  const groupOnly = await changes();
+  expect(groupOnly.files.map((f) => f.path)).not.toContain('cancel');
+});
+
+it('marks attribute binary and -diff files as binary across rename sides', async () => {
+  write('.gitattributes', '*.dat -diff\n*.bin binary\n');
+  write('a.dat', 'one\n');
+  write('x.bin', 'hello\n');
+  git('add', '.');
+  git('commit', '-qm', 'attribute binary base');
+  ctx.baseCommit = git('rev-parse', 'HEAD');
+
+  write('a.dat', 'two\n');
+  git('mv', 'x.bin', 'x.txt');
+  const listed = await changes();
+  expect(listed.files.find((f) => f.path === 'a.dat')?.status).toBe('binary');
+  expect(
+    listed.files.some(
+      (f) =>
+        (f.oldPath === 'x.bin' || f.path === 'x.txt') && f.status === 'binary',
+    ),
+  ).toBe(true);
+  await expect(patch(listed.snapshot)).rejects.toMatchObject({ status: 409 });
+});
+
+it('skips ignored paths before export path validation', async () => {
+  write('.gitignore', 'ignored\n*.log\n');
+  git('add', '.gitignore');
+  git('commit', '-qm', 'ignore logs');
+  ctx.baseCommit = git('rev-parse', 'HEAD');
+  write('edited', 'ok edit\n');
+  write('run-12:30.log', 'ignored colon content\n');
+  const listed = await changes();
+  expect(listed.files).toEqual([{ path: 'edited', status: 'M' }]);
+  const output = await patch(listed.snapshot);
+  if (output.operation !== 'patch') throw new Error();
+  expect(output.data.patch).not.toContain('run-12:30.log');
+  expect(output.data.patch).not.toContain('ignored colon content');
+});
+
+it('rejects case-only path collisions in patch exports', async () => {
+  git('mv', 'edited', 'tmp_case_name');
+  git('mv', 'tmp_case_name', 'Edited');
+  const listed = await changes();
+  expect(
+    listed.files.some(
+      (f) => f.oldPath && f.oldPath.toLowerCase() === f.path.toLowerCase(),
+    ),
+  ).toBe(true);
+  await expect(patch(listed.snapshot)).rejects.toMatchObject({ status: 409 });
 });
 
 it('accepts exactly 2 MiB of serialized UTF-8 and rejects one more byte without truncation', async () => {

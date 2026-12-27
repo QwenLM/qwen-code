@@ -222,6 +222,11 @@ async function inspect(
     .trim();
   if (!oid.test(baseTree)) unavailable();
 
+  const filemode =
+    (await git(['config', '--bool', '--default', 'true', 'core.filemode']))
+      .toString()
+      .trim() !== 'false';
+
   let captureSeq = 0;
   async function capture() {
     signal.throwIfAborted();
@@ -278,12 +283,6 @@ async function inspect(
     const index = names(
       await git(['ls-files', '-v', '--stage', '-z'], { index: sourceIndex }),
     );
-    for (const entry of index) {
-      if (entry.startsWith('M ')) unavailable();
-      if (!visibleEntry(entry)) continue;
-      if (!/^H 100(?:644|755) [a-f0-9]+ 0\t([\s\S]+)$/.test(entry))
-        unavailable();
-    }
     const flags = debugFlags(
       await git(['ls-files', '-v', '--stage', '--debug', '-z'], {
         index: sourceIndex,
@@ -296,10 +295,15 @@ async function inspect(
       }),
     ).filter(visible);
     const paths = new Set(others.map(safe));
+    const indexModes = new Map<string, string>();
     for (const entry of index) {
+      if (entry.startsWith('M ')) unavailable();
       if (!visibleEntry(entry)) continue;
-      const match = /^H 100(?:644|755) [a-f0-9]+ 0\t([\s\S]+)$/.exec(entry);
-      paths.add(safe(match![1]));
+      const match = /^H (100(?:644|755)) [a-f0-9]+ 0\t([\s\S]+)$/.exec(entry);
+      if (!match) unavailable();
+      const path = safe(match[2]);
+      paths.add(path);
+      indexModes.set(path, match[1]);
     }
     const tree = names(await git(['ls-tree', '-rz', baseCommit])).filter(
       visibleEntry,
@@ -314,8 +318,6 @@ async function inspect(
     if (!withinPathLimit(tree.length, paths.size)) unavailable();
 
     let walked = 0;
-    let remaining = limit;
-    const regular: Array<{ path: string; mode: string }> = [];
     const pending: Array<{ abs: string; rel: string }> = [
       { abs: root, rel: '' },
     ];
@@ -332,7 +334,7 @@ async function inspect(
           }
           if (!visible(rel)) continue;
           const abs = join(dir.abs, name);
-          entries.push({ rel: safe(rel), abs, info: await lstat(abs) });
+          entries.push({ rel, abs, info: await lstat(abs) });
         }
       }
       walked += entries.length;
@@ -342,24 +344,44 @@ async function inspect(
         names(
           await git(['check-ignore', '-z', '--stdin'], {
             index: sourceIndex,
-            stdin: entries.map((entry) => entry.rel).join('\0') + '\0',
+            stdin:
+              entries.map((entry) => entry.rel.normalize('NFC')).join('\0') +
+              '\0',
             allowOne: true,
           }),
         ),
       );
       for (const { rel, abs, info } of entries) {
-        if (ignored.has(rel)) continue;
+        if (ignored.has(rel.normalize('NFC'))) continue;
+        safe(rel);
         if (info.isDirectory()) pending.push({ abs, rel });
-        else {
-          if (!info.isFile() || info.nlink !== 1) unavailable();
-          remaining -= info.size;
-          if (remaining < 0) unavailable();
-          regular.push({
-            path: rel,
-            mode: info.mode & 0o111 ? '100755' : '100644',
-          });
-        }
+        else if (!info.isFile()) unavailable();
       }
+    }
+
+    let remaining = limit;
+    const regular: Array<{ path: string; mode: string }> = [];
+    for (const path of paths) {
+      signal.throwIfAborted();
+      const file = join(root, path);
+      const info = await statIfPresent(file);
+      if (!info || info.isDirectory()) continue;
+      remaining -= info.size;
+      if (
+        !info.isFile() ||
+        info.nlink !== 1 ||
+        remaining < 0 ||
+        (await realpath(file)).normalize('NFC') !== file.normalize('NFC')
+      )
+        unavailable();
+      regular.push({
+        path,
+        mode: !filemode
+          ? (indexModes.get(path) ?? '100644')
+          : info.mode & 0o100
+            ? '100755'
+            : '100644',
+      });
     }
 
     const netIndex = join(temp, `net-index-${captureSeq++}`);
@@ -412,6 +434,7 @@ async function inspect(
           scopeVersion,
           baseCommit,
           identity,
+          filemode,
           index,
           flags,
           netTree,
@@ -532,9 +555,25 @@ async function inspect(
     return [oldId, newId] as const;
   });
   const binaryIds = await binaryBlobs(candidateOids);
+  const attributeBinary = new Set<string>();
+  for (const record of names(
+    await git([
+      ...diffArgs,
+      '--numstat',
+      '--no-renames',
+      '-z',
+      baseTree,
+      netTree,
+    ]),
+  )) {
+    const [added, deleted, ...rest] = record.split('\t');
+    if (added === '-' && deleted === '-') attributeBinary.add(rest.join('\t'));
+  }
   const files: Row[] = rows.map((row, i) => ({
     ...row,
     status:
+      attributeBinary.has(row.path) ||
+      (row.oldPath !== undefined && attributeBinary.has(row.oldPath)) ||
       (pairs[i][0] !== undefined && binaryIds.has(pairs[i][0])) ||
       (pairs[i][1] !== undefined && binaryIds.has(pairs[i][1]))
         ? 'binary'
@@ -547,6 +586,16 @@ async function inspect(
   if (input.operation === 'patch') {
     if (!files.length || files.some((f) => f.status === 'binary'))
       unavailable();
+    const folded = new Map<string, string>();
+    for (const file of files) {
+      for (const p of [file.path, file.oldPath]) {
+        if (p === undefined) continue;
+        const key = p.toLowerCase();
+        const existing = folded.get(key);
+        if (existing !== undefined && existing !== p) unavailable();
+        folded.set(key, p);
+      }
+    }
     const patch = await git([
       ...diffArgs,
       '--no-renames',
