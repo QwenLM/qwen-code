@@ -979,20 +979,25 @@ describe('ProcessRegistry', () => {
     expect(killSpy).toHaveBeenCalledWith(-1234, 'SIGKILL');
   });
 
-  it('keeps post-exit cleanup idempotent for ordinary Windows tree owners', async () => {
-    setPlatform('win32');
-    const child = fakeChild(1234);
-    const tracked = new ProcessRegistry()
-      .reserve()
-      .attach(child, { ownsProcessTree: true });
-    child.emit('spawn');
-    child.emit('exit', 0, null);
+  it.each(['win32', 'linux'] as const)(
+    'keeps post-exit cleanup idempotent for ordinary Windows and opted-in POSIX owners (%s)',
+    async (platform) => {
+      setPlatform(platform);
+      mockGroupKills(new Set(), vi.fn());
+      const child = fakeChild(1234);
+      const tracked = new ProcessRegistry().reserve().attach(child, {
+        ownsProcessTree: true,
+        reportUnverifiedWindowsTree: platform === 'linux',
+      });
+      child.emit('spawn');
+      child.emit('exit', 0, null);
 
-    await expect(tracked.terminate()).resolves.toBeUndefined();
-    await tracked.registryReleased;
-    expect(mockExecFile).not.toHaveBeenCalled();
-    expect(child.kill).not.toHaveBeenCalled();
-  });
+      await expect(tracked.terminate()).resolves.toBeUndefined();
+      await tracked.registryReleased;
+      expect(mockExecFile).not.toHaveBeenCalled();
+      expect(child.kill).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([true, false])(
     'reports Windows cleanup according to taskkillSync success (%s), even after a direct fallback',
@@ -1013,8 +1018,12 @@ describe('ProcessRegistry', () => {
         await expect(tracked.terminate()).resolves.toBeUndefined();
       } else {
         expect(child.kill).toHaveBeenCalledWith('SIGKILL');
-        await expect(tracked.terminate()).rejects.toBeInstanceOf(
+        const failure = tracked.terminate();
+        await expect(failure).rejects.toBeInstanceOf(
           ProcessTreeUnverifiedError,
+        );
+        await expect(failure).rejects.toThrow(
+          /exited after Windows process-tree cleanup failed/,
         );
       }
       await tracked.registryReleased;
@@ -1057,21 +1066,25 @@ describe('ProcessRegistry', () => {
     expect(mockExecFile).not.toHaveBeenCalled();
   });
 
-  it('uses the absolute Windows taskkill path for asynchronous teardown', async () => {
+  it('uses the absolute taskkill path and never retries a PID after exit', async () => {
     setPlatform('win32');
+    const registry = new ProcessRegistry();
     const child = fakeChild(1234);
+    let finish!: StringExecCallback;
     mockExecFile.mockImplementation((...args: unknown[]) => {
-      const callback = args[3] as StringExecCallback;
-      callback(null, '', '');
-      child.emit('exit', 0, null);
+      finish = args[3] as StringExecCallback;
       return new EventEmitter();
     });
-    const tracked = new ProcessRegistry()
-      .reserve()
-      .attach(child, { ownsProcessTree: true });
+    const tracked = registry.reserve().attach(child, { ownsProcessTree: true });
 
-    await tracked.terminate();
+    const pending = tracked.terminate();
+    child.emit('exit', 0, null);
+    registry.killAllSync();
+    finish(null, '', '');
+    await pending;
 
+    expect(mockSpawnSync).not.toHaveBeenCalled();
+    expect(registry.activeProcessCount).toBe(0);
     expect(mockExecFile).toHaveBeenCalledWith(
       TASKKILL,
       ['/f', '/t', '/pid', '1234'],

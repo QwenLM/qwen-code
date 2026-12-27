@@ -20,10 +20,10 @@ POSIX, including WSL, keeps its existing launch path.
 Resolve an explicit path against the target workspace. For a bare name, search
 absolute directories on the sanitized child `PATH` in order. Never implicitly
 search the workspace. Honor the order of supported extensions in `PATHEXT`
-and skip extensionless shell scripts. Skip inaccessible directories during a
-PATH search. Report errors for explicit paths and the first matching
-launcher, including its target, so a broken launcher cannot silently select
-another installation.
+and skip extensionless shell scripts. Skip inaccessible directories and
+launchers that disappear or become inaccessible during a PATH search.
+Report errors for explicit paths and the first readable launcher, including
+its target, so a broken launcher cannot silently select another installation.
 
 Spawn a native `.exe` or `.com` directly. For a standard npm or pnpm Node
 launcher, resolve the quoted JavaScript entry point relative to the launcher
@@ -43,11 +43,11 @@ path.
 
 The adapter owns the stdio pipes directly. The existing process registry
 tracks the live root and uses Windows `taskkill /T /F` to terminate its tree
-during disposal. The external ACP executor opts into reporting an unverified
-tree if the root exits first. A direct kill after a failed synchronous tree
-kill leaves the tree unverified too. The executor surfaces this as an error
-event. Ordinary channels and managed workers can still release their resources
-after an unexpected exit. No path retries a tree kill against the exited PID.
+during disposal. The external ACP executor uses asynchronous termination.
+If the root exits before cleanup starts, the executor reports an unverified
+tree through an error event. Ordinary channels and managed workers can still
+release their resources after an unexpected exit. Synchronous shutdown skips
+an exited PID even when asynchronous cleanup is still pending.
 A failed spawn owns no tree. A detached descendant can outlive its root.
 Keep the adapter alive while it owns children.
 

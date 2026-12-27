@@ -18,6 +18,18 @@ const LAUNCHER = /\.(cmd|bat)$/i;
 
 const JAVASCRIPT = /\.[cm]?js$/i;
 
+function unavailableOnPath(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return (
+    code === 'ENOENT' ||
+    code === 'ENOTDIR' ||
+    code === 'EACCES' ||
+    code === 'EPERM' ||
+    code === 'ELOOP' ||
+    code === 'EBUSY'
+  );
+}
+
 async function fileInfo(path: string, searchingPath = false) {
   try {
     const info = await stat(path);
@@ -27,12 +39,7 @@ async function fileInfo(path: string, searchingPath = false) {
     if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
     // Only skip inaccessible PATH candidates. An explicit path or a target
     // of the first matching launcher must report its actual error.
-    if (
-      searchingPath &&
-      (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP')
-    ) {
-      return undefined;
-    }
+    if (searchingPath && unavailableOnPath(error)) return undefined;
     throw error;
   }
 }
@@ -143,10 +150,17 @@ export async function resolveWindowsAcpCommand(
       if (EXECUTABLE.test(file)) return { command: file, args };
 
       // Bound the read even when the first matching .cmd is not a shim.
-      const entry =
-        info.size <= 64 * 1024
-          ? nodeEntryPoint(await readFile(file, 'utf8'))
-          : undefined;
+      let entry: string | undefined;
+      if (info.size <= 64 * 1024) {
+        let source: string;
+        try {
+          source = await readFile(file, 'utf8');
+        } catch (error) {
+          if (!explicit && unavailableOnPath(error)) continue;
+          throw error;
+        }
+        entry = nodeEntryPoint(source);
+      }
       if (
         entry &&
         !win32.isAbsolute(entry) &&

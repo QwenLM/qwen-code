@@ -261,6 +261,8 @@ class TrackedChild implements TrackedChildProcess {
       return;
     }
     if (this.released) return;
+    // An async tree kill may still own the slot after Windows reused the PID.
+    if (process.platform === 'win32' && this.rootHasExited) return;
     const firstForceKill = !this.forceKillRequested;
     this.forceKillRequested = true;
     const rootPid = this.rootPid;

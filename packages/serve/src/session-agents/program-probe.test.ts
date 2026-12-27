@@ -141,13 +141,15 @@ describe('probeAgentPrograms', () => {
 
 describe('findOnPath', () => {
   it('honors quoted Windows PATH entries and case-insensitive environment keys', () => {
-    const expected = join('C:\\Program Files; tools', 'claude.CMD');
+    const dir = 'C:\\Program Files; tools';
+    const expected = join(dir, 'claude.CMD');
+    const files = new Set([expected, join(dir, 'claude.EXE')]);
     expect(
       findOnPath(
         'claude',
         { pAtH: '"C:\\Program Files; tools";C:\\other', PathExt: '.CMD;.EXE' },
         'win32',
-        (file) => file === expected,
+        (file) => files.has(file),
       ),
     ).toBe(expected);
   });

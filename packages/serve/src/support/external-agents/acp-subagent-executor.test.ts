@@ -943,32 +943,47 @@ describe('real ACP subprocess', () => {
     expect(tenMinute).toBeUndefined();
   });
   it.each([
-    new Error(
-      'ACP child pid=4242 exited before its initial process-tree snapshot completed',
-    ),
-    new ProcessTreeUnverifiedError('Windows process tree unverified'),
-  ])('reports an unproven process tree on disposal (%s)', async (failure) => {
-    const options = params();
-    const errors: string[] = [];
-    options.eventEmitter!.on(AgentEventType.ERROR, (event) =>
-      errors.push(String((event as { error?: unknown }).error)),
-    );
-    const executor = await create(options);
-    // Reap the real peer before simulating either registry error. Disposal
-    // must report a possible survivor without overriding the turn's outcome.
-    const tracked = executor as unknown as {
-      child: { terminate: () => Promise<void> };
-    };
-    const real = tracked.child;
-    tracked.child = {
-      terminate: async () => {
-        await real.terminate().catch(() => {});
-        throw failure;
-      },
-    };
-    await expect(executor.dispose!()).resolves.toBeUndefined();
-    expect(errors).toEqual([expect.stringContaining('not proven gone')]);
-  });
+    [
+      new Error(
+        'ACP child pid=4242 exited before its initial process-tree snapshot completed',
+      ),
+      false,
+    ],
+    [new ProcessTreeUnverifiedError('Windows process tree unverified'), false],
+    [
+      new Error('ACP child pid=4242 process-tree snapshot failed: ps exited 1'),
+      true,
+    ],
+  ] as const)(
+    'handles a tree cleanup error on disposal (%s)',
+    async (failure, shouldReject) => {
+      const options = params();
+      const errors: string[] = [];
+      options.eventEmitter!.on(AgentEventType.ERROR, (event) =>
+        errors.push(String((event as { error?: unknown }).error)),
+      );
+      // Dispose here because the shared afterEach would replay the rejection.
+      const executor = await acpExternalAgentExecutor.create(options);
+      // Reap the real peer before simulating a registry error.
+      const tracked = executor as unknown as {
+        child: { terminate: () => Promise<void> };
+      };
+      const real = tracked.child;
+      tracked.child = {
+        terminate: async () => {
+          await real.terminate().catch(() => {});
+          throw failure;
+        },
+      };
+      if (shouldReject) {
+        await expect(executor.dispose!()).rejects.toBe(failure);
+        expect(errors).toEqual([]);
+        return;
+      }
+      await expect(executor.dispose!()).resolves.toBeUndefined();
+      expect(errors).toEqual([expect.stringContaining('not proven gone')]);
+    },
+  );
   it('refuses an unenforceable internal turn limit', async () => {
     const options = params();
     options.runConfig.max_turns = 1;

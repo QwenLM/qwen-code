@@ -15,8 +15,9 @@ import {
   pnpmLauncher,
 } from './__tests__/windows-launchers.js';
 import { acpExternalAgentExecutor } from './acp-subagent-executor.js';
+import { resolveWindowsAcpCommand } from './windows-acp-command.js';
 
-const files = vi.hoisted(() => new Map<string, string | Error>());
+const files = vi.hoisted(() => new Map<string, string | Error | null>());
 vi.mock('node:fs/promises', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs/promises')>()),
   stat: async (path: string) => {
@@ -25,7 +26,7 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
     if (content === undefined) {
       throw Object.assign(new Error('missing'), { code: 'ENOENT' });
     }
-    return { isFile: () => true, size: content.length };
+    return { isFile: () => content !== null, size: content?.length ?? 0 };
   },
   readFile: vi.fn(async (path: string) => files.get(path.toLowerCase())),
 }));
@@ -116,6 +117,35 @@ describe('Windows ACP spawn', () => {
     });
   });
 
+  it('skips a directory with an executable name', async () => {
+    files.set('c:\\agent bin\\agent.exe', null);
+    files.set('c:\\other\\agent.exe', '');
+    expect(await windowsSpawn('agent')).toEqual({
+      file: 'C:\\other\\agent.EXE',
+      argv: args,
+    });
+  });
+
+  it('honors mixed-case Path and PathExt when a BAT precedes an EXE', async () => {
+    files.set('c:\\agent bin\\agent.bat', npmLauncher('cli.js'));
+    files.set('c:\\agent bin\\agent.exe', '');
+    files.set('c:\\agent bin\\cli.js', '');
+    const expected = {
+      command: 'C:\\Qwen Code\\node.exe',
+      args: [bin + '\\cli.js', ...args],
+    };
+    await expect(
+      resolveWindowsAcpCommand({ command: 'agent', args }, cwd, {
+        Path: bin,
+        PathExt: '.BAT;.EXE',
+      }),
+    ).resolves.toEqual(expected);
+    expect(await windowsSpawn(bin + '\\agent.bat')).toEqual({
+      file: expected.command,
+      argv: expected.args,
+    });
+  });
+
   it('resolves a relative command against the target workspace', async () => {
     files.set('d:\\work tree\\bin\\agent.exe', '');
     expect(await windowsSpawn('.\\bin\\agent.exe')).toEqual({
@@ -165,6 +195,32 @@ describe('Windows ACP spawn', () => {
       });
     },
   );
+
+  it.each(['EACCES', 'EPERM', 'ELOOP', 'ENOENT', 'ENOTDIR', 'EBUSY'])(
+    'skips a launcher that became unreadable only during PATH search (%s)',
+    async (code) => {
+      const denied = Object.assign(new Error('read failed'), { code });
+      files.set('c:\\agent bin\\agent.cmd', npmLauncher('cli.js'));
+      files.set('c:\\other\\agent.exe', '');
+      vi.mocked(readFile)
+        .mockRejectedValueOnce(denied)
+        .mockRejectedValueOnce(denied);
+      await expect(create(bin + '\\agent.cmd')).rejects.toBe(denied);
+      expect(await windowsSpawn('agent')).toEqual({
+        file: 'C:\\other\\agent.EXE',
+        argv: args,
+      });
+    },
+  );
+
+  it('preserves unexpected I/O errors during PATH search', async () => {
+    const error = Object.assign(new Error('read failed'), { code: 'EIO' });
+    files.set('c:\\agent bin\\agent.cmd', npmLauncher('cli.js'));
+    files.set('c:\\other\\agent.exe', '');
+    vi.mocked(readFile).mockRejectedValueOnce(error);
+    await expect(create('agent')).rejects.toBe(error);
+    expect(spawn).not.toHaveBeenCalled();
+  });
 
   it('preserves errors for explicit paths and a matched launcher target', async () => {
     const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
@@ -265,6 +321,10 @@ describe('Windows ACP spawn', () => {
     ),
     pnpmLauncher('script.js').replace('node  "', 'node --inspect "'),
     npmLauncher('D:\\script.js'),
+    npmLauncher('\\\\server\\share\\script.js'),
+    npmLauncher('\\script.js'),
+    npmLauncher('C:script.js'),
+    pnpmLauncher('C:script.js'),
     npmLauncher('script.cmd'),
     'echo %*',
     'node "%~dp0\\script.js" %* & echo extra',
