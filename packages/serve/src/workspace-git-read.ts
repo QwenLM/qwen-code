@@ -86,13 +86,15 @@ export type GitReader = (
   deadline?: number,
 ) => Promise<Result>;
 
+type ReadFailure = 'timeout' | 'output_limit' | 'git_exit' | 'internal';
+
 class ReadError extends Error {
   constructor(
     readonly code:
       | 'invalid_request'
       | 'workspace_git_not_repository'
       | 'workspace_git_unavailable' = 'workspace_git_unavailable',
-    cause?: 'timeout' | 'output_limit' | 'git_exit' | 'internal',
+    cause?: ReadFailure,
   ) {
     super(code, { cause });
   }
@@ -150,74 +152,35 @@ function execGit(
       cwd: options.cwd,
       env: options.env,
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
     });
     const chunks: Buffer[] = [];
     let size = 0;
-    let failure: ReadError | undefined;
     let settled = false;
-    let fallback: ReturnType<typeof setTimeout> | undefined;
-    const stopStreams = () => {
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-    };
-    function finish(complete: () => void) {
+    const timer = setTimeout(() => finish('timeout'), options.timeout);
+    function finish(cause?: ReadFailure) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (fallback) clearTimeout(fallback);
-      complete();
-    }
-    const fail = (reason: ReadError) => {
-      if (failure) return;
-      failure = reason;
-      chunks.length = 0;
-      child.kill('SIGKILL');
-      // Bound the wait in case 'exit' is delayed by an unkillable child state.
-      fallback = setTimeout(() => {
-        finish(() => {
-          stopStreams();
-          reject(reason);
-        });
-      }, 1000);
-    };
-    const timer = setTimeout(
-      () => fail(new ReadError('workspace_git_unavailable', 'timeout')),
-      options.timeout,
-    );
-    child.stdout?.on('data', (chunk: Buffer) => {
-      if (failure) return;
-      size += chunk.length;
-      if (size > MAX_STDOUT_BYTES) {
-        fail(new ReadError('workspace_git_unavailable', 'output_limit'));
+      if (!cause) {
+        resolve(Buffer.concat(chunks).toString('utf8'));
         return;
       }
+      // A descendant can hold stdout open even after Git has exited.
+      child.stdout?.destroy();
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill('SIGKILL');
+      reject(new ReadError('workspace_git_unavailable', cause));
+    }
+    child.stdout?.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_STDOUT_BYTES) return finish('output_limit');
       chunks.push(chunk);
     });
-    child.stderr?.on('data', () => {});
-    child.on('error', () => {
-      finish(() => {
-        stopStreams();
-        reject(
-          failure ?? new ReadError('workspace_git_unavailable', 'internal'),
-        );
-      });
-    });
-    child.on('exit', () => {
-      const reason = failure;
-      if (!reason) return;
-      finish(() => {
-        stopStreams();
-        reject(reason);
-      });
-    });
+    child.stdout?.on('error', () => finish('internal'));
+    child.on('error', () => finish('internal'));
     child.on('close', (code) => {
-      finish(() => {
-        if (failure) reject(failure);
-        else if (code !== 0)
-          reject(new ReadError('workspace_git_unavailable', 'git_exit'));
-        else resolve(Buffer.concat(chunks).toString('utf8'));
-      });
+      finish(code === 0 ? undefined : 'git_exit');
     });
   });
 }
@@ -776,15 +739,6 @@ export const readWorkspaceGit: GitReader = async (
   } catch (error) {
     if (error instanceof ReadError) throw error;
     if (error instanceof z.ZodError) throw new ReadError('invalid_request');
-    // execFile errors include the full command, stdout and stderr.
-    if (error instanceof Error && 'code' in error) {
-      if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
-        throw new ReadError('workspace_git_unavailable', 'output_limit');
-      if ('killed' in error && error.killed)
-        throw new ReadError('workspace_git_unavailable', 'timeout');
-      if (typeof error.code === 'number')
-        throw new ReadError('workspace_git_unavailable', 'git_exit');
-    }
     throw new ReadError('workspace_git_unavailable', 'internal');
   } finally {
     if (indexTemp)
