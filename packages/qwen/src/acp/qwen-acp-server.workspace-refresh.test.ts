@@ -192,12 +192,9 @@ describe('QwenAcpServer workspace refresh control methods', () => {
         },
       );
 
-      // W2-4 methods remain unimplemented in this PR.
+      // Remaining W2-4 methods remain unimplemented.
       await expect(
         server.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {}),
-      ).rejects.toMatchObject({ code: -32601 });
-      await expect(
-        server.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {}),
       ).rejects.toMatchObject({ code: -32601 });
       await expect(
         server.extMethod(PERMISSIONS_SET_RULES_METHOD, {}),
