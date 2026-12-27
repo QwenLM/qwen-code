@@ -376,8 +376,11 @@ export const workerCommand: CommandModule = {
                   configPath: explicitConfig,
                   signal: sig.signal,
                 });
+                if (sig.signal.aborted) {
+                  process.exitCode = sig.exitCode();
+                  return;
+                }
                 writeServiceInstallSummary(installed);
-                if (sig.signal.aborted) process.exitCode = sig.exitCode();
               } catch (serviceError) {
                 throw new Error(
                   `Pairing succeeded and credentials were saved to config, but installing the background service failed (${
@@ -532,12 +535,12 @@ export const workerCommand: CommandModule = {
               defaultPersonalWorkerConfigPath(),
           );
           const serviceConfig = await getInstalledWorkerConfigPath();
-          const deleted = await deletePersonalWorkerConfig(configPath);
-          if (deleted && serviceConfig === configPath) {
-            process.stderr.write(
-              'The background worker still uses this config. Run "qwen worker service uninstall" to stop it.\n',
+          if (serviceConfig === configPath) {
+            throw new Error(
+              `The installed personal worker service uses ${configPath} and would keep restarting without it. Run "qwen worker service uninstall" before "qwen worker disconnect".`,
             );
           }
+          const deleted = await deletePersonalWorkerConfig(configPath);
           process.stdout.write(
             deleted
               ? `Removed personal worker config at ${configPath}.\n`
@@ -839,6 +842,11 @@ function writeServiceInstallSummary(
   process.stdout.write(
     `Installed personal worker service "${installed.serviceName}" (${installed.manager}).\n`,
   );
+  if (installed.running === false) {
+    process.stderr.write(
+      'Warning: the service manager accepted the job, but the worker is not running. Check "qwen worker service status" and "qwen worker service logs" — it may have exited immediately.\n',
+    );
+  }
   process.stdout.write('  Check startup: qwen worker service status\n');
   process.stdout.write(`  Service file: ${installed.servicePath}\n`);
   process.stdout.write(`  Config file:  ${installed.configPath}\n`);

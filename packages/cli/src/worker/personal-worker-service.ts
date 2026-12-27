@@ -81,6 +81,7 @@ export interface ServiceIdentity {
 
 export interface InstallPersonalWorkerServiceResult extends ServiceIdentity {
   configPath: string;
+  running?: boolean;
   stdoutLogPath?: string;
   stderrLogPath?: string;
 }
@@ -462,6 +463,30 @@ async function restoreOrRemove(
   }
 }
 
+async function capDarwinLogFile(filePath: string): Promise<void> {
+  const stat = await fs.stat(filePath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!stat || stat.size <= MAX_LOG_TAIL_BYTES) return;
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(MAX_LOG_TAIL_BYTES);
+    const { bytesRead } = await handle.read(
+      buffer,
+      0,
+      buffer.length,
+      stat.size - buffer.length,
+    );
+    await writeFileAtomic(
+      filePath,
+      buffer.subarray(0, bytesRead).toString('utf8'),
+    );
+  } finally {
+    await handle.close();
+  }
+}
+
 async function unloadLaunchAgent(env: PersonalWorkerServiceEnv, ref: string) {
   const bootout = runLaunchctl(env, ['bootout', ref]);
   if (bootout.error) ensureOk(bootout, 'launchctl bootout failed');
@@ -512,6 +537,9 @@ export async function installPersonalWorkerService(options?: {
     const domain = `gui/${target.uid}`;
     const ref = `${domain}/${target.serviceName}`;
     await fs.mkdir(target.logDir!, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') {
+      await fs.chmod(target.logDir!, 0o700);
+    }
     const plist = buildLaunchAgentPlist({
       label: target.serviceName,
       programArguments,
@@ -528,6 +556,8 @@ export async function installPersonalWorkerService(options?: {
       options?.signal?.throwIfAborted();
       await writeFileAtomic(target.servicePath, plist);
       written = true;
+      await capDarwinLogFile(target.stdoutLogPath!);
+      await capDarwinLogFile(target.stderrLogPath!);
       for (let n = 1; ; n++) {
         options?.signal?.throwIfAborted();
         const result = bootstrap();
@@ -550,9 +580,17 @@ export async function installPersonalWorkerService(options?: {
       }
       throw error;
     }
+    const post = runLaunchctl(serviceEnv, ['print', ref]);
+    const postState =
+      post.status === 0 && !post.error
+        ? parseLaunchctlPrint(post.stdout)
+        : null;
     return {
       ...targetIdentity(target),
       configPath,
+      running: postState
+        ? postState.state === 'running' || postState.pid !== null
+        : undefined,
       stdoutLogPath: target.stdoutLogPath,
       stderrLogPath: target.stderrLogPath,
     };
@@ -611,7 +649,20 @@ export async function installPersonalWorkerService(options?: {
     }
     throw error;
   }
-  return { ...targetIdentity(target), configPath };
+  const post = runSystemctl(serviceEnv, [
+    'show',
+    unit,
+    '--property=ActiveState,SubState',
+    '--no-pager',
+  ]);
+  return {
+    ...targetIdentity(target),
+    configPath,
+    running:
+      post.status === 0 && !post.error
+        ? parseKeyValueLines(post.stdout)['ActiveState'] === 'active'
+        : undefined,
+  };
 }
 
 export async function uninstallPersonalWorkerService(options?: {
@@ -684,6 +735,8 @@ export async function restartPersonalWorkerService(options?: {
   if (target.platform === 'darwin') {
     const domain = `gui/${target.uid}`;
     const ref = `${domain}/${target.serviceName}`;
+    await capDarwinLogFile(target.stdoutLogPath!);
+    await capDarwinLogFile(target.stderrLogPath!);
     const kickstart = runLaunchctl(serviceEnv, ['kickstart', '-k', ref]);
     if (kickstart.status !== 0) {
       const bootstrap = runLaunchctl(serviceEnv, [
@@ -732,10 +785,35 @@ function parseKeyValueLines(stdout: string): Record<string, string> {
   return props;
 }
 
+export interface PersonalWorkerServiceStatus extends ServiceIdentity {
+  installed: boolean;
+  loaded: boolean;
+  running: boolean;
+  state: string;
+  pid: number | null;
+  configPath: string | null;
+  serviceConfigPath?: string | null;
+  configPresent: boolean | null;
+  configError?: string;
+  serviceConfigError?: string;
+  managerError?: string;
+  worker?: {
+    nodeId: string;
+    displayName: string;
+    serverUrl: string;
+    allowedRoots: string[];
+    allowShell: boolean;
+  };
+  lastExitCode?: number | null;
+  logPaths?: { stdout: string; stderr: string };
+  unitFileState?: string | null;
+  logCommand?: string;
+}
+
 export async function getPersonalWorkerServiceStatus(options?: {
   configPath?: string;
   env?: PersonalWorkerServiceEnv;
-}) {
+}): Promise<PersonalWorkerServiceStatus> {
   const serviceEnv = options?.env ?? {};
   const target = getPersonalWorkerServiceTarget(serviceEnv);
   const serviceConfigPath = await getInstalledWorkerConfigPath(serviceEnv);

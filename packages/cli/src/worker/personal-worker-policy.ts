@@ -855,12 +855,22 @@ async function withPersonalWorkerConfigLock<T>(
   fn: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController();
-  const release = await lockfile.lock(configPath, {
-    realpath: false,
-    stale: 10_000,
-    retries: { retries: 60, minTimeout: 40, maxTimeout: 200 },
-    onCompromised: (error) => controller.abort(error),
-  });
+  let release: Awaited<ReturnType<typeof lockfile.lock>>;
+  try {
+    release = await lockfile.lock(configPath, {
+      realpath: false,
+      stale: 10_000,
+      retries: { retries: 60, minTimeout: 40, maxTimeout: 200 },
+      onCompromised: (error) => controller.abort(error),
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ELOCKED') {
+      throw new Error(
+        `Personal worker config at ${configPath} is locked by another process. Wait for other qwen worker commands to finish and try again.`,
+      );
+    }
+    throw error;
+  }
   try {
     const result = await fn(controller.signal);
     controller.signal.throwIfAborted();

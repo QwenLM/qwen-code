@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs/promises';
+import { promises as nodeFsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -456,5 +457,53 @@ describe('personal worker service rollback and log buffer', () => {
       }),
     ).rejects.toThrow(/Timed out waiting for launchd to unload/);
     expect(await getInstalledWorkerConfigPath(env)).not.toBeUndefined();
+  });
+
+  it('reports both the original failure and a failed restore write on systemd rollback', async () => {
+    const { home, configPath } = await makeHomeAndConfig('pw-rb-eacces-');
+    const env: PersonalWorkerServiceEnv = {
+      platform: 'linux',
+      homedir: home,
+      execPath: '/usr/bin/node',
+      cliEntry: '/opt/qwen/dist/cli.js',
+      isCompiledBun: false,
+      env: {},
+      runCommand: (_cmd, args) => {
+        if (args[1] === 'show') {
+          return {
+            status: 0,
+            stdout: 'ActiveState=active\nUnitFileState=enabled\n',
+            stderr: '',
+          };
+        }
+        return args[1] === 'restart'
+          ? { status: 1, stdout: '', stderr: 'original restart boom' }
+          : { status: 0, stdout: '', stderr: '' };
+      },
+    };
+    const target = getPersonalWorkerServiceTarget(env);
+    await fs.mkdir(path.dirname(target.servicePath), { recursive: true });
+    await fs.writeFile(target.servicePath, 'OLD-UNIT', 'utf8');
+
+    const realRename = nodeFsPromises.rename;
+    let renames = 0;
+    const spy = vi
+      .spyOn(nodeFsPromises, 'rename')
+      .mockImplementation(async (src, dest) => {
+        renames += 1;
+        if (renames > 1) {
+          throw Object.assign(new Error('rollback restore denied'), {
+            code: 'EACCES',
+          });
+        }
+        return realRename(src, dest);
+      });
+    try {
+      await expect(
+        installPersonalWorkerService({ configPath, env }),
+      ).rejects.toThrow(/original restart boom.*rollback restore denied/s);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
