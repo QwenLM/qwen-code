@@ -42,7 +42,14 @@ class ManagedRuntimeCapacityTest {
     private static final RuntimeProvisionRequest REQUEST = ManagedContextProtocolTest.request();
 
     @ParameterizedTest
-    @CsvSource({"1,runtime_local_capacity", "2,runtime_local_capacity", "1,runtime_pool_capacity", "2,runtime_pool_capacity"})
+    @CsvSource({
+        "1,runtime_local_capacity",
+        "2,runtime_local_capacity",
+        "1,runtime_pool_capacity",
+        "2,runtime_pool_capacity",
+        "1,runtime_pool_slot_refused",
+        "2,runtime_pool_slot_refused"
+    })
     void capacityRefusalRetriesTheSameBindingAndSeed(int handleVersion, String code) throws Exception {
         RuntimeResourceHandle handle = localResourceHandle(handleVersion);
         AtomicReference<RuntimeProvisionSeed> attestedSeed = new AtomicReference<>();

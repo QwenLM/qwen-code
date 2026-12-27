@@ -683,6 +683,20 @@ describe('managed-runtime-pool-worker', () => {
       code: 'managed_runtime_pool_full',
     });
 
+    // Replaying an already-registered live identity at full capacity (16/16) must
+    // still succeed idempotently with unchanged contextCount.
+    const replayAtFull = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: slots[0] },
+    );
+    expect(replayAtFull.status).toBe(200);
+    await expect(replayAtFull.json()).resolves.toMatchObject({
+      runtimeInstanceId: slots[0]!.runtimeInstanceId,
+      contextCount: MAX_MANAGED_RUNTIME_POOL_SLOTS,
+    });
+
     const unregKey = (boot: ManagedContextBoot) => ({
       protocolVersion: 1,
       runtimeInstanceId: boot.runtimeInstanceId,

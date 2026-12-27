@@ -1,10 +1,14 @@
 import { createServer } from 'node:http';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const MAX_SLOTS = 16;
 let forceFullOnce = false;
 let alwaysFull = false;
+let alwaysIdentityClosing = false;
+let allowStandaloneBoot = false;
+let delayReadyMs = 0;
 let dropReplyMarker;
 let dropAllReplies = false;
 let dropReplays = false;
@@ -27,8 +31,21 @@ for (const arg of process.argv.slice(2)) {
   if (arg === '--always-full') {
     alwaysFull = true;
   }
+  if (arg === '--always-identity-closing') {
+    alwaysIdentityClosing = true;
+  }
+  if (arg === '--allow-standalone-boot') {
+    allowStandaloneBoot = true;
+  }
   if (arg === '--foreign-ready-host') {
     foreignReadyHost = true;
+  }
+  if (arg.startsWith('--delay-ready-marker=')) {
+    const markerPath = arg.slice('--delay-ready-marker='.length);
+    if (existsSync(markerPath)) {
+      unlinkSync(markerPath);
+      delayReadyMs = 1500;
+    }
   }
   if (arg.startsWith('--exit-on-register-marker=')) {
     const markerPath = arg.slice('--exit-on-register-marker='.length);
@@ -62,20 +79,33 @@ try {
   process.exit(1);
 }
 
+const isStandaloneBoot =
+  allowStandaloneBoot &&
+  boot &&
+  typeof boot === 'object' &&
+  boot.type === 'boot' &&
+  boot.version === 2 &&
+  typeof boot.token === 'string';
+
 if (
-  !boot ||
-  typeof boot !== 'object' ||
-  boot.type !== 'pool-boot' ||
-  boot.version !== 1 ||
-  typeof boot.token !== 'string' ||
-  typeof boot.physicalWorkerId !== 'string' ||
-  typeof boot.physicalWorkerIncarnation !== 'string'
+  !isStandaloneBoot &&
+  (!boot ||
+    typeof boot !== 'object' ||
+    boot.type !== 'pool-boot' ||
+    boot.version !== 1 ||
+    typeof boot.token !== 'string' ||
+    typeof boot.physicalWorkerId !== 'string' ||
+    typeof boot.physicalWorkerIncarnation !== 'string')
 ) {
   process.exit(1);
 }
 
 const slotsByToken = new Map();
 const slotsById = new Map();
+if (isStandaloneBoot) {
+  slotsByToken.set(boot.token, boot);
+  slotsById.set(identityKey(boot), boot);
+}
 
 function identityKey(slot) {
   return `${slot.runtimeInstanceId}:${slot.runtimeIncarnation}:${slot.leaseId}:${slot.epoch}`;
@@ -135,6 +165,10 @@ const server = createServer(async (req, res) => {
     if (url === '/internal/managed-runtime-pool/v1/contexts/register') {
       if (exitOnRegisterMarker !== null) {
         process.exit(1);
+      }
+      if (alwaysIdentityClosing) {
+        send(res, 503, { code: 'managed_runtime_pool_identity_closing' });
+        return;
       }
       const slot = body.boot;
       const key = identityKey(slot);
@@ -238,16 +272,30 @@ const server = createServer(async (req, res) => {
 });
 
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+if (delayReadyMs > 0) {
+  await delay(delayReadyMs);
+}
 const { port } = server.address();
-const ready = {
-  type: 'pool-ready',
-  version: 1,
-  physicalWorkerId: boot.physicalWorkerId,
-  physicalWorkerIncarnation: boot.physicalWorkerIncarnation,
-  url: foreignReadyHost
-    ? `http://192.0.2.1:${port}`
-    : `http://127.0.0.1:${port}`,
-};
+const ready = isStandaloneBoot
+  ? {
+      type: 'ready',
+      version: 2,
+      managedContext: 'managed-context/1',
+      runtimeInstanceId: boot.runtimeInstanceId,
+      runtimeIncarnation: boot.runtimeIncarnation,
+      leaseId: boot.leaseId,
+      epoch: boot.epoch,
+      url: `http://127.0.0.1:${port}`,
+    }
+  : {
+      type: 'pool-ready',
+      version: 1,
+      physicalWorkerId: boot.physicalWorkerId,
+      physicalWorkerIncarnation: boot.physicalWorkerIncarnation,
+      url: foreignReadyHost
+        ? `http://192.0.2.1:${port}`
+        : `http://127.0.0.1:${port}`,
+    };
 
 let closing = false;
 const close = () => {

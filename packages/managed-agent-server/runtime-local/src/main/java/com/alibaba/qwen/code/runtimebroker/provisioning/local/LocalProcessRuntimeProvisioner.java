@@ -1260,7 +1260,8 @@ public final class LocalProcessRuntimeProvisioner
                                 selected -> resource.save(pooledRegistration(original, selected)));
                         registration = pooledRegistration(original, worker);
                     } catch (RuntimeBrokerException failure) {
-                        if ("runtime_pool_capacity".equals(failure.getCode())) {
+                        if ("runtime_pool_capacity".equals(failure.getCode())
+                                || "runtime_pool_slot_refused".equals(failure.getCode())) {
                             resource.save(original);
                         }
                         throw failure;

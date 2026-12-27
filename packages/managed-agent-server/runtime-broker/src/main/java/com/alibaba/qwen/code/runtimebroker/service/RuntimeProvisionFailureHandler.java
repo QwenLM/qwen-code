@@ -54,6 +54,7 @@ final class RuntimeProvisionFailureHandler {
                 && unwrap(error) instanceof RuntimeBrokerException failure
                 && failure.getStatusCode() == 503 && failure.isRetryable()
                 && ("runtime_pool_capacity".equals(failure.getCode())
+                    || "runtime_pool_slot_refused".equals(failure.getCode())
                     || "runtime_local_capacity".equals(failure.getCode())
                         && failure.getCause() instanceof RejectedExecutionException);
     }

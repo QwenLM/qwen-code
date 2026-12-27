@@ -25,11 +25,13 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -40,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -572,47 +575,177 @@ class LocalPhysicalWorkerPoolTest {
         RuntimeProvisionRequest reqA = managedRequest("ws-loop", wsA, "storage:loop");
         RuntimeProvisionSeed seedA = RuntimeProvisionSeed.create("binding-loop", 1);
 
+        Set<Long> before = childPids();
         try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
                 List.of("node", script.toString(), "--foreign-ready-host"), root.resolve("state-loop"), TRANSPORT)
                 .withPhysicalWorkerPool(true)) {
             ExecutionException failure = assertThrows(ExecutionException.class,
                     () -> provisioner.provision(reqA, seedA).toCompletableFuture().get(30, TimeUnit.SECONDS));
-            boolean foundLoopbackRefusal = false;
-            Throwable cause = failure.getCause();
-            while (cause != null) {
-                if (String.valueOf(cause.getMessage()).contains("ready url is invalid")) {
-                    foundLoopbackRefusal = true;
-                    break;
-                }
-                cause = cause.getCause();
-            }
-            assertTrue(foundLoopbackRefusal, "Pool worker must refuse non-127.0.0.1 ready URL, got: " + failure.getCause());
+            assertTrue(failure.getCause() instanceof RuntimeBrokerException);
+            RuntimeBrokerException brokerError = (RuntimeBrokerException) failure.getCause();
+            assertEquals(503, brokerError.getStatusCode());
+            assertEquals("runtime_provision_failed", brokerError.getCode());
+            assertFalse(brokerError.isRetryable());
+        }
+        await().atMost(Duration.ofSeconds(10)).until(() -> {
+            Set<Long> now = childPids();
+            now.removeAll(before);
+            return now.isEmpty();
+        });
+    }
+
+    @Test
+    void poolExcludesConfinedDigestsAndExternalWorkspaceRequests() throws Exception {
+        Path root = temporary.toRealPath();
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+
+        Path wsA = Files.createDirectories(root.resolve("ws-pool-a"));
+        Path wsB = Files.createDirectories(root.resolve("ws-pool-b"));
+        Path wsConfined = Files.createDirectories(root.resolve("ws-conf"));
+        Path wsExternal = Files.createDirectories(root.resolve("ws-ext"));
+
+        RuntimeProvisionRequest reqA = managedRequest("ws-pool-a", wsA, "storage:pool-a");
+        RuntimeProvisionRequest reqB = managedRequest("ws-pool-b", wsB, "storage:pool-b");
+        RuntimeScope confinedScope = new RuntimeScope("tenant-1", "ws-conf", "1", wsConfined.toString(),
+                WorkspaceExecutionProfile.PRIVATE_ROOT_CAPABILITY_DIGEST, "session");
+        assertTrue(WorkspaceExecutionProfile.isConfined(confinedScope.getCapabilityDigest()));
+        RuntimeProvisionRequest confinedReq = new RuntimeProvisionRequest(
+                confinedScope, "harness-conf", RuntimeProviderKinds.LOCAL_PROCESS, "storage:conf");
+
+        RuntimeScope externalScope = new RuntimeScope("tenant-1", "ws-ext", "1", wsExternal.toString(),
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        RuntimeProvisionRequest externalReq = new RuntimeProvisionRequest(
+                externalScope, "harness-ext", RuntimeProviderKinds.EXTERNAL_WORKSPACE, "ws-ext");
+        assertTrue(WorkspaceExecutionProfile.isExternalWorkspaceRequest(externalReq));
+
+        Set<Long> before = childPids();
+        try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
+                List.of("node", script.toString(), "--allow-standalone-boot"),
+                root.resolve("state-gate"), TRANSPORT).withPhysicalWorkerPool(true)) {
+            RuntimeLease leaseA = join(provisioner.provision(reqA, RuntimeProvisionSeed.create("b-pool-a", 1)));
+            RuntimeLease leaseB = join(provisioner.provision(reqB, RuntimeProvisionSeed.create("b-pool-b", 1)));
+            assertEquals(leaseA.getEndpoint(), leaseB.getEndpoint(),
+                    "Eligible managed requests must share the pooled worker endpoint");
+
+            RuntimeLease externalLease = join(provisioner.provision(
+                    externalReq, RuntimeProvisionSeed.create("b-ext", 1)));
+            assertNotEquals(leaseA.getEndpoint(), externalLease.getEndpoint(),
+                    "External workspace request must launch standalone outside the shared pool");
+            join(provisioner.confirm(externalReq, externalLease));
+            join(provisioner.release(externalReq, externalLease));
+        }
+        await().atMost(Duration.ofSeconds(10)).until(() -> {
+            Set<Long> now = childPids();
+            now.removeAll(before);
+            return now.isEmpty();
+        });
+
+        LocalRuntimeStore durableStore = new LocalRuntimeStore(
+                root.resolve("state-gate-durable"), DurableLocalProcessRuntimeProvisionerTest.HOST);
+        try (LocalProcessRuntimeProvisioner durableProvisioner = new LocalProcessRuntimeProvisioner(
+                List.of("node", script.toString()), root.resolve("state-gate-durable"),
+                TRANSPORT, null, durableStore).withPhysicalWorkerPool(true)) {
+            RuntimeProvisionSeed confinedSeed = RuntimeProvisionSeed.create("b-conf", 1);
+            ExecutionException confinedFailure = assertThrows(ExecutionException.class,
+                    () -> durableProvisioner.provision(confinedReq, confinedSeed)
+                            .toCompletableFuture().get(30, TimeUnit.SECONDS));
+            assertTrue(confinedFailure.getCause() instanceof RuntimeBrokerException);
+            RuntimeBrokerException confinedError = (RuntimeBrokerException) confinedFailure.getCause();
+            assertEquals(409, confinedError.getStatusCode());
+            assertEquals(WorkspaceExecutionProfile.CONFINEMENT_UNAVAILABLE, confinedError.getCode());
+            Set<Long> spawned = childPids();
+            spawned.removeAll(before);
+            assertTrue(spawned.isEmpty(), "Confined request must never spawn or enter the shared pool");
         }
     }
 
     @Test
-    void usesPhysicalWorkerPoolExcludesConfinedDigestsAndExternalRequests() throws Exception {
+    void durableIdentityClosingExhaustionRollsBackToIntentAndRemainsRetryable() throws Exception {
         Path root = temporary.toRealPath();
+        Path stateDir = root.resolve("state-identity-closing");
+        Path wsA = Files.createDirectories(root.resolve("ws-ic"));
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+        List<String> command = List.of("node", script.toString(), "--always-identity-closing");
+
+        RuntimeProvisionRequest reqA = managedRequest("ws-ic", wsA, "storage:ic");
+        RuntimeProvisionSeed seedA = RuntimeProvisionSeed.create("binding-ic", 1);
+        LocalRuntimeStore store = new LocalRuntimeStore(stateDir, DurableLocalProcessRuntimeProvisionerTest.HOST);
+
         try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
-                List.of("must-not-run"), root.resolve("state-gate"), TRANSPORT).withPhysicalWorkerPool(true)) {
-            var method = LocalProcessRuntimeProvisioner.class.getDeclaredMethod(
-                    "usesPhysicalWorkerPool", RuntimeProvisionRequest.class);
-            method.setAccessible(true);
+                command, stateDir, TRANSPORT, null, store).withPhysicalWorkerPool(true)) {
+            RuntimeResourceHandle handleA = join(provisioner.ensureResource(reqA, seedA, null));
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> provisioner.provision(reqA, seedA).toCompletableFuture().get(30, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof RuntimeBrokerException);
+            RuntimeBrokerException brokerError = (RuntimeBrokerException) failure.getCause();
+            assertEquals(503, brokerError.getStatusCode());
+            assertEquals("runtime_pool_slot_refused", brokerError.getCode());
+            assertTrue(brokerError.isRetryable());
 
-            Path ws = Files.createDirectories(root.resolve("ws-conf"));
-            RuntimeScope baseScope = managedRequest("ws-conf", ws, "storage:conf").getScope();
-            RuntimeScope confinedScope = new RuntimeScope(baseScope.getTenantId(), baseScope.getWorkspaceId(),
-                    baseScope.getWorkspaceGeneration(), baseScope.getCanonicalCwd(),
-                    WorkspaceExecutionProfile.PRIVATE_ROOT_CAPABILITY_DIGEST, baseScope.getIsolationClass());
-            assertTrue(WorkspaceExecutionProfile.isConfined(confinedScope.getCapabilityDigest()));
-            RuntimeProvisionRequest confinedReq = new RuntimeProvisionRequest(
-                    confinedScope, "harness-conf", RuntimeProviderKinds.LOCAL_PROCESS, "storage:conf");
-            assertFalse((boolean) method.invoke(provisioner, confinedReq),
-                    "Confined capability digest must never enter shared physical pool");
+            LocalRuntimeStore.Registration reg = store.locked(reqA, seedA, handleA, false, (r, rec) -> rec);
+            assertEquals(LocalRuntimeStore.State.INTENT, reg.state(),
+                    "Exhausted identity-closing refusal must roll durable store back to INTENT");
+            assertEquals(0, reg.pid());
+            assertNull(reg.endpoint());
 
-            RuntimeProvisionRequest normalReq = managedRequest("ws-conf", ws, "storage:conf");
-            assertTrue((boolean) method.invoke(provisioner, normalReq));
+            RuntimeBindingRecord draining = new RuntimeBindingRecord("binding-ic", reqA, seedA, 1,
+                    RuntimeBindingRecord.State.DRAINING, null, handleA, 1, true, null, null, 0, 0, null,
+                    Instant.now(), Instant.now());
+            RuntimeDrainReceipt receipt = join(provisioner.stopDrained(draining));
+            assertTrue(receipt.matches(draining));
         }
+    }
+
+    @Test
+    void slowPoolWorkerSpawnDoesNotBlockSiblingRelease() throws Exception {
+        Path root = temporary.toRealPath();
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+        Path delayMarker = root.resolve("delay-second-worker.marker");
+
+        int cap = LocalPhysicalWorkerPool.MAX_SLOTS_PER_WORKER;
+        List<RuntimeProvisionRequest> requests = new ArrayList<>();
+        List<RuntimeProvisionSeed> seeds = new ArrayList<>();
+        for (int index = 0; index <= cap; index++) {
+            Path dir = Files.createDirectories(root.resolve("ws-slow-" + index));
+            requests.add(managedRequest("ws-slow-" + index, dir, "storage:slow-" + index));
+            seeds.add(RuntimeProvisionSeed.create("binding-slow-" + index, 1));
+        }
+
+        List<String> command = List.of("node", script.toString(), "--delay-ready-marker=" + delayMarker);
+        Set<Long> before = childPids();
+        try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
+                command, root.resolve("state-slow"), TRANSPORT).withPhysicalWorkerPool(true)) {
+            List<RuntimeLease> leases = new ArrayList<>();
+            for (int index = 0; index < cap; index++) {
+                leases.add(join(provisioner.provision(requests.get(index), seeds.get(index))));
+            }
+            // Arm the 1.5s startup delay specifically for the second physical pool worker.
+            Files.writeString(delayMarker, "1");
+            CompletableFuture<RuntimeLease> overflowProvision =
+                    provisioner.provision(requests.get(cap), seeds.get(cap)).toCompletableFuture();
+            // Wait briefly until the second worker has consumed the delay marker and is mid-spawn.
+            await().atMost(Duration.ofSeconds(5)).until(() -> !Files.exists(delayMarker));
+
+            long startNanos = System.nanoTime();
+            join(provisioner.release(requests.get(0), leases.get(0)));
+            long releaseMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            assertTrue(releaseMillis < 800,
+                    "Sibling release must not serialize behind a 1.5s pool worker cold spawn, took "
+                            + releaseMillis + "ms");
+            assertFalse(provisioner.isUsable(leases.get(0)));
+
+            RuntimeLease overflowLease = overflowProvision.get(30, TimeUnit.SECONDS);
+            assertNotEquals(leases.get(0).getEndpoint(), overflowLease.getEndpoint());
+            join(provisioner.confirm(requests.get(cap), overflowLease));
+        }
+        await().atMost(Duration.ofSeconds(10)).until(() -> {
+            Set<Long> now = childPids();
+            now.removeAll(before);
+            return now.isEmpty();
+        });
     }
 
     @Test

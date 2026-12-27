@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
@@ -62,6 +63,7 @@ final class LocalPhysicalWorkerPool {
     private final Map<RuntimeProvisionSeed, ActiveWorker> placements = new HashMap<>();
     private final List<ReentrantLock> seedLocks = Stream.generate(ReentrantLock::new).limit(64).toList();
     private final List<byte[]> recoveryKeys;
+    private CompletableFuture<ActiveWorker> pendingSpawn;
     private volatile boolean closed;
 
     LocalPhysicalWorkerPool(Supplier<ProcessBuilder> processFactory,
@@ -113,19 +115,23 @@ final class LocalPhysicalWorkerPool {
             lock.unlock();
         }
         ActiveWorker unconfirmed = null;
+        ActiveWorker lastWorker = null;
         for (int round = 0; round < MAX_REGISTER_ROUNDS; round++) {
             ActiveWorker worker = reserve(seed, recorder);
+            lastWorker = worker;
             try {
                 postRegister(worker, bootDocument, seed);
                 return worker;
             } catch (PoolSlotFullException full) {
                 forget(seed, worker, true);
+                lastWorker = null;
                 if (round + 1 == MAX_REGISTER_ROUNDS) {
                     throw new RuntimeBrokerException(503, "runtime_pool_capacity",
                             "Managed Runtime pool workers are full.", true);
                 }
             } catch (PoolWorkerClosingException closing) {
                 forget(seed, worker, true);
+                lastWorker = null;
             } catch (PoolIdentityClosingException closing) {
                 if (!sleepQuietly(100)) {
                     break;
@@ -134,6 +140,7 @@ final class LocalPhysicalWorkerPool {
                 // Only replay an ambiguous registration on its original worker.
                 if (!worker.isAlive()) {
                     forget(seed, worker, false);
+                    lastWorker = null;
                 } else if (worker == unconfirmed || round + 1 == MAX_REGISTER_ROUNDS) {
                     if (!durable && worker != prior) {
                         unregisterContextBestEffort(worker.url(), seed);
@@ -144,29 +151,116 @@ final class LocalPhysicalWorkerPool {
                 }
             }
         }
+        if (lastWorker != null && lastWorker != prior) {
+            forget(seed, lastWorker, false);
+        }
         throw new RuntimeBrokerException(503, "runtime_pool_slot_refused",
                 "Managed Runtime pool workers could not confirm a new context.", true);
     }
 
     private ActiveWorker reserve(RuntimeProvisionSeed seed, PlacementRecorder recorder) {
-        lock.lock();
+        while (true) {
+            ActiveWorker existing = null;
+            CompletableFuture<ActiveWorker> leaderSpawn = null;
+            CompletableFuture<ActiveWorker> waitForSpawn = null;
+            lock.lock();
+            try {
+                if (closed) {
+                    throw closedRefusal();
+                }
+                ActiveWorker placed = placements.get(seed);
+                if (placed != null && placed.isAlive()) {
+                    return placed;
+                }
+                workers.removeIf(candidate -> !candidate.isAlive());
+                placements.values().removeIf(candidate -> !candidate.isAlive());
+                for (ActiveWorker candidate : workers) {
+                    if (candidate.hasCapacity()) {
+                        placements.put(seed, candidate);
+                        candidate.reservedSlots++;
+                        existing = candidate;
+                        break;
+                    }
+                }
+                if (existing == null) {
+                    if (pendingSpawn != null) {
+                        waitForSpawn = pendingSpawn;
+                    } else {
+                        leaderSpawn = new CompletableFuture<>();
+                        pendingSpawn = leaderSpawn;
+                    }
+                }
+            } finally {
+                lock.unlock();
+            }
+
+            if (existing != null) {
+                return recordPlacement(seed, existing, recorder);
+            }
+            if (waitForSpawn != null) {
+                try {
+                    waitForSpawn.join();
+                } catch (CompletionException ignored) {
+                    // Leader failed; re-evaluate under lock to retry or observe shutdown.
+                }
+                continue;
+            }
+
+            ActiveWorker spawned = null;
+            boolean published = false;
+            boolean newlyPlaced = false;
+            try {
+                spawned = spawnWorker();
+                lock.lock();
+                try {
+                    if (pendingSpawn == leaderSpawn) {
+                        pendingSpawn = null;
+                    }
+                    if (closed) {
+                        throw closedRefusal();
+                    }
+                    workers.add(spawned);
+                    published = true;
+                    ActiveWorker placed = placements.get(seed);
+                    if (placed != null && placed.isAlive()) {
+                        existing = placed;
+                    } else {
+                        placements.put(seed, spawned);
+                        spawned.reservedSlots++;
+                        existing = spawned;
+                        newlyPlaced = true;
+                    }
+                } finally {
+                    lock.unlock();
+                }
+                leaderSpawn.complete(spawned);
+            } catch (RuntimeException | Error error) {
+                lock.lock();
+                try {
+                    if (pendingSpawn == leaderSpawn) {
+                        pendingSpawn = null;
+                    }
+                } finally {
+                    lock.unlock();
+                }
+                if (!published && spawned != null && spawned.process.isAlive()) {
+                    spawned.process.destroyForcibly();
+                }
+                leaderSpawn.completeExceptionally(error);
+                throw error;
+            }
+            return newlyPlaced ? recordPlacement(seed, existing, recorder) : existing;
+        }
+    }
+
+    private ActiveWorker recordPlacement(RuntimeProvisionSeed seed, ActiveWorker worker,
+            PlacementRecorder recorder) {
         try {
-            if (closed) {
-                throw closedRefusal();
-            }
-            ActiveWorker worker = placements.get(seed);
-            if (worker != null && worker.isAlive()) {
-                return worker;
-            }
-            worker = selectWorker();
             recorder.save(worker);
-            placements.put(seed, worker);
-            worker.reservedSlots++;
             return worker;
         } catch (IOException error) {
+            forget(seed, worker, false);
             throw provisionFailed("Managed Runtime pool placement could not be recorded.", error);
-        } finally {
-            lock.unlock();
         }
     }
 
@@ -176,7 +270,7 @@ final class LocalPhysicalWorkerPool {
             if (placements.remove(seed, worker)) {
                 worker.reservedSlots--;
                 worker.refused = refused;
-                if (refused && worker.reservedSlots == 0) {
+                if ((refused || closed) && worker.reservedSlots == 0) {
                     workers.remove(worker);
                     worker.process.destroy();
                 }
@@ -288,33 +382,27 @@ final class LocalPhysicalWorkerPool {
     }
 
     List<Process> snapshotProcessesAndClose() {
+        CompletableFuture<ActiveWorker> inFlight;
+        List<Process> processes;
         lock.lock();
         try {
             closed = true;
-            List<Process> processes = workers.stream()
+            inFlight = pendingSpawn;
+            pendingSpawn = null;
+            processes = workers.stream()
                     .filter(ActiveWorker::isAlive)
                     .filter(worker -> !durable || worker.reservedSlots == 0)
                     .map(ActiveWorker::process)
                     .toList();
             workers.clear();
-            placements.clear();
-            return processes;
+            placements.values().removeIf(worker -> !durable || worker.reservedSlots == 0 || !worker.isAlive());
         } finally {
             lock.unlock();
         }
-    }
-
-    private ActiveWorker selectWorker() {
-        workers.removeIf(worker -> !worker.isAlive());
-        placements.values().removeIf(worker -> !worker.isAlive());
-        for (ActiveWorker candidate : workers) {
-            if (candidate.hasCapacity()) {
-                return candidate;
-            }
+        if (inFlight != null) {
+            inFlight.completeExceptionally(closedRefusal());
         }
-        ActiveWorker spawned = spawnWorker();
-        workers.add(spawned);
-        return spawned;
+        return processes;
     }
 
     private ActiveWorker spawnWorker() {
