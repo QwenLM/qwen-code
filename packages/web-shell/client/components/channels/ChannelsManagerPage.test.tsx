@@ -730,6 +730,8 @@ describe('ChannelsManagerPage', () => {
     const card = container.querySelector<HTMLButtonElement>(
       '[data-testid="channel-platform-dingtalk"]',
     )!;
+    const originalCatalog = channelState.current.catalog;
+    const originalSnapshot = channelState.current.snapshot;
     card.focus();
     await act(async () => card.click());
     await vi.waitFor(() => {
@@ -752,11 +754,89 @@ describe('ChannelsManagerPage', () => {
         ],
       },
     };
+    channelState.current.catalog = [];
+    channelState.current.snapshot = undefined;
+    channelState.current.loading = true;
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    });
+    expect(document.activeElement).not.toBe(
+      container.querySelector('#configured-channels'),
+    );
+    expect(document.activeElement).not.toBe(
+      container.querySelector('#channel-platforms'),
+    );
+    channelState.current.catalog = originalCatalog;
+    channelState.current.snapshot = originalSnapshot;
+    channelState.current.loading = false;
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+  });
+
+  it('falls back to the configured heading when the replacement workspace catalog stays empty', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    card.focus();
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    channelState.current.catalog = [];
+    channelState.current.snapshot = undefined;
+    channelState.current.loading = true;
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    channelState.current.loading = false;
     await renderPage('en', { workspaceCwd: '/workspace/secondary' });
     await vi.waitFor(() => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(document.activeElement).toBe(
-        container.querySelector('#channel-platforms'),
+        container.querySelector('#configured-channels'),
       );
     });
   });
@@ -860,6 +940,69 @@ describe('ChannelsManagerPage', () => {
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     await renderPage('en', { navigationRequest: 1 });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('does not restore a heading when navigation and editor workspace removal coincide', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', {
+      workspaceCwd: '/workspace/secondary',
+      navigationRequest: 1,
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).not.toBe(
+        container.querySelector('#channel-platforms'),
+      );
+      expect(document.activeElement).not.toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
   });
 
   it('falls back to the platform heading when authority is revoked before closing a direct editor', async () => {

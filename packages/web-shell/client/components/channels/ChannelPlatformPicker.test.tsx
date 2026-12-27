@@ -178,6 +178,75 @@ it('keeps IME preedit local until committed to the parent', () => {
   ]);
 });
 
+it('syncs an externally changed query and its display value', () => {
+  const onQueryChange = vi.fn();
+  const renderWith = (query: string) =>
+    act(() =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <ChannelPlatformPicker
+            platforms={[ding, ...others]}
+            disabled={false}
+            getPlatformName={(p) =>
+              p.type === 'dingtalk' ? '钉钉' : p.displayName
+            }
+            onSelect={vi.fn()}
+            query={query}
+            onQueryChange={onQueryChange}
+          />
+        </I18nProvider>,
+      ),
+    );
+  renderWith('');
+  const full = categoryPlatforms();
+  renderWith('Generic Webhook');
+  expect(container.querySelector<HTMLInputElement>('input')!.value).toBe(
+    'Generic Webhook',
+  );
+  expect(categoryPlatforms()).toEqual([
+    ['Webhook 集成', ['channel-platform-generic-webhook']],
+  ]);
+  renderWith('');
+  expect(container.querySelector<HTMLInputElement>('input')!.value).toBe('');
+  expect(categoryPlatforms()).toEqual(full);
+});
+
+it('clears active IME preedit and restores the full list', () => {
+  const onQueryChange = vi.fn();
+  act(() =>
+    root.render(
+      <I18nProvider language="zh-CN">
+        <ChannelPlatformPicker
+          platforms={[ding, ...others]}
+          disabled={false}
+          getPlatformName={(p) =>
+            p.type === 'dingtalk' ? '钉钉' : p.displayName
+          }
+          onSelect={vi.fn()}
+          query=""
+          onQueryChange={onQueryChange}
+        />
+      </I18nProvider>,
+    ),
+  );
+  const full = categoryPlatforms();
+  const input = container.querySelector<HTMLInputElement>('input')!;
+  act(() => {
+    input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    setInputValue(input, 'dingding');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const clear = container.querySelector<HTMLButtonElement>(
+    '[aria-label="清除搜索"]',
+  )!;
+  expect(clear).not.toBeNull();
+  act(() => clear.click());
+  expect(input.value).toBe('');
+  expect(onQueryChange).toHaveBeenLastCalledWith('');
+  expect(onQueryChange).not.toHaveBeenCalledWith('dingding');
+  expect(categoryPlatforms()).toEqual(full);
+});
+
 it('shows only matching categories and restores all groups and focus on clear', () => {
   render();
   search(' GiT ');

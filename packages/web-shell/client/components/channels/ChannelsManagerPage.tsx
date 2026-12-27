@@ -321,6 +321,9 @@ export function ChannelsManagerPage({
   const editorReturnTrigger = useRef<HTMLButtonElement | null>(null);
   const editorReturnSource = useRef<'platform' | 'configured'>('platform');
   const pendingEditorFocus = useRef(false);
+  const deferredPlatformFocus = useRef(false);
+  const sawCatalogLoading = useRef(false);
+  const methodChosenRef = useRef(false);
   const getPlatformName = (platform: { type: string; displayName: string }) => {
     const key = `channels.platform.name.${platform.type}`;
     const name = t(key);
@@ -329,21 +332,6 @@ export function ChannelsManagerPage({
   const editorRef = useRef(editor);
   useEffect(() => {
     editorRef.current = editor;
-  }, [editor]);
-  useLayoutEffect(() => {
-    if (editor || !pendingEditorFocus.current) return;
-    pendingEditorFocus.current = false;
-    const trigger = editorReturnTrigger.current;
-    editorReturnTrigger.current = null;
-    if (trigger?.isConnected && !trigger.disabled) {
-      trigger.focus();
-    } else {
-      const fallback =
-        editorReturnSource.current === 'configured'
-          ? (configuredHeading.current ?? platformHeading.current)
-          : (platformHeading.current ?? configuredHeading.current);
-      fallback?.focus();
-    }
   }, [editor]);
   const activeWorkspaceCwd =
     editor?.workspaceCwd ?? selectedManagementWorkspace?.cwd;
@@ -426,6 +414,8 @@ export function ChannelsManagerPage({
       !registeredWorkspaces.some((entry) => entry.cwd === editor.workspaceCwd)
     ) {
       editorReturnTrigger.current = null;
+      deferredPlatformFocus.current = editorReturnSource.current === 'platform';
+      sawCatalogLoading.current = false;
       pendingEditorFocus.current = true;
       setEditor(undefined);
     }
@@ -439,6 +429,9 @@ export function ChannelsManagerPage({
     editorReturnTrigger.current = null;
     editorReturnSource.current = 'platform';
     pendingEditorFocus.current = false;
+    deferredPlatformFocus.current = false;
+    sawCatalogLoading.current = false;
+    methodChosenRef.current = false;
     methodTrigger.current = null;
     setMethodPlatformType(undefined);
     setEditor(undefined);
@@ -478,6 +471,42 @@ export function ChannelsManagerPage({
     }
     return [...groups.values()];
   }, [manageableTypes, channelSetupTypes]);
+  useLayoutEffect(() => {
+    if (editor || !pendingEditorFocus.current) return;
+    const trigger = editorReturnTrigger.current;
+    if (trigger?.isConnected && !trigger.disabled) {
+      pendingEditorFocus.current = false;
+      editorReturnTrigger.current = null;
+      deferredPlatformFocus.current = false;
+      sawCatalogLoading.current = false;
+      trigger.focus();
+      return;
+    }
+    const source = editorReturnSource.current;
+    if (source === 'platform' && deferredPlatformFocus.current) {
+      if (platformHeading.current) {
+        pendingEditorFocus.current = false;
+        deferredPlatformFocus.current = false;
+        sawCatalogLoading.current = false;
+        platformHeading.current.focus();
+        return;
+      }
+      if (loading) {
+        sawCatalogLoading.current = true;
+        return;
+      }
+      if (!sawCatalogLoading.current) return;
+    }
+    pendingEditorFocus.current = false;
+    editorReturnTrigger.current = null;
+    deferredPlatformFocus.current = false;
+    sawCatalogLoading.current = false;
+    const fallback =
+      source === 'configured'
+        ? (configuredHeading.current ?? platformHeading.current)
+        : (platformHeading.current ?? configuredHeading.current);
+    fallback?.focus();
+  });
   const platformHadFocus = useRef(false);
   useEffect(() => {
     const resolveEventTarget = (event: Event) => {
@@ -1301,6 +1330,7 @@ export function ChannelsManagerPage({
               onSelect={(platform, trigger) => {
                 methodTrigger.current = trigger;
                 if (platform.methods.length > 1) {
+                  methodChosenRef.current = false;
                   setMethodPlatformType(platform.type);
                 } else {
                   editorReturnTrigger.current = trigger;
@@ -1325,6 +1355,10 @@ export function ChannelsManagerPage({
         <DialogContent
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            if (methodChosenRef.current) {
+              methodChosenRef.current = false;
+              return;
+            }
             if (editorRef.current) return;
             const trigger = methodTrigger.current;
             if (trigger?.isConnected && !trigger.disabled) {
@@ -1350,6 +1384,7 @@ export function ChannelsManagerPage({
                 disabled={!canManage || !snapshot || loading || busy !== null}
                 className="h-auto flex-col items-start gap-1 whitespace-normal py-3 text-start"
                 onClick={() => {
+                  methodChosenRef.current = true;
                   editorReturnTrigger.current = methodTrigger.current;
                   editorReturnSource.current = 'platform';
                   setEditor({ workspaceCwd: activeWorkspaceCwd!, descriptor });
