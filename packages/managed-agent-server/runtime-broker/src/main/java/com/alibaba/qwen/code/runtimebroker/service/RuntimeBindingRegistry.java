@@ -43,6 +43,51 @@ final class RuntimeBindingRegistry {
     private final String brokerOwnerId;
     private final Duration operationLeaseDuration;
     private final Clock clock;
+    private volatile DeploymentEvidence evidence;
+
+    synchronized DeploymentEvidence requireDeploymentEvidence(DeploymentEvidence.Scope deployment) {
+        if (evidence != null) {
+            throw new IllegalStateException("Runtime deployment already bound");
+        }
+        evidence = new DeploymentEvidence(deployment, clock);
+        return evidence;
+    }
+
+    void checkAllocation(boolean forDrain) {
+        if (!forDrain) {
+            checkDeployment();
+        }
+    }
+
+    void checkDeployment() {
+        DeploymentEvidence selected = evidence;
+        if (selected != null) {
+            selected.requireCurrent();
+        }
+    }
+
+    void handleFailedConfirm(BindingContext context, boolean invalidate, Throwable cause) {
+        if (!invalidate) {
+            try {
+                invalidate = !provisioner.canRetryFailedConfirm(context.lease());
+            } catch (RuntimeException checkFailure) {
+                cause.addSuppressed(checkFailure);
+                invalidate = true;
+            }
+        }
+        if (invalidate) {
+            try {
+                invalidateBinding(context.record());
+            } catch (RuntimeException invalidationFailure) {
+                cause.addSuppressed(invalidationFailure);
+            }
+        }
+    }
+
+    BindingContext admitted(BindingContext context) {
+        checkDeployment();
+        return context;
+    }
 
     RuntimeBindingRegistry(RuntimeBindingRepository bindingRepository,
             RuntimeProvisioner provisioner, RuntimeSessionRepository sessionRepository,
@@ -143,6 +188,7 @@ final class RuntimeBindingRegistry {
                     || binding.getState() != RuntimeBindingRecord.State.READY || binding.isDrainRequested()) {
                 throw conflict("runtime_binding_changed", "The selected Runtime binding no longer admits this Session");
             }
+            checkDeployment();
             return binding;
         });
     }
@@ -474,6 +520,11 @@ final class RuntimeBindingRegistry {
                     requireReadySessionRecord(value);
                     return value;
                 });
+    }
+
+    RuntimeSessionRecord requireAcquireSessionRecord(SessionContext context) {
+        checkDeployment();
+        return requireReadySessionRecord(context);
     }
 
     RuntimeSessionRecord requireReadySessionRecord(

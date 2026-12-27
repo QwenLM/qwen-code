@@ -1,0 +1,15 @@
+# Managed Broker 部署证明（S4.3b）
+
+[English](managed-deployment-evidence.md) | [简体中文](managed-deployment-evidence.zh-CN.md)
+
+## 边界
+
+存活租约不能替代 [Provider 证明](2026-12-27-managed-provider-evidence.zh-CN.md)。接收流量前，可信 Java 宿主可为 `RuntimeBrokerService` 明确选用单一固定部署。宿主必须保证**全部**路由和可复用绑定对应实际 Provisioner、资源池、部署版本、批准的策略版本及负载信任要求。请求字段和 Provider 类型均不能证明这些事实。路由不确定时不可选用。变更范围前先排空。原构造方式与 Spring 默认行为不变。
+
+## 决策与限制
+
+宿主核验签发方和更新，跨重启恢复版本下限并协调副本。`DeploymentEvidence` 初始拒绝。发布严格递增的正版本和不可变快照，撤销时发布空值。缺失或无效更新关闭准入且不降低版本下限。宿主已扣时钟偏差的有效截止时间和撤销可信截止时间均不含端点。`RuntimeBindingRegistry` 与 `RuntimeBindingProvisioning` 在分配和复用时检查本地证明，不限制独立清理。不新增 I/O，不缓存决定。
+
+## 验收与后续
+
+用可控时钟和计数夹具验证：精确匹配允许分配，不匹配零创建，两种到期和撤销均拒绝复用，迟到版本不能恢复权限，默认行为和释放仍正常。本片不认证隔离、不启用共享等级、不证明物理落位，也不覆盖传输交接门禁（S4.3c）。真实部署仍待验证。

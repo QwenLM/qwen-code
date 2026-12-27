@@ -113,8 +113,12 @@ final class RuntimeBindingProvisioning {
             "managed_runtime_identity_conflict",
             "managed_runtime_unauthorized");
 
-    CompletionStage<BindingContext> ensureBinding(
-            RuntimeProvisionRequest request) {
+    CompletionStage<BindingContext> ensureBinding(RuntimeProvisionRequest request) {
+        bindingRegistry.checkDeployment();
+        return selectBinding(request).thenApply(bindingRegistry::admitted);
+    }
+
+    private CompletionStage<BindingContext> selectBinding(RuntimeProvisionRequest request) {
         RuntimeBindingRecord record = bindingRepository.findOrCreate(request);
         if (request.getScope().getLifecycleAuthority() != null
                 && (record.getState() == RuntimeBindingRecord.State.LOST
@@ -123,8 +127,7 @@ final class RuntimeBindingProvisioning {
             return failed(conflict("workspace_close_identity_unverified", "Original lifecycle Runtime is unavailable"));
         }
         if (record.getState() == RuntimeBindingRecord.State.READY) {
-            CompletableFuture<BindingContext> finishing =
-                    bindingRegistry.bindingOperation(record.getBindingId());
+            var finishing = bindingRegistry.bindingOperation(record.getBindingId());
             if (finishing != null) {
                 return finishing;
             }
@@ -149,21 +152,7 @@ final class RuntimeBindingProvisioning {
                             Throwable cause = unwrap(error);
                             boolean invalidate = cause instanceof RuntimeBrokerException failure
                                     && IDENTITY_FAILURES.contains(failure.getCode());
-                            if (!invalidate) {
-                                try {
-                                    invalidate = !provisioner.canRetryFailedConfirm(live.lease());
-                                } catch (RuntimeException checkFailure) {
-                                    cause.addSuppressed(checkFailure);
-                                    invalidate = true;
-                                }
-                            }
-                            try {
-                                if (invalidate) {
-                                    bindingRegistry.invalidateBinding(record);
-                                }
-                            } catch (RuntimeException invalidationFailure) {
-                                cause.addSuppressed(invalidationFailure);
-                            }
+                            bindingRegistry.handleFailedConfirm(context, invalidate, cause);
                             confirmed.completeExceptionally(cause);
                         }
                     }, provisionTracing.tracer().inCurrentContext());
@@ -235,7 +224,10 @@ final class RuntimeBindingProvisioning {
         }
         BindingRenewal renewal = renewals.apply(claimed);
         renewal.start();
-        return safeStage(() -> provisioner.provision(claimed.getRequest()))
+        return safeStage(() -> {
+            bindingRegistry.checkDeployment();
+            return provisioner.provision(claimed.getRequest());
+        })
                 .handle((lease, error) -> {
                     RuntimeBindingRecord currentClaim =
                             renewal.stopAndGet();
@@ -293,7 +285,10 @@ final class RuntimeBindingProvisioning {
         }
         RuntimeBindingRecord admitted;
         try {
+            bindingRegistry.checkAllocation(forDrain);
             startup.reserveResource(claimed);
+            // Reservation can outlive the evidence even before the claim is renewed.
+            bindingRegistry.checkAllocation(forDrain);
         } catch (RuntimeException failure) {
             // Pre-create admission has not committed a resource identity yet,
             // so any retryable failure leaves the binding PROVISIONING with its
@@ -370,8 +365,10 @@ final class RuntimeBindingProvisioning {
             return failed(scheduleFailure);
         }
         Executor inParent = provisionTracing.tracer().inCurrentContext();
-        mapFailure(safeStage(() -> startup.ensureResource(request, seed, claimed.getResourceHandle())),
-                "runtime_provision_failed", "Runtime provisioning failed")
+        mapFailure(safeStage(() -> {
+            bindingRegistry.checkAllocation(forDrain);
+            return startup.ensureResource(request, seed, claimed.getResourceHandle());
+        }), "runtime_provision_failed", "Runtime provisioning failed")
                 .whenComplete((handle, error) -> localCapacityRefused.set(
                         RuntimeProvisionFailureHandler.isLocalCapacityRefusal(request, error)))
                 .thenComposeAsync(handle -> {
@@ -458,7 +455,10 @@ final class RuntimeBindingProvisioning {
         RuntimeProvisionRequest request = record.getRequest();
         RuntimeProvisionSeed seed = record.getProvisionSeed();
         Executor inParent = provisionTracing.tracer().inCurrentContext();
-        return safeStage(() -> startup.provisionAttested(request, seed))
+        return safeStage(() -> {
+            bindingRegistry.checkAllocation(forDrain);
+            return startup.provisionAttested(request, seed);
+        })
                 // Attestation errors after this stage are not pre-start admission evidence.
                 .whenComplete((provisioned, error) -> localCapacityRefused.set(
                         RuntimeProvisionFailureHandler.isLocalCapacityRefusal(request, error)))

@@ -68,10 +68,18 @@ final class RuntimeProvisionFailureHandler {
                     ? new CompletionException(brokerFailure)
                     : unavailable("runtime_provision_failed", "Runtime provisioning failed", cause);
         }
+        boolean deniedBeforeStart = cause instanceof RuntimeBrokerException brokerFailure
+                && brokerFailure.getCause() instanceof DeploymentEvidence.AdmissionDenied;
+        if (deniedBeforeStart && original.getResourceHandle() == null && current != null
+                && current.getResourceHandle() == null) {
+            return new CompletionException(cause);
+        }
+        boolean retainRetry = localCapacityRefused || deniedBeforeStart
+                && "local-process".equals(original.getRequest().getProvisionerKind());
         RuntimeBindingRecord claim = current != null || !localCapacityRefused
                 ? current : claimForRetainedRetry(original, cause);
         if (claim != null) {
-            if (localCapacityRefused && retainLocalCapacityRetry(original, claim)) {
+            if (retainRetry && retainLocalCapacityRetry(original, claim)) {
                 return new CompletionException(cause);
             }
             if (claim.getRequest().isManagedContext() || !retryable) {
