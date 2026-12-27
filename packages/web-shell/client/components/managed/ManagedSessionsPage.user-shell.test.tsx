@@ -567,6 +567,45 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
   });
 
+  it('restores table snapshot tags after a non-retryable 4xx failure', async () => {
+    const tag = selectionTag(
+      {
+        source: 'data-result/v1',
+        result: { resultId: 'report', revision: 'v1', returnedRows: 2 },
+        rowCount: 2,
+        columns: [0],
+        heading: () => 'sales',
+        sourceRow: (i) => i + 1,
+        value: (i) => i,
+      },
+      'en',
+    );
+    const body = 'compare these';
+    const text = buildComposerPrompt(body, [tag]);
+    mocks.restoreEditorDraft.mockReturnValueOnce(body);
+    mocks.client.submitPrompt.mockRejectedValueOnce(
+      Object.assign(new Error('Bad request'), { status: 400 }),
+    );
+    await render('s1');
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        text,
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+        {
+          draftText: body,
+          draftTags: [tag],
+          inputAnnotations: createInputAnnotationsFromComposerTags(text, [tag]),
+        },
+      );
+      await flush();
+    });
+    expect(mocks.client.submitPrompt).toHaveBeenCalledOnce();
+    expect(container.querySelector('textarea')?.value).toBe(body);
+    expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
+  });
+
   it('refuses a table reference carried into shell mode without committing the draft', async () => {
     const runUserShell = vi.fn();
     provider = { ...provider, runUserShell };

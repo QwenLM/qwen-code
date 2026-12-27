@@ -1169,28 +1169,31 @@ function ManagedSessionsContent({
   const ownerLoading = Boolean(pendingHere && sessionId && detail.loading);
   const snapshotsLoading =
     ownerLoading && Boolean(pendingHere?.snapshots?.length);
-  const ownerWritable = Boolean(
-    pendingHere &&
-      interactive &&
-      !sendsBlocked &&
-      !ownerLoading &&
-      (!sessionId ||
-        (currentSummary &&
-          worktreeReady &&
-          (!pendingHere.workspaceId ||
-            pendingHere.workspaceId === sessionWorkspaceId) &&
-          (!workspaceId || workspaceId === sessionWorkspaceId) &&
-          (pendingHere.queued
-            ? userMessages.supported
-            : recoveryCanSend && currentSummary.capabilities.canSend))),
-  );
+  const ownerWritableFor = (prompt: PendingPrompt | undefined) =>
+    Boolean(
+      prompt &&
+        interactive &&
+        !sendsBlocked &&
+        !(prompt && sessionId && detail.loading) &&
+        (!sessionId ||
+          (currentSummary &&
+            worktreeReady &&
+            (!prompt.workspaceId ||
+              prompt.workspaceId === sessionWorkspaceId) &&
+            (!workspaceId || workspaceId === sessionWorkspaceId) &&
+            (prompt.queued
+              ? userMessages.supported
+              : recoveryCanSend && currentSummary.capabilities.canSend))),
+    );
+  const ownerWritable = ownerWritableFor(pendingHere);
   const canRetryPending = ownerWritable && !pendingAsset(pendingHere);
-  const restoreSnapshotsRef = useRef(false);
-  restoreSnapshotsRef.current =
-    ownerWritable &&
+  const restoreSnapshotsFor = (prompt: PendingPrompt | undefined) =>
+    ownerWritableFor(prompt) &&
     !composerShellMode &&
     currentSummary?.capabilities.canSend === true &&
-    pendingHere?.workspaceId === currentSummary.workspace?.workspaceId;
+    prompt?.workspaceId === currentSummary.workspace?.workspaceId;
+  const restoreSnapshotsRef = useRef(false);
+  restoreSnapshotsRef.current = restoreSnapshotsFor(pendingHere);
   const catalogRef = useRef(assetSource);
   catalogRef.current = assetSource;
   const navigationSummaries = useMemo(
@@ -2704,7 +2707,7 @@ function ManagedSessionsContent({
         await persistPending(pendingKey, undefined);
         if (abort.signal.aborted) return;
         if (selection.current === selectedAtSubmit && submittedFromComposer) {
-          restorePendingDraft(attempt);
+          restorePendingDraft(attempt, restoreSnapshotsFor(attempt));
         }
       }
       if (selection.current === selectedAtSubmit) {

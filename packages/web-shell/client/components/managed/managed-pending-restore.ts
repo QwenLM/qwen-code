@@ -83,9 +83,12 @@ export function useRestorePendingDraft(
 ) {
   const restoredKeyRef = useRef<string | undefined>(undefined);
   const restorePendingDraft = useCallback(
-    (current: PendingPrompt) => {
+    (
+      current: PendingPrompt,
+      allowSnapshots = restoreSnapshotsRef?.current === true,
+    ) => {
       setText(restoreManagedPendingDraft(composerRef.current, current));
-      if (restoreSnapshotsRef?.current) {
+      if (allowSnapshots) {
         restorePendingSnapshots(composerRef.current, current);
       }
     },

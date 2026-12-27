@@ -598,11 +598,14 @@
 }
 
 .scroller {
+  --action-column-width: 40px;
   position: relative;
   container: table-scroller / inline-size;
   max-width: 100%;
   max-height: min(75vh, 720px);
   overflow: auto;
+  scroll-padding-block-start: calc(40px * var(--web-shell-font-scale, 1));
+  scroll-padding-inline-start: var(--action-column-width);
   border-radius: 0 0 11px 11px;
   outline: none;
 }
