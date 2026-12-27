@@ -161,6 +161,7 @@ import {
   type HostedSession,
   type HostedSuspensionStats,
 } from './session-state.js';
+import type { HostedSessionSuspension } from './session-suspension.js';
 import {
   parkNeedsNoRuntimeSettlement,
   settleCancelledHarnessTurn,
@@ -1565,6 +1566,7 @@ export function registerHostedPromptRoute({
   suspensionStats,
   cwd,
   releaseRecoveredRuntime,
+  evictSupersededResident,
 }: {
   app: Application;
   sessions: Map<string, HostedSession>;
@@ -1574,6 +1576,7 @@ export function registerHostedPromptRoute({
   suspensionStats: HostedSuspensionStats;
   cwd: string;
   releaseRecoveredRuntime: HostedRuntimeOwnership['releaseRecoveredRuntime'];
+  evictSupersededResident: HostedSessionSuspension['evictSupersededResident'];
 }): void {
   const admitPrompt = async (
     req: Request,
@@ -1774,6 +1777,18 @@ export function registerHostedPromptRoute({
       return admitPrompt(req, res, reconciled, true);
     }
     if (session.active) return error(res, 409, 'hosted_turn_active');
+    // A stopped writer admits no prompt. The control plane loads a Session that
+    // is gone again, and that load gets a new writer.
+    if (
+      session.managed.authority.writesStopped &&
+      unsettledInputs(session).size === 0 &&
+      (await evictSupersededResident(
+        req.params['id'],
+        session,
+        'writes-stopped',
+      )) === 'evicted'
+    )
+      return error(res, 404, 'hosted_session_not_found');
     // A Hook recovery fence is not terminal: reconcile the pending records
     // once — a non-cancelling poll, so no fenced occurrence re-dispatches —
     // and settle the turn the fence parked before the admission gate reads
