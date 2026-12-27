@@ -2187,6 +2187,8 @@ function isSafeStructuredTail(
     while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
   }
   let sawCloserComma = false;
+  let closerRunStart = -1;
+  let closerRunEnd = -1;
   if (line[i] === '}' || line[i] === ']' || line[i] === ')') {
     let runEnd = closerRunEnds?.get(i);
     if (runEnd === undefined) {
@@ -2198,6 +2200,8 @@ function isSafeStructuredTail(
         for (let p = i; p < runEnd; p += 1) closerRunEnds.set(p, runEnd);
       }
     }
+    closerRunStart = i;
+    closerRunEnd = runEnd;
     i = runEnd;
     while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
     if (line[i] === ',') {
@@ -2230,6 +2234,11 @@ function isSafeStructuredTail(
     result = parseStructuredField(line, i, containerEnds) >= 0;
   }
   memo.set(index, result);
+  if (closerRunStart >= 0) {
+    for (let p = closerRunStart; p < closerRunEnd; p += 1) {
+      memo.set(p, result);
+    }
+  }
   return result;
 }
 

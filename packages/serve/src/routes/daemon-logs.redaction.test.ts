@@ -1602,6 +1602,16 @@ describe('daemon log redaction escape boundaries', () => {
     expect(output).toBe('password=[REDACTED]');
   });
 
+  it('scans closer runs followed by long invalid-key tails linearly', () => {
+    const output = expectLinearRedaction(
+      (repeat) =>
+        `password=SEKRETVALUE${'}'.repeat(repeat)}${'a'.repeat(repeat)}`,
+      4000,
+      16000,
+    );
+    expect(output).toBe('password=[REDACTED]');
+  });
+
   it('preserves diagnostic values in util.inspect object dumps', () => {
     const output = redactDaemonLogText(
       `aborted { authorization: 'Bearer abc123', reason: 'timeout' }`,
