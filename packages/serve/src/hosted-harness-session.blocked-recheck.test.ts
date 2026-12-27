@@ -719,6 +719,47 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
       expect(await outcome()).toBe('cancelled');
     });
 
+    it('takes the next message', async () => {
+      const server = await app(true);
+      const body = { sessionId: SESSION_ID, managedSessionStore: store() };
+      const send = async (path: string, sent: object, clientId = '') =>
+        await headers(supertest(server).post(path))
+          .set('X-Qwen-Client-Id', clientId)
+          .send(sent);
+      const text = [{ type: 'text', text: 'hello' }];
+      const prompt = async (clientId: string) =>
+        await send(
+          `/session/${SESSION_ID}/prompt`,
+          {
+            prompt: text,
+            promptId: PROMPT_ID,
+            payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(text)).digest('hex')}`,
+          },
+          clientId,
+        );
+      const created = await send('/session', {
+        ...body,
+        sessionScope: 'thread',
+      });
+      state.appendFault = async () => {
+        throw new Error('refused');
+      };
+      expect((await prompt(created.body.clientId)).status).toBe(503);
+      state.appendFault = undefined;
+
+      const refused = await prompt(created.body.clientId);
+      expect([refused.status, refused.body.code]).toEqual([
+        404,
+        'hosted_session_not_found',
+      ]);
+      const loaded = await send(`/session/${SESSION_ID}/load`, body);
+      expect((await prompt(loaded.body.clientId)).status).toBe(202);
+      await vi.waitFor(async () => expect(await outcome()).toBe('completed'), {
+        timeout: settleTimeoutMs(),
+      });
+      expect(state.model).toHaveBeenCalledOnce();
+    });
+
     it('leaves a Turn with MCP and no Hooks to a cancellation', async () => {
       const mcp = {
         toolProfile: 'hosted-workspace-mcp/1',

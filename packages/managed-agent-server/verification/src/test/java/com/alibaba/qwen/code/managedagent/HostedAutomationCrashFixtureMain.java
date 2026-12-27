@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.automation.AutomationScanner;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcAutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
+import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.OccurrenceRow;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
@@ -42,9 +43,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -68,6 +71,11 @@ public final class HostedAutomationCrashFixtureMain {
     private static final CountDownLatch WATERMARK_REACHED =
             new CountDownLatch(1);
     private static final CountDownLatch WATERMARK_RELEASE =
+            new CountDownLatch(1);
+    private static final AtomicBoolean ARM_RECORD = new AtomicBoolean();
+    private static final CountDownLatch RECORD_REACHED =
+            new CountDownLatch(1);
+    private static final CountDownLatch RECORD_RELEASE =
             new CountDownLatch(1);
     private static final AtomicReference<String> PUT_HOLD_MODE =
             new AtomicReference<>("");
@@ -105,6 +113,10 @@ public final class HostedAutomationCrashFixtureMain {
             Files.setPosixFilePermissions(runtimeDir,
                     PosixFilePermissions.fromString("rwx------"));
         }
+        String scanDelay = System.getenv().getOrDefault("FG11C_SCAN_DELAY", "1s");
+        String lease = System.getenv().getOrDefault("FG11C_LEASE", "15s");
+        String lateTolerance = System.getenv().getOrDefault(
+                "FG11C_LATE_TOLERANCE", "30s");
         List<String> springArgs = new ArrayList<>(List.of(
                 "--server.address=127.0.0.1", "--server.port=" + publicPort,
                 "--spring.datasource.url=" + System.getenv("FG11C_MYSQL_URL"),
@@ -137,9 +149,9 @@ public final class HostedAutomationCrashFixtureMain {
                 "--qwen.managed-agent.runtime-broker.workspace-mounts[0].root=" + workspaceMount,
                 "--qwen.managed-agent.automation.enabled=" + !publisherOnly,
                 "--qwen.managed-agent.trusted-actor-header=x-qwen-actor",
-                "--qwen.managed-agent.automation.scan-delay=1s",
-                "--qwen.managed-agent.automation.lease=15s",
-                "--qwen.managed-agent.automation.late-tolerance=30s",
+                "--qwen.managed-agent.automation.scan-delay=" + scanDelay,
+                "--qwen.managed-agent.automation.lease=" + lease,
+                "--qwen.managed-agent.automation.late-tolerance=" + lateTolerance,
                 "--qwen.managed-agent.automation.lookback=10m",
                 "--qwen.managed-agent.internal-server.address=127.0.0.1",
                 "--qwen.managed-agent.internal-server.port=" + internalPort));
@@ -238,6 +250,26 @@ public final class HostedAutomationCrashFixtureMain {
             exchange.getResponseBody().write(body);
             exchange.close();
         });
+        control.createContext("/control/arm-record", exchange -> {
+            ARM_RECORD.set(true);
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        control.createContext("/control/record-reached", exchange -> {
+            byte[] body = ("{\"reached\":"
+                    + (RECORD_REACHED.getCount() == 0) + "}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type",
+                    "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        control.createContext("/control/release-record", exchange -> {
+            RECORD_RELEASE.countDown();
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
         control.createContext("/control/scan", exchange -> {
             try {
                 spring.getBean(AutomationScanner.class).scan();
@@ -252,6 +284,7 @@ public final class HostedAutomationCrashFixtureMain {
             exchange.sendResponseHeaders(status, -1);
             exchange.close();
         });
+        control.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         control.start();
         Path ready = root.resolve("ready.tmp");
         Map<String, Object> advertised = new LinkedHashMap<>();
@@ -278,6 +311,20 @@ public final class HostedAutomationCrashFixtureMain {
     static class HoldStore extends JdbcAutomationLedgerStore {
         HoldStore(JdbcTemplate jdbc) {
             super(jdbc);
+        }
+
+        @Override
+        public Optional<OccurrenceRow> recordOccurrence(OccurrenceRow row,
+                String owner) {
+            if (ARM_RECORD.compareAndSet(true, false)) {
+                RECORD_REACHED.countDown();
+                try {
+                    RECORD_RELEASE.await(180, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return super.recordOccurrence(row, owner);
         }
 
         @Override
