@@ -23,9 +23,11 @@ describe.each(['legacy', 'dual-track'])('%s restart scratch root', (mode) => {
   let project: string;
   let other: string;
   let record: DaemonDiscoveryRecord;
-  const run = vi.fn((_command: string, _args: readonly string[]) => ({
-    status: 0,
-  }));
+  const run = vi.fn(
+    (_command: string, _args: readonly string[], _env: NodeJS.ProcessEnv) => ({
+      status: 0,
+    }),
+  );
 
   beforeEach(async () => {
     dir = realpathSync.native(await mkdtemp(join(tmpdir(), 'qwen-restart-')));
@@ -106,6 +108,16 @@ describe.each(['legacy', 'dual-track'])('%s restart scratch root', (mode) => {
       expect(args.filter((arg) => arg === '--workspace')).toHaveLength(1);
     },
   );
+
+  it('uses the child environment even if the caller reserves the root', async () => {
+    vi.stubEnv('QWEN_CONVERSATIONS_DIR', storage);
+    const conversations = join(dir, 'child-conversations');
+    await expect(
+      restart({ QWEN_CONVERSATIONS_DIR: conversations }),
+    ).resolves.toBe(0);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1][2]['QWEN_CONVERSATIONS_DIR']).toBe(conversations);
+  });
 
   it.each(['reserved', 'empty'])(
     'rejects a root with a %s Conversations environment before stop',

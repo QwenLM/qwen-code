@@ -2177,7 +2177,8 @@ export async function runDaemonRestart(
       const { restartWorkspacePaths } = await import(
         '../../startup-workspaces.js'
       );
-      const env = plan.env ?? process.env;
+      // Use the same environment as both restart subprocesses.
+      const env = plan.env!;
       const { rootPath } = new ConversationWorkspace({
         rootPath:
           record.conversationsDir ??
