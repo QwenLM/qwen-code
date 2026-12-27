@@ -180,6 +180,16 @@ const qualificationEnd =
 const revocation =
   /^(旧|原先|原(?=规则|要求)|这个|该|(?:the (?:old|previous)|this|that|it)\b)(.*?)(?:失效|废止|不再|作废|取消|废除|停用|obsolete\b|no longer\b|deprecated\b|dropped\b)/iu;
 
+function unparsedQualification(text: string): true | 'needs_context' {
+  // Without a clear closing marker, a qualification can contain a complete policy.
+  if (
+    !qualificationStart.test(text) ||
+    /^(?:除[^外,，。！？]*外|仅限[^,，。！？]*例外)[。！？.!?]?$/u.test(text)
+  )
+    return true;
+  return 'needs_context';
+}
+
 // Independent model decisions can still contradict an explicit qualification in the source.
 export function omitsQualification(
   statements: string[],
@@ -196,7 +206,7 @@ export function omitsQualification(
         !/\b(?:can|may|shall|should|will|must)\s+\p{L}/iu.test(fact)) ||
       qualificationEnd.test(fact))
   )
-    return true;
+    return unparsedQualification(fact);
   const following = [after, ...statements.slice(index + 1)].flatMap(
     splitSentences,
   );
@@ -223,19 +233,15 @@ export function omitsQualification(
     .concat(following);
   for (const sentence of omitted) {
     const text = sentence.trim();
-    const startsQualification = qualificationStart.test(text);
-    if (startsQualification || qualificationEnd.test(text)) {
+    if (qualificationStart.test(text) || qualificationEnd.test(text)) {
       // “Unless ..., invoices are due ...” states its own policy. A detached
       // exception or one referring back to “it” still needs the preceding rule.
       const clause =
         /^(?:unless\b|only if\b|除非|只有)[^,，]+[,，]\s*(.+)/iu.exec(
           text,
         )?.[1];
-      // An unparsed consequence may qualify this rule or state a separate policy.
-      if (!clause && startsQualification && /[,，]\s*\S/u.test(text))
-        return 'needs_context';
+      if (!clause) return unparsedQualification(text);
       if (
-        !clause ||
         /\b(?:it|them)\b|^(?:they|these|those|this|that|then)\b|^(?:则|才|该|这|其)/iu.test(
           clause,
         )
