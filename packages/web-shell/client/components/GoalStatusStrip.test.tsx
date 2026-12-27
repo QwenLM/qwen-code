@@ -50,6 +50,7 @@ describe('GoalStatusStrip', () => {
   function render(
     status: NonNullable<GoalSnapshotV2['goal']>['status'],
     overrides: Partial<NonNullable<GoalSnapshotV2['goal']>> = {},
+    props: { busy?: boolean } = {},
   ) {
     const handlers = {
       onEdit: vi.fn(),
@@ -63,6 +64,7 @@ describe('GoalStatusStrip', () => {
           <GoalStatusStrip
             snapshot={snapshot(status, overrides)}
             {...handlers}
+            {...props}
           />
         </I18nProvider>,
       );
@@ -231,6 +233,17 @@ describe('GoalStatusStrip', () => {
     expect(document.activeElement).toBe(
       container.querySelector('button[aria-expanded="false"]'),
     );
+  });
+
+  it('does not reopen a confirmation after a failed control attempt', () => {
+    const handlers = render('usage_limited', { limitKind: 'token_budget' });
+    click('[aria-label="Authorize and resume"]');
+    click('[data-slot="alert-dialog-action"]');
+    expect(handlers.onResume).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    render('usage_limited', { limitKind: 'token_budget' }, { busy: true });
+    render('usage_limited', { limitKind: 'token_budget' }, { busy: false });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
   it('focuses the summary after direct resume and pause controls disappear', () => {

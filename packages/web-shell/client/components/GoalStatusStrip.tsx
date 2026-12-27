@@ -355,6 +355,7 @@ function VisibleGoalStrip({
             focusOwner={goal.goalId}
             onConfirm={() => {
               restoreFocusRef.current = true;
+              setPending(null);
               const expected: GoalControlExpectation = {
                 goalId: pending.goalId,
                 revision: pending.revision,

@@ -48,6 +48,7 @@ interface SessionConnectionLike {
   status: string;
   sessionId?: string;
   catchingUp?: boolean;
+  goalReadOnly?: boolean;
 }
 
 interface SessionOwnerGuardLike {
@@ -104,6 +105,7 @@ export interface GoalStagesState {
   isTurnRunning: boolean;
   blockedBannerAcknowledged: boolean;
   showAttentionDot: boolean;
+  goalReadOnly: boolean;
   goalSnapshot: GoalSnapshotV2 | null;
   toolActivityMessages: readonly Message[];
   sessionActions: GoalStageSessionActions;
@@ -330,6 +332,7 @@ export function useGoalStages({
     isTurnRunning,
     blockedBannerAcknowledged,
     showAttentionDot,
+    goalReadOnly: connection.goalReadOnly === true,
     goalSnapshot,
     toolActivityMessages,
     sessionActions,
@@ -643,6 +646,7 @@ export function useGoalStagesWorkflow({
         ? {
             snapshot: goalSnapshot,
             busy: goalControlBusy,
+            readOnly: state.goalReadOnly,
             hasPendingApproval: approvalOverlayActive,
             isTurnRunning: state.isTurnRunning,
             blockedBannerAcknowledged: state.blockedBannerAcknowledged,
@@ -663,6 +667,7 @@ export function useGoalStagesWorkflow({
       state.adaptedGoalStages?.stageDetails,
       state.blockedBannerAcknowledged,
       state.effectiveGoalStages,
+      state.goalReadOnly,
       state.isTurnRunning,
       state.usingGoalStages,
       toolActivityMessages,

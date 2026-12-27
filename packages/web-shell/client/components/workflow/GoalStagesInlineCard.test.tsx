@@ -389,7 +389,10 @@ describe('GoalStagesInlineCard', () => {
         updatedAt: 5_000,
       },
     });
-    const renderCard = (snapshot: GoalSnapshotV2) => {
+    const renderCard = (
+      snapshot: GoalSnapshotV2,
+      goalContextOverrides: { readOnly?: boolean } = {},
+    ) => {
       act(() => {
         root.render(
           <I18nProvider language="en">
@@ -406,6 +409,7 @@ describe('GoalStagesInlineCard', () => {
                 snapshot,
                 onResume,
                 stageDetails: adapted.stageDetails,
+                ...goalContextOverrides,
               }}
             />
           </I18nProvider>,
@@ -465,6 +469,10 @@ describe('GoalStagesInlineCard', () => {
       status: 'usage_limited',
       limitKind: 'token_budget',
     });
+
+    renderCard(limitedSnapshot(6), { readOnly: true });
+    expect(resumeBtn()).toBeNull();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
 
     act(() => root.unmount());
     container.remove();

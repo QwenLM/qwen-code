@@ -108,9 +108,15 @@ export function GoalStagesInlineCard({
         (goal?.status === 'paused' || goal?.status === 'usage_limited')) ||
       goalContext.hasPendingApproval,
   );
-  const canPause = Boolean(goal?.status === 'active' && goalContext.onPause);
+  const canPause = Boolean(
+    !goalContext.readOnly && goal?.status === 'active' && goalContext.onPause,
+  );
   const canResume = Boolean(
-    !isTurnRunning && goal && canResumeGoal(goal) && goalContext.onResume,
+    !goalContext.readOnly &&
+      !isTurnRunning &&
+      goal &&
+      canResumeGoal(goal) &&
+      goalContext.onResume,
   );
   const { requestResume, confirmDialog } = useGoalResumeConfirmation({
     goal,

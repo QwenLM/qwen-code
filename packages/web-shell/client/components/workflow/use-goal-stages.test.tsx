@@ -69,6 +69,7 @@ function makeState(overrides: Partial<GoalStagesState> = {}): GoalStagesState {
     isTurnRunning: false,
     blockedBannerAcknowledged: false,
     showAttentionDot: true,
+    goalReadOnly: false,
     goalSnapshot: sampleGoal,
     toolActivityMessages: [],
     sessionActions: {

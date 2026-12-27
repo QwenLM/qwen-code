@@ -41,6 +41,7 @@ import styles from './SessionWorkflowInspector.module.css';
 export interface SessionWorkflowGoalContext {
   snapshot: GoalSnapshotV2 | null;
   busy?: boolean;
+  readOnly?: boolean;
   hasPendingApproval?: boolean;
   isTurnRunning?: boolean;
   blockedBannerAcknowledged?: boolean;
@@ -103,9 +104,14 @@ function GoalEmptyInspector({
       ) ?? rootRef.current,
   });
   const isTurnRunning = Boolean(goalContext.isTurnRunning);
-  const canPause = Boolean(goal.status === 'active' && goalContext.onPause);
+  const canPause = Boolean(
+    !goalContext.readOnly && goal.status === 'active' && goalContext.onPause,
+  );
   const canResume = Boolean(
-    !isTurnRunning && canResumeGoal(goal) && goalContext.onResume,
+    !goalContext.readOnly &&
+      !isTurnRunning &&
+      canResumeGoal(goal) &&
+      goalContext.onResume,
   );
   const goalBlockedUnacknowledged = Boolean(
     goal.status === 'blocked' &&

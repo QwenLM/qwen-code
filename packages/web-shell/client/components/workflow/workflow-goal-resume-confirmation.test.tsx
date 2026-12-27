@@ -282,4 +282,61 @@ describe('workflow Goal resume confirmation', () => {
       container.querySelector('[data-testid="workflow-inspector-empty"]'),
     );
   });
+
+  it('hides pause and resume controls in workflow surfaces for read-only goals', () => {
+    const onResume = vi.fn();
+    const onPause = vi.fn();
+    const adapted = adaptGoalStages([
+      {
+        id: '1',
+        subject: 'Audit repository',
+        description: 'Inspect layout',
+        status: 'completed',
+        blocks: [],
+        blockedBy: [],
+      },
+    ]);
+    const render = (snapshot: GoalSnapshotV2) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionWorkflowInspector
+              todos={adapted.todos}
+              tools={[]}
+              tasks={[]}
+              artifacts={[]}
+              onSelectedTodoIdChange={vi.fn()}
+              onExpandGraph={vi.fn()}
+              onOpenSubagent={vi.fn()}
+              goalContext={{
+                snapshot,
+                onResume,
+                onPause,
+                readOnly: true,
+                stageDetails: adapted.stageDetails,
+              }}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    render(limitedSnapshot(2));
+    expect(
+      container.querySelector('[data-testid="workflow-goal-resume"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="workflow-goal-pause"]'),
+    ).toBeNull();
+
+    const active = limitedSnapshot(3);
+    active.goal = { ...active.goal!, status: 'active', limitKind: undefined };
+    render(active);
+    expect(
+      container.querySelector('[data-testid="workflow-goal-pause"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="workflow-goal-resume"]'),
+    ).toBeNull();
+  });
 });
