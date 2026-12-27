@@ -107,7 +107,7 @@ it('aborts and drops a late download and late list after Session switches', asyn
   expect(call.mock.calls[2][1].aborted).toBe(true);
   expect(click).not.toHaveBeenCalled();
   expect(host.textContent).toContain('No net changes');
-  expect(button(1).disabled).toBe(true);
+  expect(button(1).getAttribute('aria-disabled')).toBe('true');
 });
 it('redacts a stale patch failure and refreshes to a non-exportable binary list', async () => {
   call
@@ -118,13 +118,67 @@ it('redacts a stale patch failure and refreshes to a non-exportable binary list'
       data: { ...changes.data, files: [{ status: 'binary', path: 'image' }] },
     });
   await render();
+  button(1).focus();
   await act(async () => button(1).click());
-  expect(host.querySelector('[role=alert]')).not.toBeNull();
+  expect(button(1).disabled).toBe(false);
+  expect(button(1).getAttribute('aria-disabled')).toBe('true');
+  expect(host.querySelector('[role=alert]')?.textContent).toContain(
+    'Patch unavailable',
+  );
+  expect(host.textContent).toContain('before → after');
   expect(host.textContent).not.toContain('secret');
-  expect(button(1).disabled).toBe(true);
+  expect(host.textContent).not.toContain('Session changes unavailable');
   button(0).focus();
   await act(async () => button(0).click());
   expect(document.activeElement).toBe(button(0));
   expect(host.textContent).toContain('image');
-  expect(button(1).disabled).toBe(true);
+  expect(button(1).getAttribute('aria-disabled')).toBe('true');
+});
+
+it('keeps an in-flight download alive when only call identity changes', async () => {
+  vi.stubGlobal('URL', {
+    createObjectURL: vi.fn(() => 'blob:patch'),
+    revokeObjectURL: vi.fn(),
+  });
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(() => {});
+  const typed =
+    vi.fn<(request: Request, signal: AbortSignal) => Promise<Result>>();
+  const replacement =
+    vi.fn<(request: Request, signal: AbortSignal) => Promise<Result>>();
+  let resolvePatch!: (reply: Result) => void;
+  typed.mockResolvedValueOnce(result).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolvePatch = resolve;
+      }),
+  );
+  await act(async () => {
+    root.render(<SessionChanges locator={{ sessionId: 'one' }} call={typed} />);
+  });
+  await act(async () => button(1).click());
+  const downloadSignal = typed.mock.calls[1][1];
+  await act(async () => {
+    root.render(
+      <SessionChanges locator={{ sessionId: 'one' }} call={replacement} />,
+    );
+  });
+  expect(replacement).not.toHaveBeenCalled();
+  expect(downloadSignal.aborted).toBe(false);
+  await act(async () => {
+    resolvePatch({ operation: 'patch', data: { v: 1, patch: 'patch text' } });
+  });
+  expect(click).toHaveBeenCalledOnce();
+  expect(button(1).getAttribute('aria-disabled')).toBe('false');
+});
+
+it('shows a generic error for a malformed changes reply', async () => {
+  call.mockResolvedValueOnce({
+    operation: 'changes',
+    data: {},
+  } as unknown as Result);
+  await render();
+  expect(host.querySelector('[role=alert]')).not.toBeNull();
+  expect(button(1).getAttribute('aria-disabled')).toBe('true');
 });

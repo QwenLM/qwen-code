@@ -217,8 +217,8 @@ it.skipIf(process.platform === 'win32')(
         ['#!/bin/sh', ...body, `exec "${realGit}" "$@"`].join('\n') + '\n',
         { mode: 0o755 },
       );
-    const originalPath = process.env.PATH;
-    process.env.PATH = `${bin}:${originalPath}`;
+    const originalPath = process.env['PATH'];
+    process.env['PATH'] = `${bin}:${originalPath}`;
     try {
       write('normal', 'public\n');
       writeShim([
@@ -243,9 +243,53 @@ it.skipIf(process.platform === 'win32')(
       ]);
       await expect(changes()).rejects.toMatchObject({ status: 409 });
     } finally {
-      process.env.PATH = originalPath;
+      process.env['PATH'] = originalPath;
       rmSync(bin, { recursive: true, force: true });
     }
+  },
+);
+
+it('applies the 10,000 path cap per side without doubling tracked paths', async () => {
+  const env = {
+    PATH: process.env['PATH'],
+    HOME: dir,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+  };
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+    cwd: ctx.root,
+    env,
+    input: 'x',
+    encoding: 'utf8',
+  }).trim();
+  const lines =
+    Array.from({ length: 5050 }, (_, i) => `100644 ${blob} 0\tmany/f${i}`).join(
+      '\n',
+    ) + '\n';
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: ctx.root,
+    env,
+    input: lines,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  git('commit', '-qm', 'many entries');
+  ctx.baseCommit = git('rev-parse', 'HEAD');
+  const result = await changes();
+  expect(result.files).toHaveLength(5050);
+  expect(new Set(result.files.map((file) => file.status))).toEqual(
+    new Set(['D']),
+  );
+});
+
+it.skipIf(process.platform === 'win32')(
+  'fails closed rather than omitting an unsafe untracked path from export',
+  async () => {
+    for (const name of ['run-12:30.log', 'a\u2028b.txt', 'a\u2029b.txt']) {
+      write(name, 'private');
+      await expect(changes()).rejects.toMatchObject({ status: 409 });
+      rmSync(join(dir, name));
+    }
+    expect((await changes()).files).toEqual([]);
   },
 );
 

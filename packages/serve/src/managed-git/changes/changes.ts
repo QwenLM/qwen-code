@@ -81,7 +81,7 @@ function visibleEntry(entry: string) {
 }
 
 function safe(path: string) {
-  if (/[\p{Cf}:]|[. ](?:\/|$)/u.test(path)) unavailable();
+  if (/[\p{Cf}\p{Zl}\p{Zp}:]|[. ](?:\/|$)/u.test(path)) unavailable();
   return workspaceFilePath(path);
 }
 
@@ -154,8 +154,10 @@ async function inspect(
   async function capture(materialize: boolean) {
     signal.throwIfAborted();
     const checkedDir = await checkedGitDirectory(root, Date.now() + 10000);
+    signal.throwIfAborted();
     indexFile = join(temp, materialize ? 'index' : 'recheck');
     await copyIndex(checkedDir, indexFile);
+    signal.throwIfAborted();
     await lstat(indexFile);
     const identity = (
       await git([
@@ -208,7 +210,7 @@ async function inspect(
     const tree = names(await git(['ls-tree', '-rz', baseCommit])).filter(
       visibleEntry,
     );
-    if (tree.length + paths.size > 10000) unavailable();
+    if (tree.length > 10000 || paths.size > 10000) unavailable();
     const digest = createHash('sha256').update(
       JSON.stringify([scopeVersion, baseCommit, identity, index, others]),
     );

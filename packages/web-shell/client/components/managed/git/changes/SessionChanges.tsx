@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 
 type Locator = { sessionId: string };
@@ -22,20 +22,39 @@ type Props = {
 export function SessionChanges({ locator: { sessionId }, call }: Props) {
   const [data, setData] = useState<Changes>();
   const [error, setError] = useState(false);
+  const [exportError, setExportError] = useState(false);
   const [pending, setPending] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [controller, setController] = useState<AbortController>();
+  const callRef = useRef(call);
+  useLayoutEffect(() => {
+    callRef.current = call;
+  }, [call]);
   useLayoutEffect(() => {
     const request = new AbortController();
     const { signal } = request;
     setController(request);
     setData(undefined);
     setError(false);
+    setExportError(false);
     setPending(true);
-    void call({ sessionId, operation: 'changes' }, signal)
+    void callRef
+      .current({ sessionId, operation: 'changes' }, signal)
       .then((result) => {
         if (signal.aborted) return;
-        if (result.operation === 'changes') setData(result.data);
+        if (
+          result.operation === 'changes' &&
+          Array.isArray(result.data.files) &&
+          result.data.files.every(
+            (file) =>
+              typeof file.path === 'string' &&
+              typeof file.status === 'string' &&
+              (file.oldPath === undefined || typeof file.oldPath === 'string'),
+          ) &&
+          typeof result.data.baseCommit === 'string' &&
+          typeof result.data.snapshot === 'string'
+        )
+          setData(result.data);
         else setError(true);
       })
       .catch(() => {
@@ -45,20 +64,30 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
         if (!signal.aborted) setPending(false);
       });
     return () => request.abort();
-  }, [sessionId, call, refresh]);
+  }, [sessionId, refresh]);
+
+  const binary = data?.files.some((file) => file.status === 'binary');
+  const downloadDisabled = Boolean(
+    pending || error || exportError || !data?.files.length || binary,
+  );
 
   async function download() {
-    if (!controller || !data || pending || error) return;
+    if (!controller || !data || downloadDisabled) return;
     const { signal } = controller;
+    setExportError(false);
     setPending(true);
     try {
-      const result = await call(
+      const result = await callRef.current(
         { sessionId, operation: 'patch', snapshot: data.snapshot },
         signal,
       );
       if (signal.aborted) return;
-      if (result.operation !== 'patch' || !result.data.patch) {
-        setError(true);
+      if (
+        result.operation !== 'patch' ||
+        typeof result.data.patch !== 'string' ||
+        !result.data.patch
+      ) {
+        setExportError(true);
         return;
       }
       const link = document.createElement('a');
@@ -73,12 +102,11 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch {
-      if (!signal.aborted) setError(true);
+      if (!signal.aborted) setExportError(true);
     } finally {
       if (!signal.aborted) setPending(false);
     }
   }
-  const binary = data?.files.some((file) => file.status === 'binary');
   return (
     <section
       aria-label="Session changes"
@@ -94,7 +122,8 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
         </Button>
         <Button
           type="button"
-          disabled={pending || error || !data?.files.length || binary}
+          aria-disabled={downloadDisabled}
+          className="aria-disabled:opacity-50"
           onClick={() => void download()}
         >
           Download patch
@@ -103,15 +132,20 @@ export function SessionChanges({ locator: { sessionId }, call }: Props) {
       {error ? (
         <p role="alert">Session changes unavailable. Refresh to try again.</p>
       ) : (
-        <p role="status" className="text-muted-foreground">
-          {pending
-            ? data
-              ? 'Preparing patch…'
-              : 'Loading changes…'
-            : data?.files.length
-              ? `Net changes since ${data.baseCommit.slice(0, 12)} · ${data.files.length} ${data.files.length === 1 ? 'file' : 'files'}`
-              : 'No net changes'}
-        </p>
+        <>
+          {exportError && (
+            <p role="alert">Patch unavailable. Refresh to try again.</p>
+          )}
+          <p role="status" className="text-muted-foreground">
+            {pending
+              ? data
+                ? 'Preparing patch…'
+                : 'Loading changes…'
+              : data?.files.length
+                ? `Net changes since ${data.baseCommit.slice(0, 12)} · ${data.files.length} ${data.files.length === 1 ? 'file' : 'files'}`
+                : 'No net changes'}
+          </p>
+        </>
       )}
       {!error && data && (
         <>
