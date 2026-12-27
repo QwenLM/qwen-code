@@ -287,6 +287,11 @@ describe('input that the host approves in place of the original', () => {
       expect(
         evaluateAutoMode.mock.calls.map(([args]) => args.toolParams),
       ).toEqual([{ command: 'original' }, { command: 'replacement' }]);
+      // Lets the transcript skip the original, which never ran.
+      expect(evaluateAutoMode.mock.calls.map(([args]) => args.callId)).toEqual([
+        'host-input',
+        'host-input',
+      ]);
       expect(call.status).toBe(status);
       if (status === 'error') {
         expect(call.response.errorType).toBe(ToolErrorType.EXECUTION_DENIED);

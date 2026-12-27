@@ -237,6 +237,7 @@ import {
   shouldRequireAutoModeReviewForAllow,
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
+import { callIdInSessionHistory } from '../permissions/classifier-session-history.js';
 import { runPermissionDeniedHooks } from '../permissions/permission-denied-hooks.js';
 import {
   formatDenialStateLog,
@@ -6558,7 +6559,13 @@ export class CoreToolScheduler {
     return this.withToolApiTiming(request, () =>
       runInRequestGoalContext(request, () =>
         this.turnTiming.wrapAutoReview(request.callId, () =>
-          evaluateToolCallInAutoMode(this.config, invocation, flow, signal),
+          evaluateToolCallInAutoMode(
+            this.config,
+            request.callId,
+            invocation,
+            flow,
+            signal,
+          ),
         ),
       ),
     );
@@ -9510,6 +9517,7 @@ export class CoreToolScheduler {
                       pendingTool.invocation.requiresAutoReviewOnAllow?.() ===
                       true,
                     toolParams,
+                    callId: callIdInSessionHistory(pendingTool.request.callId),
                     ...classifierCtx,
                     config: this.config,
                     signal,

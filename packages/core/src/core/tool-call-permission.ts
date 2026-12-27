@@ -15,6 +15,7 @@ import {
   shouldRunAutoModeForCall,
   type AutoModeDecision,
 } from '../permissions/autoMode.js';
+import { callIdInSessionHistory } from '../permissions/classifier-session-history.js';
 import { canonicalToolName, ToolNames } from '../tools/tool-names.js';
 import {
   CONCURRENCY_SAFE_KINDS,
@@ -99,6 +100,7 @@ export async function checkToolCallPermission(options: {
 
 export async function evaluateToolCallInAutoMode(
   config: Config,
+  callId: string,
   invocation: AnyToolInvocation,
   { pmCtx, pmForcedAsk }: PermissionFlowResult,
   signal: AbortSignal,
@@ -111,6 +113,7 @@ export async function evaluateToolCallInAutoMode(
     pmForcedAsk,
     forceReview: invocation.requiresAutoReviewOnAllow?.() === true,
     toolParams,
+    callId: callIdInSessionHistory(callId),
     ...classifierCtx,
     config,
     signal,
