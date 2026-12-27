@@ -8,7 +8,7 @@
 
 [Hosted Session open](../../packages/serve/src/hosted-harness-session/session-open.ts) uses the route ID to locate a resident, not as proof of its identity. Before reuse or eviction for a newer placement, compare the header’s `sessionId` with the route ID and its `tenantId` and `workspaceId` with both the parsed Store descriptor and the descriptor saved at initialization. Apply the same check to passive and driven loads, MCP management, cancellation, cleanup and lifecycle attachment. Preserve branch-specific `409` errors, Store address checks and the stricter lifecycle descriptor comparison. A compatible passive reattachment returns the existing client ID without replacing the writer.
 
-This checks local consistency only. `workspaceId` is a Store namespace, not evidence of registration. No new Store read, connector cache check, cold recovery check, authorization, lease, protocol, schema or deployment change. Historical records and mixed versions remain open.
+This checks local consistency only. The session ID and initialization-scope comparisons are defensive: normal creation builds these values from the same request, so a mismatch means local resident state no longer agrees with the journal header or the descriptor saved at initialization; it does not establish a live failure class. `workspaceId` is a Store namespace, not evidence of registration. No new Store read, connector cache check, cold recovery check, authorization, lease, protocol, schema or deployment change. Historical records and mixed versions remain open.
 
 ## Decision and scope
 

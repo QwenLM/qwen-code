@@ -10,6 +10,8 @@ import {
   SESSION_ID,
   app,
   headers,
+  hookApp,
+  mcpApp,
   state,
   store,
   useHostedTextSession,
@@ -19,6 +21,15 @@ import supertest from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import type { HostedSession } from './hosted-harness-session/session-state.js';
 
+function driftHeaderSession(session: HostedSession) {
+  const { authority } = session.managed;
+  const header = authority.sessionHeader;
+  return vi.spyOn(authority, 'sessionHeader', 'get').mockReturnValue({
+    ...header,
+    sessionKey: { ...header.sessionKey, sessionId: PROMPT_ID },
+  });
+}
+
 describe('Hosted Harness resident scope', () => {
   useHostedTextSession();
 
@@ -27,6 +38,7 @@ describe('Hosted Harness resident scope', () => {
     ['initial tenant', 1],
     ['initial workspace', 1],
     ['header session', 2],
+    ['initial workspace', 2],
   ] as const)(
     'checks %s before passive load at epoch %i',
     async (field, epoch) => {
@@ -88,4 +100,110 @@ describe('Hosted Harness resident scope', () => {
       expect(state.model).not.toHaveBeenCalled();
     },
   );
+
+  it('rejects resident scope drift before MCP management attachment', async () => {
+    const { server } = await mcpApp();
+    const { session } = wakeDeps.last as { session: HostedSession };
+    const header = driftHeaderSession(session);
+    const sequence = session.managed.authority.committedSequence;
+    state.assertWritable.mockClear();
+    const refused = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({
+      managedSessionStore: store(),
+      toolProfile: 'hosted-workspace-mcp/1',
+      mcpServers: [
+        {
+          serverId: 'demo',
+          serverRevision: 1,
+          definitionDigest: 'a'.repeat(64),
+        },
+      ],
+      mcpManagementOnly: true,
+    });
+    header.mockRestore();
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('hosted_session_already_attached');
+    expect(refused.body).not.toHaveProperty('clientId');
+    expect(state.assertWritable).not.toHaveBeenCalled();
+    expect(session.managed.authority.committedSequence).toBe(sequence);
+    expect(state.openedJournals).toHaveLength(1);
+  });
+
+  it('rejects resident scope drift before cancellation takeover attachment', async () => {
+    const server = await app(true);
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    expect(created.status).toBe(200);
+    const { session } = wakeDeps.last as { session: HostedSession };
+    const header = driftHeaderSession(session);
+    const sequence = session.managed.authority.committedSequence;
+    const refused = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({
+      managedSessionStore: store(),
+      cancellationTakeover: true,
+      cancellationPromptId: PROMPT_ID,
+      passiveManagedRuntimeRecovery: true,
+    });
+    header.mockRestore();
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('hosted_session_already_attached');
+    expect(refused.body).not.toHaveProperty('clientId');
+    expect(session.managed.authority.committedSequence).toBe(sequence);
+    expect(state.writerLocalStops).toBe(0);
+    expect(state.openedJournals).toHaveLength(1);
+  });
+
+  it('rejects resident scope drift before cleanup-only attachment', async () => {
+    const server = await app(true);
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    expect(created.status).toBe(200);
+    const { session } = wakeDeps.last as { session: HostedSession };
+    session.recoveryCleanupOnly = true;
+    const header = driftHeaderSession(session);
+    const sequence = session.managed.authority.committedSequence;
+    const refused = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({
+      managedSessionStore: store(),
+      passiveManagedRuntimeRecovery: true,
+    });
+    header.mockRestore();
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('hosted_turn_recovery_required');
+    expect(refused.body).not.toHaveProperty('clientId');
+    expect(session.managed.authority.committedSequence).toBe(sequence);
+    expect(state.writerLocalStops).toBe(0);
+    expect(state.openedJournals).toHaveLength(1);
+  });
+
+  it('rejects resident scope drift before lifecycle attachment', async () => {
+    const { server, definition } = await hookApp();
+    const { session } = wakeDeps.last as { session: HostedSession };
+    const header = driftHeaderSession(session);
+    const sequence = session.managed.authority.committedSequence;
+    state.assertWritable.mockClear();
+    state.setLifecycleAuthority.mockClear();
+    const refused = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({
+      ...definition,
+      lifecycleAuthority: { operationId: 'adopt', claimGeneration: 1 },
+    });
+    header.mockRestore();
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('hosted_session_already_attached');
+    expect(refused.body).not.toHaveProperty('clientId');
+    expect(state.assertWritable).not.toHaveBeenCalled();
+    expect(state.setLifecycleAuthority).not.toHaveBeenCalled();
+    expect(session.managed.authority.committedSequence).toBe(sequence);
+  });
 });
