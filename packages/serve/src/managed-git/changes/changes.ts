@@ -146,6 +146,8 @@ async function inspect(
           'color.ui=false',
           '--no-replace-objects',
           '-c',
+          'diff.noprefix=false',
+          '-c',
           'core.fsmonitor=false',
           '-c',
           'core.hooksPath=/dev/null',
@@ -302,10 +304,18 @@ async function inspect(
     const tree = names(await git(['ls-tree', '-rz', baseCommit])).filter(
       visibleEntry,
     );
+    for (const entry of tree)
+      if (
+        !/^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/.test(
+          entry,
+        )
+      )
+        unavailable();
     if (!withinPathLimit(tree.length, paths.size)) unavailable();
 
     let walked = 0;
     let remaining = limit;
+    const regular: Array<{ path: string; mode: string }> = [];
     const pending: Array<{ abs: string; rel: string }> = [
       { abs: root, rel: '' },
     ];
@@ -322,7 +332,7 @@ async function inspect(
           }
           if (!visible(rel)) continue;
           const abs = join(dir.abs, name);
-          entries.push({ rel, abs, info: await lstat(abs) });
+          entries.push({ rel: safe(rel), abs, info: await lstat(abs) });
         }
       }
       walked += entries.length;
@@ -331,6 +341,7 @@ async function inspect(
       const ignored = new Set(
         names(
           await git(['check-ignore', '-z', '--stdin'], {
+            index: sourceIndex,
             stdin: entries.map((entry) => entry.rel).join('\0') + '\0',
             allowOne: true,
           }),
@@ -343,14 +354,40 @@ async function inspect(
           if (!info.isFile() || info.nlink !== 1) unavailable();
           remaining -= info.size;
           if (remaining < 0) unavailable();
+          regular.push({
+            path: rel,
+            mode: info.mode & 0o100 ? '100755' : '100644',
+          });
         }
       }
     }
 
     const netIndex = join(temp, `net-index-${captureSeq++}`);
-    await git(['read-tree', baseCommit], { index: netIndex });
-    await git(['add', '-A', '--', '.'], { index: netIndex });
-    await stripReserved(netIndex);
+    await git(['read-tree', '--empty'], { index: netIndex });
+    if (regular.length) {
+      const blobIds = (
+        await git(['hash-object', '-w', '--stdin-paths'], {
+          stdin: regular.map((entry) => entry.path).join('\n') + '\n',
+        })
+      )
+        .toString('utf8')
+        .trimEnd()
+        .split('\n');
+      if (
+        blobIds.length !== regular.length ||
+        blobIds.some((id) => !oid.test(id))
+      )
+        unavailable();
+      await git(['update-index', '--add', '-z', '--index-info'], {
+        index: netIndex,
+        stdin:
+          regular
+            .map(
+              (entry, i) => `${entry.mode} blob ${blobIds[i]}\t${entry.path}`,
+            )
+            .join('\0') + '\0',
+      });
+    }
     for (const entry of names(
       await git(['ls-files', '--stage', '-z'], { index: netIndex }),
     )) {
@@ -378,36 +415,123 @@ async function inspect(
 
   const { head, snapshot, netTree } = await capture();
   if (input.operation === 'patch' && snapshot !== input.snapshot) unavailable();
-  const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--color=never'];
-  const binaryPaths = new Set<string>();
-  for (const record of names(
-    await git([
-      ...diffArgs,
-      '--numstat',
-      '--no-renames',
-      '-z',
-      baseTree,
-      netTree,
-    ]),
-  )) {
-    const [added, deleted, ...rest] = record.split('\t');
-    if (added === '-' && deleted === '-') binaryPaths.add(rest.join('\t'));
+  const diffArgs = [
+    'diff',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--color=never',
+    '--src-prefix=a/',
+    '--dst-prefix=b/',
+  ];
+  async function blobMap(tree: string) {
+    const map = new Map<string, string>();
+    for (const entry of names(await git(['ls-tree', '-rz', tree]))) {
+      const match =
+        /^100(?:644|755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/.exec(
+          entry,
+        );
+      if (!match) unavailable();
+      map.set(match[2], match[1]);
+    }
+    return map;
   }
+  async function binaryBlobs(oids: Set<string>) {
+    const binary = new Set<string>();
+    const unique = [...oids];
+    if (!unique.length) return binary;
+    const sizes = (
+      await git(['cat-file', '--batch-check=%(objectname) %(objectsize)'], {
+        stdin: unique.join('\n') + '\n',
+      })
+    )
+      .toString('utf8')
+      .trimEnd()
+      .split('\n');
+    if (sizes.length !== unique.length) unavailable();
+    const groups: string[][] = [];
+    let group: string[] = [];
+    let bytes = 0;
+    for (const line of sizes) {
+      const [id, sizeText] = line.split(' ');
+      const size = Number(sizeText);
+      if (
+        !oid.test(id) ||
+        !/^\d+$/.test(sizeText) ||
+        !Number.isSafeInteger(size)
+      )
+        unavailable();
+      if (group.length && bytes + size > 8 * 1024 * 1024) {
+        groups.push(group);
+        group = [];
+        bytes = 0;
+      }
+      group.push(id);
+      bytes += size;
+    }
+    if (group.length) groups.push(group);
+    for (const ids of groups) {
+      const out = await git(['cat-file', '--batch'], {
+        stdin: ids.join('\n') + '\n',
+      });
+      let pos = 0;
+      for (const expected of ids) {
+        const end = out.indexOf(10, pos);
+        if (end < 0) unavailable();
+        const [actual, type, sizeText] = out
+          .toString('ascii', pos, end)
+          .split(' ');
+        const size = Number(sizeText);
+        if (
+          actual !== expected ||
+          type !== 'blob' ||
+          !/^\d+$/.test(sizeText) ||
+          end + 1 + size + 1 > out.length ||
+          out[end + 1 + size] !== 10
+        )
+          unavailable();
+        const body = out.subarray(end + 1, end + 1 + size);
+        if (!isUtf8(body) || body.includes(0)) binary.add(expected);
+        pos = end + 1 + size + 1;
+      }
+      if (pos !== out.length) unavailable();
+    }
+    return binary;
+  }
+
   const records = names(
     await git([...diffArgs, '-M', '--name-status', '-z', baseTree, netTree]),
   );
-  const files: Row[] = [];
+  const rows: Array<{ path: string; oldPath?: string; status: string }> = [];
   for (let i = 0; i < records.length; ) {
     const status = records[i++][0];
     const oldPath = status === 'R' ? safe(records[i++]) : undefined;
     const path = safe(records[i++]);
     if (!['A', 'M', 'D', 'R'].includes(status)) unavailable();
-    files.push({
+    rows.push({
       path,
       ...(oldPath ? { oldPath } : {}),
-      status: binaryPaths.has(path) ? 'binary' : status,
+      status,
     });
   }
+  const baseBlobs = await blobMap(baseTree);
+  const netBlobs = await blobMap(netTree);
+  const candidateOids = new Set<string>();
+  const pairs = rows.map((row) => {
+    const oldId = baseBlobs.get(row.oldPath ?? row.path);
+    const newId = netBlobs.get(row.path);
+    if (oldId) candidateOids.add(oldId);
+    if (newId) candidateOids.add(newId);
+    return [oldId, newId] as const;
+  });
+  const binaryIds = await binaryBlobs(candidateOids);
+  const files: Row[] = rows.map((row, i) => ({
+    ...row,
+    status:
+      (pairs[i][0] !== undefined && binaryIds.has(pairs[i][0])) ||
+      (pairs[i][1] !== undefined && binaryIds.has(pairs[i][1]))
+        ? 'binary'
+        : row.status,
+  }));
   let output: Output = {
     operation: 'changes',
     data: { v: 1, baseCommit, head, snapshot, files },

@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -337,6 +338,119 @@ it('binds intent-to-add state in the snapshot so staging invalidates old snapsho
   expect(staged.snapshot).not.toBe(intent.snapshot);
   await expect(patch(intent.snapshot)).rejects.toMatchObject({ status: 409 });
   expect((await patch(staged.snapshot)).operation).toBe('patch');
+});
+
+it('keeps staged files that later match gitignore tracked relative to base', async () => {
+  write('new.txt', 'v1\n');
+  git('add', 'new.txt');
+  write('.gitignore', 'ignored\nnew.txt\n');
+  const first = await changes();
+  expect(first.files).toContainEqual({ path: 'new.txt', status: 'A' });
+  write('new.txt', 'v2\n');
+  const second = await changes();
+  expect(second.snapshot).not.toBe(first.snapshot);
+  await expect(patch(first.snapshot)).rejects.toMatchObject({ status: 409 });
+  expect((await patch(second.snapshot)).operation).toBe('patch');
+});
+
+it('exports untracked now-ignored former base files as deletions without local bytes', async () => {
+  git('rm', '--cached', 'edited');
+  write('.gitignore', 'ignored\nedited\n');
+  git('commit', '-qm', 'untrack and ignore');
+  write('edited', 'SECRET_LOCAL_BYTES\n');
+  const listed = await changes();
+  expect(listed.files).toContainEqual({ path: 'edited', status: 'D' });
+  const output = await patch(listed.snapshot);
+  if (output.operation !== 'patch') throw new Error();
+  expect(output.data.patch).not.toContain('SECRET_LOCAL_BYTES');
+  const clean = mkdtempSync(join(tmpdir(), 'g6-untrack-clean-'));
+  git('worktree', 'add', '--quiet', '--detach', clean, ctx.baseCommit);
+  const dirForPatch = mkdtempSync(join(tmpdir(), 'g6-p-file-'));
+  try {
+    const pf = join(dirForPatch, 'p.patch');
+    writeFileSync(pf, output.data.patch);
+    git('-C', clean, 'apply', pf);
+    expect(existsSync(join(clean, 'edited'))).toBe(false);
+  } finally {
+    rmSync(clean, { recursive: true, force: true });
+    rmSync(dirForPatch, { recursive: true, force: true });
+  }
+});
+
+it('pins a/ and b/ patch prefixes when diff.noprefix is configured', async () => {
+  mkdirSync(join(dir, 'src'));
+  write('src/demo.ts', 'export const x = 1;\n');
+  const snapshot = (await changes()).snapshot;
+  git('config', 'diff.noprefix', 'true');
+  const output = await patch(snapshot);
+  if (output.operation !== 'patch') throw new Error();
+  expect(output.data.patch).toContain('+++ b/src/demo.ts');
+  const clean = mkdtempSync(join(tmpdir(), 'g6-prefix-clean-'));
+  git('worktree', 'add', '--quiet', '--detach', clean, ctx.baseCommit);
+  const dirForPatch = mkdtempSync(join(tmpdir(), 'g6-prefix-p-'));
+  try {
+    const pf = join(dirForPatch, 'p.patch');
+    writeFileSync(pf, output.data.patch);
+    git('-C', clean, 'apply', pf);
+    expect(readFileSync(join(clean, 'src/demo.ts'), 'utf8')).toBe(
+      'export const x = 1;\n',
+    );
+    expect(existsSync(join(clean, 'demo.ts'))).toBe(false);
+  } finally {
+    rmSync(clean, { recursive: true, force: true });
+    rmSync(dirForPatch, { recursive: true, force: true });
+  }
+});
+
+it('ignores unborn nested git repositories inside reserved directories', async () => {
+  write('edited', 'normal edit\n');
+  git('init', '-q', '.qwen-child-workspaces/child');
+  const listed = await changes();
+  expect(listed.files).toContainEqual({ path: 'edited', status: 'M' });
+  const output = await patch(listed.snapshot);
+  if (output.operation !== 'patch') throw new Error();
+  expect(output.data.patch).not.toContain('.qwen-child-workspaces');
+});
+
+it.skipIf(process.platform === 'win32')(
+  'rejects deleted base symlinks and gitlinks from export',
+  async () => {
+    symlinkSync('edited', join(dir, 'base-link'));
+    git('add', 'base-link');
+    git('commit', '-qm', 'base symlink');
+    ctx.baseCommit = git('rev-parse', 'HEAD');
+    git('rm', '-q', 'base-link');
+    await expect(changes()).rejects.toMatchObject({ status: 409 });
+
+    git(
+      'update-index',
+      '--add',
+      '--cacheinfo',
+      `160000,${ctx.baseCommit},submod`,
+    );
+    git('commit', '-qm', 'base gitlink');
+    ctx.baseCommit = git('rev-parse', 'HEAD');
+    git('update-index', '--force-remove', 'submod');
+    await expect(changes()).rejects.toMatchObject({ status: 409 });
+  },
+);
+
+it('marks deep NUL and non-UTF8 clean blobs as binary and blocks export', async () => {
+  write('deep-nul', 'a'.repeat(8400) + '\0B\n');
+  write('non-utf8', Buffer.from([0xff, 0xfe, 0x41]));
+  const listed = await changes();
+  for (const name of ['deep-nul', 'non-utf8'])
+    expect(listed.files).toContainEqual({ path: name, status: 'binary' });
+  await expect(patch(listed.snapshot)).rejects.toMatchObject({ status: 409 });
+
+  write('renamed-clean', 'plain text\n');
+  const withText = await changes();
+  expect(withText.files.find((f) => f.path === 'renamed-clean')?.status).toBe(
+    'A',
+  );
+  expect(
+    withText.files.some((f) => f.status === 'binary' && f.path === 'deep-nul'),
+  ).toBe(true);
 });
 
 it('accepts exactly 2 MiB of serialized UTF-8 and rejects one more byte without truncation', async () => {
