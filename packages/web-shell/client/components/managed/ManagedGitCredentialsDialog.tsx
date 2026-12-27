@@ -23,17 +23,26 @@ export function ManagedGitCredentialsDialog({
   onClose,
 }: CredentialProps & { onClose: () => void }) {
   const { language } = useI18n();
-  const zh = language === 'zh-CN' || language === 'zh-TW';
+  const tw = language === 'zh-TW';
+  const zh = language === 'zh-CN' || tw;
   return (
     <DialogShell
-      title={zh ? 'Git HTTPS 凭据' : 'Git HTTPS credentials'}
+      title={
+        zh
+          ? tw
+            ? 'Git HTTPS 憑證'
+            : 'Git HTTPS 凭据'
+          : 'Git HTTPS credentials'
+      }
       onClose={onClose}
     >
       <div className="flex flex-col gap-3">
         <p className="text-sm text-muted-foreground">
-          {zh
-            ? '此工作区的 GitHub HTTPS Token 也用于 GitHub PR。清除仅移除工作区 Token，不影响回退凭据。'
-            : 'Changing this workspace’s GitHub HTTPS token also affects GitHub PRs. Clearing it removes only the workspace token, not fallback credentials.'}
+          {tw
+            ? '此工作區的 GitHub HTTPS Token 也用於 GitHub PR。清除僅移除工作區 Token，不影響回退憑證。'
+            : zh
+              ? '此工作区的 GitHub HTTPS Token 也用于 GitHub PR。清除仅移除工作区 Token，不影响回退凭据。'
+              : 'Changing this workspace’s GitHub HTTPS token also affects GitHub PRs. Clearing it removes only the workspace token, not fallback credentials.'}
         </p>
         <ManagedGitCredentialControls
           key={workspaceId}

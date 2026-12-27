@@ -41,11 +41,12 @@ export function ManagedGitHubPrsDialog({
   const [reloadNonce, setReloadNonce] = useState(0);
   const credentials = useMemo(
     () => ({
-      getWorkspaceGitHubCredentialStatus: (id: string) =>
-        githubPrs.getCredentialStatus(id, { clientId }),
+      getWorkspaceGitHubCredentialStatus: (id: string, signal?: AbortSignal) =>
+        githubPrs.getCredentialStatus(id, { clientId, signal }),
       setWorkspaceGitHubCredential: (
         request: Parameters<typeof githubPrs.setCredential>[0],
-      ) => githubPrs.setCredential(request, { clientId }),
+        signal?: AbortSignal,
+      ) => githubPrs.setCredential(request, { clientId, signal }),
     }),
     [clientId, githubPrs],
   );

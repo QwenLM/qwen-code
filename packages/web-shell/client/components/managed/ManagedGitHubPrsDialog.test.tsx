@@ -317,8 +317,55 @@ describe('Managed shared GitHub PR UI', () => {
     });
     expect(setCredential).toHaveBeenCalledWith(
       { workspaceId: 'ws-1', token: 'ghp_new', host: 'ghe.example.com' },
-      { clientId: 'client-1' },
+      { clientId: 'client-1', signal: expect.any(AbortSignal) },
     );
+    expect(githubPrs.getCredentialStatus).toHaveBeenCalledWith('ws-1', {
+      clientId: 'client-1',
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('aborts credential status requests on close through the shared controls adapter', async () => {
+    let statusSignal: AbortSignal | undefined;
+    const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
+      bindSessionPr: vi.fn(),
+      unbindSessionPr: vi.fn(),
+      refreshSessionPrs: vi.fn(),
+      listWorkspacePrs: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: 'ws-1',
+        available: true,
+        truncated: false,
+        fetchedAt: Date.parse('2026-12-19T08:00:00Z'),
+        limit: 30,
+        pullRequests: [],
+      }),
+      listWorkspacePrFiles: vi.fn(),
+      getCredentialStatus: vi.fn((_id, options) => {
+        statusSignal = options?.signal;
+        return new Promise(() => {});
+      }),
+      setCredential: vi.fn(),
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={githubPrs}
+              workspaceId="ws-1"
+              workspaceLabel="Repo"
+              clientId="client-1"
+              sessions={[]}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    expect(statusSignal?.aborted).toBe(false);
+    await act(async () => root.render(null));
+    expect(statusSignal?.aborted).toBe(true);
   });
 
   it('surfaces a failed Clear token even when the token form is collapsed', async () => {

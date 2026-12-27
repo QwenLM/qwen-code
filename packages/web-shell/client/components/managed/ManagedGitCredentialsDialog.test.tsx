@@ -52,7 +52,7 @@ describe('ManagedGitCredentialsDialog', () => {
   async function render(workspaceId = 'one') {
     await act(async () => {
       root.render(
-        <I18nProvider initialLanguage="en">
+        <I18nProvider language="en">
           <WebShellPortalRootContext.Provider value={portal}>
             <ManagedGitCredentialsDialog
               client={client}
