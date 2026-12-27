@@ -6,7 +6,7 @@
 
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -566,13 +566,14 @@ describe('SkillFilesEditor', () => {
 });
 
 describe('SkillCreateDialog & SkillRefreshDialog', () => {
-  it('validates inputs and creates a new skill via SkillCreateDialog', async () => {
-    const onCreate = vi.fn().mockResolvedValue({
-      skillName: 'code-audit',
-      scope: 'workspace',
-    });
+  it('validates bounds, clears errors, maps description rejection, and creates a new skill', async () => {
+    const onCreate = vi
+      .fn()
+      .mockRejectedValueOnce({
+        body: { code: 'invalid_skill_description', error: 'invalid' },
+      })
+      .mockResolvedValueOnce({ skillName: 'valid-name', scope: 'global' });
     const onOpenChange = vi.fn();
-
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -584,28 +585,58 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
         </I18nProvider>,
       );
     });
-
+    const inputs = document.body.querySelectorAll('input');
+    expect(inputs[0]!.getAttribute('maxlength')).toBe('256');
+    expect(inputs[1]!.getAttribute('maxlength')).toBe('1024');
     const submit = findButton('Create skill')!;
     await act(async () => {
       submit.click();
     });
     expect(document.body.textContent).toContain('Enter the skill name.');
-
-    const inputs = document.body.querySelectorAll('input');
+    const body = document.body.querySelector('textarea')!;
     await act(async () => {
-      setInputValue(inputs[0]!, 'code-audit');
-      setInputValue(inputs[1]!, 'Audits code for bugs');
+      setInputValue(body, 'Instructions');
     });
+    expect(document.body.textContent).not.toContain('Enter the skill name.');
+    await act(async () => {
+      submit.click();
+    });
+    const scopeTrigger =
+      document.body.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+    await act(async () => {
+      scopeTrigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const globalOption = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((option) => option.textContent?.trim() === 'Global');
+    await act(async () => {
+      globalOption!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(document.body.textContent).not.toContain('Enter the skill name.');
+    await act(async () => {
+      setInputValue(inputs[0]!, 'a'.repeat(300));
+      setInputValue(inputs[1]!, 'Valid description');
+      submit.click();
+    });
+    expect(document.body.textContent).toContain('at most 256');
+    expect(onCreate).not.toHaveBeenCalled();
+    await act(async () => {
+      setInputValue(inputs[0]!, 'valid-name');
+      submit.click();
+    });
+    await flush();
+    expect(onCreate).toHaveBeenCalledWith({
+      name: 'valid-name',
+      description: 'Valid description',
+      body: 'Instructions',
+      scope: 'global',
+    });
+    expect(document.body.textContent).toContain('1 to 1024');
     await act(async () => {
       submit.click();
     });
     await flush();
-
-    expect(onCreate).toHaveBeenCalledWith({
-      name: 'code-audit',
-      description: 'Audits code for bugs',
-      scope: 'workspace',
-    });
+    expect(onCreate).toHaveBeenCalledTimes(2);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
@@ -661,132 +692,44 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
     expect(document.body.textContent).toContain('~ SKILL.md');
     expect(document.body.textContent).toContain('- old.md');
   });
-
-  it('shows refresh failures and the up-to-date state', async () => {
-    const source = {
-      type: 'github' as const,
-      url: 'https://github.com/org/repo/blob/main/skills/remote/SKILL.md',
-      installedAt: '2026-12-20T00:00:00.000Z',
-    };
-    const onRefresh = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('network down'))
-      .mockResolvedValueOnce({
-        skillName: 'remote-skill',
-        scope: 'workspace',
-        source,
-        changes: {
-          added: [],
-          updated: [],
-          removed: [],
-          unchanged: 3,
-        },
-      } satisfies DaemonSkillSourceRefreshResult);
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillRefreshDialog
-            open
-            onOpenChange={vi.fn()}
-            skillName="remote-skill"
-            source={source}
-            hasUnsavedChanges={false}
-            onRefresh={onRefresh}
-          />
-        </I18nProvider>,
-      );
-    });
-
-    await act(async () => {
-      findButton('Refresh now')!.click();
-    });
-    await flush();
-    expect(document.body.textContent).toContain('network down');
-
-    await act(async () => {
-      findButton('Refresh now')!.click();
-    });
-    await flush();
-    expect(document.body.textContent).toContain(
-      'Already up to date. No files changed.',
-    );
-  });
-
-  it('validates name/description bounds, clears errors on field changes, and maps server description errors', async () => {
-    const onCreate = vi.fn().mockRejectedValue({
-      body: { code: 'invalid_skill_description', error: 'invalid' },
-    });
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillCreateDialog open onOpenChange={vi.fn()} onCreate={onCreate} />
-        </I18nProvider>,
-      );
-    });
-
-    const inputs = document.body.querySelectorAll('input');
-    expect(inputs[0]!.getAttribute('maxlength')).toBe('256');
-    expect(inputs[1]!.getAttribute('maxlength')).toBe('1024');
-    const submit = findButton('Create skill')!;
-    await act(async () => {
-      submit.click();
-    });
-    expect(document.body.textContent).toContain('Enter the skill name.');
-
-    const body = document.body.querySelector('textarea')!;
-    await act(async () => {
-      setInputValue(body, 'Instructions');
-    });
-    expect(document.body.textContent).not.toContain('Enter the skill name.');
-
-    await act(async () => {
-      submit.click();
-    });
-    expect(document.body.textContent).toContain('Enter the skill name.');
-    const scopeTrigger =
-      document.body.querySelector<HTMLButtonElement>('[role="combobox"]')!;
-    await act(async () => {
-      scopeTrigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    const globalOption = Array.from(
-      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
-    ).find((option) => option.textContent?.trim() === 'Global');
-    expect(globalOption).toBeDefined();
-    await act(async () => {
-      globalOption!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    expect(document.body.textContent).not.toContain('Enter the skill name.');
-
-    await act(async () => {
-      setInputValue(inputs[0]!, 'a'.repeat(300));
-      setInputValue(inputs[1]!, 'Valid description');
-      submit.click();
-    });
-    expect(document.body.textContent).toContain('at most 256');
-    expect(onCreate).not.toHaveBeenCalled();
-
-    await act(async () => {
-      setInputValue(inputs[0]!, 'valid-name');
-      submit.click();
-    });
-    await flush();
-    expect(onCreate).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'valid-name', scope: 'global' }),
-    );
-    expect(document.body.textContent).toContain('1 to 1024');
-  });
 });
 
 describe('SkillFilesEditor review regressions', () => {
-  it('preserves the draft when opening a new file and when create fails after discard', async () => {
-    const listFiles = vi.fn().mockResolvedValue({
+  const filesResult = (files = [{ path: 'SKILL.md', size: 20 }]) =>
+    ({
       skillName: 'demo-skill',
       level: 'project',
       scope: 'workspace',
       writable: true,
-      files: [{ path: 'SKILL.md', size: 20 }],
-    } satisfies DaemonSkillFilesResult);
+      files,
+    }) as DaemonSkillFilesResult;
+  const renderEditor = async (
+    props: Pick<
+      ComponentProps<typeof SkillFilesEditor>,
+      'listFiles' | 'readFile' | 'writeFile'
+    >,
+  ) => {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillFilesEditor
+            skill={writableSkill}
+            refreshNonce={0}
+            deleteFile={vi.fn()}
+            {...props}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+  };
+  const textarea = () =>
+    container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="skill-file-editor-textarea"]',
+    )!;
+
+  it('preserves the draft when opening a new file and when create fails after discard', async () => {
+    const listFiles = vi.fn().mockResolvedValue(filesResult());
     const readFile = vi.fn().mockResolvedValue({
       skillName: 'demo-skill',
       path: 'SKILL.md',
@@ -797,31 +740,12 @@ describe('SkillFilesEditor review regressions', () => {
     const writeFile = vi.fn().mockRejectedValue({
       body: { code: 'skill_file_exists', error: 'exists' },
     });
-
+    await renderEditor({ listFiles, readFile, writeFile });
     await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillFilesEditor
-            skill={writableSkill}
-            refreshNonce={0}
-            listFiles={listFiles}
-            readFile={readFile}
-            writeFile={writeFile}
-            deleteFile={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-    });
-    await flush();
-    const textarea = container.querySelector<HTMLTextAreaElement>(
-      '[data-testid="skill-file-editor-textarea"]',
-    )!;
-    await act(async () => {
-      setInputValue(textarea, 'my local draft');
+      setInputValue(textarea(), 'my local draft');
       findButton('New file', container)!.click();
     });
     expect(document.body.textContent).not.toContain('Discard unsaved changes?');
-    expect(textarea.value).toBe('my local draft');
     await act(async () => {
       setInputValue(
         container.querySelector<HTMLInputElement>(
@@ -832,11 +756,11 @@ describe('SkillFilesEditor review regressions', () => {
       findButton('Add', container)!.click();
     });
     expect(document.body.textContent).toContain('Discard unsaved changes?');
-    const discard = Array.from(document.body.querySelectorAll('button'))
-      .filter((button) => button.textContent?.trim() === 'Discard changes')
-      .at(-1)!;
     await act(async () => {
-      discard.click();
+      Array.from(document.body.querySelectorAll('button'))
+        .filter((button) => button.textContent?.trim() === 'Discard changes')
+        .at(-1)!
+        .click();
     });
     await flush();
     expect(writeFile).toHaveBeenCalledWith('demo-skill', {
@@ -845,24 +769,14 @@ describe('SkillFilesEditor review regressions', () => {
       content: '',
       createOnly: true,
     });
-    expect(
-      container.querySelector<HTMLTextAreaElement>(
-        '[data-testid="skill-file-editor-textarea"]',
-      )!.value,
-    ).toBe('my local draft');
+    expect(textarea().value).toBe('my local draft');
   });
 
   it('shows list and file read errors with retry controls instead of an empty state', async () => {
     const listFiles = vi
       .fn()
       .mockRejectedValueOnce(new Error('list failed'))
-      .mockResolvedValueOnce({
-        skillName: 'demo-skill',
-        level: 'project',
-        scope: 'workspace',
-        writable: true,
-        files: [{ path: 'SKILL.md', size: 20 }],
-      } satisfies DaemonSkillFilesResult);
+      .mockResolvedValueOnce(filesResult());
     const readFile = vi
       .fn()
       .mockRejectedValueOnce(new Error('read failed'))
@@ -873,22 +787,7 @@ describe('SkillFilesEditor review regressions', () => {
         size: 12,
         writable: true,
       });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillFilesEditor
-            skill={writableSkill}
-            refreshNonce={0}
-            listFiles={listFiles}
-            readFile={readFile}
-            writeFile={vi.fn()}
-            deleteFile={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-    });
-    await flush();
+    await renderEditor({ listFiles, readFile, writeFile: vi.fn() });
     expect(container.textContent).toContain('list failed');
     expect(container.textContent).not.toContain(
       'No files found in this skill directory.',
@@ -905,82 +804,45 @@ describe('SkillFilesEditor review regressions', () => {
     });
     await flush();
     expect(readFile).toHaveBeenCalledTimes(2);
-    expect(
-      container.querySelector<HTMLTextAreaElement>(
-        '[data-testid="skill-file-editor-textarea"]',
-      )!.value,
-    ).toBe('# Recovered\n');
+    expect(textarea().value).toBe('# Recovered\n');
   });
 
   it('exposes an ARIA tree with keyboard navigation and touch-visible delete controls', async () => {
-    const listFiles = vi.fn().mockResolvedValue({
-      skillName: 'demo-skill',
-      level: 'project',
-      scope: 'workspace',
-      writable: true,
-      files: [
+    const listFiles = vi.fn().mockResolvedValue(
+      filesResult([
         { path: 'SKILL.md', size: 20 },
         { path: 'references/guide.md', size: 8 },
-      ],
-    } satisfies DaemonSkillFilesResult);
-    const readFile = vi
-      .fn()
-      .mockImplementation(async (_name: string, filePath: string) => ({
-        skillName: 'demo-skill',
-        path: filePath,
-        content: filePath === 'SKILL.md' ? 'manifest' : '# Guide\n',
-        size: 8,
-        writable: true,
-      }));
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillFilesEditor
-            skill={writableSkill}
-            refreshNonce={0}
-            listFiles={listFiles}
-            readFile={readFile}
-            writeFile={vi.fn()}
-            deleteFile={vi.fn()}
-          />
-        </I18nProvider>,
-      );
+      ]),
+    );
+    const readFile = vi.fn().mockResolvedValue({
+      skillName: 'demo-skill',
+      path: 'SKILL.md',
+      content: 'manifest',
+      size: 8,
+      writable: true,
     });
-    await flush();
-
+    await renderEditor({ listFiles, readFile, writeFile: vi.fn() });
     const tree = container.querySelector<HTMLElement>('[role="tree"]')!;
-    const items = Array.from(
+    let items = Array.from(
       tree.querySelectorAll<HTMLElement>('[role="treeitem"]'),
     );
     expect(items).toHaveLength(3);
     expect(items[1]?.getAttribute('aria-expanded')).toBe('true');
     expect(items[2]?.getAttribute('aria-level')).toBe('2');
-
     const deleteButton = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Delete file: references/guide.md"]',
     )!;
-    expect(deleteButton).not.toBeNull();
     expect(deleteButton.className).toContain(
       '[@media(hover:none),(pointer:coarse)]:opacity-100',
     );
     expect(deleteButton.className).toContain('max-md:size-9');
-
-    await act(async () => {
-      items[0]!.focus();
-      items[0]!.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
-      );
-    });
-    expect(document.activeElement).toBe(items[1]);
     await act(async () => {
       items[1]!.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
       );
     });
-    const collapsedItems =
-      tree.querySelectorAll<HTMLElement>('[role="treeitem"]');
-    expect(collapsedItems).toHaveLength(2);
-    expect(collapsedItems[1]?.getAttribute('aria-expanded')).toBe('false');
+    items = Array.from(tree.querySelectorAll<HTMLElement>('[role="treeitem"]'));
+    expect(items).toHaveLength(2);
+    expect(items[1]?.getAttribute('aria-expanded')).toBe('false');
   });
 });

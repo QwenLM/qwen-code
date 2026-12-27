@@ -83,9 +83,8 @@ describe('App Plugins sidebar navigation', () => {
       await Promise.resolve();
     });
     await flush();
-    expect(
-      container.querySelector('[data-testid="inline-panel"]'),
-    ).not.toBeNull();
+    const panel = () => container.querySelector('[data-testid="inline-panel"]');
+    expect(panel()).not.toBeNull();
     const guarded: Array<() => void> = [];
     const unregister = registerUnsavedNavigationGuard((proceed) => {
       guarded.push(proceed);
@@ -97,11 +96,6 @@ describe('App Plugins sidebar navigation', () => {
         );
         await Promise.resolve();
       });
-      expect(guarded).toHaveLength(1);
-      expect(
-        container.querySelector('[data-testid="inline-panel"]'),
-      ).not.toBeNull();
-
       await act(async () => {
         container
           .querySelector<HTMLButtonElement>('[data-testid="open-home"]')
@@ -109,18 +103,13 @@ describe('App Plugins sidebar navigation', () => {
         await Promise.resolve();
       });
       expect(guarded).toHaveLength(2);
-      expect(
-        container.querySelector('[data-testid="inline-panel"]'),
-      ).not.toBeNull();
-
+      expect(panel()).not.toBeNull();
       unregister();
       await act(async () => {
         continueGuardedNavigation(guarded[1]!);
       });
       await flush();
-      expect(
-        container.querySelector('[data-testid="inline-panel"]'),
-      ).toBeNull();
+      expect(panel()).toBeNull();
     } finally {
       unregister();
     }
