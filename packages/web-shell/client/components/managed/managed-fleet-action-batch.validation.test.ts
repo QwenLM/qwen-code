@@ -175,30 +175,33 @@ it.each([
   expect(batch.calls()).toHaveLength(1);
 });
 
-it('skips known non-requested Actions before validation so live approvals survive', async () => {
-  const decided = {
-    ...action,
-    actionId: 'decided',
-    state: 'decided',
-    toolName: ' ',
-  };
-  const live = { ...action, actionId: 'live' };
-  const single = setup({ ...page, data: [decided, live] });
-  const singleActions = await single.provider.actions!.listPending('a', {
-    clientId: 'fleet',
-  });
-  expect(singleActions.map((item) => item.actionId)).toEqual(['live']);
+it.each(['decided', 'cancelled', 'expired'])(
+  'skips malformed %s Actions before validation so live approvals survive',
+  async (state) => {
+    const historical = {
+      ...action,
+      actionId: `historical-${state}`,
+      state,
+      toolName: ' ',
+    };
+    const live = { ...action, actionId: 'live' };
+    const single = setup({ ...page, data: [historical, live] });
+    const singleActions = await single.provider.actions!.listPending('a', {
+      clientId: 'fleet',
+    });
+    expect(singleActions.map((item) => item.actionId)).toEqual(['live']);
 
-  const batch = setup({
-    results: [
-      { ...a, page: { ...page, data: [decided, live] } },
-      { ...b, page: { data: [], hasMore: false } },
-    ],
-  });
-  const result = await batch.batch([a, b], request);
-  expect([...result.keys()]).toEqual(['a', 'b']);
-  expect(result.get('a')?.map((item) => item.actionId)).toEqual(['live']);
-});
+    const batch = setup({
+      results: [
+        { ...a, page: { ...page, data: [historical, live] } },
+        { ...b, page: { data: [], hasMore: false } },
+      ],
+    });
+    const result = await batch.batch([a, b], request);
+    expect([...result.keys()]).toEqual(['a', 'b']);
+    expect(result.get('a')?.map((item) => item.actionId)).toEqual(['live']);
+  },
+);
 
 it.each(['tool_call', 'automation_run', 'team_plan', 'user_operation'])(
   'accepts source kind %s in single and batch reads',
