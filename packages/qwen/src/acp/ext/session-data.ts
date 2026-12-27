@@ -945,6 +945,7 @@ function jsonCharByteLength(cp: number): number {
   if (cp < 0x20) return 6; // \u00xx
   if (cp <= 0x7f) return 1;
   if (cp <= 0x7ff) return 2;
+  if (cp >= 0xd800 && cp <= 0xdfff) return 6; // lone surrogate: \udxxx
   if (cp <= 0xffff) return 3;
   return 4;
 }

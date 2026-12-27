@@ -599,4 +599,88 @@ describe('R2 review regressions', () => {
     });
     expect(flushSpy).not.toHaveBeenCalled();
   });
+
+  it('enforces the 65,536-byte JSON budget for lone UTF-16 surrogates and exact boundaries', async () => {
+    const dir = await makeTempDir('surrogate-');
+    const mkEntry = (idx: number, text: string) => [
+      JSON.stringify({
+        type: 'assistant',
+        uuid: `a-${idx}`,
+        parentUuid: idx === 1 ? null : `tr-${idx - 1}`,
+        sessionId: SESSION_A,
+        cwd: dir,
+        timestamp: `2026-04-01T10:00:0${idx}.000Z`,
+        message: {
+          id: `m-${idx}`,
+          role: 'assistant',
+          model: 'qwen-3.5',
+          content: [
+            { type: 'tool_use', id: `c-${idx}`, name: 'Bash', input: {} },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        uuid: `tr-${idx}`,
+        parentUuid: `a-${idx}`,
+        sessionId: SESSION_A,
+        cwd: dir,
+        timestamp: `2026-04-01T10:00:0${idx}.500Z`,
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: `c-${idx}`,
+              content: text,
+            },
+          ],
+        },
+      }),
+    ];
+
+    const loneSurrogates = '\ud800'.repeat(30_000);
+    const exactFit = 'a'.repeat(65_534);
+    const oneOver = 'a'.repeat(65_535);
+    await writeFile(
+      path.join(dir, `${SESSION_A}.jsonl`),
+      [
+        ...mkEntry(1, loneSurrogates),
+        ...mkEntry(2, exactFit),
+        ...mkEntry(3, oneOver),
+      ].join('\n') + '\n',
+    );
+
+    const res = (await makeHost(dir).get(
+      SERVE_STATUS_EXT_METHODS.sessionTranscript,
+    )!({ sessionId: SESSION_A, limit: 20 })) as {
+      events: Array<{
+        data: {
+          sessionUpdate?: string;
+          toolCallId?: string;
+          rawOutput?: string;
+        };
+      }>;
+    };
+    const updates = res.events
+      .map((e) => e.data)
+      .filter((d) => d.sessionUpdate === 'tool_call_update');
+    expect(updates).toHaveLength(3);
+
+    const loneOut = updates[0]!.rawOutput!;
+    expect(
+      Buffer.byteLength(JSON.stringify(loneOut), 'utf8'),
+    ).toBeLessThanOrEqual(65_536);
+    expect(loneOut).toContain('truncated');
+
+    const fitOut = updates[1]!.rawOutput!;
+    expect(fitOut).toBe(exactFit);
+    expect(Buffer.byteLength(JSON.stringify(fitOut), 'utf8')).toBe(65_536);
+
+    const overOut = updates[2]!.rawOutput!;
+    expect(
+      Buffer.byteLength(JSON.stringify(overOut), 'utf8'),
+    ).toBeLessThanOrEqual(65_536);
+    expect(overOut).toContain('truncated');
+  });
 });
