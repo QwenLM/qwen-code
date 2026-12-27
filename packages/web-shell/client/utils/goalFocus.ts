@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useEffect, useRef } from 'react';
+
 /**
  * Move focus to a fallback only when the previously focused control vanished
  * (or focus fell back to the document body); never steal focus from a control
@@ -22,4 +24,20 @@ export function focusIfFocusLost(
   ) {
     focus();
   }
+}
+
+export function useGoalFocusFallback(
+  goal: { status: string } | null | undefined,
+  fallback: () => void,
+): void {
+  const visible = goal != null && goal.status !== 'complete';
+  const wasVisibleRef = useRef(visible);
+  const fallbackRef = useRef(fallback);
+  fallbackRef.current = fallback;
+  useEffect(() => {
+    if (wasVisibleRef.current && !visible) {
+      focusIfFocusLost(() => fallbackRef.current());
+    }
+    wasVisibleRef.current = visible;
+  }, [visible]);
 }

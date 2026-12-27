@@ -36,6 +36,7 @@ export function GoalActionConfirm({
 }) {
   const { t } = useI18n();
   const returnFocus = useRef<HTMLElement | null>(null);
+  const originGoalIdRef = useRef(goal.goalId);
   const clear = action === 'clear';
   const label = t(clear ? 'goals.clear' : 'goals.renew');
   return (
@@ -50,7 +51,17 @@ export function GoalActionConfirm({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          returnFocus.current?.focus();
+          const target = returnFocus.current;
+          if (!target?.isConnected) return;
+          const ownerGoalId =
+            target.closest<HTMLElement>('[data-goal-id]')?.dataset.goalId;
+          if (
+            ownerGoalId !== undefined &&
+            ownerGoalId !== originGoalIdRef.current
+          ) {
+            return;
+          }
+          target.focus();
         }}
       >
         <AlertDialogHeader>

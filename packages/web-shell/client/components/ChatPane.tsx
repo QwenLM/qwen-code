@@ -152,7 +152,7 @@ import {
   goalChangedSince,
   type GoalControlExpectation,
 } from '../utils/goalControlRequest';
-import { focusIfFocusLost } from '../utils/goalFocus';
+import { focusIfFocusLost, useGoalFocusFallback } from '../utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
@@ -846,6 +846,9 @@ export function ChatPane({
       SESSION_TRANSCRIPT_PAGINATION_FEATURE,
     ) === true;
   const editorRef = useRef<EditorHandle | null>(null);
+  useGoalFocusFallback(liveGoalSnapshot?.goal, () => {
+    if (!isCoarsePointerDevice()) editorRef.current?.focus();
+  });
   // A late cancel settlement must not report on an unmounted pane, mirroring
   // ChatSurface's mountedRef guard (the session owner alone stays current).
   const mountedRef = useRef(true);
@@ -3197,11 +3200,6 @@ export function ChatPane({
                                           expected,
                                           source,
                                         ),
-                                      onFocusFallback: () => {
-                                        if (!isCoarsePointerDevice()) {
-                                          editorRef.current?.focus();
-                                        }
-                                      },
                                       onOpenGoals,
                                     }
                                   : undefined

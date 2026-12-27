@@ -58,8 +58,6 @@ export interface GoalStatusStripProps {
     expected?: GoalControlExpectation,
     source?: HTMLElement | null,
   ) => void;
-  /** Focus fallback when a visible goal disappears and focus fell to body. */
-  onFocusFallback?: () => void;
   /** Open the Goals page listing every goal. Absent on surfaces where that
    * page is unavailable — the affordance then does not render. */
   onOpenGoals?: () => void;
@@ -128,18 +126,9 @@ export function getGoalTurnBudgetLabel(
 }
 
 export function GoalStatusStrip(props: GoalStatusStripProps) {
-  const { snapshot, onFocusFallback } = props;
-  const visibleGoal = hasVisibleGoal(snapshot.goal) ? snapshot.goal : null;
-  const visible = visibleGoal !== null;
-  const wasVisibleRef = useRef(false);
-  useEffect(() => {
-    if (wasVisibleRef.current && !visible) {
-      focusIfFocusLost(() => onFocusFallback?.());
-    }
-    wasVisibleRef.current = visible;
-  }, [visible, onFocusFallback]);
-  return visibleGoal ? (
-    <VisibleGoalStrip {...props} goal={visibleGoal} />
+  const goal = props.snapshot.goal;
+  return hasVisibleGoal(goal) ? (
+    <VisibleGoalStrip {...props} goal={goal} />
   ) : null;
 }
 
@@ -157,6 +146,7 @@ function VisibleGoalStrip({
   const { t } = useI18n();
   const detailsId = useId();
   const summaryRef = useRef<HTMLButtonElement>(null);
+  const detailsRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef(false);
   const previousGoalIdRef = useRef(goal.goalId);
   const [expanded, setExpanded] = useState(false);
@@ -199,7 +189,7 @@ function VisibleGoalStrip({
     setPending(null);
     setNow(Date.now());
     restoreFocusRef.current = false;
-    focusIfFocusLost(() => summaryRef.current?.focus());
+    focusIfFocusLost(() => summaryRef.current?.focus(), detailsRef.current);
   }, [goal.goalId]);
 
   const renew = needsGoalAuthorization(goal);
@@ -227,6 +217,7 @@ function VisibleGoalStrip({
     <div
       className={styles.root}
       data-testid="goal-status-strip"
+      data-goal-id={goal.goalId}
       data-web-shell-goal-status=""
     >
       <button
@@ -303,7 +294,12 @@ function VisibleGoalStrip({
           </button>
         )}
       </div>
-      <div id={detailsId} className={styles.details} hidden={!expanded}>
+      <div
+        ref={detailsRef}
+        id={detailsId}
+        className={styles.details}
+        hidden={!expanded}
+      >
         <div className={styles.text} tabIndex={0}>
           {goal.objective}
           {!canPause && goal.lastReason && (

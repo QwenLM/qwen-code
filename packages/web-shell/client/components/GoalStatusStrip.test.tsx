@@ -245,6 +245,22 @@ describe('GoalStatusStrip', () => {
     );
   });
 
+  it('moves focus to the summary when a replacement collapses focused details', () => {
+    render('active');
+    click('button[aria-expanded="false"]');
+    const clear = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Clear goal"]',
+    )!;
+    clear.focus();
+    render('active', { goalId: 'goal-2' });
+    expect(
+      container.querySelector('button[aria-expanded="false"]'),
+    ).not.toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
+  });
+
   it('shows resume for recoverable stopped states and hides completed Goals', () => {
     render('blocked');
     expect(

@@ -912,6 +912,7 @@ export function GoalsDialog({
               ])}
               className={styles.card}
               role="listitem"
+              data-goal-id={goal.goalId}
             >
               <div className={styles.cardHeader}>
                 <span

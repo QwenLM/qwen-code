@@ -671,7 +671,7 @@ import {
   goalChangedSince,
   type GoalControlExpectation,
 } from './utils/goalControlRequest';
-import { focusIfFocusLost } from './utils/goalFocus';
+import { focusIfFocusLost, useGoalFocusFallback } from './utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
@@ -18406,6 +18406,7 @@ export function App({
       : null;
   const liveGoalSnapshot =
     goalSnapshot?.goal?.status === 'complete' ? null : goalSnapshot;
+  useGoalFocusFallback(liveGoalSnapshot?.goal, focusChatAfterNavigation);
 
   const autoRecapEnabled =
     connection.capabilities?.features.includes('session_recap') === true &&
@@ -31801,7 +31802,6 @@ export function App({
                                         expected,
                                         source,
                                       ),
-                                    onFocusFallback: focusChatAfterNavigation,
                                     onOpenGoals: projectFeaturesAvailable
                                       ? openGoals
                                       : undefined,
