@@ -5,6 +5,7 @@
  */
 
 import type { Dispatch, SetStateAction } from 'react';
+import { hasTablePreview } from '../../utils/table-preview.js';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
   DaemonClient,
@@ -161,6 +162,7 @@ import type {
   DaemonPromptSettledEvent,
   DaemonPromptStatus,
   DaemonSessionActions,
+  SendPromptOptions,
   SettledPrompt,
   PendingSessionLoad,
   SessionCreationNavigation,
@@ -628,10 +630,23 @@ export function createDaemonSessionActions({
       : undefined;
   };
 
-  function applyPromptLinkOptions(
+  function applyPromptOptions(
     promptRequest: Record<string, unknown>,
-    options?: { promptLinkId?: string; promptLinkEdited?: boolean },
+    text: string,
+    options?: SendPromptOptions,
   ): void {
+    if (options?.retry) promptRequest['retry'] = true;
+    // Workspace history stores plain text, so it cannot restore snapshot chips.
+    if (
+      options?.suppressInputHistory ||
+      hasTablePreview(text) ||
+      hasTablePreview(options?.submittedPrompt ?? '') ||
+      options?.inputAnnotations?.some(
+        (annotation) => annotation?.reference?.kind === 'table-selection',
+      )
+    ) {
+      promptRequest['suppressInputHistory'] = true;
+    }
     if (!options?.promptLinkId) return;
     promptRequest['promptLinkId'] = options.promptLinkId;
     if (options.promptLinkEdited !== undefined) {
@@ -1763,13 +1778,7 @@ export function createDaemonSessionActions({
             ...(inputAnnotations ? { inputAnnotations } : {}),
           };
         }
-        if (options?.retry) {
-          promptRequest['retry'] = true;
-        }
-        if (options?.suppressInputHistory) {
-          promptRequest['suppressInputHistory'] = true;
-        }
-        applyPromptLinkOptions(promptRequest, options);
+        applyPromptOptions(promptRequest, text, options);
         let accepted: PromptAdmission;
         const guardedBeforeDispatch = options?.beforeDispatch
           ? (clientId: string | undefined): void | Promise<void> => {
@@ -2277,13 +2286,7 @@ export function createDaemonSessionActions({
           ...(inputAnnotations ? { inputAnnotations } : {}),
         };
       }
-      if (options?.retry) {
-        promptRequest['retry'] = true;
-      }
-      if (options?.suppressInputHistory) {
-        promptRequest['suppressInputHistory'] = true;
-      }
-      applyPromptLinkOptions(promptRequest, options);
+      applyPromptOptions(promptRequest, text, options);
       options?.onAdmissionStarted?.();
       let accepted: PromptAdmission;
       try {
@@ -2485,13 +2488,7 @@ export function createDaemonSessionActions({
             ...(inputAnnotations ? { inputAnnotations } : {}),
           };
         }
-        if (options?.retry) {
-          promptRequest['retry'] = true;
-        }
-        if (options?.suppressInputHistory) {
-          promptRequest['suppressInputHistory'] = true;
-        }
-        applyPromptLinkOptions(promptRequest, options);
+        applyPromptOptions(promptRequest, text, options);
         options?.onAdmissionStarted?.();
         let accepted: PromptAdmission;
         try {
