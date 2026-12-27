@@ -8,7 +8,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
 
 describe('PersonalWorkerAgent LIST_DIR path length registrability', () => {
@@ -16,6 +16,7 @@ describe('PersonalWorkerAgent LIST_DIR path length registrability', () => {
   let root: string | undefined;
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await agent?.stop().catch(() => {});
     agent = undefined;
     if (root) {
@@ -24,19 +25,41 @@ describe('PersonalWorkerAgent LIST_DIR path length registrability', () => {
     }
   });
 
-  it('omits child directories whose canonical paths exceed 1024 chars and rejects overlong list targets', async () => {
-    if (process.platform === 'win32') return;
-    root = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-list-len-'));
+  it('omits child directories whose canonical paths exceed 1024 chars and rejects overlong list targets without deep real dirs', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-len-'));
     await fs.mkdir(path.join(root, 'normal-child'));
-    let deep = path.join(root, 'deep');
-    await fs.mkdir(deep);
-    for (let level = 0; level < 5; level++) {
-      deep = path.join(deep, 's'.repeat(190));
-      await fs.mkdir(deep);
-    }
-    // 'deep' directory's children have canonicalPath length > 1024.
-    const longChildName = 'c'.repeat(200);
-    await fs.mkdir(path.join(deep, longChildName));
+    await fs.mkdir(path.join(root, 'long-alias'));
+    const realRoot = await fs.realpath(root);
+    const longTargetReal = path.join(root, 'long-alias');
+    const longTargetCanonical = path.join(realRoot, 'long-alias');
+    const longFakeCanonical = path.join(realRoot, 'a'.repeat(1050), 'inside');
+    expect(longFakeCanonical.length).toBeGreaterThan(1024);
+
+    const realRealpath = fs.realpath.bind(fs);
+    const realStat = fs.stat.bind(fs);
+    const realAccess = fs.access.bind(fs);
+    const isLongFake = (target: unknown) =>
+      String(target) === longFakeCanonical;
+
+    vi.spyOn(fs, 'realpath').mockImplementation(async (target, options) => {
+      const s = String(target);
+      if (s === longTargetReal || s === longTargetCanonical) {
+        return longFakeCanonical;
+      }
+      return realRealpath(target as string, options as never) as never;
+    });
+    vi.spyOn(fs, 'stat').mockImplementation(async (target, options) => {
+      if (isLongFake(target)) {
+        return { isDirectory: () => true } as never;
+      }
+      return realStat(target as string, options as never) as never;
+    });
+    vi.spyOn(fs, 'access').mockImplementation(async (target, mode) => {
+      if (isLongFake(target)) {
+        return undefined;
+      }
+      return realAccess(target as string, mode);
+    });
 
     agent = new PersonalWorkerAgent({
       config: {
@@ -64,15 +87,9 @@ describe('PersonalWorkerAgent LIST_DIR path length registrability', () => {
     const rootReply = JSON.parse((await list(root)).body!);
     expect(rootReply.allowed).toBe(true);
     const names = rootReply.directories.map((d: { name: string }) => d.name);
-    expect(names).toEqual(['deep', 'normal-child']);
+    expect(names).toEqual(['normal-child']);
 
-    const deepReply = JSON.parse((await list(deep)).body!);
-    expect(deepReply.allowed).toBe(true);
-    expect(deepReply.directories).toEqual([]);
-
-    const tooLongTarget = path.join(deep, longChildName);
-    expect(tooLongTarget.length).toBeGreaterThan(1024);
-    const longTargetReply = JSON.parse((await list(tooLongTarget)).body!);
+    const longTargetReply = JSON.parse((await list(longTargetReal)).body!);
     expect(longTargetReply.allowed).toBe(false);
     expect(longTargetReply.canonicalPath).toBeUndefined();
     expect(longTargetReply.directories).toEqual([]);

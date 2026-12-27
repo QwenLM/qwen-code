@@ -397,6 +397,15 @@ export function WorkspaceBindingCreator({
     string | undefined
   >(undefined);
   const [personalWorkerNodesRetry, setPersonalWorkerNodesRetry] = useState(0);
+  const [personalWorkerBrowsing, setPersonalWorkerBrowsing] = useState(false);
+  const personalWorkerBrowsingRef = useRef(false);
+  const handlePersonalWorkerBrowsingChange = useCallback(
+    (nextBusy: boolean) => {
+      personalWorkerBrowsingRef.current = nextBusy;
+      setPersonalWorkerBrowsing(nextBusy);
+    },
+    [],
+  );
   const [workspaceLocation, setWorkspaceLocation] = useState<string>(
     () => pendingWorkspace?.personalWorkerNodeId ?? HOST_LOCATION_VALUE,
   );
@@ -1353,6 +1362,7 @@ export function WorkspaceBindingCreator({
         !binding.personalWorker ||
         busy ||
         pendingRef.current ||
+        personalWorkerBrowsingRef.current ||
         workspaceCreatingRef.current
       )
         return;
@@ -1478,6 +1488,32 @@ export function WorkspaceBindingCreator({
           !created.canCreateSession
         ) {
           throw new Error(computeCopy.remoteDirectoryWorkspaceUnavailable);
+        }
+        const requestedIsolation =
+          attempt.personalWorkerIsolationClass ?? 'session';
+        if (
+          registered.isolationClass &&
+          registered.isolationClass !== requestedIsolation
+        ) {
+          try {
+            sessionStorage.removeItem(workspacePendingKey);
+          } catch {
+            // A retained receipt only replays the same completed creation.
+          }
+          pendingWorkspaceRef.current = undefined;
+          setPendingWorkspace(undefined);
+          setPersonalWorkerIsolation(registered.isolationClass);
+          setPersonalWorkerPath(attempt.personalWorkerPath);
+          const isolationLabel = (value: WorkspaceIsolationClass) =>
+            value === 'session'
+              ? computeCopy.workspaceIsolationSession
+              : computeCopy.workspaceIsolationWorkspace;
+          throw new Error(
+            computeCopy.existingWorkspaceDifferentIsolation(
+              isolationLabel(registered.isolationClass),
+              isolationLabel(requestedIsolation),
+            ),
+          );
         }
         setItems((current) => [
           ...new Map(
@@ -2816,6 +2852,7 @@ export function WorkspaceBindingCreator({
                   }}
                   isolationClass={personalWorkerIsolation}
                   onIsolationClassChange={setPersonalWorkerIsolation}
+                  onBrowsingChange={handlePersonalWorkerBrowsingChange}
                   disabled={workspaceCreating}
                 />
               )}
@@ -2964,7 +3001,8 @@ export function WorkspaceBindingCreator({
                   Boolean(pending) ||
                   (!pendingWorkspace &&
                     (isPersonalWorkerLocation
-                      ? !selectedPersonalWorkerNode?.online ||
+                      ? personalWorkerBrowsing ||
+                        !selectedPersonalWorkerNode?.online ||
                         selectedPersonalWorkerNode.status !== 'ACTIVE' ||
                         !personalWorkerPath.trim() ||
                         personalWorkerPath.length > 1024 ||

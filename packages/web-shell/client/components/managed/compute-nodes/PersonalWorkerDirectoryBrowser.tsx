@@ -42,6 +42,7 @@ export interface PersonalWorkerDirectoryBrowserProps {
   readonly onPathChange: (nextPath: string) => void;
   readonly isolationClass: WorkspaceIsolationClass;
   readonly onIsolationClassChange: (next: WorkspaceIsolationClass) => void;
+  readonly onBrowsingChange?: (busy: boolean) => void;
   readonly disabled?: boolean;
 }
 
@@ -114,6 +115,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
     onPathChange,
     isolationClass,
     onIsolationClassChange,
+    onBrowsingChange,
     disabled = false,
   },
   ref,
@@ -155,6 +157,19 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
   allowedRootsRef.current = node.allowedRoots;
   const onPathChangeRef = useRef(onPathChange);
   onPathChangeRef.current = onPathChange;
+  const onBrowsingChangeRef = useRef(onBrowsingChange);
+  onBrowsingChangeRef.current = onBrowsingChange;
+
+  useEffect(() => {
+    onBrowsingChangeRef.current?.(browseBusy);
+  }, [browseBusy]);
+
+  useEffect(
+    () => () => {
+      onBrowsingChangeRef.current?.(false);
+    },
+    [],
+  );
 
   const cancelBrowse = useCallback(() => {
     browseSeqRef.current += 1;
@@ -321,6 +336,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
   const handleOpenChild = (entry: DirectoryListEntry) => {
     selectionSeqRef.current += 1;
     cancelProbe();
+    onPathChange(entry.canonicalPath);
     const nextTrail = [
       ...(breadcrumbs.length > 0
         ? breadcrumbs
@@ -337,6 +353,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
     if (!target) return;
     selectionSeqRef.current += 1;
     cancelProbe();
+    onPathChange(target.path);
     void loadDirectory(target.path, breadcrumbs.slice(0, index + 1), true);
   };
 
