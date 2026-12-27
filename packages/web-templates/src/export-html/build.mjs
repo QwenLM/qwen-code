@@ -992,10 +992,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // injected JS bytes across the transcript-inlined EN/ZH-CN/AR catalogs,
 // measuring 2,163,733 bytes with component CSS unchanged at 2,068,155,
 // third-party inputs unchanged, and the forbidden-input guard passing.
-// Merging main 41083ee9e5b32 with the branch CI guard strings measures
-// 2,164,033 injected JS bytes on Node 26.12.1 (component CSS 2,068,413).
-// Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_164_033;
+// PR #22582's transcript-side parsing (AST-backed trailing Answer JSON
+// stripping, shell command gate, and secondary transcript readers) and the
+// branch CI guard strings merge to 2,178,983 injected JS bytes on Node
+// 26.12.1 (component CSS 2,070,612), with the forbidden-input guard passing
+// and third-party inputs unchanged. Re-track with the same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_983;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

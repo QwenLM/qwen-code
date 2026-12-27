@@ -39,6 +39,7 @@ import {
   type InboxActionCandidate,
 } from './executor.js';
 import type { InboxExperienceEntry } from './experience-store.js';
+import { listenForInboxTest } from './inbox-fixtures.test-helper.js';
 import { resolveInboxProposalsFilePath } from './policy-proposals.js';
 
 const AUTH = { Authorization: 'Bearer primary-token' };
@@ -107,7 +108,7 @@ function makeRuntime(
   };
 }
 
-function makeHarness(onBeforeStart?: () => void, fastModel?: string) {
+async function makeHarness(onBeforeStart?: () => void, fastModel?: string) {
   onBeforeStart?.();
   const app = express();
   app.use(express.json());
@@ -183,7 +184,7 @@ function makeHarness(onBeforeStart?: () => void, fastModel?: string) {
     },
   });
   stopAgent = agent.stop;
-  const http = request(app);
+  const http = request(await listenForInboxTest(app));
 
   async function patchSettings(partial: Partial<InboxAgentSettings>) {
     const cur = await http.get(`${BASE}/settings`).set(AUTH).expect(200);
@@ -232,7 +233,7 @@ async function archiveAndUndo(
 
 describe('daemon-agent-learning wiring', () => {
   it('rechecks live learning opt-in and local trust on every knowledge request', async () => {
-    const h = makeHarness();
+    const h = await makeHarness();
     const post = (action: string, body: object) =>
       h.http.post(`${BASE}/manage/knowledge/${action}`).set(AUTH).send(body);
     const scope = { workspaceId: 'ws-a' };
@@ -272,7 +273,7 @@ describe('daemon-agent-learning wiring', () => {
   });
 
   it('enforces default-off learning: zero episode writes, 403 on backfill/mine, and auth/no-store/SSH gates', async () => {
-    const h = makeHarness();
+    const h = await makeHarness();
     const view = await h.patchSettings({
       mode: 'assist',
       workspaceIds: ['ws-a'],
@@ -330,8 +331,91 @@ describe('daemon-agent-learning wiring', () => {
     }
   });
 
+  it('keeps the saved mode and execution model separate from a temporary stop', async () => {
+    const file = join(home, 'settings.json');
+    const saved = {
+      ...DEFAULT_INBOX_AGENT_SETTINGS,
+      mode: 'automatic',
+      modelServiceId: 'local-model(openai)',
+      executionModelServiceId: 'removed',
+      workspaceIds: ['ws-a'],
+      policies: [makePolicy({ allowedActions: ['defer'] })],
+    };
+    const { http } = await makeHarness(() =>
+      writeFileSync(file, JSON.stringify({ serve: { inboxAgent: saved } })),
+    );
+    const read = () => JSON.parse(readFileSync(file, 'utf8')).serve.inboxAgent;
+    const model = await import('./conversation-model.js');
+    const complete = vi.spyOn(model, 'completeInboxDecision');
+    const propose = (operation: string, payload: object) => {
+      complete.mockResolvedValueOnce(
+        JSON.stringify({
+          kind: 'proposal',
+          operation,
+          summary: operation,
+          payload,
+        }),
+      );
+      return http.post(`${BASE}/manage`).set(AUTH).send({ message: operation });
+    };
+    const apply = ({
+      id,
+      settingsRevision,
+    }: {
+      id: string;
+      settingsRevision: number;
+    }) =>
+      http
+        .post(`${BASE}/manage/apply`)
+        .set(AUTH)
+        .send({ proposalId: id, settingsRevision });
+
+    const view = (await http.get(`${BASE}/settings`).set(AUTH).expect(200))
+      .body;
+    expect(view.settings.mode).toBe('off');
+    expect(view.unavailableModels).toEqual({
+      mode: 'automatic',
+      executionModelServiceId: 'removed',
+    });
+    await propose('patch_mode', { mode: 'automatic' }).expect(400);
+    await propose('patch_mode', { mode: 'assist' }).expect(403);
+    const disable = await propose('disable_policy', {
+      policyId: 'pol-ci',
+    }).expect(200);
+    const denied = await apply(disable.body.proposal).expect(400);
+    expect(denied.text).toContain('Model service unavailable');
+    expect(read()).toEqual(saved);
+
+    const edit = await propose('upsert_policy', {
+      policy: makePolicy({
+        allowedActions: ['defer'],
+        instructions: 'Updated',
+      }),
+    }).expect(200);
+    expect(edit.body.proposal.operation).toBe('upsert_policy');
+    const editDenied = await apply(edit.body.proposal).expect(400);
+    expect(editDenied.text).toContain('Model service unavailable');
+    expect(read()).toEqual(saved);
+
+    const pause = await propose('patch_mode', { mode: 'off' }).expect(200);
+    expect(pause.body.proposal.diffPreview).toContain('automatic -> off');
+    const result = await apply(pause.body.proposal).expect(200);
+    expect(result.body.settingsView.unavailableModels.mode).toBe('off');
+    expect(read()).toEqual({ ...saved, mode: 'off' });
+    await propose('patch_mode', { mode: 'automatic' }).expect(403);
+    const pausedEdit = await propose('disable_policy', {
+      policyId: 'pol-ci',
+    }).expect(200);
+    await apply(pausedEdit.body.proposal).expect(200);
+    expect(read()).toEqual({
+      ...saved,
+      mode: 'off',
+      policies: [{ ...saved.policies[0], enabled: false }],
+    });
+  });
+
   it('never routes management to a different provider after losing an anchored fast model', async () => {
-    const h = makeHarness(
+    const h = await makeHarness(
       undefined,
       'openai:local-model\0http://127.0.0.1:2/v1',
     );
@@ -353,6 +437,39 @@ describe('daemon-agent-learning wiring', () => {
     await h.patchSettings({ workspaceIds: ['ws-a'] });
     await ask().expect(200);
     expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it('does not fall back to another provider when the saved decision model is revoked', async () => {
+    const file = join(home, 'settings.json');
+    const saved = {
+      ...DEFAULT_INBOX_AGENT_SETTINGS,
+      mode: 'assist',
+      modelServiceId: 'removed-model',
+      workspaceIds: ['ws-a'],
+      policies: [makePolicy()],
+    };
+    const { http } = await makeHarness(() =>
+      writeFileSync(file, JSON.stringify({ serve: { inboxAgent: saved } })),
+    );
+    const model = await import('./conversation-model.js');
+    const complete = vi.spyOn(model, 'completeInboxDecision').mockResolvedValue(
+      JSON.stringify({
+        kind: 'answer',
+        answer: 'ok',
+        citations: { caseIds: [], episodeIds: [], policyIds: [] },
+      }),
+    );
+    const view = await http.get(`${BASE}/settings`).set(AUTH).expect(200);
+    expect(view.body.unavailableModels).toEqual({
+      mode: 'assist',
+      modelServiceId: 'removed-model',
+    });
+    await http
+      .post(`${BASE}/manage`)
+      .set(AUTH)
+      .send({ message: 'Status' })
+      .expect(503);
+    expect(complete).not.toHaveBeenCalled();
   });
 
   it('ignores retry, keeps a cancelled decision ID and never borrows a different event version or workspace', async () => {
@@ -391,7 +508,7 @@ describe('daemon-agent-learning wiring', () => {
       summary: 'Retry',
     }).case;
     const held = store.hold(retry.id, retry.revision, 'hold');
-    const h = makeHarness();
+    const h = await makeHarness();
     h.events.splice(
       0,
       1,
@@ -428,7 +545,7 @@ describe('daemon-agent-learning wiring', () => {
   });
 
   it('captures live confirmed undo with 0600 permissions, sanitizes secrets, and isolates write failures', async () => {
-    const h = makeHarness();
+    const h = await makeHarness();
     await h.patchSettings({
       mode: 'assist',
       workspaceIds: ['ws-a'],
@@ -917,7 +1034,7 @@ describe('daemon-agent-learning wiring', () => {
   });
 
   it('hides data immediately and supersedes pending proposals upon scope removal or trust revocation', async () => {
-    const h = makeHarness();
+    const h = await makeHarness();
     await h.patchSettings({
       mode: 'assist',
       workspaceIds: ['ws-a', 'ws-b'],
@@ -1010,7 +1127,7 @@ describe('daemon-agent-learning wiring', () => {
 
   it('fails closed with 503 on corrupt learning storage without breaking Phase 1 status/cases', async () => {
     const episodesFile = resolveInboxEpisodesFilePath(auditFilePath);
-    const h = makeHarness(() => {
+    const h = await makeHarness(() => {
       writeFileSync(episodesFile, '{not-valid-json', { mode: 0o600 });
       chmodSync(episodesFile, 0o600);
     });

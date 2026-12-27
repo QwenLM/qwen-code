@@ -25,6 +25,17 @@ export const HOSTED_PUBLIC_PLAN_TOOL: FunctionDeclaration = {
   },
 };
 
+export const HOSTED_PUBLIC_PLAN_PROFILES = new Set([
+  'hosted-workspace-files/1',
+  'hosted-workspace-shell/1',
+  'hosted-workspace-shell/3',
+  'hosted-workspace-shell/4',
+]);
+
+export function isHostedPublicPlanProfile(profile?: string): boolean {
+  return profile !== undefined && HOSTED_PUBLIC_PLAN_PROFILES.has(profile);
+}
+
 export const HOSTED_PUBLIC_PLAN_READS = new Set([
   'read_file',
   'glob',
