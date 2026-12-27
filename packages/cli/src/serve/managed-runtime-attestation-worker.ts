@@ -44,6 +44,11 @@ import { registerManagedTerminalRoutes } from './managed-terminal-routes.js';
 import { ManagedShellPublisherRegistry } from './managed-shell-publisher.js';
 import { registerManagedRuntimeToolRoutes } from './managed-runtime-tool-routes.js';
 import { resolveManagedRuntimeWorkerRoutePlan } from './managed-runtime-worker-routes.js';
+import {
+  parseManagedRuntimePoolBoot,
+  startManagedRuntimePoolWorker,
+  type ManagedRuntimePoolBoot,
+} from './managed-runtime-pool-worker.js';
 import { scrubAndReportInheritedLoaderEnv } from '../config/shared-env-keys.js';
 import { registerManagedRuntimeProviderRoute } from './managed-runtime-provider-worker.js';
 import {
@@ -641,46 +646,72 @@ export async function runManagedRuntimeAttestationWorker(
     | ManagedRuntimeWorkerBoot
     | ManagedContextBoot
     | ManagedCsiBoot
-    | ManagedCsiFileBoot;
+    | ManagedCsiFileBoot
+    | ManagedRuntimePoolBoot;
   try {
-    boot =
-      containerBootPath !== undefined
-        ? await readManagedRuntimeContainerBoot(containerBootPath)
-        : await readManagedRuntimeWorkerBoot(process.stdin);
+    if (containerBootPath !== undefined) {
+      boot = await readManagedRuntimeContainerBoot(containerBootPath);
+    } else {
+      const rawDocument = await readBootDocument(process.stdin);
+      let rawParsed: unknown;
+      try {
+        new TextDecoder('utf-8', { fatal: true }).decode(rawDocument);
+        rawParsed = JSON.parse(rawDocument.toString('utf8'));
+      } catch {
+        throw new Error(INVALID_BOOT_MESSAGE);
+      }
+      if (
+        rawParsed !== null &&
+        typeof rawParsed === 'object' &&
+        !Array.isArray(rawParsed) &&
+        (rawParsed as Record<string, unknown>)['type'] === 'pool-boot'
+      ) {
+        boot = parseManagedRuntimePoolBoot(rawParsed);
+      } else {
+        boot = parseWorkerBoot(rawDocument);
+      }
+    }
   } catch (error) {
     if (containerBootPath === undefined) throw error;
     process.stderr.write(`${INVALID_BOOT_MESSAGE}\n`);
     process.exitCode = 1;
     return;
   }
-  const contextBoot =
-    boot.version === 3 ||
-    boot.version === 4 ||
-    boot.version === 5 ||
-    boot.version === 6
-      ? boot.context
-      : boot;
-  const worker = await startManagedRuntimeAttestationWorker(
-    boot,
-    undefined,
-    contextBoot.version === 2 &&
-      (!('storage' in contextBoot) ||
-        contextBoot.managedExtensions !== undefined) &&
-      (isWorkspaceToolCapability(contextBoot.capabilityDigest) ||
-        contextBoot.managedExtensions !== undefined)
-      ? new ManagedShellPublisherRegistry({
-          // Phase 3b: the worker-owned background capture is gated by the
-          // worker capability, off by default until the registration chain
-          // and characterization prove resident equivalence.
-          enabled: process.env['QWEN_MANAGED_RUNTIME_OBSERVATION'] === '1',
-          workspaceId: (contextBoot as { workspaceId?: string }).workspaceId,
-        })
-      : undefined,
-    containerBootPath !== undefined,
-  ).catch((error: unknown) => {
-    if ('storage' in contextBoot) throw new Error(INVALID_BOOT_MESSAGE);
-    throw error;
-  });
+  const worker =
+    boot.type === 'pool-boot'
+      ? await startManagedRuntimePoolWorker(boot)
+      : await (() => {
+          const contextBoot =
+            boot.version === 3 ||
+            boot.version === 4 ||
+            boot.version === 5 ||
+            boot.version === 6
+              ? boot.context
+              : boot;
+          return startManagedRuntimeAttestationWorker(
+            boot,
+            undefined,
+            contextBoot.version === 2 &&
+              (!('storage' in contextBoot) ||
+                contextBoot.managedExtensions !== undefined) &&
+              (isWorkspaceToolCapability(contextBoot.capabilityDigest) ||
+                contextBoot.managedExtensions !== undefined)
+              ? new ManagedShellPublisherRegistry({
+                  // Phase 3b: the worker-owned background capture is gated by the
+                  // worker capability, off by default until the registration chain
+                  // and characterization prove resident equivalence.
+                  enabled:
+                    process.env['QWEN_MANAGED_RUNTIME_OBSERVATION'] === '1',
+                  workspaceId: (contextBoot as { workspaceId?: string })
+                    .workspaceId,
+                })
+              : undefined,
+            containerBootPath !== undefined,
+          ).catch((error: unknown) => {
+            if ('storage' in contextBoot) throw new Error(INVALID_BOOT_MESSAGE);
+            throw error;
+          });
+        })();
 
   await new Promise<void>((resolve, reject) => {
     let closing = false;

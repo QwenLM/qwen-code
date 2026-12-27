@@ -1,0 +1,187 @@
+import { createServer } from 'node:http';
+import process from 'node:process';
+
+const input = await new Promise((resolve, reject) => {
+  const chunks = [];
+  process.stdin.on('data', (chunk) => chunks.push(chunk));
+  process.stdin.on('end', () =>
+    resolve(Buffer.concat(chunks).toString('utf8')),
+  );
+  process.stdin.on('error', reject);
+});
+
+let boot;
+try {
+  boot = JSON.parse(input);
+} catch {
+  process.exit(1);
+}
+
+if (
+  !boot ||
+  typeof boot !== 'object' ||
+  boot.type !== 'pool-boot' ||
+  boot.version !== 1 ||
+  typeof boot.token !== 'string' ||
+  typeof boot.physicalWorkerId !== 'string' ||
+  typeof boot.physicalWorkerIncarnation !== 'string'
+) {
+  process.exit(1);
+}
+
+const slotsByToken = new Map();
+const slotsById = new Map();
+
+function identityKey(slot) {
+  return `${slot.runtimeInstanceId}:${slot.runtimeIncarnation}:${slot.leaseId}:${slot.epoch}`;
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function send(res, status, body) {
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+  });
+  res.end(JSON.stringify(body));
+}
+
+const server = createServer(async (req, res) => {
+  const auth = req.headers.authorization || '';
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  const url = req.url || '';
+
+  if (url.startsWith('/internal/managed-runtime-pool/v1/')) {
+    if (bearer !== boot.token) {
+      send(res, 401, { code: 'managed_runtime_unauthorized' });
+      return;
+    }
+    const body = await readJson(req);
+    if (url === '/internal/managed-runtime-pool/v1/attest') {
+      if (
+        body.protocolVersion !== 1 ||
+        body.physicalWorkerId !== boot.physicalWorkerId ||
+        body.physicalWorkerIncarnation !== boot.physicalWorkerIncarnation
+      ) {
+        send(res, 409, { code: 'managed_runtime_identity_conflict' });
+        return;
+      }
+      send(res, 200, {
+        protocolVersion: 1,
+        physicalWorkerId: boot.physicalWorkerId,
+        physicalWorkerIncarnation: boot.physicalWorkerIncarnation,
+        contextCount: slotsById.size,
+      });
+      return;
+    }
+    if (url === '/internal/managed-runtime-pool/v1/contexts/register') {
+      const slot = body.boot;
+      const key = identityKey(slot);
+      slotsById.set(key, slot);
+      slotsByToken.set(slot.token, slot);
+      send(res, 200, {
+        protocolVersion: 1,
+        physicalWorkerId: boot.physicalWorkerId,
+        physicalWorkerIncarnation: boot.physicalWorkerIncarnation,
+        runtimeInstanceId: slot.runtimeInstanceId,
+        runtimeIncarnation: slot.runtimeIncarnation,
+        leaseId: slot.leaseId,
+        epoch: slot.epoch,
+        workspaceId: slot.workspaceId,
+        mountRoot: slot.mountRoot,
+      });
+      return;
+    }
+    if (url === '/internal/managed-runtime-pool/v1/contexts/unregister') {
+      const key = identityKey(body);
+      const slot = slotsById.get(key);
+      if (slot) {
+        slotsByToken.delete(slot.token);
+        slotsById.delete(key);
+      }
+      send(res, 200, {
+        protocolVersion: 1,
+        stopped: true,
+        remainingContexts: slotsById.size,
+      });
+      return;
+    }
+    send(res, 404, { code: 'not_found' });
+    return;
+  }
+
+  const slot = slotsByToken.get(bearer);
+  if (!slot) {
+    send(res, 401, { code: 'managed_runtime_unauthorized' });
+    return;
+  }
+  if (url === '/internal/managed-runtime/v3/attest') {
+    const body = await readJson(req);
+    if (
+      body.protocolVersion !== 3 ||
+      body.workspaceId !== slot.workspaceId ||
+      body.mountRoot !== slot.mountRoot ||
+      body.provisionRequestId !== slot.provisionRequestId ||
+      body.tenantId !== slot.tenantId ||
+      body.storageId !== slot.storageId
+    ) {
+      send(res, 409, { code: 'managed_runtime_identity_conflict' });
+      return;
+    }
+    send(res, 200, {
+      protocolVersion: 3,
+      managedContext: 'managed-context/1',
+      runtimeInstanceId: slot.runtimeInstanceId,
+      runtimeIncarnation: slot.runtimeIncarnation,
+      leaseId: slot.leaseId,
+      epoch: slot.epoch,
+      provisionRequestId: slot.provisionRequestId,
+      tenantId: slot.tenantId,
+      workspaceId: slot.workspaceId,
+      workspaceGeneration: slot.workspaceGeneration,
+      storageId: slot.storageId,
+      mountRoot: slot.mountRoot,
+      capabilityDigest: slot.capabilityDigest,
+      isolationClass: slot.isolationClass,
+    });
+    return;
+  }
+  send(res, 404, { code: 'not_found' });
+});
+
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const { port } = server.address();
+const ready = {
+  type: 'pool-ready',
+  version: 1,
+  physicalWorkerId: boot.physicalWorkerId,
+  physicalWorkerIncarnation: boot.physicalWorkerIncarnation,
+  url: `http://127.0.0.1:${port}`,
+};
+
+let closing = false;
+const close = () => {
+  if (closing) return;
+  closing = true;
+  server.close(() => process.exit(0));
+};
+process.once('SIGINT', close);
+process.once('SIGTERM', close);
+process.stdout.once('error', () => {
+  process.exitCode = 1;
+  close();
+});
+process.stdout.write(`${JSON.stringify(ready)}\n`);

@@ -65,6 +65,9 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
                         broker.isTrustedLocalRebootRecovery())
                 : new LocalProcessRuntimeProvisioner(command, stateDirectory, http(transport));
         try {
+            if (broker.isPhysicalWorkerPoolEnabled()) {
+                provider.withPhysicalWorkerPool(true);
+            }
             if (settings.getManagedExtensions().isEnabled()) {
                 provider.withManagedExtensionCacheDirectory(settings.getManagedExtensions().getCacheDirectory(),
                         settings.getManagedExtensions().getCgroupRoot());

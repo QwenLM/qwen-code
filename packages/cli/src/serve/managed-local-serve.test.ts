@@ -276,4 +276,80 @@ describe('Managed local startup supervision', () => {
       }
     },
   );
+
+  it('bounds tenantId to 36 safe characters for 36-character UUID installationIds', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'managed-uuid-'));
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const children: ChildProcess[] = [];
+    const uuidInstallationId = '12345678-9abc-def0-1234-56789abcdef0';
+    const state = {
+      installationId: uuidInstallationId,
+      publicToken: 'public',
+      harnessToken: 'harness',
+      signingKey: 'signing',
+      capabilityDigest: `sha256:${'a'.repeat(64)}`,
+      javaPort: 5011,
+      harnessPort: 5012,
+    };
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    await mkdir(path.join(directory, 'logs'));
+    mocks.openState.mockResolvedValue({ state, directory, release });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 223_456 + children.length,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: vi.fn(() => {
+          Object.assign(child, { signalCode: 'SIGTERM' });
+          child.emit('exit', null, 'SIGTERM');
+          return true;
+        }),
+      }) as unknown as ChildProcess;
+      children.push(child);
+      return child;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              hostedHarness: {
+                capabilityDigest: state.capabilityDigest,
+                lifecycleV2Profiles: [
+                  'hosted-workspace-files/1',
+                  'hosted-workspace-shell/1',
+                ],
+              },
+            }),
+          ),
+        )
+        .mockResolvedValueOnce(new Response('ready'))
+        .mockResolvedValueOnce(new Response('{}')),
+    );
+    mocks.startWeb.mockImplementation(async () => {
+      process.emit('SIGTERM');
+      return {
+        url: 'http://127.0.0.1:9000',
+        server: new EventEmitter(),
+        close,
+      };
+    });
+    try {
+      await expect(runManagedLocalServe({ port: 0 })).rejects.toThrow(
+        /server exited|startup interrupted/u,
+      );
+      const webCall = mocks.startWeb.mock.calls.at(-1)!;
+      const tenantId = webCall[1].managedLocalWeb.tenantId as string;
+      expect(tenantId).toBe('local-123456789abcdef0123456789abcde');
+      expect(tenantId.length).toBeLessThanOrEqual(36);
+      expect(tenantId).toMatch(/^[A-Za-z0-9._-]+$/u);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

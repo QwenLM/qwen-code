@@ -198,11 +198,7 @@ export class ManagedRuntimeTerminals {
     return live;
   }
 
-  private handleUpgrade(
-    req: IncomingMessage,
-    socket: Duplex,
-    head: Buffer,
-  ): void {
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     // A malformed target (e.g. "//[") makes the WHATWG parser throw; refuse it
     // instead of letting the error escape the bare 'upgrade' listener and kill
     // the whole worker before authentication.

@@ -1,0 +1,494 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  MANAGED_RUNTIME_POOL_ATTEST_PATH,
+  MANAGED_RUNTIME_POOL_REGISTER_PATH,
+  MANAGED_RUNTIME_POOL_UNREGISTER_PATH,
+  parseManagedRuntimePoolBoot,
+  startManagedRuntimePoolWorker,
+  type ManagedRuntimePoolBoot,
+  type ManagedRuntimePoolWorkerHandle,
+} from './managed-runtime-pool-worker.js';
+import {
+  MANAGED_CONTEXT_PROTOCOL,
+  type ManagedContextBoot,
+} from './managed-context-envelope.js';
+import { computeManagedContextDigest } from './managed-workspace-binding.js';
+import {
+  WORKSPACE_ACTIVATION_ROUTE,
+  WORKSPACE_CAPABILITY_DIGEST,
+  WORKSPACE_CONTEXT_CONFIG_REF,
+  WORKSPACE_EXECUTION_PROFILE,
+} from './managed-workspace-activation.js';
+
+const POOL_BOOT: ManagedRuntimePoolBoot = {
+  type: 'pool-boot',
+  version: 1,
+  token: 'pool-control-token-secret',
+  physicalWorkerId: 'phys-worker-1',
+  physicalWorkerIncarnation: 'phys-inc-1',
+};
+
+const openPools = new Set<ManagedRuntimePoolWorkerHandle>();
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all([...openPools].map((pool) => pool.close()));
+  openPools.clear();
+  await Promise.all(
+    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
+  );
+});
+
+async function makeWorkspaceDir(
+  label: string,
+  content: string,
+): Promise<string> {
+  const dir = await realpath(
+    await mkdtemp(path.join(tmpdir(), `qwen-pool-ws-${label}-`)),
+  );
+  tempDirs.push(dir);
+  await writeFile(path.join(dir, 'marker.txt'), content, 'utf8');
+  return dir;
+}
+
+function makeSlotBoot(suffix: string, mountRoot: string): ManagedContextBoot {
+  return {
+    type: 'boot',
+    version: 2,
+    managedContext: MANAGED_CONTEXT_PROTOCOL,
+    token: `slot-token-${suffix}`,
+    runtimeInstanceId: `rt-${suffix}`,
+    runtimeIncarnation: `inc-${suffix}`,
+    leaseId: `lease-${suffix}`,
+    epoch: 1,
+    provisionRequestId: `req-${suffix}`,
+    tenantId: 'tenant-1',
+    workspaceId: `ws-${suffix}`,
+    workspaceGeneration: '1',
+    storageId: `storage://local/ws-${suffix}`,
+    mountRoot,
+    capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+    isolationClass: 'workspace',
+  };
+}
+
+function postJson(
+  url: string,
+  route: string,
+  token: string,
+  body: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<Response> {
+  return fetch(`${url}${route}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'cache-control': 'no-store',
+      'content-type': 'application/json',
+      ...extraHeaders,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+function postSlotJson(
+  url: string,
+  route: string,
+  boot: ManagedContextBoot,
+  body: unknown,
+): Promise<Response> {
+  return postJson(url, route, boot.token, body, {
+    'X-Qwen-Managed-Lease-Id': boot.leaseId,
+    'X-Qwen-Managed-Lease-Epoch': String(boot.epoch),
+  });
+}
+
+function argsDigest(input: Record<string, unknown>): string {
+  return `sha256:${createHash('sha256').update(JSON.stringify(input)).digest('hex')}`;
+}
+
+describe('managed-runtime-pool-worker', () => {
+  it('validates pool boot shape strictly', () => {
+    expect(parseManagedRuntimePoolBoot(POOL_BOOT)).toEqual(POOL_BOOT);
+    expect(() =>
+      parseManagedRuntimePoolBoot({ ...POOL_BOOT, extra: true }),
+    ).toThrow();
+    expect(() =>
+      parseManagedRuntimePoolBoot({ ...POOL_BOOT, token: 'bad token' }),
+    ).toThrow();
+  });
+
+  it('hosts two isolated workspaces in one worker process, enforces auth separation, and unregisters one without affecting the other', async () => {
+    const dirA = await makeWorkspaceDir('a', 'ALPHA_CONTENT');
+    const dirB = await makeWorkspaceDir('b', 'BETA_CONTENT');
+    const bootA = makeSlotBoot('a', dirA);
+    const bootB = makeSlotBoot('b', dirB);
+
+    const pool = await startManagedRuntimePoolWorker(POOL_BOOT);
+    openPools.add(pool);
+    const url = pool.ready.url;
+
+    const poolAttest = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_ATTEST_PATH,
+      POOL_BOOT.token,
+      {
+        protocolVersion: 1,
+        physicalWorkerId: POOL_BOOT.physicalWorkerId,
+        physicalWorkerIncarnation: POOL_BOOT.physicalWorkerIncarnation,
+      },
+    );
+    expect(poolAttest.status).toBe(200);
+    await expect(poolAttest.json()).resolves.toMatchObject({
+      physicalWorkerId: POOL_BOOT.physicalWorkerId,
+      contextCount: 0,
+    });
+
+    // Pool token cannot hit normal slot routes
+    expect(
+      (
+        await postJson(
+          url,
+          '/internal/managed-runtime/v3/attest',
+          POOL_BOOT.token,
+          {},
+        )
+      ).status,
+    ).toBe(401);
+
+    // Register Workspace A and Workspace B on the same pool worker
+    const regA = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: bootA },
+    );
+    expect(regA.status).toBe(200);
+    await expect(regA.json()).resolves.toMatchObject({
+      workspaceId: bootA.workspaceId,
+      mountRoot: dirA,
+      runtimeInstanceId: bootA.runtimeInstanceId,
+    });
+
+    // Idempotent replay succeeds
+    const regAReplay = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: bootA },
+    );
+    expect(regAReplay.status).toBe(200);
+
+    // Conflicting registration on same identity fails 409
+    const regAConflict = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: { ...bootA, workspaceId: 'ws-forged' } },
+    );
+    expect(regAConflict.status).toBe(409);
+
+    const regB = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_REGISTER_PATH,
+      POOL_BOOT.token,
+      { protocolVersion: 1, boot: bootB },
+    );
+    expect(regB.status).toBe(200);
+    await expect(regB.json()).resolves.toMatchObject({
+      workspaceId: bootB.workspaceId,
+      mountRoot: dirB,
+      runtimeInstanceId: bootB.runtimeInstanceId,
+    });
+
+    // Slot token cannot call pool control routes
+    expect(
+      (
+        await postJson(url, MANAGED_RUNTIME_POOL_REGISTER_PATH, bootA.token, {
+          protocolVersion: 1,
+          boot: bootB,
+        })
+      ).status,
+    ).toBe(401);
+
+    // Attest both slots independently through the same HTTP listener
+    for (const boot of [bootA, bootB]) {
+      const attest = await postSlotJson(
+        url,
+        '/internal/managed-runtime/v3/attest',
+        boot,
+        {
+          protocolVersion: 3,
+          managedContext: MANAGED_CONTEXT_PROTOCOL,
+          provisionRequestId: boot.provisionRequestId,
+          tenantId: boot.tenantId,
+          workspaceId: boot.workspaceId,
+          workspaceGeneration: boot.workspaceGeneration,
+          storageId: boot.storageId,
+          mountRoot: boot.mountRoot,
+          capabilityDigest: boot.capabilityDigest,
+          isolationClass: boot.isolationClass,
+        },
+      );
+      expect(attest.status).toBe(200);
+      await expect(attest.json()).resolves.toMatchObject({
+        runtimeInstanceId: boot.runtimeInstanceId,
+        workspaceId: boot.workspaceId,
+        mountRoot: boot.mountRoot,
+      });
+    }
+
+    // Cross-workspace attestation fails (token A presenting workspace B)
+    const crossAttest = await postSlotJson(
+      url,
+      '/internal/managed-runtime/v3/attest',
+      bootA,
+      {
+        protocolVersion: 3,
+        managedContext: MANAGED_CONTEXT_PROTOCOL,
+        provisionRequestId: bootB.provisionRequestId,
+        tenantId: bootB.tenantId,
+        workspaceId: bootB.workspaceId,
+        workspaceGeneration: bootB.workspaceGeneration,
+        storageId: bootB.storageId,
+        mountRoot: bootB.mountRoot,
+        capabilityDigest: bootB.capabilityDigest,
+        isolationClass: bootB.isolationClass,
+      },
+    );
+    expect(crossAttest.status).toBe(409);
+
+    // Install context & activate sessions in Workspace A and Workspace B using the SAME sessionId
+    for (const boot of [bootA, bootB]) {
+      const binding = {
+        tenantId: boot.tenantId,
+        workspaceId: boot.workspaceId,
+        workspaceGeneration: boot.workspaceGeneration,
+        storageId: boot.storageId,
+        cwdRelative: '.',
+        contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
+        contextRevision: '1',
+      };
+      const contextDigest = computeManagedContextDigest(binding);
+      const install = await postSlotJson(
+        url,
+        '/internal/managed-runtime/v3/context',
+        boot,
+        {
+          protocolVersion: 3,
+          managedContext: MANAGED_CONTEXT_PROTOCOL,
+          operationId: `op-${boot.workspaceId}`,
+          sessionId: 'sess-shared-id',
+          binding,
+          contextDigest,
+        },
+      );
+      expect(install.status).toBe(200);
+
+      const activate = await postSlotJson(
+        url,
+        WORKSPACE_ACTIVATION_ROUTE.path,
+        boot,
+        {
+          protocolVersion: 1,
+          operation: 'activate',
+          sessionId: 'sess-shared-id',
+          contextDigest,
+          contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
+          profile: WORKSPACE_EXECUTION_PROFILE,
+        },
+      );
+      expect(activate.status).toBe(200);
+    }
+
+    // Execute read_file concurrently on BOTH workspaces using the SAME sessionId and callId
+    const readInput = { file_path: 'marker.txt' };
+    const [execA, execB] = await Promise.all([
+      postSlotJson(url, '/internal/managed-runtime/v2/execute', bootA, {
+        protocolVersion: 2,
+        reference: {
+          sessionId: 'sess-shared-id',
+          promptId: 'turn-1',
+          callId: 'call-1',
+          argsDigest: argsDigest(readInput),
+        },
+        toolName: 'read_file',
+        input: readInput,
+      }),
+      postSlotJson(url, '/internal/managed-runtime/v2/execute', bootB, {
+        protocolVersion: 2,
+        reference: {
+          sessionId: 'sess-shared-id',
+          promptId: 'turn-1',
+          callId: 'call-1',
+          argsDigest: argsDigest(readInput),
+        },
+        toolName: 'read_file',
+        input: readInput,
+      }),
+    ]);
+
+    expect(execA.status).toBe(200);
+    expect(execB.status).toBe(200);
+    const bodyA = (await execA.json()) as {
+      result: { executionStatus: string; responseParts: unknown[] };
+    };
+    const bodyB = (await execB.json()) as {
+      result: { executionStatus: string; responseParts: unknown[] };
+    };
+    const textA = JSON.stringify(bodyA.result.responseParts);
+    const textB = JSON.stringify(bodyB.result.responseParts);
+    expect(bodyA.result.executionStatus).toBe('success');
+    expect(bodyB.result.executionStatus).toBe('success');
+    expect(textA).toContain('ALPHA_CONTENT');
+    expect(textA).not.toContain('BETA_CONTENT');
+    expect(textB).toContain('BETA_CONTENT');
+    expect(textB).not.toContain('ALPHA_CONTENT');
+
+    // Workspace A cannot read Workspace B's file by absolute path
+    const escapeInput = { file_path: path.join(dirB, 'marker.txt') };
+    const escapeRes = await postSlotJson(
+      url,
+      '/internal/managed-runtime/v2/execute',
+      bootA,
+      {
+        protocolVersion: 2,
+        reference: {
+          sessionId: 'sess-shared-id',
+          promptId: 'turn-1',
+          callId: 'call-escape',
+          argsDigest: argsDigest(escapeInput),
+        },
+        toolName: 'read_file',
+        input: escapeInput,
+      },
+    );
+    expect(escapeRes.status).toBe(200);
+    const escapeBody = (await escapeRes.json()) as {
+      result: { executionStatus: string; responseParts: unknown[] };
+    };
+    expect(escapeBody.result.executionStatus).not.toBe('success');
+    expect(JSON.stringify(escapeBody.result.responseParts)).not.toContain(
+      'BETA_CONTENT',
+    );
+
+    // Concurrent shell commands run in their own workspace cwd
+    const shellInput = { command: 'cat marker.txt' };
+    const [shellA, shellB] = await Promise.all([
+      postSlotJson(url, '/internal/managed-runtime/v2/execute', bootA, {
+        protocolVersion: 2,
+        reference: {
+          sessionId: 'sess-shared-id',
+          promptId: 'turn-shell',
+          callId: 'call-shell-1',
+          argsDigest: argsDigest(shellInput),
+        },
+        toolName: 'run_shell_command',
+        input: shellInput,
+      }),
+      postSlotJson(url, '/internal/managed-runtime/v2/execute', bootB, {
+        protocolVersion: 2,
+        reference: {
+          sessionId: 'sess-shared-id',
+          promptId: 'turn-shell',
+          callId: 'call-shell-1',
+          argsDigest: argsDigest(shellInput),
+        },
+        toolName: 'run_shell_command',
+        input: shellInput,
+      }),
+    ]);
+    expect(shellA.status).toBe(200);
+    expect(shellB.status).toBe(200);
+    const shellBodyA = (await shellA.json()) as {
+      result: { executionStatus: string; responseParts: unknown[] };
+    };
+    const shellBodyB = (await shellB.json()) as {
+      result: { executionStatus: string; responseParts: unknown[] };
+    };
+    expect(shellBodyA.result.executionStatus).toBe('success');
+    expect(shellBodyB.result.executionStatus).toBe('success');
+    expect(JSON.stringify(shellBodyA.result.responseParts)).toContain(
+      'ALPHA_CONTENT',
+    );
+    expect(JSON.stringify(shellBodyB.result.responseParts)).toContain(
+      'BETA_CONTENT',
+    );
+
+    // Unregister Workspace A; A is immediately fenced (401), B stays live
+    const unregA = await postJson(
+      url,
+      MANAGED_RUNTIME_POOL_UNREGISTER_PATH,
+      POOL_BOOT.token,
+      {
+        protocolVersion: 1,
+        runtimeInstanceId: bootA.runtimeInstanceId,
+        runtimeIncarnation: bootA.runtimeIncarnation,
+        leaseId: bootA.leaseId,
+        epoch: bootA.epoch,
+      },
+    );
+    expect(unregA.status).toBe(200);
+    await expect(unregA.json()).resolves.toMatchObject({
+      stopped: true,
+      remainingContexts: 1,
+    });
+
+    // Slot A is fenced immediately
+    const afterUnregA = await postSlotJson(
+      url,
+      '/internal/managed-runtime/v3/attest',
+      bootA,
+      {
+        protocolVersion: 3,
+        managedContext: MANAGED_CONTEXT_PROTOCOL,
+        provisionRequestId: bootA.provisionRequestId,
+        tenantId: bootA.tenantId,
+        workspaceId: bootA.workspaceId,
+        workspaceGeneration: bootA.workspaceGeneration,
+        storageId: bootA.storageId,
+        mountRoot: bootA.mountRoot,
+        capabilityDigest: bootA.capabilityDigest,
+        isolationClass: bootA.isolationClass,
+      },
+    );
+    expect(afterUnregA.status).toBe(401);
+
+    // Slot B still executes cleanly on the same physical worker
+    const readInputB2 = { file_path: 'marker.txt' };
+    const execB2 = await postSlotJson(
+      url,
+      '/internal/managed-runtime/v2/execute',
+      bootB,
+      {
+        protocolVersion: 2,
+        reference: {
+          sessionId: 'sess-shared-id',
+          promptId: 'turn-2',
+          callId: 'call-2',
+          argsDigest: argsDigest(readInputB2),
+        },
+        toolName: 'read_file',
+        input: readInputB2,
+      },
+    );
+    expect(execB2.status).toBe(200);
+    const bodyB2 = (await execB2.json()) as {
+      result: { executionStatus: string; responseParts: unknown[] };
+    };
+    expect(bodyB2.result.executionStatus).toBe('success');
+    expect(JSON.stringify(bodyB2.result.responseParts)).toContain(
+      'BETA_CONTENT',
+    );
+  });
+});

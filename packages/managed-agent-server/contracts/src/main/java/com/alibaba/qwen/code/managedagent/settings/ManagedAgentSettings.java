@@ -236,6 +236,9 @@ public interface ManagedAgentSettings {
             public String root();
         }
         public boolean isDurableLocalProcess();
+        public default boolean isPhysicalWorkerPoolEnabled() {
+            return false;
+        }
         public boolean isTrustedLocalRebootRecovery();
         public boolean isOperatorRecoveryEnabled();
         public boolean isVerifiedWorkspaceRecoveryEnabled();

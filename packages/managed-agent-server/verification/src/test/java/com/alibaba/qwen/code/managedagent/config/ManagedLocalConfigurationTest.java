@@ -57,6 +57,7 @@ class ManagedLocalConfigurationTest {
                     assertThat(ManagedSchema.schemaVersion(context.getBean(DruidDataSource.class))).isEqualTo(1);
                     var managed = context.getBean(ManagedAgentProperties.class);
                     assertThat(managed.getRuntimeBroker().getWorkspaceId()).isEqualTo(workspaceId);
+                    assertThat(managed.getRuntimeBroker().isPhysicalWorkerPoolEnabled()).isTrue();
                     assertThat(managed.getSessionStore().getWorkspaceId()).isEqualTo(workspaceId);
                     assertThat(context.getEnvironment().getProperty("spring.h2.console.enabled")).isEqualTo("false");
                     assertThat(context.getEnvironment().getProperty("management.endpoint.health.probes.enabled"))

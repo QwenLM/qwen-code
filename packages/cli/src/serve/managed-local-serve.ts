@@ -327,7 +327,10 @@ export async function runManagedLocalServe(
       await response.body?.cancel();
       return ok;
     });
-    const tenantId = `local-${state.installationId}`;
+    const tenantId =
+      state.installationId.length <= 30
+        ? `local-${state.installationId}`
+        : `local-${state.installationId.replaceAll('-', '').slice(0, 30)}`;
     const actorId = 'local-user';
     const modelPresets: Array<{
       agentId: string;
