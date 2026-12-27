@@ -10,6 +10,7 @@ import { z } from 'zod';
 import {
   aggregateChecks,
   parseGhPrList,
+  resolveGhBinary,
   type GitHubCheckRollupEntry,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 
@@ -329,6 +330,7 @@ export async function fetchManagedGitHubGraphQL(
   const slug = `${owner}/${name}`.toLowerCase();
   const verified = request.operation === 'listVerified';
   let observed: z.infer<typeof envelope>['data']['repository'] | undefined;
+  const ghBinary = resolveGhBinary(env, cwd);
   const deadline = performance.now() + 10_000;
   async function query(selection: string) {
     const graphql = `query {repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}) {id nameWithOwner visibility ${selection}}}`;
@@ -338,7 +340,7 @@ export async function fetchManagedGitHubGraphQL(
     let stdout: string;
     try {
       ({ stdout } = await exec(
-        'gh',
+        ghBinary,
         [
           'api',
           'graphql',
