@@ -6,7 +6,7 @@
 
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { copyFile, lstat, mkdtemp, open, rm } from 'node:fs/promises';
+import { copyFile, lstat, mkdtemp, open, rm, utimes } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -144,7 +144,7 @@ function reader(root: string, deadline: number, indexFile?: string): Git {
 
 async function stat(path: string) {
   return lstat(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error;
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
     return undefined;
   });
 }
@@ -153,10 +153,14 @@ function scopeSegments(path: string): boolean {
   return (
     !path.startsWith('/') &&
     !path.includes('\0') &&
-    path.split('/').every((s) => {
+    path.split('/').every((s, i) => {
       const lower = s.toLowerCase();
       return (
-        !!s && s !== '.' && s !== '..' && lower !== '.git' && lower !== reserved
+        !!s &&
+        s !== '.' &&
+        s !== '..' &&
+        lower !== '.git' &&
+        (i !== 0 || lower !== reserved)
       );
     })
   );
@@ -179,18 +183,54 @@ function validQueryPath(path: string): boolean {
 }
 
 async function checkFile(root: string, path: string) {
-  const segments = path.split('/');
   if (!validQueryPath(path)) throw new ReadError('invalid_request');
   let current = root;
-  for (const [i, segment] of segments.entries()) {
+  for (const segment of path.split('/')) {
     current = join(current, segment);
     const info = await stat(current);
     if (!info) break;
-    if (i === segments.length - 1 ? !info.isFile() : !info.isDirectory())
-      throw new ReadError('invalid_request');
+    if (info.isSymbolicLink()) throw new ReadError('invalid_request');
   }
 }
 
+async function hasSplitIndex(indexPath: string): Promise<boolean> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(indexPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const buf = await handle.readFile();
+    if (buf.length < 12 || buf.toString('latin1', 0, 4) !== 'DIRC')
+      return false;
+    const version = buf.readUInt32BE(4);
+    if (version < 2 || version > 4) return true;
+    const count = buf.readUInt32BE(8);
+    let pos = 12;
+    for (let i = 0; i < count; i++) {
+      if (pos + 62 > buf.length) return true;
+      const flags = buf.readUInt16BE(pos + 60);
+      const fixed = flags & 0x4000 ? 64 : 62;
+      let p = pos + fixed;
+      if (version === 4) {
+        while (p < buf.length && buf[p]! & 0x80) p++;
+        p++;
+      }
+      const nul = p >= buf.length ? -1 : buf.indexOf(0, p);
+      if (nul < 0) return true;
+      pos = version === 4 ? nul + 1 : pos + Math.ceil((nul - pos + 1) / 8) * 8;
+    }
+    while (pos + 8 <= buf.length) {
+      const size = buf.readUInt32BE(pos + 4);
+      if (pos + 8 + size > buf.length) break;
+      if (buf.toString('latin1', pos, pos + 4) === 'link') return true;
+      pos += 8 + size;
+    }
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    return true;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
 function records(output: string) {
   if (!output) return [];
   if (!output.endsWith('\0')) throw new ReadError();
@@ -262,7 +302,7 @@ async function summary(
       const file = await untracked(root, path);
       const added = file?.added ?? 0;
       stats.linesAdded += added;
-      if (perFileStats.size < MAX_FILES)
+      if (perFileStats.size < MAX_FILES && !perFileStats.has(path))
         perFileStats.set(path, {
           added,
           removed: 0,
@@ -339,9 +379,16 @@ async function fileDiff(
   );
   if (Buffer.byteLength(patch) > MAX_DIFF_SIZE_BYTES) throw new ReadError();
   const truncated = new Set<string>();
-  result.hunks = parseGitDiff(patch, truncated).get(path) ?? [];
-  if (truncated.has(path)) result.truncated = true;
-  if (!patch && (await git(...others, '--', literal)) === `${path}\0`) {
+  const parsed = parseGitDiff(patch, truncated);
+  const firstKey = parsed.keys().next().value;
+  if (firstKey !== undefined) {
+    result.hunks = parsed.get(firstKey) ?? [];
+    if (truncated.has(firstKey)) result.truncated = true;
+  }
+  if (
+    !result.hunks.length &&
+    (await git(...others, '--', literal)) === `${path}\0`
+  ) {
     const file = await untracked(root, path, true);
     if (file?.bytes?.length) {
       const lines = file.bytes.toString().split('\n', MAX_LINES_PER_FILE + 1);
@@ -443,14 +490,15 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
         throw new ReadError();
     }
     const dir = (await scanGit('rev-parse', '--absolute-git-dir')).trimEnd();
-    // git diff can rewrite stat-dirty index entries even with optional locks off.
+    // Git updates real sharedindex mtimes on read even via a temp index copy.
+    if (await hasSplitIndex(join(dir, 'index'))) throw new ReadError();
     indexTemp = await mkdtemp(join(tmpdir(), 'qwen-git-read-'));
     const indexFile = join(indexTemp, 'index');
-    await copyFile(join(dir, 'index'), indexFile).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') throw error;
-      },
-    );
+    const sourceIndex = await stat(join(dir, 'index'));
+    if (sourceIndex) {
+      await copyFile(join(dir, 'index'), indexFile);
+      await utimes(indexFile, sourceIndex.atime, sourceIndex.mtime);
+    }
     const git = reader(root, deadline, indexFile);
     const [header, ...tokens] = records(
       await git(

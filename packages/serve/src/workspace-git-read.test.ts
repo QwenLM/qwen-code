@@ -10,6 +10,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -455,11 +456,12 @@ it('hides paths outside the shared path grammar from diff rows while preserving 
   git('mv', 'old\\name', 'newname');
   write('newname', text.replace('three', 'THREE'));
   write('back\\slash.txt', 'hello\nworld\n');
+  write('.qwen-managed-extra', 'internal\n');
   const diff = await read({ operation: 'diff' });
   expect(diff).toMatchObject({
     available: true,
-    filesCount: 3,
-    hiddenCount: 1,
+    filesCount: 4,
+    hiddenCount: 2,
   });
   if (!('files' in diff)) throw new Error('Expected files');
   expect(diff.files.map((f) => f.path).sort()).toEqual(['a', 'newname']);
@@ -652,6 +654,146 @@ it('hides nested managed-prefixed directories from diff rows consistently with d
   await expect(
     read({ operation: 'diffFile', path: 'sub/.qwen-managed-worktrees/nested' }),
   ).rejects.toMatchObject({ code: 'invalid_request' });
+});
+
+it('detects same-length edits made right after commit when read one second later', async () => {
+  write('a', 'one\n');
+  commit();
+  write('a', 'two\n');
+  await new Promise((resolve) => setTimeout(resolve, 1150));
+  const indexPath = join(root, '.git/index');
+  const beforeBytes = readFileSync(indexPath);
+  const beforeMtime = statSync(indexPath).mtimeMs;
+  expect(await read({ operation: 'status' })).toMatchObject({ unstaged: 1 });
+  expect(await read({ operation: 'diff' })).toMatchObject({
+    filesCount: 1,
+    files: [expect.objectContaining({ path: 'a', added: 1, removed: 1 })],
+  });
+  expect(await read({ operation: 'diffFile', path: 'a' })).toMatchObject({
+    available: true,
+    hunks: [{ lines: expect.arrayContaining(['-one', '+two']) }],
+  });
+  expect(statSync(indexPath).mtimeMs).toBe(beforeMtime);
+  expect(readFileSync(indexPath)).toEqual(beforeBytes);
+});
+
+it('leaves split-index shared files and index untouched across all four operations', async () => {
+  write('a', 'one\n');
+  commit();
+  git('update-index', '--split-index');
+  write('a', 'two\n');
+  const gitDir = execFileSync('git', ['rev-parse', '--absolute-git-dir'], {
+    cwd: root,
+    encoding: 'utf8',
+  }).trim();
+  const targets = readdirSync(gitDir)
+    .filter((name) => name === 'index' || name.startsWith('sharedindex.'))
+    .map((name) => join(gitDir, name));
+  expect(targets.length).toBeGreaterThan(1);
+  const snap = () =>
+    targets.map((p) => ({
+      p,
+      mtime: statSync(p).mtimeMs,
+      bytes: readFileSync(p),
+    }));
+  const before = snap();
+  for (const q of [
+    { operation: 'status' },
+    { operation: 'diff' },
+    { operation: 'diffFile', path: 'a' },
+    { operation: 'log' },
+  ] as const) {
+    await expect(read(q)).rejects.toMatchObject({
+      code: 'workspace_git_unavailable',
+    });
+  }
+  const after = snap();
+  for (let i = 0; i < before.length; i++) {
+    expect(after[i].mtime).toBe(before[i].mtime);
+    expect(after[i].bytes).toEqual(before[i].bytes);
+  }
+  git('update-index', '--no-split-index');
+  expect(await read({ operation: 'status' })).toMatchObject({ unstaged: 1 });
+});
+
+it.each([
+  ['file-to-dir', false],
+  ['file-to-dir', true],
+  ['dir-to-file', false],
+  ['dir-to-file', true],
+] as const)(
+  'serves hunks for listed rows across D/F transitions (%s, staged=%s)',
+  async (kind, staged) => {
+    if (kind === 'file-to-dir') {
+      write('item', 'old line\n');
+      commit();
+      git('rm', '--cached', '-q', 'item');
+      rmSync(join(root, 'item'));
+      mkdirSync(join(root, 'item'));
+      write('item/new.txt', 'inside\n');
+    } else {
+      mkdirSync(join(root, 'item'));
+      write('item/old.txt', 'inside\n');
+      commit();
+      rmSync(join(root, 'item/old.txt'));
+      rmSync(join(root, 'item'), { recursive: true });
+      write('item', 'new content\n');
+    }
+    if (staged) git('add', '-A');
+    const diff = await read({ operation: 'diff' });
+    if (!('files' in diff)) throw new Error('Expected files');
+    expect(diff.files.length).toBeGreaterThan(0);
+    for (const f of diff.files) {
+      const r = await readWorkspaceGit(root, {
+        operation: 'diffFile',
+        path: f.path,
+      });
+      if (r.operation !== 'diffFile') throw new Error('unexpected operation');
+      const daemon = await fetchGitDiffHunksForFile(root, f.path);
+      expect(r.data.hunks).toEqual(daemon?.hunks ?? []);
+    }
+  },
+);
+
+it('keeps the tracked deletion row when the same path is recreated untracked', async () => {
+  write('a', 'old\n');
+  commit();
+  git('rm', '--cached', '-q', 'a');
+  write('a', 'one\ntwo\n');
+  const diff = await read({ operation: 'diff' });
+  expect(diff).toMatchObject({
+    files: [
+      {
+        path: 'a',
+        added: 0,
+        removed: 1,
+        isDeleted: true,
+        isUntracked: false,
+      },
+    ],
+  });
+  if (!('files' in diff)) throw new Error('Expected files');
+  expect(diff.files.length + diff.hiddenCount).toBe(diff.filesCount);
+  expect(await read({ operation: 'diffFile', path: 'a' })).toMatchObject({
+    available: true,
+    hunks: [{ lines: ['-old'] }],
+  });
+});
+
+it('serves diffFile for a rename out of a nested reserved-named directory', async () => {
+  const text = 'one\ntwo\nthree\nfour\nfive\nsix\n';
+  mkdirSync(join(root, 'sub/.qwen-managed-worktrees'), { recursive: true });
+  write('sub/.qwen-managed-worktrees/nested', text);
+  commit();
+  git('mv', 'sub/.qwen-managed-worktrees/nested', 'newname');
+  write('newname', text.replace('three', 'THREE'));
+  expect(await read({ operation: 'diff' })).toMatchObject({
+    files: [expect.objectContaining({ path: 'newname' })],
+  });
+  expect(await read({ operation: 'diffFile', path: 'newname' })).toMatchObject({
+    available: true,
+    hunks: [{ lines: expect.arrayContaining(['-three', '+THREE']) }],
+  });
 });
 
 it('never converts a broken index into clean status or echoes diagnostics', async () => {
