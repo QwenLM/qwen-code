@@ -267,7 +267,24 @@ public final class StoreModels {
             Long expectedContextRevision, Long resultContextRevision,
             String failureCode, int budgetExemptAttempt,
             int lifecycleProtocolVersion, byte[] actorKey, String taskId,
-            TraceContext traceContext) {
+            TraceContext traceContext, long createdAt) {
+        public OperationRecord(String tenantId, String sessionId,
+                String operationId, OperationKind kind, String requestDigest,
+                String state, String admissionStage, String deliveryState,
+                String sessionStatusBefore, String receiptId, String leaseOwner,
+                long claimGeneration, int attemptCount, String targetCwdRelative,
+                Long expectedContextRevision, Long resultContextRevision,
+                String failureCode, int budgetExemptAttempt,
+                int lifecycleProtocolVersion, byte[] actorKey, String taskId,
+                TraceContext traceContext) {
+            this(tenantId, sessionId, operationId, kind, requestDigest, state,
+                    admissionStage, deliveryState, sessionStatusBefore,
+                    receiptId, leaseOwner, claimGeneration, attemptCount,
+                    targetCwdRelative, expectedContextRevision,
+                    resultContextRevision, failureCode, budgetExemptAttempt,
+                    lifecycleProtocolVersion, actorKey, taskId, traceContext, 0L);
+        }
+
         public OperationRecord(String tenantId, String sessionId,
                 String operationId, OperationKind kind, String requestDigest,
                 String state, String admissionStage, String deliveryState,
@@ -281,7 +298,7 @@ public final class StoreModels {
                     receiptId, leaseOwner, claimGeneration, attemptCount,
                     targetCwdRelative, expectedContextRevision,
                     resultContextRevision, failureCode, budgetExemptAttempt,
-                    lifecycleProtocolVersion, actorKey, taskId, null);
+                    lifecycleProtocolVersion, actorKey, taskId, null, 0L);
         }
         public OperationRecord(String tenantId, String sessionId, String operationId, OperationKind kind,
                 String requestDigest, String state, String admissionStage, String deliveryState,

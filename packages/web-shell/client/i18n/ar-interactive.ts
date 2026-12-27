@@ -2232,6 +2232,45 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localFiles.disconnect': 'فصل',
   'localFiles.openInNewTab': 'فتح في علامة تبويب جديدة',
   'localFiles.directory': 'الدليل',
+  'localFiles.browser.title': 'تصفح الملفات المحلية',
+  'localFiles.browser.description': 'تصفح الملفات في الدليل المحلي المرتبط.',
+  'localFiles.browser.search': 'البحث عن الملفات',
+  'localFiles.browser.close': 'إغلاق متصفح الملفات',
+  'localFiles.browser.copyPath': 'نسخ المسار',
+  'localFiles.browser.pathCopied': 'تم نسخ المسار',
+  'localFiles.browser.pathCopyFailed': 'تعذر نسخ المسار',
+  'localFiles.browser.reference': 'إدراج مرجع',
+  'localFiles.staleReference':
+    'لم يعد مرجع الملف المحلي صالحًا. أزل المرجع واختر الملف مرة أخرى.',
+  'localFiles.browser.selectFile': 'اختر ملفًا لمعاينة محتواه.',
+  'localFiles.browser.loading': 'جارٍ التحميل…',
+  'localFiles.browser.empty': 'لم يتم العثور على ملفات.',
+  'localFiles.browser.noMatches': 'لا توجد ملفات مطابقة.',
+  'localFiles.browser.retry': 'إعادة المحاولة',
+  'localFiles.browser.emptyDirectory': 'الدليل فارغ',
+  'localFiles.browser.truncated':
+    'بعض العناصر مخفية لأن محتويات هذا الدليل مقتطعة.',
+  'localFiles.browser.previewLoading': 'جارٍ تحميل الملف…',
+  'localFiles.browser.previewTruncated':
+    'تم اقتطاع المعاينة؛ يحتوي الملف على مزيد من المحتوى.',
+  'localFiles.browser.emptyFile': '(ملف فارغ)',
+  'localFiles.browser.lines': (v) =>
+    arPlural(
+      v?.['count'],
+      '0 أسطر',
+      'سطر واحد',
+      'سطران',
+      `${v?.['count']} أسطر`,
+      `${v?.['count']} سطرًا`,
+      `${v?.['count']} سطر`,
+    ),
+  'localFiles.browser.expand': 'توسيع',
+  'localFiles.browser.collapse': 'طي',
+  'localFiles.examples': 'إدراج مطالبة',
+  'localFiles.analyze': 'اشرح بنية الدليل المحلي المرتبط بهذه الجلسة.',
+  'localFiles.search': 'ابحث في الدليل المحلي المرتبط بهذه الجلسة عن: ',
+  'localFiles.readme':
+    'اكتب مسودة ملف README للدليل المحلي المرتبط بهذه الجلسة.',
   'localFiles.tools': (v) =>
     arPlural(
       v?.['count'],
@@ -5339,6 +5378,54 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channelEvents.filterChannel': 'القناة',
   'channelEvents.allChannels': 'جميع القنوات',
   'channelEvents.filterType': 'النوع',
+  'channelEvents.filterResult': 'النتيجة',
+  'channelEvents.result.all': 'كل النتائج',
+  'channelEvents.result.failed': 'فشل',
+  'channelEvents.result.filtered': 'تمت التصفية',
+  'channelEvents.result.pending': 'قيد الانتظار',
+  'channelEvents.result.success': 'نجاح',
+  'channelEvents.window': (v) =>
+    `تسري تصفية النتائج على الأحداث المحمّلة فقط (حتى ${v?.['limit'] ?? 0} حدث).`,
+  'channelEvents.noMatch': 'لا توجد نتائج مطابقة في الأحداث المحمّلة.',
+  'channelEvents.truncatedEmpty': 'لا توجد أحداث في النافذة المحمّلة.',
+  'channelEvents.hint.sender':
+    'قارن معرّف المرسل بقائمة المرسلين المسموح لهم في القناة.',
+  'channelEvents.hint.groupSender':
+    'قارن معرّف المرسل بقائمة أعضاء المجموعة أو المستودع المسموح لهم.',
+  'channelEvents.hint.senderPolicy':
+    'تحقق من سياسة المرسلين وقائمة السماح في القناة.',
+  'channelEvents.hint.group': 'تحقق من وجود المجموعة في قائمة السماح للقناة.',
+  'channelEvents.hint.policy':
+    'تحقق من سياسات المجموعات والرسائل المباشرة للقناة.',
+  'channelEvents.hint.bindings':
+    'تحقق من ارتباطات PR والوصول إلى الجلسات وبيانات اعتماد العامل في الـ daemon.',
+  'channelEvents.hint.pairing': 'راجع طلب الاقتران في إعدادات القناة.',
+  'channelEvents.hint.pairingPolicy':
+    'تحقق من سياسة اقتران المجموعات في القناة؛ وافق على المجموعة في إعدادات القناة أو اذكر الروبوت لبدء الاقتران.',
+  'channelEvents.hint.preflight':
+    'تحقق من قائمة المرسلين المسموح لهم وسياسة المجموعات ومسارات الرسائل في القناة.',
+  'channelEvents.hint.mention': 'اذكر الروبوت باستخدام @ للحصول على رد.',
+  'channelEvents.hint.boundWatch':
+    'تأكد من أن جلسة review/verify المرتبطة تحتفظ بمراقبة نشطة لهذا الـ PR.',
+  'channelEvents.hint.boundTargets':
+    'تحقق من الجلسات المرتبطة بـ PR وأدوارها وقوالب الإجراءات والمراقبات النشطة واستثناءات المؤلفين.',
+  'channelEvents.hint.commentWatch':
+    'إذا كان أحد الجلسات المرتبطة هو من نشر هذا التعليق، فهذا التخطي متوقع؛ وإلا فتحقق من الجلسات المرتبطة بـ PR وإعدادات مراقبة تعليقات PR.',
+  'channelEvents.hint.route': 'تحقق من مسارات الرسائل المهيأة للقناة.',
+  'channelEvents.hint.github':
+    'تحقق من حدود GitHub API وأذونات المستودع وملفات حالة القناة المحلية.',
+  'channelEvents.hint.localState':
+    'تحقق من مساحة القرص في الـ daemon وملفات حالة القناة المحلية.',
+  'channelEvents.hint.deadLetter':
+    'تحقق من الجلسة المرتبطة وأخطاء التسليم الأخيرة وسجل dead-letter في القناة.',
+  'channelEvents.hint.budget':
+    'انتظر تجدد حصة GitHub API ثم تحقق من الاستطلاع التالي.',
+  'channelEvents.hint.cursorAgedOut':
+    'قم بزيادة تكرار استطلاع هذا المستودع أو قلّل التراكم حتى تُعالج الأحداث قبل انتهاء صلاحية المؤشر.',
+  'channelEvents.hint.repoFailed':
+    'تحقق من صلاحية الوصول إلى المستودع وإعداده وتفاصيل الخطأ.',
+  'channelEvents.hint.ambiguous':
+    'تحقق من وجود رد في الوجهة قبل إعادة المحاولة.',
   'channelEvents.typeAll': 'الكل',
   'channelEvents.type.inbound': 'وارد',
   'channelEvents.type.outbound': 'صادر',
@@ -5351,6 +5438,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channelEvents.outcome.posting': 'جارٍ النشر',
   'channelEvents.outcome.failed': 'فشل',
   'channelEvents.outcome.failed_ambiguous': 'فشل (ربما نُشر)',
+  'channelEvents.outcome.repo_failed': 'فشل استطلاع المستودع',
+  'channelEvents.outcome.cursor_aged_out': 'انتهت صلاحية المؤشر',
   'channelEvents.outcome.ok': 'سليم',
   'channelEvents.outcome.degraded': 'متدهور',
   'channelEvents.outcome.recovered': 'مُستعاد',

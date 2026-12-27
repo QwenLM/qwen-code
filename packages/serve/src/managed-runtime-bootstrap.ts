@@ -926,6 +926,12 @@ export async function executeSshBootstrap(
     if (request['files'] !== undefined && request['github'] !== undefined) {
       refuse('Probe accepts files or github, not both.');
     }
+    if (
+      request['git'] !== undefined &&
+      (request['files'] !== undefined || request['github'] !== undefined)
+    ) {
+      refuse('Probe accepts only one of files, github or git.');
+    }
     if (request['files'] !== undefined) {
       const fileOperation = object(request['files'])['operation'];
       const uploading = isWorkspaceUploadOperation(fileOperation);
@@ -972,10 +978,11 @@ export async function executeSshBootstrap(
         throw error;
       }
     }
-    if (request['github'] !== undefined) {
-      const identity = request['identity']
-        ? identityDocument(request['identity'])
-        : undefined;
+    if (request['github'] !== undefined || request['git'] !== undefined) {
+      const identity =
+        request['identity'] === undefined
+          ? undefined
+          : identityDocument(request['identity']);
       const marker = identity
         ? markerDocument(request['marker'], identity)
         : undefined;
@@ -991,6 +998,22 @@ export async function executeSshBootstrap(
           device: text(expected.device),
           inode: text(expected.inode),
         };
+        if (request['git'] !== undefined) {
+          const { runManagedWorkspaceGit } = await import(
+            './managed-workspace-git.js'
+          );
+          const { readWorkspaceGit } = await import('./workspace-git-read.js');
+          const git = await runManagedWorkspaceGit(
+            root,
+            text(request['cwdRelative']),
+            request['git'],
+            fileIdentity,
+            sessionScope,
+            readWorkspaceGit,
+          );
+          if (identity) await verifySshStorage(identity, marker);
+          return { qwenVersion: await getServeHost().getVersion(), git };
+        }
         if (identity) {
           const operation = object(request['github'])['operation'];
           if (operation === 'preview' || operation === 'previewChecks') {
@@ -1204,6 +1227,7 @@ export async function runManagedRuntimeBootstrap(
           workspaceFiles: 1,
           workspaceFileUpload: 1,
           workspaceGitHub: 1,
+          workspaceGit: 1,
           workspaceGitHubCiPreview: 1,
           workspaceFileSave: 1,
           ...(typeof __QWEN_GITHUB_IDENTITY_WORKER__ !== 'undefined' &&

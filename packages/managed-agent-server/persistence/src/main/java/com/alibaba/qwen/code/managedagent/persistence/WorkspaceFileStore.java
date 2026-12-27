@@ -89,16 +89,14 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     }
 
     public record QueryResult(String scopeRevision, String directory, List<Entry> entries, boolean truncated,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Integer maxUploadBytes,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String nextCursor,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer maxUploadBytes, @JsonInclude(JsonInclude.Include.NON_NULL) String nextCursor,
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer maxEditBytes) {
         public QueryResult(String scopeRevision, String directory, List<Entry> entries, boolean truncated, Integer maxUploadBytes) {
             this(scopeRevision, directory, entries, truncated, maxUploadBytes, null, null);
         }
     }
 
-    public record FileResult(String scopeRevision, String path, String name, String mimeType,
-            String text, int byteLength, String sha256) {
+    public record FileResult(String scopeRevision, String path, String name, String mimeType, String text, int byteLength, String sha256) {
     }
 
     public record Locator(String sessionId, String workspaceId, String cwdRelative) {
@@ -116,23 +114,19 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         }
     }
 
-    public QueryResult query(String tenant, String actor, String workspace, String cwd,
-            String directory, String query, String revision) {
+    public QueryResult query(String tenant, String actor, String workspace, String cwd, String directory, String query, String revision) {
         return query(tenant, actor, new Locator(null, workspace, cwd), directory, query, revision);
     }
 
-    public QueryResult query(String tenant, String actor, Locator locator,
-            String directory, String query, String revision) {
+    public QueryResult query(String tenant, String actor, Locator locator, String directory, String query, String revision) {
         return query(tenant, actor, locator, directory, query, revision, null);
     }
 
-    public QueryResult query(String tenant, String actor, Locator locator,
-            String directory, String query, String revision, String cursor) {
+    public QueryResult query(String tenant, String actor, Locator locator, String directory, String query, String revision, String cursor) {
         if (cursor != null && (revision == null || !query.isEmpty() || !validCursor(cursor))) {
             throw new ManagedAgentException(400, "invalid_request", "Invalid Workspace file cursor.");
         }
-        Map<String, Object> request = new LinkedHashMap<>(Map.of("protocolVersion", 1, "operation", "query",
-                "directory", directory, "query", query));
+        Map<String, Object> request = new LinkedHashMap<>(Map.of("protocolVersion", 1, "operation", "query", "directory", directory, "query", query));
         if (cursor != null) {
             request.put("cursor", cursor);
         }
@@ -183,8 +177,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     }
 
     public FileResult read(String tenant, String actor, Locator locator, String path, String revision) {
-        var result = exchange(tenant, actor, locator, revision,
-                Map.of("protocolVersion", 1, "operation", "read", "path", path));
+        var result = exchange(tenant, actor, locator, revision, Map.of("protocolVersion", 1, "operation", "read", "path", path));
         var file = result.files();
         try {
             String text = (String) file.get("text");
@@ -193,8 +186,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
                     || !path.equals(file.get("path")) || !DigestUtils.sha256Hex(bytes).equals(file.get("sha256"))) {
                 throw unavailable();
             }
-            return new FileResult(result.revision(), path, (String) file.get("name"), "text/plain",
-                    text, bytes.length, DigestUtils.sha256Hex(bytes));
+            return new FileResult(result.revision(), path, (String) file.get("name"), "text/plain", text, bytes.length, DigestUtils.sha256Hex(bytes));
         } catch (ClassCastException | NullPointerException error) {
             throw unavailable();
         }
@@ -204,8 +196,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         if (!validPath(path) || revision == null || revision.isBlank()) {
             throw new ManagedAgentException(400, "invalid_request", "Invalid Workspace editor request.");
         }
-        Map<String, Object> request = new LinkedHashMap<>(Map.of("protocolVersion", 1, "operation", "read-editor",
-                "path", path, "offset", 0));
+        Map<String, Object> request = new LinkedHashMap<>(Map.of("protocolVersion", 1, "operation", "read-editor", "path", path, "offset", 0));
         var frame = exchange(tenant, actor, locator, revision, request).files();
         Long length = BrokerValues.exactLong(frame.get("byteLength"));
         if (length == null || length < 0 || length > MAX_EDIT_BYTES
@@ -267,8 +258,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         WorkspaceStorageKindGuard.requireFreshTransaction();
         var rows = jdbc.queryForList("SELECT w.workspace_generation, w.storage_id, s.storage_kind FROM ma_workspace w"
                 + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
-                + " WHERE w.tenant_id = ? AND w.workspace_id = ? AND w.workspace_kind = 'ROOT' AND w.state = 'ACTIVE'",
-                tenant, workspaceId);
+                + " WHERE w.tenant_id = ? AND w.workspace_id = ? AND w.workspace_kind = 'ROOT' AND w.state = 'ACTIVE'", tenant, workspaceId);
         if (rows.size() != 1) {
             throw unavailable();
         }
@@ -276,8 +266,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         if (!"LOCAL".equals(kind) && !"SSH_LOCAL".equals(kind)) {
             return null;
         }
-        var binding = new ContextBinding(tenant, workspaceId,
-                ((Number) rows.getFirst().get("workspace_generation")).longValue(),
+        var binding = new ContextBinding(tenant, workspaceId, ((Number) rows.getFirst().get("workspace_generation")).longValue(),
                 (String) rows.getFirst().get("storage_id"), ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
         if (!reads.tryAcquire()) {
             throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
@@ -356,9 +345,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     }
 
     @Override
-    public Map<String, Object> execute(String tenantId, String actorId,
-            String sessionId, String workspaceId, String cwdRelative,
-            Map<String, Object> githubRequest) {
+    public Map<String, Object> execute(String tenantId, String actorId, String sessionId, String workspaceId, String cwdRelative, Map<String, Object> githubRequest) {
         return github(tenantId, actorId, new Locator(sessionId, workspaceId, cwdRelative), githubRequest);
     }
 
@@ -370,8 +357,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     }
 
     @Override
-    public PreviewResult preview(String tenant, String actor, WorkspaceSelection selection, PreviewScope expected,
-            Map<String, Object> request, Supplier<WorkspaceToken> credentials) {
+    public PreviewResult preview(String tenant, String actor, WorkspaceSelection selection, PreviewScope expected, Map<String, Object> request, Supplier<WorkspaceToken> credentials) {
         Locator locator = new Locator(null, selection.workspaceId(), selection.cwdRelative());
         Scope before = readScope(tenant, actor, locator, true);
         if (!"LOCAL".equals(before.kind())) {
@@ -415,8 +401,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             throw changed();
         }
         requirePreviewScope(tenant, actor, locator, before, root);
-        Map<String, Object> payload = mapper.convertValue(contents,
-                mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
+        Map<String, Object> payload = mapper.convertValue(contents, mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
         payload.remove("gitIdentity");
         return new PreviewResult(scope, payload);
     }
@@ -481,26 +466,118 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
                     throw changed();
                 }
             } else {
-                throw new ManagedAgentException(409, "workspace_github_unsupported",
-                        "This Workspace storage does not support GitHub PR access.");
+                throw new ManagedAgentException(409, "workspace_github_unsupported", "This Workspace storage does not support GitHub PR access.");
             }
             Scope after = readScope(tenant, actor, locator, allowWorkspaceReader);
             if (!before.revision().equals(after.revision())) {
                 throw changed();
             }
-            if (!(result.get("github") instanceof Map<?, ?> contents) || !Integer.valueOf(1).equals(
-                    mapper.convertValue(contents.get("protocolVersion"), Integer.class))) {
+            if (!(result.get("github") instanceof Map<?, ?> contents) || !Integer.valueOf(1).equals(mapper.convertValue(contents.get("protocolVersion"), Integer.class))) {
                 throw LocalWorkspaceFiles.unsupported();
             }
-            return mapper.convertValue(contents,
-                    mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
+            return mapper.convertValue(contents, mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
         } finally {
             githubReads.release();
         }
     }
 
-    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding,
-            Map<String, Object> sessionFileScope, Map<String, Object> github) {
+    public Map<String, Object> git(String tenant, String actor, Locator locator, Map<String, Object> query) {
+        var git = WorkspaceGitProtocol.request(query);
+        Scope before = gitScope(tenant, actor, locator);
+        if (!reads.tryAcquire()) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
+        }
+        try {
+            Map<String, Object> result;
+            if ("SSH_LOCAL".equals(before.kind())) {
+                verifySshGitWorktree(tenant, actor, locator, before);
+                result = ssh.git(before.binding(), before.sessionFileScope(), git);
+            } else if ("LOCAL".equals(before.kind())) {
+                var root = guard.fileRoot(before.binding());
+                var request = localProbe(root, before.binding(), before.sessionFileScope());
+                request.put("git", git);
+                result = localFiles.readGit(properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request);
+                if (!root.equals(fileRootAfter(before.binding()))) {
+                    throw changed();
+                }
+            } else {
+                throw WorkspaceGitProtocol.unsupported();
+            }
+            Scope after = gitScope(tenant, actor, locator);
+            if (!before.equals(after)) {
+                throw changed();
+            }
+            if ("SSH_LOCAL".equals(after.kind())) {
+                verifySshGitWorktree(tenant, actor, locator, after);
+            }
+            return WorkspaceGitProtocol.result(git, result);
+        } catch (RuntimeBrokerException failure) {
+            if (failure.getStatusCode() == 400 && "invalid_request".equals(failure.getCode())) {
+                throw WorkspaceGitProtocol.invalid();
+            }
+            throw "workspace_files_unsupported".equals(failure.getCode())
+                    ? WorkspaceGitProtocol.unsupported() : WorkspaceGitProtocol.unavailable();
+        } catch (IllegalArgumentException failure) {
+            throw WorkspaceGitProtocol.invalid();
+        } finally {
+            reads.release();
+        }
+    }
+
+    private Scope gitScope(String tenant, String actor, Locator locator) {
+        Scope scope;
+        try {
+            scope = readScope(tenant, actor, locator, true);
+        } catch (ManagedAgentException failure) {
+            throw gitScopeFailure(failure);
+        } catch (RuntimeBrokerException failure) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+        if (scope.sessionFileScope() == null && (scope.binding().getCwdRelative().equals(".qwen-managed-worktrees")
+                || scope.binding().getCwdRelative().startsWith(".qwen-managed-worktrees/"))) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+        return scope;
+    }
+
+    private void verifySshGitWorktree(String tenant, String actor, Locator locator, Scope scope) {
+        if (scope.sessionFileScope() == null) {
+            return;
+        }
+        // The transactional descriptor checks only the saved SSH identity.
+        var row = JdbcSessionWorktreeStore.find(jdbc, tenant, locator.sessionId());
+        if (row == null || !"READY".equals(row.state()) || !row.plan().isSsh()
+                || !row.workspaceId().equals(scope.binding().getWorkspaceId())
+                || !row.plan().storageId().equals(scope.binding().getStorageId())
+                || row.plan().workspaceGeneration() != scope.binding().getWorkspaceGeneration()
+                || !row.worktreeId().equals(scope.sessionFileScope().get("worktreeId"))
+                || !Long.valueOf(row.revision()).equals(scope.sessionFileScope().get("worktreeRevision"))) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+        try {
+            worktreeFiles.verify(row.plan(), row.identityJson());
+        } catch (ManagedAgentException failure) {
+            throw gitScopeFailure(failure);
+        }
+        if (!scope.equals(gitScope(tenant, actor, locator))) {
+            throw changed();
+        }
+    }
+
+    private static ManagedAgentException gitScopeFailure(ManagedAgentException failure) {
+        return failure.getCode().startsWith("worktree_") || "maintenance_stop_unverified".equals(failure.getCode())
+                ? WorkspaceGitProtocol.invalidScope() : failure;
+    }
+
+    private Map<String, String> fileRootAfter(ContextBinding binding) {
+        try {
+            return guard.fileRoot(binding);
+        } catch (RuntimeBrokerException failure) {
+            throw changed();
+        }
+    }
+
+    private Map<String, Object> localProbe(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("protocolVersion", 1);
         request.put("operation", "probe");
@@ -513,13 +590,16 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         if (sessionFileScope != null) {
             request.put("sessionFileScope", sessionFileScope);
         }
-        request.put("github", github);
-        return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(),
-                properties.getRuntimeBroker().getWorkerEntry(), request);
+        return request;
     }
 
-    private Map<String, Object> local(Map<String, String> root, ContextBinding binding,
-            Map<String, Object> sessionFileScope, Map<String, Object> files) {
+    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> github) {
+        var request = localProbe(root, binding, sessionFileScope);
+        request.put("github", github);
+        return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request);
+    }
+
+    private Map<String, Object> local(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> files) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("protocolVersion", 1);
         request.put("operation", "probe");
@@ -533,8 +613,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             request.put("sessionFileScope", sessionFileScope);
         }
         request.put("files", files);
-        return localFiles.readFiles(properties.getRuntimeBroker().getNodeExecutable(),
-                properties.getRuntimeBroker().getWorkerEntry(), request);
+        return localFiles.readFiles(properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request);
     }
 
     record Scope(ContextBinding binding, String kind, String revision, Map<String, Object> sessionFileScope, Long mountRevision) {
@@ -543,8 +622,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     private record Exchange(String revision, Map<String, Object> files) {
     }
 
-    private Exchange exchange(String tenant, String actor, Locator locator,
-            String expectedRevision, Map<String, Object> files) {
+    private Exchange exchange(String tenant, String actor, Locator locator, String expectedRevision, Map<String, Object> files) {
         Scope before = readScope(tenant, actor, locator);
         if (expectedRevision != null && !expectedRevision.equals(before.revision())) {
             throw changed();
@@ -576,8 +654,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
                     || !Long.valueOf(1).equals(BrokerValues.exactLong(contents.get("protocolVersion")))) {
                 throw LocalWorkspaceFiles.unsupported();
             }
-            return new Exchange(before.revision(), mapper.convertValue(contents,
-                    mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class)));
+            return new Exchange(before.revision(), mapper.convertValue(contents, mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class)));
         } finally {
             reads.release();
         }
@@ -588,8 +665,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     }
 
     Scope scope(String tenant, String actor, Locator locator) {
-        return Objects.requireNonNull(
-                transaction.execute(status -> resolveScope(tenant, actor, locator, true, false)));
+        return Objects.requireNonNull(transaction.execute(status -> resolveScope(tenant, actor, locator, true, false)));
     }
 
     Scope readScope(String tenant, String actor, Locator locator) {
@@ -598,12 +674,10 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
 
     Scope readScope(String tenant, String actor, Locator locator, boolean allowWorkspaceReader) {
         WorkspaceStorageKindGuard.requireFreshTransaction();
-        return Objects.requireNonNull(
-                readTransaction.execute(status -> resolveScope(tenant, actor, locator, false, allowWorkspaceReader)));
+        return Objects.requireNonNull(readTransaction.execute(status -> resolveScope(tenant, actor, locator, false, allowWorkspaceReader)));
     }
 
-    private Scope resolveScope(String tenant, String actor, Locator locator, boolean lock,
-            boolean allowWorkspaceReader) {
+    private Scope resolveScope(String tenant, String actor, Locator locator, boolean lock, boolean allowWorkspaceReader) {
         ContextBinding binding = locator.sessionId() == null
                 ? workspaceBinding(tenant, actor, locator, lock, allowWorkspaceReader)
                 : sessionBinding(tenant, actor, locator.sessionId(), lock);
@@ -611,8 +685,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             throw new ManagedAgentException(409, "workspace_files_disabled", "Workspace file access is disabled.");
         }
         var rows = jdbc.queryForList("SELECT storage_kind, registration_json, registration_revision, mount_revision, fence_operation_id FROM ma_storage"
-                + " WHERE tenant_id = ? AND storage_id = ?" + (lock ? " FOR UPDATE" : ""),
-                tenant, binding.getStorageId());
+                + " WHERE tenant_id = ? AND storage_id = ?" + (lock ? " FOR UPDATE" : ""), tenant, binding.getStorageId());
         if (rows.size() != 1 || rows.getFirst().get("fence_operation_id") != null) {
             throw unavailable();
         }
@@ -648,8 +721,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             }
         }
         var owner = jdbc.queryForList("SELECT mount_revision, mount_registration_id, mount_state, mount_operation_id FROM ma_storage_owner"
-                + " WHERE physical_id = (SELECT physical_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ?)",
-                tenant, binding.getStorageId());
+                + " WHERE physical_id = (SELECT physical_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ?)", tenant, binding.getStorageId());
         try {
             var identity = locator.sessionId() == null ? List.of(actor, binding.getContextDigest(), rows, owner)
                     : List.of(actor, binding.getContextDigest(), rows, owner, locator.sessionId(), worktreeRevision);
@@ -680,8 +752,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         }
     }
 
-    private ContextBinding workspaceBinding(String tenant, String actor, Locator locator, boolean lock,
-            boolean allowWorkspaceReader) {
+    private ContextBinding workspaceBinding(String tenant, String actor, Locator locator, boolean lock, boolean allowWorkspaceReader) {
         var selection = new WorkspaceSelection(locator.workspaceId(), locator.cwdRelative());
         if (lock) {
             return registry.resolveForCreation(tenant, actor, selection).binding();
@@ -692,12 +763,10 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     }
 
     private ContextBinding sessionBinding(String tenant, String actor, String sessionId, boolean lock) {
-        var bindings = jdbc.query(
-                "SELECT " + ManagedSchemaProjection.SESSION.columns()
+        var bindings = jdbc.query("SELECT " + ManagedSchemaProjection.SESSION.columns()
                         + " FROM ma_session WHERE tenant_id = ? AND session_id = ?"
                         + " AND status <> 'DELETED' AND (owner_only = 0 OR COALESCE(owner_actor_key, creator_actor_key) = ?)"
-                        + (lock ? " FOR UPDATE" : ""),
-                (result, row) -> ManagedAgentStore.readBinding(result), tenant, sessionId, actor);
+                        + (lock ? " FOR UPDATE" : ""), (result, row) -> ManagedAgentStore.readBinding(result), tenant, sessionId, actor);
         if (bindings.size() != 1 || bindings.getFirst() == null
                 || !registry.accessOf(tenant, actor, bindings.getFirst().getWorkspaceId()).canCreate()) {
             throw sessionNotFound();
