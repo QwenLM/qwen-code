@@ -496,11 +496,111 @@ describe('isAutoModeProtectedWritePath', () => {
       expect(
         isAutoModeProtectedWritePath(path.join(nestedStore, 'SKILL.md')),
       ).toBe(true);
+      // An intervening directory before the protected surface does not
+      // hide it: `.qwen/sub/skills/memories` is still inside `skills/`.
+      const deepStore = path.join(tmp, '.qwen', 'sub', 'skills', 'memories');
+      fs.mkdirSync(deepStore, { recursive: true });
+      fs.rmSync(path.join(tmp, '.qwen', 'memories'));
+      fs.symlinkSync(
+        deepStore,
+        path.join(tmp, '.qwen', 'memories'),
+        'junction',
+      );
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, '.qwen', 'memories', 'SKILL.md'),
+        ),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(path.join(deepStore, 'SKILL.md')),
+      ).toBe(true);
     } finally {
       Storage.setRuntimeBaseDir(null);
       if (prevRuntimeDir !== undefined) {
         process.env['QWEN_RUNTIME_DIR'] = prevRuntimeDir;
       }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('does not exempt a spelled store root inside a protected surface', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-runtime-'));
+    const prevRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+    delete process.env['QWEN_RUNTIME_DIR'];
+    Storage.setRuntimeBaseDir('.qwen/skills', tmp);
+    try {
+      // runtimeOutputDir `.qwen/skills` makes the spelled store root
+      // `.qwen/skills/memories`; that subtree stays protected.
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, '.qwen', 'skills', 'memories', 'SKILL.md'),
+        ),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, '.qwen', 'skills', 'evil', 'SKILL.md'),
+        ),
+      ).toBe(true);
+    } finally {
+      Storage.setRuntimeBaseDir(null);
+      if (prevRuntimeDir !== undefined) {
+        process.env['QWEN_RUNTIME_DIR'] = prevRuntimeDir;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('does not exempt a store whose base symlinks into a protected surface', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-home-'));
+    const skillsDir = path.join(tmp, '.qwen', 'skills');
+    fs.mkdirSync(path.join(skillsDir, 'memories'), { recursive: true });
+    const link = path.join(tmp, 'link');
+    fs.symlinkSync(skillsDir, link, 'junction');
+    vi.stubEnv('QWEN_HOME', link);
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(skillsDir, 'memories', 'user', 'role.md'),
+        ),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(link, 'memories', 'user', 'role.md'),
+        ),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('protects a dangling store link crossing a symlink then dotdot', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-home-'));
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      const memoriesDir = path.join(tmp, '.qwen', 'memories');
+      fs.mkdirSync(path.join(tmp, '.qwen', 'skills'), { recursive: true });
+      fs.mkdirSync(memoriesDir, { recursive: true });
+      fs.symlinkSync(
+        path.join(tmp, '.qwen', 'skills'),
+        path.join(memoriesDir, 'sub'),
+        'junction',
+      );
+      // Kernel order: x.md -> sub (-> .qwen/skills), then `..` lands in
+      // `.qwen`, so the write creates `.qwen/settings.json`.
+      fs.symlinkSync('sub/../settings.json', path.join(memoriesDir, 'x.md'));
+      expect(isAutoModeProtectedWritePath(path.join(memoriesDir, 'x.md'))).toBe(
+        true,
+      );
+      expect(
+        isAutoModeProtectedWritePath(path.join(memoriesDir, 'user', 'role.md')),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

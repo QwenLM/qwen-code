@@ -697,6 +697,19 @@ describe('realpathNearestExisting', () => {
   );
 
   itPosix(
+    'resolves dotdot after an intermediate symlink in a dangling target',
+    () => {
+      fs.mkdirSync(at('elsewhere', 'skills'), { recursive: true });
+      fs.mkdirSync(at('store'), { recursive: true });
+      link(path.join('store', 'sub'), at('elsewhere', 'skills'), 'dir');
+      // Kernel order: x.md -> sub (-> elsewhere/skills), then `..`
+      // lands in elsewhere/, not back in store/.
+      const l = link(path.join('store', 'x.md'), 'sub/../settings.json');
+      expect(realpathNearestExisting(l)).toBe(at('elsewhere', 'settings.json'));
+    },
+  );
+
+  itPosix(
     'gives up safely on a symlink cycle instead of looping forever',
     () => {
       const a = link('cycle-a', at('cycle-b'));

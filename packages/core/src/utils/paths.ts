@@ -492,13 +492,19 @@ function resolveLeafSymlink(inputPath: string): string {
     } else {
       // Resolve relative targets against the link's real parent so an
       // intermediate directory symlink can't mis-resolve the target.
+      // Concatenate without lexical normalization: `path.resolve` would
+      // collapse a `..` after an intermediate symlink in the target
+      // (`sub/../settings.json` with `sub` a symlink) before the kernel
+      // follows that symlink, landing on the wrong directory. The
+      // unnormalized spelling is resolved in kernel order by the lstat
+      // above and by realpathNearestExisting's ancestor walk.
       let parent: string;
       try {
         parent = fs.realpathSync(path.dirname(current));
       } catch {
         parent = path.dirname(current);
       }
-      current = path.resolve(parent, target);
+      current = parent + path.sep + target;
     }
   }
   return current; // chain too deep — caller still range-checks the result
@@ -554,13 +560,16 @@ async function resolveLeafSymlinkAsync(inputPath: string): Promise<string> {
     if (path.isAbsolute(target)) {
       current = target;
     } else {
+      // Concatenate without lexical normalization, mirroring the sync
+      // variant: a `..` after an intermediate symlink in the target
+      // must resolve in kernel order, not collapse lexically.
       let parent: string;
       try {
         parent = await fs.promises.realpath(path.dirname(current));
       } catch {
         parent = path.dirname(current);
       }
-      current = path.resolve(parent, target);
+      current = parent + path.sep + target;
     }
   }
   return current; // chain too deep — caller still range-checks the result

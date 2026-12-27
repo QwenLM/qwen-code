@@ -360,12 +360,14 @@ function getNormalizedUserAutoMemoryRoots(): string[] {
 }
 
 /**
- * A symlink-resolved store root is exempt only while it still looks like
- * the store: named `memories` and not nested inside a protected `.qwen`
- * surface. `memories -> .qwen` resolves to the config directory itself,
- * and `memories -> .qwen/skills/memories` would exempt that protected
- * subtree; `other/.qwen/memories` and `.qwen/runtime/memories` stay
- * exempt.
+ * A store root is exempt only while it still looks like the store: named
+ * `memories` and not nested inside a protected `.qwen` surface, however
+ * the root was spelled or resolved. `memories -> .qwen` resolves to the
+ * config directory itself, `memories -> .qwen/skills/memories` (or
+ * `.qwen/sub/skills/memories`, behind an intervening directory) would
+ * exempt that protected subtree, and a runtime base spelled
+ * `.qwen/skills` puts the store there directly; `other/.qwen/memories`
+ * and `.qwen/runtime/memories` stay exempt.
  */
 function isExemptResolvedStoreRoot(resolvedRoot: string): boolean {
   if (path.basename(resolvedRoot).toLowerCase() !== USER_AUTO_MEMORY_DIRNAME) {
@@ -374,8 +376,13 @@ function isExemptResolvedStoreRoot(resolvedRoot: string): boolean {
   const segments = normalizePathForAutoModePattern(resolvedRoot).split('/');
   for (let i = 0; i < segments.length - 1; i++) {
     if (segments[i] !== '.qwen') continue;
-    if (isProtectedQwenSurface(`${segments.slice(i + 1).join('/')}/`)) {
-      return false;
+    // Walk every suffix under the `.qwen` segment: an intervening
+    // directory (`sub/skills/memories`) must not hide the protected
+    // surface the root is nested in.
+    for (let j = i + 1; j < segments.length - 1; j++) {
+      if (isProtectedQwenSurface(`${segments.slice(j).join('/')}/`)) {
+        return false;
+      }
     }
   }
   return true;
@@ -397,6 +404,10 @@ function matchesUserAutoMemoryRoot(normalizedPath: string): boolean {
     return !relativePath.split('/').includes('.qwen');
   };
   for (const root of getNormalizedUserAutoMemoryRoots()) {
+    // A spelled root can itself sit inside a protected surface (runtime
+    // base `.qwen/skills`, or a base symlink resolving there); such a
+    // root exempts nothing.
+    if (!isExemptResolvedStoreRoot(root)) continue;
     const matched = underRoot(root);
     if (matched !== undefined) return matched;
   }
