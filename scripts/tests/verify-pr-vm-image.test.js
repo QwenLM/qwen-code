@@ -378,7 +378,6 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       expect(cliBadSize.status).toBe(2);
       expect(cliBadSize.stderr).toMatch(/positive integer/);
     },
-    15_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -764,7 +763,6 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         /smaller than baseImagePath filesystem.*shrinking is not supported/,
       );
     },
-    20_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -1251,7 +1249,6 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         }),
       ).toThrow(/bundled Python symlink escapes \/opt\/python/);
     },
-    20_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -1388,7 +1385,6 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       expect(swappedDuringCopy).toBe(true);
       expect(existsSync(swapOut)).toBe(false);
     },
-    15_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -1986,7 +1982,6 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       );
       expect(badCli.status).toBe(2);
     },
-    20_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -2360,7 +2355,6 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       });
       expect(builtJavaDefault.imageBytes).toBe(4096 * 1024 * 1024);
     },
-    45_000,
   );
 
   it('pins multi-target Dockerfile stage order, pinned JDK SHA-256, and sdk-java.yml Maven SHA-512', () => {
