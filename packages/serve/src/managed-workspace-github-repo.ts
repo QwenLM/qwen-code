@@ -460,24 +460,21 @@ export async function resolveVerifiedWorkspaceRepo(
   //    multi-remote checkouts with unfamiliar names.
   if (!selected) {
     const parsedByName = new Map<string, ParsedRemoteTarget>();
-    let unparsedCandidates = 0;
+    const unparsedNames = new Set<string>();
     for (const [name, entry] of remotes) {
-      if (!entry.url || entry.ghResolved?.toLowerCase() === 'other') continue;
-      const target = parseRemoteTargetFromUrl(entry.url);
+      const url = entry.url ?? entry.pushUrl;
+      if (!url || entry.ghResolved?.toLowerCase() === 'other') continue;
+      // Local-path remotes have no host and are ignored by gh's target resolution.
+      if (/^(?:file:|[A-Za-z]:[\\/]|\/|\.\.?\/)/i.test(url)) continue;
+      const target = parseRemoteTargetFromUrl(url);
       if (target) parsedByName.set(name, target);
-      else unparsedCandidates += 1;
+      else unparsedNames.add(name);
     }
     if (parsedByName.size === 0) {
       return { kind: 'unresolved' };
     }
     for (const preferred of ['upstream', 'github', 'origin']) {
-      const raw = remotes.get(preferred);
-      if (
-        raw &&
-        raw.url &&
-        raw.ghResolved?.toLowerCase() !== 'other' &&
-        !parsedByName.has(preferred)
-      ) {
+      if (unparsedNames.has(preferred)) {
         // An unparsed higher-priority remote must not fall back to a lower-priority repo.
         return { kind: 'unresolved' };
       }
@@ -487,7 +484,7 @@ export async function resolveVerifiedWorkspaceRepo(
         break;
       }
     }
-    if (!selected && unparsedCandidates > 0) {
+    if (!selected && unparsedNames.size > 0) {
       return { kind: 'unresolved' };
     }
     if (!selected) {

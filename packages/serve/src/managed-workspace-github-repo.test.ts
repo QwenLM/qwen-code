@@ -323,6 +323,34 @@ describe('managed workspace GitHub repository resolution guards', () => {
     });
   });
 
+  it('uses pushurl and ignores local-path origin like gh while failing closed on host mismatch', async () => {
+    const ws = path.join(tmp, 'ws');
+    await initRepo(ws, 'https://github.com/acme/widget.git');
+    git(ws, 'remote', 'rename', 'origin', 'mine');
+    git(
+      ws,
+      'config',
+      'remote.origin.pushurl',
+      'https://github.com/push-owner/push-repo.git',
+    );
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/push-owner/push-repo',
+    });
+    git(ws, 'config', '--unset-all', 'remote.origin.pushurl');
+    git(ws, 'config', 'remote.origin.url', '/srv/mirror/widget.git');
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'ok',
+      repo: 'github.com/acme/widget',
+    });
+
+    // A URL on a different host still fails closed rather than switching remotes.
+    git(ws, 'config', 'remote.origin.url', 'https://gitlab.com/group/up.git');
+    expect(await resolveRepo(findGitRootWithin(ws, ws))).toEqual({
+      kind: 'host_mismatch',
+    });
+  });
+
   it('honors worktree-scoped gh-resolved in a real linked worktree', async () => {
     const ws = path.join(tmp, 'ws');
     const mainDir = path.join(ws, 'main');
