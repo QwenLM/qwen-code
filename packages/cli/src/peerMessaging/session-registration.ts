@@ -11,6 +11,7 @@ import type {
   registerSession,
 } from '@qwen-code/qwen-code-core/services/session-registry.js';
 import { manualSessionDisplayName } from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
+import { normalizeSessionIdForLookup } from '../config/session-id.js';
 
 /**
  * Capture all paths together. Registration writes HOME and must not wait for
@@ -27,10 +28,16 @@ export function startSessionRegistration(
   const cwd = config.getTargetDir();
   const projectRoot = config.storage?.getProjectRoot?.();
   const projectDir = config.storage?.getProjectDir?.();
+  // ACP keys the registry by canonical UUID. The title file keeps the
+  // original spelling, which matters on case-sensitive filesystems.
+  const persistedId = config.getSessionId();
+  const sameSession =
+    normalizeSessionIdForLookup(persistedId) ===
+    normalizeSessionIdForLookup(fields.sessionId);
   config.trackSessionRegistration(
     register({ ...fields, cwd, ...(projectRoot ? { projectRoot } : {}) }),
-    projectDir
-      ? manualSessionDisplayName(join(projectDir, 'chats'), fields.sessionId)
+    projectDir && sameSession
+      ? manualSessionDisplayName(join(projectDir, 'chats'), persistedId)
       : undefined,
   );
 }

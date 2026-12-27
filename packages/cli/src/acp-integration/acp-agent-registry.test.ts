@@ -34,6 +34,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { loadCliConfig } from '../config/config.js';
+import { startSessionRegistration } from '../peerMessaging/session-registration.js';
 import { registerCreateSubSessionTool } from './session/Session.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 
@@ -77,34 +78,64 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       mockPeerMessagingStart.mockReset();
     });
 
-    it('tracks the hosted session title separately from its own slot', async () => {
-      const config = await setupSessionMocks('hosted-resume');
-      vi.mocked(manualSessionDisplayName).mockResolvedValueOnce(
-        'coder-agent-rs',
+    it.each([
+      ['hosted-resume', 'hosted-resume'],
+      [
+        '6BA7B810-9DAD-11D1-80B4-00C04FD430C8',
+        '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+      ],
+    ])(
+      'tracks the hosted title for %s separately from its registry key',
+      async (persistedId, key) => {
+        const config = await setupSessionMocks(persistedId);
+        vi.mocked(manualSessionDisplayName).mockImplementationOnce(
+          async (_dir, id) =>
+            id === persistedId ? 'coder-agent-rs' : undefined,
+        );
+        vi.mocked(loadSettings).mockReturnValue(messagingOn());
+        const { agent, agentPromise } =
+          await bootInitializedAcpAgent(messagingOn());
+        try {
+          await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+          await config.trackSessionRegistration.mock.calls[0]![0];
+          await expect(
+            config.trackSessionRegistration.mock.calls[0]![1],
+          ).resolves.toBe('coder-agent-rs');
+          expect(manualSessionDisplayName).toHaveBeenCalledWith(
+            path.join('/tmp', 'chats'),
+            persistedId,
+          );
+          expect(mockRegisterSession).toHaveBeenCalledWith(
+            expect.objectContaining({
+              sessionId: key,
+              slot: 'own',
+            }),
+          );
+        } finally {
+          mockConnectionState.resolve();
+          await agentPromise;
+        }
+      },
+    );
+
+    it('never borrows a title from a different session during registration', async () => {
+      const config = await setupSessionMocks('other-session');
+      vi.mocked(manualSessionDisplayName).mockClear();
+      startSessionRegistration(
+        config as unknown as Config,
+        mockRegisterSession,
+        {
+          kind: 'headless',
+          slot: 'own',
+          sessionId: 'registered-session',
+          qwenVersion: null,
+        },
       );
-      vi.mocked(loadSettings).mockReturnValue(messagingOn());
-      const { agent, agentPromise } =
-        await bootInitializedAcpAgent(messagingOn());
-      try {
-        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
-        await config.trackSessionRegistration.mock.calls[0]![0];
-        await expect(
-          config.trackSessionRegistration.mock.calls[0]![1],
-        ).resolves.toBe('coder-agent-rs');
-        expect(manualSessionDisplayName).toHaveBeenCalledWith(
-          path.join('/tmp', 'chats'),
-          'hosted-resume',
-        );
-        expect(mockRegisterSession).toHaveBeenCalledWith(
-          expect.objectContaining({
-            sessionId: 'hosted-resume',
-            slot: 'own',
-          }),
-        );
-      } finally {
-        mockConnectionState.resolve();
-        await agentPromise;
-      }
+      expect(mockRegisterSession).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: 'registered-session' }),
+      );
+      expect(manualSessionDisplayName).not.toHaveBeenCalled();
+      expect(config.trackSessionRegistration.mock.calls[0]![1]).toBeUndefined();
     });
 
     it('publishes live ACP and serve renames through the owning recorder', async () => {

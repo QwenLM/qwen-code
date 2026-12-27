@@ -302,10 +302,9 @@ describe('session registry name lifecycle', () => {
     async (source) => {
       const config = await registeredConfig();
       const patch = spyPatch().mockResolvedValue(true);
-      const lookup = deferred<string>();
-      vi.spyOn(titles, 'manualSessionDisplayName').mockReturnValue(
-        lookup.promise,
-      );
+      const lookup = vi
+        .spyOn(titles, 'manualSessionDisplayName')
+        .mockResolvedValue('old');
       const cwd = path.join(config.getTargetDir(), 'next');
       config.updateSessionRegistryName('live', source);
       await config['refreshCurrentRuntimeStatus'](cwd);
@@ -316,25 +315,41 @@ describe('session registry name lifecycle', () => {
           ? 'live'
           : sessionRegistry.deriveSessionName(cwd, config.getSessionId()),
       ]);
-      config.updateSessionRegistryName('latest');
-      lookup.resolve('old');
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      await config.whenSessionRegistered();
-      expect(patch.mock.calls.at(-1)?.[0].name).toBe('latest');
+      expect(lookup).not.toHaveBeenCalled();
     },
   );
 
-  it('keeps a live rename across /cd when the migrated sidecar is stale', async () => {
+  it('ignores a pending /cd lookup after a live rename', async () => {
     const config = await registeredConfig();
     const patch = spyPatch().mockResolvedValue(true);
-    vi.spyOn(titles, 'manualSessionDisplayName').mockResolvedValue('old');
-    config.updateSessionRegistryName('new');
+    const old = deferred<string>();
+    const lookup = vi
+      .spyOn(titles, 'manualSessionDisplayName')
+      .mockReturnValue(old.promise);
     const cwd = path.join(config.getTargetDir(), 'next');
     await config['refreshCurrentRuntimeStatus'](cwd);
+    expect(lookup).toHaveBeenCalledOnce();
+    config.updateSessionRegistryName('latest');
+    old.resolve('old');
     await new Promise<void>((resolve) => setImmediate(resolve));
     await config.whenSessionRegistered();
-    expect(patch.mock.calls.map(([p]) => p.name)).toEqual(['new', 'new']);
-    expect(patch.mock.calls.at(-1)?.[0]).toMatchObject({ cwd, name: 'new' });
+    expect(patch.mock.calls.map(([p]) => p.name)).toEqual([
+      sessionRegistry.deriveSessionName(cwd, config.getSessionId()),
+      'latest',
+    ]);
+  });
+
+  it('keeps the active registration when starting the same session again', async () => {
+    const config = await registeredConfig();
+    const patch = spyPatch().mockResolvedValue(true);
+    const lookup = vi
+      .spyOn(titles, 'manualSessionDisplayName')
+      .mockResolvedValue('stale');
+    config.updateSessionRegistryName('live');
+    config.startNewSession(config.getSessionId());
+    await config.whenSessionRegistered();
+    expect(lookup).not.toHaveBeenCalled();
+    expect(patch.mock.calls.map(([p]) => p)).toEqual([{ name: 'live' }]);
   });
 
   it('ignores a title from an earlier resume of the same session', async () => {
