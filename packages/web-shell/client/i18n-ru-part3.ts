@@ -703,6 +703,39 @@ export const RU_PART3: Record<
   'localFiles.disconnect': 'Отключить',
   'localFiles.openInNewTab': 'Открыть в новой вкладке',
   'localFiles.directory': 'Каталог',
+  'localFiles.browser.title': 'Просмотр локальных файлов',
+  'localFiles.browser.description':
+    'Просмотр файлов в подключённом локальном каталоге.',
+  'localFiles.browser.search': 'Поиск файлов',
+  'localFiles.browser.close': 'Закрыть просмотр файлов',
+  'localFiles.browser.copyPath': 'Копировать путь',
+  'localFiles.browser.pathCopied': 'Путь скопирован',
+  'localFiles.browser.pathCopyFailed': 'Не удалось скопировать путь',
+  'localFiles.browser.reference': 'Цитировать',
+  'localFiles.browser.selectFile':
+    'Выберите файл для предварительного просмотра его содержимого.',
+  'localFiles.browser.loading': 'Загрузка…',
+  'localFiles.browser.empty': 'Файлы не найдены.',
+  'localFiles.browser.noMatches': 'Подходящих файлов нет.',
+  'localFiles.browser.retry': 'Повторить',
+  'localFiles.browser.emptyDirectory': 'Каталог пуст',
+  'localFiles.browser.truncated':
+    'Некоторые элементы скрыты, поскольку содержимое этого каталога усечено.',
+  'localFiles.browser.previewLoading': 'Загрузка файла…',
+  'localFiles.browser.previewTruncated':
+    'Предварительный просмотр усечён; в файле есть ещё содержимое.',
+  'localFiles.browser.emptyFile': '(пустой файл)',
+  'localFiles.browser.lines': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'строка', 'строки', 'строк')}`,
+  'localFiles.browser.expand': 'Развернуть',
+  'localFiles.browser.collapse': 'Свернуть',
+  'localFiles.device': 'На устройстве',
+  'localFiles.workspace': 'Рабочая область',
+  'localFiles.examples': 'Вставить запрос',
+  'localFiles.analyze': 'Объясни структуру подключённого локального каталога.',
+  'localFiles.search': 'Найди в подключённом локальном каталоге: ',
+  'localFiles.readme':
+    'Подготовь черновик README для подключённого локального каталога.',
   'localFiles.tools': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'инструмент', 'инструмента', 'инструментов')}`,
   'localFiles.status.idle': 'Не подключено',

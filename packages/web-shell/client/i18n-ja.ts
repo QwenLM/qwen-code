@@ -2838,6 +2838,40 @@ ${v.url}`
   'localFiles.disconnect': '切断',
   'localFiles.openInNewTab': '新しいタブで開く',
   'localFiles.directory': 'ディレクトリ',
+  'localFiles.browser.title': 'ローカルファイルを参照',
+  'localFiles.browser.description':
+    '接続中のローカルディレクトリにあるファイルを参照します。',
+  'localFiles.browser.search': 'ファイルを検索',
+  'localFiles.browser.close': 'ファイルブラウザーを閉じる',
+  'localFiles.browser.copyPath': 'パスをコピー',
+  'localFiles.browser.pathCopied': 'パスをコピーしました',
+  'localFiles.browser.pathCopyFailed': 'パスをコピーできませんでした',
+  'localFiles.browser.reference': '引用',
+  'localFiles.browser.selectFile':
+    '内容をプレビューするファイルを選択してください。',
+  'localFiles.browser.loading': '読み込み中…',
+  'localFiles.browser.empty': 'ファイルが見つかりません。',
+  'localFiles.browser.noMatches': '一致するファイルがありません。',
+  'localFiles.browser.retry': '再試行',
+  'localFiles.browser.emptyDirectory': '空のディレクトリ',
+  'localFiles.browser.truncated':
+    'このディレクトリは一部の項目が省略されています。',
+  'localFiles.browser.previewLoading': 'ファイルを読み込み中…',
+  'localFiles.browser.previewTruncated':
+    'プレビューは途中まで表示されています。ファイルには続きがあります。',
+  'localFiles.browser.emptyFile': '（空のファイル）',
+  'localFiles.browser.lines': (v) => `${v?.count ?? 0} 行`,
+  'localFiles.browser.expand': '展開',
+  'localFiles.browser.collapse': '折りたたむ',
+  'localFiles.device': 'この端末',
+  'localFiles.workspace': 'ワークスペース',
+  'localFiles.examples': 'プロンプトを挿入',
+  'localFiles.analyze':
+    '接続中のローカルディレクトリの構成を説明してください。',
+  'localFiles.search':
+    '接続中のローカルディレクトリで次の内容を検索してください： ',
+  'localFiles.readme':
+    '接続中のローカルディレクトリ用に README の下書きを作成してください。',
   'localFiles.tools': (v) => `${v?.count ?? 0} ツール`,
   'localFiles.status.idle': '未接続',
   'localFiles.status.connecting': '接続中…',

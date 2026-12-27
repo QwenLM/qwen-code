@@ -39,18 +39,91 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
       ],
     },
   });
-  await installMockDaemon(page, scenario, {
+  const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
+  });
+  let attachmentUploadCount = 0;
+  await page.route(/\/session\/[^/]+\/attachments(?:\?|$)/, async (route) => {
+    attachmentUploadCount += 1;
+    await route.abort();
+  });
+  await page.routeWebSocket(/\/acp(?:\?|$)/, (socket) => {
+    socket.onMessage((message) => {
+      const frame = JSON.parse(message.toString());
+      if (frame.method === 'initialize') {
+        socket.send(
+          JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: {} }),
+        );
+      } else if (frame.type === 'mcp_register') {
+        socket.send(
+          JSON.stringify({
+            type: 'mcp_registered',
+            server: 'local-files',
+            toolCount: 4,
+          }),
+        );
+      }
+    });
   });
 
   // Restore a "persisted" grant whose permission has fallen back to prompt.
   // Only the IDB get result is overridden; the transaction lifecycle is real.
   await page.addInitScript(() => {
+    const makeFileHandle = (name: string, content: string) => {
+      const file = {
+        kind: 'file',
+        name,
+        size: content.length,
+        lastModified: 1_700_000_000_000,
+        type: 'text/plain',
+        text: async () => content,
+        arrayBuffer: async () => new TextEncoder().encode(content).buffer,
+      };
+      return {
+        kind: 'file',
+        name,
+        getFile: async () => file,
+        createWritable: async () => {
+          throw new Error('not used');
+        },
+      };
+    };
+    const readmeHandle = makeFileHandle(
+      'README.md',
+      'export const localOnly = true;\n',
+    );
+    const appHandle = makeFileHandle('app.ts', 'export const nested = 1;\n');
+    const srcDirHandle = {
+      kind: 'directory',
+      name: 'src',
+      async *values () {
+        yield appHandle;
+      },
+      getFileHandle: async (name: string) => {
+        if (name === 'app.ts') return appHandle;
+        throw Object.assign(new Error('not found'), { name: 'NotFoundError' });
+      },
+      getDirectoryHandle: async () => {
+        throw Object.assign(new Error('not found'), { name: 'NotFoundError' });
+      },
+    };
     const fakeHandle = {
       kind: 'directory',
       name: 'persisted-dir',
       queryPermission: async () => 'prompt',
-      requestPermission: async () => 'prompt',
+      requestPermission: async () => 'granted',
+      async *values () {
+        yield srcDirHandle;
+        yield readmeHandle;
+      },
+      getFileHandle: async (name: string) => {
+        if (name === 'README.md') return readmeHandle;
+        throw Object.assign(new Error('not found'), { name: 'NotFoundError' });
+      },
+      getDirectoryHandle: async (name: string) => {
+        if (name === 'src') return srcDirHandle;
+        throw Object.assign(new Error('not found'), { name: 'NotFoundError' });
+      },
     };
     const origGet = IDBObjectStore.prototype.get;
     IDBObjectStore.prototype.get = function (
@@ -87,6 +160,19 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
   await expect(toast).toBeVisible({ timeout: 20_000 });
   await expect(toast).toContainText('reconnected');
   await expect(toast).toHaveCount(1);
+  await page.getByText('E2E Harness Session', { exact: true }).first().click();
+
+  const chip = page.locator('[data-web-shell-local-files-chip]');
+  await expect(chip).toContainText('persisted-dir');
+  await expect(chip).toContainText('Reconnect to continue');
+  await chip.click();
+  await expect(
+    page.getByRole('button', { name: 'Reconnect', exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-web-shell-local-files-panel]')).toHaveCount(
+    0,
+  );
 
   // The trigger reflects needs-gesture with the warning-token dot, and the
   // panel offers Reconnect — the state the toast is announcing.
@@ -112,4 +198,77 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
     path: testInfo.outputPath('local-files-needs-gesture-toast.png'),
     fullPage: false,
   });
+
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.getByText('E2E Harness Session', { exact: true }).first().click();
+  await chip.click();
+  await panel.getByRole('button', { name: 'Reconnect' }).click();
+  await expect(chip).toContainText('Connected');
+  await page.keyboard.press('Escape');
+  await chip.click();
+  await panel.getByRole('button', { name: 'Browse local files' }).click();
+  const browser = page.getByRole('dialog', { name: 'Browse local files' });
+  await expect(browser).toContainText('README.md');
+  await browser.getByRole('button', { name: 'src', exact: true }).click();
+  await expect(browser).toContainText('app.ts');
+  await browser.getByRole('button', { name: 'README.md' }).click();
+  await expect(browser).toContainText('export const localOnly = true;');
+  await browser.getByRole('button', { name: 'Reference' }).click();
+  await expect(page.locator('[data-web-shell-composer-tag]')).toContainText(
+    'persisted-dir/README.md · On device',
+  );
+  // Local references must not create a duplicate folded-paste attachment card.
+  await expect(page.getByText('Show inline')).toHaveCount(0);
+
+  const editor = page.locator('[contenteditable=true]:visible').first();
+  await editor.click();
+  await page.keyboard.type('@local/app');
+  const localOption = page.getByText('persisted-dir/src/app.ts · On device');
+  await expect(localOption).toBeVisible({ timeout: 10_000 });
+  await localOption.click();
+  await page.keyboard.insertText('Draft: ');
+  await chip.click();
+  const prompt = 'Draft a README for the connected local directory.';
+  await panel.getByRole('button', { name: prompt }).click();
+  await expect(editor).toContainText(`Draft: ${prompt}`);
+  await expect(editor).toBeFocused();
+  expect(daemon.promptRequests()).toHaveLength(0);
+
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  const request = daemon.promptRequests()[0]!.body as {
+    prompt?: Array<Record<string, unknown>>;
+    _meta?: { inputAnnotations?: Array<Record<string, unknown>> };
+  };
+  expect(attachmentUploadCount).toBe(0);
+  expect(JSON.stringify(request.prompt)).toContain('@local-files/README.md');
+  expect(JSON.stringify(request.prompt)).toContain('@local-files/src/app.ts');
+  expect(request._meta?.inputAnnotations).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        reference: expect.objectContaining({
+          metadata: expect.objectContaining({
+            localFile: expect.objectContaining({
+              source: 'local-device',
+              path: 'README.md',
+            }),
+          }),
+        }),
+      }),
+      expect.objectContaining({
+        reference: expect.objectContaining({
+          metadata: expect.objectContaining({
+            localFile: expect.objectContaining({
+              source: 'local-device',
+              path: 'src/app.ts',
+            }),
+          }),
+        }),
+      }),
+    ]),
+  );
+  await chip.click();
+  await panel.getByRole('button', { name: 'Disconnect' }).click();
+  await expect(chip).toHaveCount(0);
 });

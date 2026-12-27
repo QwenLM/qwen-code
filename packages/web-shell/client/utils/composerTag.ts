@@ -50,8 +50,11 @@ export function isPreviewableFileComposerTag(
   tag: WebShellComposerTag,
 ): tag is WebShellComposerTag & { kind: 'file'; value: string } {
   if (tag.kind !== 'file' || !tag.value) return false;
-  const fileKind = (tag.metadata as { fileKind?: unknown } | undefined)
-    ?.fileKind;
+  const metadata = tag.metadata as
+    | { fileKind?: unknown; localFile?: unknown }
+    | undefined;
+  if (metadata?.localFile !== undefined) return false;
+  const fileKind = metadata?.fileKind;
   if (fileKind !== undefined) return fileKind === 'file';
   return !(tag.serialized ?? tag.value).trim().endsWith('/');
 }

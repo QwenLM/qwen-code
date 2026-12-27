@@ -235,6 +235,10 @@ import {
 import { SessionPreview } from './components/SessionPreview';
 import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
+import {
+  LocalFilesComposer,
+  useLocalFilesComposer,
+} from './components/LocalFilesComposer';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
 import { useMessageSenderContextValue } from './messageSenderContext';
@@ -28029,6 +28033,16 @@ export function App({
     }
     expandMobileComposerIfCollapsed();
   };
+  const localFilesComposer = useLocalFilesComposer({
+    enabled: chatActive && !dialogOpen && !showMissingSessionState,
+    editorRef,
+    closeMobileDrawer,
+    revealComposer: revealPanelComposer,
+    titleLabel: t('localFiles.title'),
+    descriptionLabel: t('localFiles.browser.description'),
+    deviceLabel: t('localFiles.device'),
+    baseProviders: composerAtProviders,
+  });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -29415,6 +29429,7 @@ export function App({
                   onClick={closeMobileDrawer}
                   aria-hidden="true"
                 />
+                <LocalFilesComposer.Provider value={localFilesComposer.contextValue}>
                 <WebShellSidebar
                   creations={creations}
                   sessionHeader={
@@ -29878,6 +29893,7 @@ export function App({
                   footer={sidebarOptions.footer}
                   onSelectCustomItem={handleSelectCustomSidebarItem}
                 />
+                </LocalFilesComposer.Provider>
               </div>
             )}
             <div
@@ -31512,6 +31528,7 @@ export function App({
                         }
                         composerStatus={
                           <>
+                        <div className="flex min-w-0 empty:hidden" ref={localFilesComposer.setSlot} />
                         {connection.worktreeRestoreCode && (
                           <div
                             className={styles.composerActionTip}
@@ -31942,7 +31959,7 @@ export function App({
                           builtinAtProviders: workspaceContextActive
                             ? builtinAtProviders
                             : false,
-                          atProviders: composerAtProviders,
+                          atProviders: localFilesComposer.atProviders,
                           composerTagIcons,
                           voiceTarget:
                             activePanel !== null || mainView !== 'chat'

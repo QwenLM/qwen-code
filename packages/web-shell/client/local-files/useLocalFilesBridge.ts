@@ -206,6 +206,7 @@ export function useLocalFilesBridge(options: UseLocalFilesBridgeOptions) {
   const statusRef = useRef(status);
   statusRef.current = status;
   const bridgeRef = useRef<LocalFilesBridge | undefined>(undefined);
+  const localDirectoryRef = useRef<LocalDirectory | undefined>(undefined);
   /**
    * The session the current bridge bound to, stamped alongside bridgeRef so
    * the rebind effect can tell a live, correctly-routed bridge from one a
@@ -356,6 +357,7 @@ export function useLocalFilesBridge(options: UseLocalFilesBridgeOptions) {
   const stopBridge = useCallback(() => {
     const bridge = bridgeRef.current;
     bridgeRef.current = undefined;
+    localDirectoryRef.current = undefined;
     // The run ends here (or has already ended): the ownership latch must not
     // outlive it, or a later disconnect would skip arbitration over a lock
     // this mount no longer holds while a peer's live bridge depends on the
@@ -491,7 +493,9 @@ export function useLocalFilesBridge(options: UseLocalFilesBridgeOptions) {
         availability: availabilityRef.current,
         baseUrl: current.baseUrl,
         sessionId: targetSession,
-        server: new LocalFilesMcpServer(new LocalDirectory(handle)),
+        server: new LocalFilesMcpServer(
+          (localDirectoryRef.current = new LocalDirectory(handle)),
+        ),
         openSocket: current.openSocket ?? openBrowserSocket,
         locks: current.locks === undefined ? defaultLocks() : current.locks,
         ...(current.token === undefined ? {} : { token: current.token }),
@@ -1394,5 +1398,33 @@ export function useLocalFilesBridge(options: UseLocalFilesBridgeOptions) {
     setStatus(unclearedStatus(declined));
   }, [capability.blocker, recordRootName, sameEntryOrFalse, stopBridge, store]);
 
-  return { status, capability, connect, disconnect, restore };
+  const localDirectory =
+    status.phase === 'connected' ? localDirectoryRef.current : undefined;
+  const listDirectory = useCallback(async (path: string) => {
+    const directory =
+      statusRef.current.phase === 'connected'
+        ? localDirectoryRef.current
+        : undefined;
+    if (!directory) throw new Error('Local files are not connected.');
+    return directory.list(path);
+  }, []);
+  const readFile = useCallback(async (path: string) => {
+    const directory =
+      statusRef.current.phase === 'connected'
+        ? localDirectoryRef.current
+        : undefined;
+    if (!directory) throw new Error('Local files are not connected.');
+    return directory.read(path);
+  }, []);
+
+  return {
+    status,
+    capability,
+    connect,
+    disconnect,
+    restore,
+    localDirectory,
+    listDirectory,
+    readFile,
+  };
 }
