@@ -634,8 +634,9 @@ export async function runAcpToolBatch(
         );
       } else if (
         causeNotice &&
-        firstLine ===
-          '[Operation Cancelled] Reason: Tool call cancelled by user.'
+        firstLine.endsWith(
+          '[Operation Cancelled] Reason: Tool call cancelled by user.',
+        )
       ) {
         notice = error.replace('Tool call cancelled by user.', causeNotice);
       } else if (causeNotice && firstLine.endsWith(interruptedNotice)) {

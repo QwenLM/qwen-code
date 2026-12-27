@@ -58,11 +58,16 @@ describe('ACP batch rejection reasons', () => {
   ] as const;
   it.each(
     decisions.flatMap((row) =>
-      [false, true].map((gated) => ({ ...row, gated })),
+      (['ungated', 'gated', 'deferred'] as const).map((sibling) => ({
+        ...row,
+        sibling,
+      })),
     ),
   )(
-    'preserves the rejection reason in the model result from the real scheduler ($outcome, $cause, gated sibling: $gated)',
-    async ({ outcome, cause, expected, gated }) => {
+    'preserves the rejection reason in the model result from the real scheduler ($outcome, $cause, sibling: $sibling)',
+    async ({ outcome, cause, expected, sibling }) => {
+      const gated = sibling !== 'ungated';
+      const bridged = sibling === 'deferred';
       batch.useRealExecutor = true;
       const config = makeFakeConfig({
         approvalMode: ApprovalMode.DEFAULT,
@@ -86,18 +91,23 @@ describe('ACP batch rejection reasons', () => {
           execute: executeRejected,
         }),
       );
-      registry.registerTool(
-        new MockTool({
-          name: remaining.name,
-          execute: executeRemaining,
-          ...(gated
-            ? {
-                getDefaultPermission: async () => 'ask' as const,
-                getConfirmationDetails: async () => editDetails(),
-              }
-            : {}),
-        }),
-      );
+      const target = new MockTool({
+        name: remaining.name,
+        shouldDefer: bridged,
+        execute: executeRemaining,
+        ...(gated
+          ? {
+              getDefaultPermission: async () => 'ask' as const,
+              getConfirmationDetails: async () => editDetails(),
+            }
+          : {}),
+      });
+      registry.registerTool(target);
+      if (bridged) {
+        registry.registerTool(new MockTool({ name: ToolNames.TOOL_CALL }));
+        registry.registerTool(new MockTool({ name: ToolNames.TOOL_SEARCH }));
+        registry.recordReviewedDeclaration(target);
+      }
       const rejectionReason = 'Use a read-only operation.';
       requestPermission.mockImplementation(async () => {
         // Let an ungated sibling finish validation before cancelling the batch.
@@ -110,14 +120,27 @@ describe('ACP batch rejection reasons', () => {
         };
       });
       const turn = new AbortController();
-      const result = await runOnKernel([rejected, remaining], turn.signal);
+      const result = await runOnKernel(
+        [
+          rejected,
+          bridged
+            ? {
+                ...remaining,
+                name: ToolNames.TOOL_CALL,
+                args: { name: target.name, arguments: {} },
+              }
+            : remaining,
+        ],
+        turn.signal,
+      );
 
       expect(
         result.parts.find((p) => p.functionResponse?.id === remaining.callId)
           ?.functionResponse?.response,
       ).toEqual({
         error: gated
-          ? '[Operation Cancelled] Reason: ' +
+          ? (bridged ? '[tool_call bridge cancelled] ' : '') +
+            '[Operation Cancelled] Reason: ' +
             (expected ?? 'Tool call cancelled by user.')
           : '[Operation Cancelled] Reason: Tool call cancelled before execution.',
       });
