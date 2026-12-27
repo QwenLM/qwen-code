@@ -562,6 +562,18 @@ function applyColumnWidth(
   };
 }
 
+function applySelectionFocus(
+  current: SelectionRange | null,
+  rowIndex: number,
+  columnIndex: number,
+): SelectionRange | null {
+  if (!current) return current;
+  if (current.focusRow === rowIndex && current.focusCol === columnIndex) {
+    return current;
+  }
+  return { ...current, focusRow: rowIndex, focusCol: columnIndex };
+}
+
 function getSelectionText(
   range: SelectionRange | null,
   rows: EnhancedTableRow[],
@@ -2182,6 +2194,7 @@ export function EnhancedTable({
   }, []);
 
   const resetCopiedSelection = useCallback(() => {
+    if (!copiedSelectionActiveRef.current) return;
     copiedSelectionActiveRef.current = false;
     copiedSelectionGenRef.current += 1;
     if (copiedSelectionTimerRef.current) {
@@ -2253,20 +2266,13 @@ export function EnhancedTable({
         const pendingSelection = pendingSelectionRef.current;
         pendingSelectionRef.current = null;
         if (!pendingSelection) return;
-        setSelection((current) => {
-          if (!current) return current;
-          if (
-            current.focusRow === pendingSelection.rowIndex &&
-            current.focusCol === pendingSelection.columnIndex
-          ) {
-            return current;
-          }
-          return {
-            ...current,
-            focusRow: pendingSelection.rowIndex,
-            focusCol: pendingSelection.columnIndex,
-          };
-        });
+        setSelection((current) =>
+          applySelectionFocus(
+            current,
+            pendingSelection.rowIndex,
+            pendingSelection.columnIndex,
+          ),
+        );
       });
     },
     [],
@@ -2364,13 +2370,11 @@ export function EnhancedTable({
     pendingSelectionRef.current = null;
     if (!pendingSelection) return;
     setSelection((current) =>
-      current
-        ? {
-            ...current,
-            focusRow: pendingSelection.rowIndex,
-            focusCol: pendingSelection.columnIndex,
-          }
-        : current,
+      applySelectionFocus(
+        current,
+        pendingSelection.rowIndex,
+        pendingSelection.columnIndex,
+      ),
     );
   }, []);
 
@@ -2629,8 +2633,9 @@ export function EnhancedTable({
     };
   }, [activeColumn, cellDialog, columnContextMenu, openFilterMenu, shell]);
 
+  const hasSelection = selection !== null;
   useEffect(() => {
-    if (!selection) return;
+    if (!hasSelection) return;
     const clearSelectionOnOutsideMouseDown = (event: MouseEvent) => {
       const path = event.composedPath();
       const isCopyMenuClick = path.some(
@@ -2654,7 +2659,7 @@ export function EnhancedTable({
         clearSelectionOnOutsideMouseDown,
       );
     };
-  }, [selection, shell, stopDragging]);
+  }, [hasSelection, shell, stopDragging]);
 
   const orderedVisibleColumnIndexes = useMemo(
     () =>
@@ -3657,6 +3662,59 @@ export function EnhancedTable({
     stopDragging();
   };
 
+  const handleCellMouseDown = (
+    event: ReactMouseEvent<HTMLTableCellElement>,
+  ) => {
+    const cell = event.currentTarget;
+    startSelection(
+      event,
+      Number(cell.dataset.rowIndex),
+      Number(cell.dataset.columnIndex),
+    );
+  };
+
+  const handleCellMouseEnter = (
+    event: ReactMouseEvent<HTMLTableCellElement>,
+  ) => {
+    if (!draggingRef.current) return;
+    const cell = event.currentTarget;
+    extendSelection(
+      Number(cell.dataset.rowIndex),
+      Number(cell.dataset.columnIndex),
+    );
+  };
+
+  const handleCellTouchStart = (
+    event: ReactTouchEvent<HTMLTableCellElement>,
+  ) => {
+    const cell = event.currentTarget;
+    startTouchSelection(
+      event,
+      Number(cell.dataset.rowIndex),
+      Number(cell.dataset.columnIndex),
+    );
+  };
+
+  const handleCellTouchCancel = () => {
+    lastTapRef.current = null;
+    stopDragging();
+  };
+
+  const handleCellDoubleClick = (
+    event: ReactMouseEvent<HTMLTableCellElement>,
+  ) => {
+    if (
+      isInteractiveSelectionTarget(event.target) ||
+      Date.now() < suppressSyntheticDoubleClickUntilRef.current
+    ) {
+      return;
+    }
+    const cell = event.currentTarget;
+    const row = visibleRows[Number(cell.dataset.rowIndex)];
+    if (!row) return;
+    openCellDialog(row.key, Number(cell.dataset.columnIndex));
+  };
+
   const copySelection = () => {
     const text = getSelectionText(
       selection,
@@ -4524,31 +4582,13 @@ export function EnhancedTable({
                             style={cellAlignStyle}
                             data-row-index={rowIndex}
                             data-column-index={columnIndex}
-                            onMouseDown={(event) =>
-                              startSelection(event, rowIndex, columnIndex)
-                            }
-                            onMouseEnter={() =>
-                              extendSelection(rowIndex, columnIndex)
-                            }
-                            onTouchStart={(event) =>
-                              startTouchSelection(event, rowIndex, columnIndex)
-                            }
+                            onMouseDown={handleCellMouseDown}
+                            onMouseEnter={handleCellMouseEnter}
+                            onTouchStart={handleCellTouchStart}
                             onTouchMove={extendTouchSelection}
                             onTouchEnd={endTouchSelection}
-                            onTouchCancel={() => {
-                              lastTapRef.current = null;
-                              stopDragging();
-                            }}
-                            onDoubleClick={(event) => {
-                              if (
-                                isInteractiveSelectionTarget(event.target) ||
-                                Date.now() <
-                                  suppressSyntheticDoubleClickUntilRef.current
-                              ) {
-                                return;
-                              }
-                              openCellDialog(row.key, columnIndex);
-                            }}
+                            onTouchCancel={handleCellTouchCancel}
+                            onDoubleClick={handleCellDoubleClick}
                           >
                             {renderCellContent(cell, longTextExpanded)}
                           </td>
