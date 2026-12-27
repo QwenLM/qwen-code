@@ -4167,10 +4167,12 @@ export class Session implements SessionContext {
     this.config.setVisionModel?.(this.settings.merged.visionModel);
     await this.config.setImageModel(this.settings.merged.imageModel);
     await this.config.setVideoModel?.(this.settings.merged.videoModel);
-    await this.effortPersistence.syncReasoningAfterReload(
-      previousRoute,
-      this.canBestEffortPersistReasoning(),
-    );
+    if (this.isIdle()) {
+      await this.effortPersistence.syncReasoningAfterReload(
+        previousRoute,
+        this.canBestEffortPersistReasoning(),
+      );
+    }
   }
 
   installPendingManagedConversationBinding(
