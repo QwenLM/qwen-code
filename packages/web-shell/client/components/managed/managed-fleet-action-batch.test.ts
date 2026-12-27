@@ -667,6 +667,31 @@ it('deduplicates duplicate sessions before batching', async () => {
   ]);
 });
 
+it('keeps the active session when an archived duplicate precedes it', async () => {
+  const capabilities = { actions: true, actionQueryBatch: true };
+  const data = [
+    { ...a, status: 'archived', capabilities },
+    { ...a, status: 'active', capabilities },
+    { ...b, status: 'active', capabilities },
+  ];
+  const { provider, calls } = setup(
+    { data, hasMore: false },
+    {
+      results: [
+        { ...a, page },
+        { ...b, page: { data: [], hasMore: false } },
+      ],
+    },
+  );
+  const snapshot = await fetchManagedFleetSnapshot(provider, request);
+  expect(calls().filter(([path]) => path === 'actions/query-batch')).toEqual([
+    ['actions/query-batch', { targets: [a, b], limit: 20 }],
+  ]);
+  expect(snapshot.pendingQueue).toMatchObject([
+    { actionId: 'approve', actionSessionId: 'a' },
+  ]);
+});
+
 it.each([401, 403, 500])(
   'warns without retrying when batch HTTP fails with %i',
   async (status) => {
