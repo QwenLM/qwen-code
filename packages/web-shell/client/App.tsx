@@ -236,6 +236,11 @@ import {
 import { SessionPreview } from './components/SessionPreview';
 import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
+import {
+  LocalFilesComposer,
+  useLocalFileReferenceGuard,
+  useLocalFilesComposer,
+} from './components/LocalFilesComposer';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
 import { useMessageSenderContextValue } from './messageSenderContext';
@@ -14606,6 +14611,8 @@ export function App({
       workspace.client,
     ],
   );
+  const { grantRef: localFilesGrantRef, refuseStale: refuseStaleLocalFile } =
+    useLocalFileReferenceGuard(pushToast, t);
   const refuseModelSetup = useCallback(
     (text: string) => {
       if (
@@ -14849,6 +14856,10 @@ export function App({
       if (refuseModelSetup(preparedPrompt)) {
         restoreCancelledSubmitState();
         return;
+      }
+      if (refuseStaleLocalFile(preparedInputAnnotations)) {
+        restoreCancelledSubmitState();
+        return false;
       }
       opts?.onPreparedSubmit?.({
         prompt: preparedPrompt,
@@ -15365,6 +15376,7 @@ export function App({
       getComposerWorkspaceCwd,
       reportError,
       refuseModelSetup,
+      refuseStaleLocalFile,
       sessionCatalogController,
       sessionActions,
       sessionOwnerGuard,
@@ -15995,6 +16007,7 @@ export function App({
     editLastQueuedPrompt,
     clearQueuedPrompts,
   } = useQueuedPrompts({
+    localFilesGrantRef,
     getPromptDispatchError: (text) =>
       !modelManagementRef.current.allowAdd &&
       isModelSetupCommand(text, connectionRef.current.commands)
@@ -27101,6 +27114,7 @@ export function App({
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
       const [submittedText, , , , metadata] = args;
+      if (refuseStaleLocalFile(metadata?.inputAnnotations)) return false;
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
       const shellSubmission =
@@ -27121,6 +27135,7 @@ export function App({
     [
       collaborationAvailable,
       handleEditorSubmit,
+      refuseStaleLocalFile,
       sendCommandAvailable,
       submitAgentChat,
     ],
@@ -28101,6 +28116,17 @@ export function App({
     }
     expandMobileComposerIfCollapsed();
   };
+  const localFilesComposer = useLocalFilesComposer({
+    enabled: chatActive && !dialogOpen && !showMissingSessionState,
+    grantRef: localFilesGrantRef,
+    editorRef,
+    closeMobileDrawer,
+    revealComposer: revealPanelComposer,
+    titleLabel: t('localFiles.title'),
+    descriptionLabel: t('localFiles.browser.description'),
+    deviceLabel: t('localFiles.device'),
+    baseProviders: composerAtProviders,
+  });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -29487,6 +29513,7 @@ export function App({
                   onClick={closeMobileDrawer}
                   aria-hidden="true"
                 />
+                <LocalFilesComposer.Provider value={localFilesComposer.contextValue}>
                 <WebShellSidebar
                   creations={creations}
                   sessionHeader={
@@ -29950,6 +29977,7 @@ export function App({
                   footer={sidebarOptions.footer}
                   onSelectCustomItem={handleSelectCustomSidebarItem}
                 />
+                </LocalFilesComposer.Provider>
               </div>
             )}
             <div
@@ -31584,6 +31612,7 @@ export function App({
                         }
                         composerStatus={
                           <>
+                        <div className="flex min-w-0 empty:hidden" ref={localFilesComposer.setSlot} />
                         {connection.worktreeRestoreCode && (
                           <div
                             className={styles.composerActionTip}
@@ -32015,7 +32044,7 @@ export function App({
                           builtinAtProviders: workspaceContextActive
                             ? builtinAtProviders
                             : false,
-                          atProviders: composerAtProviders,
+                          atProviders: localFilesComposer.atProviders,
                           assetSource: assetProvider && assetWorkspace && !sessionHasActivePrompt && streamingState === 'idle'
                             ? { catalog: assetProvider, owner: workspace.client, sessionId: connection.sessionId,
                                 workspaceCwd: assetWorkspace.cwd, workspaceId: assetWorkspace.id, revision: assetWorkspace.workspaceGeneration }

@@ -2886,67 +2886,103 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'terminal.notice.lost': 'This terminal is no longer available.',
   'terminal.notice.protocolMismatch':
     'Terminal protocol changed; restart the daemon and reload this page.',
-  'localFiles.title': 'Local files',
-  'localFiles.trigger': 'Local files',
-  'localFiles.hint':
-    'Lets this session read and write one directory on your own machine. Files stay on your computer; only what the agent asks for is sent to it.',
-  'localFiles.connect': 'Connect a directory…',
-  'localFiles.reconnect': 'Reconnect',
-  'localFiles.disconnect': 'Disconnect',
-  'localFiles.openInNewTab': 'Open in a new tab',
-  'localFiles.directory': 'Directory',
-  'localFiles.tools': (v) => `${v?.count ?? 0} tools`,
-  'localFiles.status.idle': 'Not connected',
-  'localFiles.status.connecting': 'Connecting…',
-  'localFiles.status.registering': 'Registering…',
-  'localFiles.status.connected': 'Connected',
-  'localFiles.status.reconnecting': 'Reconnecting…',
-  'localFiles.status.heldElsewhere': 'Connected in another tab',
-  'localFiles.status.needsSession': 'Waiting for a session',
-  'localFiles.status.needsGesture': 'Reconnect to continue',
-  'localFiles.status.failed': 'Failed',
-  'localFiles.status.unavailable': 'Unavailable here',
-  'localFiles.status.resolving': 'Resolving…',
-  'localFiles.needsSessionHint':
-    'Start a session first. The bridge binds to exactly one session, so no other session can reach your files.',
-  'localFiles.blocker.insecureContext': (v) =>
-    v?.localPort !== undefined
-      ? `This page is not a secure context, so the browser will not grant local file access. Serve the Web Shell over https, or run the copied SSH tunnel command and open http://localhost:${v.localPort}.`
-      : 'This page is not a secure context, so the browser will not grant local file access. Serve the Web Shell over https, or forward the daemon port with SSH and open http://localhost:<port>.',
-  'localFiles.blocker.crossOriginFrame':
-    'Local file access is blocked inside a cross-origin frame. Open the Web Shell in its own browser tab to connect a directory.',
-  'localFiles.blocker.unsupportedBrowser':
-    'This browser has no File System Access API. Use Chrome or Edge to connect a local directory.',
+  'localFiles.device': 'On device',
+  'localFiles.workspace': 'Workspace',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'localFiles.title': 'Local files',
+        'localFiles.trigger': 'Local files',
+        'localFiles.hint':
+          'Lets this session read and write one directory on your own machine. Files stay on your computer; only what the agent asks for is sent to it.',
+        'localFiles.connect': 'Connect a directory…',
+        'localFiles.reconnect': 'Reconnect',
+        'localFiles.disconnect': 'Disconnect',
+        'localFiles.openInNewTab': 'Open in a new tab',
+        'localFiles.directory': 'Directory',
+        'localFiles.browser.title': 'Browse local files',
+        'localFiles.browser.description':
+          'Browse files in the connected local directory.',
+        'localFiles.browser.search': 'Search files',
+        'localFiles.browser.close': 'Close file browser',
+        'localFiles.browser.copyPath': 'Copy path',
+        'localFiles.browser.pathCopied': 'Path copied',
+        'localFiles.browser.pathCopyFailed': 'Could not copy the path',
+        'localFiles.browser.reference': 'Reference',
+        'localFiles.staleReference':
+          'A local file reference is no longer connected. Remove it and select the file again.',
+        'localFiles.browser.selectFile':
+          'Select a file to preview its contents.',
+        'localFiles.browser.loading': 'Loading…',
+        'localFiles.browser.empty': 'No files found.',
+        'localFiles.browser.noMatches': 'No matching files.',
+        'localFiles.browser.retry': 'Retry',
+        'localFiles.browser.emptyDirectory': 'Empty directory',
+        'localFiles.browser.truncated':
+          'Some entries are hidden because this directory is truncated.',
+        'localFiles.browser.previewLoading': 'Loading file…',
+        'localFiles.browser.previewTruncated':
+          'Preview truncated; the file has more content.',
+        'localFiles.browser.emptyFile': '(empty file)',
+        'localFiles.browser.lines': (v) =>
+          `${v?.count ?? 0} ${Number(v?.count ?? 0) === 1 ? 'line' : 'lines'}`,
+        'localFiles.browser.expand': 'Expand',
+        'localFiles.browser.collapse': 'Collapse',
+        'localFiles.examples': 'Insert a prompt',
+        'localFiles.analyze':
+          'Explain the structure of the connected local directory.',
+        'localFiles.search': 'Search the connected local directory for: ',
+        'localFiles.readme':
+          'Draft a README for the connected local directory.',
+        'localFiles.tools': (v) => `${v?.count ?? 0} tools`,
+        'localFiles.status.idle': 'Not connected',
+        'localFiles.status.connecting': 'Connecting…',
+        'localFiles.status.registering': 'Registering…',
+        'localFiles.status.connected': 'Connected',
+        'localFiles.status.reconnecting': 'Reconnecting…',
+        'localFiles.status.heldElsewhere': 'Connected in another tab',
+        'localFiles.status.needsSession': 'Waiting for a session',
+        'localFiles.status.needsGesture': 'Reconnect to continue',
+        'localFiles.status.failed': 'Failed',
+        'localFiles.status.unavailable': 'Unavailable here',
+        'localFiles.status.resolving': 'Resolving…',
+        'localFiles.needsSessionHint':
+          'Start a session first. The bridge binds to exactly one session, so no other session can reach your files.',
+        'localFiles.blocker.insecureContext': (v) =>
+          v?.localPort !== undefined
+            ? `This page is not a secure context, so the browser will not grant local file access. Serve the Web Shell over https, or run the copied SSH tunnel command and open http://localhost:${v.localPort}.`
+            : 'This page is not a secure context, so the browser will not grant local file access. Serve the Web Shell over https, or forward the daemon port with SSH and open http://localhost:<port>.',
+        'localFiles.blocker.crossOriginFrame':
+          'Local file access is blocked inside a cross-origin frame. Open the Web Shell in its own browser tab to connect a directory.',
+        'localFiles.blocker.unsupportedBrowser':
+          'This browser has no File System Access API. Use Chrome or Edge to connect a local directory.',
         'localFiles.blocker.mobileUnsupported':
           'This mobile browser cannot mount a local directory. Use the Web Shell on a desktop computer with Chrome or Edge.',
         'localFiles.blocker.mobileInsecureContext':
           'This page is not a secure context, so the browser will not grant local file access. Open Web Shell over https in Chrome 132+ on Android, or use Chrome or Edge on desktop (iOS browsers do not support directory access).',
+        'localFiles.blocker.workspaceIneligible':
+          "This conversation's workspace cannot host a local directory (untrusted or live workspace). Use a session in a trusted, regular workspace instead.",
+        'localFiles.blocker.workspaceResolving':
+          'Which workspace this conversation belongs to is not known yet.',
+        'localFiles.blocker.unsupportedDaemon':
+          'This daemon does not advertise the client filesystem bridge (client_mcp_over_ws). Start the daemon with QWEN_SERVE_CLIENT_MCP_OVER_WS=1 to enable local files.',
+        'localFiles.changeDirectory': 'Change directory…',
+        'localFiles.session': 'Session',
+        'localFiles.newSession': 'New session',
+        'localFiles.retry': 'Retry',
+        'localFiles.copyStartupCommand': 'Copy startup command',
+        'localFiles.copyTunnelCommand': 'Copy SSH tunnel command',
+        'localFiles.copied': 'Command copied',
+        'localFiles.copyFailed': 'Could not copy the command',
+        'localFiles.changeDirectoryFailed':
+          'Could not change the directory. The current directory is still connected.',
+        'localFiles.changeDirectoryDeferred':
+          'Directory change saved. It takes effect once the workspace finishes resolving; until then the current directory stays connected.',
+        'localFiles.gestureToast': (v) =>
+          v?.name
+            ? `Local directory "${v.name}" needs to be reconnected. Open Local files to grant access again.`
+            : 'Local files need to be reconnected. Open Local files to grant access again.',
       } satisfies Messages)),
-  'localFiles.blocker.workspaceIneligible':
-    "This conversation's workspace cannot host a local directory (untrusted or live workspace). Use a session in a trusted, regular workspace instead.",
-  'localFiles.blocker.workspaceResolving':
-    'Which workspace this conversation belongs to is not known yet.',
-  'localFiles.blocker.unsupportedDaemon':
-    'This daemon does not advertise the client filesystem bridge (client_mcp_over_ws). Start the daemon with QWEN_SERVE_CLIENT_MCP_OVER_WS=1 to enable local files.',
-  'localFiles.changeDirectory': 'Change directory…',
-  'localFiles.session': 'Session',
-  'localFiles.newSession': 'New session',
-  'localFiles.retry': 'Retry',
-  'localFiles.copyStartupCommand': 'Copy startup command',
-  'localFiles.copyTunnelCommand': 'Copy SSH tunnel command',
-  'localFiles.copied': 'Command copied',
-  'localFiles.copyFailed': 'Could not copy the command',
-  'localFiles.changeDirectoryFailed':
-    'Could not change the directory. The current directory is still connected.',
-  'localFiles.changeDirectoryDeferred':
-    'Directory change saved. It takes effect once the workspace finishes resolving; until then the current directory stays connected.',
-  'localFiles.gestureToast': (v) =>
-    v?.name
-      ? `Local directory "${v.name}" needs to be reconnected. Open Local files to grant access again.`
-      : 'Local files need to be reconnected. Open Local files to grant access again.',
   ...FILES_MESSAGES_EN,
   ...ACTIVITY_MESSAGES_EN,
   ...(import.meta.env.MODE === 'transcript'

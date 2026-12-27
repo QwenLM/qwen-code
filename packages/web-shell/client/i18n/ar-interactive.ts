@@ -2232,6 +2232,45 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localFiles.disconnect': 'فصل',
   'localFiles.openInNewTab': 'فتح في علامة تبويب جديدة',
   'localFiles.directory': 'الدليل',
+  'localFiles.browser.title': 'تصفح الملفات المحلية',
+  'localFiles.browser.description': 'تصفح الملفات في الدليل المحلي المرتبط.',
+  'localFiles.browser.search': 'البحث عن الملفات',
+  'localFiles.browser.close': 'إغلاق متصفح الملفات',
+  'localFiles.browser.copyPath': 'نسخ المسار',
+  'localFiles.browser.pathCopied': 'تم نسخ المسار',
+  'localFiles.browser.pathCopyFailed': 'تعذر نسخ المسار',
+  'localFiles.browser.reference': 'إدراج مرجع',
+  'localFiles.staleReference':
+    'لم يعد مرجع الملف المحلي صالحًا. أزل المرجع واختر الملف مرة أخرى.',
+  'localFiles.browser.selectFile': 'اختر ملفًا لمعاينة محتواه.',
+  'localFiles.browser.loading': 'جارٍ التحميل…',
+  'localFiles.browser.empty': 'لم يتم العثور على ملفات.',
+  'localFiles.browser.noMatches': 'لا توجد ملفات مطابقة.',
+  'localFiles.browser.retry': 'إعادة المحاولة',
+  'localFiles.browser.emptyDirectory': 'الدليل فارغ',
+  'localFiles.browser.truncated':
+    'بعض العناصر مخفية لأن محتويات هذا الدليل مقتطعة.',
+  'localFiles.browser.previewLoading': 'جارٍ تحميل الملف…',
+  'localFiles.browser.previewTruncated':
+    'تم اقتطاع المعاينة؛ يحتوي الملف على مزيد من المحتوى.',
+  'localFiles.browser.emptyFile': '(ملف فارغ)',
+  'localFiles.browser.lines': (v) =>
+    arPlural(
+      v?.['count'],
+      '0 أسطر',
+      'سطر واحد',
+      'سطران',
+      `${v?.['count']} أسطر`,
+      `${v?.['count']} سطرًا`,
+      `${v?.['count']} سطر`,
+    ),
+  'localFiles.browser.expand': 'توسيع',
+  'localFiles.browser.collapse': 'طي',
+  'localFiles.examples': 'إدراج مطالبة',
+  'localFiles.analyze': 'اشرح بنية الدليل المحلي المرتبط بهذه الجلسة.',
+  'localFiles.search': 'ابحث في الدليل المحلي المرتبط بهذه الجلسة عن: ',
+  'localFiles.readme':
+    'اكتب مسودة ملف README للدليل المحلي المرتبط بهذه الجلسة.',
   'localFiles.tools': (v) =>
     arPlural(
       v?.['count'],
