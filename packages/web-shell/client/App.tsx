@@ -867,6 +867,7 @@ import {
   type getTranslator,
   isRtlLanguage,
   languageDirection,
+  browserLanguage,
   languageSettingToWebShellLanguage,
   languageLabel,
   normalizeLanguage,
@@ -3082,9 +3083,8 @@ function areSessionIdsEqual(
 function getInitialLanguage(): WebShellLanguage {
   if (typeof window === 'undefined') return 'en';
   const params = new URLSearchParams(window.location.search);
-  return normalizeLanguage(
-    params.get('language') ?? params.get('lang') ?? navigator.language,
-  );
+  const explicit = params.get('language') ?? params.get('lang');
+  return explicit ? normalizeLanguage(explicit) : browserLanguage();
 }
 
 function cockpitViewRequested(): boolean {
@@ -26865,7 +26865,28 @@ export function App({
     useWorkspaceSkillSnapshot,
     workspaceContextActive,
   ]);
+  const languageAction = useMemo(
+    () =>
+      !sessionWriteBlocked &&
+      settingsAvailable &&
+      languageSetting &&
+      (providedLanguage === undefined || onLanguageChange) &&
+      isSettingVisible(LANGUAGE_SETTING_KEY, settingsPresentation)
+        ? { label: t('language.set'), change: handleSettingsLanguageChange }
+        : undefined,
+    [
+      sessionWriteBlocked,
+      settingsAvailable,
+      languageSetting,
+      providedLanguage,
+      onLanguageChange,
+      settingsPresentation,
+      t,
+      handleSettingsLanguageChange,
+    ],
+  );
   const appCommandPalette = useAppCommandPalette({
+    languageAction,
     workspaceSettings: targetedWorkspaceSettings,
     settingsAvailable,
     settingsPresentation,

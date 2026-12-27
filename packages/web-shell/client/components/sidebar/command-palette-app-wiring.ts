@@ -55,6 +55,7 @@ export function runPaletteSlashCommand(
 }
 
 export interface UseAppCommandPaletteArgs extends RunPaletteCommandDeps {
+  languageAction?: CommandPaletteContextProps['languageAction'];
   workspaceSettings: readonly DaemonSettingDescriptor[];
   settingsAvailable: boolean;
   settingsPresentation: WebShellSettingsOptions | undefined;
@@ -74,6 +75,7 @@ export interface UseAppCommandPaletteArgs extends RunPaletteCommandDeps {
 }
 
 export function useAppCommandPalette({
+  languageAction,
   workspaceSettings,
   settingsAvailable,
   settingsPresentation,
@@ -127,6 +129,7 @@ export function useAppCommandPalette({
 
   return useMemo<CommandPaletteContextProps>(
     () => ({
+      languageAction,
       workspaceSettings,
       settingsAvailable,
       projectFeaturesAvailable,
@@ -159,6 +162,7 @@ export function useAppCommandPalette({
       settingsAvailable,
       settingsPresentation,
       shortcutDisabled,
+      languageAction,
       workspaceSettings,
       workspaceSettingsWritable,
     ],

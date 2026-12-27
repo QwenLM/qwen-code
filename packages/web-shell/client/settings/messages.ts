@@ -2000,16 +2000,16 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     'Daemon 侧 PR 自动修复中央调度、并发上限、合入收尾与模型路由配置（仅用户级，重启生效）。',
   'settings.label.autofixPr': 'PR 自动修复轮次默认策略',
   'settings.description.autofixPr':
-    'PR 自动修复监听的默认轮次指令、主动审计、推送上限与自动预压缩配置（仅用户级，热生效）。',
+    'PR 自动修复监视的默认轮次指令、主动审计、推送上限与自动预压缩配置（仅用户级，热生效）。',
   'settings.label.autofixPr.defaultInstructions': 'PR 自动修复默认指令',
   'settings.description.autofixPr.defaultInstructions':
-    '未显式提供指令时，/autofix-pr 监听默认注入的轮次修复指令。',
+    '未显式提供指令时，/autofix-pr 监视默认注入的轮次修复指令。',
   'settings.label.autofixPr.auditOnStart': '启动时主动自审',
   'settings.description.autofixPr.auditOnStart':
     '即使暂无外部评审或 CI 阻塞，也在首轮主动触发一次自审。',
   'settings.label.autofixPr.maxPushes': '最大自动推送次数',
   'settings.description.autofixPr.maxPushes':
-    '单次 /autofix-pr 监听允许的自动推送上限（1–100）。',
+    '单次 /autofix-pr 监视允许的自动推送上限（1–100）。',
   'settings.label.autofixPr.autoCompressBeforeRound': '轮次边界自动预压缩',
   'settings.description.autofixPr.autoCompressBeforeRound':
     '新一轮 PR 修复开始前，会话空闲且上下文达到阈值时自动触发压缩。',

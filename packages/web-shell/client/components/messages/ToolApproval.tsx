@@ -108,14 +108,28 @@ export function parseTitle(title?: string): {
   return { toolName: title, description: '' };
 }
 
-function extractContentText(request: PermissionRequest): string {
+function extractContentText(
+  request: PermissionRequest,
+  t: ReturnType<typeof useI18n>['t'],
+) {
   const parts: string[] = [];
+  let hasLocalizedGuidance = false;
   for (const block of request.content) {
     if (block.type === 'text' && block.text) {
+      if (block.autoModeFallback) {
+        const { reason, detail } = block.autoModeFallback;
+        const key = `approval.autoMode.${reason}`;
+        const translated = t(key, { detail: detail ? ` (${detail})` : '' });
+        if (translated !== key) {
+          hasLocalizedGuidance = true;
+          parts.push(translated);
+          continue;
+        }
+      }
       parts.push(block.text);
     }
   }
-  return parts.join('\n');
+  return { contentText: parts.join('\n'), hasLocalizedGuidance };
 }
 
 function isExecKind(request: PermissionRequest): boolean {
@@ -492,7 +506,7 @@ export function ToolApproval({
         descriptionText,
         workspaceCwd,
       ));
-  const contentText = extractContentText(request);
+  const { contentText, hasLocalizedGuidance } = extractContentText(request, t);
   const goalObjective =
     typeof request.rawInput?.objective === 'string'
       ? request.rawInput.objective
@@ -919,7 +933,7 @@ export function ToolApproval({
           {execWarningsText && (
             <pre
               className={styles.content}
-              dir="ltr"
+              dir={hasLocalizedGuidance ? 'auto' : 'ltr'}
               id={contentId}
               title={execWarningsDisplay}
             >
