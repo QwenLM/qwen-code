@@ -306,6 +306,41 @@ describe('channel event window states', () => {
       'Result filters apply only to loaded events (up to 200).',
     );
     expect(container.textContent).not.toContain('Older events are not shown.');
+    expect(container.textContent).not.toContain(
+      'No matching results in the loaded events.',
+    );
+  });
+
+  it('keeps all loaded channel choices after result filtering', async () => {
+    eventsState.current.data = {
+      events: [
+        event({
+          channel: 'failed-channel',
+          type: 'poll',
+          outcome: 'failed',
+        }),
+        event({
+          channel: 'ok-channel',
+          type: 'poll',
+          outcome: 'ok',
+        }),
+      ],
+      truncated: false,
+    };
+    await renderPage();
+    await selectResult('Failed');
+    expect(container.querySelectorAll('li')).toHaveLength(1);
+
+    const trigger = container.querySelector<HTMLElement>(
+      'button[aria-label="Channel"]',
+    );
+    expect(trigger).not.toBeNull();
+    await act(async () => pointerClick(trigger!));
+    const optionLabels = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).map((item) => item.textContent?.trim());
+    expect(optionLabels).toContain('failed-channel');
+    expect(optionLabels).toContain('ok-channel');
   });
 
   it('shows the loaded-window caption for a result filter over non-truncated data', async () => {
@@ -499,6 +534,12 @@ describe('channel event window states', () => {
     expect(status?.textContent).toBe('No events in this loaded window.');
     expect(status?.classList.contains(styles.truncated)).toBe(true);
 
+    await selectResult('Failed');
+    expect(container.textContent).toContain('No events in this loaded window.');
+    expect(container.textContent).not.toContain(
+      'No matching results in the loaded events.',
+    );
+
     eventsState.current.error = new Error('offline');
     await renderPage();
     expect(container.textContent).toContain('No events in this loaded window.');
@@ -506,6 +547,9 @@ describe('channel event window states', () => {
       'Result filters apply only to loaded events (up to 200).',
     );
     expect(container.textContent).toContain('Older events are not shown.');
+    expect(container.textContent).not.toContain(
+      'No matching results in the loaded events.',
+    );
   });
 
   it('keeps one status while a truncated empty window refreshes', async () => {
