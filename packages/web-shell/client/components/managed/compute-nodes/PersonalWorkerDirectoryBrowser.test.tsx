@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../../i18n';
+import { PersonalWorkerDirectoryBrowser } from './PersonalWorkerDirectoryBrowser';
+import type { WorkerGatewayNode } from './worker-gateway-client';
+
+function makeNode(): WorkerGatewayNode {
+  return {
+    nodeId: 'pwn_1',
+    displayName: 'mac',
+    status: 'ACTIVE',
+    onlineState: 'ONLINE',
+    online: true,
+    tokenGeneration: 1,
+    protocolVersion: 1,
+    clientVersion: '0.32.0',
+    platform: 'darwin',
+    capabilities: ['files/list-dir/1'],
+    allowedRoots: ['/Users/alice/Work'],
+    lastHeartbeatAt: 1,
+    revokedAt: null,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('restores ancestor breadcrumbs and Up navigation when mounted at a nested path', async () => {
+    const listDirectory = vi.fn(async (_id: string, p: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: p,
+      directories: [],
+      truncated: false,
+    }));
+    const onPathChange = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={makeNode()}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path="/Users/alice/Work/sub/deep"
+            onPathChange={onPathChange}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    expect(listDirectory).toHaveBeenCalledWith(
+      'pwn_1',
+      '/Users/alice/Work/sub/deep',
+      expect.any(AbortSignal),
+    );
+    const navButtons = [...container.querySelectorAll('nav button')].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(navButtons).toEqual(['/Users/alice/Work', 'sub', 'deep']);
+
+    const upButton = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Up',
+    );
+    expect(upButton).toBeDefined();
+    listDirectory.mockImplementationOnce(() => new Promise(() => {}));
+    await act(async () => {
+      upButton!.click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    expect(listDirectory).toHaveBeenLastCalledWith(
+      'pwn_1',
+      '/Users/alice/Work/sub',
+      expect.any(AbortSignal),
+    );
+    expect(onPathChange).toHaveBeenCalledWith('/Users/alice/Work/sub');
+  });
+
+  it('matches Windows drive roots case-insensitively when initial path casing differs', async () => {
+    const node = { ...makeNode(), allowedRoots: ['C:\\Users\\Alice\\Work'] };
+    const listDirectory = vi.fn(async (_id: string, p: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: p,
+      directories: [],
+      truncated: false,
+    }));
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={node}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path={'c:\\users\\alice\\work\\sub'}
+            onPathChange={() => {}}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    const navButtons = [...container.querySelectorAll('nav button')].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(navButtons).toEqual(['C:\\Users\\Alice\\Work', 'sub']);
+    expect(
+      [...container.querySelectorAll('button')].some(
+        (b) => b.textContent?.trim() === 'Up',
+      ),
+    ).toBe(true);
+  });
+});
