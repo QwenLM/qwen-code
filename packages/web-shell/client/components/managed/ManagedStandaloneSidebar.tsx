@@ -65,6 +65,7 @@ export const ManagedLocalUpdateContext = createContext<
 
 export function ManagedStandaloneSidebar({
   navigation,
+  pendingInbox,
   children,
   busy,
   onNew,
@@ -82,6 +83,7 @@ export function ManagedStandaloneSidebar({
   searchTruncated = false,
   contentSearch = false,
   workspaceLabelMap,
+  workspaceSearchLabels,
   archiveState,
   onArchiveStateChange,
   searchError,
@@ -89,6 +91,7 @@ export function ManagedStandaloneSidebar({
   onSelectSession,
 }: {
   navigation: ReactNode;
+  pendingInbox?: ReactNode;
   children: ReactNode;
   busy: boolean;
   onNew: () => void;
@@ -110,6 +113,7 @@ export function ManagedStandaloneSidebar({
   searchTruncated?: boolean;
   contentSearch?: boolean;
   workspaceLabelMap?: ReadonlyMap<string, string>;
+  workspaceSearchLabels?: ReadonlyMap<string, string>;
   archiveState?: 'unarchived' | 'archived';
   onArchiveStateChange?: (state: 'unarchived' | 'archived') => void;
   searchError?: ManagedStandaloneSearchError;
@@ -169,6 +173,7 @@ export function ManagedStandaloneSidebar({
             unfilteredSessions: unfilteredSessions ?? [],
             settledQuery: settledSearchQuery,
             workspaceLabelMap,
+            workspaceSearchLabels,
             archiveState,
             searchMatches,
           })
@@ -180,6 +185,7 @@ export function ManagedStandaloneSidebar({
       unfilteredSessions,
       settledSearchQuery,
       workspaceLabelMap,
+      workspaceSearchLabels,
       archiveState,
       searchMatches,
     ],
@@ -364,6 +370,7 @@ export function ManagedStandaloneSidebar({
                 </Button>
               )}
             </div>
+            {pendingInbox}
             {list}
             {searchOpen && (
               <SearchDialogShell
