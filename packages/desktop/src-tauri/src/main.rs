@@ -205,7 +205,7 @@ pub(crate) struct ApplicationState {
     pub(crate) exit_confirmed: AtomicBool,
     pub(crate) exit_prompt_open: AtomicBool,
     pub(crate) update_in_progress: AtomicBool,
-    pub(crate) stop_unconfirmed: AtomicBool,
+    pub(crate) stop_unconfirmed: Arc<AtomicBool>,
     pub(crate) lifecycle_action: Arc<AtomicBool>,
     pub(crate) graceful_stop_serial: Mutex<()>,
     pub(crate) runtime_spawn_serial: Mutex<()>,
@@ -327,7 +327,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = builder
         .enable_macos_default_menu(false)
-        .menu(|app| build_macos_app_menu(app))
+        .menu(build_macos_app_menu)
         .on_menu_event(|app, event| {
             if event.id().as_ref() == APP_QUIT_MENU_ID {
                 lifecycle_gate::request_app_exit(app.clone());
@@ -442,17 +442,20 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             return;
         };
         let state = runtime_exit_handle.state::<ApplicationState>();
+        // A delayed notification must not take a replacement daemon. Check
+        // and detach the matching runtime under the same lock as finalization.
+        let serial = lock(&state.runtime_spawn_serial);
         if lock(&state.runtime).as_ref().map(DesktopRuntime::id) != Some(stopped.runtime_id) {
             return;
         }
-        stop_runtime(&runtime_exit_handle);
+        stop_runtime_locked(&state);
         *lock(&state.origin) = None;
-        lock(&state.preview_origins).clear();
         let failure = RuntimeFailure {
             message: format!("Qwen Code stopped: {}", stopped.status),
             kind: classify_failure(state.is_rosetta, false),
         };
         *lock(&state.last_error) = Some(failure.clone());
+        drop(serial);
         let _ = navigate_to_bootstrap(&runtime_exit_handle);
         let _ = runtime_exit_handle.emit("runtime-failed", failure);
         tray::request_refresh(&runtime_exit_handle);
@@ -529,7 +532,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         exit_confirmed: AtomicBool::new(false),
         exit_prompt_open: AtomicBool::new(false),
         update_in_progress: AtomicBool::new(false),
-        stop_unconfirmed: AtomicBool::new(false),
+        stop_unconfirmed: Arc::default(),
         lifecycle_action: Arc::new(AtomicBool::new(false)),
         graceful_stop_serial: Mutex::new(()),
         runtime_spawn_serial: Mutex::new(()),
@@ -685,7 +688,7 @@ async fn choose_workspace(
             state.stop_unconfirmed.load(Ordering::SeqCst),
             state.exit_confirmed.load(Ordering::SeqCst),
         )
-        .unwrap_or("Qwen Code is exiting or installing an update; the workspace could not start.")
+        .unwrap_or("The local daemon is already running or starting.")
         .to_string());
     }
     Ok(Some(workspace.to_string_lossy().into_owned()))
@@ -794,6 +797,9 @@ fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<bool
         Some(workspace) => workspace,
         None => initial_workspace(app)?,
     };
+    // Changing the Conversations root explicitly replaces the running daemon.
+    // A plain Start (including an old tray menu or picker) must never do this.
+    stop_runtime(app);
     if !start_runtime_async(app.clone(), workspace, create_if_missing) {
         let state = app.state::<ApplicationState>();
         return Err(runtime_start_block_reason(
@@ -821,7 +827,7 @@ fn restart_runtime(webview: WebviewWindow, app: AppHandle) -> Result<(), String>
             state.stop_unconfirmed.load(Ordering::SeqCst),
             state.exit_confirmed.load(Ordering::SeqCst),
         )
-        .unwrap_or("Qwen Code is exiting or installing an update; the local daemon cannot restart right now.")
+        .unwrap_or("The local daemon is already running or starting.")
         .to_string());
     }
     Ok(())
@@ -914,38 +920,45 @@ fn begin_runtime_start_action(
     Ok(guard)
 }
 
+// Called under runtime_spawn_serial so finalization cannot move a pending
+// runtime into the running slot between the check and the reservation.
+fn claim_runtime_start(generation: &AtomicU64, starting: &AtomicU64, running: bool) -> Option<u64> {
+    if running || starting.load(Ordering::SeqCst) != 0 {
+        return None;
+    }
+    let next = generation.fetch_add(1, Ordering::SeqCst) + 1;
+    starting.store(next, Ordering::SeqCst);
+    Some(next)
+}
+
 pub(crate) fn start_runtime_async(
     app: AppHandle,
     workspace: PathBuf,
     create_if_missing: bool,
 ) -> bool {
-    let state = app.state::<ApplicationState>();
-    if runtime_start_block_reason(
-        state.stop_unconfirmed.load(Ordering::SeqCst),
-        state.exit_confirmed.load(Ordering::SeqCst),
-    )
-    .is_some()
-    {
-        return false;
-    }
-    stop_runtime(&app);
-    if runtime_start_block_reason(
-        state.stop_unconfirmed.load(Ordering::SeqCst),
-        state.exit_confirmed.load(Ordering::SeqCst),
-    )
-    .is_some()
-    {
-        return false;
-    }
     let generation = {
         let state = app.state::<ApplicationState>();
+        let _serial = lock(&state.runtime_spawn_serial);
+        if runtime_start_block_reason(
+            state.stop_unconfirmed.load(Ordering::SeqCst),
+            state.exit_confirmed.load(Ordering::SeqCst),
+        )
+        .is_some()
+        {
+            return false;
+        }
+        let Some(generation) = claim_runtime_start(
+            &state.start_generation,
+            &state.starting,
+            lock(&state.runtime).is_some(),
+        ) else {
+            return false;
+        };
         state.manually_stopped.store(false, Ordering::SeqCst);
         *lock(&state.last_workspace) = Some((workspace.clone(), create_if_missing));
-        let generation = state.start_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        state.starting.store(generation, Ordering::SeqCst);
+        *lock(&state.last_error) = None;
         generation
     };
-    *lock(&app.state::<ApplicationState>().last_error) = None;
     let _ = app.emit("runtime-starting", workspace.to_string_lossy().into_owned());
     tray::request_refresh(&app);
     tauri::async_runtime::spawn_blocking(move || {
@@ -982,10 +995,6 @@ pub(crate) fn start_runtime_async(
                 return;
             }
         };
-        if let Err(error) = state.settings.set_workspace(canonical.clone()) {
-            emit_runtime_failure(&app, generation, error, false);
-            return;
-        }
         let spawn_state = app.state::<ApplicationState>();
         let mut graceful_guard = Some(lock(&spawn_state.graceful_stop_serial));
         let mut spawn_guard = Some(lock(&spawn_state.runtime_spawn_serial));
@@ -1003,6 +1012,12 @@ pub(crate) fn start_runtime_async(
             return;
         }
         if state.start_generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if let Err(error) = state.settings.set_workspace(canonical.clone()) {
+            drop(spawn_guard.take());
+            drop(graceful_guard.take());
+            emit_runtime_failure(&app, generation, error, false);
             return;
         }
         let registered = app.clone();
@@ -1092,6 +1107,9 @@ pub(crate) fn start_runtime_async(
                     clear_pending_runtime(&state, generation);
                     return;
                 }
+                // Only monitor a runtime we're committing. An early exit
+                // during navigation will be observed as soon as we register.
+                runtime.monitor(&app);
                 *runtime_slot = Some(runtime);
                 drop(runtime_slot);
                 clear_pending_runtime(&state, generation);
@@ -1128,6 +1146,7 @@ fn classify_failure(is_rosetta: bool, is_runtime_failure: bool) -> ErrorKind {
 
 fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, is_runtime_failure: bool) {
     let state = app.state::<ApplicationState>();
+    let serial = lock(&state.runtime_spawn_serial);
     if state.start_generation.load(Ordering::SeqCst) != generation {
         return;
     }
@@ -1143,6 +1162,7 @@ fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, is_runt
         kind: classify_failure(state.is_rosetta, is_runtime_failure),
     };
     *lock(&state.last_error) = Some(failure.clone());
+    drop(serial);
     let _ = navigate_to_bootstrap(app);
     let _ = app.emit("runtime-failed", failure);
     tray::request_refresh(app);
@@ -1225,6 +1245,10 @@ fn stop_runtime_handles(
 fn stop_runtime(app: &AppHandle) {
     let state = app.state::<ApplicationState>();
     let _spawn_serial = lock(&state.runtime_spawn_serial);
+    stop_runtime_locked(&state);
+}
+
+fn stop_runtime_locked(state: &ApplicationState) {
     state.start_generation.fetch_add(1, Ordering::SeqCst);
     state.starting.store(0, Ordering::SeqCst);
     lock(&state.preview_origins).clear();
@@ -1648,7 +1672,7 @@ fn resolve_update_endpoints(configured: Option<Vec<String>>) -> Vec<String> {
 }
 
 pub(crate) enum UpdateCheckResult {
-    Available(Update),
+    Available(Box<Update>),
     UpToDate,
     Unavailable,
 }
@@ -1718,7 +1742,7 @@ pub(crate) async fn check_for_update(app: &AppHandle) -> Result<UpdateCheckResul
     })
     .await?;
     Ok(match update {
-        Some(update) => UpdateCheckResult::Available(update),
+        Some(update) => UpdateCheckResult::Available(Box::new(update)),
         None => UpdateCheckResult::UpToDate,
     })
 }
@@ -1807,10 +1831,24 @@ mod tests {
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use url::Url;
+
+    #[test]
+    fn stale_start_cannot_supersede_pending_or_running_daemon() {
+        let generation = AtomicU64::new(0);
+        let starting = AtomicU64::new(0);
+        let start = |running| super::claim_runtime_start(&generation, &starting, running);
+        assert_eq!(start(false), Some(1));
+        assert_eq!(start(false), None);
+        assert_eq!(starting.load(Ordering::SeqCst), 1);
+        starting.store(0, Ordering::SeqCst);
+        assert_eq!(start(true), None);
+        assert_eq!(generation.load(Ordering::SeqCst), 1);
+        assert_eq!(start(false), Some(2));
+    }
 
     #[test]
     fn unconfirmed_stop_blocks_new_runtime_starts() {

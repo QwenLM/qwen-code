@@ -248,6 +248,7 @@ pub(crate) fn update_commit_blocks_user_exit(
     exit_confirmed && update_in_progress
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn should_prevent_window_close(exit_confirmed: bool, daemon_present: bool) -> bool {
     exit_confirmed || daemon_present
 }
@@ -859,9 +860,15 @@ async fn confirm_update_install(
     .map_err(|error| format!("Failed to show update confirmation: {error}"))
 }
 
+fn update_stop_verified(outcome: crate::runtime::GracefulStopOutcome, unconfirmed: bool) -> bool {
+    // Startup cleanup may have removed the pending handle between the commit
+    // check and the stop. NoChild cannot clear an earlier failed observation.
+    outcome.verified() && !unconfirmed
+}
+
 pub(crate) async fn confirm_and_install_update(
     app: &AppHandle,
-    update: Update,
+    update: Box<Update>,
     require_idle_confirmation: bool,
 ) -> Result<UpdateInstallOutcome, String> {
     let state = app.state::<ApplicationState>();
@@ -976,7 +983,7 @@ pub(crate) async fn confirm_and_install_update(
             ));
         }
     };
-    if !stop_outcome.verified() {
+    if !update_stop_verified(stop_outcome, state.stop_unconfirmed.load(Ordering::SeqCst)) {
         crate::mark_stop_unconfirmed(app);
         state.exit_confirmed.store(false, Ordering::SeqCst);
         return Err(format!(
@@ -1086,17 +1093,29 @@ mod tests {
         (url, handle)
     }
 
+    #[test]
+    fn update_rechecks_cleanup_failure_after_stopping() {
+        use crate::runtime::GracefulStopOutcome::{Exited, NoChild, Unverified};
+        for outcome in [NoChild, Exited] {
+            assert!(super::update_stop_verified(outcome, false));
+            assert!(!super::update_stop_verified(outcome, true));
+        }
+        assert!(!super::update_stop_verified(Unverified, false));
+    }
+
+    type RecordingMockDaemon = (
+        Url,
+        Arc<AtomicBool>,
+        Arc<Mutex<Vec<String>>>,
+        thread::JoinHandle<()>,
+    );
+
     fn spawn_recording_mock_daemon(
         health: MockReply,
         catalog_pages: Vec<MockReply>,
         expected_token: &'static str,
         max_requests: usize,
-    ) -> (
-        Url,
-        Arc<AtomicBool>,
-        Arc<Mutex<Vec<String>>>,
-        thread::JoinHandle<()>,
-    ) {
+    ) -> RecordingMockDaemon {
         assert!(!catalog_pages.is_empty());
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock daemon");
         listener.set_nonblocking(true).expect("nonblocking mock");

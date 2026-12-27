@@ -1,6 +1,5 @@
-use command_group::{CommandGroup, GroupChild};
 #[cfg(unix)]
-use command_group::{Signal, UnixChildExt};
+use command_group::{CommandGroup, GroupChild, Signal, UnixChildExt};
 use rand::RngCore;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -9,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Condvar, Mutex, MutexGuard,
+    Arc, Mutex, MutexGuard, OnceLock,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -45,15 +44,10 @@ impl GracefulStopOutcome {
 const FAILURE_OUTPUT_LIMIT: usize = 16 * 1024;
 static NEXT_RUNTIME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-struct StopState {
-    in_flight: bool,
-    outcome: Option<GracefulStopOutcome>,
-}
-
 struct SharedChildInner {
     child: Mutex<Option<GroupChild>>,
-    stop_state: Mutex<StopState>,
-    stop_done: Condvar,
+    outcome: OnceLock<GracefulStopOutcome>,
+    stop_unconfirmed: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -62,31 +56,29 @@ pub(crate) struct SharedChild {
 }
 
 impl SharedChild {
+    #[cfg(all(unix, test))]
     fn new(child: GroupChild) -> Self {
-        Self::from_child(Some(child))
+        Self::from_child(Some(child), Arc::default())
     }
 
     #[cfg(test)]
     fn empty() -> Self {
-        Self::from_child(None)
+        Self::from_child(None, Arc::default())
     }
 
     #[cfg(test)]
     pub(crate) fn seeded_for_test(outcome: GracefulStopOutcome) -> Self {
-        let handle = Self::from_child(None);
+        let handle = Self::empty();
         handle.stop_with_operation(|_| outcome);
         handle
     }
 
-    fn from_child(child: Option<GroupChild>) -> Self {
+    fn from_child(child: Option<GroupChild>, stop_unconfirmed: Arc<AtomicBool>) -> Self {
         Self {
             inner: Arc::new(SharedChildInner {
                 child: Mutex::new(child),
-                stop_state: Mutex::new(StopState {
-                    in_flight: false,
-                    outcome: None,
-                }),
-                stop_done: Condvar::new(),
+                outcome: OnceLock::new(),
+                stop_unconfirmed,
             }),
         }
     }
@@ -115,155 +107,23 @@ impl SharedChild {
     where
         F: FnOnce(Option<GroupChild>) -> GracefulStopOutcome,
     {
-        let mut state = match self.inner.stop_state.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        while state.in_flight {
-            state = match self.inner.stop_done.wait(state) {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-        }
-        if let Some(outcome) = state.outcome {
-            return outcome;
-        }
-        state.in_flight = true;
-        drop(state);
-        let taken = self.lock_child().take();
-        let outcome = operation(taken);
-        let mut state = match self.inner.stop_state.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        state.in_flight = false;
-        state.outcome = Some(outcome);
-        self.inner.stop_done.notify_all();
-        outcome
+        *self.inner.outcome.get_or_init(|| {
+            let taken = self.lock_child().take();
+            let outcome = operation(taken);
+            // Startup cleanup can drop the last pending handle before the next
+            // stop sees it. Publish failure before releasing any waiting caller.
+            if !outcome.verified() {
+                crate::latch_stop_unconfirmed(&self.inner.stop_unconfirmed);
+            }
+            outcome
+        })
     }
 }
 
 #[cfg(windows)]
-mod windows_job {
-    use std::collections::HashMap;
-    use std::io;
-    use std::sync::{Mutex, OnceLock};
-    use std::thread;
-    use std::time::{Duration, Instant};
-    use winapi::shared::minwindef::{DWORD, FALSE, LPVOID};
-    use winapi::um::handleapi::CloseHandle;
-    use winapi::um::jobapi2::{
-        AssignProcessToJobObject, CreateJobObjectW, QueryInformationJobObject,
-        SetInformationJobObject, TerminateJobObject,
-    };
-    use winapi::um::winnt::{
-        JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, HANDLE,
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    };
-
-    struct SendHandle(HANDLE);
-    unsafe impl Send for SendHandle {}
-
-    static JOBS: OnceLock<Mutex<HashMap<u32, SendHandle>>> = OnceLock::new();
-
-    fn jobs() -> &'static Mutex<HashMap<u32, SendHandle>> {
-        JOBS.get_or_init(|| Mutex::new(HashMap::new()))
-    }
-
-    pub(super) fn register(pid: u32, process: HANDLE) -> io::Result<()> {
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
-            if job.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                &mut info as *mut _ as LPVOID,
-                std::mem::size_of_val(&info) as DWORD,
-            ) == FALSE
-            {
-                CloseHandle(job);
-                return Err(io::Error::last_os_error());
-            }
-            if AssignProcessToJobObject(job, process) == FALSE {
-                CloseHandle(job);
-                return Err(io::Error::last_os_error());
-            }
-            jobs()
-                .lock()
-                .map_err(|_| io::Error::new(io::ErrorKind::Other, "windows job registry poisoned"))?
-                .insert(pid, SendHandle(job));
-        }
-        Ok(())
-    }
-
-    pub(super) fn terminate(pid: u32) {
-        if let Ok(jobs) = jobs().lock() {
-            if let Some(handle) = jobs.get(&pid) {
-                unsafe {
-                    TerminateJobObject(handle.0, 1);
-                }
-            }
-        }
-    }
-
-    pub(super) fn wait_empty_and_close(pid: u32, timeout: Duration) -> bool {
-        let Ok(mut jobs) = jobs().lock() else {
-            return false;
-        };
-        let Some(handle) = jobs.remove(&pid) else {
-            return false;
-        };
-        drop(jobs);
-        let deadline = Instant::now() + timeout;
-        let mut empty = false;
-        loop {
-            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
-            let ok = unsafe {
-                QueryInformationJobObject(
-                    handle.0,
-                    JobObjectBasicAccountingInformation,
-                    &mut info as *mut _ as LPVOID,
-                    std::mem::size_of_val(&info) as DWORD,
-                    std::ptr::null_mut(),
-                )
-            } != FALSE;
-            if ok && info.ActiveProcesses == 0 {
-                empty = true;
-                break;
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        unsafe {
-            CloseHandle(handle.0);
-        }
-        empty
-    }
-
-    #[cfg(test)]
-    pub(super) fn active_processes(pid: u32) -> Option<u32> {
-        let jobs = jobs().lock().ok()?;
-        let handle = jobs.get(&pid)?;
-        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
-        let ok = unsafe {
-            QueryInformationJobObject(
-                handle.0,
-                JobObjectBasicAccountingInformation,
-                &mut info as *mut _ as LPVOID,
-                std::mem::size_of_val(&info) as DWORD,
-                std::ptr::null_mut(),
-            )
-        } != FALSE;
-        ok.then_some(info.ActiveProcesses)
-    }
-}
+mod windows_job;
+#[cfg(windows)]
+use windows_job::{spawn_runtime_group, GroupChild};
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -308,24 +168,20 @@ impl DesktopRuntime {
             .env("QWEN_SERVER_TOKEN", &token);
         apply_daemon_env(&mut command);
 
+        let log = Arc::new(Mutex::new(open_log(log_path)?));
         let mut child = spawn_runtime_group(&mut command)
             .map_err(|error| format!("Failed to start bundled Qwen Code runtime: {error}"))?;
-        let Some(stdout) = child.inner().stdout.take() else {
-            stop_runtime_child(&mut child);
-            return Err("Bundled runtime stdout was not captured.".to_string());
-        };
-        let Some(stderr) = child.inner().stderr.take() else {
-            stop_runtime_child(&mut child);
-            return Err("Bundled runtime stderr was not captured.".to_string());
+        let stdout = child.inner().stdout.take();
+        let stderr = child.inner().stderr.take();
+        let child = SharedChild::from_child(
+            Some(child),
+            Arc::clone(&app.state::<crate::ApplicationState>().stop_unconfirmed),
+        );
+        let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+            stop_runtime_handle(&child);
+            return Err("Bundled runtime output was not captured.".to_string());
         };
         let failure_output = Arc::new(Mutex::new(String::new()));
-        let log = match open_log(log_path) {
-            Ok(log) => Arc::new(Mutex::new(log)),
-            Err(error) => {
-                stop_runtime_child(&mut child);
-                return Err(error);
-            }
-        };
         if std::env::var_os("QWEN_CLI_ENTRY").is_some() {
             append_log(
                 &log,
@@ -345,7 +201,6 @@ impl DesktopRuntime {
         // Share the child before blocking on startup so a concurrent stop
         // (app exit, restart, or a newer start) can kill an in-flight daemon
         // instead of orphaning it in its own process group.
-        let child = SharedChild::new(child);
         let stopping = Arc::new(AtomicBool::new(false));
         on_spawned(child.clone(), Arc::clone(&stopping));
 
@@ -356,8 +211,6 @@ impl DesktopRuntime {
                 return Err(error);
             }
         };
-        monitor_runtime(app.clone(), id, child.clone(), Arc::clone(&stopping));
-
         Ok(Self {
             id,
             base_url,
@@ -365,6 +218,15 @@ impl DesktopRuntime {
             child,
             stopping,
         })
+    }
+
+    pub fn monitor(&self, app: &AppHandle) {
+        monitor_runtime(
+            app.clone(),
+            self.id,
+            self.child.clone(),
+            Arc::clone(&self.stopping),
+        );
     }
 
     pub fn stop(&self) -> GracefulStopOutcome {
@@ -412,28 +274,7 @@ impl Drop for DesktopRuntime {
     }
 }
 
-// Spawns the runtime child in its own process group. On Windows the bundled
-// Node.js binary is a console application, so creating it from the desktop
-// (a GUI application) without `CREATE_NO_WINDOW` allocates a visible terminal
-// window for it, and closing that window stops the runtime (#9043). The flag
-// must be set through the group builder: `group_spawn` replaces the command's
-// creation flags with the builder's own.
-#[cfg(windows)]
-fn spawn_runtime_group(command: &mut Command) -> std::io::Result<GroupChild> {
-    use std::os::windows::io::AsRawHandle;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let mut builder = command.group();
-    builder.creation_flags(CREATE_NO_WINDOW).kill_on_drop(true);
-    let mut child = builder.spawn()?;
-    if let Err(error) = windows_job::register(child.id(), child.inner().as_raw_handle()) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
-    }
-    Ok(child)
-}
-
-#[cfg(not(windows))]
+#[cfg(unix)]
 fn spawn_runtime_group(command: &mut Command) -> std::io::Result<GroupChild> {
     command.group_spawn()
 }
@@ -597,11 +438,7 @@ fn open_log(path: &Path) -> Result<File, String> {
 
 #[cfg(windows)]
 fn stop_runtime_child(child: &mut GroupChild) -> bool {
-    let pid = child.id();
-    windows_job::terminate(pid);
-    let _ = child.kill();
-    let _ = child.wait();
-    windows_job::wait_empty_and_close(pid, Duration::from_secs(2))
+    child.terminate_and_wait(Duration::from_secs(2))
 }
 
 #[cfg(unix)]
@@ -616,42 +453,47 @@ fn kill_group_alive(pgid: i32) -> bool {
     std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn proc_stat_group(stat: &[u8]) -> Option<(i32, bool)> {
+    // Linux comm can contain ')' and arbitrary bytes, including truncated UTF-8.
+    let end = stat.iter().rposition(|byte| *byte == b')')?;
+    let mut fields = std::str::from_utf8(&stat[end + 1..])
+        .ok()?
+        .split_ascii_whitespace();
+    let state = fields.next()?;
+    let pgid = fields.nth(1)?.parse().ok()?;
+    Some((pgid, !matches!(state, "Z" | "X" | "x")))
+}
+
 #[cfg(target_os = "linux")]
 fn process_group_alive(pgid: i32) -> bool {
-    if pgid <= 0 {
+    if !kill_group_alive(pgid) {
         return false;
     }
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return kill_group_alive(pgid);
     };
-    let mut scanned_any = false;
+    let mut saw_zombie = false;
     for entry in entries.flatten() {
         let Ok(_pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
             continue;
         };
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+        let Ok(stat) = std::fs::read(entry.path().join("stat")) else {
             continue;
         };
-        scanned_any = true;
-        let Some((_, rest)) = stat.rsplit_once(')') else {
+        let Some((member_pgid, alive)) = proc_stat_group(&stat) else {
             continue;
         };
-        let mut fields = rest.split_whitespace();
-        let state = fields.next();
-        let _ppid = fields.next();
-        let member_pgid = fields.next().and_then(|value| value.parse::<i32>().ok());
-        if matches!(state, Some("Z" | "X" | "x")) {
-            continue;
-        }
-        if member_pgid == Some(pgid) {
-            return true;
+        if member_pgid == pgid {
+            if alive {
+                return true;
+            }
+            saw_zombie = true;
         }
     }
-    if scanned_any {
-        false
-    } else {
-        kill_group_alive(pgid)
-    }
+    // An incomplete /proc scan is not proof of exit. Only ignore a group
+    // that is still present when we actually observed its zombie members.
+    !saw_zombie && kill_group_alive(pgid)
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -660,15 +502,18 @@ fn process_group_alive(pgid: i32) -> bool {
 }
 
 #[cfg(unix)]
-fn wait_for_process_group_exit(pgid: i32, timeout: Duration) -> bool {
+fn wait_for_process_group_exit(child: &mut GroupChild, timeout: Duration) -> bool {
+    let pgid = child.id() as i32;
     let deadline = Instant::now() + timeout;
     loop {
-        if !process_group_alive(pgid) {
+        // Reap the leader without blocking past the deadline, even if a
+        // signal failed or the process is stuck in uninterruptible I/O.
+        if matches!(child.try_wait(), Ok(Some(_))) && !process_group_alive(pgid) {
             return true;
         }
         let now = Instant::now();
         if now >= deadline {
-            return !process_group_alive(pgid);
+            return false;
         }
         thread::sleep(STOP_POLL_INTERVAL.min(deadline - now));
     }
@@ -676,10 +521,8 @@ fn wait_for_process_group_exit(pgid: i32, timeout: Duration) -> bool {
 
 #[cfg(unix)]
 fn stop_runtime_child(child: &mut GroupChild) -> bool {
-    let pgid = child.id() as i32;
     let _ = child.kill();
-    let _ = child.wait();
-    wait_for_process_group_exit(pgid, Duration::from_secs(2))
+    wait_for_process_group_exit(child, Duration::from_secs(2))
 }
 
 #[cfg(all(unix, test))]
@@ -696,27 +539,8 @@ fn is_pid_alive(pid: u32) -> bool {
 
 #[cfg(unix)]
 fn stop_runtime_child_gracefully(child: &mut GroupChild, graceful_timeout: Duration) -> bool {
-    let pgid = child.id() as i32;
-    if !process_group_alive(pgid) {
-        let _ = child.try_wait();
-        return true;
-    }
     let _ = child.signal(Signal::SIGTERM);
-    let deadline = Instant::now() + graceful_timeout;
-    loop {
-        let _ = child.try_wait();
-        if !process_group_alive(pgid) {
-            return true;
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            break;
-        }
-        thread::sleep(STOP_POLL_INTERVAL.min(deadline - now));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    wait_for_process_group_exit(pgid, Duration::from_secs(2))
+    wait_for_process_group_exit(child, graceful_timeout) || stop_runtime_child(child)
 }
 
 #[cfg(windows)]
@@ -733,15 +557,12 @@ fn stop_outcome(took_child: bool, wait_succeeded: bool) -> GracefulStopOutcome {
     }
 }
 
-// Kills and reaps the child behind a shared startup/runtime handle. The
-// `Option::take` makes concurrent stops (pending stop vs `DesktopRuntime::stop`)
-// idempotent: whichever runs first owns the kill.
+// Pending and running handles share one stop and its final observation.
 pub(crate) fn stop_runtime_handle(child: &SharedChild) -> GracefulStopOutcome {
     child.stop_with(None)
 }
 
-// Gracefully stops the bundled daemon and reports whether this stop observed
-// the process-group exit through try_wait/wait.
+// Report success only after observing the entire process group or job exit.
 pub(crate) fn graceful_stop_runtime_handle(
     child: &SharedChild,
     graceful_timeout: Duration,
@@ -1095,8 +916,9 @@ mod tests {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let output = spawn_runtime_group(&mut command)
-            .expect("spawn hidden runtime child")
+        let child = spawn_runtime_group(&mut command).expect("spawn hidden runtime child");
+        let output = child
+            .process
             .wait_with_output()
             .expect("collect hidden runtime child output");
         assert!(
@@ -1436,14 +1258,12 @@ mod tests {
         std::fs::create_dir_all(&marker_dir).expect("create marker dir");
         let ready_file = marker_dir.join("ready");
         let caught_file = marker_dir.join("caught");
-        let script = format!(
-            "trap 'echo caught > \"{}\"; exit 0' TERM; echo ready > \"{}\"; while true; do sleep 1; done",
-            caught_file.display(),
-            ready_file.display(),
-        );
+        let script = r#"trap 'echo caught > "$2"; exit 0' TERM; echo ready > "$1"; read -r unused"#;
         let child = std::process::Command::new("sh")
-            .args(["-c", &script])
-            .stdin(std::process::Stdio::null())
+            .args(["-c", script, "leader"])
+            .arg(&ready_file)
+            .arg(&caught_file)
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .group_spawn()
@@ -1492,13 +1312,11 @@ mod tests {
         ));
         std::fs::create_dir_all(&marker_dir).expect("create marker dir");
         let ready_file = marker_dir.join("ready");
-        let script = format!(
-            "trap '' TERM; echo ready > \"{}\"; sleep 30",
-            ready_file.display(),
-        );
+        let script = r#"trap '' TERM; echo ready > "$1"; read -r unused"#;
         let child = std::process::Command::new("sh")
-            .args(["-c", &script])
-            .stdin(std::process::Stdio::null())
+            .args(["-c", script, "leader"])
+            .arg(&ready_file)
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .group_spawn()
@@ -1548,36 +1366,41 @@ mod tests {
         std::fs::create_dir_all(&marker_dir).expect("create marker dir");
         let ready_file = marker_dir.join("ready");
         let caught_file = marker_dir.join("caught");
-        let script = format!(
-            "sh -c 'trap \"echo caught > \\\"{}\\\"; exit 0\" TERM; while true; do sleep 1; done' & echo ready > \"{}\"; exit 0",
-            caught_file.display(),
-            ready_file.display(),
-        );
-        let child = std::process::Command::new("sh")
-            .args(["-c", &script])
-            .stdin(std::process::Stdio::null())
+        // Keep the worker in a shell builtin. Forking sleep after announcing
+        // readiness races delivery of SIGTERM to the shell and its new child.
+        // Save stdin on fd 3 because the background shell gets /dev/null.
+        let script = r#"
+            exec 3<&0
+            (trap 'echo caught > "$2"; exit 0' TERM; echo ready > "$1"; read -r unused <&3) &
+            exit 0
+        "#;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", script, "worker"])
+            .arg(&ready_file)
+            .arg(&caught_file)
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .group_spawn()
             .expect("spawn group");
         let pgid = child.id() as i32;
         let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while !ready_file.exists() && std::time::Instant::now() < ready_deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(ready_file.exists(), "group leader never became ready");
-        let handle = SharedChild::new(child);
-        let outcome = graceful_stop_runtime_handle(&handle, std::time::Duration::from_secs(3));
-        let group_alive = process_group_alive(pgid);
-        let caught_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut caught = String::new();
-        while std::time::Instant::now() < caught_deadline {
-            caught = std::fs::read_to_string(&caught_file).unwrap_or_default();
-            if caught.contains("caught") {
+        while std::time::Instant::now() < ready_deadline {
+            if ready_file.exists() && child.try_wait().expect("poll group leader").is_some() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        assert!(
+            ready_file.exists(),
+            "worker never installed its SIGTERM trap"
+        );
+        assert!(child.try_wait().expect("poll group leader").is_some());
+        assert!(process_group_alive(pgid), "worker exited before stop");
+        let handle = SharedChild::new(child);
+        let outcome = graceful_stop_runtime_handle(&handle, std::time::Duration::from_secs(3));
+        let group_alive = process_group_alive(pgid);
+        let caught = std::fs::read_to_string(&caught_file).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&marker_dir);
 
         assert_eq!(outcome, GracefulStopOutcome::Exited);
@@ -1618,6 +1441,40 @@ mod tests {
                 assert_eq!(left.merge(right), expected, "{left:?} + {right:?}");
             }
         }
+    }
+
+    #[test]
+    fn linux_proc_stat_handles_non_utf8_and_parentheses_in_worker_names() {
+        assert_eq!(
+            super::proc_stat_group(b"8 (foo) \xff) S 7 42 1"),
+            Some((42, true))
+        );
+        assert_eq!(
+            super::proc_stat_group(b"8 (worker) Z 7 42 1"),
+            Some((42, false))
+        );
+        assert_eq!(super::proc_stat_group(b"8 (partial) R"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_wait_times_out_without_blocking_on_a_live_child() {
+        let mut child = spawn_sleep("10");
+        let started = std::time::Instant::now();
+        let exited = super::wait_for_process_group_exit(&mut child, Duration::from_millis(50));
+        let elapsed = started.elapsed();
+        assert!(super::stop_runtime_child(&mut child));
+        assert!(!exited);
+        assert!(elapsed < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn failed_startup_cleanup_blocks_replacement_after_the_handle_is_dropped() {
+        let flag = std::sync::Arc::default();
+        let handle = SharedChild::from_child(None, std::sync::Arc::clone(&flag));
+        handle.stop_with_operation(|_| GracefulStopOutcome::Unverified);
+        drop(handle);
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
@@ -1681,18 +1538,19 @@ mod tests {
         let mut command = std::process::Command::new("cmd");
         command
             .args([
+                "/D",
                 "/C",
                 "start",
                 "/B",
-                "cmd",
-                "/C",
-                "ping -n 30 127.0.0.1 >NUL",
+                "ping.exe",
+                "-n",
+                "30",
+                "127.0.0.1",
             ])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         let mut child = spawn_runtime_group(&mut command).expect("spawn parent");
-        let pid = child.id();
         let leader_deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut leader_exited = false;
         while std::time::Instant::now() < leader_deadline {
@@ -1709,21 +1567,11 @@ mod tests {
             leader_exited,
             "the leader must exit while its background worker stays in the job"
         );
-        let worker_deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            match super::windows_job::active_processes(pid) {
-                Some(active) if active > 0 => break,
-                Some(_) if std::time::Instant::now() < worker_deadline => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Some(_) => panic!("the background worker never entered the Windows job"),
-                None => panic!("the Windows job handle disappeared before stop"),
-            }
-        }
+        assert!(child.active_processes().expect("query job") > 0);
         assert!(
             stop_runtime_child_gracefully(&mut child, Duration::from_secs(2)),
             "stop must wait until the whole Windows job is empty"
         );
-        assert_eq!(super::windows_job::active_processes(pid), None);
+        assert_eq!(child.active_processes().expect("query stopped job"), 0);
     }
 }

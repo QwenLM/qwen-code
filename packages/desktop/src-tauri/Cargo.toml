@@ -11,7 +11,6 @@ rust-version = "1.77.2"
 tauri-build = { version = "2.4.1", features = [] }
 
 [dependencies]
-command-group = "5.0.1"
 dunce = "1.0.5"
 open = "5.4.0"
 rand = "0.9.2"
@@ -26,10 +25,11 @@ ureq = { version = "3.1.2", default-features = false }
 url = "2.5.4"
 
 [target.'cfg(unix)'.dependencies]
+command-group = "5.0.1"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3.9", features = ["std", "impl-default", "handleapi", "jobapi2", "processthreadsapi", "winbase"] }
+winapi = { version = "0.3.9", features = ["std", "impl-default", "handleapi", "jobapi2", "processthreadsapi", "tlhelp32", "winbase"] }
 
 [features]
 default = ["custom-protocol"]
