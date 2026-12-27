@@ -24,6 +24,8 @@ import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-cl
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
+import { createPersonalWorkerBinding } from './compute-nodes/personal-worker-binding';
+import { createWorkerGatewayClient } from './compute-nodes/worker-gateway-client';
 import type {
   ManagedAgentCommandOptions,
   ManagedAgentOperationObserver,
@@ -58,6 +60,21 @@ export interface JavaManagedAgentProviderOptions
   modelPresets?: readonly ManagedModelPreset[];
   /** Acquire a streaming save target during the user gesture, then call openStream. */
   saveArtifact?: ManagedArtifactSave;
+}
+
+function rethrowGitHubPrError(err: unknown): never {
+  if (err instanceof JavaManagedAgentHttpError) {
+    const message = err.serverMessage || err.message;
+    throw Object.assign(new Error(message, { cause: err }), {
+      status: err.status,
+      code: err.code,
+      body: {
+        code: err.code,
+        ...(err.serverMessage ? { error: err.serverMessage } : {}),
+      },
+    });
+  }
+  throw err;
 }
 
 function requireDiagnosticSnapshot<
@@ -315,6 +332,12 @@ export function createJavaManagedAgentProvider(
   options: JavaManagedAgentProviderOptions,
 ): ManagedAgentProvider {
   const client = new JavaManagedAgentClient(options);
+  const workerGateway = createWorkerGatewayClient({
+    baseUrl: normalizeProviderBaseUrl(options.baseUrl),
+    getHeaders: options.getHeaders,
+    credentials: options.credentials ?? 'include',
+    fetch: options.fetch,
+  });
   const browserSave = options.saveArtifact
     ? undefined
     : resolveBrowserArtifactSave();
@@ -1294,6 +1317,7 @@ export function createJavaManagedAgentProvider(
           workspaceBinding: {
             agentId,
             modelPresets: options.modelPresets,
+            personalWorker: createPersonalWorkerBinding(workerGateway),
             registration: {
               listNodes: (request) => client.listRuntimeNodes(request.signal),
               async checkDirectory(request, options) {
@@ -1433,17 +1457,22 @@ export function createJavaManagedAgentProvider(
       refreshSessionPrs: (sessionId, options) =>
         client.refreshSessionPrs(sessionId, options.signal),
       async listWorkspacePrs(workspaceId, query, cwdRelative) {
-        const raw = await client.listWorkspaceGitHubPrs(
-          {
-            workspaceId,
-            ...(cwdRelative ? { cwdRelative } : {}),
-            ...(query?.state ? { state: query.state } : {}),
-            ...(query?.author ? { author: query.author } : {}),
-            ...(query?.search ? { search: query.search } : {}),
-            ...(query?.limit ? { limit: query.limit } : {}),
-          },
-          query?.signal,
-        );
+        let raw;
+        try {
+          raw = await client.listWorkspaceGitHubPrs(
+            {
+              workspaceId,
+              ...(cwdRelative ? { cwdRelative } : {}),
+              ...(query?.state ? { state: query.state } : {}),
+              ...(query?.author ? { author: query.author } : {}),
+              ...(query?.search ? { search: query.search } : {}),
+              ...(query?.limit ? { limit: query.limit } : {}),
+            },
+            query?.signal,
+          );
+        } catch (err) {
+          rethrowGitHubPrError(err);
+        }
         if (raw.kind === 'ok') {
           return {
             v: 1,
@@ -1477,14 +1506,19 @@ export function createJavaManagedAgentProvider(
         throw error;
       },
       async listWorkspacePrFiles(workspaceId, prNumber, options, cwdRelative) {
-        const raw = await client.listWorkspaceGitHubPrFiles(
-          {
-            workspaceId,
-            ...(cwdRelative ? { cwdRelative } : {}),
-            number: prNumber,
-          },
-          options?.signal,
-        );
+        let raw;
+        try {
+          raw = await client.listWorkspaceGitHubPrFiles(
+            {
+              workspaceId,
+              ...(cwdRelative ? { cwdRelative } : {}),
+              number: prNumber,
+            },
+            options?.signal,
+          );
+        } catch (err) {
+          rethrowGitHubPrError(err);
+        }
         if (raw.kind === 'ok') {
           return {
             v: 1,
@@ -1881,6 +1915,9 @@ function toSessionSummary(
       ...(session.capabilities?.clientFiles === true
         ? { clientFiles: true }
         : {}),
+      ...(typeof session.capabilities?.foregroundShell === 'boolean'
+        ? { foregroundShell: session.capabilities.foregroundShell }
+        : {}),
       canSend:
         sessionActive &&
         !active &&
@@ -2027,6 +2064,9 @@ function toPendingAction(action: JavaAgentAction): ManagedAgentPendingAction[] {
       policyRevision: action.policyRevision,
       createdAt: action.createdAt,
       expiresAt: action.expiresAt,
+      ...(action.responseFailureCode
+        ? { responseFailureCode: action.responseFailureCode }
+        : {}),
       ...(action.kind === 'question'
         ? { kind: 'question' as const, questions: action.questions }
         : {

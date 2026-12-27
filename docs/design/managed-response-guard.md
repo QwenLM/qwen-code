@@ -14,6 +14,8 @@ Only explicit identical retries may replay a lost admission. With an operation I
 
 The Java provider binds reservations to the server and `productScope`. Without an explicit actor scope, a replacement provider cannot prove continuity and cannot resume a reserved Action. Ignore stale rows after authoritative completion or cancellation. Only `action_response_delivery_failed` permits explicit replay of the same decision after a failed operation; a failed query never falls back to writing.
 
+An `action_response_decision_expired` result or list row ends that revision even when the local clock disagrees. A later stale list cannot revive it. A fresh delivery failure may restore the card, not replace the decision. Reads started before or during a newer submission cannot use an older failure to reopen it, even across mounts. A known unconfirmed operation is queried first.
+
 ## Acceptance
 
 Exercise overlapping mounts, switching back, timeouts before and after admission, canonical question ordering, refusal, expiry and terminal results with mock transports. Run focused Web Shell tests, build, typecheck, bundle and managed-host build. Compare isolated Chromium at 1280 and 390 pixels against D3b: no second write on conflict or known operation. No live approvals.

@@ -2151,6 +2151,20 @@ class ManagedAgentApiContractTest {
         exchange(drift, "bindWebShellSessionPr", 404,
                 post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"ref\":\"https://github.com/o/r/pull/1\"}");
+        exchange(drift, "bindWebShellSessionPr", 400,
+                post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession
+                        + "\",\"ref\":null,\"url\":\"https://github.com/o/r/pull/1\",\"number\":1}");
+        String emptyRefBody = exchange(drift, "bindWebShellSessionPr", 400,
+                post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, workspaceTenant).principal(actor),
+                "{\"sessionId\":\"" + publicBoundId + "\",\"ref\":\"\","
+                        + "\"url\":\"https://github.com/o/r/pull/1\",\"number\":1}");
+        assertThat(json(emptyRefBody).at("/error/message").asText()).contains("ref");
+        String fractionalNumberBind = exchange(drift, "bindWebShellSessionPr", 200,
+                post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, workspaceTenant).principal(actor),
+                "{\"sessionId\":\"" + publicBoundId + "\","
+                        + "\"url\":\"https://github.com/o/r/pull/46\",\"number\":46.0}");
+        assertThat(json(fractionalNumberBind).path("prs").size()).isEqualTo(1);
         exchange(drift, "unbindWebShellSessionPr", 404,
                 post(WEB_SHELL + "/sessions/prs/unbind").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"number\":1}");
@@ -2655,6 +2669,28 @@ class ManagedAgentApiContractTest {
                 .header(TENANT, tenant).principal(actor).header(IDEMPOTENCY_KEY, "contract-answer"), body);
         exchange(drift, "respondWebShellAction", 202, post(WEB_SHELL + "/actions/respond").header(TENANT, tenant).principal(actor),
                 "{\"sessionId\":\"%s\",\"actionId\":\"%s\",\"requestId\":\"action-trace\",\"idempotencyKey\":\"contract-answer\",\"response\":{\"kind\":\"permission\",\"inputRevision\":1,\"policyRevision\":\"hosted-tool-approval/1\",\"optionId\":\"allow\"}}".formatted(session, journal.id));
+        jdbc.update("UPDATE ma_operation SET state='FAILED', phase='SETTLED', delivery_state='CONFIRMED',"
+                        + " admission_stage='JAVA_DURABLE', receipt_id='rcpt-contract-fail',"
+                        + " failure_code='action_response_delivery_failed', completed_at=?"
+                        + " WHERE tenant_id=? AND session_id=? AND action_id=? AND operation_kind='ACTION_RESPONSE'",
+                System.currentTimeMillis(), tenant, session, journal.id);
+        JsonNode failedPublicList = json(exchange(drift, "listSessionActions", 200,
+                get(path).header(TENANT, tenant), null));
+        assertThat(failedPublicList.at("/data/0/response_failure_code").asText())
+                .isEqualTo("action_response_delivery_failed");
+        JsonNode failedPublicGet = json(exchange(drift, "getSessionAction", 200,
+                get(path + "/" + journal.id).header(TENANT, tenant), null));
+        assertThat(failedPublicGet.path("response_failure_code").asText())
+                .isEqualTo("action_response_delivery_failed");
+        JsonNode failedWebList = json(exchange(drift, "queryWebShellActions", 200,
+                post(WEB_SHELL + "/actions/query").header(TENANT, tenant),
+                "{\"sessionId\":\"%s\"}".formatted(session)));
+        assertThat(failedWebList.at("/data/0/responseFailureCode").asText())
+                .isEqualTo("action_response_delivery_failed");
+        JsonNode failedWebGet = json(exchange(drift, "getWebShellAction", 200,
+                post(WEB_SHELL + "/actions/get").header(TENANT, tenant), lookup));
+        assertThat(failedWebGet.path("responseFailureCode").asText())
+                .isEqualTo("action_response_delivery_failed");
         journal.change("cancelled", null);
     }
 

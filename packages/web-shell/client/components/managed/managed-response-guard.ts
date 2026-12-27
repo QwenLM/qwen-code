@@ -13,19 +13,42 @@ interface Attempt {
   identity?: string | symbol;
   fingerprint: string;
   expiresAt: number;
+  sequence: number;
   busy: boolean;
   completed: boolean;
   operationId?: string;
 }
 
-const attempts = new WeakMap<ManagedAgentProvider, Map<string, Attempt>>();
-const scopedAttempts = new Map<string, Attempt>();
+interface Reservations {
+  attempts: Map<string, Attempt>;
+  expired: Set<string>;
+}
+const attempts = new WeakMap<ManagedAgentProvider, Reservations>();
+const scopedAttempts: Reservations = {
+  attempts: new Map(),
+  expired: new Set(),
+};
+let responseSequence = 0;
+export function currentResponseSequence() {
+  return responseSequence;
+}
+
+function terminalKey(
+  provider: ManagedAgentProvider,
+  action: ManagedAgentPendingAction,
+) {
+  return JSON.stringify([
+    target(provider, action),
+    action.inputRevision,
+    action.policyRevision,
+  ]);
+}
 
 function reservations(provider: ManagedAgentProvider) {
   if (provider.actions?.responseScope) return scopedAttempts;
   let entries = attempts.get(provider);
   if (!entries) {
-    entries = new Map();
+    entries = { attempts: new Map(), expired: new Set() };
     attempts.set(provider, entries);
   }
   return entries;
@@ -42,18 +65,43 @@ function target(
   ]);
 }
 
-export function responseEnded(
+export function filterPendingResponses(
   provider: ManagedAgentProvider,
   clientId: string,
-  action: ManagedAgentPendingAction,
+  actions: ManagedAgentPendingAction[],
+  sequence: number,
 ) {
-  const entry = reservations(provider).get(target(provider, action));
-  return (
-    entry?.completed &&
-    entry.clientId === clientId &&
-    entry.identity === provider.actions?.responseScope?.identity &&
-    entry.expiresAt === action.expiresAt
-  );
+  const { attempts, expired } = reservations(provider);
+  for (const action of actions) {
+    if (action.responseFailureCode === 'action_response_decision_expired')
+      expired.add(terminalKey(provider, action));
+  }
+  return actions
+    .filter((action) => {
+      if (expired.has(terminalKey(provider, action))) return false;
+      const entry = attempts.get(target(provider, action));
+      if (!entry) return true;
+      if (
+        entry.completed &&
+        entry.clientId === clientId &&
+        entry.identity === provider.actions?.responseScope?.identity &&
+        entry.expiresAt === action.expiresAt
+      )
+        return false;
+      return true;
+    })
+    .map((action) => {
+      const entry = attempts.get(target(provider, action));
+      // A poll may have started before a retry in a different mount.
+      if (
+        action.responseFailureCode === 'action_response_delivery_failed' &&
+        entry &&
+        (entry.busy || entry.sequence > sequence)
+      ) {
+        return { ...action, responseFailureCode: undefined };
+      }
+      return action;
+    });
 }
 
 export function canResumeResponse(
@@ -62,7 +110,7 @@ export function canResumeResponse(
   action: ManagedAgentPendingAction,
   operationId: string,
 ) {
-  const attempt = reservations(provider).get(target(provider, action));
+  const attempt = reservations(provider).attempts.get(target(provider, action));
   return (
     !!attempt &&
     !attempt.busy &&
@@ -94,7 +142,11 @@ export async function sendManagedResponse(
   )
     return false;
   const key = target(provider, action);
-  const scope = reservations(provider);
+  const { attempts: scope, expired } = reservations(provider);
+  const version = terminalKey(provider, action);
+  if (action.responseFailureCode === 'action_response_decision_expired')
+    expired.add(version);
+  if (expired.has(version)) return false;
   for (const [id, entry] of scope) {
     if (!entry.busy && entry.expiresAt <= now) scope.delete(id);
   }
@@ -131,6 +183,7 @@ export async function sendManagedResponse(
         clientId: command.clientId,
         identity: reader.responseScope?.identity,
         fingerprint,
+        sequence: responseSequence,
         expiresAt: action.expiresAt,
         busy: true,
         completed: false,
@@ -185,7 +238,9 @@ export async function sendManagedResponse(
       typeof error === 'object' && error !== null && 'code' in error
         ? error.code
         : undefined;
-    if (
+    if (code === 'action_response_decision_expired') {
+      expired.add(version);
+    } else if (
       code === 'action_already_resolved' ||
       code === 'action_expired' ||
       code === 'action_cancelled'
@@ -197,13 +252,13 @@ export async function sendManagedResponse(
     } else if (
       !original &&
       !attempt.operationId &&
-      isNonRetryableClientError(error) &&
-      code !== 'action_response_decision_expired'
+      isNonRetryableClientError(error)
     ) {
       scope.delete(key);
     }
     throw error;
   } finally {
+    attempt.sequence = ++responseSequence;
     attempt.busy = false;
   }
 }

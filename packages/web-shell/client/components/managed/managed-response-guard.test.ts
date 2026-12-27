@@ -3,7 +3,11 @@ import type {
   ManagedAgentProvider,
   ManagedAgentPendingPermissionAction,
 } from './managed-agent-provider';
-import { sendManagedResponse } from './managed-response-guard';
+import {
+  currentResponseSequence,
+  filterPendingResponses,
+  sendManagedResponse,
+} from './managed-response-guard';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import { pendingQuestion } from './managed-question.test-fixtures';
 import { questionResponseKey } from './managed-question-response';
@@ -213,7 +217,69 @@ describe('page-local managed responses', () => {
     expect(await send(answers, idempotencyKey)).toBe(true);
     expect(respond).toHaveBeenCalledTimes(2);
   });
-  it.each(['action_cancelled', 'action_expired', 'action_already_resolved'])(
+  it('keeps a terminal first read across remount and stale responses, independently of client time', async () => {
+    const { provider } = fixture('expired');
+    const back = fixture('expired');
+    const ended = {
+      ...action,
+      responseFailureCode: 'action_response_decision_expired',
+    };
+    expect(
+      filterPendingResponses(
+        provider,
+        'first',
+        [ended],
+        currentResponseSequence(),
+      ),
+    ).toEqual([]);
+    expect(
+      filterPendingResponses(
+        back.provider,
+        'first',
+        [action],
+        currentResponseSequence(),
+      ),
+    ).toEqual([]);
+    expect(
+      await sendManagedResponse(back.provider, action, 'allow', command),
+    ).toBe(false);
+    expect(back.respond).not.toHaveBeenCalled();
+  });
+  it('does not restore a failed response from a poll started before a newer retry in another mount', async () => {
+    const { provider, respond } = fixture('stale');
+    const back = fixture('stale');
+    const failed = {
+      ...action,
+      responseFailureCode: 'action_response_delivery_failed',
+    };
+    respond.mockRejectedValueOnce(new Error('lost'));
+    await expect(
+      sendManagedResponse(provider, action, 'allow', command),
+    ).rejects.toThrow('lost');
+    const before = currentResponseSequence();
+    expect(
+      await sendManagedResponse(back.provider, failed, 'allow', command),
+    ).toBe(true);
+    expect(
+      filterPendingResponses(provider, 'first', [failed], before)[0]
+        ?.responseFailureCode,
+    ).toBeUndefined();
+    expect(
+      filterPendingResponses(
+        provider,
+        'first',
+        [failed],
+        currentResponseSequence(),
+      ),
+    ).toEqual([failed]);
+    expect(back.respond).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    'action_cancelled',
+    'action_expired',
+    'action_already_resolved',
+    'action_response_decision_expired',
+  ])(
     'does not replay after %s even when a stale read lists it',
     async (code) => {
       const { provider, respond } = fixture();

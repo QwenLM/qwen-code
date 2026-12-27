@@ -1252,6 +1252,23 @@ export const ZH_TW: Record<string, MessageValue> = {
   'approval.explanationThinking': '思考中…',
   'approval.explanationFailed': '解釋失敗',
   'approval.reExplain': '重新解釋',
+  'approval.autoMode.external_read':
+    '在自動模式下，讀取工作區外的檔案需要手動核准。',
+  'approval.autoMode.external_write':
+    '在自動模式下，寫入工作區外的檔案需要手動核准。',
+  'approval.autoMode.external_directory':
+    '在自動模式下，在工作區外執行命令需要手動核准。',
+  'approval.autoMode.safety_check': '在自動模式下，改寫提交需要手動核准。',
+  'approval.autoMode.classifier_blocked_retry':
+    '自動模式先前已攔截過此操作。請手動審核。',
+  'approval.autoMode.consecutive_block': (vars) =>
+    `自動模式連續拒絕此操作的次數已達上限${vars?.['detail'] ?? ''}。請手動審核。`,
+  'approval.autoMode.total_denial': (vars) =>
+    `自動模式在本次工作階段中的拒絕次數已達上限${vars?.['detail'] ?? ''}。請手動審核。`,
+  'approval.autoMode.consecutive_unavailable':
+    '自動模式連續多次無法判斷操作是否安全。請手動審核本次操作。',
+  'approval.autoMode.classifier_unavailable': (vars) =>
+    `自動模式無法判斷此操作是否安全${vars?.['detail'] ?? ''}。請手動審核。如需在不使用分類器的情況下繼續，建議切換到預設模式。`,
   'approval.option.allowOnce': '是，允許一次',
   'approval.option.allowOnceAndSwitchToDefault': '允許一次並切換到預設模式',
   'approval.option.restorePrevious': '是，恢復之前的模式',
@@ -2366,6 +2383,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'prLinks.state.paused': '已暫停',
   'prLinks.state.closed': '已關閉',
   'prLinks.state.merged': '已合併',
+  'prLinks.state.disabled': '已停用',
   'autofixPrWatches.rowKind': '自動修復',
   'watchManagement.here': '本工作階段',
   'watchManagement.other': '其他工作階段',
@@ -4608,6 +4626,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'stats.toolTime': '工具耗時',
   'stats.total': '總計',
   'stats.totalReviewed': '已稽覈建議總數：',
+  'stats.unavailable': '當前會話無法讀取用量。',
   'contextUsage.refresh': '重新整理',
   'contextUsage.remaining': '剩餘',
   'contextUsage.advanced': '高階 · 用量分類',
@@ -5647,6 +5666,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.platform.configureNamed': (v) => `配置${v?.platform ?? '頻道'}`,
   'channels.status.stopped': '已停止',
   'channels.status.starting': '啟動中',
+  'channels.health.all': '全部',
+  'channels.health.filter': '依執行狀態篩選',
+  'channels.health.inbound': '最近接收',
+  'channels.health.outbound': '最近傳送',
+  'channels.health.poll': '最近輪詢',
+  'channels.health.none': '暫無符合的收發或輪詢記錄',
+  'channels.health.noneTruncated': '目前日誌視窗內無符合的收發或輪詢記錄',
   'channels.status.connected': '已連線',
   'channels.status.partial': '部分連線',
   'channels.status.error': '錯誤',
@@ -5672,14 +5698,15 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.action.start': '啟動',
   'channels.action.stop': '停止',
   'channels.action.restart': '重啟',
+  'channels.action.restartNamed': (v) => `重啟${v?.name ?? '頻道'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Qwen Code 啟動時自動連線：${v?.name ?? '頻道'}`,
   'channels.action.retry': '重試',
   'channels.action.edit': '編輯',
   'channels.action.editNamed': (v) => `編輯${v?.name ?? '頻道'}`,
   'channels.action.moreNamed': (v) => `${v?.name ?? '頻道'}的更多操作`,
   'channels.action.delete': '刪除',
   'channels.action.deleteNamed': (v) => `刪除${v?.name ?? '頻道'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `讓 ${v?.name ?? ''} 隨服務啟動`,
   'channels.delete.title': (v) => `刪除${v?.name ?? '頻道'}？`,
   'channels.delete.description':
     '該頻道將停止執行，並從當前工作區移除。此操作無法撤銷。',
@@ -7611,6 +7638,29 @@ export const ZH_TW: Record<string, MessageValue> = {
     '機器尚未確認此登記。機器給出結果後，它會自動完成或釋放該目錄；若一直保持阻塞，則需要管理員檢查。可以清除此瀏覽器草稿並登記其他目錄。',
   'managed.remoteWorkspaceUnconfirmed':
     '登記結果尚未確認，請繼續確認已儲存的請求。',
+  'managed.githubPrs.credential.title': 'Git HTTPS 憑證',
+  'managed.githubPrs.credential.description':
+    '此工作區的 GitHub HTTPS Token 也用於 GitHub PR。清除僅移除工作區 Token，不影響回退憑證。',
+  'managed.githubPrs.credential.checking': '正在檢查憑證狀態…',
+  'managed.githubPrs.credential.sourceWorkspace': '工作區 GitHub Token',
+  'managed.githubPrs.credential.sourceChannel': '回退：GitHub Channel Token',
+  'managed.githubPrs.credential.sourceLocalGh': '回退：本機 gh 登入狀態',
+  'managed.githubPrs.credential.sourceNone': '尚未設定 GitHub Token',
+  'managed.githubPrs.credential.loadFailed': '載入 GitHub 憑證狀態失敗',
+  'managed.githubPrs.credential.saveFailed': '儲存 GitHub Token 失敗',
+  'managed.githubPrs.credential.clearFailed': '清除 GitHub Token 失敗',
+  'managed.githubPrs.credential.retry': '重試',
+  'managed.githubPrs.credential.clear': '清除 Token',
+  'managed.githubPrs.credential.hide': '收合',
+  'managed.githubPrs.credential.update': '更新 Token',
+  'managed.githubPrs.credential.configure': '設定 Token',
+  'managed.githubPrs.credential.tokenPlaceholder':
+    'GitHub Personal Access Token (ghp_... / github_pat_...)',
+  'managed.githubPrs.credential.hostPlaceholder': '可選主機（預設 github.com）',
+  'managed.githubPrs.credential.tokenAria': 'GitHub Token',
+  'managed.githubPrs.credential.hostAria': 'GitHub 主機',
+  'managed.githubPrs.credential.saving': '儲存中…',
+  'managed.githubPrs.credential.save': '儲存',
   'managed.mcp.manage': '管理 MCP',
   'managed.mcp.selectSession': '請選擇一個 Managed 會話以管理它的 MCP 服務。',
   'managed.mcp.workspaceUnavailable': '所選會話的工作區暫不可用。',

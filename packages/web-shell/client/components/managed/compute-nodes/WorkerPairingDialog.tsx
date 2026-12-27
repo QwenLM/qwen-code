@@ -28,12 +28,16 @@ import {
   useComputeNodesMessages,
 } from './compute-nodes-messages';
 import {
+  buildLoopbackReverseTunnelCommand,
   buildWorkerEnrollCommand,
   formatCountdownMmSs,
+  hasEnrollControlChars,
   hasWindowsEnrollShellSpecials,
   isPairingLoopbackHost,
+  isWorkerEnrollCommandError,
   isWorkerGatewayClientError,
   type EnrollmentTokenResponse,
+  type LoopbackTunnelGuidance,
   type WorkerGatewayClient,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
@@ -42,16 +46,9 @@ import { WorkerRegistrationSteps } from './WorkerRegistrationSteps';
 const PAIRING_STATUS_POLL_INTERVAL_MS = 2_500;
 const PAIRING_STATUS_REQUEST_TIMEOUT_MS = 10_000;
 
-function hasControlCharacters(value: string) {
-  return Array.from(value).some((char) => {
-    const code = char.codePointAt(0) ?? 0;
-    return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
-  });
-}
-
 function validGateway(value: string) {
   if (
-    hasControlCharacters(value) ||
+    hasEnrollControlChars(value) ||
     value.includes('?') ||
     value.includes('#')
   ) {
@@ -71,7 +68,7 @@ function validGateway(value: string) {
 }
 
 function validRootPath(value: string) {
-  if (hasControlCharacters(value)) return false;
+  if (hasEnrollControlChars(value)) return false;
   return /^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/])[^\r\n]+$/i.test(value);
 }
 
@@ -95,6 +92,10 @@ export const WorkerPairingDialog = React.forwardRef<
   const [activeTab, setActiveTab] = useState('enrollment');
   const [server, setServer] = useState(gatewayOrigin || client.baseUrl || '');
   const [serverEdited, setServerEdited] = useState(false);
+  const serverEditedRef = useRef(false);
+  const [discoveredGatewayOrigin, setDiscoveredGatewayOrigin] = useState<
+    string | null
+  >(null);
   const [root, setRoot] = useState('');
   const [lookupError, setLookupError] = useState<
     'invalid' | 'unsupported' | 'transient' | null
@@ -120,12 +121,36 @@ export const WorkerPairingDialog = React.forwardRef<
   const resultRef = useRef<HTMLDivElement>(null);
   const [tokenCopied, flashTokenCopied] = useCopiedFlash();
   const [cmdCopied, flashCmdCopied] = useCopiedFlash();
+  const [tunnelCopied, flashTunnelCopied] = useCopiedFlash();
   const enrollmentExpired =
     enrollment !== null &&
     (nowMs >= enrollment.expiresAt || lookupError === 'invalid');
   const canRetry =
     lookupError === 'transient' ||
     (lookupError === 'unsupported' && (!enrollmentExpired || registered));
+
+  useEffect(() => {
+    setDiscoveredGatewayOrigin(null);
+    if (!open || !client.getGatewayPublicUrl) {
+      return;
+    }
+    const controller = new AbortController();
+    void client
+      .getGatewayPublicUrl(controller.signal)
+      .then((origin) => {
+        if (controller.signal.aborted || !origin) return;
+        setDiscoveredGatewayOrigin(origin);
+        if (!serverEditedRef.current) {
+          setServer(origin);
+        }
+      })
+      .catch(() => {
+        // Best-effort discovery; fall back to gatewayOrigin / client.baseUrl.
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [open, client]);
 
   useEffect(() => {
     if (open && enrollment) resultRef.current?.focus();
@@ -271,10 +296,17 @@ export const WorkerPairingDialog = React.forwardRef<
     event: React.FormEvent<HTMLFormElement>,
   ) => {
     event.preventDefault();
+    const preflightOrigin =
+      (serverEdited ? server.trim() : '') ||
+      discoveredGatewayOrigin ||
+      server.trim() ||
+      gatewayOrigin ||
+      client.baseUrl ||
+      '';
     if (
-      !validGateway(server.trim()) ||
+      !validGateway(preflightOrigin) ||
       !validRootPath(root.trim()) ||
-      hasWindowsEnrollShellSpecials(root.trim(), server.trim())
+      hasWindowsEnrollShellSpecials(root.trim(), preflightOrigin)
     ) {
       setEnrollError(copy.invalidSettings);
       return;
@@ -287,6 +319,24 @@ export const WorkerPairingDialog = React.forwardRef<
       const issued = await client.createEnrollmentToken(
         enrollName.trim() || undefined,
       );
+      const targetOrigin =
+        (serverEdited ? server.trim() : '') ||
+        issued.gatewayOrigin ||
+        preflightOrigin;
+      try {
+        buildWorkerEnrollCommand(
+          issued.enrollmentToken,
+          targetOrigin,
+          root.trim(),
+        );
+      } catch (error) {
+        setEnrollError(
+          isWorkerEnrollCommandError(error) && error.reason === 'arguments'
+            ? copy.invalidSettings
+            : copy.invalidEnrollmentToken,
+        );
+        return;
+      }
       setEnrollment(issued);
       setNowMs(Date.now());
     } catch (error) {
@@ -299,19 +349,57 @@ export const WorkerPairingDialog = React.forwardRef<
   const resolvedOrigin =
     (serverEdited ? server.trim() : '') ||
     enrollment?.gatewayOrigin ||
+    discoveredGatewayOrigin ||
     server.trim() ||
     gatewayOrigin ||
     client.baseUrl ||
     '';
+  const setupTunnelGuidance = buildLoopbackReverseTunnelCommand(server);
+  const activeTunnelGuidance =
+    buildLoopbackReverseTunnelCommand(resolvedOrigin);
   const invalidSettings = enrollError === copy.invalidSettings;
-  const enrollCommand =
-    enrollment && !enrollmentExpired && !registered
-      ? buildWorkerEnrollCommand(
-          enrollment.enrollmentToken,
-          resolvedOrigin,
-          root.trim(),
-        )
-      : '';
+  let enrollCommand = '';
+  if (enrollment && !enrollmentExpired && !registered) {
+    try {
+      enrollCommand = buildWorkerEnrollCommand(
+        enrollment.enrollmentToken,
+        resolvedOrigin,
+        root.trim(),
+      );
+    } catch {
+      enrollCommand = '';
+    }
+  }
+
+  const renderLoopbackTunnelGuidance = (guidance: LoopbackTunnelGuidance) => (
+    <div
+      data-testid="loopback-tunnel-guidance"
+      className="min-w-0 space-y-1.5 rounded-lg border border-border bg-muted/40 p-2.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">
+          {copy.loopbackTunnelTitle}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => void handleCopy(guidance.command, flashTunnelCopied)}
+        >
+          {tunnelCopied ? copy.copied : copy.loopbackTunnelCopyCommand}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {copy.loopbackTunnelDescription(guidance.port)}
+      </p>
+      <pre
+        data-testid="loopback-tunnel-command"
+        className="min-w-0 max-w-full overflow-x-auto whitespace-pre-wrap break-all rounded bg-background p-2 font-mono text-xs text-foreground ring-1 ring-border"
+      >
+        <code>{guidance.command}</code>
+      </pre>
+    </div>
+  );
 
   let status = registered ? copy.waitingForConnection : copy.waitingForWorker;
   if (canRetry) {
@@ -368,6 +456,8 @@ export const WorkerPairingDialog = React.forwardRef<
             <p className="text-xs text-muted-foreground">
               {copy.pairingDeviceCodeHint}
             </p>
+            {activeTunnelGuidance &&
+              renderLoopbackTunnelGuidance(activeTunnelGuidance)}
             <section className="space-y-2.5 rounded-lg border border-border p-3">
               <h4 className="text-xs font-semibold text-foreground">
                 {copy.pairingApproveSectionTitle}
@@ -493,6 +583,7 @@ export const WorkerPairingDialog = React.forwardRef<
                       value={server}
                       onChange={(event) => {
                         setServer(event.target.value);
+                        serverEditedRef.current = true;
                         setServerEdited(true);
                       }}
                       placeholder="https://gateway.example.com"
@@ -509,6 +600,8 @@ export const WorkerPairingDialog = React.forwardRef<
                     >
                       {copy.gatewayHint}
                     </p>
+                    {setupTunnelGuidance &&
+                      renderLoopbackTunnelGuidance(setupTunnelGuidance)}
                   </div>
                 </fieldset>
                 <Button
@@ -564,6 +657,9 @@ export const WorkerPairingDialog = React.forwardRef<
                         {tokenCopied ? copy.copied : copy.enrollmentCopyToken}
                       </Button>
                     </div>
+
+                    {activeTunnelGuidance &&
+                      renderLoopbackTunnelGuidance(activeTunnelGuidance)}
 
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">

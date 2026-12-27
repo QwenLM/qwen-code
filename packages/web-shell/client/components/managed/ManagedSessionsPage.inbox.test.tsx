@@ -161,10 +161,13 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
     } as unknown as ManagedAgentProvider;
   }
 
-  async function renderWithHost(provider: ManagedAgentProvider) {
+  async function renderWithHost(
+    provider: ManagedAgentProvider,
+    initial = 'other',
+  ) {
     const onSelect = vi.fn();
     function Host() {
-      const [selected, setSelected] = useState<string | undefined>('other');
+      const [selected, setSelected] = useState<string | undefined>(initial);
       return (
         <ManagedSessionsPage
           sessionId={selected}
@@ -208,6 +211,21 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
       await flush();
     });
   }
+
+  it('focuses the current owner without reopening it or sending any decision', async () => {
+    const provider = makeProvider({
+      getSession: async () => ownerSummary(),
+      listPending: async () => [action],
+    });
+    const onSelect = await renderWithHost(provider, 'owner');
+    onSelect.mockClear();
+    await openInboxAndClickAction();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(
+      document.querySelector('[data-testid="managed-approval"]'),
+    ).not.toBeNull();
+    expect(provider.actions!.respond).not.toHaveBeenCalled();
+  });
 
   it('keeps the inbox focus through a transient owner bootstrap failure and its recovery', async () => {
     let getSessionCalls = 0;

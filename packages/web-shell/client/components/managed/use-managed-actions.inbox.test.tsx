@@ -543,15 +543,18 @@ it('keeps the focused request while a retryable list failure backs off', async (
   await act(async () => flush());
   listPending
     .mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }))
+    .mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }))
+    .mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }))
     .mockResolvedValue([first, child]);
   act(() => state.focusInboxAction(target));
   await act(async () => flush());
-  expect(state.inboxStatus).toBe('loading');
-  expect(state.action).toBeUndefined();
-
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(2_000);
-  });
+  for (const delay of [2_000, 5_000, 10_000]) {
+    expect(state.inboxStatus).toBe('loading');
+    expect(state.action).toBeUndefined();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(delay);
+    });
+  }
   expect(state.inboxStatus).toBeUndefined();
   expect(state.action).toBe(child);
 });
@@ -706,4 +709,33 @@ it('does not hide a manual response failure behind a delayed selection', async (
   await act(async () => late.resolve([approval, child]));
   expect(state.action).toBe(approval);
   expect(state.answerError).toBe(failure);
+});
+
+it('reports a focused approval whose answer terminally failed as unavailable', async () => {
+  root = createRoot(document.createElement('div'));
+  const base = {
+    ...first,
+    kind: 'permission' as const,
+    toolName: 'edit',
+    options: [{ id: 'allow', label: 'Allow' }],
+  };
+  const expired = {
+    ...base,
+    responseFailureCode: 'action_response_decision_expired',
+  };
+  const sibling = { ...base, actionId: 'sibling' };
+  listPending.mockResolvedValue([expired, sibling]);
+  await render();
+  await act(async () => flush());
+  expect(state.action).toBe(sibling);
+  act(() =>
+    state.focusInboxAction({
+      ...target,
+      actionSessionId: first.sessionId,
+      actionId: first.actionId,
+    }),
+  );
+  await act(async () => flush());
+  expect(state.inboxStatus).toBe('unavailable');
+  expect(state.action).toBeUndefined();
 });
