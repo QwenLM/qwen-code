@@ -224,6 +224,22 @@ export function replaceManagedSessionCatalog(
   });
 }
 
+export function mergeManagedSessionCatalog(
+  current: readonly ManagedAgentSessionSummary[],
+  page: readonly ManagedAgentSessionSummary[],
+): ManagedAgentSessionSummary[] {
+  const merged = new Map(
+    replaceManagedSessionCatalog(current, page).map((session) => [
+      session.sessionId,
+      session,
+    ]),
+  );
+  for (const session of current) {
+    if (!merged.has(session.sessionId)) merged.set(session.sessionId, session);
+  }
+  return [...merged.values()];
+}
+
 export const MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS =
   MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS;
 
