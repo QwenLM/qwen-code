@@ -365,6 +365,10 @@ it('ignores ambient Git settings and rejects local and worktree executable confi
     ['--local', 'filter.test.clean'],
     ['--worktree', 'filter.test.process'],
     ['--local', 'diff.test.textconv'],
+    ['--local', 'diff..textconv'],
+    ['--local', 'diff..command'],
+    ['--local', 'merge..driver'],
+    ['--local', 'remote..promisor'],
     ['--local', 'include.path'],
     ['--local', 'diff.external'],
     ['--local', 'core.hooksPath'],
@@ -440,17 +444,62 @@ it('keeps working when git warns on stderr about an unreadable untracked directo
   }
 });
 
-it('lists untracked filenames containing backslashes on POSIX without failing diff', async () => {
+it('hides paths outside the shared path grammar from diff rows while preserving totals', async () => {
+  const text = 'one\ntwo\nthree\nfour\nfive\nsix\n';
   write('a', 'one\n');
+  write('old\\name', text);
   commit();
+  write('a', 'two\n');
+  git('mv', 'old\\name', 'newname');
+  write('newname', text.replace('three', 'THREE'));
   write('back\\slash.txt', 'hello\nworld\n');
   const diff = await read({ operation: 'diff' });
   expect(diff).toMatchObject({
     available: true,
-    filesCount: 1,
-    linesAdded: 2,
-    files: [{ path: 'back\\slash.txt', isUntracked: true, added: 2 }],
+    filesCount: 3,
+    hiddenCount: 1,
   });
+  if (!('files' in diff)) throw new Error('Expected files');
+  expect(diff.files.map((f) => f.path).sort()).toEqual(['a', 'newname']);
+  for (const f of diff.files) {
+    expect(f).not.toHaveProperty('oldPath');
+    const r = await readWorkspaceGit(root, {
+      operation: 'diffFile',
+      path: f.path,
+    });
+    if (r.operation !== 'diffFile') throw new Error('unexpected operation');
+    expect(r.data.available).toBe(true);
+  }
+  expect(await read({ operation: 'diffFile', path: 'newname' })).toMatchObject({
+    available: true,
+    hunks: [{ lines: expect.arrayContaining(['-three', '+THREE']) }],
+  });
+});
+
+it('degrades unreadable untracked files to binary rows instead of failing the request', async () => {
+  write('a', 'one\n');
+  commit();
+  write('a', 'two\n');
+  write('secret', 'hidden\n');
+  const file = join(root, 'secret');
+  chmodSync(file, 0o000);
+  try {
+    expect(await read({ operation: 'diff' })).toMatchObject({
+      available: true,
+      filesCount: 2,
+      files: expect.arrayContaining([
+        expect.objectContaining({ path: 'secret', isBinary: true, added: 0 }),
+      ]),
+    });
+    expect(await read({ operation: 'diffFile', path: 'secret' })).toEqual({
+      v: 1,
+      path: 'secret',
+      available: false,
+      hunks: [],
+    });
+  } finally {
+    chmodSync(file, 0o644);
+  }
 });
 
 it('never executes a submodule core.fsmonitor helper', async () => {

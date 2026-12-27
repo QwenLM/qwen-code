@@ -160,10 +160,25 @@ function scopeSegments(path: string): boolean {
   );
 }
 
+function validQueryPath(path: string): boolean {
+  if (/^[a-z]:|[\\\0]/i.test(path) || /\p{Cs}/u.test(path)) return false;
+  return path
+    .toLowerCase()
+    .split('/')
+    .every(
+      (part) =>
+        part !== '' &&
+        part !== '.' &&
+        part !== '..' &&
+        part !== '.git' &&
+        part !== '.qwen-child-workspaces' &&
+        !part.startsWith('.qwen-managed-'),
+    );
+}
+
 async function checkFile(root: string, path: string) {
   const segments = path.split('/');
-  if (/^[a-z]:|[\\]/i.test(path) || !scopeSegments(path))
-    throw new ReadError('invalid_request');
+  if (!validQueryPath(path)) throw new ReadError('invalid_request');
   let current = root;
   for (const [i, segment] of segments.entries()) {
     current = join(current, segment);
@@ -182,12 +197,13 @@ function records(output: string) {
 
 async function untracked(root: string, path: string, keep = false) {
   const file = join(root, path);
-  if (!(await stat(file))?.isFile()) return null;
-  const handle = await open(
-    file,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
+    if (!(await stat(file))?.isFile()) return null;
+    handle = await open(
+      file,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
     const info = await handle.stat();
     if (!info.isFile()) return null;
     const cap = Math.min(info.size, MAX_DIFF_SIZE_BYTES);
@@ -214,8 +230,10 @@ async function untracked(root: string, path: string, keep = false) {
     const truncated = info.size > offset;
     if (!truncated && offset > 0 && lastByte !== 10) added++;
     return { bytes: kept?.subarray(0, offset), added, truncated };
+  } catch {
+    return null;
   } finally {
-    await handle.close();
+    await handle?.close().catch(() => {});
   }
 }
 
@@ -252,13 +270,20 @@ async function summary(
         });
     }
   }
-  const files = [...perFileStats].map(([path, row]) => ({
-    path,
-    ...row,
-    isDeleted: row.isDeleted ?? false,
-    isUntracked: row.isUntracked ?? false,
-    truncated: row.truncated ?? false,
-  }));
+  const files: Public<DaemonWorkspaceGitDiff>['files'] = [];
+  for (const [path, row] of perFileStats) {
+    // Keep files.length + hiddenCount == filesCount and emit only rows diffFile can serve.
+    if (!validQueryPath(path)) continue;
+    const { oldPath, ...rest } = row;
+    files.push({
+      path,
+      ...(oldPath !== undefined && validQueryPath(oldPath) ? { oldPath } : {}),
+      ...rest,
+      isDeleted: row.isDeleted ?? false,
+      isUntracked: row.isUntracked ?? false,
+      truncated: row.truncated ?? false,
+    });
+  }
   return {
     v: 1,
     available,
@@ -407,9 +432,9 @@ export const readWorkspaceGit: GitReader = async (root, raw) => {
         /^core\.(worktree|attributesfile|excludesfile|fsmonitor|hookspath)$/i.test(
           key,
         ) ||
-        /^(extensions\.partialclone|remote\..+\.promisor)$/is.test(key) ||
-        /^diff\.(external|orderfile|.+\.(command|textconv))$/is.test(key) ||
-        /^merge\..+\.driver$/is.test(key)
+        /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key) ||
+        /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
+        /^merge\..*\.driver$/is.test(key)
       )
         throw new ReadError();
     }
