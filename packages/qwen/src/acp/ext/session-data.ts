@@ -1604,7 +1604,8 @@ export async function handleSessionTranscript(
 
   const busyBeforeRead = isSessionBusy(host, sessionId);
   const loaded = await loadProjectedTranscript(sessionId, parsed.cwd, host, {
-    flushLive: parsed.direction === 'backward',
+    flushLive:
+      parsed.direction === 'backward' || parsed.beforeRecordId !== undefined,
   });
   if (!loaded) {
     if (parsed.cursor !== undefined || parsed.snapshot !== undefined) {

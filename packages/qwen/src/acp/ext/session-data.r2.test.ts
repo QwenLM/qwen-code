@@ -683,4 +683,49 @@ describe('R2 review regressions', () => {
     ).toBeLessThanOrEqual(65_536);
     expect(overOut).toContain('truncated');
   });
+
+  it('flushes a live checkpoint before resolving a beforeRecordId anchor (R2-14)', async () => {
+    const dir = await makeTempDir('before-anchor-');
+    const filePath = path.join(dir, `${SESSION_A}.jsonl`);
+    const turn1 = JSON.stringify({
+      type: 'user',
+      uuid: 'u-1',
+      parentUuid: null,
+      sessionId: SESSION_A,
+      cwd: dir,
+      timestamp: '2026-04-01T10:00:00.000Z',
+      message: { role: 'user', content: 'first turn' },
+    });
+    const turn2 = JSON.stringify({
+      type: 'user',
+      uuid: 'u-2',
+      parentUuid: 'u-1',
+      sessionId: SESSION_A,
+      cwd: dir,
+      timestamp: '2026-04-01T10:00:05.000Z',
+      message: { role: 'user', content: 'second turn' },
+    });
+    await writeFile(filePath, `${turn1}\n`);
+
+    const flushSpy = vi.fn(async () => {
+      await writeFile(filePath, `${turn1}\n${turn2}\n`);
+    });
+    const handler = makeHost(dir, {
+      isLive: (id) => id === SESSION_A,
+      persistSessionCheckpoint: flushSpy,
+    }).get(SERVE_STATUS_EXT_METHODS.sessionTranscript)!;
+
+    const res = (await handler({
+      sessionId: SESSION_A,
+      beforeRecordId: 'u-2',
+      limit: 5,
+    })) as {
+      events: Array<{ data: { content?: { text?: string } } }>;
+      hasMore: boolean;
+    };
+    expect(flushSpy).toHaveBeenCalledWith(SESSION_A);
+    expect(res.events).toHaveLength(1);
+    expect(res.events[0]?.data.content?.text).toBe('first turn');
+    expect(res.hasMore).toBe(false);
+  });
 });
