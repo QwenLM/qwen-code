@@ -33,18 +33,23 @@ function safeWorktreeGitEnv(): NodeJS.ProcessEnv {
 
 async function getWorktreeSafeSimpleGit(repoPath: string): Promise<SimpleGit> {
   const env = safeWorktreeGitEnv();
-  Object.assign(env, await getFilterDisabledConfigEnv(repoPath, env));
+  const filterEnv = await getFilterDisabledConfigEnv(repoPath, env);
+  Object.assign(env, filterEnv);
   const extraConfig = [
     'core.hooksPath=/dev/null',
     'core.alternateRefsCommand=',
   ];
-  const allowConfig = extraConfig.map((entry) =>
-    entry.slice(0, entry.indexOf('=')),
-  );
+  const allowConfig = [
+    ...extraConfig.map((entry) => entry.slice(0, entry.indexOf('='))),
+    ...Object.entries(filterEnv)
+      .filter(([key]) => key.startsWith('GIT_CONFIG_KEY_'))
+      .map(([, key]) => key),
+  ];
   const { simpleGit } = await loadSimpleGit();
   return simpleGit(repoPath, {
     config: extraConfig,
     allowConfig,
+    allowEnvironment: Object.keys(filterEnv),
     unsafe: { allowUnsafeFsMonitor: true },
   }).env(env);
 }

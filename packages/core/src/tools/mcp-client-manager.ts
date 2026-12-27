@@ -36,6 +36,7 @@ import type { McpCallConnection } from './mcp-pool-entry.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { mcpConfigNeedsCheckout } from '../config/mcp-checkout.js';
 import { isLazyMaterializationPathTrusted } from '../config/lazy-materialization-trust.js';
+import { isLazyWorktreeSync } from '../services/lazy-worktree-paths.js';
 import { materializeLazyWorktreeForMcpIfNeeded } from '../config/lazy-mcp-materialization.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -3508,7 +3509,7 @@ export class McpClientManager {
       (transport !== 'sdk' && mcpConfigNeedsCheckout(config));
     if (needsCheckout) {
       const workingDir = this.cliConfig.getWorkingDir?.();
-      if (workingDir) {
+      if (workingDir && isLazyWorktreeSync(workingDir)) {
         try {
           await materializeLazyWorktreeForMcpIfNeeded(
             workingDir,
