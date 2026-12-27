@@ -96,6 +96,7 @@ export interface ManagedSidebarSearchCandidate {
   readonly title: string;
   readonly workspaceId?: string;
   readonly workspaceLabel?: string;
+  readonly workspaceSearchText?: string;
   readonly updatedAt?: number;
   readonly snippet?: string;
   readonly matchStart?: number;
@@ -369,6 +370,7 @@ export function matchesManagedSearchQuery(
     title: string;
     workspaceId?: string;
     workspaceLabel?: string;
+    workspaceSearchText?: string;
     snippet?: string;
   },
   query: string,
@@ -377,7 +379,7 @@ export function matchesManagedSearchQuery(
   if (!normalized) return true;
   if (
     foldManagedSearchCase(
-      `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`,
+      `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''} ${candidate.workspaceSearchText ?? ''}`,
     ).includes(normalized)
   ) {
     return true;
@@ -687,7 +689,10 @@ export function useManagedSidebarBridge({
           title: s.title,
           workspaceId: wsId,
           workspaceLabel: wsId
-            ? (workspaceSearchLabels.get(wsId) ?? wsId)
+            ? (workspaceLabelMap.get(wsId) ?? wsId)
+            : undefined,
+          workspaceSearchText: wsId
+            ? workspaceSearchLabels.get(wsId)
             : undefined,
           updatedAt: s.updatedAt,
           ...contentSnippet,
@@ -700,6 +705,7 @@ export function useManagedSidebarBridge({
     navigationSessions,
     searchMatches,
     unfilteredSessions,
+    workspaceLabelMap,
     workspaceSearchLabels,
   ]);
   const hasCallback = onSidebarSnapshotChange !== undefined;

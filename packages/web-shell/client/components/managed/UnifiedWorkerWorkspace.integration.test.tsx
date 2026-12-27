@@ -354,11 +354,16 @@ describe('Unified Local vs Remote Worker Workspace UX', () => {
           await act(async () =>
             setInputValue(portal.querySelector('input')!, term),
           );
-          expect(
-            [...portal.querySelectorAll(`[${attr}]`)].map((el) =>
-              el.getAttribute(attr),
-            ),
-          ).toEqual(['remote']);
+          const options = [...portal.querySelectorAll(`[${attr}]`)];
+          expect(options.map((el) => el.getAttribute(attr))).toEqual([
+            'remote',
+          ]);
+          const labelBadge = options[0]!.querySelector<HTMLElement>(
+            `span[title="${remote.displayName}"]`,
+          );
+          expect(labelBadge).not.toBeNull();
+          expect(labelBadge?.textContent).toBe(remote.displayName);
+          expect(options[0]!.textContent).not.toContain('MacBook Pro');
         }
       } finally {
         nav.remove();

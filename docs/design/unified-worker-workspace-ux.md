@@ -54,7 +54,7 @@ The local option stays available during a retry. A response indicating an unsupp
 
 ### 3. Unambiguous Local vs Remote Worker Badges
 
-The workspace switcher and managed daemon menu share the same SSH presentation. They show the SSH host and use the remote directory in the tooltip while preserving the daemon cwd for selection. Entering an SSH URL hides the local execution choice. Unified and standalone session searches index the worker node name and canonical root alongside the workspace name. Headers and filters keep the original workspace names.
+The workspace switcher and managed daemon menu share the same SSH presentation. They show the SSH host and use the remote directory in the tooltip while preserving the daemon cwd for selection. Entering an SSH URL hides the local execution choice. Unified and standalone session searches index the worker node name and canonical root alongside the workspace name. Headers, filters, and search result labels keep the original workspace names.
 
 When `hasPersonalWorkerContext` is true (worker-gateway active with nodes/workspaces, or any `pw_` workspace is present in the list), every workspace surface disambiguates execution location:
 

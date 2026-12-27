@@ -5032,7 +5032,8 @@ function ManagedSessionsContent({
       searchMatches={searchState.matches}
       searchTruncated={searchState.truncated}
       contentSearch={Boolean(provider.contentSearch || supportsContentSearch)}
-      workspaceLabelMap={workspaceSearchLabels}
+      workspaceLabelMap={workspaceLabelMap}
+      workspaceSearchLabels={workspaceSearchLabels}
       archiveState={provider.lifecycle ? archiveState : undefined}
       onArchiveStateChange={provider.lifecycle ? setArchiveState : undefined}
       searchError={listError}
