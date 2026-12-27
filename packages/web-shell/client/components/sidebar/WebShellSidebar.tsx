@@ -1,4 +1,9 @@
 import { DaemonStatusFooterButton } from './DaemonHealthIndicator';
+import {
+  ArchiveSessionConfirmDialog,
+  sessionBusyMessage,
+  useCurrentSessionArchive,
+} from './WebShellSidebar-archive';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
 import {
   SessionSortMenu,
@@ -853,9 +858,10 @@ interface WebShellSidebarProps {
   ) => void;
   /**
    * `attachedSessionId` is the session this client was attached to when the
-   * delete was confirmed. The daemon publishes the terminal `session_closed`
-   * frame before the delete request resolves, so the attachment is no longer
-   * readable off the connection by the time this callback runs (#12619).
+   * delete was confirmed or the archive started. The daemon publishes the
+   * terminal `session_closed` frame before either request resolves, so the
+   * attachment is no longer readable off the connection by the time this
+   * callback runs (#12619, #15480).
    */
   onSessionsDeleted?: (
     sessionIds: string[],
@@ -3404,12 +3410,21 @@ export function WebShellSidebar({
   );
   const canArchiveSession = useCallback(
     (session: DaemonSessionSummary) =>
+      // The current session is archivable too (issue #15480). These idle
+      // fields come from a polled catalog, so they only keep the button
+      // honest between polls; the archive request asks the daemon for the
+      // guarantee itself with `requireIdle`.
       session.sourceType !== 'qwen-live' &&
       sessionActionItems.has('archive') &&
-      !isCurrentSession(session) &&
+      (!isCurrentSession(session) || hasArchiveIdleGuard) &&
       !hasLiveWork(session) &&
       canMutateSessionArchive(session),
-    [canMutateSessionArchive, isCurrentSession, sessionActionItems],
+    [
+      canMutateSessionArchive,
+      hasArchiveIdleGuard,
+      isCurrentSession,
+      sessionActionItems,
+    ],
   );
   const isSessionSelectable = useCallback(
     (session: DaemonSessionSummary) =>
@@ -5370,59 +5385,32 @@ export function WebShellSidebar({
     ],
   );
 
-  const handleArchive = useCallback(
-    (session: DaemonSessionSummary) => {
-      const sessionId = session.sessionId;
-      const sessionIdentity = getIdentityForSession(session);
-      // The daemon force-ends a live turn on archive; keep the current
-      // session off-limits, mirroring the delete guard.
-      if (!canArchiveSession(session)) return;
-      if (busySessionIdsRef.current.has(sessionIdentity)) return;
-      const scope = resolveSessionWorkspaceScope(session);
-      setSessionBusy(sessionId, true, session.workspaceCwd);
-      void (async () => {
-        try {
-          if (scope.kind === 'locked' || scope.kind === 'restricted') {
-            const result = await workspace.client
-              .workspaceByCwd(scope.cwd)
-              .archiveSessionsData([sessionId]);
-            const itemError = result.errors.find(
-              (entry) => entry.sessionId === sessionId,
-            );
-            if (itemError) {
-              onError(new Error(itemError.error), t('sidebar.archiveFailed'));
-            }
-          } else if (scope.kind === 'primary') {
-            await archiveSession(sessionId);
-          } else {
-            return;
-          }
-        } catch (err) {
-          onError(err, t('sidebar.archiveFailed'));
-        } finally {
-          bumpWorkspaceReload();
-          const workspaceCwd = session.workspaceCwd ?? primaryWorkspaceCwd;
-          if (scope.kind !== 'primary' && workspaceCwd) {
-            sessionCatalogController.refreshWorkspace(workspaceCwd);
-          }
-          setSessionBusy(sessionId, false, session.workspaceCwd);
-        }
-      })();
-    },
-    [
-      archiveSession,
-      bumpWorkspaceReload,
-      canArchiveSession,
-      getIdentityForSession,
-      onError,
-      primaryWorkspaceCwd,
-      sessionCatalogController,
-      setSessionBusy,
-      t,
-      resolveSessionWorkspaceScope,
-      workspace.client,
-    ],
+  const isSessionBusy = useCallback(
+    (identity: string) => busySessionIdsRef.current.has(identity),
+    [],
   );
+  const refreshArchiveWorkspace = useCallback(
+    (cwd: string) => sessionCatalogController.refreshWorkspace(cwd),
+    [sessionCatalogController],
+  );
+  const currentArchive = useCurrentSessionArchive({
+    canArchiveSession,
+    isCurrentSession,
+    getIdentityForSession,
+    isBusy: isSessionBusy,
+    resolveSessionWorkspaceScope,
+    hasArchiveIdleGuard,
+    client: workspace.client,
+    archiveSession,
+    primaryWorkspaceCwd,
+    bumpWorkspaceReload,
+    refreshWorkspace: refreshArchiveWorkspace,
+    setSessionBusy,
+    onSessionsDeleted,
+    onError,
+    t,
+  });
+  const handleArchive = currentArchive.handleArchive;
 
   const archiveSelectedSession = useCallback(
     async (session: DaemonSessionSummary) => {
@@ -5432,7 +5420,7 @@ export function WebShellSidebar({
         )
       )
         return false;
-      if (!canArchiveSession(session)) return false;
+      if (!canArchiveSession(session) || isCurrentSession(session)) return false;
       const identity = getIdentityForSession(session);
       if (busySessionIdsRef.current.has(identity)) return false;
       const scope = resolveSessionWorkspaceScope(session);
@@ -5454,7 +5442,7 @@ export function WebShellSidebar({
         const error = result.errors.find(
           (entry) => entry.sessionId === session.sessionId,
         );
-        if (error) throw new Error(error.error);
+        if (error) throw sessionBusyMessage(error.error, t);
         if (
           !result.archived.includes(session.sessionId) &&
           !result.alreadyArchived.includes(session.sessionId)
@@ -5462,7 +5450,7 @@ export function WebShellSidebar({
           throw new Error(t('sidebar.archiveFailed'));
         return true;
       } catch (error) {
-        onError(error, t('sidebar.archiveFailed'));
+        onError(sessionBusyMessage(error, t), t('sidebar.archiveFailed'));
         return false;
       } finally {
         bumpWorkspaceReload();
@@ -5473,6 +5461,7 @@ export function WebShellSidebar({
     [
       canArchiveSession,
       getIdentityForSession,
+      isCurrentSession,
       resolveSessionWorkspaceScope,
       connection.capabilities,
       setSessionBusy,
@@ -5514,6 +5503,7 @@ export function WebShellSidebar({
         ? [...selectedSessions.values()].filter(
             (session) =>
               canArchiveSession(session) &&
+              !isCurrentSession(session) &&
               !busySessionIds.has(getIdentityForSession(session)),
           )
         : [],
@@ -5522,6 +5512,7 @@ export function WebShellSidebar({
       canArchiveSession,
       getIdentityForSession,
       hasArchiveIdleGuard,
+      isCurrentSession,
       selectedSessions,
     ],
   );
@@ -6823,20 +6814,24 @@ export function WebShellSidebar({
           ? standalone.onArchive
           : session.sourceType !== 'qwen-live' &&
             canMutateSessionArchive(session))
-      )
+      ) {
+        const archiveCurrentBlocked =
+          isCurrent && (Boolean(standalone) || !hasArchiveIdleGuard);
         items.push({
           id: 'archive',
           label: t('sidebar.archive'),
-          disabled: busy || isCurrent || running,
-          disabledTitle: isCurrent
+          disabled: busy || archiveCurrentBlocked || running,
+          disabledTitle: archiveCurrentBlocked
             ? t('sidebar.archiveCurrentDisabled')
             : running
               ? t('sidebar.archiveRunningDisabled')
               : undefined,
+          opensDialog: Boolean(!standalone && isCurrent),
           onSelect: standalone
             ? () => standalone.onArchive?.()
             : () => handleArchive(session),
         });
+      }
       if (
         standalone
           ? sessionActionItems.has('delete')
@@ -6909,6 +6904,7 @@ export function WebShellSidebar({
       exportingSessionIds,
       handleExportSession,
       canMutateSessionArchive,
+      hasArchiveIdleGuard,
       handleArchive,
       canShowDeleteSession,
       handleDeleteSession,
@@ -9778,6 +9774,14 @@ export function WebShellSidebar({
             onClose={() => {
               if (!moveSubmitting) setMoveCandidate(null);
             }}
+          />
+        )}
+        {currentArchive.candidate && (
+          <ArchiveSessionConfirmDialog
+            candidateLabel={getCompactSessionLabel(currentArchive.candidate)}
+            t={t}
+            onCancel={currentArchive.cancel}
+            onConfirm={currentArchive.confirm}
           />
         )}
         {bulkMove.candidate && (

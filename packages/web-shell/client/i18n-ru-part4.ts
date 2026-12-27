@@ -9,6 +9,8 @@ export const RU_PART4: Record<
   'sidebar.archiveCurrentDisabled': 'Текущую сессию нельзя архивировать',
   'sidebar.archiveRunningDisabled':
     'Выполняющуюся сессию нельзя архивировать: архивирование остановит её работу',
+  'sidebar.archiveBusy':
+    'В этой сессии снова выполняются задачи, поэтому архивирование отменено; сначала остановите её',
   'sidebar.archivedTitle': 'Архив',
   'sidebar.standaloneLoadFailed': 'Не удалось загрузить недавние диалоги',
   'sidebar.standaloneActionFailed': 'Не удалось выполнить действие с диалогом',
@@ -51,6 +53,8 @@ export const RU_PART4: Record<
     'Сначала откройте другой чат, чтобы удалить текущую сессию без рабочей области',
   'sidebar.deleteConfirmDescription': (v) =>
     `Удалить «${v?.name ?? ''}»? Это действие нельзя отменить.`,
+  'sidebar.archiveConfirmDescription': (v) =>
+    `Архивировать «${v?.name ?? ''}» и выйти из этого диалога? Позже его можно восстановить из раздела «Архив».`,
   'sidebar.deleteConfirmWorktreeHint':
     'Чистые управляемые worktree удаляются автоматически; worktree с незафиксированными изменениями остаются на диске.',
   'sidebar.deleteConfirmIncludeChildren': (v) =>
