@@ -122,6 +122,25 @@ jobs:
 `;
   assert.deepEqual(measureWorkflow(multilineFlow), [1, 10, 0, 2, 0]);
 
+  // A `#` inside a quoted scalar that spans lines is text, not a comment, and a
+  // continuation line starting with `#` belongs to that scalar: cutting at
+  // either drops an item and counts two legs as one.
+  const multilineQuotedHash = `on:
+  pull_request:
+jobs:
+  test:
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        os: ["multi
+          line # hash",
+          "second"]
+        mode: ['a
+          # b',
+          'c']
+`;
+  assert.deepEqual(measureWorkflow(multilineQuotedHash), [1, 10, 0, 4, 0]);
+
   // An apostrophe inside a plain scalar is a literal character, so both entries
   // keep every key: the first augments the ubuntu leg, the second adds one.
   const apostrophes = `on:
@@ -340,6 +359,10 @@ jobs:
   for (const [body, message] of [
     ['os: ubuntu-latest', /Unsupported matrix value/],
     ['os: >-\n          ubuntu-latest', /Unsupported block scalar/],
+    // An empty block-scalar item is the empty string in YAML, so storing the
+    // literal `|` for it leaves an exclude on `''` unmatched and counts a leg
+    // the workflow does not run.
+    ['os:\n          - |\n          - b', /Unsupported block scalar/],
     ['os: [ubuntu-latest]\n        os: [macos-latest]', /Duplicate matrix key/],
     [
       'include:\n          - ubuntu-latest',
@@ -360,6 +383,7 @@ jobs:
       /node property/,
     ],
     ['os: ["a\\qb"]', /Unsupported YAML escape/],
+    ['os: ["\\x4G"]', /Unsupported YAML escape/],
     ['os:\n\t- ubuntu-latest', /Tabs are not supported/],
   ]) {
     assert.throws(() => measureWorkflow(matrixWorkflow(body)), message);
@@ -397,12 +421,12 @@ jobs:
     /block-style strategy/,
   );
 
-  // The expansion guard covers the plain product as well as the loop that
-  // materialises combinations for include/exclude matching.
-  const oversized = (extra = '') =>
+  // The expansion guard covers the plain product, the loop that materialises
+  // combinations for include/exclude matching, and the total after includes.
+  const oversized = (extra = '', counts = [101, 100]) =>
     matrixWorkflow(
-      `os: [${Array.from({ length: 101 }, (_, i) => `'o${i}'`).join(', ')}]\n` +
-        `        mode: [${Array.from({ length: 100 }, (_, i) => `'m${i}'`).join(', ')}]${extra}`,
+      `os: [${Array.from({ length: counts[0] }, (_, i) => `'o${i}'`).join(', ')}]\n` +
+        `        mode: [${Array.from({ length: counts[1] }, (_, i) => `'m${i}'`).join(', ')}]${extra}`,
     );
   assert.throws(() => measureWorkflow(oversized()), /static expansion limit/);
   assert.throws(
@@ -416,6 +440,18 @@ jobs:
   assert.throws(
     () =>
       measureWorkflow(oversized("\n        exclude:\n          - os: 'o0'")),
+    /static expansion limit/,
+  );
+  // A product exactly at the cap plus one unmatched include entry still throws,
+  // so neither of the other two guards can stand in for the final one.
+  assert.throws(
+    () =>
+      measureWorkflow(
+        oversized(
+          '\n        include:\n          - os: nope\n            mode: nope',
+          [100, 100],
+        ),
+      ),
     /static expansion limit/,
   );
 

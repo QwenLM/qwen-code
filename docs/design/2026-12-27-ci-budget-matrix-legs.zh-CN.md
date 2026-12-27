@@ -55,6 +55,7 @@ PR 阶段预算门禁此前每个工作流只记录三个数字：声明的作�
 | 双引号转义不在 YAML 转义集内                                                                           | `Unsupported YAML escape: \<sequence>`                                                                                                           |
 | 缩进使用 Tab                                                                                           | `Tabs are not supported in workflow indentation`                                                                                                 |
 | 维度值为块标量且正文不含表达式                                                                         | `Unsupported block scalar in matrix '<key>'`                                                                                                     |
+| 块式序列项是块标量（`- \|`），无论是否带正文行                                                         | `Unsupported block scalar in matrix '<key>'`                                                                                                     |
 | 映射条目值（`include`、`exclude` 或嵌套维度项）是块标量或流式集合                                      | `Unsupported nested matrix value: <value>`                                                                                                       |
 | 续行缩进深于其所属映射条目                                                                             | `Unexpected indentation in matrix '<key>'`                                                                                                       |
 | `include` / `exclude` 条目不是映射，或是空映射                                                         | `Expected mapping in matrix include`、`Expected mapping in matrix exclude`、`Empty mapping in matrix include`、`Empty mapping in matrix exclude` |
@@ -63,7 +64,7 @@ PR 阶段预算门禁此前每个工作流只记录三个数字：声明的作�
 
 正确性主要由三条解析规则保证：
 
-- **引号只在标量边界处分界。** `'` 或 `"` 只有在值的开头、或紧随 `, [ ] { } :` 之一时才开启引号标量；普通标量内部的撇号（`label: don't`、`[foo-'bar, baz']`）是字面字符，因为 `-` 是流式项内的普通字符：把它当作边界会让该项余下的部分被引号包住，从而把两条腿算成一条。若把每个撇号都当作分界符，合法 YAML 会抛 `Unterminated flow sequence`，或者让映射键之间的逗号被吞掉，从而静默改变统计出的腿数。
+- **引号只在标量边界处分界。** `'` 或 `"` 只有在值的开头、或紧随 `, [ ] { } :` 之一时才开启引号标量；普通标量内部的撇号（`label: don't`、`[foo-'bar, baz']`）是字面字符，因为 `-` 是流式项内的普通字符：把它当作边界会让该项余下的部分被引号包住，从而把两条腿算成一条。若把每个撇号都当作分界符，合法 YAML 会抛 `Unterminated flow sequence`，或者让映射键之间的逗号被吞掉，从而静默改变统计出的腿数。引号状态还会在多行流式值的各行之间传递，因此跨行引号标量内部的 `#` 是正文，以 `#` 开头的续行同样属于该标量：逐行剥离注释会在 `#` 处截断该标量、丢掉序列余下的部分，把两条腿算成一条。
 - **条目值必须是普通标量。** `include`/`exclude` 条目内的块标量或流式集合无法被忠实折叠与比较，因此直接拒绝。在该规则之前，折叠写法的 `include` 值会被读成字面量 `>-` 且其续行被丢弃，折叠写法的 `exclude` 永远匹配不上，流式集合值会被存成永不匹配其维度的原始字符串——每一种都会报告一个工作流实际不会运行的腿数。
 - **带引号的标量保留其 YAML 类型。** `"1"` 是字符串而 `1` 是数字，因此 `include`/`exclude` 条目不会跨过这一差异匹配到维度项；两侧都带引号时才匹配。把两者当作相同文本比较，会漏掉 GitHub 实际仍会运行的腿。
 

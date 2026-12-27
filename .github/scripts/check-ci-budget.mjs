@@ -40,11 +40,13 @@ function isIgnorable(line) {
 const SCALAR_BOUNDARY = new Set([',', '[', ']', '{', '}', ':']);
 
 // Walks characters outside YAML single/double quotes. Returns false if a quote
-// was left open, or the non-undefined return value of `visit(ch, i)`.
-function scanUnquoted(text, visit) {
-  let inSingle = false;
-  let inDouble = false;
-  let inPlain = false;
+// was left open, or the non-undefined return value of `visit(ch, i)`. Pass
+// `state` to carry the quote state on to the next call, which is what a value
+// spread over several lines needs: the quote is opened on an earlier line.
+function scanUnquoted(text, visit, state = {}) {
+  let inSingle = state.single ?? false;
+  let inDouble = state.double ?? false;
+  let inPlain = state.plain ?? false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inSingle) {
@@ -65,13 +67,22 @@ function scanUnquoted(text, visit) {
       if (stop !== undefined) return stop;
     }
   }
+  Object.assign(state, { single: inSingle, double: inDouble, plain: inPlain });
   return inSingle || inDouble ? false : undefined;
 }
 
-function stripComment(value) {
-  const cut = scanUnquoted(value, (ch, i) =>
-    ch === '#' && (i === 0 || /\s/.test(value[i - 1])) ? i : undefined,
+function stripComment(value, state) {
+  const cut = scanUnquoted(
+    value,
+    (ch, i) =>
+      ch === '#' && (i === 0 || /\s/.test(value[i - 1])) ? i : undefined,
+    state,
   );
+  if (typeof cut === 'number' && state) {
+    // A comment can only start outside a quote and ends the line's text, so no
+    // quote or plain-scalar state carries over to the next line.
+    Object.assign(state, { single: false, double: false, plain: false });
+  }
   return (typeof cut === 'number' ? value.slice(0, cut) : value).trim();
 }
 
@@ -102,7 +113,10 @@ function unescapeDoubleQuoted(body) {
   return body.replace(
     /\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)/g,
     (escape, code) => {
-      if (/^[xuU]/.test(code)) {
+      // Only the sized alternatives name a codepoint. A bare `x`, `u` or `U`
+      // came from the catch-all (`\x4G`), so it decodes to no character and is
+      // an unsupported escape like any other.
+      if (/^[xuU]/.test(code) && code.length > 1) {
         return String.fromCodePoint(parseInt(code.slice(1), 16));
       }
       if (!Object.hasOwn(DOUBLE_QUOTE_ESCAPES, code)) {
@@ -263,12 +277,19 @@ function parseBlockSequence(lines, key) {
     const tail = itemLines.slice(1);
     if (head.startsWith('{')) {
       return parseFlowMapping(
-        [head, ...tail.map(stripComment)].filter(Boolean).join(' '),
+        [head, ...tail.map((line) => stripComment(line))]
+          .filter(Boolean)
+          .join(' '),
       );
     }
     if (head) {
       const firstKv = splitKeyValue(head);
       if (!firstKv) {
+        // `- |` would be stored as the literal `|`, so an exclude on the empty
+        // string it really is never matches and one leg too many is counted.
+        if (isBlockScalarHeader(head)) {
+          throw new Error(`Unsupported block scalar in matrix '${key}'`);
+        }
         if (tail.length) {
           throw new Error(`Unsupported multiline scalar in matrix '${key}'`);
         }
@@ -282,7 +303,12 @@ function parseBlockSequence(lines, key) {
     const childIndent = indentOf(tail[0]);
     const firstChild = stripComment(tail[0].slice(childIndent));
     if (firstChild.startsWith('{')) {
-      return parseFlowMapping(tail.map(stripComment).filter(Boolean).join(' '));
+      return parseFlowMapping(
+        tail
+          .map((line) => stripComment(line))
+          .filter(Boolean)
+          .join(' '),
+      );
     }
     if (!splitKeyValue(firstChild)) {
       if (tail.length > 1) {
@@ -303,7 +329,12 @@ function parseMatrixEntry(key, rawValue, valueLines) {
     throw new Error(`Unsupported block scalar in matrix '${key}'`);
   }
   if (value.startsWith('[')) {
-    const joined = [value, ...valueLines.map(stripComment)]
+    // A quoted scalar can span lines, so the quote state has to carry across
+    // them: stripping each line on its own reads a `#` inside that scalar as a
+    // comment, drops the rest of the sequence, and counts two legs as one.
+    const state = {};
+    const joined = [rawValue, ...valueLines]
+      .map((line) => stripComment(line, state))
       .filter(Boolean)
       .join(' ');
     return { dynamic: false, items: parseFlowSequence(joined) };
@@ -350,7 +381,9 @@ function countMatrixLegs(inlineRaw, bodyLines) {
   };
   for (let i = first; i < bodyLines.length; i++) {
     const line = bodyLines[i];
-    if (isIgnorable(line)) continue;
+    // Inside an open flow value a line starting with `#` is text of the quoted
+    // scalar, not a comment: dropping it loses an item and under-counts.
+    if (pendingFlow === 0 && isIgnorable(line)) continue;
     if (pendingFlow > 0) {
       current.lines.push(line);
       pendingFlow += flowDelta(stripComment(line));
