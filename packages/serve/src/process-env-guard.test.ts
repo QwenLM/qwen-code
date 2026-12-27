@@ -203,7 +203,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/workspace-git-read.ts',
     {
       reason:
-        'Workspace Git spawn forwards process PATH and Windows SYSTEMROOT.',
+        'The read-only Workspace Git runner passes only host PATH (plus Windows SYSTEMROOT when set) from its process environment to git subprocesses, with a scrubbed env (dev-null HOME and XDG, C locale, global config and optional locks disabled), for git executable lookup and OS startup without forwarding deployment credentials.',
       accesses: { 'key:PATH': 1, 'key:SYSTEMROOT': 2 },
     },
   ],
@@ -429,7 +429,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env, and inspects deployment-level QWEN_MANAGED_AGENT_AOT when choosing whether to enable Spring AOT. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown. The launcher also resolves the opt-in worker-gateway deployment configuration from that same environment before any destructive local-storage reset and again after opening state, and scrubs worker-gateway variables from child-process environments.',
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env, and inspects deployment-level QWEN_MANAGED_AGENT_AOT when choosing whether to enable Spring AOT. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown. The launcher also resolves the opt-in worker-gateway deployment configuration from that same environment before any destructive local-storage reset and again after opening state, and scrubs worker-gateway variables from child-process environments. At startup it also reads QWEN_MANAGED_AGENT_SECURITY_PROFILE and enumerates process.env keys to reject non-canonical spellings and shared security profiles.',
       accesses: {
         'computed:name': 3,
         'computed:profileKey': 1,

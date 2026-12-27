@@ -13,6 +13,7 @@ import {
 } from './composer-draft-attachments';
 
 export interface ComposerDraftContent {
+  suppressSessionSuggestion?: boolean;
   text: string;
   inlineTags: InlineTagPlacement[];
   tags: WebShellComposerTag[];
