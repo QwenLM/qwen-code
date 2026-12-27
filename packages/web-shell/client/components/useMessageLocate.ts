@@ -29,6 +29,13 @@ interface MountedLocateTarget extends LocateFlashTarget {
   userScrollGeneration: number;
 }
 
+interface PendingFlashRequest {
+  target: LocateFlashTarget;
+  rowKey: string;
+  generation: number;
+  userGeneration: number;
+}
+
 interface MessageLocateOptions {
   containerRef: RefObject<HTMLDivElement | null>;
   frozenViewportRef: RefObject<boolean>;
@@ -63,6 +70,54 @@ export function useMessageLocate({
   >(undefined);
   const revealedSearchTarget = useRef<MountedLocateTarget | null>(null);
   const clearSearchHighlight = useRef<(() => void) | undefined>(undefined);
+  const pendingFlashFrame = useRef<number | null>(null);
+  const pendingFlashRequest = useRef<PendingFlashRequest | null>(null);
+
+  const cancelPendingFlashFrame = useCallback(() => {
+    if (pendingFlashFrame.current !== null) {
+      cancelAnimationFrame(pendingFlashFrame.current);
+      pendingFlashFrame.current = null;
+    }
+  }, []);
+
+  const schedulePendingFlash = useCallback(
+    (request: PendingFlashRequest) => {
+      pendingFlashRequest.current = request;
+      pendingFlashFrame.current = requestAnimationFrame(() => {
+        pendingFlashFrame.current = null;
+        pendingFlashRequest.current = null;
+        if (scrollGeneration.current === request.generation) {
+          setFlashTarget({
+            ...request.target,
+            rowKey: request.rowKey,
+            scrollGeneration: request.generation,
+            userScrollGeneration: request.userGeneration,
+          });
+        }
+      });
+    },
+    [scrollGeneration],
+  );
+
+  const clearFlash = useCallback(() => {
+    cancelPendingFlashFrame();
+    pendingFlashRequest.current = null;
+    clearSearchHighlight.current?.();
+    clearSearchHighlight.current = undefined;
+    searchScrollAnchor.current = undefined;
+    setFlashTarget(null);
+  }, [cancelPendingFlashFrame]);
+
+  // A child layout effect can schedule a flash right before StrictMode replays
+  // passive effects (setup → cleanup → setup); resume the pending frame after
+  // the replay while still cancelling it on real unmount.
+  useEffect(() => {
+    const pending = pendingFlashRequest.current;
+    if (pending && pendingFlashFrame.current === null) {
+      schedulePendingFlash(pending);
+    }
+    return () => cancelPendingFlashFrame();
+  }, [cancelPendingFlashFrame, schedulePendingFlash]);
 
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
     item,
@@ -88,12 +143,20 @@ export function useMessageLocate({
   };
 
   // Imperative scroll-to-message (e.g. the floating TodoPanel's "show in
-  // transcript" button) with a brief highlight on the target message.
+  // transcript" button or reply quote chips) with a brief highlight on the target message.
   useEffect(() => {
     if (!flashTarget) return;
     const timer = setTimeout(() => setFlashTarget(null), 1600);
-    return () => clearTimeout(timer);
-  }, [flashTarget]);
+    const doc = containerRef.current?.ownerDocument;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') clearFlash();
+    };
+    doc?.addEventListener('keydown', onKeyDown);
+    return () => {
+      clearTimeout(timer);
+      doc?.removeEventListener('keydown', onKeyDown);
+    };
+  }, [clearFlash, containerRef, flashTarget]);
 
   useLayoutEffect(
     () => () => {
@@ -128,25 +191,30 @@ export function useMessageLocate({
         '[data-markdown-source="assistant"], [data-web-shell-user-bubble]',
       );
       const range = findConversationSearchRange(body ?? row, searchMatch);
-      const rect = range?.getClientRects()[0];
-      if (!range || !rect?.height) return;
-      const offset =
-        scroll.scrollTop +
-        rect.top +
-        rect.height / 2 -
-        scroll.getBoundingClientRect().top -
-        scroll.clientHeight / 2;
-      if (useVirtualScroll && !frozenViewportRef.current) {
-        virtualizer.scrollToOffset(offset);
-      } else {
-        scroll.scrollTop = offset;
+      if (!range) return;
+      const rect =
+        Array.from(range.getClientRects()).find((entry) => entry.height > 0) ??
+        range.getBoundingClientRect();
+      if (rect && rect.height > 0) {
+        const offset =
+          scroll.scrollTop +
+          rect.top +
+          rect.height / 2 -
+          scroll.getBoundingClientRect().top -
+          scroll.clientHeight / 2;
+        if (useVirtualScroll && !frozenViewportRef.current) {
+          virtualizer.scrollToOffset(offset);
+        } else {
+          scroll.scrollTop = offset;
+        }
+        if (useVirtualScroll) {
+          searchScrollAnchor.current = {
+            target: flashTarget,
+            offset: scroll.scrollTop,
+          };
+        }
       }
-      if (useVirtualScroll) {
-        searchScrollAnchor.current = {
-          target: flashTarget,
-          offset: scroll.scrollTop,
-        };
-      }
+      clearSearchHighlight.current?.();
       clearSearchHighlight.current = highlightConversationSearchRange(range);
     });
     return () => cancelAnimationFrame(frame);
@@ -168,20 +236,17 @@ export function useMessageLocate({
       generation: number,
       userGeneration: number,
     ) => {
+      cancelPendingFlashFrame();
       setFlashTarget(null);
-      requestAnimationFrame(() => {
-        if (scrollGeneration.current === generation) {
-          setFlashTarget({
-            ...target,
-            rowKey,
-            scrollGeneration: generation,
-            userScrollGeneration: userGeneration,
-          });
-        }
+      schedulePendingFlash({
+        target,
+        rowKey,
+        generation,
+        userGeneration,
       });
     },
-    [scrollGeneration],
+    [cancelPendingFlashFrame, schedulePendingFlash],
   );
 
-  return { flashTarget, flashMessage };
+  return { flashTarget, flashMessage, clearFlash };
 }

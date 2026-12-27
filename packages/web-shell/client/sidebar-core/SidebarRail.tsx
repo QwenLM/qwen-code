@@ -173,6 +173,7 @@ export function SidebarNavigationSheet({
   daemonStatus,
   versionLabel,
   themeControl,
+  languageControl,
   promoteLive = false,
   entries,
   home,
@@ -193,6 +194,7 @@ export function SidebarNavigationSheet({
   daemonStatus?: ReactNode;
   versionLabel?: string;
   themeControl?: SidebarFooterThemeControl | null;
+  languageControl?: ReactNode;
   promoteLive?: boolean;
 }) {
   const { t } = useI18n();
@@ -265,6 +267,7 @@ export function SidebarNavigationSheet({
             <DrawerTitle className="me-auto">
               {t('sidebar.navigation')}
             </DrawerTitle>
+            {languageControl}
             {themeControl && (
               <SidebarThemeButton
                 className="grid size-11 shrink-0 place-items-center"

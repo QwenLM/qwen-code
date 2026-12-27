@@ -303,6 +303,9 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
       .locator('[data-web-shell-message-row] [class*="messageFooter"]')
       .first();
     const submitButton = page.locator('[data-web-shell-composer-submit]');
+    await page
+      .locator('[data-web-shell-composer-editor] .cm-content')
+      .fill('Draft');
 
     await expect(root).not.toHaveAttribute('data-web-shell-care-mode', 'true');
     await expect(portalRoot).not.toHaveAttribute(
@@ -1011,6 +1014,9 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
       );
       expect(bodyContrast).toBeGreaterThanOrEqual(7);
       expect(timeContrast).toBeGreaterThanOrEqual(7);
+      await page
+        .locator('[data-web-shell-composer-editor] .cm-content')
+        .fill('Draft');
 
       const metrics = await page.evaluate(() => {
         const p = document.querySelector<HTMLElement>(

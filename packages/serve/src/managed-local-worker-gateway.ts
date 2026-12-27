@@ -5,7 +5,8 @@
  */
 
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   accessSync,
@@ -897,8 +898,13 @@ export function resolveManagedLocalWorkerGatewayConfig(
 
   const entryPath =
     readTrimmed(input.entryPath) ??
-    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry]);
-  const command = readTrimmed(input.command) ?? process.execPath;
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry]) ??
+    (input.command === undefined && input.args === undefined
+      ? resolveDefaultManagedWorkerGatewayEntry()
+      : undefined);
+  const command =
+    readTrimmed(input.command) ??
+    getJsInterpreterCommand(import.meta.url).command;
   const args =
     input.args !== undefined
       ? [...input.args]
@@ -932,6 +938,15 @@ export function resolveManagedLocalWorkerGatewayConfig(
       `Worker gateway managementToken (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken}) is required when publicHost "${publicHost}" is not a loopback address.`,
     );
   }
+  const officialEntry = isOfficialWorkerGatewayCommand(command, args);
+  if (officialEntry) {
+    assertWorkerGatewaySqliteSupport(command);
+  }
+  const effectiveManagementToken =
+    managementToken ??
+    (officialEntry && isLoopbackGatewayBinding(publicHost, publicUrl)
+      ? `wg_mgmt_${randomBytes(24).toString('hex')}`
+      : undefined);
 
   const keys = MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS;
   const minClientVersion =
@@ -984,7 +999,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
     providerUrl,
     proxyOrigin,
     providerToken,
-    ...(managementToken ? { managementToken } : {}),
+    ...(effectiveManagementToken
+      ? { managementToken: effectiveManagementToken }
+      : {}),
     managementTokenExplicit: Boolean(managementToken),
     providerId,
     dbPath,
@@ -1001,23 +1018,127 @@ export function resolveManagedLocalWorkerGatewayConfig(
   };
 }
 
+function isServeWorkspaceBundleDir(dir: string): boolean {
+  const leaf = path.basename(dir);
+  return (
+    (leaf === 'src' || leaf === 'dist') &&
+    path.basename(path.dirname(dir)) === 'serve' &&
+    path.basename(path.dirname(path.dirname(dir))) === 'packages'
+  );
+}
+
+function resolveCanonicalGatewayCandidate(
+  anchorDir: string,
+  ...relativeSegments: string[]
+): string | undefined {
+  try {
+    const realAnchor = realpathSync(anchorDir);
+    const expected = path.join(realAnchor, ...relativeSegments);
+    return realpathSync(expected) === expected && statSync(expected).isFile()
+      ? expected
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function trustedManagedWorkerGatewayEntries(): string[] {
+  // ENTRY can point to any script. Anchor trust to this installation, never cwd.
+  const dir = resolveBundleDir(import.meta.url);
+  if (isServeWorkspaceBundleDir(dir)) {
+    const repoRoot = path.resolve(dir, '../../..');
+    const candidates = [
+      resolveCanonicalGatewayCandidate(
+        repoRoot,
+        'packages',
+        'worker-gateway',
+        'dist',
+        'cli.js',
+      ),
+      resolveCanonicalGatewayCandidate(
+        repoRoot,
+        'dist',
+        'worker-gateway',
+        'cli.js',
+      ),
+    ];
+    return candidates.filter((entry): entry is string => entry !== undefined);
+  }
+  const bundled = resolveCanonicalGatewayCandidate(
+    dir,
+    'worker-gateway',
+    'cli.js',
+  );
+  return bundled ? [bundled] : [];
+}
+
+export function resolveDefaultManagedWorkerGatewayEntry(): string | undefined {
+  return trustedManagedWorkerGatewayEntries()[0];
+}
+
+function isOfficialWorkerGatewayCommand(
+  command: string,
+  args: readonly string[],
+): boolean {
+  if (
+    command !== getJsInterpreterCommand(import.meta.url).command ||
+    args.length !== 1
+  ) {
+    return false;
+  }
+  const rawArg = args[0];
+  const resolvedArg = path.resolve(rawArg);
+  const normalizedArg =
+    process.platform === 'win32' ? rawArg.replaceAll('/', '\\') : rawArg;
+  if (normalizedArg !== resolvedArg) {
+    return false;
+  }
+  try {
+    if (realpathSync(rawArg) !== resolvedArg) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return trustedManagedWorkerGatewayEntries().includes(resolvedArg);
+}
+
+let verifiedSqliteInterpreter: string | undefined;
+
+function assertWorkerGatewaySqliteSupport(command: string): void {
+  // Startup and restart resolve the same config repeatedly. The child may use
+  // a different interpreter or run without the parent's experimental flags.
+  if (verifiedSqliteInterpreter === command) return;
+  const result = spawnSync(
+    command,
+    ['--input-type=module', '-e', "import { DatabaseSync } from 'node:sqlite'"],
+    { env: {}, stdio: 'ignore', timeout: 5_000 },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(
+      'The bundled worker gateway requires node:sqlite. Use Node.js 22.13 or newer with SQLite enabled.',
+    );
+  }
+  verifiedSqliteInterpreter = command;
+}
+
+function isLoopbackGatewayBinding(
+  publicHost: string,
+  publicUrl: string,
+): boolean {
+  return (
+    isLoopbackGatewayHost(publicHost) &&
+    isLoopbackGatewayHost(new URL(publicUrl).hostname)
+  );
+}
+
 export function isManagedWorkerGatewayEntry(
   config: ManagedLocalWorkerGatewaySpawnConfig,
 ): boolean {
-  // ENTRY can point to any script. Anchor trust to this installation, never cwd.
-  const dir = resolveBundleDir(import.meta.url);
-  const packages =
-    path.basename(path.dirname(dir)) === 'serve' &&
-    path.basename(path.dirname(path.dirname(dir))) === 'packages'
-      ? path.resolve(dir, '../..')
-      : path.resolve(dir, '../packages');
-  const entry = path.join(packages, 'worker-gateway', 'dist', 'cli.js');
   return (
-    config.command === process.execPath &&
-    config.args.length === 1 &&
-    path.resolve(config.args[0]) === entry &&
-    realpathSync(entry) === entry &&
-    isLoopbackGatewayHost(new URL(config.publicUrl).hostname)
+    isLoopbackGatewayBinding(config.publicHost, config.publicUrl) &&
+    isOfficialWorkerGatewayCommand(config.command, config.args)
   );
 }
 

@@ -832,18 +832,27 @@ export async function createWorkerGateway(
 
     if (
       method === 'POST' &&
-      pathname === '/v1/personal-workers/probe-directory'
+      (pathname === '/v1/personal-workers/probe-directory' ||
+        pathname === '/v1/personal-workers/list-directory')
     ) {
       const { tenantId, actorId } = requireActorHeaders(req);
       const body = await readJsonObjectBody(req, CONTROL_BODY_LIMIT_BYTES);
       const nodeId = asString(body['nodeId']).trim();
       const targetPath = asString(body['path']);
-      const result = await workerService.probeDirectory(
-        tenantId,
-        actorId,
-        nodeId,
-        targetPath,
-      );
+      const result =
+        pathname === '/v1/personal-workers/list-directory'
+          ? await workerService.listDirectory(
+              tenantId,
+              actorId,
+              nodeId,
+              targetPath,
+            )
+          : await workerService.probeDirectory(
+              tenantId,
+              actorId,
+              nodeId,
+              targetPath,
+            );
       writeJson(res, 200, result);
       return;
     }
@@ -933,14 +942,25 @@ export async function createWorkerGateway(
         return;
       }
 
-      if (action === 'probe-directory' && method === 'POST') {
+      if (
+        (action === 'probe-directory' || action === 'list-directory') &&
+        method === 'POST'
+      ) {
         const body = await readJsonObjectBody(req, CONTROL_BODY_LIMIT_BYTES);
-        const result = await workerService.probeDirectory(
-          tenantId,
-          actorId,
-          nodeId,
-          asString(body['path']),
-        );
+        const result =
+          action === 'list-directory'
+            ? await workerService.listDirectory(
+                tenantId,
+                actorId,
+                nodeId,
+                asString(body['path']),
+              )
+            : await workerService.probeDirectory(
+                tenantId,
+                actorId,
+                nodeId,
+                asString(body['path']),
+              );
         writeJson(res, 200, result);
         return;
       }

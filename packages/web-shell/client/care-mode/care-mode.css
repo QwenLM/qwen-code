@@ -586,7 +586,11 @@
     [data-web-shell-root]:where([data-web-shell-shadcn]),
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
-  :is([data-web-shell-composer-submit], [data-web-shell-composer-stop]) {
+  :is(
+    [data-web-shell-composer-submit],
+    [data-web-shell-composer-continue],
+    [data-web-shell-composer-stop]
+  ) {
   min-width: 44px;
   min-height: 44px;
   width: 44px;

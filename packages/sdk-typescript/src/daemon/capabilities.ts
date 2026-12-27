@@ -387,6 +387,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // than probing it optimistically; runtime `gh` availability is reported
   // per-request through `github_cli_unavailable` / `github_pr_files_failed`.
   workspace_github_pr_files: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/discussion-summary`
+  // fetches a bounded on-demand summary of one PR's verification report,
+  // unresolved inline review threads, and recent comments through the host
+  // `gh` channel (read-only, short TTL cached, zero background polling).
+  workspace_github_pr_discussion_summary: { since: 'v1' },
   // `GET /workspaces/:workspace/github/prs/resolve?ref=<number|url>` resolves
   // one pull request reference (open, merged, or closed) via `gh pr view` in
   // the workspace or session worktree repository (read-only), enabling Web
@@ -788,6 +793,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /session/:id/move` moves an idle session's storage into another
   // registered workspace, which then lists, loads and runs it.
   session_move_v1: { since: 'v1' },
+  // `POST /session/:id/move` also moves idle worktree-bound sessions across
+  // workspaces (migrating branch/commits/uncommitted changes when source and
+  // target belong to the same repository, or detaching to target root across
+  // different repositories).
+  session_move_worktree_v1: { since: 'v1' },
   // Workspace-qualified ACP transport (issue #6378 Phase 4):
   // `/workspaces/:workspace/acp` mounts a per-runtime ACP dispatcher (HTTP +
   // WebSocket) for each registered workspace, with per-runtime device-flow and

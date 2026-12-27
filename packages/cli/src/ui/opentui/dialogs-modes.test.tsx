@@ -1796,6 +1796,52 @@ describe('OpenTuiEffortDialog', () => {
     press('return');
     expect(harness.setReasoningEffort).toHaveBeenCalledWith('high');
   });
+
+  it('reports thinking remains off when policy disables reasoning', () => {
+    const route = 'openai/deepseek-v4-pro#policy';
+    const notify = vi.fn();
+    const setValue = vi.fn();
+    const setReasoningEffort = vi.fn();
+    const config = {
+      getModel: () => 'deepseek-v4-pro',
+      getAuthType: () => 'openai',
+      getModelPreferenceKey: () => route,
+      getReasoningEffort: () => undefined,
+      setReasoningEffort,
+      getResolvedModelConfig: () => ({
+        capabilities: { reasoning: { ...capability } },
+      }),
+    } as unknown as Config;
+    const settings = {
+      isTrusted: true,
+      user: { settings: {} },
+      workspace: { settings: {} },
+      merged: {},
+      system: {
+        settings: {
+          model: {
+            preferences: { [route]: { reasoning: { enabled: false } } },
+          },
+        },
+      },
+      setValue,
+    } as unknown as LoadedSettings;
+    render(
+      <OpenTuiEffortDialog
+        config={config}
+        settings={settings}
+        onClose={vi.fn()}
+        notify={notify}
+      />,
+    );
+
+    press('return');
+
+    expect(setReasoningEffort).toHaveBeenCalledWith('high');
+    expect(setValue).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0]?.[0]).toContain('Thinking is still off');
+  });
 });
 
 describe('OpenTuiSettingsDialog region budget', () => {
