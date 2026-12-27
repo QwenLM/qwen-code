@@ -14,20 +14,27 @@ import {
   type RecoveryModels,
 } from './TurnModelSwitch';
 
-export function SessionRecoveryBanner({
-  blocked = false,
-  recoveryModels,
-  recoveryLock,
-}: {
+interface SessionRecoveryProps {
   blocked?: boolean;
   recoveryModels?: RecoveryModels;
   recoveryLock?: { current: boolean };
-}) {
+}
+
+export function SessionRecoveryBanner(props: SessionRecoveryProps) {
+  const { t } = useI18n();
+  return useSessionRecovery({ ...props, t })?.banner ?? null;
+}
+
+export function useSessionRecovery({
+  blocked = false,
+  recoveryModels,
+  recoveryLock,
+  t,
+}: SessionRecoveryProps & { t: ReturnType<typeof useI18n>['t'] }) {
   const connection = useConnection();
   const actions = useActions();
   const ownerGuard = useDaemonSessionOwnerGuard();
   const streamingState = useStreamingState();
-  const { t } = useI18n();
   const pendingRef = useRef<ReturnType<typeof ownerGuard.capture> | null>(null);
   const [pending, setPending] = useState(false);
   const [failedOwner, setFailedOwner] = useState<ReturnType<
@@ -121,7 +128,20 @@ export function SessionRecoveryBanner({
     }
   };
 
-  return (
+  const continueAction = recovery?.canContinue
+    ? {
+        label: t(
+          pending
+            ? 'session.recovery.continuing'
+            : confirmCancellation
+              ? 'session.recovery.confirmContinue'
+              : 'session.recovery.continue',
+        ),
+        pending,
+        onClick: () => void continueSession(),
+      }
+    : undefined;
+  const banner = (
     <div
       className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-sm text-foreground"
       role="status"
@@ -141,7 +161,7 @@ export function SessionRecoveryBanner({
           </p>
         )}
       </div>
-      {recovery?.canContinue && (
+      {continueAction && (
         <div
           className="inline-flex shrink-0 items-stretch"
           data-testid="session-recovery-actions"
@@ -156,15 +176,9 @@ export function SessionRecoveryBanner({
                 ? 'rounded-e-none focus-visible:z-10 pointer-coarse:min-h-[44px]'
                 : 'pointer-coarse:min-h-[44px]'
             }
-            onClick={() => void continueSession()}
+            onClick={continueAction.onClick}
           >
-            {t(
-              pending
-                ? 'session.recovery.continuing'
-                : recovery.cancellationConfirmationId
-                  ? 'session.recovery.confirmContinue'
-                  : 'session.recovery.continue',
-            )}
+            {continueAction.label}
           </Button>
           {showModelSwitch && recoveryModels && lock && (
             <TurnModelSwitch
@@ -183,4 +197,5 @@ export function SessionRecoveryBanner({
       )}
     </div>
   );
+  return { banner, continueAction };
 }
