@@ -362,8 +362,12 @@ class RuntimeExternalWorkspaceDrainTest {
             service.retryInitialWorkspaceRuntime("tenant", "harness").toCompletableFuture().join();
             assertEquals(List.of("runtime", "other-runtime"), fixture.acquiredSessionIds);
 
-            for (var session : List.of(first, cached, shared, fixture.sessions.findById(fixture.scope, "runtime"),
-                    fixture.sessions.findById(fixture.scope, "other-runtime"))) {
+            var runtime = fixture.sessions.findById(fixture.scope, "runtime");
+            var other = fixture.sessions.findById(fixture.scope, "other-runtime");
+            assertTrue(first.sameIdentity(runtime));
+            assertTrue(cached.sameIdentity(runtime));
+            assertTrue(shared.sameIdentity(other));
+            for (var session : List.of(first, cached, shared, runtime, other)) {
                 assertEquals(original.getBindingId(), session.getBindingId());
                 assertEquals(original.getGeneration(), session.getRuntimeGeneration());
             }
