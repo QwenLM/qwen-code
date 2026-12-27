@@ -67,7 +67,7 @@ afterEach(async () => {
 });
 
 describe('QwenAcpServer workspace refresh control methods', () => {
-  it('wires skills, extensions, hooks, and model-providers refresh methods and checks workspaceChange params', async () => {
+  it('wires workspace refresh methods and rejects malformed workspace changes', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-acp-refresh-'));
     const approvalsPath = path.join(dir, 'hookApprovals.json');
     const prevApprovalsPath = process.env['QWEN_CODE_HOOK_APPROVALS_PATH'];
@@ -192,8 +192,6 @@ describe('QwenAcpServer workspace refresh control methods', () => {
         },
       );
 
-      // workspaceReload is still unimplemented; workspaceChange is wired and
-      // validates params, while permission rules remain unimplemented here.
       await expect(
         server.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {}),
       ).rejects.toMatchObject({ code: -32601 });
