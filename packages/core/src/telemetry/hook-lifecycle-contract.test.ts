@@ -36,6 +36,15 @@ const end: HookLifecycleEvent = {
 };
 
 describe('hook lifecycle contract', () => {
+  it.each(['success', 'blocked', 'error', 'timeout', 'cancelled'] as const)(
+    'parses the %s outcome',
+    (outcome) => {
+      expect(parseHookLifecycle({ ...end, outcome })).toEqual({
+        ...end,
+        outcome,
+      });
+    },
+  );
   it('projects only safe fields and rejects invalid identities and terminal values', () => {
     expect(
       parseHookLifecycle({

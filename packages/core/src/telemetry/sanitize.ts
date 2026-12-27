@@ -5,21 +5,10 @@
  */
 
 import { isHookErrorType, type HookErrorType } from '../hooks/hook-errors.js';
-import type { HookLifecycleOutcome } from './hook-lifecycle-contract.js';
-
-const hookCallOutcomes: ReadonlySet<string> = new Set<HookLifecycleOutcome>([
-  'success',
-  'blocked',
-  'error',
-  'timeout',
-  'cancelled',
-]);
-
-export function isHookCallOutcome(
-  value: unknown,
-): value is HookLifecycleOutcome {
-  return typeof value === 'string' && hookCallOutcomes.has(value);
-}
+import {
+  isHookLifecycleOutcome,
+  type HookLifecycleOutcome,
+} from './hook-lifecycle-contract.js';
 
 export function resolveHookCallAttribution(input: {
   outcome?: unknown;
@@ -27,7 +16,7 @@ export function resolveHookCallAttribution(input: {
   success: boolean;
 }): { outcome?: HookLifecycleOutcome; error_type?: HookErrorType } {
   const { outcome: rawOutcome, errorType: rawErrorType } = input;
-  const outcome = isHookCallOutcome(rawOutcome) ? rawOutcome : undefined;
+  const outcome = isHookLifecycleOutcome(rawOutcome) ? rawOutcome : undefined;
   let errorType: HookErrorType | undefined;
   if (rawErrorType !== undefined) {
     errorType = isHookErrorType(rawErrorType) ? rawErrorType : 'unknown';

@@ -70,6 +70,15 @@ describe('sanitizeHookName', () => {
 });
 
 describe('resolveHookCallAttribution', () => {
+  it.each(['success', 'blocked', 'error', 'timeout', 'cancelled'] as const)(
+    'accepts the %s outcome',
+    (outcome) => {
+      expect(
+        resolveHookCallAttribution({ success: true, outcome }),
+      ).toMatchObject({ outcome });
+    },
+  );
+
   it.each([
     'url_validation',
     'resolved_host_blocked',

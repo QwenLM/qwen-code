@@ -4,12 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type HookLifecycleOutcome =
-  | 'success'
-  | 'blocked'
-  | 'error'
-  | 'timeout'
-  | 'cancelled';
+export const HOOK_LIFECYCLE_OUTCOMES = [
+  'success',
+  'blocked',
+  'error',
+  'timeout',
+  'cancelled',
+] as const;
+export type HookLifecycleOutcome = (typeof HOOK_LIFECYCLE_OUTCOMES)[number];
+
+export function isHookLifecycleOutcome(
+  value: unknown,
+): value is HookLifecycleOutcome {
+  return (
+    typeof value === 'string' &&
+    (HOOK_LIFECYCLE_OUTCOMES as readonly string[]).includes(value)
+  );
+}
+
 export type HookLifecycleSource =
   | 'system'
   | 'user'
@@ -166,14 +178,7 @@ export function parseHookLifecycle(
     !finite(value['durationMs'])
   )
     return undefined;
-  if (
-    outcome !== 'success' &&
-    outcome !== 'blocked' &&
-    outcome !== 'error' &&
-    outcome !== 'timeout' &&
-    outcome !== 'cancelled'
-  )
-    return undefined;
+  if (!isHookLifecycleOutcome(outcome)) return undefined;
   const exitCode = value['exitCode'];
   if (
     exitCode !== undefined &&
