@@ -211,6 +211,13 @@ class ManagedGitHubPrServiceTest {
                 Map.of("workspaceId", WORKSPACE, "cacheMode", "prefer", "state", "open", "limit", 30))) {
             assertThat(service.listWorkspacePrs(TENANT, ACTOR, new java.util.HashMap<>(query))).isSameAs(ok);
         }
+        var nullable = new java.util.HashMap<String, Object>(Map.of("workspaceId", WORKSPACE, "cacheMode", "prefer"));
+        nullable.put("state", null);
+        nullable.put("limit", null);
+        nullable.put("cwdRelative", null);
+        nullable.put("author", null);
+        nullable.put("search", null);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR, nullable)).isSameAs(ok);
         properties.getRuntimeBroker().setLocalGithubAuthEnabled(true);
         when(executor.execute(eq(TENANT), eq(ACTOR), eq(null), eq(WORKSPACE), eq("."), any())).thenReturn(ok);
         assertThat(service.listWorkspacePrs(TENANT, ACTOR, Map.of("workspaceId", WORKSPACE))).isSameAs(ok);

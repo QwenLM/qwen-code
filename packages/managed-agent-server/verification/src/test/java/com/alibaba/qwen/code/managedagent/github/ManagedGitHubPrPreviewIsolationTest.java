@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExe
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.PreviewScope;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -27,8 +28,9 @@ import static org.mockito.Mockito.when;
 class ManagedGitHubPrPreviewIsolationTest {
     private static final String SHA = "a".repeat(40);
     private final WorkspaceGitHubExecutor executor = mock(WorkspaceGitHubExecutor.class);
+    private final WorkspaceGitHubCredentialStore credentials = mock(WorkspaceGitHubCredentialStore.class);
     private final ManagedGitHubPrPreview service = new ManagedGitHubPrPreview(
-            true, executor, mock(WorkspaceGitHubCredentialStore.class), () -> 0L);
+            true, executor, credentials, () -> 0L);
     private final AtomicInteger calls = new AtomicInteger();
     private volatile boolean failDetail;
 
@@ -42,9 +44,29 @@ class ManagedGitHubPrPreviewIsolationTest {
                 "previewId", previewId, "headSha", SHA, "number", 3);
     }
 
+    @BeforeEach
+    void bindCredentials() {
+        when(credentials.workspaceToken(any(), any())).thenAnswer(inv -> {
+            assertThat((Object) inv.getArgument(0)).isEqualTo("tenant");
+            assertThat((Object) inv.getArgument(1)).isEqualTo("ws");
+            return null;
+        });
+    }
+
+    private void checkScopeAndSupplier(org.mockito.invocation.InvocationOnMock call) {
+        boolean isDetail = "previewChecks".equals(((Map<?, ?>) call.getArgument(4)).get("operation"));
+        if (isDetail) {
+            assertThat((PreviewScope) call.getArgument(3)).isEqualTo(new PreviewScope("revision", "git", "generation"));
+        } else {
+            assertThat((Object) call.getArgument(3)).isNull();
+        }
+        ((java.util.function.Supplier<?>) call.getArgument(5)).get();
+    }
+
     private void stub() {
         when(executor.supportsPreview()).thenReturn(true);
         when(executor.preview(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            checkScopeAndSupplier(call);
             int n = calls.incrementAndGet();
             @SuppressWarnings("unchecked")
             Map<String, Object> sent = call.getArgument(4);
@@ -101,6 +123,7 @@ class ManagedGitHubPrPreviewIsolationTest {
         var release = new CountDownLatch(1);
         var detailCalled = new AtomicInteger();
         when(executor.preview(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            checkScopeAndSupplier(call);
             int n = calls.incrementAndGet();
             if (n == 1) {
                 entered.countDown();

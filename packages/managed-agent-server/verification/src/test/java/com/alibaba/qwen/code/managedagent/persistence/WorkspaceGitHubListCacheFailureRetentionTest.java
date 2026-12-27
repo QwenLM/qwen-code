@@ -75,7 +75,7 @@ class WorkspaceGitHubListCacheFailureRetentionTest {
             try {
                 probe.acquire();
                 held.countDown();
-                release.await(5, TimeUnit.SECONDS);
+                release.await(6, TimeUnit.SECONDS);
                 probe.release();
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -83,10 +83,13 @@ class WorkspaceGitHubListCacheFailureRetentionTest {
         });
         assertThat(held.await(5, TimeUnit.SECONDS)).isTrue();
         try {
-            long shortDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            assertThatThrownBy(() -> read(OPEN, () -> GIT, () -> github(), shortDeadline))
+            long timedDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(9);
+            long started = System.nanoTime();
+            assertThatThrownBy(() -> read(OPEN, () -> GIT, () -> github(), timedDeadline))
                     .isInstanceOfSatisfying(ManagedAgentException.class,
                             e -> assertThat(e.getCode()).isEqualTo("workspace_files_busy"));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertThat(elapsedMs).isBetween(1_500L, 4_500L);
             assertThat(queue.availablePermits()).isEqualTo(9);
             assertThat(probe.availablePermits()).isZero();
         } finally {
@@ -97,6 +100,19 @@ class WorkspaceGitHubListCacheFailureRetentionTest {
         assertThat(read(OPEN, () -> GIT, () -> github()))
                 .containsEntry("entryId", seedId).containsEntry("cacheState", "fresh");
         assertThat(calls.get()).isEqualTo(seededCalls);
+    }
+
+    @Test
+    void productionQwenVersionEnvelopeIsServedFromCache() {
+        Map<String, Object> cached = cache.read(OWNER, OPEN, "revision", "generation", () -> GIT, () -> {},
+                () -> Map.of("qwenVersion", "0.32.0", "github", github()),
+                WorkspaceGitHubListCacheFailureRetentionTest::liveMap,
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS));
+        assertThat(cached).containsEntry("kind", "ok");
+        String entryId = (String) cached.get("entryId");
+        assertThat(entryId).isNotBlank();
+        assertThat(read(OPEN, () -> GIT, () -> github()))
+                .containsEntry("entryId", entryId).containsEntry("cacheState", "fresh");
     }
 
     @Test

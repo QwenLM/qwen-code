@@ -1254,7 +1254,7 @@ export function GitHubPrsContentInner({
           onQuickFilterChange={handleQuickFilterChange}
           sortOrder={sortOrder}
           onSortOrderChange={setSortOrder}
-          counts={counts}
+          counts={list ? counts : undefined}
           truncated={Boolean(list?.truncated)}
           loadedCount={rawPullRequests.length}
           limit={list?.limit ?? limit}

@@ -273,6 +273,22 @@ it.each(['expiry', 'revocation'])(
   },
 );
 
+it('renders filter chips without counts while initial cached list is loading', async () => {
+  list.mockReturnValue(new Promise(() => {}));
+  await render('.', true);
+  for (const id of [
+    'github-prs-filter-all',
+    'github-prs-filter-attention',
+    'github-prs-filter-ready_to_merge',
+    'github-prs-filter-draft',
+  ]) {
+    const chip = button(id);
+    expect(chip).not.toBeNull();
+    expect(chip!.disabled).toBe(false);
+    expect(chip!.textContent ?? '').not.toMatch(/\d/);
+  }
+});
+
 it('prefers only default queries and never loops on a stale replacement', async () => {
   list
     .mockResolvedValueOnce(stale)

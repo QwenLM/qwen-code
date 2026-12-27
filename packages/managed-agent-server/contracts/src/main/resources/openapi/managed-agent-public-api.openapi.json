@@ -5958,6 +5958,16 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "502": {
+            "description": "Negotiated list worker failed or returned invalid data (`workspace_github_unavailable` is returned with status 502 on the negotiated cache path).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "503": {
             "$ref": "#/components/responses/Unavailable"
           }

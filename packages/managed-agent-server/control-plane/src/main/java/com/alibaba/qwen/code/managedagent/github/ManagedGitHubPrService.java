@@ -363,19 +363,27 @@ public class ManagedGitHubPrService {
         Object mode = input.get("cacheMode");
         boolean automatic = "revalidate".equals(mode);
         boolean manual = Boolean.TRUE.equals(input.get("refresh"));
+        Object limitInput = input.get("limit");
+        Object cwdInput = input.get("cwdRelative");
+        Object stateInput = input.get("state");
+        Object authorInput = input.get("author");
+        Object searchInput = input.get("search");
+        Integer limit = limitInput == null ? 30 : limitInput instanceof Integer n ? n : -1;
+        String cwd = cwdInput == null ? "." : cwdInput instanceof String s ? s : null;
+        String state = stateInput == null ? "open" : stateInput instanceof String s ? s : null;
+        String author = authorInput instanceof String s ? s : null;
+        String search = searchInput instanceof String s ? s : null;
+        boolean authorInvalid = authorInput != null && (author == null || !author.matches("@me|[A-Za-z0-9][A-Za-z0-9-]{0,38}"));
+        boolean searchInvalid = searchInput != null && (search == null || search.length() > 256 || search.isBlank()
+                || search.stripLeading().startsWith("-") || search.chars().anyMatch(c -> c <= 31 || c == 127));
         if (!listCache || executor == null || !(input.get("workspaceId") instanceof String workspace)
                 || (!automatic && !"prefer".equals(mode)) || (automatic && manual)
                 || !(input.getOrDefault("refresh", false) instanceof Boolean)
                 || automatic && !input.containsKey("ifEntryId")
                 || input.containsKey("ifEntryId") && (!(automatic || manual)
                 || !(input.get("ifEntryId") instanceof String id) || id.isBlank() || id.length() > 128)
-                || !(input.getOrDefault("limit", 30) instanceof Integer limit) || limit < 1 || limit > 100
-                || !(input.getOrDefault("cwdRelative", ".") instanceof String cwd) || cwd.isBlank()
-                || !(input.getOrDefault("state", "open") instanceof String state) || !state.matches("open|closed|merged|all")
-                || input.containsKey("author") && (!(input.get("author") instanceof String login)
-                || !login.matches("@me|[A-Za-z0-9][A-Za-z0-9-]{0,38}"))
-                || input.containsKey("search") && (!(input.get("search") instanceof String query) || query.length() > 256
-                || query.isBlank() || query.stripLeading().startsWith("-") || query.chars().anyMatch(c -> c <= 31 || c == 127))
+                || limit < 1 || limit > 100 || cwd == null || cwd.isBlank() || state == null
+                || !state.matches("open|closed|merged|all") || authorInvalid || searchInvalid
                 || !Set.of("workspaceId", "cwdRelative", "state", "author", "search", "limit", "cacheMode",
                         "refresh", "ifEntryId").containsAll(input.keySet())) {
             throw invalidList();
@@ -387,8 +395,6 @@ public class ManagedGitHubPrService {
             executor.revokeLists(tenant, actor, workspace);
             throw denied;
         }
-        String author = (String) input.get("author");
-        String search = (String) input.get("search");
         boolean defaults = "open".equals(state) && limit == 30 && author == null && search == null;
         return executor.list(tenant, actor, selection, new ListOptions(automatic, manual, (String) input.get("ifEntryId")),
                 defaults, limit, () -> credentialStore.workspaceToken(tenant, workspace),
