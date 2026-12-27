@@ -32,7 +32,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 // Point the real manager command at a slow real child: a fake `systemctl`
-// first on PATH records each invocation and sleeps. Signals can only land
+// records each invocation and sleeps. Signals can only land
 // mid-command because defaultRunCommand uses async execFile; a spawnSync
 // regression would block the event loop until the install already finished.
 async function setupSlowManager(): Promise<{
@@ -43,12 +43,12 @@ async function setupSlowManager(): Promise<{
   const home = path.join(base, 'home');
   const bin = path.join(base, 'bin');
   const repo = path.join(base, 'repo');
-  const marker = path.join(base, 'systemctl-calls.log');
+  const systemctl = path.join(bin, 'systemctl');
   await fs.mkdir(bin, { recursive: true });
   await fs.mkdir(repo, { recursive: true });
   await fs.writeFile(
-    path.join(bin, 'systemctl'),
-    `#!/bin/sh\nprintf '%s\\n' "$*" >> '${marker}'\nsleep 0.7\nexit 0\n`,
+    systemctl,
+    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$0.log"\nexec /bin/sleep 0.7\n',
     { mode: 0o755 },
   );
   const configPath = path.join(base, 'worker.json');
@@ -68,8 +68,10 @@ async function setupSlowManager(): Promise<{
   vi.stubEnv('XDG_CONFIG_HOME', path.join(base, 'xdg'));
   vi.stubEnv('QWEN_PERSONAL_WORKER_CONFIG', '');
   vi.stubEnv('QWEN_CODE_CLI', '');
-  vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env['PATH'] ?? ''}`);
-  return { configPath, marker };
+  vi.stubEnv('PATH', bin);
+  // Never fall through to the host's systemctl, even on a noexec mount.
+  expect(process.env['PATH']?.split(path.delimiter)).toEqual([bin]);
+  return { configPath, marker: `${systemctl}.log` };
 }
 
 // Linux-only: the fake manager binary is `systemctl`; on macOS the real

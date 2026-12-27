@@ -644,10 +644,11 @@ describe('worker service subcommands and connect --install-service', () => {
     async () => {
       const base = await makeTempDir('qwen-worker-disconnect-alias-');
       const realDir = path.join(base, 'real', 'sub');
+      const alias = path.join(base, 'alias with spaces');
       const repo = path.join(base, 'repo');
       await fs.mkdir(repo);
       await fs.mkdir(realDir, { recursive: true });
-      await fs.symlink(realDir, path.join(base, 'alias'));
+      await fs.symlink(realDir, alias);
       const configPath = await seedConfig(realDir, [repo]);
       const actual = await importActualService();
       const env = {
@@ -658,9 +659,12 @@ describe('worker service subcommands and connect --install-service', () => {
       const { servicePath } = actual.getPersonalWorkerServiceTarget(env);
       await fs.mkdir(path.dirname(servicePath), { recursive: true });
       // The definition names the config through the plain symlink spelling…
+      const configArg = actual.escapeSystemdArg(
+        path.join(alias, 'personal-worker.json'),
+      );
       await fs.writeFile(
         servicePath,
-        `[Service]\nExecStart=/usr/bin/node /opt/qwen/cli.js worker start --config ${path.join(base, 'alias', 'personal-worker.json')}\n`,
+        `[Service]\nExecStart=/usr/bin/node /opt/qwen/cli.js worker start --config ${configArg}\n`,
       );
       serviceMocks.getInstalledWorkerConfigPath.mockImplementation(() =>
         actual.getServiceConfigForDisconnect(env),
@@ -671,7 +675,7 @@ describe('worker service subcommands and connect --install-service', () => {
         runWorkerCli([
           'disconnect',
           '--config',
-          `${base}/alias/../sub/personal-worker.json`,
+          `${alias}/../sub/personal-worker.json`,
         ]),
       ).rejects.toThrow(/would keep restarting without it/);
       expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
