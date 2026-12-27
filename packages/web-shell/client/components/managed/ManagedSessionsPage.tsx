@@ -1165,6 +1165,13 @@ function ManagedSessionsContent({
   const selection = useRef(sessionId);
   selection.current = sessionId;
   const currentSummary = summary?.sessionId === sessionId ? summary : undefined;
+  const composerVisible = Boolean(
+    (!hostSessionOnly || !!sessionId) &&
+      (hostSessionOnly ||
+        !summary?.workspace ||
+        summary.capabilities.workspaceTurns) &&
+      (!provider.workspaceBinding || (sessionId && summary)),
+  );
   const assetSource = managedAssetSource(
     assetProvider,
     provider,
@@ -1190,14 +1197,18 @@ function ManagedSessionsContent({
               ? userMessages.supported
               : recoveryCanSend && currentSummary.capabilities.canSend))),
     );
-  const ownerWritable = ownerWritableFor(pendingHere);
-  const canRetryPending = ownerWritable && !pendingAsset(pendingHere);
   const restoreSnapshotsFor = (prompt: PendingPrompt | undefined) =>
     ownerWritableFor(prompt) &&
     !composerShellMode &&
     prompt?.workspaceId === currentSummary?.workspace?.workspaceId;
-  const restoreSnapshotsRef = useRef(false);
-  restoreSnapshotsRef.current = restoreSnapshotsFor(pendingHere);
+  const allowSnapshots = restoreSnapshotsFor(pendingHere);
+  const canRestorePending =
+    composerVisible && !restoreBusy && !pendingRestoreFailed && !busy;
+  const canRetryPending =
+    !pendingAsset(pendingHere) &&
+    (pendingHere?.snapshots?.length
+      ? canRestorePending && allowSnapshots
+      : ownerWritableFor(pendingHere));
   const catalogRef = useRef(assetSource);
   catalogRef.current = assetSource;
   const navigationSummaries = useMemo(
@@ -3353,13 +3364,6 @@ function ManagedSessionsContent({
     compression.blocked ||
     approvalChange.blocked ||
     sendsBlocked;
-  const composerVisible = Boolean(
-    (!hostSessionOnly || !!sessionId) &&
-      (hostSessionOnly ||
-        !summary?.workspace ||
-        summary.capabilities.workspaceTurns) &&
-      (!provider.workspaceBinding || (sessionId && summary)),
-  );
   const tableComposer =
     sessionId && currentSummary
       ? {
@@ -3380,15 +3384,12 @@ function ManagedSessionsContent({
       : undefined;
   const restorePendingDraft = useRestorePendingDraft(
     pendingHere,
-    !pendingElsewhereIntent.current &&
+    canRestorePending &&
       !snapshotsLoading &&
-      !restoreBusy &&
-      !busy &&
-      !pendingRestoreFailed &&
-      composerVisible,
+      (!pendingElsewhereIntent.current || !!pendingHere?.snapshots?.length),
     composerRef,
     setText,
-    restoreSnapshotsRef,
+    allowSnapshots,
   );
   const runUserShellCommandRef = useRef(runUserShellCommand);
   runUserShellCommandRef.current = runUserShellCommand;
@@ -3400,17 +3401,20 @@ function ManagedSessionsContent({
       onRerunCommand: (command: string) => {
         void runUserShellCommandRef.current(command);
       },
-      onEditCommand: (command: string) => {
-        const editor = composerRef.current;
-        if (!editor) return;
-        editor.editShellCommand(command);
-        editor.focus();
-      },
+      onEditCommand:
+        restoreBusy || pendingHere
+          ? undefined
+          : (command: string) => {
+              const editor = composerRef.current;
+              if (!editor) return;
+              editor.editShellCommand(command);
+              editor.focus();
+            },
       ...(terminalAvailable
         ? { onOpenTerminal: () => toggleTerminalRef.current() }
         : {}),
     };
-  }, [composerVisible, terminalAvailable]);
+  }, [composerVisible, terminalAvailable, restoreBusy, pendingHere]);
   if (hostSessionOnly && !sessionId) {
     return (
       <section
@@ -4350,6 +4354,7 @@ function ManagedSessionsContent({
                   cancelArmed,
                   disableLegacyHistoryFallback: true,
                   shellModeEnabled:
+                    !pendingHere?.snapshots?.length &&
                     currentSummary?.capabilities.userShell === true &&
                     provider.runUserShell !== undefined,
                   oneShotShellMode: true,

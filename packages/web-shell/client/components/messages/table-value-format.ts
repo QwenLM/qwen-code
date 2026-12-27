@@ -113,15 +113,20 @@ const BINARY_BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB'] as const;
 function parseSignedMagnitude(
   sign: string | undefined,
   body: string,
+  exact: boolean,
 ): number | null {
-  const magnitude = Number(body.replace(/[,\s]/g, ''));
-  if (!Number.isFinite(magnitude)) return null;
+  const digits = body.replace(/[,\s]/g, '');
+  const magnitude = exact ? chartNumber(digits) : Number(digits);
+  if (magnitude === null || !Number.isFinite(magnitude)) return null;
   const isNegative = sign === '-' || sign === '\u2212';
   const signed = isNegative ? -magnitude : magnitude;
   return signed === 0 ? 0 : signed;
 }
 
-export function parseNumericValue(value: string): ParsedNumericValue | null {
+export function parseNumericValue(
+  value: string,
+  exact = false,
+): ParsedNumericValue | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
 
@@ -139,7 +144,7 @@ export function parseNumericValue(value: string): ParsedNumericValue | null {
     if (signBefore && signAfter) return null;
     const symbol = symbolLead ?? symbolTrail;
     const body = bodyLead ?? bodyTrail;
-    const parsed = parseSignedMagnitude(signBefore ?? signAfter, body!);
+    const parsed = parseSignedMagnitude(signBefore ?? signAfter, body!, exact);
     if (parsed === null) return null;
     return {
       value: parsed,
@@ -151,7 +156,7 @@ export function parseNumericValue(value: string): ParsedNumericValue | null {
   const percentMatch = PERCENT_RE.exec(trimmed);
   if (percentMatch) {
     const [, sign, body] = percentMatch;
-    const parsed = parseSignedMagnitude(sign, body!);
+    const parsed = parseSignedMagnitude(sign, body!, exact);
     if (parsed === null) return null;
     return { value: parsed / 100, dimension: 'percent' };
   }
@@ -159,7 +164,7 @@ export function parseNumericValue(value: string): ParsedNumericValue | null {
   const unitMatch = UNIT_VALUE_RE.exec(trimmed);
   if (!unitMatch) return null;
   const [, sign, body, unit] = unitMatch;
-  const parsed = parseSignedMagnitude(sign, body!);
+  const parsed = parseSignedMagnitude(sign, body!, exact);
   if (parsed === null) return null;
 
   if (!unit) {
@@ -444,13 +449,7 @@ export function selectionStatistics({
       nonEmptyCount += 1;
       let parsed: ParsedNumericValue | null;
       if (source === 'Markdown') {
-        parsed = parseNumericValue(value);
-        if (
-          parsed?.dimension === 'number' &&
-          selectedCount > 1 &&
-          chartNumber(value.replace(/[, ]/g, '').replace('−', '-')) === null
-        )
-          continue;
+        parsed = parseNumericValue(value, selectedCount > 1);
       } else {
         const number = chartNumber(value);
         parsed =

@@ -8,6 +8,7 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerTag } from '../customization';
 import type { ReplyQuote } from '../utils/reply-quote';
 import { SLASH_COMMAND_PATTERN } from '../utils/slash-command-action';
+import { tablePreviewOffset } from '../utils/table-preview';
 
 export function sameComposerTags(
   left: readonly WebShellComposerTag[],
@@ -46,8 +47,10 @@ export function sameInputAnnotations(
 export function hasTableSnapshot(
   tags: readonly WebShellComposerTag[],
   annotations: readonly DaemonInputAnnotation[],
+  text: string,
 ): boolean {
   return (
+    tablePreviewOffset(text) >= 0 ||
     tags.some((tag) => tag.kind === 'table-selection') ||
     annotations.some(({ reference }) => reference.kind === 'table-selection')
   );
@@ -70,6 +73,17 @@ export function withoutRestoredSnapshots(
   text: string,
   annotations: readonly DaemonInputAnnotation[],
 ): string {
+  // An edit can add blank lines inside the sample. Only recall the question
+  // after the closing omission counts and the tag block's blank line.
+  let preview = tablePreviewOffset(text);
+  while (preview >= 0) {
+    const close = text.indexOf('}}\n', preview);
+    const end = close < 0 ? -1 : text.indexOf('\n\n', close);
+    if (end < 0) return '';
+    const next = tablePreviewOffset(text.slice(close + 2, end));
+    if (next < 0) return text.slice(end).trim();
+    preview = close + 2 + next;
+  }
   let cursor = 0;
   let body = '';
   for (const annotation of annotations) {

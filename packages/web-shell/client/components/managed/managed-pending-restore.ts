@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type MutableRefObject,
+} from 'react';
 import type { PromptFile, PromptImage } from '../../adapters/promptTypes';
 import {
   clearComposerDraftIfMatches,
@@ -79,35 +84,43 @@ export function useRestorePendingDraft(
   canRestore: boolean,
   composerRef: MutableRefObject<EditorHandle | null>,
   setText: (text: string) => void,
-  restoreSnapshotsRef?: MutableRefObject<boolean>,
+  allowSnapshots = false,
 ) {
+  const snapshotsAllowedRef = useRef(allowSnapshots);
+  snapshotsAllowedRef.current = allowSnapshots;
   const restoredKeyRef = useRef<string | undefined>(undefined);
   const restorePendingDraft = useCallback(
     (
       current: PendingPrompt,
-      allowSnapshots = restoreSnapshotsRef?.current === true,
+      includeSnapshots = snapshotsAllowedRef.current,
     ) => {
       setText(restoreManagedPendingDraft(composerRef.current, current));
-      if (allowSnapshots) {
+      if (includeSnapshots) {
         restorePendingSnapshots(composerRef.current, current);
       }
     },
-    [composerRef, setText, restoreSnapshotsRef],
+    [composerRef, setText],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!pendingHere) {
       restoredKeyRef.current = undefined;
       return;
     }
-    if (
-      !canRestore ||
-      !composerRef.current ||
-      restoredKeyRef.current === pendingHere.idempotencyKey
-    ) {
-      return;
-    }
-    restoredKeyRef.current = pendingHere.idempotencyKey;
+    if (!canRestore || !composerRef.current) return;
+    // Queue support can arrive after the body. Replay chips before Retry paints.
+    const key = JSON.stringify([
+      pendingHere.idempotencyKey,
+      Boolean(pendingHere.snapshots?.length && allowSnapshots),
+    ]);
+    if (restoredKeyRef.current === key) return;
+    restoredKeyRef.current = key;
     restorePendingDraft(pendingHere);
-  }, [pendingHere, canRestore, composerRef, restorePendingDraft]);
+  }, [
+    pendingHere,
+    canRestore,
+    composerRef,
+    allowSnapshots,
+    restorePendingDraft,
+  ]);
   return restorePendingDraft;
 }

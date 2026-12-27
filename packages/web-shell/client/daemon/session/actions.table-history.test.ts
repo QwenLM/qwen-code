@@ -1,5 +1,7 @@
 import type { DaemonSessionClient } from '@qwen-code/sdk/daemon';
 import { expect, it, vi } from 'vitest';
+import { TABLE_PREVIEW_PREFIX } from '../../utils/table-preview';
+import { selectionTag } from '../../components/table-selection/selection';
 import {
   createActionsHarness,
   createMockSession,
@@ -39,6 +41,45 @@ it.each(['sendPrompt', 'submitPrompt', 'sendDetachedPrompt'] as const)(
     await pending;
   },
 );
+
+it.each(['text', 'submittedPrompt'])(
+  'suppresses unannotated table previews in %s after an edit',
+  async (field) => {
+    const session = createMockSession('session-a');
+    const { actions } = createActionsHarness({ session });
+    const edited =
+      TABLE_PREVIEW_PREFIX + '{"rows":[{"values":["Xsample"]}]}\n\nask';
+    const text = field === 'text' ? edited : 'ask';
+    await actions.submitPrompt(text, {
+      submittedPrompt: field === 'submittedPrompt' ? edited : 'ask',
+    });
+    expect(session.submitPrompt.mock.calls[0][0]).toMatchObject({
+      prompt: [{ type: 'text', text }],
+      suppressInputHistory: true,
+    });
+  },
+);
+
+it('recognizes an edited preview prefix from the remaining table data', async () => {
+  const session = createMockSession('session-a');
+  const { actions } = createActionsHarness({ session });
+  const tag = selectionTag(
+    {
+      source: 'CSV',
+      columns: [0],
+      rowCount: 1,
+      sourceRow: () => 2,
+      heading: () => 'heading',
+      value: () => 'sample',
+    },
+    'en',
+  );
+  const text = tag.serialized!.replace('Table', 'TabXle') + '\n\nask';
+  await actions.submitPrompt(text);
+  expect(session.submitPrompt.mock.calls[0][0]).toMatchObject({
+    suppressInputHistory: true,
+  });
+});
 
 it('keeps ordinary file references eligible for workspace history', async () => {
   const session = createMockSession('session-a');

@@ -145,26 +145,47 @@ it('links a moving range to a pinned plot but never drafts stale data', async ()
   expect(h.draft).not.toHaveBeenCalled();
 });
 
-it('locates the original record and active measure after closing the dialog', async () => {
-  const locate = vi.fn();
-  await h.render(
-    <TableSelectionAction selection={{ ...h.selection, locate }} />,
-  );
-  await h.open();
-  h.choose(h.dialog()!.querySelectorAll('select')[1]!, '4');
-  act(() =>
-    h
-      .dialog()!
-      .querySelector<HTMLButtonElement>('[data-web-shell-chart-point="2"]')!
-      .click(),
-  );
-  await act(async () =>
-    h
-      .dialog()!
-      .querySelector<HTMLButtonElement>('[data-web-shell-chart-locate]')!
-      .click(),
-  );
-  await vi.waitFor(() => expect(locate).toHaveBeenCalledExactlyOnceWith(2, 4));
-  expect(h.dialog()).toBeNull();
-  expect(h.draft).not.toHaveBeenCalled();
-});
+it.each([
+  { point: 0, row: 7, filtered: false },
+  { point: 2, row: 4, filtered: true },
+])(
+  'locates original row $row and the active measure with repeated labels',
+  async ({ point, row, filtered }) => {
+    const locate = vi.fn();
+    const indices = filtered ? [1, 2, 3] : [0, 1, 2, 3];
+    await h.render(
+      <TableSelectionAction
+        selection={{
+          ...h.selection,
+          rowCount: indices.length,
+          sourceRow: (i) => h.selection.sourceRow(indices[i]!),
+          value: (i, c) => h.selection.value(indices[i]!, c),
+          filtered,
+          sort: filtered ? 'Value ascending' : undefined,
+          locate,
+        }}
+      />,
+    );
+    await h.open();
+    h.choose(h.dialog()!.querySelectorAll('select')[1]!, '4');
+    act(() =>
+      h
+        .dialog()!
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-chart-point="${point}"]`,
+        )!
+        .click(),
+    );
+    await act(async () =>
+      h
+        .dialog()!
+        .querySelector<HTMLButtonElement>('[data-web-shell-chart-locate]')!
+        .click(),
+    );
+    await vi.waitFor(() =>
+      expect(locate).toHaveBeenCalledExactlyOnceWith(row, 4),
+    );
+    expect(h.dialog()).toBeNull();
+    expect(h.draft).not.toHaveBeenCalled();
+  },
+);

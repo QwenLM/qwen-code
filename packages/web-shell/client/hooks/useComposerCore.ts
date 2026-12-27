@@ -4122,7 +4122,8 @@ export function useComposerCore(
     const isShellMode = !forceSlash && shellModeRef.current;
     const command =
       shellModeRef.current || shellModeInput.isCommandPrefix(rawText);
-    if (command && hasTableSnapshot(tags, restored)) {
+    const hasSnapshot = hasTableSnapshot(tags, restored, rawText);
+    if (command && hasSnapshot) {
       emitImageIngestionNotice('warning', selectionMessages[language].blocked);
       return true;
     }
@@ -4160,11 +4161,10 @@ export function useComposerCore(
     ) {
       return true;
     }
-    const textWithInlineTags =
+    const text =
       tagsOverride === undefined
         ? replaceInlineTagPlacements(rawText, normalizedInlineTags)
         : rawText;
-    const text = textWithInlineTags;
     const handledSlashCommandNames = new Set([
       ...commandsRef.current.map((command) => command.name.toLowerCase()),
       ...(reservedSlashCommandNamesRef.current ?? []).map((name) =>
@@ -4205,7 +4205,7 @@ export function useComposerCore(
       draftReplyQuotes,
       quotesExpanded,
     } = submitted;
-    const localHistoryOnly = Boolean(asset) || hasTableSnapshot(tags, restored);
+    const localHistoryOnly = Boolean(asset) || hasSnapshot;
     const historyText = localHistoryOnly
       ? quoteState.encodeHistory(
           withoutRestoredSnapshots(text, restoredAnnotations),

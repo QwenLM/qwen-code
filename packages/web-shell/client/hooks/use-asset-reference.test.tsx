@@ -13,6 +13,10 @@ import {
 import { replyQuote } from '../test/replyQuoteHelper';
 import { parseReplyQuotesFromMessage } from '../utils/reply-quote';
 import { assetTag, type AssetSource } from './use-asset-reference';
+import {
+  loadComposerDraftData,
+  saveComposerDraft,
+} from './composer-draft-storage';
 import { useComposerCore, type UseComposerCoreReturn } from './useComposerCore';
 import { findRetryableManagedTurnError } from '../components/managed/managed-turn-retry';
 
@@ -369,6 +373,57 @@ it('keeps reply quotes but not assets or snapshots in mixed input history', asyn
   expect(retry.quotes).toEqual([quote]);
   expect(retry.body).toBe('ask');
 });
+
+it('drops malformed reference drafts without exposing their serialized tags', () => {
+  const key = 'snapshot-draft';
+  saveComposerDraft(key, 'ask', { tags: [snapshot('sample')], inlineTags: [] });
+  const stored = localStorage.getItem(key)!;
+  expect(loadComposerDraftData(key)?.text).toBe('ask');
+  localStorage.setItem(
+    key,
+    stored.replace('"inlineTags":[]', '"inlineTags":{}'),
+  );
+  expect(loadComposerDraftData(key)).toBeNull();
+  localStorage.setItem(key, 'plain text');
+  expect(loadComposerDraftData(key)?.text).toBe('plain text');
+});
+
+it.each(['edit', 'reload', 'save', 'mixed', 'prefix', 'blank line', 'file'])(
+  'keeps only the question in history after snapshot %s without a valid range',
+  (action) => {
+    render(source);
+    const tag = snapshot('sample');
+    const tags =
+      action === 'mixed' ? [snapshot('a'), snapshot('b'), tag] : [tag];
+    const block = tags.map((item) => item.serialized).join('\n');
+    const text = block + (action === 'file' ? '\n@notes.txt' : '') + '\n\nask';
+    const from = action === 'prefix' ? 3 : text.lastIndexOf('sample') + 1;
+    const insert = action === 'blank line' || action === 'mixed' ? '\n\n' : 'X';
+    const edited = text.slice(0, from) + insert + text.slice(from);
+    if (action === 'reload') {
+      act(() => core.handle.setText(edited));
+    } else {
+      act(() => {
+        core.handle.setText(text);
+        core.handle.restoreInputAnnotations?.(
+          createInputAnnotationsFromComposerTags(text, tags),
+        );
+      });
+      act(() => core.viewRef.current!.dispatch({ changes: { from, insert } }));
+    }
+    if (action === 'save') {
+      act(() => core.handle.saveCurrentDraftToHistory());
+    } else {
+      act(() => core.submitText());
+      expect(submit.mock.calls[0][0]).toBe(edited);
+      expect(submit.mock.calls[0][4]?.inputAnnotations ?? []).toHaveLength(
+        tags.length - 1,
+      );
+    }
+    act(() => core.retryLast());
+    expect(submit.mock.calls.at(-1)?.[0]).toBe('ask');
+  },
+);
 
 it.each(['submit', 'save', 'shell', 'slash'])(
   'recognizes restored snapshot ranges on %s',

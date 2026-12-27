@@ -248,9 +248,17 @@ describe('table draft references', () => {
     await render(markdown);
     expect(button()).toBeUndefined();
     const scroller = container.querySelector('[aria-description]')!;
+    const targetCell = scroller.querySelector<HTMLElement>(
+      'td[data-row-index="1"][data-column-index="1"]',
+    )!;
+    targetCell.scrollIntoView = vi.fn();
     key(scroller, 'Enter');
     key(scroller, 'ArrowDown', true);
     key(scroller, 'ArrowRight', true);
+    expect(targetCell.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
+      block: 'nearest',
+      inline: 'nearest',
+    });
     act(() => button()!.click());
     expect(snapshot()).toMatchObject({
       source: 'Markdown',

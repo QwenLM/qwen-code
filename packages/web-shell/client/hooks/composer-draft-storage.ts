@@ -61,6 +61,7 @@ export function loadComposerDraftData(
         };
         return moveInlineToTop ? hoistInlineDraftReferences(draft) : draft;
       }
+      return null;
     }
     return { text, inlineTags: [], tags: [] };
   } catch {

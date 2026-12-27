@@ -5,6 +5,7 @@
  */
 
 import type { Dispatch, SetStateAction } from 'react';
+import { tablePreviewOffset } from '../../utils/table-preview.js';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
   DaemonClient,
@@ -628,12 +629,15 @@ export function createDaemonSessionActions({
 
   function applyPromptOptions(
     promptRequest: Record<string, unknown>,
+    text: string,
     options?: SendPromptOptions,
   ): void {
     if (options?.retry) promptRequest['retry'] = true;
     // Workspace history stores plain text, so it cannot restore snapshot chips.
     if (
       options?.suppressInputHistory ||
+      tablePreviewOffset(text) >= 0 ||
+      tablePreviewOffset(options?.submittedPrompt ?? '') >= 0 ||
       options?.inputAnnotations?.some(
         (annotation) => annotation?.reference?.kind === 'table-selection',
       )
@@ -1771,7 +1775,7 @@ export function createDaemonSessionActions({
             ...(inputAnnotations ? { inputAnnotations } : {}),
           };
         }
-        applyPromptOptions(promptRequest, options);
+        applyPromptOptions(promptRequest, text, options);
         let accepted: PromptAdmission;
         const guardedBeforeDispatch = options?.beforeDispatch
           ? (clientId: string | undefined): void | Promise<void> => {
@@ -2279,7 +2283,7 @@ export function createDaemonSessionActions({
           ...(inputAnnotations ? { inputAnnotations } : {}),
         };
       }
-      applyPromptOptions(promptRequest, options);
+      applyPromptOptions(promptRequest, text, options);
       options?.onAdmissionStarted?.();
       let accepted: PromptAdmission;
       try {
@@ -2481,7 +2485,7 @@ export function createDaemonSessionActions({
             ...(inputAnnotations ? { inputAnnotations } : {}),
           };
         }
-        applyPromptOptions(promptRequest, options);
+        applyPromptOptions(promptRequest, text, options);
         options?.onAdmissionStarted?.();
         let accepted: PromptAdmission;
         try {

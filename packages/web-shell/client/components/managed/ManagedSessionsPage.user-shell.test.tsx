@@ -606,69 +606,92 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
   });
 
-  it('restores queued snapshots before retry when session details load last', async () => {
-    const tag = selectionTag(
-      {
-        source: 'data-result/v1',
-        result: { resultId: 'report', revision: 'v1', returnedRows: 2 },
-        rowCount: 2,
-        columns: [0],
-        heading: () => 'sales',
-        sourceRow: (i) => i + 1,
-        value: (i) => i,
-      },
-      'en',
-    );
-    const body = 'queued compare';
-    const text = buildComposerPrompt(body, [tag]);
-    const { getManagedClientId } = await import('./managed-session-storage');
-    const storage = await import('./managed-pending-storage');
-    const clientId = getManagedClientId(provider.storageKey);
-    await storage.saveManagedPending(
-      `qwen-managed-pending:${provider.storageKey}:${clientId}`,
-      {
-        idempotencyKey: 'queued-1',
-        sessionId: 's1',
-        queued: true,
-        text,
-        draftText: body,
-        snapshots: [
-          {
-            start: 0,
-            end: tag.serialized.length,
-            id: tag.id,
-            value: tag.value,
-          },
-        ],
-      },
-    );
-    const userMessages = {
-      query: vi.fn().mockResolvedValue({ messages: [], paused: false }),
-      command: vi.fn().mockResolvedValue({}),
-    };
-    provider = { ...provider, userMessages: userMessages as never };
-    const gate = Promise.withResolvers<ManagedAgentSessionSummary>();
-    mocks.client.getSession.mockReturnValue(gate.promise);
-    await render('s1');
-    expect(mocks.addTags).not.toHaveBeenCalled();
-    await act(async () => {
-      gate.resolve(
-        summary('s1', {
-          capabilities: { canSend: false, canCancel: false },
-        }),
+  it.each(['session', 'queue', 'shell'])(
+    'restores queued snapshots before retry when waiting on %s',
+    async (late) => {
+      const tag = selectionTag(
+        {
+          source: 'data-result/v1',
+          result: { resultId: 'report', revision: 'v1', returnedRows: 2 },
+          rowCount: 2,
+          columns: [0],
+          heading: () => 'sales',
+          sourceRow: (i) => i + 1,
+          value: (i) => i,
+        },
+        'en',
       );
-      await flush();
-    });
-    expect(container.querySelector('textarea')?.value).toBe(body);
-    expect(mocks.addTags).toHaveBeenCalledOnce();
-    expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
-    await act(async () => mocks.messageListProps!.onRetryClick!());
-    expect(userMessages.command).toHaveBeenCalledWith(
-      's1',
-      { action: 'submit', input: [{ type: 'input_text', text }] },
-      expect.objectContaining({ idempotencyKey: 'queued-1' }),
-    );
-  });
+      const body = 'queued compare';
+      const text = buildComposerPrompt(body, [tag]);
+      const { getManagedClientId } = await import('./managed-session-storage');
+      const storage = await import('./managed-pending-storage');
+      const clientId = getManagedClientId(provider.storageKey);
+      await storage.saveManagedPending(
+        `qwen-managed-pending:${provider.storageKey}:${clientId}`,
+        {
+          idempotencyKey: 'queued-1',
+          sessionId: 's1',
+          queued: true,
+          text,
+          draftText: body,
+          snapshots: [
+            {
+              start: 0,
+              end: tag.serialized.length,
+              id: tag.id,
+              value: tag.value,
+            },
+          ],
+        },
+      );
+      const queue = Promise.withResolvers<void>();
+      const userMessages = {
+        query: vi.fn(async () => {
+          if (late === 'queue') await queue.promise;
+          return { messages: [], paused: false };
+        }),
+        command: vi.fn().mockResolvedValue({}),
+      };
+      provider = { ...provider, userMessages: userMessages as never };
+      const gate = Promise.withResolvers<ManagedAgentSessionSummary>();
+      mocks.client.getSession.mockReturnValue(gate.promise);
+      await render('s1');
+      expect(mocks.addTags).not.toHaveBeenCalled();
+      await act(async () => {
+        if (late === 'shell') mocks.editorProps!.onShellModeChange?.(true);
+        gate.resolve(
+          summary('s1', {
+            capabilities: { canSend: false, canCancel: false },
+          }),
+        );
+        await flush();
+      });
+      expect(container.querySelector('textarea')?.value).toBe(body);
+      expect(
+        mocks.messageListProps?.userShellActions?.onEditCommand,
+      ).toBeUndefined();
+      if (late !== 'session') {
+        expect(mocks.addTags).not.toHaveBeenCalled();
+        expect(mocks.messageListProps?.showRetryHint).toBe(false);
+        await act(async () => mocks.messageListProps!.onRetryClick!());
+        expect(userMessages.command).not.toHaveBeenCalled();
+        await act(async () => {
+          queue.resolve();
+          mocks.editorProps!.onShellModeChange?.(false);
+          await flush();
+        });
+      }
+      expect(mocks.messageListProps?.showRetryHint).toBe(true);
+      expect(mocks.addTags).toHaveBeenCalledOnce();
+      expect(mocks.addTags).toHaveBeenCalledWith([tag], { placement: 'top' });
+      await act(async () => mocks.messageListProps!.onRetryClick!());
+      expect(userMessages.command).toHaveBeenCalledWith(
+        's1',
+        { action: 'submit', input: [{ type: 'input_text', text }] },
+        expect.objectContaining({ idempotencyKey: 'queued-1' }),
+      );
+    },
+  );
 
   it('refuses a table reference carried into shell mode without committing the draft', async () => {
     const runUserShell = vi.fn();

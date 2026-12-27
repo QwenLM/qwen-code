@@ -5320,7 +5320,8 @@ export const ChatEditor = memo(
                                 : undefined
                             }
                             onRemove={
-                              tag.removable !== false
+                              tag.removable !== false &&
+                              (!disabled || tag.kind !== 'table-selection')
                                 ? () => {
                                     core.removeTopTag(tag.id);
                                     core.viewRef.current?.focus();

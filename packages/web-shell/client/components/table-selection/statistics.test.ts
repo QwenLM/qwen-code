@@ -86,7 +86,21 @@ describe('selection statistics', () => {
       nonEmptyCount: 1,
       numericCount: 0,
     });
-    const large = '$1000000000000000100';
+    expect(markdown(['$9007199254740993', '$1'])).toMatchObject({
+      numericCount: 1,
+      sum: 1,
+    });
+    expect(
+      markdown(['9007199254740993%', '1.0000000000000001%']),
+    ).toMatchObject({
+      numericCount: 0,
+      canAggregate: false,
+    });
+    expect(markdown(['−1,000%', '50%'])).toMatchObject({
+      numericCount: 2,
+      sum: -9.5,
+    });
+    const large = '$9007199254740991';
     for (const cells of [
       [large, '$0.5', `-${large}`],
       ['$0.5', large, `-${large}`],
