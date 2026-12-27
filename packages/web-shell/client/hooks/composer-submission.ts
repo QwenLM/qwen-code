@@ -8,7 +8,7 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerTag } from '../customization';
 import type { ReplyQuote } from '../utils/reply-quote';
 import { SLASH_COMMAND_PATTERN } from '../utils/slash-command-action';
-import { hasTablePreview } from '../utils/table-preview';
+import { hasTablePreview, TABLE_PREVIEW_PREFIX } from '../utils/table-preview';
 
 export function sameComposerTags(
   left: readonly WebShellComposerTag[],
@@ -75,13 +75,32 @@ interface PreviewScanState {
   started: boolean;
 }
 
+interface PreviewLineState {
+  inPreview: boolean;
+  afterPreview: boolean;
+  scan: PreviewScanState | null;
+}
+
+function createPreviewScan(): PreviewScanState {
+  return { depth: 0, inString: false, escaped: false, started: false };
+}
+
+function isPreviewContinuation(tail: string): boolean {
+  return (
+    /^\]\s*[,}\]]/.test(tail) ||
+    /^\}\s*[,}\]]/.test(tail) ||
+    /^[,:]\s*"[\w$]+"\s*:/.test(tail) ||
+    /^,\s*[[{]/.test(tail)
+  );
+}
+
 // Find the end of the serialized preview object without treating braces inside
 // string values or a trailing question as structural closes.
 function advancePreviewScan(
   line: string,
   from: number,
   state: PreviewScanState,
-): { tail: string } | null {
+): { close: number; tail: string } | null {
   for (let i = from; i < line.length; i += 1) {
     const ch = line[i]!;
     if (!state.started) {
@@ -109,14 +128,100 @@ function advancePreviewScan(
       state.depth -= 1;
       if (state.depth > 0) continue;
       const tail = line.slice(i + 1).trim();
-      if (tail && /^[,:"\]}{]/.test(tail)) {
+      if (tail && isPreviewContinuation(tail)) {
         state.depth = 1;
         continue;
       }
-      return { tail };
+      return { close: i + 1, tail };
     }
   }
   return null;
+}
+
+function findPreviewStart(line: string, allowFallback: boolean): number {
+  const prefix = line.indexOf(TABLE_PREVIEW_PREFIX);
+  if (prefix >= 0) {
+    const start = line.indexOf('{', prefix + TABLE_PREVIEW_PREFIX.length);
+    return start >= 0 ? start : allowFallback ? line.indexOf('{') : -1;
+  }
+  const markers = [
+    line.indexOf('"rowBasis":"'),
+    line.indexOf('"columns":['),
+    line.indexOf('"rows":['),
+    line.indexOf('"omitted":{"rows":'),
+  ].filter((index) => index >= 0);
+  if (markers.length) {
+    const firstMarker = Math.min(...markers);
+    for (
+      let start = line.indexOf('{');
+      start >= 0 && start < firstMarker;
+      start = line.indexOf('{', start + 1)
+    ) {
+      const result = advancePreviewScan(line, start, createPreviewScan());
+      if (!result || result.close > firstMarker) return start;
+    }
+  }
+  return allowFallback ? line.indexOf('{') : -1;
+}
+
+function filterPreviewLine(
+  line: string,
+  state: PreviewLineState,
+  removed: ReadonlySet<string>,
+): string | null {
+  let rest = line;
+  let hadPreview = state.inPreview;
+  for (;;) {
+    if (state.inPreview) {
+      const result = state.scan
+        ? advancePreviewScan(rest, 0, state.scan)
+        : null;
+      if (!result) {
+        state.afterPreview = true;
+        return null;
+      }
+      state.inPreview = false;
+      state.scan = null;
+      state.afterPreview = true;
+      hadPreview = true;
+      rest = rest.slice(result.close);
+      continue;
+    }
+    if (
+      !removed.has(rest) &&
+      (hasTablePreview(rest) || findPreviewStart(rest, false) >= 0)
+    ) {
+      const start = findPreviewStart(rest, true);
+      if (start < 0) {
+        state.inPreview = true;
+        state.scan = null;
+        state.afterPreview = true;
+        return null;
+      }
+      const scan = createPreviewScan();
+      const result = advancePreviewScan(rest, start, scan);
+      if (!result) {
+        state.inPreview = true;
+        state.scan = scan;
+        state.afterPreview = true;
+        return null;
+      }
+      state.afterPreview = true;
+      hadPreview = true;
+      rest = rest.slice(result.close);
+      continue;
+    }
+    if (!hadPreview) {
+      if (state.afterPreview && /^@\S+$/.test(rest)) return null;
+      state.afterPreview = false;
+      return rest;
+    }
+    const tail = rest.trim();
+    if (!tail) return null;
+    if (state.afterPreview && /^@\S+$/.test(tail)) return null;
+    state.afterPreview = false;
+    return tail;
+  }
 }
 
 // Cancelled and queued prompts restore their references as ranges in the text.
@@ -146,52 +251,14 @@ export function withoutRestoredSnapshots(
   // Edits invalidate individual ranges and can insert newlines in a sample.
   // A literal copy of an intact reference in the question stays user text.
   const lines: string[] = [];
-  let inPreview = false;
-  let afterPreview = false;
-  let scan: PreviewScanState | null = null;
+  const state: PreviewLineState = {
+    inPreview: false,
+    afterPreview: false,
+    scan: null,
+  };
   for (const line of remaining.split('\n')) {
-    if (inPreview || (hasTablePreview(line) && !removed.has(line))) {
-      let result: { tail: string } | null = null;
-      if (!inPreview) {
-        const start = line.indexOf('{');
-        if (start < 0) {
-          inPreview = true;
-          afterPreview = true;
-          scan = null;
-          continue;
-        }
-        scan = { depth: 0, inString: false, escaped: false, started: false };
-        result = advancePreviewScan(line, start, scan);
-        if (result) {
-          scan = null;
-        } else {
-          inPreview = true;
-          afterPreview = true;
-          continue;
-        }
-      } else if (scan) {
-        result = advancePreviewScan(line, 0, scan);
-        if (result) {
-          scan = null;
-          inPreview = false;
-        } else {
-          afterPreview = true;
-          continue;
-        }
-      } else {
-        afterPreview = true;
-        continue;
-      }
-      afterPreview = true;
-      if (result.tail) {
-        afterPreview = false;
-        lines.push(result.tail);
-      }
-      continue;
-    }
-    if (afterPreview && /^@\S+$/.test(line)) continue;
-    afterPreview = false;
-    lines.push(line);
+    const filtered = filterPreviewLine(line, state, removed);
+    if (filtered !== null) lines.push(filtered);
   }
   return lines.join('\n').trim();
 }

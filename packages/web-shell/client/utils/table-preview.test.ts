@@ -22,6 +22,9 @@ it('recognizes intact and edited table previews without matching quoted prose', 
   expect(structural).toContain('"columns":[');
   expect(hasTablePreview(structural)).toBe(true);
   expect(hasTablePreview(TABLE_PREVIEW_PREFIX + '{}')).toBe(true);
+  expect(
+    hasTablePreview('"rowBasis":"worksheet","rowCount":1,"rows":[{"row":1}]}'),
+  ).toBe(true);
   expect(hasTablePreview('"omitted":{"rows":1}')).toBe(true);
   expect(hasTablePreview('What does "rowBasis": mean?')).toBe(false);
   expect(hasTablePreview('Why does "rowBasis": 1-based matter?')).toBe(false);

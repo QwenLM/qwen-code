@@ -55,7 +55,7 @@ Mark the existing analysis-panel report/export cases as `@smoke` so the PR smoke
 
 ### Restored-preview marker boundaries
 
-Require the serialized table-preview marker to include its structural value prefix and structural neighbour (`"columns":[`) rather than matching any quoted `"rowBasis":` substring. Preserve recognition of intact previews and the existing omitted-row fallback, and add tests for quoted prose in an ordinary question. In `withoutRestoredSnapshots`, track JSON string/escape/brace depth across preview lines so a cell value containing `}}` cannot end the preview early, and preserve a trailing question on the closing line even when the question itself contains `}}`; malformed previews with no structural close remain conservatively skipped.
+Require the serialized table-preview marker to include its structural value prefix and a structural neighbour (`"columns":[` or `"rows":[`) rather than matching any quoted `"rowBasis":` substring. Preserve recognition of intact previews and the existing omitted-row fallback, and add tests for quoted prose in an ordinary question. In `withoutRestoredSnapshots`, anchor the scan at the preview object's own opening brace (after the banner when present, or the outer brace enclosing its markers), track JSON string/escape/brace depth across preview lines so quotes and braces inside sample values cannot end the preview early, and re-run preview and `@`-mention filtering on the trailing text after a close so a second preview or reference token on the same line is stripped. Structural continuation tails are limited to JSON continuation shapes, so a question starting with a quote, brace or colon survives; malformed previews with no structural close remain conservatively skipped. One desktop Line download cell is tagged `@smoke`; the full download matrix and report cases remain in the full E2E suite.
 
 ## Files
 
@@ -92,8 +92,8 @@ Require the serialized table-preview marker to include its structural value pref
 1. `pair` and `compareResults` are memoized without changing comparison output or replacement invalidation.
 2. A syncing transcript has no SQL draft action; the action returns after replay completes.
 3. Chart-image tests cover horizontal truncation and multiline captions, and SVG download uses `triggerBlobDownload`.
-4. Report/download analysis cases run under `@smoke` and pass offline.
-5. A user question quoting `"rowBasis":` or `"rowBasis":"worksheet"` is not treated as a restored table preview, while intact previews remain recognized; a question on or after a structurally closed preview line survives restore filtering, including questions containing `}}` and edited previews whose sample values contain braces.
+4. One representative desktop Line chart-download case passes under `@smoke`; the full download matrix and report cases remain active in the full E2E run and pass offline.
+5. A user question quoting `"rowBasis":` or `"rowBasis":"worksheet"` is not treated as a restored table preview, while intact/edited previews (including banner-less and split-marker shapes) remain recognized. A question before or after a structurally closed preview survives restore filtering, including questions containing `}}`, tails starting with quotes/braces/colons, and edited previews whose sample values contain quotes or braces; multiple previews on one line are stripped together.
 6. Focused tests, typecheck, build, production Web Shell build, and browser smoke/regression checks pass.
 
 ## Open questions
