@@ -201,6 +201,16 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('0');
   });
 
+  it('centres Managed attention row status slots on their first title line', () => {
+    const top = 'calc(2px + var(--web-shell-text-sm, 13px) * 1.53847 / 2)';
+    for (const selector of [
+      '.sessionRow.sessionRowTwoLine[data-managed-session-id] .sessionStatusSlot',
+      '.sidebar[data-action-sheet][data-ultra-narrow] .sessionRow.sessionRowTwoLine[data-managed-session-id] .sessionStatusSlot',
+    ]) {
+      expect(declsOf(selector).get('top')).toBe(top);
+    }
+  });
+
   it('styles status shapes with 14px / 1.7 stroke, a halo-free unread dot, and calm running-only motion', () => {
     expect(sidebarCss).toMatch(
       /\.sessionBackgroundRunning\s*\{[^}]*color: var\(--session-background-color\);/,

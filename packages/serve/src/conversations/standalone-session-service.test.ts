@@ -2917,6 +2917,7 @@ describe('StandaloneSessionService', () => {
     async (liveRepo) => {
       const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'standalone-prs-'));
       const sidecar = path.join(temp, `${sessionId}.pr.json`);
+      const stored = { number: 42, url: 'https://example.com/repo-c/42' };
       await writeSessionPrs(sidecar, [
         {
           number: 5,
@@ -2938,6 +2939,7 @@ describe('StandaloneSessionService', () => {
           url: 'https://example.com/persisted-stale',
           createdAt: '2026-08-24T00:01:00.000Z',
         },
+        { ...stored, createdAt: '2026-08-24T00:02:00.000Z' },
       ]);
       vi.spyOn(
         SessionService.prototype,
@@ -2980,6 +2982,8 @@ describe('StandaloneSessionService', () => {
           { number: 7, url: `https://example.com/${liveRepo}/` },
           { number: 8, url: 'https://example.com/live-current' },
           { number: 9, url: 'https://example.com/live-only' },
+          { number: 42, url: 'https://example.com/repo-a/42' },
+          { number: 42, url: 'https://example.com/repo-b/42' },
         ],
       });
 
@@ -2992,7 +2996,10 @@ describe('StandaloneSessionService', () => {
               url: `https://example.com/${repo}${repo === liveRepo ? '/' : ''}`,
             })),
             { number: 8, url: 'https://example.com/live-current' },
+            stored,
             { number: 9, url: 'https://example.com/live-only' },
+            { number: 42, url: 'https://example.com/repo-a/42' },
+            { number: 42, url: 'https://example.com/repo-b/42' },
           ],
         });
       } finally {

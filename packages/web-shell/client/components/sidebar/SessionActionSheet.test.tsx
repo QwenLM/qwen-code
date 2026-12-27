@@ -252,7 +252,7 @@ describe('SessionActionSheet', () => {
         item.getAttribute('data-web-shell-session-pr-primary'),
       ),
     ).toEqual(['ci_pending', 'ci']);
-    expect(sheet.textContent).toContain('CI failing (2)');
+    expect(sheet.textContent).toContain('Checks failing (2)');
     expect(sheet.textContent).toContain('Checks pending (3)');
     expect(sheet.textContent).toContain('CI / browser');
     expect(sheet.textContent).toContain('Remote head aaaaaaa');

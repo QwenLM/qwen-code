@@ -285,6 +285,27 @@ export interface CandidateDraft {
   agreementRate: number;
   contradictionCount: number;
 }
+function redirectedToDeveloper(
+  g: EpisodeGroup,
+  corrections: readonly InboxEpisode[],
+  contradictionCount: number,
+) {
+  return (
+    g.eventKind === 'pr_attention' &&
+    g.prSignals.length > 0 &&
+    contradictionCount === 0 &&
+    corrections.every(
+      (ep) =>
+        ep.source === 'live' &&
+        ep.caseId &&
+        ep.humanAction === 'redirect' &&
+        ep.selectedTargetKind === 'existing_developer' &&
+        ep.verifiedDeveloperRedirect,
+    ) &&
+    new Set(corrections.map((ep) => ep.caseId)).size >= MIN_CORRECTION_SUPPORT
+  );
+}
+
 export function buildExperienceCandidate(
   g: EpisodeGroup,
   corrections: readonly InboxEpisode[],
@@ -315,6 +336,11 @@ export function buildExperienceCandidate(
     .map((ep) => ep.id)
     .slice(0, MAX_EXPERIENCE_EVIDENCE_IDS);
   const supportCount = corrections.length;
+  const prefersDeveloper = redirectedToDeveloper(
+    g,
+    corrections,
+    contradictionCount,
+  );
   return {
     kind: 'experience_candidate',
     workspaceId: g.workspaceId,
@@ -329,7 +355,9 @@ export function buildExperienceCandidate(
         MAX_EXPERIENCE_TITLE_BYTES,
       ),
       guidance: truncateUtf8Bytes(
-        `Operator repeatedly corrected ${g.eventKind}${sig} (${g.sessionOwnership} session)${pol}: ${breakdown}. Escalate or defer instead of repeating rejected actions.`,
+        prefersDeveloper
+          ? `Operator redirected ${g.eventKind}${sig} (${g.sessionOwnership} session)${pol} to existing developer sessions. Check for a unique authorized session linked to the current PR; defer if busy or ambiguous. This preference does not authorize dispatch.`
+          : `Operator repeatedly corrected ${g.eventKind}${sig} (${g.sessionOwnership} session)${pol}: ${breakdown}. Escalate or defer instead of repeating rejected actions.`,
         MAX_EXPERIENCE_GUIDANCE_BYTES,
       ),
       evidenceEpisodeIds,
@@ -812,6 +840,15 @@ export function buildTightenCandidate(
     agreementRate,
     contradictionCount,
   });
+  if (redirectedToDeveloper(g, corrections, contradictionCount)) {
+    return buildExperienceCandidate(
+      g,
+      corrections,
+      contradictionCount,
+      'Repeated redirects indicate a session preference, not rejection of the policy.',
+      policy,
+    );
+  }
   if (!isSingleWs(policy, g.workspaceId)) {
     return buildExperienceCandidate(
       g,

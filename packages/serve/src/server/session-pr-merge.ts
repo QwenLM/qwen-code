@@ -5,23 +5,11 @@
  */
 
 import type { SessionPrInfo } from '@qwen-code/acp-bridge/bridgeTypes';
-import { canonicalSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { indexSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-index.js';
 
-/** A number identifies a PR only when it has one distinct canonical URL. */
-export function indexSessionPrs(prs: readonly SessionPrInfo[] = []) {
-  const byKey = new Map<string, SessionPrInfo>();
-  for (const pr of prs) {
-    const key = `${pr.number}\0${canonicalSessionPrUrl(pr.url)}`;
-    byKey.set(key, pr);
-  }
-  const soleByNumber = new Map<number, SessionPrInfo | null>();
-  for (const pr of byKey.values()) {
-    soleByNumber.set(pr.number, soleByNumber.has(pr.number) ? null : pr);
-  }
-  return { byKey, soleByNumber };
-}
+export { indexSessionPrs };
 
-type PrIndex = ReturnType<typeof indexSessionPrs>;
+type PrIndex = ReturnType<typeof indexSessionPrs<SessionPrInfo>>;
 
 /** A different URL replaces a binding only for an unambiguous one-to-one rebind. */
 export function unmatchedSessionPrs(candidates: PrIndex, preferred: PrIndex) {

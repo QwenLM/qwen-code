@@ -20,6 +20,7 @@ import {
   isAccountType,
   isRecord,
   movedSettingsFor,
+  providerHasModel,
   restoreModelName,
   restorePreferences,
   storeModelName,
@@ -28,10 +29,20 @@ import {
   type ModelLookup,
   type SettingsRoot,
 } from './legacy-settings-keys.js';
+import {
+  addProviders,
+  dropRepeatedProviders,
+  resolveProviderEnvApiKeysInMemory,
+  type ProviderIds,
+} from './legacy-providers.js';
+import {
+  applyEntryEdits,
+  storeProviders,
+  type ProviderWrite,
+} from './legacy-providers-writeback.js';
+import { createViewLookup } from './legacy-settings-migration.js';
 
 type Path = readonly string[];
-/** Builds the lookup from the raw content of the file being written. */
-type CreateLookup = (disk: SettingsRoot) => ModelLookup;
 
 const segments = (path: CommentJsonPath): Path =>
   typeof path === 'string' ? path.split('.') : path;
@@ -60,6 +71,72 @@ function removeNewKey(
   }
 }
 
+/** Arrays of a commented document are a subclass, which never equals an array. */
+const plainSettings = (root: unknown): SettingsRoot =>
+  structuredClone(toPlainJsonValue<SettingsRoot>(root));
+
+export interface WriteBackContext {
+  readonly scope: LegacyMigrationScope;
+  /** Raw user settings, for project and local files. */
+  readonly user?: SettingsRoot;
+  /** The ids that the user file's providers keep while the process runs. */
+  readonly providerIds: ProviderIds;
+  /** Whether OPENAI_* variables in `env` declare a provider. */
+  readonly envAuth?: boolean;
+  /** Where a source looks up the keys of the user file's providers. */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+/** The part of `providers` that a project or local file keeps as it is. */
+function keepChangedProviders(
+  disk: SettingsRoot,
+  before: SettingsRoot,
+  after: SettingsRoot,
+): SettingsRoot | undefined {
+  const own = isRecord(disk['providers']) ? { ...disk['providers'] } : {};
+  for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (isDeepStrictEqual(before[id], after[id])) continue;
+    if (after[id] === undefined) delete own[id];
+    else own[id] = after[id];
+  }
+  return Object.keys(own).length > 0 || isRecord(disk['providers'])
+    ? own
+    : undefined;
+}
+
+/** Whether `name`, a `provider/model`, is one of `providers`. */
+function declaresModel(providers: SettingsRoot, name: string): boolean {
+  return Object.entries(providers).some(
+    ([id, provider]) =>
+      name.startsWith(`${id}/`) &&
+      isRecord(provider) &&
+      providerHasModel(provider, name.slice(id.length + 1)),
+  );
+}
+
+/** Follows endpoints that changed, which are part of 0.28's keys. */
+function movePreferences(
+  preferences: SettingsRoot,
+  from: ModelLookup,
+  to: ModelLookup,
+): SettingsRoot {
+  const result = { ...preferences };
+  for (const { key, preferenceKey } of from.routes) {
+    const next = to.routes.find((route) => route.key === key)?.preferenceKey;
+    if (
+      next !== undefined &&
+      next !== preferenceKey &&
+      hasOwn(result, preferenceKey) &&
+      !hasOwn(result, next) &&
+      !to.routes.some((route) => route.preferenceKey === preferenceKey)
+    ) {
+      result[next] = result[preferenceKey];
+      delete result[preferenceKey];
+    }
+  }
+  return result;
+}
+
 /**
  * Runs `mutate` on the settings as the kernel sees them and returns what the
  * file should hold: settings that 0.28 has too go under its key, unless 0.28
@@ -71,22 +148,85 @@ function removeNewKey(
  */
 function rewrite(
   disk: SettingsRoot,
-  scope: LegacyMigrationScope,
-  createLookup: CreateLookup,
+  context: WriteBackContext,
   mutate: (view: SettingsRoot) => boolean,
   touched: readonly Path[],
-): SettingsRoot | undefined {
-  const lookup = createLookup(disk);
+): { result: SettingsRoot; providers?: ProviderWrite } | undefined {
+  const { scope, providerIds, env = process.env } = context;
+  const isUser = scope === 'user';
+  // The view must match what a source reads, because the kernel compares both.
   const before = structuredClone(disk);
-  addNewKeys(before, scope, lookup);
+  addProviders(before, isUser ? providerIds : undefined);
+  const providersOf = ({ providers }: SettingsRoot) =>
+    isRecord(providers) ? providers : {};
+  const oldLookup = createViewLookup(disk, context, providersOf(before));
+  addNewKeys(before, scope, oldLookup);
+  if (isUser) resolveProviderEnvApiKeysInMemory(before, env);
   let result = structuredClone(before);
   if (!mutate(result)) return undefined;
+
+  const oldProviders = providersOf(before);
+  const newProviders = providersOf(result);
+  let providers: ProviderWrite | undefined;
+  if (isUser) {
+    // Without `modelProviders`, the only 0.28 provider follows `model.name`.
+    const root: SettingsRoot = {
+      ...structuredClone(result),
+      model: disk['model'],
+    };
+    if (disk['providers'] === undefined) delete root['providers'];
+    else root['providers'] = structuredClone(disk['providers']);
+    // It follows the auth type too, so find it by the old one.
+    const authTypePath = ['security', 'auth', 'selectedType'];
+    const oldType = getCommentJsonProperty(disk, authTypePath);
+    const newType = getCommentJsonProperty(result, authTypePath);
+    const hasNewType = newType !== undefined && newType !== oldType;
+    if (hasNewType) {
+      if (oldType === undefined) deleteCommentJsonProperty(root, authTypePath);
+      else setCommentJsonProperty(root, authTypePath, oldType);
+    }
+    const namePath = ['model', 'name'];
+    providers = storeProviders(
+      root,
+      oldProviders,
+      newProviders,
+      providerIds,
+      // `env` can also hold a `.env` that the kernel has not loaded.
+      [process.env, env],
+      hasNewType ||
+        getCommentJsonProperty(before, namePath) !==
+          getCommentJsonProperty(result, namePath),
+    );
+    result = { ...(providers?.root ?? root), model: result['model'] };
+    if (result['model'] === undefined) delete result['model'];
+    if (hasNewType) setCommentJsonProperty(result, authTypePath, newType);
+  } else {
+    const kept = keepChangedProviders(disk, oldProviders, newProviders);
+    if (kept) result['providers'] = kept;
+    else delete result['providers'];
+  }
+  if (isUser) dropRepeatedProviders(result);
+  // The model of an environment provider is the one the file names.
+  const lookup = createViewLookup(
+    { ...result, model: disk['model'] },
+    context,
+    newProviders,
+  );
 
   for (const setting of movedSettingsFor(scope)) {
     const { next } = setting;
     const previous = getCommentJsonProperty(before, next);
     let value = getCommentJsonProperty(result, next);
     if (isRecord(value) && Object.keys(value).length === 0) value = undefined;
+    // Still under its 0.28 key, whatever a provider edit did to the lookup.
+    if (
+      isDeepStrictEqual(value, previous) &&
+      getCommentJsonProperty(disk, next) === undefined &&
+      isDeepStrictEqual(value, setting.read(result, oldLookup))
+    ) {
+      removeNewKey(result, next, disk);
+      continue;
+    }
     const legacy = setting.read(result, lookup);
     if (
       value !== undefined &&
@@ -123,16 +263,28 @@ function rewrite(
     const current = { ...lookup, selectedType };
     const hasRoute = (model: unknown) =>
       lookup.routes.some(({ key }) => key === model);
+    const endpointOf = ({ routes }: ModelLookup) =>
+      routes.find(({ key }) => key === name)?.baseUrl;
+    const hasMoved =
+      endpointOf(lookup) !== undefined &&
+      endpointOf(oldLookup) !== undefined &&
+      endpointOf(lookup) !== endpointOf(oldLookup);
     // An unrelated write must not replace the account the user signed in to.
     if (
       name !== oldName ||
-      (hasRoute(diskName) && !isAccountType(selectedType))
+      ((hasRoute(diskName) || hasMoved) && !isAccountType(selectedType))
     ) {
       storeModelName(result, name, current);
     } else {
       setCommentJsonProperty(result, ['model', 'name'], diskName);
-      // A bare id names another model once the auth type changed.
-      if (restoreModelName(result['model'], current) !== name) {
+      // A bare id names another model once the auth type changed. But a
+      // provider edit that only drops the model leaves the name to 0.28.
+      const restored = (from: ModelLookup) =>
+        restoreModelName(result['model'], { ...from, selectedType });
+      if (
+        restored(lookup) !== name &&
+        (restored(oldLookup) !== name || declaresModel(newProviders, name))
+      ) {
         setCommentJsonProperty(result, ['model', 'name'], name);
         deleteCommentJsonProperty(result, ['model', 'baseUrl']);
       }
@@ -147,14 +299,14 @@ function rewrite(
   if (isRecord(preferences)) {
     const stored = isRecord(diskPreferences) ? diskPreferences : {};
     const next = storePreferences(
-      stored,
-      restorePreferences(stored, lookup) ?? {},
+      movePreferences(stored, oldLookup, lookup),
+      restorePreferences(stored, oldLookup) ?? {},
       preferences,
       lookup,
     );
     setCommentJsonProperty(result, preferencesPath, next);
   }
-  return result;
+  return { result, providers };
 }
 
 type DiffTarget = Pick<SettingsMutationEditor, 'set' | 'delete'>;
@@ -195,57 +347,127 @@ const editorFor = (root: SettingsRoot): SettingsMutationEditor => ({
   },
 });
 
-/** Write-back for `SettingsFileSource.mutate`. */
+/** Writes a rewritten file into its commented document. */
+function applyRewrite(
+  latest: SettingsRoot,
+  disk: SettingsRoot,
+  { result, providers }: { result: SettingsRoot; providers?: ProviderWrite },
+): boolean {
+  if (providers) {
+    // An array set as a whole loses the comments inside its entries.
+    applyEntryEdits(latest, providers.edits, (entry, next) =>
+      applyDiff(editorFor(entry), plainSettings(entry), next),
+    );
+  }
+  applyDiff(editorFor(latest), plainSettings(latest), result);
+  return !isDeepStrictEqual(plainSettings(latest), disk);
+}
+
+/** Lets the running session keep the ids of the providers it just saved. */
+function commitProviders(
+  providers: ProviderWrite | undefined,
+  { providerIds }: WriteBackContext,
+): void {
+  if (!providers) return;
+  for (const [route, id] of providers.ids) providerIds.set(route, id);
+}
+
+/** Write-back for `SettingsFileSource.mutate`; call `commit` once saved. */
 export function writeBackMutation(
   mutation: SettingsFileMutation,
-  scope: LegacyMigrationScope,
-  createLookup: CreateLookup,
-): SettingsFileMutation {
-  return (latest) => {
-    const disk = toPlainJsonValue<SettingsRoot>(latest);
-    const result = rewrite(disk, scope, createLookup, mutation, []);
-    return result !== undefined && applyDiff(editorFor(latest), disk, result);
+  context: WriteBackContext,
+): { mutation: SettingsFileMutation; commit(): void } {
+  let providers: ProviderWrite | undefined;
+  return {
+    mutation: (latest) => {
+      const disk = plainSettings(latest);
+      const written = rewrite(disk, context, mutation, []);
+      providers = written?.providers;
+      return written !== undefined && applyRewrite(latest, disk, written);
+    },
+    commit: () => commitProviders(providers, context),
   };
 }
 
-/** Write-back for `LoadedSettings.mutateScope`. */
+type SettingsEdit = (editor: SettingsMutationEditor) => void;
+
+/**
+ * Write-back for `LoadedSettings.mutateScope`. Its editor can only replace the
+ * arrays of `modelProviders`, which drops comments. So when providers change,
+ * `edit` does nothing and `needsFile` is true: run `file` on the document
+ * itself, `commit`, and let the kernel read the result back with `refresh`.
+ */
 export function writeBackEdit(
-  mutation: (editor: SettingsMutationEditor) => void,
-  scope: LegacyMigrationScope,
-  createLookup: CreateLookup,
-): (editor: SettingsMutationEditor) => void {
-  return (editor) => {
-    const disk = editor.get([]) as SettingsRoot;
-    const touched: Path[] = [];
-    const result = rewrite(
-      disk,
-      scope,
-      createLookup,
-      (view) => {
-        const inner = editorFor(view);
-        const touch = (path: CommentJsonPath) => touched.push(segments(path));
-        mutation({
-          get: inner.get,
-          set: (path, value) => {
-            touch(path);
-            return inner.set(path, value);
-          },
-          delete: (path) => {
-            touch(path);
-            return inner.delete(path);
-          },
-          update: (path, updater) => {
-            touch(path);
-            return inner.update(path, updater);
-          },
-        });
-        return true;
+  mutation: SettingsEdit,
+  context: WriteBackContext,
+): {
+  edit: SettingsEdit;
+  needsFile(): boolean;
+  file: SettingsFileMutation;
+  commit(): void;
+  refresh: SettingsEdit;
+} {
+  const touched: Path[] = [];
+  const mutate = (view: SettingsRoot) => {
+    touched.length = 0;
+    const inner = editorFor(view);
+    const touch = (path: CommentJsonPath) => touched.push(segments(path));
+    mutation({
+      get: inner.get,
+      set: (path, value) => {
+        touch(path);
+        return inner.set(path, value);
       },
-      touched,
-    )!;
-    applyDiff(editor, disk, result);
-    // The kernel refreshes only the paths its editor saw, and the mutation
-    // named the new keys. An update to the same value changes nothing on disk.
+      delete: (path) => {
+        touch(path);
+        return inner.delete(path);
+      },
+      update: (path, updater) => {
+        touch(path);
+        return inner.update(path, updater);
+      },
+    });
+    return true;
+  };
+  // The kernel refreshes only the paths its editor saw, and the mutation
+  // named the new keys. An update to the same value changes nothing on disk.
+  const refresh: SettingsEdit = (editor) => {
     for (const path of touched) editor.update(path, (current) => current);
+  };
+  let providers: ProviderWrite | undefined;
+  let needsFile = false;
+  return {
+    edit: (editor) => {
+      const disk = plainSettings(editor.get([]));
+      const written = rewrite(disk, context, mutate, touched)!;
+      needsFile = written.providers !== undefined;
+      if (needsFile) return;
+      applyDiff(editor, disk, written.result);
+      refresh(editor);
+    },
+    needsFile: () => needsFile,
+    file: (latest) => {
+      const disk = plainSettings(latest);
+      const written = rewrite(disk, context, mutate, touched)!;
+      providers = written.providers;
+      return applyRewrite(latest, disk, written);
+    },
+    commit: () => commitProviders(providers, context),
+    refresh: (editor) => {
+      refresh(editor);
+      // Storing a provider can change these along.
+      for (const path of [
+        ['providers'],
+        ['modelProviders'],
+        ['providerProtocol'],
+        ['env'],
+        ['fastModel'],
+        ['compactionModel'],
+        ['model'],
+        ['security', 'auth'],
+      ]) {
+        editor.update(path, (current) => current);
+      }
+    },
   };
 }
