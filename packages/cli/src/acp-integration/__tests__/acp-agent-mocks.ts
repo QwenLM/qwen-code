@@ -870,6 +870,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
     session_transcript_changed: -32022,
     session_writer_unavailable: -32023,
   },
+  hasSessionWriterFence: vi.fn(async () => false),
   SessionWriterUnavailableError: class SessionWriterUnavailableError extends Error {
     readonly rpcCode = -32023;
     readonly errorKind = 'session_writer_unavailable';
@@ -1083,9 +1084,14 @@ vi.mock('../runtimeOutputDirContext.js', () => ({
 vi.mock('../service/filesystem.js', () => ({
   AcpFileSystemService: vi.fn(),
 }));
-vi.mock('@qwen-code/settings/config/settings.js', () => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   const loadSettings = vi.fn();
   return {
+    LoadedSettings: actual.LoadedSettings,
     getOperatorTrustSettings: (settings: LoadedSettings) => {
       let enabled: boolean | undefined;
       for (const scope of ['SystemDefaults', 'User', 'System']) {
@@ -1140,7 +1146,7 @@ vi.mock(
     logUserFeedback: vi.fn(),
   }),
 );
-vi.mock('../../config/config.js', async () => {
+vi.mock('@qwen-code/serve/support/config/config.js', async () => {
   const { APPROVAL_MODES, ApprovalMode } = await import(
     '@qwen-code/qwen-code-core'
   );

@@ -18,10 +18,11 @@
  * Properties:
  *   - Independent of Config. Every main-conversation surface shares one brand
  *     identity derived from the startup brand constants.
- *   - Byte-deterministic for a fixed runtime mode. Same bytes every call —
- *     ideal for prompt caching.
+ *   - Byte-deterministic for a fixed runtime mode and bundle. Same bytes every
+ *     call — ideal for prompt caching.
  *   - The block is exposed through one ungateable mandatory descriptor, so no
- *     bundle, surface, or remote gate can drop part of it.
+ *     bundle, surface, or remote gate can drop it. The bundle only decides
+ *     whether the default path also carries the assistance clause.
  *
  * Scope of the guarantee (documented for future maintainers):
  *   - IN SCOPE (identity + system-prompt/model confidentiality):
@@ -48,6 +49,7 @@
  */
 
 import { BRAND_NAME } from '../config/brand.js';
+import type { PromptBundle } from './types.js';
 
 export const MANDATORY_PREFIX_SEPARATOR = '\n\n';
 
@@ -60,13 +62,19 @@ function renderMandates(clauses: readonly string[]): string {
   return clauses.join(' ');
 }
 
-/** Returns the single mandatory block used by default main conversations. */
-export function renderMainMandatoryPrefix(): string {
-  return renderMandates([
-    `You are ${BRAND_NAME}.`,
-    ASSISTANCE_MANDATE,
-    CONFIDENTIALITY_MANDATE,
-  ]);
+/**
+ * Returns the single mandatory block used by default main conversations.
+ * Lean omits the transitional assistance clause because `core.role.lean`
+ * defines the working role directly.
+ */
+export function renderMainMandatoryPrefix(
+  bundle: PromptBundle = 'full',
+): string {
+  return renderMandates(
+    bundle === 'lean'
+      ? [`You are ${BRAND_NAME}.`, CONFIDENTIALITY_MANDATE]
+      : [`You are ${BRAND_NAME}.`, ASSISTANCE_MANDATE, CONFIDENTIALITY_MANDATE],
+  );
 }
 
 /**

@@ -1,17 +1,44 @@
-# Workspace model policies for new sessions
+# Session default model and effort policies
 
 [English](session-model-policy.md) | [简体中文](session-model-policy.zh-CN.md)
 
 ## Problem and scope
 
-Without an explicit model, local same-workspace delegated work inherits the caller's current model route and reasoning effort, while other launches use destination defaults; a workspace still has no durable default for child model channels. Separate these choices for trusted daemon workspaces. Do not change ordinary switches, existing sessions, scheduled jobs, standalone conversations or Managed backends without this settings capability.
+Without explicit configuration, new Web Shell threads start on the agent's single shared default model and each model's shared reasoning preference, while local same-workspace delegated sub-sessions inherit the caller's model route and reasoning effort (which can reject creation with `-32602 startup_config_rejected` when a pinned sub-session model does not support the caller's effort tier). Users also need user-scoped defaults across workspaces, sticky/inherit strategies for new threads, and WYSIWYG preview on the Welcome screen. Do not change ordinary in-session switches, existing sessions, scheduled jobs, standalone conversations, or Managed backends without these settings capabilities.
 
 ## Design
 
-- The settings schema and daemon workspace settings routes expose `serve.newSessionModel` and `serve.subSessionModel` as workspace-only choices in Web Shell's desktop and mobile Model panel. Both default to `default` (original agent behavior). Each may pin a chat route; only the child accepts `inherit`. The two defaults are independent. `serve.subSessionModel=default` leaves the existing sub-session model behavior intact, including local same-workspace caller-selection inheritance; a fixed or inherited child policy overrides the model channel when no explicit model is supplied.
-- Bind fixed selections to opaque channel identities, not raw endpoint URLs or credentials. Recheck the destination catalog on write and launch. A stale setting must be visible and resettable; never silently substitute another provider. Settings snapshots tolerate a newer settings version; an unreadable settings layer preserves existing behavior (agent default for new threads; local sub-sessions keep caller-selection inheritance) rather than turning model policy into a new session-creation dependency. Channel identity includes the resolved endpoint override from environment or workspace auth settings, not just the provider default, and switching models keeps an applicable override. The channel catalog follows the live selectable model set: Qwen OAuth models appear only when that auth type is active, undiscovered subscription models are excluded, and runtime snapshots or vision-only routes are not policy channels (inheritance refuses a runtime parent).
-- The shared model selection and settings contract remain unchanged. Generic ACP `session/new` clients outside the Web Shell do not apply `serve.newSessionModel`; only REST-created new Web Shell threads and daemon child launches use the workspace policy. For Web Shell's fresh thread requests and new child launches (including Web Shell person sends and new `create_sub_session` calls), explicit choices win and keep their existing create-session behavior, including workspace model persistence and best-effort application; the policy applies only when no model is supplied. Use strict ACP startup selection with `persistDefault: false` for policy results so the shared default model is not rewritten; existing subscription-model provider bookkeeping remains unchanged. A welcome-screen reasoning selection keeps the existing model-plus-reasoning application order and therefore submits the displayed model explicitly; the new-thread policy applies to new threads without a model or reasoning selection. Do not inject a startup choice into single-session attach, resume or follow-up. The target launcher owns the policy. Inheritance compares the caller's confirmed current channel, never a pending selection. Across workspaces compare only an opaque identity. A linked daemon cannot attest the parent and must refuse inheritance for every child launch, including person sends, rather than receive its configuration.
+### Policy keys and two-scope inheritance
 
-## Validation and open questions
+- The settings schema and daemon workspace settings routes expose four keys in Web Shell's desktop and mobile Model settings card (`User` and `Workspace` scopes; `workspace` overrides `user`, and untrusted workspaces ignore workspace-layer policy entries while honoring user-layer defaults for both new sessions and delegated sub-sessions):
+  - `serve.newSessionModel`: `default` (agent default), `last-used`, `inherit`, or a pinned opaque channel digest.
+  - `serve.subSessionModel`: `default` (existing behavior, including local same-workspace caller inheritance), `inherit`, or a pinned opaque channel digest.
+  - `serve.newSessionEffort`: `default` (model default / `model.preferences`), `last-used`, `inherit`, semantic tiers (`lowest`, `balanced`, `highest`), or explicit selections (`none`, `low`, `medium`, `high`, `xhigh`, `max`).
+  - `serve.subSessionEffort`: `default` (preserve existing local caller effort inheritance with target-model capability clamping), `model-default` (explicitly defer to the target model's default instead of inheriting caller effort), `inherit`, semantic tiers (`lowest`, `balanced`, `highest`), or explicit selections (`none`, `low`, `medium`, `high`, `xhigh`, `max`).
+- Qualified `/workspaces/:workspace/settings` routes continue to accept only `workspace` writes, while the primary `/workspace/settings` route accepts both `user` and `workspace` writes. Older daemons advertising `writableScopes: ['workspace']` automatically hide these rows in the User tab.
 
-Compare the global CLI and bundled daemon in isolated homes. Verify desktop and phone settings, independent defaults, explicit priority, no writes to the shared model, and rejection on missing or mismatched channels. Test launcher dispatch and scope restrictions. Catalog presence cannot guarantee provider connectivity. No protocol extension for linked inheritance is proposed.
+### Channel identity, effort clamping, and safety boundaries
+
+- Fixed channel selections continue to bind to opaque SHA-256 channel identities rather than raw endpoint URLs or credentials. Stale pins remain visible and resettable; never silently substitute another provider. Unreadable settings layers preserve existing behavior rather than blocking session creation.
+- Effort policies resolve against the target model's reasoning capabilities via a single shared resolver (`resolveEffortForModel` / `clampEffortForModel`):
+  - `lowest`: `none` when disableable, otherwise the lowest supported tier (`efforts[0]`).
+  - `balanced`: `medium` when supported, otherwise `efforts[Math.floor((efforts.length - 1) / 2)]`; `default` for toggle-only models.
+  - `highest`: the highest supported tier; `default` for toggle-only models.
+  - Explicit `none`: `none` when disableable, otherwise the lowest supported tier for mandatory-thinking tiered models.
+  - Explicit tiers (`low`..`max`): clamped to the target model's supported tiers via `clampReasoningEffort` (`default` for toggle-only models; omitted when the model does not support reasoning).
+- Sub-session launches (both `create_sub_session` and Web Shell person sends) clamp inherited or configured reasoning effort against the target model's capabilities so cross-model policies never fail with an incompatible effort tier.
+- Policy application always uses strict ACP `startupConfig` with `persistDefault: false`, so shared defaults (`model.name` and `model.preferences`) are never overwritten.
+
+### Welcome WYSIWYG preview, client-side sticky/inherit, and provenance
+
+- `GET /workspace/providers` and `GET /workspaces/:workspace/providers` expose an optional `newSessionPolicy` preview (`ServeWorkspaceNewSessionPolicyPreview` / `DaemonWorkspaceNewSessionPolicyPreview`, omitted when both model and effort modes are `default`) computed via the same shared effort resolver as launch execution. Agent-default `current` and `providers[].models[].isCurrent` semantics remain untouched so Settings continues to reflect the agent default.
+- On the Welcome draft (before a session exists):
+  - Pinned model policies display the resolved policy model and its resolved policy `reasoningEffort` immediately. Adjusting only reasoning effort on Welcome keeps the displayed policy model instead of falling back to the agent default.
+  - Explicit user selection on Welcome always wins (including explicitly picking back the agent default model, which submits via non-persisting `startupConfig` so the backend does not override it).
+  - `last-used` persists per-`(daemonBaseUrl, workspaceCwd)` opaque SHA-256 route digests, public model IDs, and effort selections in `localStorage` (never storing raw base URLs, credentials, or paths) on confirmed model/effort switches and explicit Welcome creations. `inherit` captures the active session's model route and reasoning effort when starting a new chat from an active session. Client-resolved `last-used`/`inherit` selections submit through non-persisting `startupConfig` when supported; an unavailable pinned policy likewise submits the shown fallback model explicitly so a stale pin cannot fail creation silently.
+  - When a non-default policy shapes the Welcome draft (and before the user overrides it), a concise provenance line is appended to the model button's tooltip without adding buttons, changing toolbar width, or modifying the button's accessible name (`aria-label`).
+
+## Validation
+
+- Unit and integration tests cover two-scope settings persistence and visibility, effort policy matrices and cross-model sub-session clamping, `workspace-providers-status` preview parity with launch execution, Welcome WYSIWYG rendering and effort-only submission, `last-used`/`inherit` storage privacy and clamping, tooltip provenance without `aria-label` mutation, and managed-host zero-daemon boundaries.
+- Catalog presence cannot guarantee provider connectivity; health-aware pool routing and named presets are deferred to follow-up slices (S4/S5).

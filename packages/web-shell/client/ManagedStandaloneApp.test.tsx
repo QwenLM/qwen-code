@@ -24,10 +24,14 @@ vi.mock('./ManagedAgentWebShell', async () => {
   const { ManagedLocalOpsContext } = await import(
     './components/managed/ManagedStandaloneSidebar'
   );
+  const { ImageProxyContext } = await import(
+    './components/messages/image-proxy-auth'
+  );
   const { I18nProvider } = await import('./i18n');
   function GatewayFontScaleProbe() {
     const standalone = useContext(StandaloneContext);
     const renderLocalOps = useContext(ManagedLocalOpsContext);
+    const imageProxy = useContext(ImageProxyContext);
     const rootRef = useRef<HTMLDivElement>(null);
     const { scale } = useFontScale();
     return (
@@ -37,6 +41,8 @@ vi.mock('./ManagedAgentWebShell', async () => {
           data-standalone={String(standalone)}
           data-scale={String(scale)}
           data-local-ops={String(Boolean(renderLocalOps))}
+          data-image-proxy-base-url={imageProxy?.baseUrl ?? ''}
+          data-image-proxy-token={imageProxy?.token ?? ''}
         />
         <div ref={rootRef} data-testid="gateway-font-scale-root" />
         <FontScaleRootSync rootRef={rootRef} portalRoot={null} />
@@ -202,6 +208,34 @@ describe('Managed standalone application', () => {
     expect(headers.get('x-qwen-signature')).toBeNull();
   });
 
+  it('forwards only literal localTelemetryAvailable true into provider telemetry diagnostics', async () => {
+    fetch.mockResolvedValueOnce(
+      Response.json({ ...BOOT, localTelemetryAvailable: true }),
+    );
+    await act(async () =>
+      root.render(
+        <ManagedStandaloneApp daemonToken="browser-token">
+          {renderShell}
+        </ManagedStandaloneApp>,
+      ),
+    );
+    expect(
+      typeof renderShell.mock.calls.at(-1)?.[0]?.diagnostics?.getModelTelemetry,
+    ).toBe('function');
+
+    fetch.mockResolvedValueOnce(Response.json(BOOT));
+    await act(async () =>
+      root.render(
+        <ManagedStandaloneApp daemonToken="browser-token-2">
+          {renderShell}
+        </ManagedStandaloneApp>,
+      ),
+    );
+    expect(
+      renderShell.mock.calls.at(-1)?.[0]?.diagnostics?.getModelTelemetry,
+    ).toBeUndefined();
+  });
+
   it('keeps the composed shell and provider stable across parent renders', async () => {
     fetch.mockResolvedValue(Response.json(BOOT));
     await act(async () =>
@@ -287,6 +321,8 @@ describe('Managed standalone application', () => {
       )!;
       expect(probe.dataset.standalone).toBe('true');
       expect(probe.dataset.scale).toBe('1.25');
+      expect(probe.dataset.imageProxyBaseUrl).toBe(window.location.origin);
+      expect(probe.dataset.imageProxyToken).toBe('browser-token');
       expect(scaleRoot.style.getPropertyValue('--web-shell-text-base')).toBe(
         '17.5px',
       );
@@ -394,6 +430,7 @@ describe('Managed standalone application', () => {
     new Response(JSON.stringify({ ...BOOT, enableWorkspaceBinding: false })),
     Response.json({ ...BOOT, managedOnly: 'true' }),
     Response.json({ ...BOOT, localOpsAvailable: 'true' }),
+    Response.json({ ...BOOT, localTelemetryAvailable: 'true' }),
     Response.json({ ...BOOT, modelPresets: null }),
     Response.json({
       ...BOOT,
@@ -460,11 +497,7 @@ describe('Managed standalone application', () => {
     ).toBeNull();
 
     fetch.mockResolvedValueOnce(
-      Response.json({
-        ...BOOT,
-        managedOnly: true,
-        localOpsAvailable: false,
-      }),
+      Response.json({ ...BOOT, managedOnly: true, localOpsAvailable: false }),
     );
     await act(async () =>
       root.render(
@@ -481,11 +514,7 @@ describe('Managed standalone application', () => {
 
     fetch
       .mockResolvedValueOnce(
-        Response.json({
-          ...BOOT,
-          managedOnly: true,
-          localOpsAvailable: true,
-        }),
+        Response.json({ ...BOOT, managedOnly: true, localOpsAvailable: true }),
       )
       .mockResolvedValueOnce(
         Response.json({
@@ -564,6 +593,9 @@ describe('Managed standalone application', () => {
             ],
           },
         }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ paired: false, running: false, enabled: false }),
       );
     await act(async () =>
       root.render(
@@ -582,6 +614,13 @@ describe('Managed standalone application', () => {
     );
     expect(opsSlot?.textContent).toContain('Local Managed runtime');
     expect(opsSlot?.textContent).toContain('Ready (UP)');
+    expect(opsSlot?.textContent).toContain('Pair this machine');
+    const workerCall = fetch.mock.calls.find(
+      ([url]) => url === `${window.location.origin}/managed/local/worker`,
+    );
+    expect(new Headers(workerCall?.[1]?.headers).get('Authorization')).toBe(
+      'Bearer browser-token-3',
+    );
     const opsCall = fetch.mock.calls.find(([url]) =>
       String(url).endsWith('/managed/local/ops/status'),
     );

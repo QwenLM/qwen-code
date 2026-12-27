@@ -59,7 +59,9 @@ describe('planCommand', () => {
             getApprovedPlanPath: vi.fn(),
             getPermissionMode: vi.fn().mockReturnValue('default'),
             getFileSystemService: vi.fn(),
+            getSessionId: vi.fn().mockReturnValue('test-session'),
             planStateManager: {
+              beginNewPlanIteration: vi.fn(),
               enter: vi.fn(),
               exit: vi.fn(),
             },
@@ -101,6 +103,10 @@ describe('planCommand', () => {
     if (!planCommand.action) throw new Error('Action missing');
     await planCommand.action(mockContext, '');
 
+    expect(
+      mockContext.services.agentContext!.config.planStateManager
+        .beginNewPlanIteration,
+    ).toHaveBeenCalledWith('test-session', '/mock/plans/dir');
     expect(
       mockContext.services.agentContext!.config.planStateManager.enter,
     ).toHaveBeenCalledOnce();
@@ -165,6 +171,10 @@ describe('planCommand', () => {
     expect(
       mockContext.services.agentContext!.config.planStateManager.exit,
     ).toHaveBeenCalledOnce();
+    expect(
+      mockContext.services.agentContext!.config.planStateManager
+        .beginNewPlanIteration,
+    ).not.toHaveBeenCalled();
     expect(
       mockContext.services.agentContext!.config.notifyPlanStateChanged,
     ).toHaveBeenCalledWith('slash_command');

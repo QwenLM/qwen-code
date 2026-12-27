@@ -96,6 +96,55 @@ const EN_COPY = {
   'desktopRelay.error.unreachable':
     'Could not reach the desktop relay on this computer.',
 } as const;
+const JA_COPY = {
+  'desktopRelay.title': 'このコンピュータ',
+  'desktopRelay.trigger': 'このコンピューターを使用',
+  'desktopRelay.hint':
+    'Computer Use のために、このセッションがこのコンピューターでコードを実行し、画面を表示・操作できるようにします。接続ごとに、このコンピューターのダイアログで承認します。',
+  'desktopRelay.connect': 'このコンピューターを接続',
+  'desktopRelay.disconnect': '切断',
+  'desktopRelay.checkAgain': '再確認',
+  'desktopRelay.copy': 'コマンドをコピー',
+  'desktopRelay.copied': 'コピーしました',
+  'desktopRelay.setupHint':
+    '未インストールの場合は、このコンピューターのターミナルで一度実行してから、再度確認してください。すでにインストール済みの場合は、ブラウザの接続エラーを確認してください。macOS の launchd ソケットを登録するだけで、バックグラウンドで常駐するものはありません。',
+  'desktopRelay.approveHint':
+    'このコンピューターで開いたダイアログでリクエストを承認してください。',
+  'desktopRelay.otherSessionHint':
+    'このコンピュータは別のセッションに接続されています。ここで接続すると、その接続は置き換えられます。',
+  'desktopRelay.needsSessionHint':
+    '先にセッションを開始してください。接続は 1 つのセッションにのみ紐づきます。',
+  'desktopRelay.status.checking': '確認中…',
+  'desktopRelay.status.permissionRequired': 'ブラウザの許可が必要です',
+  'desktopRelay.status.missing': 'リレーが検出されません',
+  'desktopRelay.status.unknown': '接続状態は不明',
+  'desktopRelay.unknownHint':
+    '以前に接続していた場合、そのセッションがまだこのコンピューターを制御している可能性があります。ブラウザやネットワークを使わずにローカルで切断を要求するには、このコンピューターのターミナルでインストール済みのリレーを実行してください (カスタムインストールの場合は、実行ファイルのパスを調整し、--home <dir> を追加してください):',
+  'desktopRelay.status.idle': '未接続',
+  'desktopRelay.status.awaitingApproval': '承認を待機中',
+  'desktopRelay.status.connecting': '接続中…',
+  'desktopRelay.status.connected': '接続済み',
+  'desktopRelay.status.otherSession': '別のセッションが使用中',
+  'desktopRelay.status.failed': '失敗',
+  'desktopRelay.status.unavailable': 'ここでは利用できません',
+  'desktopRelay.status.needsSession': 'セッションを待機中',
+  'desktopRelay.blocker.insecureContext':
+    'ブラウザはセキュアなページからのみこのコンピューターへのアクセスを許可します。Web Shell を https で開くか、SSH でデーモンのポートを転送して http://localhost:<port> を開いてください。',
+  'desktopRelay.blocker.unsupportedDaemon':
+    'このデーモンはリバースツールチャネル（client_mcp_over_ws）を公開していません。QWEN_SERVE_CLIENT_MCP_OVER_WS=1 を指定して起動してください。',
+  'desktopRelay.blocker.workspaceIneligible':
+    'この会話のワークスペースではこのコンピュータを使用できません（信頼されていないワークスペースまたはライブワークスペース）。',
+  'desktopRelay.blocker.workspaceResolving':
+    'この会話がどのワークスペースに属しているかは、まだ不明です。',
+  'desktopRelay.blocker.unsupportedPlatform':
+    'デスクトップリレーは macOS デスクトップでのみ動作します。このコンピューターを接続するには Mac を使用してください。',
+  'desktopRelay.permissionHint':
+    'ブラウザの確認ダイアログまたはサイト設定でこのサイトのローカルネットワークアクセスを許可してから、再度確認してください。',
+  'desktopRelay.error.denied':
+    'リクエストはこのコンピューターで拒否されました。',
+  'desktopRelay.error.unreachable':
+    'このコンピューターのデスクトップリレーに接続できませんでした。',
+};
 
 const COPY = {
   en: EN_COPY,
@@ -283,6 +332,7 @@ const COPY = {
     'desktopRelay.error.unreachable':
       'تعذر الوصول إلى مرحّل سطح المكتب على هذا الحاسوب.',
   },
+  ja: JA_COPY,
 } as const;
 
 type CopyKey = keyof (typeof COPY)['en'];

@@ -14,6 +14,7 @@ export function hasInstallablePluginContent(plugin: LoadedPlugin): boolean {
     plugin.commandsPath ||
     plugin.agentsPath ||
     plugin.skillsPath ||
+    plugin.rulesPath ||
     plugin.outputStylesPath ||
     plugin.workflowsPath ||
     plugin.binPath ||
@@ -22,6 +23,7 @@ export function hasInstallablePluginContent(plugin: LoadedPlugin): boolean {
     plugin.commandsPaths?.length ||
     plugin.agentsPaths?.length ||
     plugin.skillsPaths?.length ||
+    plugin.rulesPaths?.length ||
     plugin.outputStylesPaths?.length ||
     plugin.workflowsPaths?.length ||
     (plugin.commandsMetadata && Object.keys(plugin.commandsMetadata).length > 0)

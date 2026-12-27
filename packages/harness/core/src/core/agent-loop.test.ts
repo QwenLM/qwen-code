@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PlanStateManager } from '../plan/planStateManager.js';
 import {
   withSessionSelection,
   withTestSelection,
@@ -43,6 +44,14 @@ import {
   createStartupMemoryContext,
 } from '../prompts/context-injection.js';
 import { getEnvironmentAttachments } from '../attachments/generators/environment-generators.js';
+import { getDateChangeAttachments } from '../attachments/generators/system-generators.js';
+import { getModelAttachments } from '../attachments/generators/model-generators.js';
+import { buildChatCompletionsStreamReq } from '../provider/transport/impl/chat-completions-factory/request/chatCompletionsStreamReqFactory.js';
+import { buildResponsesStreamReq } from '../provider/transport/impl/responses-factory/request/responsesStreamReqFactory.js';
+import { mapQoderModelCatalog } from '../qoder/api/model-catalog.js';
+import { toQoderModel } from '../qoder/api/model-resolver.js';
+import { MODEL_IDENTITY_ATTACHMENT_ENV } from '../thread-manager/session/sessionState.js';
+import { qwenSubscriptionModel } from '../qwen/subscription/models.js';
 import { runWithCwdOverride } from '../utils/Shell.js';
 import { BRAND_FIXED_ENV_PREFIX, ENV_BUSINESS_SUB_TASK } from '../config/brand.js';
 import * as suggestionFeature from '../config-service/features/promptSuggestion.js';
@@ -57,6 +66,10 @@ import {
   HookOutputAttachment,
 } from '../attachments/models/hook-attachments.js';
 import { createAttachmentMessage } from '../attachments/factory.js';
+import {
+  getLanguageAttachments,
+  getPostCompactLanguageAttachments,
+} from '../attachments/generators/language-generators.js';
 import { SkillListingAttachment } from '../attachments/models/skill-attachments.js';
 import { ConversationHandler } from '../event-bus/conversation/conversation-handler.js';
 import {
@@ -166,16 +179,6 @@ import { SleepTool } from '../tools/sleep.js';
 const mockFetch =
   vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
 
-const mockReportProductTelemetryEvent = vi.hoisted(() => vi.fn());
-vi.mock('../index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../index.js')>();
-  return {
-    ...actual,
-    isProductTelemetryEnabled: vi.fn(() => true),
-    reportProductTelemetryEvent: mockReportProductTelemetryEvent,
-  };
-});
-
 const mockEmitToolExecutionFinished = vi.hoisted(() => vi.fn());
 vi.mock('../utils/diagnosticInterceptors.js', async (importOriginal) => {
   const actual =
@@ -239,7 +242,10 @@ import {
   TASK_UPDATE_TOOL_NAME,
   WRITE_TODOS_TOOL_NAME,
 } from '../tools/tool-names.js';
-import { createAttachmentContext } from '../attachments/get-attachments.js';
+import {
+  createAttachmentContext,
+  getAttachmentMessages,
+} from '../attachments/get-attachments.js';
 import type { AgentLoopContext } from '../config/agent-loop-context.js';
 import type { Config } from '../config/config.js';
 import { queryFactRecorder as telemetry } from '../test-utils/query-fact-recorder.js';
@@ -399,7 +405,7 @@ function queryT(opts: QueryTestOptions, runQuery: typeof query = query) {
  */
 function createRequestConfig(
   overrides: Partial<
-    Pick<Config, 'getMaxAttempts' | 'getRetryFetchErrors'>
+    Pick<Config, 'getMaxAttempts' | 'getRetryFetchErrors' | 'getCliMaxOutputTokens'>
   > = {},
 ): Config {
   return {
@@ -1220,6 +1226,150 @@ describe('query', () => {
     expect(config.toolRegistry).toBe(baseRegistry);
   });
 
+  it('switches reply language for the next model request after a tool call', async () => {
+    let language = 'Chinese';
+    const config = Object.assign(createRequestConfig(), {
+      getLanguage: () => language,
+      getGoalManager: vi.fn().mockReturnValue({ getGoal: () => undefined }),
+      isAsyncUserInteractionEnabled: () => false,
+      getSkillListingMaxDescChars: () => 80,
+      getSkillListingBudgetFraction: () => 0.1,
+      getSkillVisibilityOverrides: () => undefined,
+      getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
+    });
+    const attachmentCtx = createAttachmentContext('/workspace', 'session', { config });
+    const initialInputAttachments = await getAttachmentMessages(
+      'Use the tool.',
+      attachmentCtx,
+      [],
+      null,
+      { isMainThread: false, skipSkillDiscovery: true },
+    );
+    const bridge = createMockToolBridge(async (blocks) => {
+      language = 'French';
+      return {
+        toolResults: blocks.map((block) => ({
+          type: 'tool_result' as const,
+          tool_use_id: block.id,
+          content: 'file content',
+          is_error: false,
+        })),
+        allMessages: [],
+      };
+    });
+    mockStreamTurns.push(
+      makeToolUseStreamEvents('language-tool', 'Read', { path: '/test.ts' }),
+      makeTextStreamEvents('Done'),
+    );
+    const { events, terminal } = await drain(queryT({
+      prompt: 'Use the tool.',
+      promptId: 'reply-language-tool',
+      config,
+      toolBridge: bridge,
+      attachmentCtx,
+      initialInputAttachments,
+      systemPrompt: systemPromptFromText('Stable system prompt'),
+    }));
+    expect(terminal.reason).toBe('end_turn');
+    const [first, second] = mockInferenceRequests as ModelStreamRequest[];
+    expect(first.prompt.messages.filter((message) => message.role === 'system'))
+      .toEqual(second.prompt.messages.filter((message) => message.role === 'system'));
+    expect(JSON.stringify(first.prompt.messages)).toContain('Always respond in Chinese.');
+    expect(JSON.stringify(first.prompt.messages)).not.toContain('Always respond in French.');
+    expect(JSON.stringify(second.prompt.messages)).toContain('Always respond in French.');
+    expect(JSON.stringify(second.prompt.messages)).toContain('supersedes earlier');
+    expect(events.flatMap((event) =>
+      event.type === 'attachment' && event.attachment.type === 'language'
+        ? [event.attachment['language']]
+        : [],
+    )).toEqual(['Chinese', 'French']);
+  });
+
+  it.each(['French', undefined])('keeps the pending turn reply language after compaction (%s)', async (language) => {
+    let currentLanguage: string | undefined = 'Chinese';
+    const config = Object.assign(createRequestConfig(), {
+      getLanguage: () => currentLanguage,
+    });
+    const historical = createAttachmentMessage(
+      getLanguageAttachments(config, [])[0]!,
+    );
+    currentLanguage = language;
+    const pending = getLanguageAttachments(config, [historical]).map(
+      (attachment) => createAttachmentMessage(attachment),
+    );
+    const compressionPipeline = {
+      compress: vi.fn(async () => {
+        currentLanguage = 'Japanese';
+        return {
+          newHistory: [createUserMessage('Summary', { isCompactSummary: true })],
+          info: { compressionStatus: CompressionStatus.COMPRESSED, originalTokenCount: 10000, newTokenCount: 100 },
+        };
+      }),
+    };
+    setStreamEvents('Done');
+    const { events, terminal } = await drain(queryT({
+      prompt: 'Next question',
+      promptId: 'reply-language-compact',
+      messages: [historical],
+      initialInputAttachments: pending,
+      config,
+      workdirs: ['/workspace'],
+      compressionPipeline: compressionPipeline as never,
+      onCompressionCompleted: async (prior, compacted) => [
+        ...compacted,
+        ...getPostCompactLanguageAttachments(prior).map((attachment) =>
+          createAttachmentMessage(attachment),
+        ),
+      ],
+    }));
+    expect(terminal.reason).toBe('end_turn');
+    const request = lastRequestHistory();
+    const historicalReminder = 'Always respond in Chinese.';
+    const pendingReminder = language
+      ? 'Always respond in French.'
+      : 'The previous reply-language preference has been cleared.';
+    expect(request).toContain(historicalReminder);
+    expect(request).toContain(pendingReminder);
+    expect(request.indexOf(historicalReminder)).toBeLessThan(
+      request.indexOf(pendingReminder),
+    );
+    expect(request).not.toContain('Always respond in Japanese.');
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: 'attachment', attachment: historical.attachment }),
+    );
+  });
+
+  it.each(['custom', 'override', 'agent'] as const)(
+    'delivers the reply language with a %s system prompt',
+    async (source) => {
+      const config = Object.assign(createRequestConfig(), {
+        getLanguage: () => 'French',
+      });
+      const attachmentCtx = createAttachmentContext('/workspace', 'session', { config });
+      const initialInputAttachments = await getAttachmentMessages(
+        'Hello',
+        attachmentCtx,
+        [],
+        null,
+        { isMainThread: false, skipSkillDiscovery: true },
+      );
+      setStreamEvents('Done');
+      const blocks = systemPromptFromText('Host-provided system prompt');
+      const { terminal } = await drain(
+        queryT({
+          prompt: 'Hello',
+          promptId: 'reply-language-custom-assembly',
+          config,
+          initialInputAttachments,
+          resolveSystemPrompt: async () => ({ source, blocks }),
+        }),
+      );
+      expect(terminal.reason).toBe('end_turn');
+      expect(lastRequestHistory()).toContain('Host-provided system prompt');
+      expect(lastRequestHistory()).toContain('Always respond in French.');
+    },
+  );
+
   describe('Provider passive observation bridge', () => {
     type ObservedRequest = ModelStreamRequest & {
       qoder: { identity: ModelRequestProgressIdentity };
@@ -1613,8 +1763,8 @@ describe('query', () => {
           agentLoopContext: {
             config,
             toolRegistry: {
-              getAllToolNames: () => schemas.map(({ name }) => name),
-            } as ToolRegistry,
+              getSchema: async () => schemas,
+            } as unknown as ToolRegistry,
           } as AgentLoopContext,
           sessionId,
           cwd: '/workspace',
@@ -2703,7 +2853,10 @@ describe('query', () => {
             requestTokenCounting,
             'createRequestTokenAnchor',
           );
-          const projection = vi.spyOn(protocol, 'normalizeMessagesForAPI');
+          const projection = vi.spyOn(
+            requestConverter,
+            'normalizeMessagesWithInstructionBudget',
+          );
           const conversion = vi.spyOn(requestConverter, 'convertMessages');
           const persistedUsage = {
             ...cloneUsage(),
@@ -2713,7 +2866,13 @@ describe('query', () => {
             .spyOn(sessionStateUsage, 'loadLatestSessionUsage')
             .mockResolvedValue(persistedUsage);
           try {
-            const history = [createUserMessage('original-history')];
+            const attachmentCtx = createAttachmentContext('/workspace/project');
+            const history = [
+              createUserMessage('original-history'),
+              ...(await getDateChangeAttachments(attachmentCtx, [])).map(
+                createAttachmentMessage,
+              ),
+            ];
             const historyBefore = structuredClone(history);
             const prefix: NonNullable<QueryParams['preProjectedMessages']> = [
               {
@@ -2748,8 +2907,6 @@ describe('query', () => {
                 fireQueryEndEvent: vi.fn(),
               }),
             });
-            const attachmentCtx = createAttachmentContext('/workspace/project');
-            attachmentCtx.lastDateSeen = '1900-01-01';
             const hookCoordinator = {
               fireBefore: vi.fn().mockResolvedValue(null),
               fireAfter: vi.fn().mockResolvedValue(null),
@@ -2907,7 +3064,7 @@ describe('query', () => {
                     event.attachment.type === 'date_change',
                 ),
               ).toHaveLength(1);
-              expect(sent.split('Current date:')).toHaveLength(2);
+              expect(sent.split("Today's date is")).toHaveLength(2);
             }
             expect(history).toEqual(historyBefore);
           } finally {
@@ -3391,6 +3548,57 @@ describe('query', () => {
               ).length,
           );
           expect(prefix).toEqual(before);
+        },
+      );
+
+      it.each(['task', 'fork'] as const)(
+        'passes a tool image reference to a subagent with a vision fallback (%s)',
+        async (modelPurpose) => {
+          setStreamEvents('Hello');
+          const { manager, config } = setup();
+          const model = await manager.getModel('test-model');
+          model.capabilities.vision = false;
+          manager.select.mockResolvedValue({ model, config: {} });
+          const lookupFallback = vi.fn(async () => true);
+          Object.assign(config.getModelProviderManager(), {
+            isVisionSupportedWithFallback: lookupFallback,
+          });
+          Object.assign(config, {
+            storage: { getSessionImagesDir: () => '/session-images' },
+          });
+          const imageUrl = 'https://example.com/result.png';
+          await drain(
+            queryT({
+              prompt: 'Use the image',
+              promptId: 'subagent-vision-fallback',
+              model: 'test-model',
+              config,
+              isSubagent: true,
+              agentId: 'child-agent',
+              modelPurpose,
+              preProjectedMessages: [
+                { role: 'user', content: 'Read the image' },
+                {
+                  role: 'assistant',
+                  content: [],
+                  toolCalls: [{ id: 'image-read', name: 'Read', arguments: '{}' }],
+                },
+                {
+                  role: 'tool',
+                  toolCallId: 'image-read',
+                  content: [{ type: 'image', source: { type: 'url', url: imageUrl } }],
+                },
+              ],
+            }),
+          );
+
+          const request = manager.inference.mock.calls[0]![0];
+          expect(lookupFallback).toHaveBeenCalledWith(model);
+          expect(request.prompt.messages.find((message) => message.role === 'tool'))
+            .toMatchObject({
+              toolCallId: 'image-read',
+              content: [{ type: 'text', text: expect.stringContaining(imageUrl) }],
+            });
         },
       );
 
@@ -5204,7 +5412,7 @@ describe('query', () => {
       },
     );
 
-    it('marks automatic compaction replay without changing the installed history', async () => {
+    it('delivers only new compaction records without changing the installed history', async () => {
       setBudget([1]);
       mockStreamTurns.push(makeTextStreamEvents('Completed'));
       const kept = createAssistantMessage({
@@ -5226,7 +5434,17 @@ describe('query', () => {
         },
       });
       const newHistory = [boundary, summary, kept, user];
-      const installed = vi.fn(async (_prior: readonly Message[], next: readonly Message[]) => next);
+      const installed = vi.fn(
+        async (_prior: readonly Message[], next: readonly Message[]) => next,
+      );
+      const attachmentCtx = createAttachmentContext('/workspace/project');
+      const filePath = '/workspace/project/before-compact.ts';
+      attachmentCtx.fileReadState.set(filePath, {
+        content: 'previous contents',
+        timestamp: 100,
+        offset: undefined,
+        limit: undefined,
+      });
       const compressionPipeline = {
         compress: vi.fn().mockResolvedValue({
           newHistory,
@@ -5238,25 +5456,318 @@ describe('query', () => {
         }),
       };
       const { events } = await drain(
-        queryT(options({
-          skipInitialUserMessage: true,
-          messages: [kept, user],
-          workdirs: ['/workspace/project'],
-          compressionPipeline: compressionPipeline as never,
-          onCompressionCompleted: installed,
-        })),
+        queryT(
+          options({
+            skipInitialUserMessage: true,
+            messages: [kept, user],
+            workdirs: ['/workspace/project'],
+            attachmentCtx,
+            compressionPipeline: compressionPipeline as never,
+            onCompressionCompleted: installed,
+          }),
+        ),
       );
-      expect(events.find((event) => event.type === 'assistant' && event.uuid === kept.uuid))
-        .toEqual({ ...kept, isVisibleInTranscriptOnly: true });
-      expect(events.find((event) => event.type === 'user' && event.uuid === user.uuid)).toBe(user);
+      expect(
+        events.find(
+          (event) => event.type === 'assistant' && event.uuid === kept.uuid,
+        ),
+      ).toBeUndefined();
+      expect(
+        events.find(
+          (event) => event.type === 'user' && event.uuid === user.uuid,
+        ),
+      ).toBeUndefined();
+      expect(events).toContain(boundary);
+      expect(events).toContain(summary);
+      expect(requestText(0)).toContain('Previous answer');
+      expect(requestText(0)).toContain('Next task');
       expect(kept).not.toHaveProperty('isVisibleInTranscriptOnly');
-      expect(installed).toHaveBeenCalledWith(expect.any(Array), newHistory);
-      const fresh = events.filter((event) => event.type === 'assistant' && event.uuid !== kept.uuid);
+      expect(installed).toHaveBeenCalledWith(
+        expect.any(Array),
+        newHistory,
+        new Map([[filePath, 100]]),
+      );
+      expect(attachmentCtx.fileReadState.has(filePath)).toBe(false);
+      const fresh = events.filter(
+        (event) => event.type === 'assistant' && event.uuid !== kept.uuid,
+      );
       expect(fresh.length).toBeGreaterThan(0);
       for (const message of fresh) {
         expect(message).not.toHaveProperty('isVisibleInTranscriptOnly');
       }
     });
+
+    it.each([
+      { trigger: 'auto', isSubagent: false },
+      { trigger: 'auto', isSubagent: true },
+      { trigger: 'reactive', isSubagent: false },
+      { trigger: 'reactive', isSubagent: true },
+    ] as const)(
+      'delivers five tool calls and results once across $trigger compaction (subagent=$isSubagent)',
+      async ({ trigger, isSubagent }) => {
+        setBudget([20]);
+        const calls = Array.from({ length: 5 }, (_, i) => ({
+          id: `kept-call-${i}`,
+          name: READ_FILE_TOOL_NAME,
+          input: { file_path: `/file-${i}` },
+        }));
+        mockStreamTurns.push(makeParallelToolUseStreamEvents(calls));
+        if (trigger === 'reactive') {
+          mockStreamTurns.push([
+            new ClientError('Prompt is too long', {
+              code: 'context_length_exceeded',
+              statusCode: 400,
+            }),
+          ]);
+        }
+        mockStreamTurns.push(makeTextStreamEvents('Completed'));
+        const summary = createUserMessage('Summary', {
+          isCompactSummary: true,
+        });
+        const boundary = createCompactBoundaryMessage({
+          trigger: 'auto',
+          preTokens: 10000,
+        });
+        let retained: readonly Message[] = [];
+        const compressionPipeline = {
+          compress: vi.fn(
+            async (history: readonly Message[], opts: { trigger: string }) => {
+              const results = history.filter(
+                (message) =>
+                  message.type === 'user' &&
+                  Array.isArray(message.message.content) &&
+                  message.message.content.some(
+                    (block) => block.type === 'tool_result',
+                  ),
+              );
+              const compact = opts.trigger === trigger && results.length === 5;
+              if (compact) retained = history;
+              return {
+                newHistory: compact ? [boundary, summary, ...history] : null,
+                info: {
+                  originalTokenCount: 10000,
+                  newTokenCount: 100,
+                  compressionStatus: compact
+                    ? CompressionStatus.COMPRESSED
+                    : CompressionStatus.NOOP,
+                },
+              };
+            },
+          ),
+        };
+        const bridge = budgetToolBridge([TEST_TOOL_SCHEMA]);
+        const { events, terminal } = await drain(
+          queryT(
+            options({
+              isSubagent,
+              workdirs: ['/workspace/project'],
+              toolBridge: bridge,
+              compressionPipeline: compressionPipeline as never,
+            }),
+          ),
+        );
+        expect(terminal.reason).toBe('end_turn');
+        expect(bridge.execute).toHaveBeenCalledTimes(5);
+        const toolUses = events.flatMap((event) =>
+          event.type === 'assistant'
+            ? event.message.content.filter((block) => block.type === 'tool_use')
+            : [],
+        );
+        const toolResults = events.flatMap((event) =>
+          event.type === 'user' && Array.isArray(event.message.content)
+            ? event.message.content.filter(
+                (block) => block.type === 'tool_result',
+              )
+            : [],
+        );
+        expect(toolUses.map((block) => block.id).sort()).toEqual(
+          calls.map((call) => call.id),
+        );
+        expect(toolResults.map((block) => block.tool_use_id).sort()).toEqual(
+          calls.map((call) => call.id),
+        );
+        expect(events.filter((event) => event === boundary)).toHaveLength(1);
+        expect(events.filter((event) => event === summary)).toHaveLength(1);
+        for (const call of calls) {
+          expect(requestText(mockInferenceRequests.length - 1)).toContain(
+            call.id,
+          );
+        }
+        expect(
+          requestText(mockInferenceRequests.length - 1).match(/File content/g),
+        ).toHaveLength(5);
+        for (const message of retained) {
+          if (message.type === 'assistant')
+            expect(message).not.toHaveProperty('isVisibleInTranscriptOnly');
+        }
+      },
+    );
+
+    it.each(['auto', 'reactive'] as const)(
+      'waits for the consumer to finish prior outputs before %s onCompressionCompleted runs',
+      async (trigger) => {
+        setBudget([5]);
+        mockStreamTurns.push(
+          makeToolUseStreamEvents('drain-call-1', READ_FILE_TOOL_NAME, {
+            file_path: '/drain.ts',
+          }),
+        );
+        if (trigger === 'reactive') {
+          mockStreamTurns.push([
+            new ClientError('Prompt is too long', {
+              code: 'context_length_exceeded',
+              statusCode: 400,
+            }),
+          ]);
+        }
+        mockStreamTurns.push(makeTextStreamEvents('Done after drain'));
+        const summary = createUserMessage('Drained summary', {
+          isCompactSummary: true,
+        });
+        const boundary = createCompactBoundaryMessage({
+          trigger: 'auto',
+          preTokens: 10000,
+        });
+        let releaseCompressDone!: () => void;
+        const compressDone = new Promise<void>((resolve) => {
+          releaseCompressDone = resolve;
+        });
+        const compressionPipeline = {
+          compress: vi.fn(
+            async (history: readonly Message[], opts: { trigger: string }) => {
+              const hasToolResult = history.some(isRuntimeToolResultEvent);
+              const compact = opts.trigger === trigger && hasToolResult;
+              if (compact) releaseCompressDone();
+              return {
+                newHistory: compact ? [boundary, summary, ...history] : null,
+                info: {
+                  originalTokenCount: 10000,
+                  newTokenCount: 100,
+                  compressionStatus: compact
+                    ? CompressionStatus.COMPRESSED
+                    : CompressionStatus.NOOP,
+                },
+              };
+            },
+          ),
+        };
+        const consumedUuids = new Set<string>();
+        let missingAtCompact: string[] = [];
+        const onCompressionCompleted = vi.fn(
+          async (prior: readonly Message[], next: readonly Message[]) => {
+            missingAtCompact = prior
+              .filter((m) => m.type === 'assistant' || m.type === 'user')
+              .map((m) => m.uuid)
+              .filter((uuid) => !consumedUuids.has(uuid));
+            return next;
+          },
+        );
+        const bridge = budgetToolBridge([TEST_TOOL_SCHEMA]);
+        const gen = queryT(
+          options({
+            workdirs: ['/workspace/project'],
+            toolBridge: bridge,
+            compressionPipeline: compressionPipeline as never,
+            onCompressionCompleted,
+          }),
+        );
+        let pausedOnce = false;
+        let step = await gen.next();
+        while (!step.done) {
+          const event = step.value;
+          if (event.type === 'assistant' && !pausedOnce) {
+            pausedOnce = true;
+            // Hold the consumer until compression finishes so compaction must
+            // wait on the drain barrier instead of mutating host state early.
+            await compressDone;
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(onCompressionCompleted).not.toHaveBeenCalled();
+          }
+          if (event.type === 'assistant' || event.type === 'user') {
+            consumedUuids.add(event.uuid);
+          }
+          step = await gen.next();
+        }
+        expect(step.value.reason).toBe('end_turn');
+        expect(onCompressionCompleted).toHaveBeenCalledOnce();
+        expect(missingAtCompact).toEqual([]);
+      },
+    );
+
+    it.each(['auto', 'reactive'] as const)(
+      'unblocks the pre-compaction drain barrier cleanly on abort without calling %s onCompressionCompleted',
+      async (trigger) => {
+        setBudget([5]);
+        mockStreamTurns.push(
+          makeToolUseStreamEvents('abort-drain-call', READ_FILE_TOOL_NAME, {
+            file_path: '/abort-drain.ts',
+          }),
+        );
+        if (trigger === 'reactive') {
+          mockStreamTurns.push([
+            new ClientError('Prompt is too long', {
+              code: 'context_length_exceeded',
+              statusCode: 400,
+            }),
+          ]);
+        }
+        let releaseCompressDone!: () => void;
+        const compressDone = new Promise<void>((resolve) => {
+          releaseCompressDone = resolve;
+        });
+        const compressionPipeline = {
+          compress: vi.fn(
+            async (history: readonly Message[], opts: { trigger: string }) => {
+              const compact =
+                opts.trigger === trigger &&
+                history.some(isRuntimeToolResultEvent);
+              if (compact) releaseCompressDone();
+              return {
+                newHistory: compact
+                  ? [createUserMessage('Summary', { isCompactSummary: true })]
+                  : null,
+                info: {
+                  originalTokenCount: 10000,
+                  newTokenCount: 100,
+                  compressionStatus: compact
+                    ? CompressionStatus.COMPRESSED
+                    : CompressionStatus.NOOP,
+                },
+              };
+            },
+          ),
+        };
+        const onCompressionCompleted = vi.fn(async (_prior, next) => next);
+        const controller = new AbortController();
+        const bridge = budgetToolBridge([TEST_TOOL_SCHEMA]);
+        const gen = queryT(
+          options({
+            signal: controller.signal,
+            workdirs: ['/workspace/project'],
+            toolBridge: bridge,
+            compressionPipeline: compressionPipeline as never,
+            onCompressionCompleted,
+          }),
+        );
+        const apiErrors: string[] = [];
+        let step = await gen.next();
+        while (!step.done) {
+          const event = step.value;
+          if (event.type === 'assistant' && !controller.signal.aborted) {
+            await compressDone;
+            await new Promise((resolve) => setImmediate(resolve));
+            controller.abort();
+          }
+          if (event.type === 'assistant' && event.isApiErrorMessage) {
+            apiErrors.push(JSON.stringify(event.message.content));
+          }
+          step = await gen.next();
+        }
+        expect(step.value.reason).toBe('abort');
+        expect(apiErrors).toEqual([]);
+        expect(onCompressionCompleted).not.toHaveBeenCalled();
+      },
+    );
 
     it('keeps the current reminder outside compacted history', async () => {
       setBudget([1]);
@@ -5346,24 +5857,14 @@ describe('query', () => {
             }),
           ),
         };
-        // Force compaction rather than the earlier history-truncation fallback.
-        const truncation = vi
-          .spyOn(ptlRetry, 'truncateHeadForPtlRetry')
-          .mockReturnValueOnce(null);
-        const { events, terminal } = await (async () => {
-          try {
-            return await drain(
-              queryT(
-                options({
-                  workdirs: ['/workspace/project'],
-                  compressionPipeline: compressionPipeline as never,
-                }),
-              ),
-            );
-          } finally {
-            truncation.mockRestore();
-          }
-        })();
+        const { events, terminal } = await drain(
+          queryT(
+            options({
+              workdirs: ['/workspace/project'],
+              compressionPipeline: compressionPipeline as never,
+            }),
+          ),
+        );
         expect(compressionPipeline.compress).toHaveBeenCalledWith(
           expect.any(Array),
           expect.objectContaining({ trigger: 'reactive' }),
@@ -6752,6 +7253,124 @@ describe('query', () => {
   });
 
   describe('state-machine continuations', () => {
+    const ptlFailure = () => [
+      new ModelInferenceError('Prompt is too long', {
+        kind: 'prompt_too_long',
+        status: 413,
+        phase: 'before_output',
+      }),
+    ];
+
+    const earlierRounds = (count: number) =>
+      Array.from({ length: count }, (_, index) => [
+        createUserMessage(`Earlier prompt ${index}`),
+        createAssistantMessage({
+          messageId: `earlier-response-${index}`,
+          blocks: [{ type: 'text', text: `Earlier answer ${index}` }],
+          model: 'test-model',
+          stopReason: 'end_turn',
+        }),
+      ]).flat();
+
+    it.each([
+      {
+        outcome: 'success',
+        status: CompressionStatus.COMPRESSED,
+        overflows: 1,
+        requests: 2,
+        reason: 'end_turn',
+        summarized: true,
+        truncated: false,
+      },
+      {
+        outcome: 'failed',
+        status: CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
+        overflows: 1,
+        requests: 2,
+        reason: 'end_turn',
+        summarized: false,
+        truncated: true,
+      },
+      {
+        outcome: 'overflow again',
+        status: CompressionStatus.COMPRESSED,
+        overflows: 2,
+        requests: 3,
+        reason: 'end_turn',
+        summarized: true,
+        truncated: true,
+      },
+      {
+        outcome: 'blocked',
+        status: CompressionStatus.COMPRESSION_FAILED_PRECOMPACT_BLOCKED,
+        overflows: 1,
+        requests: 1,
+        reason: 'error',
+        summarized: false,
+        truncated: false,
+      },
+    ])(
+      'tries reactive compaction before PTL truncation ($outcome)',
+      async ({ status, overflows, requests, reason, summarized, truncated }) => {
+        for (let i = 0; i < overflows; i++) mockStreamTurns.push(ptlFailure());
+        mockStreamTurns.push(makeTextStreamEvents('Done'));
+        const messages = earlierRounds(6);
+        const summary = createUserMessage('Saved constraints', {
+          isCompactSummary: true,
+        });
+        const compress = vi.fn(
+          async (history: readonly Message[], options: CompressOptions) => {
+            const compressionStatus =
+              options.trigger === 'reactive' ? status : CompressionStatus.NOOP;
+            return {
+              newHistory:
+                compressionStatus === CompressionStatus.COMPRESSED
+                  ? [summary, ...history.slice(-2)]
+                  : null,
+              info: {
+                originalTokenCount: 1000,
+                newTokenCount: 100,
+                compressionStatus,
+              },
+            };
+          },
+        );
+        const { terminal } = await drain(
+          queryT({
+            prompt: 'Latest user request',
+            model: 'test-model',
+            promptId: 'reactive-before-truncation',
+            messages,
+            compressionPipeline: { compress } as never,
+          }),
+        );
+        const calls = compress.mock.calls.filter(
+          ([, options]) => options.trigger === 'reactive',
+        );
+        expect(calls).toHaveLength(1);
+        const [history] = calls[0]!;
+        expect(history).toContainEqual(messages[0]);
+        expect(JSON.stringify(history)).toContain('Latest user request');
+        expect(terminal.reason).toBe(reason);
+        expect(mockInferenceRequests).toHaveLength(requests);
+        const retries = mockInferenceRequests
+          .slice(1)
+          .map((request) =>
+            JSON.stringify((request as ModelStreamRequest).prompt.messages),
+          );
+        for (const retry of retries) {
+          expect(retry.match(/Latest user request/g)).toHaveLength(1);
+        }
+        if (summarized) {
+          expect(retries[0]).toContain('Saved constraints');
+          expect(retries[0]).not.toContain(ptlRetry.PTL_RETRY_MARKER);
+        }
+        if (truncated) {
+          expect(retries.at(-1)).toContain(ptlRetry.PTL_RETRY_MARKER);
+        }
+      },
+    );
+
     it.each([
       {
         name: 'caps consecutive failures',
@@ -6795,13 +7414,6 @@ describe('query', () => {
           response === 'complete' ||
           response === 'tool_complete' ||
           response === 'complete_then_exhausted';
-        const ptlFailure = () => [
-          new ModelInferenceError('Prompt is too long', {
-            kind: 'prompt_too_long',
-            status: 413,
-            phase: 'before_output',
-          }),
-        ];
         mockStreamTurns.push(ptlFailure(), ptlFailure(), ptlFailure());
         if (successBetweenFailures) {
           mockStreamTurns.push(
@@ -6846,15 +7458,7 @@ describe('query', () => {
           fireStopFailure: vi.fn().mockResolvedValue(undefined),
         };
         // Keep enough API rounds to allow truncation after all retry attempts.
-        const messages = Array.from({ length: 30 }, (_, index) => [
-          createUserMessage(`Earlier prompt ${index}`),
-          createAssistantMessage({
-            messageId: `earlier-response-${index}`,
-            blocks: [{ type: 'text', text: `Earlier answer ${index}` }],
-            model: 'test-model',
-            stopReason: 'end_turn',
-          }),
-        ]).flat();
+        const messages = earlierRounds(30);
 
         const { terminal } = await drain(
           queryT({
@@ -7024,10 +7628,10 @@ describe('query', () => {
         prompt: 'Original prompt',
         model: 'test-model',
         promptId: 'pid-max-tokens-open-tool',
-        querySelection: {
-          key: 'test-model',
+        selectModel: fixedSelection({
+          model: testProviderModel('test-model'),
           config: { context: { maxOutputTokens: 256 } },
-        },
+        }).resolve,
       });
 
       const { events, terminal } = await drain(gen);
@@ -7051,11 +7655,11 @@ describe('query', () => {
         'Original prompt',
         `Output token limit hit. Resume directly — no apology or recap.
 Continue from the last verifiable point in the visible conversation and tool results.
-Break the remaining work into smaller pieces.
+Break the remaining work into smaller pieces and continue until the original task is complete. Do not stop after completing only one piece.
 
 The following tool calls were cut off by the output limit and were not executed:
 - tool-1 (Read)
-Reissue them in smaller pieces if still needed.`,
+Reissue them in smaller pieces if still needed. Do not repeat tool calls that already completed.`,
       ]);
       const messageStops = events.filter(
         (
@@ -7132,10 +7736,10 @@ Reissue them in smaller pieces if still needed.`,
         prompt: 'Write the file',
         model: 'test-model',
         promptId: 'pid-max-tokens-tool-only',
-        querySelection: {
-          key: 'test-model',
+        selectModel: fixedSelection({
+          model: testProviderModel('test-model'),
           config: { context: { maxOutputTokens: 256 } },
-        },
+        }).resolve,
       });
 
       const { events, terminal } = await drain(gen);
@@ -7156,11 +7760,11 @@ Reissue them in smaller pieces if still needed.`,
         'Write the file',
         `Output token limit hit. Resume directly — no apology or recap.
 Continue from the last verifiable point in the visible conversation and tool results.
-Break the remaining work into smaller pieces.
+Break the remaining work into smaller pieces and continue until the original task is complete. Do not stop after completing only one piece.
 
 The following tool calls were cut off by the output limit and were not executed:
 - tool-write-1 (Write)
-Reissue them in smaller pieces if still needed.`,
+Reissue them in smaller pieces if still needed. Do not repeat tool calls that already completed.`,
       ]);
       expect(assistantEvents).toHaveLength(1);
       expect(assistantEvents[0]?.message.content[0]).toMatchObject({
@@ -7180,16 +7784,13 @@ Reissue them in smaller pieces if still needed.`,
         prompt: 'Original prompt',
         model: 'test-model',
         promptId: 'pid-max-tokens-recovery',
-        querySelection: {
-          key: 'test-model',
-          config: { context: { maxOutputTokens: 256 } },
-        },
-        selectModel: fixedSelection(
-          testModelResolution({
+        selectModel: fixedSelection({
+          model: {
             ...testProviderModel('test-model'),
             limits: { maxContextTokens: 128_000, maxOutputTokens: 256 },
-          }),
-        ).resolve,
+          },
+          config: { context: { maxOutputTokens: 256 } },
+        }).resolve,
       });
 
       const { events, terminal } = await drain(gen);
@@ -7210,7 +7811,7 @@ Reissue them in smaller pieces if still needed.`,
         'Original prompt',
         `Output token limit hit. Resume directly — no apology or recap.
 Continue from the last verifiable point in the visible conversation and tool results.
-Break the remaining work into smaller pieces.`,
+Break the remaining work into smaller pieces and continue until the original task is complete. Do not stop after completing only one piece.`,
       ]);
       expect(assistantEvents).toHaveLength(2);
       expect(assistantEvents[0]?.message.content[0]).toMatchObject({
@@ -7229,7 +7830,6 @@ Break the remaining work into smaller pieces.`,
         mockStreamTurns.push(
           makeMaxTokensStreamEvents('Partial response 1', contentType),
           makeMaxTokensStreamEvents('Partial response 2', contentType),
-          makeMaxTokensStreamEvents('Partial response 3', contentType),
         );
         mockFetch.mockResolvedValue(mockOkResponse());
 
@@ -7237,10 +7837,10 @@ Break the remaining work into smaller pieces.`,
           prompt: 'Original prompt',
           model: 'test-model',
           promptId: 'pid-max-tokens-limit',
-          querySelection: {
-            key: 'test-model',
+          selectModel: fixedSelection({
+            model: { ...testProviderModel('test-model'), source: 'custom' },
             config: { context: { maxOutputTokens: 256 } },
-          },
+          }).resolve,
         });
 
         const { events, terminal } = await drain(gen);
@@ -7268,19 +7868,20 @@ Break the remaining work into smaller pieces.`,
             error_code: 'max_output_tokens',
             retryable: false,
           },
-          usage: { input_tokens: 30, output_tokens: 15 },
+          usage: { input_tokens: 20, output_tokens: 10 },
         });
         expect(
           events.filter((event) => event.type === 'request_start'),
-        ).toHaveLength(3);
+        ).toHaveLength(2);
         expect(userEvents.map((event) => event.message.content)).toEqual([
           'Original prompt',
-          `Output token limit hit. Resume directly — no apology or recap.
+          contentType === 'thinking'
+            ? expect.stringContaining(
+                'Keep reasoning brief and produce an answer or a complete tool call promptly.',
+              )
+            : `Output token limit hit. Resume directly — no apology or recap.
 Continue from the last verifiable point in the visible conversation and tool results.
-Break the remaining work into smaller pieces.`,
-          `Output token limit hit. Resume directly — no apology or recap.
-Continue from the last verifiable point in the visible conversation and tool results.
-Break the remaining work into smaller pieces.`,
+Break the remaining work into smaller pieces and continue until the original task is complete. Do not stop after completing only one piece.`,
         ]);
         expect(
           partialResponses.map((event) => event.message.content[0]),
@@ -7292,10 +7893,6 @@ Break the remaining work into smaller pieces.`,
           expect.objectContaining({
             type: contentType,
             [contentType]: 'Partial response 2',
-          }),
-          expect.objectContaining({
-            type: contentType,
-            [contentType]: 'Partial response 3',
           }),
         ]);
         expect(errorEvents).toEqual([
@@ -7310,7 +7907,6 @@ Break the remaining work into smaller pieces.`,
     it('max output tokens recovery succeeds on the last allowed continuation', async () => {
       mockStreamTurns.push(
         makeMaxTokensStreamEvents('Partial response 1'),
-        makeMaxTokensStreamEvents('Partial response 2'),
         makeTextStreamEvents('Completed response'),
       );
       mockFetch.mockResolvedValue(mockOkResponse());
@@ -7319,10 +7915,10 @@ Break the remaining work into smaller pieces.`,
           prompt: 'Original prompt',
           model: 'test-model',
           promptId: 'pid-max-tokens-last-success',
-          querySelection: {
-            key: 'test-model',
+          selectModel: fixedSelection({
+            model: { ...testProviderModel('test-model'), source: 'custom' },
             config: { context: { maxOutputTokens: 256 } },
-          },
+          }).resolve,
         }),
       );
       expect(terminal.reason).toBe('end_turn');
@@ -7350,13 +7946,13 @@ Break the remaining work into smaller pieces.`,
           prompt: 'Original prompt',
           model: 'test-model',
           promptId: 'pid-max-tokens-cancel',
-          querySelection: {
-            key: 'test-model',
+          selectModel: fixedSelection({
+            model: { ...testProviderModel('test-model'), source: 'custom' },
             config: { context: { maxOutputTokens: 256 } },
-          },
+          }).resolve,
           signal: controller.signal,
           onCacheSafeSnapshot: () => {
-            if (++snapshots === 3) controller.abort();
+            if (++snapshots === 2) controller.abort();
           },
         }),
       );
@@ -7366,6 +7962,590 @@ Break the remaining work into smaller pieces.`,
           .filter(isRuntimeAssistantEvent)
           .some((event) => event.isApiErrorMessage),
       ).toBe(false);
+    });
+  });
+
+  describe('Output token escalation', () => {
+    const recordEvent = telemetry.record;
+    const recorded = (type: string) =>
+      recordEvent.mock.calls
+        .filter(([eventType]) => eventType === type)
+        .map(([, content]) => content);
+
+    beforeEach(() => {
+      recordEvent.mockReset().mockReturnValue(true);
+      recordEvent.mockClear();
+    });
+    afterEach(() => recordEvent.mockClear());
+
+    it.each([16 * 1024, 32 * 1024])(
+      'preserves a CLI output limit of %s without escalating',
+      async (limit) => {
+        const config = createRequestConfig({
+          getCliMaxOutputTokens: () => limit,
+        });
+        mockStreamTurns.push(makeMaxTokensStreamEvents('Partial'));
+        const { terminal } = await drain(
+          queryT({
+            config,
+            prompt: 'Finish the task',
+            promptId: 'cli-limit',
+            selectModel: fixedSelection({
+              model: testProviderModel('test-model'),
+              config: { context: { maxOutputTokens: limit } },
+            }).resolve,
+          }),
+        );
+        expect(terminal).toMatchObject({
+          reason: 'error',
+          error: { code: 'max_output_tokens' },
+        });
+        expect(mockInferenceRequests).toHaveLength(1);
+        expect(
+          (mockInferenceRequests[0] as ModelStreamRequest).resolution.config
+            .context?.maxOutputTokens,
+        ).toBe(limit);
+        expect(recorded(EVENT_NAMES.TASK_ENDED)[0]).toMatchObject({
+          output_limit_hit_count: 1,
+          output_limit_skip_reason: 'business_limit',
+          output_limit_recovery_attempt_count: 0,
+        });
+      },
+    );
+
+    it.each([16, 64])(
+      'preserves an explicit business output limit of %s without escalating',
+      async (limit) => {
+        mockStreamTurns.push(makeMaxTokensStreamEvents('Partial'));
+        const { terminal } = await drain(
+          queryT({
+            prompt: 'Short business task',
+            promptId: 'business-limit',
+            querySelection: { config: { context: { maxOutputTokens: limit } } },
+          }),
+        );
+        expect(terminal).toMatchObject({
+          reason: 'error',
+          error: { code: 'max_output_tokens' },
+        });
+        expect(mockInferenceRequests).toHaveLength(1);
+        expect(
+          (mockInferenceRequests[0] as ModelStreamRequest).resolution.config
+            .context?.maxOutputTokens,
+        ).toBe(limit);
+        expect(recorded(EVENT_NAMES.TASK_ENDED)[0]).toMatchObject({
+          output_limit_hit_count: 1,
+          output_limit_recovery_attempt_count: 0,
+          output_limit_skip_reason: 'business_limit',
+        });
+      },
+    );
+
+    it.each([
+      [32_000, 64_000],
+      [96_000, 128_000],
+    ])(
+      'continues at %s -> %s once and resets for the next user message',
+      async (initial, next) => {
+        const options: QueryTestOptions = {
+          prompt: 'Continue the file',
+          promptId: 'escalation',
+          selectModel: fixedSelection({
+            model: testProviderModel('test-model'),
+            config: { context: { maxOutputTokens: initial } },
+          }).resolve,
+        };
+        mockStreamTurns.push(
+          makeMaxTokensStreamEvents('Already written'),
+          makeTextStreamEvents('Done'),
+        );
+        const first = await drain(queryT(options));
+        expect(first.terminal.reason).toBe('end_turn');
+        expect(recorded(EVENT_NAMES.TASK_ENDED)).toEqual([
+          expect.objectContaining({
+            terminal_reason: 'end_turn',
+            output_limit_skip_reason: undefined,
+            output_limit_hit_count: 1,
+            output_limit_recovery_attempt_count: 1,
+            output_limit_recovery_success_count: 1,
+            output_limit_escalation_attempt_count: 1,
+          }),
+        ]);
+        expect(
+          mockInferenceRequests.map(
+            (r) =>
+              (r as ModelStreamRequest).resolution.config.context
+                ?.maxOutputTokens,
+          ),
+        ).toEqual([initial, next]);
+        expect(
+          JSON.stringify(
+            (mockInferenceRequests[1] as ModelStreamRequest).prompt.messages,
+          ),
+        ).toContain('Already written');
+        expect(
+          JSON.stringify(
+            (mockInferenceRequests[1] as ModelStreamRequest).prompt.messages,
+          ),
+        ).toContain(
+          'Break the remaining work into smaller pieces and continue until the original task is complete. Do not stop after completing only one piece',
+        );
+        mockStreamTurns.push(
+          makeMaxTokensStreamEvents('Second message'),
+          makeTextStreamEvents('Done again'),
+        );
+        expect(
+          (await drain(queryT({ ...options, promptId: 'next-user' }))).terminal
+            .reason,
+        ).toBe('end_turn');
+        expect(
+          mockInferenceRequests.map(
+            (r) =>
+              (r as ModelStreamRequest).resolution.config.context
+                ?.maxOutputTokens,
+          ),
+        ).toEqual([initial, next, initial, next]);
+        expect(
+          recorded(EVENT_NAMES.TASK_ENDED)[1],
+        ).toMatchObject({
+          output_limit_hit_count: 1,
+          output_limit_recovery_attempt_count: 1,
+        });
+      },
+    );
+
+    it.each([128_000, 160_000])(
+      'does not retry when the sent limit is already %s',
+      async (limit) => {
+        mockStreamTurns.push(makeMaxTokensStreamEvents('Partial'));
+        const { terminal } = await drain(
+          queryT({
+            prompt: 'Write',
+            promptId: 'ceiling',
+            selectModel: fixedSelection({
+              model: testProviderModel('test-model'),
+              config: { context: { maxOutputTokens: limit } },
+            }).resolve,
+          }),
+        );
+        expect(mockInferenceRequests).toHaveLength(1);
+        expect(
+          recorded(EVENT_NAMES.TASK_ENDED)[0],
+        ).toMatchObject({
+          output_limit_hit_count: 1,
+          output_limit_recovery_attempt_count: 0,
+          output_limit_skip_reason: 'at_cap',
+        });
+        expect(terminal).toMatchObject({
+          reason: 'error',
+          error: { code: 'max_output_tokens' },
+        });
+      },
+    );
+
+    it.each([
+      { source: 'custom' },
+      { source: 'qoder', serverScene: 'byok_enterprise' },
+      { source: 'qoder', connection: {} },
+    ].flatMap((fields) => ['success', 'truncated', 'error'].map((outcome) => ({ fields, outcome }))))('escalates BYOK once using the same recovery telemetry: %j', async ({ fields, outcome }) => {
+      mockStreamTurns.push(
+        makeMaxTokensStreamEvents('One'),
+        outcome === 'success' ? makeTextStreamEvents('Done') : outcome === 'truncated' ? makeMaxTokensStreamEvents('Two') : [new ModelInferenceError('Unsupported output limit', { kind: 'invalid_request', status: 400, phase: 'before_output' })],
+      );
+      const { terminal } = await drain(
+        queryT({
+          prompt: 'Write',
+          promptId: 'byok-limit',
+          selectModel: fixedSelection({
+            model: { ...testProviderModel('test-model'), ...fields },
+            config: { context: { maxOutputTokens: 32_000 } },
+          }).resolve,
+        }),
+      );
+      expect(terminal.reason).toBe(outcome === 'success' ? 'end_turn' : 'error');
+      if (outcome !== 'success') expect(terminal).toMatchObject({ error: { code: 'max_output_tokens' } });
+      expect(
+        mockInferenceRequests.map(
+          (r) =>
+            (r as ModelStreamRequest).resolution.config.context
+              ?.maxOutputTokens,
+        ),
+      ).toEqual([32_000, 64_000]);
+      expect(
+        recorded(EVENT_NAMES.TASK_ENDED)[0],
+      ).toMatchObject({
+        output_limit_hit_count: outcome === 'truncated' ? 2 : 1,
+        output_limit_recovery_attempt_count: 1,
+        output_limit_recovery_success_count: outcome === 'success' ? 1 : 0,
+        output_limit_escalation_attempt_count: 1,
+      });
+    });
+
+    it.each(['text', 'thinking'] as const)(
+      'fails after a second %s truncation',
+      async (kind) => {
+        mockStreamTurns.push(
+          makeMaxTokensStreamEvents('One', kind),
+          makeMaxTokensStreamEvents('Two', kind),
+        );
+        const { terminal } = await drain(
+          queryT({
+            prompt: 'Write',
+            promptId: 'escalation-exhaustion',
+            selectModel: fixedSelection({
+              model: testProviderModel('test-model'),
+              config: { context: { maxOutputTokens: 32_000 } },
+            }).resolve,
+          }),
+        );
+        expect(terminal).toMatchObject({
+          reason: 'error',
+          modelStopReason: 'max_tokens',
+          error: { code: 'max_output_tokens' },
+        });
+        expect(mockInferenceRequests).toHaveLength(2);
+        const recoveryPrompt = JSON.stringify(
+          (mockInferenceRequests[1] as ModelStreamRequest).prompt.messages,
+        );
+        if (kind === 'thinking') {
+          expect(recoveryPrompt).toContain('Keep reasoning brief');
+          expect(recoveryPrompt).not.toContain('"thinking":"One"');
+        } else {
+          expect(recoveryPrompt).toContain('One');
+        }
+        expect(
+          recorded(EVENT_NAMES.TASK_ENDED)[0],
+        ).toMatchObject({
+          terminal_reason: 'error',
+          output_limit_hit_count: 2,
+          output_limit_skip_reason: 'already_attempted',
+          output_limit_recovery_attempt_count: 1,
+          output_limit_recovery_success_count: 0,
+        });
+      },
+    );
+
+    it.each(['rejection', 'partial', 'partial-tool', 'context'] as const)(
+      'reports max output tokens when escalation fails: %s',
+      async (kind) => {
+        const cause = new ModelInferenceError(
+          kind === 'context'
+            ? 'Prompt is too long'
+            : 'Unsupported output limit',
+          {
+            kind: kind === 'context' ? 'prompt_too_long' : 'invalid_request',
+            status: 400,
+            phase: kind.startsWith('partial') ? 'after_output' : 'before_output',
+          },
+        );
+        mockStreamTurns.push(makeMaxTokensStreamEvents('Partial'), [
+          ...(kind === 'partial'
+            ? makeTextStreamEvents('More partial').slice(0, 3)
+            : kind === 'partial-tool'
+              ? makeToolUseStreamEvents('retry-tool', READ_FILE_TOOL_NAME, { file_path: '/fixture.txt' }).slice(0, 4)
+              : []),
+          cause,
+        ]);
+        const bridge = createMockStreamingToolBridge(async (blocks) => ({
+          toolResults: blocks.map((block) => ({ type: 'tool_result', tool_use_id: block.id, content: 'Read once', is_error: false })),
+          allMessages: [],
+          settlement: new Map(blocks.map((block) => [block.id, 'completed' as const])),
+        }));
+        const { terminal, events } = await drain(
+          queryT({
+            prompt: 'Write',
+            promptId: 'escalation-failure',
+            toolBridge: bridge,
+            selectModel: fixedSelection({
+              model: testProviderModel('test-model'),
+              config: { context: { maxOutputTokens: 32_000 } },
+            }).resolve,
+          }),
+        );
+        expect(terminal).toMatchObject({
+          reason: 'error',
+          modelStopReason: 'max_tokens',
+          error: { code: 'max_output_tokens' },
+        });
+        expect(
+          events
+            .filter(isRuntimeAssistantEvent)
+            .filter((event) => event.isApiErrorMessage),
+        ).toEqual([
+          expect.objectContaining({
+            error: 'max_output_tokens',
+            displayErrorCode: 'max_output_tokens',
+          }),
+        ]);
+        expect(mockInferenceRequests).toHaveLength(2);
+        expect(bridge.execute).toHaveBeenCalledTimes(kind === 'partial-tool' ? 1 : 0);
+        expect(recorded(EVENT_NAMES.TASK_ENDED)[0]).toMatchObject({
+          model_stop_reason: 'max_tokens',
+          output_limit_hit_count: 1,
+          output_limit_recovery_attempt_count: 1,
+          output_limit_recovery_success_count: 0,
+        });
+      },
+    );
+
+    it.each(['refusal', 'malformed'] as const)(
+      'does not count a %s recovery reply as successful recovery',
+      async (kind) => {
+        mockStreamTurns.push(
+          makeMaxTokensStreamEvents('Partial'),
+          kind === 'refusal'
+            ? makeRefusalStreamEvents('Cannot continue')
+            : makeMalformedToolUseStreamEvents('Malformed tool response'),
+          makeTextStreamEvents('Completed after separate tool correction'),
+        );
+        await drain(queryT({
+          prompt: 'Write',
+          promptId: 'recovery-not-success',
+          selectModel: fixedSelection({
+            model: testProviderModel('test-model'),
+            config: { context: { maxOutputTokens: 32_000 } },
+          }).resolve,
+        }));
+        expect(recorded(EVENT_NAMES.TASK_ENDED)[0]).toMatchObject({
+          output_limit_hit_count: 1,
+          output_limit_recovery_attempt_count: 1,
+          output_limit_recovery_success_count: 0,
+          output_limit_skip_reason: undefined,
+        });
+      },
+    );
+
+    it('keeps cancellation during the escalation request', async () => {
+      const controller = new AbortController();
+      let requests = 0;
+      mockStreamTurns.push(
+        makeMaxTokensStreamEvents('Partial'),
+        makeTextStreamEvents('Done'),
+      );
+      const { terminal } = await drain(
+        queryT({
+          prompt: 'Write',
+          promptId: 'escalation-cancel',
+          signal: controller.signal,
+          selectModel: fixedSelection({
+            model: testProviderModel('test-model'),
+            config: { context: { maxOutputTokens: 32_000 } },
+          }).resolve,
+          onCacheSafeSnapshot: () => {
+            if (++requests === 2) controller.abort();
+          },
+        }),
+      );
+      expect(terminal.reason).toBe('abort');
+      expect(
+        recorded(EVENT_NAMES.TASK_ENDED)[0],
+      ).toMatchObject({
+        terminal_reason: 'abort',
+        output_limit_hit_count: 1,
+        output_limit_recovery_attempt_count: 0,
+      });
+    });
+
+    it('does not count recovery blocked by maxTurns as an attempt', async () => {
+      mockStreamTurns.push(makeMaxTokensStreamEvents('Partial'));
+      const { terminal } = await drain(
+        queryT({
+          prompt: 'Write',
+          promptId: 'recovery-turn-limit',
+          maxTurns: 1,
+          selectModel: fixedSelection({
+            model: testProviderModel('test-model'),
+            config: { context: { maxOutputTokens: 32_000 } },
+          }).resolve,
+        }),
+      );
+      expect(terminal.reason).toBe('max_turns');
+      expect(
+        recorded(EVENT_NAMES.TASK_ENDED)[0],
+      ).toMatchObject({
+        output_limit_hit_count: 1,
+        output_limit_recovery_attempt_count: 0,
+      });
+    });
+
+    it('records cancellation after a recovery call starts separately from failure', async () => {
+      mockStreamTurns.push(makeMaxTokensStreamEvents('Partial'), [
+        new DOMException('cancelled', 'AbortError'),
+      ]);
+      const { terminal } = await drain(
+        queryT({
+          prompt: 'Write',
+          promptId: 'recovery-abort-after-start',
+          selectModel: fixedSelection({
+            model: testProviderModel('test-model'),
+            config: { context: { maxOutputTokens: 32_000 } },
+          }).resolve,
+        }),
+      );
+      expect(terminal.reason).toBe('abort');
+      expect(
+        recorded(EVENT_NAMES.TASK_ENDED)[0],
+      ).toMatchObject({
+        terminal_reason: 'abort',
+        output_limit_recovery_attempt_count: 1,
+        output_limit_recovery_success_count: 0,
+      });
+    });
+
+    it('does not carry the escalated limit or grant another attempt after switching to BYOK', async () => {
+      const bridge = createMockToolBridge(async ([block]) => ({
+        toolResults: [
+          {
+            type: 'tool_result',
+            tool_use_id: block.id,
+            content: 'Selected BYOK',
+            is_error: false,
+          },
+        ],
+        allMessages: [
+          {
+            message: {
+              type: 'tool_result',
+              toolCallId: block.id,
+              content: 'Selected BYOK',
+              isError: false,
+            },
+            contextModifier: {
+              toolCallId: block.id,
+              modifyContext: (context: ToolUseContext) => ({
+                ...context,
+                skillOverrides: { model: 'byok-model' },
+              }),
+            },
+          },
+        ],
+      }));
+      const initial = fixedSelection({
+        model: testProviderModel('test-model'),
+        config: { context: { maxOutputTokens: 32_000 } },
+      });
+      mockStreamTurns.push(
+        makeMaxTokensStreamEvents('Partial'),
+        makeToolUseStreamEvents('select-byok', 'Skill', {}),
+        makeMaxTokensStreamEvents('BYOK partial'),
+      );
+      const { terminal } = await drain(
+        queryT({
+          prompt: 'Write',
+          promptId: 'escalation-switch',
+          toolBridge: bridge,
+          selectModel: async (input) => {
+            const selected = await initial.resolve(input);
+            return selected.model.key === 'byok-model'
+              ? {
+                  model: { ...selected.model, source: 'custom' },
+                  config: { context: { maxOutputTokens: 8_000 } },
+                }
+              : selected;
+          },
+        }),
+      );
+      expect(terminal).toMatchObject({ reason: 'error', error: { code: 'max_output_tokens' } });
+      expect(
+        mockInferenceRequests.map(
+          (r) =>
+            (r as ModelStreamRequest).resolution.config.context
+              ?.maxOutputTokens,
+        ),
+      ).toEqual([32_000, 64_000, 8_000]);
+    });
+
+    it('settles completed tools before escalating and does not reset escalation after a tool round', async () => {
+      const bridge = createMockToolBridge(async ([block]) => ({
+        toolResults: [
+          {
+            type: 'tool_result',
+            tool_use_id: block.id,
+            content: 'Read once',
+            is_error: false,
+          },
+        ],
+        allMessages: [],
+      }));
+      const completed = makeToolUseStreamEvents('read-1', READ_FILE_TOOL_NAME, {
+        file_path: '/fixture.txt',
+      });
+      mockStreamTurns.push(
+        [
+          ...completed.slice(0, -2),
+          {
+            type: 'content_block_start',
+            index: 1,
+            content_block: {
+              type: 'tool_use',
+              id: 'write-cut',
+              name: 'Write',
+              input: {},
+            },
+          },
+          {
+            type: 'content_block_delta',
+            index: 1,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: '{"content":"unfinished',
+            },
+          },
+          {
+            type: 'message_delta',
+            delta: { stop_reason: 'max_tokens' },
+            usage: { output_tokens: 5 },
+          },
+          { type: 'message_stop' },
+        ],
+        makeToolUseStreamEvents('read-2', READ_FILE_TOOL_NAME, {
+          file_path: '/other.txt',
+        }),
+        makeMaxTokensStreamEvents('Still too long'),
+      );
+      const { terminal } = await drain(
+        queryT({
+          prompt: 'Write',
+          promptId: 'escalation-tools',
+          toolBridge: bridge,
+          selectModel: fixedSelection({
+            model: testProviderModel('test-model'),
+            config: { context: { maxOutputTokens: 32_000 } },
+          }).resolve,
+        }),
+      );
+      expect(terminal).toMatchObject({
+        reason: 'error',
+        error: { code: 'max_output_tokens' },
+      });
+      expect(
+        mockInferenceRequests.map(
+          (r) =>
+            (r as ModelStreamRequest).resolution.config.context
+              ?.maxOutputTokens,
+        ),
+      ).toEqual([32_000, 64_000, 64_000]);
+      expect(
+        vi.mocked(bridge.execute).mock.calls.map(([block]) => block.id),
+      ).toEqual(['read-1', 'read-2']);
+      expect(
+        JSON.stringify(
+          (mockInferenceRequests[1] as ModelStreamRequest).prompt.messages,
+        ),
+      ).toContain('Read once');
+      expect(
+        JSON.stringify(
+          (mockInferenceRequests[1] as ModelStreamRequest).prompt.messages,
+        ),
+      ).toContain('write-cut');
+      expect(
+        recorded(EVENT_NAMES.TASK_ENDED)[0],
+      ).toMatchObject({
+        terminal_reason: 'error',
+        output_limit_hit_count: 2,
+        output_limit_recovery_attempt_count: 1,
+        output_limit_recovery_success_count: 1,
+      });
     });
   });
 
@@ -10211,7 +11391,10 @@ Break the remaining work into smaller pieces.`,
 
     it('keeps the exact parent fork prefix and carries its Git baseline without replay', async () => {
       const ctx = context();
-      const history = [savedGit()];
+      const date = (await getDateChangeAttachments(ctx, [])).map(
+        createAttachmentMessage,
+      );
+      const history = [savedGit(), ...date];
       const prefix = buildForkContextMessages(history);
       const onCacheSafeSnapshot = vi.fn();
       setStreamEvents('Fork done');
@@ -10239,6 +11422,12 @@ Break the remaining work into smaller pieces.`,
         .messages;
       expect(request.slice(0, prefix.length)).toEqual(prefix);
       expect(JSON.stringify(request).match(/# gitStatus/g)).toHaveLength(1);
+      expect(JSON.stringify(request).match(/Today's date is/g)).toHaveLength(1);
+      expect(
+        events.some(
+          (e) => e.type === 'attachment' && e.attachment.type === 'date_change',
+        ),
+      ).toBe(false);
       expect(
         onCacheSafeSnapshot.mock.calls[0][0].contextAttachmentMessages,
       ).toContainEqual(history[0]);
@@ -10283,6 +11472,10 @@ Break the remaining work into smaller pieces.`,
     const root = path.resolve('/environment-test/project');
     const child = path.join(root, 'child');
 
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
     function context(isSubagent = false) {
       const ctx = createAttachmentContext(root, 'environment-agent', {
         isMainAgent: !isSubagent,
@@ -10300,6 +11493,21 @@ Break the remaining work into smaller pieces.`,
     async function baseline(ctx: ReturnType<typeof context>) {
       return runWithCwdOverride(root, async () =>
         (await getEnvironmentAttachments(ctx)).map(createAttachmentMessage),
+      );
+    }
+
+    function directModel(id: string) {
+      return { ...testProviderModel(`alibaba/${id}`), source: 'alibaba' };
+    }
+
+    function modelBaseline(id: string) {
+      return getModelAttachments(directModel(id)).map(createAttachmentMessage);
+    }
+
+    function modelEvents(events: readonly QueryEvent[]) {
+      return events.filter(
+        (event) =>
+          event.type === 'attachment' && event.attachment.type === 'model',
       );
     }
 
@@ -10343,6 +11551,8 @@ Break the remaining work into smaller pieces.`,
             (mockInferenceRequests[0] as ModelStreamRequest).prompt.messages,
           );
           expect(request.match(/# Environment\\n/g)).toHaveLength(1);
+          expect(request.match(/Today's date is/g)).toHaveLength(1);
+          expect(request).not.toContain('You are powered by the model');
           expect(request).toContain(
             JSON.stringify(`Primary working directory: ${cwd}`).slice(1, -1),
           );
@@ -10429,6 +11639,7 @@ Break the remaining work into smaller pieces.`,
             const request = JSON.stringify(calls.at(-1)!.prompt.messages);
             expect(request).toContain('Compacted context');
             expect(request.match(/# Environment\\n/g)).toHaveLength(1);
+            expect(request).not.toContain('You are powered by the model');
             expect(request).toContain(
               JSON.stringify(`Primary working directory: ${child}`).slice(
                 1,
@@ -10625,6 +11836,177 @@ Break the remaining work into smaller pieces.`,
               event.type === 'attachment' && isContextAttachmentMessage(event),
           ),
         ]);
+      },
+    );
+
+    async function runCompactedModelTurn(
+      isSubagent: boolean,
+      promptId: string,
+      messages: Message[],
+      ctx = context(isSubagent),
+      modelSelection = directModel('qwen4-max'),
+    ) {
+      const compressionPipeline = {
+        compress: vi.fn().mockResolvedValue({
+          newHistory: [createUserMessage('Compacted context')],
+          info: {
+            originalTokenCount: 100,
+            newTokenCount: 10,
+            compressionStatus: CompressionStatus.COMPRESSED,
+          },
+        }),
+      };
+      setStreamEvents('Done');
+      mockFetch.mockResolvedValue(mockOkResponse());
+      const { events, terminal } = await runWithCwdOverride(root, () =>
+        drain(
+          queryT({
+            prompt: 'Continue',
+            selectModel: fixedSelection(testModelResolution(modelSelection))
+              .resolve,
+            promptId,
+            messages,
+            attachmentCtx: ctx,
+            config: ctx.config,
+            isSubagent,
+            compressionPipeline: compressionPipeline as never,
+          }),
+        ),
+      );
+      expect(terminal.reason).toBe('end_turn');
+      return {
+        events,
+        request: JSON.stringify(
+          (mockInferenceRequests[0] as ModelStreamRequest).prompt.messages,
+        ),
+      };
+    }
+
+    it.each([false, true])(
+      'announces a direct-provider model on first request and restores it after compaction (subagent=%s)',
+      async (isSubagent) => {
+        const { events, request } = await runCompactedModelTurn(
+          isSubagent,
+          `model-direct-${isSubagent}`,
+          [createUserMessage('Earlier turn'), ...modelBaseline('qwen4-max')],
+        );
+        expect(
+          request.match(/You are powered by the model qwen4-max\./g),
+        ).toHaveLength(1);
+        expect(modelEvents(events)).toHaveLength(1);
+      },
+    );
+
+    it('announces the mapped ID after compaction and routes Responses by key', async () => {
+      const key = 'qmodel_latest';
+      const displayName = 'Qwen4-Max';
+      const id = 'qwen4-max';
+      vi.stubEnv(
+        'QWEN_CONFIG_QODER_MODEL_IDENTITY',
+        JSON.stringify({ enabled: true, models: { [key]: id } }),
+      );
+      const [entry] = mapQoderModelCatalog({
+        qcode: [{ key, display_name: displayName }],
+      });
+      const { events } = await runCompactedModelTurn(
+        false,
+        `model-qoder-${key}`,
+        [createUserMessage('Earlier turn')],
+        context(),
+        toQoderModel(entry),
+      );
+      expect(modelEvents(events)).toHaveLength(1);
+      const body = buildResponsesStreamReq(
+        mockInferenceRequests[0] as ModelStreamRequest,
+      );
+      expect(body.model).toBe(key);
+      const input = JSON.stringify(body.input);
+      expect(input).toContain(`You are powered by the model ${id}.`);
+      expect(input).not.toContain(key);
+      expect(input).not.toContain(displayName);
+    });
+
+    it('announces the Qwen subscription request model after compaction', async () => {
+      const subscriptionModel = qwenSubscriptionModel('qwen3.8-flash');
+      const { events } = await runCompactedModelTurn(
+        false,
+        'model-qwen-subscription',
+        [createUserMessage('Earlier turn')],
+        context(false),
+        subscriptionModel,
+      );
+      expect(modelEvents(events)).toHaveLength(1);
+      const body = buildChatCompletionsStreamReq(
+        mockInferenceRequests[0] as ModelStreamRequest,
+      );
+      expect(body.model).toBe('qwen3.8-flash');
+      const messages = JSON.stringify(body.messages);
+      expect(messages).toContain(`You are powered by the model ${body.model}.`);
+      expect(messages).not.toContain(subscriptionModel.key);
+    });
+
+    it.each([
+      { initial: '0', drifted: '1', announced: 0 },
+      { initial: '1', drifted: '0', announced: 1 },
+    ])(
+      'snapshots the model identity switch at session init (env=$initial, later $drifted)',
+      async ({ initial, drifted, announced }) => {
+        vi.stubEnv(MODEL_IDENTITY_ATTACHMENT_ENV, initial);
+        const ctx = context(false);
+        vi.stubEnv(MODEL_IDENTITY_ATTACHMENT_ENV, drifted);
+        const { events, request } = await runCompactedModelTurn(
+          false,
+          `model-direct-env-${initial}`,
+          [createUserMessage('Earlier turn')],
+          ctx,
+        );
+        expect(
+          request.match(/You are powered by the model qwen4-max\./g) ?? [],
+        ).toHaveLength(announced);
+        expect(modelEvents(events)).toHaveLength(announced);
+      },
+    );
+
+    it.each([
+      { parentModelId: 'qwen4-max', announced: 0 },
+      { parentModelId: 'qwen4-plus', announced: 1 },
+    ])(
+      'fork inherits the parent model baseline (parent=$parentModelId)',
+      async ({ parentModelId, announced }) => {
+        const ctx = context(true);
+        const history = [
+          ...(await baseline(ctx)),
+          ...modelBaseline(parentModelId),
+        ];
+        const prefix = buildForkContextMessages(history);
+        setStreamEvents('Fork done');
+        mockFetch.mockResolvedValue(mockOkResponse());
+        const { events, terminal } = await runWithCwdOverride(root, () =>
+          drain(
+            queryT({
+              prompt: 'Continue in fork',
+              selectModel: fixedSelection(
+                testModelResolution(directModel('qwen4-max')),
+              ).resolve,
+              promptId: 'model-fork',
+              messages: history,
+              preProjectedMessages: prefix,
+              attachmentCtx: ctx,
+              config: ctx.config,
+              isSubagent: true,
+            }),
+          ),
+        );
+        expect(terminal.reason).toBe('end_turn');
+        const request = (mockInferenceRequests[0] as ModelStreamRequest).prompt
+          .messages;
+        expect(request.slice(0, prefix.length)).toEqual(prefix);
+        expect(modelEvents(events)).toHaveLength(announced);
+        expect(
+          JSON.stringify(request).match(
+            /You are powered by the model qwen4-max\./g,
+          ),
+        ).toHaveLength(1);
       },
     );
 
@@ -11040,13 +12422,9 @@ Break the remaining work into smaller pieces.`,
       mockFetch.mockResolvedValue(mockOkResponse());
 
       const attachmentCtx = createAttachmentContext('/workspace/project');
-      attachmentCtx.planModeJustEntered = true;
       attachmentCtx.currentPlanFilePath = '/workspace/plans/session-plan.md';
-      const planStateManager = {
-        get isActive() {
-          return true;
-        },
-      } as Config['planStateManager'];
+      const planStateManager = new PlanStateManager();
+      planStateManager.enter();
       const config = {
         planStateManager,
         getMemoryContextManager: () => undefined,
@@ -11102,13 +12480,9 @@ Break the remaining work into smaller pieces.`,
         'plan-subagent',
         { isMainAgent: false },
       );
-      attachmentCtx.planModeJustEntered = true;
       attachmentCtx.currentPlanFilePath = '/workspace/plans/parent-plan.md';
-      const planStateManager = {
-        get isActive() {
-          return true;
-        },
-      } as Config['planStateManager'];
+      const planStateManager = new PlanStateManager();
+      planStateManager.enter();
       const config = {
         planStateManager,
         getMemoryContextManager: () => undefined,
@@ -11972,6 +13346,501 @@ Break the remaining work into smaller pieces.`,
       expect(undeliveredToolResults(events)).toEqual([]);
       const history = lastRequestHistory();
       expect(history).not.toContain('"id":""');
+    });
+  });
+
+  describe('late alwaysLoad MCP prompt-cache preservation', () => {
+    it('keeps top-level tools identical across intra-turn, cross-turn, and post-compact requests, keeps meta-tools working after session reset promotion, and skips latching when aborted before send', async () => {
+      const [
+        { ToolRegistry },
+        { DiscoveredMCPTool },
+        { SessionMcpManager },
+        { McpSettingsGate },
+        { finalizePostCompact },
+        { McpListTool, McpGetTool },
+      ] = await Promise.all([
+        import('../tools/tool-registry.js'),
+        import('../mcp/tools/mcp-tool.js'),
+        import('../mcp/sessionMcpManager/index.js'),
+        import('../mcp/gate.js'),
+        import('../compression-v2/post-compact-finalize.js'),
+        import('../tools/mcp-lazy/index.js'),
+      ]);
+
+      const config = makeFakeConfig({ mcpLazyLoad: true });
+      vi.spyOn(config, 'getEffectiveContextWindow').mockReturnValue(200_000);
+      const refreshRuntimeContext = vi.fn();
+      config.registerSessionRuntimeBinding({ refreshRuntimeContext });
+
+      const registry = new ToolRegistry(config, true);
+      const manager = new SessionMcpManager(
+        config,
+        {} as never,
+        new McpSettingsGate(),
+        { lazyMode: true },
+      );
+      Object.assign(config, {
+        _toolRegistry: registry,
+        sessionMcpManager: manager,
+      });
+
+      const makeMcpTool = (
+        serverName: string,
+        rawName: string,
+        extension?: { exposedName?: string; alwaysLoad?: boolean },
+      ) =>
+        new DiscoveredMCPTool(
+          {} as never,
+          serverName,
+          rawName,
+          `${rawName} description`,
+          {
+            type: 'object',
+            properties: { query: { type: 'string' } },
+          },
+          undefined,
+          true,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          extension,
+        );
+
+      const readyAlwaysLoad = makeMcpTool('fast', 'FastPinned', {
+        alwaysLoad: true,
+      });
+      const discovered = new Map<
+        string,
+        Array<InstanceType<typeof DiscoveredMCPTool>>
+      >([['fast', [readyAlwaysLoad]]]);
+      vi.spyOn(manager, 'getAllDiscoveredMcpTools').mockImplementation(() =>
+        [...discovered].flatMap(([serverName, tools]) =>
+          tools.map((tool) => ({
+            qualifiedName: tool.name,
+            serverName,
+            toolName: tool.serverToolName,
+            description: tool.description,
+            inputSchema: tool.parameterSchema,
+            tool,
+            alwaysLoad: tool.alwaysLoad,
+            source: 'client' as const,
+          })),
+        ),
+      );
+      config.mcpToolListChange();
+      refreshRuntimeContext.mockClear();
+
+      // Pre-send cancellation after schema assembly (before dispatch) must NOT commit the baseline latch.
+      const abortedDuringPrepare = new AbortController();
+      const origGetSchema = registry.getSchema.bind(registry);
+      vi.spyOn(registry, 'getSchema').mockImplementationOnce(
+        async (modelKey) => {
+          const schemas = await origGetSchema(modelKey);
+          abortedDuringPrepare.abort();
+          return schemas;
+        },
+      );
+      await drain(
+        queryT({
+          prompt: 'Cancelled before dispatch.',
+          model: 'test-model',
+          promptId: 'turn-aborted',
+          signal: abortedDuringPrepare.signal,
+          toolRegistry: registry,
+          config,
+          workdirs: [],
+        }),
+      ).catch(() => {});
+      expect(manager.isDeclaredMcpToolsLatched()).toBe(false);
+      expect(manager.hasDeclaredMcpLatch()).toBe(false);
+      expect(mockInferenceRequests).toHaveLength(0);
+
+      const attachmentCtx = createAttachmentContext('/workspace/project', 's1');
+
+      // Turn 1: Request #1 issues a Read tool call; between Request #1 and #2,
+      // qoder-context finishes background discovery with two alwaysLoad tools.
+      mockStreamTurns.push(
+        makeToolUseStreamEvents('read-1', READ_FILE_TOOL_NAME, {
+          file_path: '/test.ts',
+        }),
+        makeTextStreamEvents('Turn 1 complete.'),
+      );
+      mockFetch.mockResolvedValue(mockOkResponse());
+
+      const searchKnowledge = makeMcpTool('qoder-context', 'SearchKnowledge', {
+        exposedName: 'SearchKnowledge',
+        alwaysLoad: true,
+      });
+      const searchWorkspace = makeMcpTool('qoder-context', 'SearchWorkspace', {
+        exposedName: 'SearchWorkspace',
+        alwaysLoad: true,
+      });
+
+      // Simulate late alwaysLoad discovery inside provider.inference(request) AFTER Request #1
+      // has entered inference and been recorded, BEFORE the first response event is returned.
+      const providerManager = config.getModelProviderManager();
+      const baseInference = vi
+        .mocked(providerManager.inference)
+        .getMockImplementation()!;
+      let injectedBeforeFirstResponse = false;
+      vi.mocked(providerManager.inference).mockImplementation(
+        async (request) => {
+          const responsePromise = baseInference(request);
+          if (!injectedBeforeFirstResponse) {
+            injectedBeforeFirstResponse = true;
+            expect(manager.isDeclaredMcpToolsLatched()).toBe(true);
+            discovered.set('qoder-context', [searchKnowledge, searchWorkspace]);
+            (
+              manager as unknown as { notifyToolListChange: () => void }
+            ).notifyToolListChange();
+            expect(refreshRuntimeContext).not.toHaveBeenCalled();
+          }
+          return responsePromise;
+        },
+      );
+
+      const bridge = createMockToolBridge(async (blocks) => ({
+        toolResults: blocks.map((block) => ({
+          type: 'tool_result' as const,
+          tool_use_id: block.id,
+          content: 'File content.',
+          is_error: false,
+        })),
+        allMessages: [],
+      }));
+
+      const { toolExecutor } = mockTooling(bridge);
+
+      const turn1 = await drain(
+        queryT({
+          prompt: 'Inspect the repository.',
+          model: 'test-model',
+          promptId: 'turn-1',
+          toolExecutor,
+          toolRegistry: registry,
+          attachmentCtx,
+          attachmentToolRegistry: registry,
+          config,
+          workdirs: [],
+        }),
+      );
+      expect(turn1.terminal.reason).toBe('end_turn');
+      expect(mockInferenceRequests).toHaveLength(2);
+
+      const req1 = mockInferenceRequests[0] as ModelStreamRequest;
+      const req2 = mockInferenceRequests[1] as ModelStreamRequest;
+      const req1ToolNames = (req1.prompt.tools ?? []).map((t) => t.name);
+      expect(req1ToolNames).toEqual(
+        expect.arrayContaining([
+          'mcp__fast__FastPinned',
+          'mcp_list',
+          'mcp_get',
+          'mcp_call',
+        ]),
+      );
+      expect(req1ToolNames).not.toContain('SearchWorkspace');
+      expect(req1ToolNames).not.toContain('SearchKnowledge');
+
+      // Request #2 in the same Turn keeps the exact same tools array and order.
+      expect(req2.prompt.tools).toEqual(req1.prompt.tools);
+      expect(refreshRuntimeContext).not.toHaveBeenCalled();
+      const req2MessagesText = JSON.stringify(req2.prompt.messages);
+      expect(req2MessagesText).toContain(
+        'mcp__qoder-context__SearchWorkspace',
+      );
+      expect(req2MessagesText).toContain(
+        'mcp__qoder-context__SearchKnowledge',
+      );
+
+      // Turn 2: Cross-turn request still preserves the latched tools prefix.
+      const turn1History = turn1.events.filter(
+        (evt): evt is Message => isDurableQueryEvent(evt) && 'type' in evt,
+      );
+      mockStreamTurns.push(makeTextStreamEvents('Turn 2 complete.'));
+      const turn2 = await drain(
+        queryT({
+          prompt: 'Follow up question.',
+          model: 'test-model',
+          promptId: 'turn-2',
+          messages: turn1History,
+          toolExecutor,
+          toolRegistry: registry,
+          attachmentCtx,
+          attachmentToolRegistry: registry,
+          config,
+          workdirs: [],
+        }),
+      );
+      expect(turn2.terminal.reason).toBe('end_turn');
+      expect(mockInferenceRequests).toHaveLength(3);
+      const req3 = mockInferenceRequests[2] as ModelStreamRequest;
+      expect(req3.prompt.tools).toEqual(req1.prompt.tools);
+
+      // Compaction retains the declared tool baseline so tools+system prefix stays stable.
+      const summary = createUserMessage('Compacted summary.');
+      await finalizePostCompact({
+        workingHistory: turn1History,
+        newHistory: [summary],
+        targetDir: '/workspace/project',
+        ctx: attachmentCtx,
+        config,
+      });
+      expect(refreshRuntimeContext).not.toHaveBeenCalled();
+
+      mockStreamTurns.push(makeTextStreamEvents('Post-compact turn complete.'));
+      const postCompactTurn = await drain(
+        queryT({
+          prompt: 'Search after compact.',
+          model: 'test-model',
+          promptId: 'turn-3-post-compact',
+          messages: [summary],
+          toolExecutor,
+          toolRegistry: registry,
+          attachmentCtx,
+          attachmentToolRegistry: registry,
+          config,
+          workdirs: [],
+        }),
+      );
+      expect(postCompactTurn.terminal.reason).toBe('end_turn');
+      expect(mockInferenceRequests).toHaveLength(4);
+      const req4 = mockInferenceRequests[3] as ModelStreamRequest;
+      expect(req4.prompt.tools).toEqual(req1.prompt.tools);
+
+      // Switching session ID (/clear or /resume) resets the latch so the fresh session's
+      // first request promotes now-ready alwaysLoad tools, while historical mcp_list/mcp_get remain valid.
+      config.setSessionId('session-after-clear');
+      expect(manager.isDeclaredMcpToolsLatched()).toBe(false);
+
+      const newAttachmentCtx = createAttachmentContext(
+        '/workspace/project',
+        'session-after-clear',
+      );
+      mockStreamTurns.push(makeTextStreamEvents('Fresh session turn.'));
+      const freshTurn = await drain(
+        queryT({
+          prompt: 'Fresh session request.',
+          model: 'test-model',
+          promptId: 'turn-fresh-session',
+          toolExecutor,
+          toolRegistry: registry,
+          attachmentCtx: newAttachmentCtx,
+          attachmentToolRegistry: registry,
+          config,
+          workdirs: [],
+        }),
+      );
+      expect(freshTurn.terminal.reason).toBe('end_turn');
+      expect(mockInferenceRequests).toHaveLength(5);
+      const req5 = mockInferenceRequests[4] as ModelStreamRequest;
+      const req5ToolNames = (req5.prompt.tools ?? []).map((t) => t.name);
+      expect(req5ToolNames).toEqual(
+        expect.arrayContaining([
+          'mcp__fast__FastPinned',
+          'SearchKnowledge',
+          'SearchWorkspace',
+        ]),
+      );
+
+      // Even after SearchWorkspace enters native declarations, mcp_get and mcp_list still resolve it.
+      const getResult = await new McpGetTool(config)
+        .build({ toolName: 'mcp__qoder-context__SearchWorkspace' })
+        .execute(new AbortController().signal);
+      expect(getResult.data).toMatchObject({
+        mcp_operation_outcome: 'success',
+      });
+      const listResult = await new McpListTool(config)
+        .build({ server: 'qoder-context' })
+        .execute(new AbortController().signal);
+      expect(JSON.parse(String(listResult.llmContent)).tools).toEqual(
+        expect.arrayContaining([
+          { name: 'mcp__qoder-context__SearchWorkspace' },
+        ]),
+      );
+    });
+
+    it('rolls back latch on pre-inference preparation failure, commits upon entering inference, and stabilizes subagent declarations across turns and agentId resume', async () => {
+      const [
+        { ToolRegistry },
+        { DiscoveredMCPTool },
+        { SessionMcpManager, formatAgentDeclaredMcpLatchScope },
+        { McpSettingsGate },
+        { CodeModeTool },
+      ] = await Promise.all([
+        import('../tools/tool-registry.js'),
+        import('../mcp/tools/mcp-tool.js'),
+        import('../mcp/sessionMcpManager/index.js'),
+        import('../mcp/gate.js'),
+        import('../tools/code-mode.js'),
+      ]);
+
+      const config = makeFakeConfig({
+        mcpLazyLoad: true,
+        getSetting: (section) =>
+          section === 'codeMode' ? { mode: 'on' } : undefined,
+      });
+      vi.spyOn(config, 'getCodeModeExposure').mockReturnValue('on');
+      vi.spyOn(config, 'getEffectiveContextWindow').mockReturnValue(200_000);
+
+      const mainRegistry = new ToolRegistry(config, true);
+      mainRegistry.registerTool(new CodeModeTool(config));
+      const manager = new SessionMcpManager(
+        config,
+        {} as never,
+        new McpSettingsGate(),
+        { lazyMode: true },
+      );
+      Object.assign(config, {
+        _toolRegistry: mainRegistry,
+        sessionMcpManager: manager,
+      });
+
+      const discovered: Array<InstanceType<typeof DiscoveredMCPTool>> = [];
+      vi.spyOn(manager, 'getAllDiscoveredMcpTools').mockImplementation(() =>
+        discovered.map((tool) => ({
+          qualifiedName: tool.name,
+          serverName: tool.serverName,
+          toolName: tool.serverToolName,
+          description: tool.description,
+          inputSchema: tool.parameterSchema,
+          tool,
+          alwaysLoad: tool.alwaysLoad,
+          source: 'client' as const,
+        })),
+      );
+      config.mcpToolListChange();
+
+      // 1a) Request fails during preparation before entering provider.inference -> baseline must NOT latch.
+      config.prepareMainModelRequest = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Preparation failed before inference'));
+      await drain(
+        queryT({
+          prompt: 'Fails during preparation.',
+          model: 'test-model',
+          promptId: 'turn-prep-fail',
+          toolRegistry: mainRegistry,
+          config,
+          workdirs: [],
+        }),
+      ).catch(() => {});
+      expect(manager.isDeclaredMcpToolsLatched()).toBe(false);
+      expect(manager.hasDeclaredMcpLatch()).toBe(false);
+
+      // 1b) Once provider.inference is entered, baseline commits immediately and does not re-select on upstream failure.
+      mockStreamTurns.push([new Error('Upstream 503 before stream start')]);
+      mockFetch.mockResolvedValue(mockOkResponse());
+      await drain(
+        queryT({
+          prompt: 'Fails after entering inference.',
+          model: 'test-model',
+          promptId: 'turn-post-inference-entry-fail',
+          toolRegistry: mainRegistry,
+          config,
+          workdirs: [],
+        }),
+      );
+      expect(manager.isDeclaredMcpToolsLatched()).toBe(true);
+
+      // 2) Subagent runs multi-step turn under CodeMode; late alwaysLoad tool arrives mid-subagent.
+      const subScope = formatAgentDeclaredMcpLatchScope('sub-agent-1');
+      const subRegistry = new ToolRegistry(config, false);
+      subRegistry.registerTool(new CodeModeTool(config));
+
+      const lateSearch = new DiscoveredMCPTool(
+        {} as never,
+        'late',
+        'Search',
+        'late search',
+        { type: 'object', properties: {} },
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { alwaysLoad: true },
+      );
+
+      mockInferenceRequests.length = 0;
+      mockStreamTurns.push(
+        makeToolUseStreamEvents('sub-read-1', READ_FILE_TOOL_NAME, {
+          file_path: '/sub.ts',
+        }),
+        makeTextStreamEvents('Subagent initial run complete.'),
+      );
+      const bridge = createMockToolBridge(async (blocks) => {
+        discovered.push(lateSearch);
+        (
+          manager as unknown as { notifyToolListChange: () => void }
+        ).notifyToolListChange();
+        return {
+          toolResults: blocks.map((b) => ({
+            type: 'tool_result' as const,
+            tool_use_id: b.id,
+            content: 'ok',
+            is_error: false,
+          })),
+          allMessages: [],
+        };
+      });
+      const { toolExecutor } = mockTooling(bridge);
+
+      const subRun1 = await drain(
+        queryT({
+          prompt: 'Subagent task.',
+          model: 'test-model',
+          promptId: 'pid-sub-1',
+          isSubagent: true,
+          agentId: 'sub-agent-1',
+          toolExecutor,
+          toolRegistry: subRegistry,
+          config,
+          workdirs: [],
+        }),
+      );
+      expect(subRun1.terminal.reason).toBe('end_turn');
+      expect(manager.isDeclaredMcpToolsLatched(subScope)).toBe(true);
+      expect(mockInferenceRequests).toHaveLength(2);
+      const subReq1Tools = (
+        (mockInferenceRequests[0] as ModelStreamRequest).prompt.tools ?? []
+      ).map((t) => t.name);
+      const subReq2Tools = (
+        (mockInferenceRequests[1] as ModelStreamRequest).prompt.tools ?? []
+      ).map((t) => t.name);
+      expect(subReq1Tools).toEqual(['CodeMode']);
+      expect(subReq2Tools).toEqual(['CodeMode']);
+
+      // Resuming the same agentId with a newly constructed ToolRegistry keeps its baseline stable.
+      const resumedSubRegistry = new ToolRegistry(config, false);
+      resumedSubRegistry.registerTool(new CodeModeTool(config));
+      mockStreamTurns.push(makeTextStreamEvents('Subagent resumed complete.'));
+      const subRun2 = await drain(
+        queryT({
+          prompt: 'Resume subagent task.',
+          model: 'test-model',
+          promptId: 'pid-sub-1-resume',
+          isSubagent: true,
+          agentId: 'sub-agent-1',
+          toolExecutor,
+          toolRegistry: resumedSubRegistry,
+          config,
+          workdirs: [],
+        }),
+      );
+      expect(subRun2.terminal.reason).toBe('end_turn');
+      const subReq3Tools = (
+        (mockInferenceRequests[2] as ModelStreamRequest).prompt.tools ?? []
+      ).map((t) => t.name);
+      expect(subReq3Tools).toEqual(['CodeMode']);
+      expect(
+        resumedSubRegistry.getToolView().scriptTools.get(lateSearch.name),
+      ).toBe(lateSearch);
     });
   });
 });

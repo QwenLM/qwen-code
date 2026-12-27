@@ -3,6 +3,7 @@ import { getDaemonBaseUrl } from '../config/daemon';
 import {
   useDaemonAvailability,
   useDaemonAvailabilityController,
+  useDaemonAvailabilityReason,
 } from '../daemon/availability-context.js';
 import { createDaemonRestRequest } from '../daemon/rest-request.js';
 import { useI18n } from '../i18n';
@@ -26,6 +27,7 @@ export function DaemonConnectionBanner({
   onReload?: () => void;
 } = {}) {
   const state = useDaemonAvailability();
+  const reason = useDaemonAvailabilityReason();
   const controller = useDaemonAvailabilityController();
   const { t } = useI18n();
   const baseUrl = getDaemonBaseUrl() || window.location.origin;
@@ -73,21 +75,21 @@ export function DaemonConnectionBanner({
   if (state === 'available') return null;
   const oauthSessionExpired =
     state === 'auth-required' && Boolean(oauthProviders?.length);
+  const messageKey = oauthSessionExpired
+    ? 'daemon.connection.oauthSessionExpired'
+    : state === 'auth-required'
+      ? 'daemon.connection.authRequired'
+      : reason === 'offline'
+        ? 'daemon.connection.offline'
+        : 'daemon.connection.paused';
   return (
     <Alert
       className="rounded-none border-x-0 border-t-0"
       data-testid="daemon-connection-banner"
+      data-reason={reason}
     >
       <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-        <span>
-          {t(
-            oauthSessionExpired
-              ? 'daemon.connection.oauthSessionExpired'
-              : state === 'auth-required'
-                ? 'daemon.connection.authRequired'
-                : 'daemon.connection.paused',
-          )}
-        </span>
+        <span>{t(messageKey)}</span>
         <div className="flex shrink-0 items-center gap-2">
           {oauthSessionExpired && oauthProviders && (
             <Button

@@ -303,6 +303,7 @@ function SubagentDetailContent({
         activeTurnStartedAt={isRunning ? rootTool.startTime : undefined}
         workspaceCwd={connection.workspaceCwd || ''}
         hideSessionTimeline
+        disableChatNoiseFilter
         firstTurnMetrics={metrics}
         includeSubagentToolUsageInMetrics={false}
         turnFileChanges={fileChangesByTurn}

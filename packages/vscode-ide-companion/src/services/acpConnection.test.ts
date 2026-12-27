@@ -4,8 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RequestError } from '@agentclientprotocol/sdk';
+import {
+  ClientSideConnection,
+  PROTOCOL_VERSION,
+  RequestError,
+} from '@agentclientprotocol/sdk';
 import type {
   ContentBlock,
   LoadSessionResponse,
@@ -92,6 +97,32 @@ describe('AcpConnection process spawning', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('advertises structured questions and file access during initialize', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    spawnMock.mockReturnValue(createMockChild({ stdin, stdout, on: vi.fn() }));
+    const initialize = vi
+      .spyOn(ClientSideConnection.prototype, 'initialize')
+      .mockResolvedValue({
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: {},
+      });
+    vi.useFakeTimers();
+    try {
+      const connecting = new AcpConnection().connect(process.execPath);
+      await vi.advanceTimersByTimeAsync(1000);
+      await connecting;
+      expect(initialize.mock.calls[0][0].clientCapabilities).toMatchObject({
+        _meta: { 'qwen.structuredQuestions': true },
+        fs: { readTextFile: true, writeTextFile: true },
+      });
+    } finally {
+      vi.useRealTimers();
+      stdout.end();
+      stdin.end();
+    }
   });
 
   it('runs the managed ACP child in Electron Node mode', async () => {

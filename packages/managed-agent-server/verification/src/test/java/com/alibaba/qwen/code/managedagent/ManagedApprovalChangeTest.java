@@ -1067,6 +1067,56 @@ class ManagedApprovalChangeTest {
     }
 
     @Test
+    void admitsAndReadsBackExpandedAllowRulesAndRejectsBoundaryViolations() {
+        when(harness.supportsPermissionRules()).thenReturn(true);
+        var privateStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);
+        String token = "expanded-rules-token-01234567890123456789";
+        var grant = transaction().execute(status -> privateStore.acquireWriter(tenant, session, token,
+                new AcquireWriterRequest("ws", "writer", 60_000L)));
+        long revision = 0;
+        for (int count : List.of(32, 33, 35, 64)) {
+            List<String> allow = IntStream.rangeClosed(1, count)
+                    .mapToObj(i -> "Bash(example-cli read " + i + ")").toList();
+            Map<String, List<String>> rules = Map.of("allow", allow, "ask", List.of(), "deny", List.of());
+            long expected = revision;
+            var changed = transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
+                    session, "allow-" + count, "default", expected, null, rules));
+            revision = changed.approvalRevision();
+            assertThat(changed.permissionRules()).isEqualTo(rules);
+            assertThat(service.queryWebShellSessionApproval(tenant, "actor", session).permissionRules()).isEqualTo(rules);
+            var selected = transaction().execute(status -> privateStore.approvalSelection(tenant, session, token,
+                    new AuthorizeLifecycleRequest("ws", "writer", grant.writerGeneration())));
+            assertThat(selected).containsEntry("permissionRules", rules);
+            var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "turn-" + count));
+            var admission = transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN",
+                    "expanded-turn-" + count, "digest-" + count, session, input,
+                    SubmitHarnessTurn.computePayloadDigest(input)));
+            var turn = store.findTurn(tenant, session, admission.turnId()).orElseThrow();
+            assertThat(store.findTurnApprovalSelection(tenant, session, turn.promptId()).permissionRules())
+                    .isEqualTo(rules);
+            jdbc.update("UPDATE ma_turn SET status='COMPLETED' WHERE tenant_id=? AND session_id=?", tenant, session);
+        }
+        long current = revision;
+        List<String> sixtyFour = IntStream.rangeClosed(1, 64).mapToObj(i -> "Bash(example-cli read " + i + ")").toList();
+        List<String> sixtyFive = IntStream.rangeClosed(1, 65).mapToObj(i -> "Bash(example-cli read " + i + ")").toList();
+        List<String> thirtyThree = IntStream.rangeClosed(1, 33).mapToObj(i -> "Bash(example-cli read " + i + ")").toList();
+        List<String> oversizedBytes = IntStream.rangeClosed(1, 35)
+                .mapToObj(i -> "Bash(cmd-" + i + " " + "a".repeat(240) + ")").toList();
+        List<Map<String, List<String>>> rejected = List.of(
+                Map.of("allow", sixtyFive, "ask", List.of(), "deny", List.of()),
+                Map.of("allow", sixtyFour, "ask", List.of("Write"), "deny", List.of()),
+                Map.of("allow", List.of(), "ask", thirtyThree, "deny", List.of()),
+                Map.of("allow", List.of(), "ask", List.of(), "deny", thirtyThree),
+                Map.of("allow", oversizedBytes, "ask", List.of(), "deny", List.of()));
+        for (int i = 0; i < rejected.size(); i++) {
+            Map<String, List<String>> invalid = rejected.get(i);
+            String key = "reject-boundary-" + i;
+            assertCode(() -> transaction().execute(status -> service.changeWebShellSessionApproval(tenant, "actor",
+                    session, key, "default", current, null, invalid)), "invalid_permission_rules");
+        }
+    }
+
+    @Test
     void externalShellReadbackAndMutationAgreeOnAskingModesOnly() {
         var extRegistry = spy(new JdbcManagedWorkspaceRegistry(jdbc));
         org.mockito.Mockito.doReturn(true).when(extRegistry).isExternal(any());

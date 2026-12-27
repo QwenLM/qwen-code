@@ -37,6 +37,14 @@ export function projectJavaAgentItem(
       }),
     ];
   }
+  if (item.type === 'context_compaction') {
+    return [
+      projectedItemEvent(item, item.firstSequence, 'context_compacted', {
+        ...item.attributes,
+        itemId: item.itemId,
+      }),
+    ];
+  }
   if (item.type === 'message' && item.role === 'user') {
     return [
       projectedItemEvent(item, item.firstSequence, 'accepted', {
@@ -121,6 +129,8 @@ function eventType(
   switch (type) {
     case 'user_shell.completed':
       return 'user_shell';
+    case 'context.compacted':
+      return 'context_compacted';
     case 'turn.accepted':
     case 'item.input.added':
       return 'accepted';

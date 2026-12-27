@@ -26,10 +26,14 @@ import {
   autoReviewMetadata,
 } from '../permission-modes/auto/auto-review-policy.js';
 import type { PermissionContext } from './types.js';
+import { AutoClassifierCancellationError } from '../permission-modes/auto/auto-classifier-view.js';
 import { checkManagedToolRules } from '../../tools/tool-checkers/rule-precedence.js';
 import type { ToolPermissionChecker } from './decision/types/tool-check.js';
 import type { SkillCheckerDeps } from '../../tools/tool-checkers/content-checkers.js';
-import type { ToolPermissionReason, ToolPermissionExtra } from '../../tools/tool-checkers/checker-reasons.js';
+import type {
+  ToolPermissionReason,
+  ToolPermissionExtra,
+} from '../../tools/tool-checkers/checker-reasons.js';
 
 export class UnregisteredToolError extends Error {
   constructor(readonly toolName: string) {
@@ -68,7 +72,9 @@ export interface ToolCheckHost {
   getMcpServerPermissionAliases(serverName: string): readonly string[];
   getAutoClassifier(
     agentId: string,
-  ): import('./decision/index.js').AutoClassifierView<ToolPermissionReason> | undefined;
+  ):
+    | import('./decision/index.js').AutoClassifierView<ToolPermissionReason>
+    | undefined;
   hasManagedRules(): boolean;
   resolveModeAsk(
     ask: Extract<ToolCheckResult<ToolPermissionReason>, { kind: 'ask' }>,
@@ -121,10 +127,14 @@ export class ToolCheck {
   /** 配置变化时重跑；结果经 listeners 送达，不影响正在等待的追问。 */
   onConfigChange(host: ToolCheckHost): void {
     if (!this.armed) return;
-    const next = mergeSnapshot(host.getSnapshot(), this.override);
+    const next = mergeSnapshot(
+      host.getSnapshot(),
+      this.override,
+      this.snapshot,
+    );
     if (!configDiffers(this.snapshot, next)) return;
     this.snapshot = next;
-    const rerun = this.executeRerun();
+    const rerun = this.executeRerun(next);
     this.pending = this.pending.then(() => rerun).catch(() => {});
   }
 
@@ -195,7 +205,11 @@ export class ToolCheck {
         handleResult.input !== undefined
           ? { ...this.request, input: handleResult.input }
           : this.request;
-      const snapshot = mergeSnapshot(this.host.getSnapshot(), this.override);
+      const snapshot = mergeSnapshot(
+        this.host.getSnapshot(),
+        this.override,
+        this.snapshot,
+      );
       // Local edits do not revoke an unchanged manual approval. Managed rules
       // are read live by runChecker; amended inputs still use the latest rules.
       if (handleResult.input === undefined) snapshot.rules = approvedRules;
@@ -312,6 +326,7 @@ export class ToolCheck {
       rules: snapshot.rules,
       cwd: snapshot.cwd,
       additionalDirectories: snapshot.additionalDirectories,
+      directoryTargets: snapshot.directoryTargets,
       preToolUseHookVerdict: snapshot.preToolUseHookVerdict,
       rulesForTool: this.host.rulesForTool(snapshot.rules, request.toolName),
       toolName: request.toolName,
@@ -393,13 +408,15 @@ export class ToolCheck {
         result = await ctx.resolveAsk(result);
       }
       return result;
-    } catch {
+    } catch (error) {
+      if (error instanceof AutoClassifierCancellationError) {
+        return { kind: 'deny', extra: error.extra };
+      }
       return { kind: 'deny' };
     }
   }
 
-  private async executeRerun(): Promise<void> {
-    const snapshot = mergeSnapshot(this.host.getSnapshot(), this.override);
+  private async executeRerun(snapshot: ConfigSnapshot): Promise<void> {
     const result = await this.runCheckFor(this.request, snapshot);
     this.history.push(result);
     for (const listener of this.listeners) listener(result);

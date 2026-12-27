@@ -178,7 +178,7 @@ function coerceToString(value: unknown): unknown {
  * Try to parse a JSON-encoded string value. Returns the parsed result
  * if the string starts with `opener` and parses successfully, otherwise null.
  */
-function tryParseJsonString(value: string, opener: '{' | '['): unknown | null {
+export function tryParseJsonString(value: string, opener: '{' | '['): unknown | null {
   const trimmed = value.trim();
   if (!trimmed.startsWith(opener)) return null;
   try {

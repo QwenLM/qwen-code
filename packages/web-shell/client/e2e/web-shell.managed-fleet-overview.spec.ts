@@ -511,7 +511,7 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
   };
 }
 
-test('unifies Local and Managed fleet in Session Overview and routes pending approvals directly to Managed chat @smoke', async ({
+test('unifies Local and Managed fleet in Session Overview and routes pending approvals directly to Managed chat', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 860 });

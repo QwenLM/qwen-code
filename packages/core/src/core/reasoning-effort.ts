@@ -43,6 +43,12 @@ export const REASONING_EFFORT_RANKS: Record<ReasoningEffort, number> = {
   max: 70,
 };
 
+/** Only a simple provider/model route can inherit built-in reasoning metadata. */
+export function reasoningModelName(model: string): string {
+  if (!model.includes('/')) return model;
+  return /^[\w-]+\/([^/|:]+)$/.exec(model)?.[1] ?? '';
+}
+
 export function getGptReasoningCapabilities(model: string | undefined):
   | {
       efforts: readonly ReasoningEffort[];

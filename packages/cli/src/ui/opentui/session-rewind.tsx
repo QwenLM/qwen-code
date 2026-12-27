@@ -106,15 +106,20 @@ export function OpentuiRewindSelector(props: OpentuiRewindSelectorProps) {
     ? t(
         'This will remove all conversation after this turn. The prompt will be pre-populated in the input for editing.',
       )
-    : restoreOptions.some(
-          (option) => option.key === 'code' || option.key === 'both',
-        )
+    : diffStats?.conflicts?.length
       ? t(
-          'Rewinding does not affect files edited manually or via shell commands.',
+          'Cannot safely restore {{files}}. The files changed or their history is incomplete.',
+          { files: diffStats.conflicts.join(', ') },
         )
-      : t(
-          'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).',
-        );
+      : restoreOptions.some(
+            (option) => option.key === 'code' || option.key === 'both',
+          )
+        ? t(
+            'Rewinding does not affect files edited manually or via shell commands.',
+          )
+        : t(
+            'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).',
+          );
   const optionPhase = !picking && !legacyConfirm;
   const layout = scrollDialogLayout(
     regionHeight,

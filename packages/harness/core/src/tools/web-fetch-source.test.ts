@@ -151,13 +151,22 @@ describe('saved WebFetch source', () => {
     expect(await fs.readFile(saved.path, 'utf8')).toBe(content);
   });
 
-  it('offers Grep when no headings exist', async () => {
+  it.each([
+    { names: ['Read', 'Grep'], action: 'Use Read with line ranges or Grep' },
+    { names: ['Read'], action: 'Use Read with line ranges' },
+    { names: ['Grep'], action: 'Use Grep' },
+    { names: [], action: 'Inspect this file' },
+  ])('only suggests declared tools $names when there are no headings', async ({ names, action }) => {
     const saved = await saveWebFetchSource({
       ...input(),
       content: 'plain content',
+      declaredToolNames: new Set(names),
     });
-    expect(saved.note).toContain('Grep');
+    expect(saved.note).toContain(action);
     expect(saved.note).toContain('No Markdown headings');
+    for (const name of ['Read', 'Grep']) {
+      if (!names.includes(name)) expect(saved.note).not.toContain(name);
+    }
   });
 
   it('does not create a file for an already cancelled call', async () => {

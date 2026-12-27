@@ -6,11 +6,21 @@
  */
 
 import { SkillListingAttachment } from '../attachments/models/skill-attachments.js';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import type { AttachmentToolUseContext } from '../attachments/types.js';
 import type { Message } from '../protocol/transcript/message.js';
-import { createUserMessage } from '../protocol/transcript/conversions.js';
+import {
+  createUserMessage,
+  createAssistantMessage,
+  createToolResultMessage,
+} from '../protocol/transcript/conversions.js';
+import { createTestTranscriptWriter } from '../services/transcript/testing/fixtures.js';
+import { TranscriptRepository } from '../services/transcript/repository.js';
+import { retainCompactionPrefix } from './compaction-prefix.js';
 import { createAttachmentMessage } from '../attachments/factory.js';
 import {
   HookOutputAttachment,
@@ -36,6 +46,131 @@ describe('applyPostCompact', () => {
       attachmentMessages: [],
       hasPendingToolTail: false,
     });
+  });
+
+  it('persists queued tool results before the boundary so retained history survives resume', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'compact-pending-results-'));
+    const filePath = join(dir, 'session.jsonl');
+    const { writer, store } = await createTestTranscriptWriter({
+      filePath,
+      cwd: dir,
+      sessionId: 'compact-pending',
+      entrypoint: 'test',
+    });
+    try {
+      const user = createUserMessage('Run five commands');
+      const assistant = createAssistantMessage({
+        messageId: 'calls',
+        model: 'test',
+        stopReason: 'tool_use',
+        blocks: Array.from({ length: 5 }, (_, i) => ({
+          type: 'tool_use' as const,
+          id: `call-${i}`,
+          name: 'Bash',
+          input: {},
+        })),
+      });
+      const results = Array.from({ length: 5 }, (_, i) =>
+        createToolResultMessage(
+          [
+            {
+              type: 'tool_result',
+              tool_use_id: `call-${i}`,
+              content: `result-${i}`,
+              is_error: false,
+            },
+          ],
+          assistant.uuid,
+        ),
+      );
+      const prior = [user, assistant, ...results];
+      let parentUuid = await writer.recordMessages([
+        user,
+        assistant,
+        results[0]!,
+      ]);
+      const boundary = createCompactBoundaryMessage({
+        trigger: 'auto',
+        preTokens: 10000,
+      });
+      const summary = createUserMessage('Summary', { isCompactSummary: true });
+      const next: Message[] = [boundary, summary];
+      retainCompactionPrefix(prior, next, [assistant, ...results]);
+      next.push(assistant, ...results);
+      await applyPostCompact(prior, next, {
+        replaceMessages: vi.fn(),
+        pushAttachments: vi.fn(),
+        transcriptParentUuid: () => parentUuid,
+        setTranscriptParentUuid: (uuid) => {
+          parentUuid = uuid;
+        },
+        transcriptWriter: writer,
+        attachmentCtx: { cwd: dir } as AttachmentToolUseContext,
+        config: {} as Config,
+      });
+      const fresh = createAssistantMessage({
+        messageId: 'fresh',
+        model: 'test',
+        stopReason: 'end_turn',
+        blocks: [{ type: 'text', text: 'Done' }],
+      });
+      await writer.recordMessages([fresh], parentUuid);
+      await writer.flush();
+      const restored = await new TranscriptRepository().resolveSession(
+        filePath,
+      );
+      expect(restored?.messages.map((message) => message.uuid)).toEqual([
+        boundary.uuid,
+        summary.uuid,
+        assistant.uuid,
+        ...results.map((message) => message.uuid),
+        fresh.uuid,
+      ]);
+      const rows = (await readFile(filePath, 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      for (const message of prior)
+        expect(rows.filter((row) => row.uuid === message.uuid)).toHaveLength(1);
+      const boundaryIndex = rows.findIndex((row) => row.uuid === boundary.uuid);
+      for (const result of results)
+        expect(rows.findIndex((row) => row.uuid === result.uuid)).toBeLessThan(
+          boundaryIndex,
+        );
+    } finally {
+      await writer.close();
+      await store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not replace history when pending transcript writes fail', async () => {
+    const pending = createUserMessage('Pending input');
+    const boundary = createCompactBoundaryMessage({
+      trigger: 'auto',
+      preTokens: 10000,
+    });
+    const replaceMessages = vi.fn();
+    const recordMessages = vi.fn().mockRejectedValue(new Error('disk full'));
+    await expect(
+      applyPostCompact([pending], [boundary], {
+        replaceMessages,
+        pushAttachments: vi.fn(),
+        transcriptParentUuid: () => 'previous',
+        setTranscriptParentUuid: vi.fn(),
+        transcriptWriter: {
+          recordMessages,
+          hasMessageUuid: () => false,
+        } as never,
+        attachmentCtx: { cwd: '/workspace' } as AttachmentToolUseContext,
+        config: {} as Config,
+      }),
+    ).rejects.toThrow('disk full');
+    expect(replaceMessages).not.toHaveBeenCalled();
+    expect(recordMessages).toHaveBeenCalledExactlyOnceWith(
+      [pending],
+      'previous',
+    );
   });
 
   it('persists compact boundary against the pre-compact transcript parent', async () => {
@@ -80,7 +215,7 @@ describe('applyPostCompact', () => {
     'finalize-failure',
     'write-failure',
   ])(
-    'includes only this compaction\'s SessionStart outputs in the boundary write when recovery is %s',
+    "includes only this compaction's SessionStart outputs in the boundary write when recovery is %s",
     async (state) => {
       const boundary = createCompactBoundaryMessage({
         trigger: 'manual',
@@ -229,7 +364,8 @@ describe('applyPostCompact', () => {
       },
       transcriptWriter: {
         recordMessages,
-        hasMessageUuid: () => false,
+        hasMessageUuid: (uuid: string) =>
+          [keptUser.uuid, summary.uuid].includes(uuid),
       } as never,
       attachmentCtx: { cwd: '/workspace/project' } as AttachmentToolUseContext,
       config: {} as Config,

@@ -309,7 +309,7 @@ describe('StandaloneAuth OAuth login integration', () => {
     expect(container.textContent).toContain('改用 Bearer token 连接');
   });
 
-  it('renders DingTalk and future slug OAuth providers from /auth/oauth/config', async () => {
+  it('renders DingTalk and future slug OAuth providers from /auth/oauth/config and starts DingTalk navigation on click', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -327,10 +327,15 @@ describe('StandaloneAuth OAuth login integration', () => {
         return jsonResponse({ error: 'Unauthorized' }, 401);
       }),
     );
+    const onStartOAuth = vi.fn();
 
     await act(async () => {
       root.render(
-        <StandaloneAuth baseUrl={window.location.origin} language="zh-CN">
+        <StandaloneAuth
+          baseUrl={window.location.origin}
+          language="zh-CN"
+          onStartOAuth={onStartOAuth}
+        >
           {() => <div>connected</div>}
         </StandaloneAuth>,
       );
@@ -341,5 +346,16 @@ describe('StandaloneAuth OAuth login integration', () => {
 
     expect(container.textContent).toContain('使用 DingTalk 登录');
     expect(container.textContent).toContain('使用 WeCom 登录');
+
+    const dingtalkBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.includes('使用 DingTalk 登录'),
+    );
+    expect(dingtalkBtn).toBeTruthy();
+    await act(async () => {
+      dingtalkBtn!.click();
+    });
+    expect(onStartOAuth).toHaveBeenCalledWith(
+      `${window.location.origin}/auth/oauth/login/dingtalk?returnTo=%2F`,
+    );
   });
 });

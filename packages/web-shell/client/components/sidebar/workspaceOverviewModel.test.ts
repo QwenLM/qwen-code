@@ -287,6 +287,103 @@ describe('summarizeMcp', () => {
     });
   });
 
+  it('excludes bundled and runtime-only pool diagnostic servers from configured counts', () => {
+    const summary = summarizeMcp(
+      mcpStatus({
+        servers: [
+          server({
+            name: 'generated-ui',
+            mcpStatus: 'connected',
+            configOrigin: 'bundled',
+            entryCount: 1,
+          }),
+          server({
+            name: 'pool-only-runtime',
+            mcpStatus: 'connected',
+            configOrigin: 'runtime',
+            entryCount: 1,
+          }),
+          server({
+            name: 'configured-pooled',
+            mcpStatus: 'connected',
+            configOrigin: 'workspace_settings',
+            entryCount: 1,
+            config: { command: 'node', args: ['server.js'] },
+          }),
+          server({
+            name: 'configured-extension',
+            mcpStatus: 'connected',
+            configOrigin: 'extension',
+            entryCount: 1,
+          }),
+          server({
+            name: 'runtime-configured-pooled',
+            mcpStatus: 'connected',
+            configOrigin: 'runtime',
+            entryCount: 1,
+            config: { command: 'node', args: ['runtime.js'] },
+            resourceCount: 1,
+          }),
+          server({
+            name: 'runtime-sdk-unpooled',
+            mcpStatus: 'connected',
+            configOrigin: 'runtime',
+            resourceCount: 1,
+          }),
+          server({
+            name: 'runtime-websocket-pooled',
+            mcpStatus: 'connected',
+            configOrigin: 'runtime',
+            entryCount: 1,
+            resourceCount: 0,
+          }),
+          server({
+            name: 'runtime-disabled-stdio-pooled',
+            mcpStatus: 'disconnected',
+            disabled: true,
+            configOrigin: 'runtime',
+            entryCount: 1,
+            config: { command: 'node', args: ['runtime.js'] },
+          }),
+          server({
+            name: 'runtime-disabled-no-pool',
+            mcpStatus: 'disconnected',
+            disabled: true,
+            configOrigin: 'runtime',
+          }),
+          server({ name: 'a', mcpStatus: 'connected' }),
+        ],
+      }),
+    );
+    expect(summary).toEqual({
+      initialized: true,
+      discoveryState: 'completed',
+      configured: 8,
+      connected: 6,
+      failed: 0,
+      disabled: 2,
+    });
+
+    const bundledOnly = summarizeMcp(
+      mcpStatus({
+        servers: [
+          server({
+            name: 'generated-ui',
+            mcpStatus: 'connected',
+            configOrigin: 'bundled',
+            entryCount: 1,
+          }),
+        ],
+      }),
+    );
+    expect(bundledOnly).toMatchObject({
+      configured: 0,
+      connected: 0,
+      failed: 0,
+      disabled: 0,
+    });
+  });
+
   it('keeps the idle placeholder unknown rather than reporting zero', () => {
     const snapshot: WorkspaceOverviewSnapshot = {
       mcp: summarizeMcp(

@@ -288,6 +288,11 @@ describe('SDK memory consumption', () => {
       'first memory',
       'second memory',
     ]);
+    expect(loaded.contextUsageEntries).toEqual([
+      { label: 'first', path: first, fileType: 'sdk_memory', scope: 'sdk', renderedText: `## first\nPath: ${first}\n\nfirst memory` },
+      { label: 'second', path: second, fileType: 'sdk_memory', scope: 'sdk', renderedText: `## second\nPath: ${second}\n\nsecond memory` },
+    ]);
+    expect(context).toBe(`# Persistent memory\n\n${loaded.contextUsageEntries.map((entry) => entry.renderedText).join('\n\n')}`);
   });
 
   it('fails a query when a required file is missing in fail_query mode', async () => {
@@ -302,6 +307,8 @@ describe('SDK memory consumption', () => {
     expect(loaded.result.status).toBe('failed');
     expect(loaded.result.files[0]).toMatchObject({ status: 'missing' });
     expect(loaded.fatalError).toContain(missing);
+    expect(loaded.context).toBeUndefined();
+    expect(loaded.contextUsageEntries).toEqual([]);
     expect(loaded.fileStates).toEqual([
       {
         filePath: missing,
@@ -339,6 +346,45 @@ describe('SDK memory consumption', () => {
     ]);
     expect(loaded.result).not.toHaveProperty('totalTokens');
     expect(loaded.result.files.every((file) => !('tokens' in file))).toBe(true);
+    expect(loaded.contextUsageEntries).toHaveLength(2);
+    expect(loaded.contextUsageEntries[0].renderedText).not.toContain('A'.repeat(200));
+    expect(loaded.contextUsageEntries[1].renderedText).toBe(`## second\nPath: ${second}\n\n`);
+    expect(loaded.context?.['sdkMemory']).toBe(`# Persistent memory\n\n${loaded.contextUsageEntries.map((entry) => entry.renderedText).join('\n\n')}`);
+    expect(loaded.fileStates.map((state) => state.content)).toEqual(['A'.repeat(200), 'B'.repeat(200)]);
+  });
+
+  it('keeps real wrappers for an empty budget and excludes missing and failed files', async () => {
+    const directory = await makeTemporaryDirectory();
+    const file = path.join(directory, 'FILE.md');
+    await fs.writeFile(file, 'not in the rendered view');
+    const loaded = await loadSdkMemoryConsumption({
+      files: [
+        { id: 'missing', path: path.join(directory, 'absent.md'), required: false },
+        { id: 'failed', path: directory, required: false },
+        { id: 'empty-budget', path: file, required: true },
+      ],
+      maxTokens: 0,
+    });
+    expect(loaded.result.files.map((file) => file.status)).toEqual(['missing', 'failed', 'truncated']);
+    expect(loaded.contextUsageEntries).toEqual([{
+      label: 'empty-budget', path: file, fileType: 'sdk_memory', scope: 'sdk',
+      renderedText: `## empty-budget\nPath: ${file}\n\n`,
+    }]);
+    expect(loaded.context?.['sdkMemory']).toBe(`# Persistent memory\n\n## empty-budget\nPath: ${file}\n\n`);
+  });
+
+  it('does not attach a file entry for fail-query overflow', async () => {
+    const directory = await makeTemporaryDirectory();
+    const file = path.join(directory, 'FILE.md');
+    await fs.writeFile(file, 'A'.repeat(100));
+    const loaded = await loadSdkMemoryConsumption({
+      files: [{ id: 'overflow', path: file, required: true }],
+      maxTokens: 1,
+      overflow: 'fail_query',
+    });
+    expect(loaded.fatalError).toContain('exceeds maxTokens');
+    expect(loaded.contextUsageEntries).toEqual([]);
+    expect(loaded.context).toBeUndefined();
   });
 
   it('reports native MEMORY.md file states without token counts', () => {

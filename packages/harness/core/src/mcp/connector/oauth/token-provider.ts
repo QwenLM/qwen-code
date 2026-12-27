@@ -15,9 +15,10 @@ import type {
 import {
   auth,
   extractWWWAuthenticateParams,
+  OAuthError,
   UnauthorizedError,
 } from '@modelcontextprotocol/client';
-import { McpOAuthMissingIssuerError } from '../../authError.js';
+import { McpOAuthReauthenticationError } from '../../authError.js';
 import type { OAuthClientProvider } from '@modelcontextprotocol/client';
 import {
   MCPOAuthProvider,
@@ -37,6 +38,7 @@ import { BRAND_PROTOCOL_NAMESPACE } from '../../../config/brand.js';
 export class McpOAuthTokenProvider implements OAuthClientProvider {
   private readonly mcpAuthProvider: MCPOAuthProvider;
   private readonly tokenStorage: MCPOAuthTokenStorage;
+  private authenticatedTransport = false;
   private cachedToken?: StoredOAuthTokens;
   private cacheExpiresAt = 0;
   private cachedClientId?: string;
@@ -80,9 +82,8 @@ export class McpOAuthTokenProvider implements OAuthClientProvider {
    * one — if changes keep coming.
    *
    * The result is also kept briefly because every transport request asks for
-   * tokens and reading the OS keychain each time is costly. That is only an
-   * optimisation: every save and clear drops it, and nothing decides
-   * validity from it.
+   * tokens and reading the OS keychain each time is costly. Every save and
+   * clear drops it. An access-only token must not outlive its actual expiry.
    */
   async tokens(
     ctx?: OAuthClientInformationContext,
@@ -100,6 +101,7 @@ export class McpOAuthTokenProvider implements OAuthClientProvider {
   forTransport(
     initialToken: StoredOAuthTokens,
   ): AuthProvider | OAuthClientProvider {
+    this.authenticatedTransport = true;
     if (initialToken.issuer) return this;
     return {
       token: async () => (await this.tokens())?.access_token,
@@ -151,7 +153,7 @@ export class McpOAuthTokenProvider implements OAuthClientProvider {
     runLogger.warn(
       `McpOAuthTokenProvider: token lookup for '${this.serverName}' abandoned after 3 concurrent credential changes`,
     );
-    return undefined;
+    return this.handOut(undefined);
   }
 
   /**
@@ -171,7 +173,7 @@ export class McpOAuthTokenProvider implements OAuthClientProvider {
       );
     } catch (error) {
       this.signal?.throwIfAborted();
-      if (error instanceof McpOAuthMissingIssuerError) throw error;
+      if (error instanceof McpOAuthReauthenticationError) throw error;
       runLogger.log(
         `McpOAuthTokenProvider: proactive refresh failed for '${this.serverName}': ${error}`,
       );
@@ -188,12 +190,15 @@ export class McpOAuthTokenProvider implements OAuthClientProvider {
       this.invalidateCache();
       throw missingIssuerReauthenticationError(this.serverName, 'expired');
     }
-    if (
-      !token ||
-      (this.tokenStorage.isTokenExpired(token) && !token.refreshToken)
-    ) {
+    if (!token) {
+      // An SSE refresh can clear the cache while the transport stays signed in.
+      if (this.authenticatedTransport) throw this.reauthenticationRequired();
       this.invalidateCache();
       return undefined;
+    }
+    const now = Date.now();
+    if (!token.refreshToken && token.expiresAt && token.expiresAt <= now) {
+      throw this.reauthenticationRequired();
     }
 
     const sdkTokens: StoredOAuthTokens = {
@@ -209,7 +214,7 @@ export class McpOAuthTokenProvider implements OAuthClientProvider {
     if (token.expiresAt) {
       sdkTokens.expires_in = Math.max(
         0,
-        Math.floor((token.expiresAt - Date.now()) / 1000),
+        Math.floor((token.expiresAt - now) / 1000),
       );
     }
 
@@ -223,8 +228,24 @@ export class McpOAuthTokenProvider implements OAuthClientProvider {
 
     this.handedOut = token;
     this.cachedToken = sdkTokens;
-    this.cacheExpiresAt = Date.now() + 60_000;
+    // Keep the SDK fallback for an expired refreshable token on the same
+    // request from triggering a second proactive refresh.
+    this.cacheExpiresAt =
+      token.expiresAt && token.expiresAt > now
+        ? Math.min(now + 60_000, token.expiresAt)
+        : now + 60_000;
     return sdkTokens;
+  }
+
+  private matchesStorage(
+    token: OAuthToken,
+    current: OAuthToken | undefined,
+  ): boolean {
+    const expected = this.mcpAuthProvider.expectedStoredToken(token);
+    return (
+      current?.accessToken === expected.accessToken &&
+      current.refreshToken === expected.refreshToken
+    );
   }
 
   async clientInformation(
@@ -237,6 +258,15 @@ export class McpOAuthTokenProvider implements OAuthClientProvider {
       };
     }
     const credentials = await this.tokenStorage.getCredentials(this.serverName);
+    // The SDK reads client information before tokens. A new sign-in can
+    // replace both while the previous token is still cached.
+    if (
+      this.cachedToken &&
+      this.handedOut &&
+      !this.matchesStorage(this.handedOut, credentials?.token)
+    ) {
+      this.invalidateCache();
+    }
     const clientId = credentials?.clientId ?? this.oauthConfig.clientId;
     // Only explicit configuration can bind a preconfigured client. Discovery
     // context must not assign a new issuer to old persisted client information.
@@ -301,6 +331,7 @@ export class McpOAuthTokenProvider implements OAuthClientProvider {
       this.invalidateCache();
       return;
     }
+    const expected = this.mcpAuthProvider.expectedStoredToken(refreshedFrom);
     const existing = await this.tokenStorage.getCredentials(this.serverName);
     const issuer =
       tokens.issuer ??
@@ -314,7 +345,7 @@ export class McpOAuthTokenProvider implements OAuthClientProvider {
     try {
       await this.tokenStorage.saveRefreshedToken(
         this.serverName,
-        refreshedFrom,
+        expected,
         oauthToken,
         existing?.clientId ?? this.oauthConfig.clientId,
         existing?.tokenUrl ?? this.oauthConfig.tokenUrl,
@@ -348,6 +379,50 @@ export class McpOAuthTokenProvider implements OAuthClientProvider {
       this.invalidateCache();
     }
   }
+
+  private reauthenticationRequired(): McpOAuthReauthenticationError {
+    // A later sign-in can register a different client under the same issuer.
+    this.cachedClientId = undefined;
+    this.cachedClientIssuer = undefined;
+    this.invalidateCache();
+    return new McpOAuthReauthenticationError(
+      `MCP server '${this.serverName}' requires reauthentication. Use /mcp -> Authenticate.`,
+    );
+  }
+
+  /** A resource 401 can still be recovered by the SDK if it has a refresh token. */
+  readonly getAuthError = async ({
+    body,
+    headers,
+  }: RequestInit): Promise<Error | undefined> => {
+    const token = this.handedOut;
+    if (!token?.issuer) return;
+    const rejected = token.refreshToken
+      ? body instanceof URLSearchParams &&
+        body.get('refresh_token') === token.refreshToken
+      : new Headers(headers).get('authorization') === `Bearer ${token.accessToken}`;
+    if (!rejected) return;
+
+    // A late rejection must not invalidate a newer sign-in.
+    const current = (await this.tokenStorage.getCredentials(this.serverName))
+      ?.token;
+    this.signal?.throwIfAborted();
+    if (token !== this.handedOut) return;
+    if (current && !this.matchesStorage(token, current)) {
+      // A new sign-in can register a new client under the same issuer.
+      // Reload both caches before the SDK retries with the new refresh token.
+      await this.invalidateCredentials('client');
+      return;
+    }
+    const cause = this.reauthenticationRequired();
+    if (!token.refreshToken) return cause;
+
+    // The SDK catches ordinary refresh errors and retries authorization. Report
+    // login_required so it propagates the failure without discarding the grant.
+    const error = new OAuthError('login_required', cause.message);
+    error.cause = cause;
+    return error;
+  };
 
   async redirectToAuthorization(_authorizationUrl: URL): Promise<void> {}
 

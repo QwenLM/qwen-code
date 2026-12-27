@@ -15,7 +15,7 @@ import type { ChildProcess } from 'node:child_process';
 import os, { constants as osConstants } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import type { Readable } from 'node:stream';
-import { killProcessGroup } from './process-utils.js';
+import { killProcessGroup, trackKillBackstop } from './process-utils.js';
 import { stat as fsStat } from 'node:fs/promises';
 import type { ShellType } from './shell/shellProvider.js';
 import type { TaskOutput } from './task/TaskOutput.js';
@@ -97,6 +97,8 @@ export type ShellCommand = {
    * result; otherwise the tool call stays pending forever.
    */
   result: Promise<ExecResult>;
+  /** True when descendants held the Bash lifetime pipe open after the shell exited. */
+  descendantsExited?: Promise<boolean>;
   /** Kill the process tree. */
   kill: (reason?: string) => Promise<void>;
   /** Current state of the command. */
@@ -136,9 +138,16 @@ class StreamWrapper {
   }
 
   cleanup(): void {
-    this.#stream?.removeAllListeners('data');
+    const stream = this.#stream;
     this.#stream = null;
     this.#chunks = [];
+    if (stream) {
+      stream.removeAllListeners('data');
+      (stream as Readable & { unref?: () => void }).unref?.();
+      if (!stream.destroyed) {
+        stream.destroy?.();
+      }
+    }
   }
 }
 
@@ -146,6 +155,14 @@ type TerminateShell = (
   onLeaderSignaled: () => void,
   userStopLeaderExited?: () => boolean,
 ) => Promise<void>;
+
+interface WrapSpawnOptions {
+  shouldAutoBackground?: boolean;
+  taskOutput?: TaskOutput;
+  shellType?: ShellType;
+  terminate?: TerminateShell;
+  stdinInput?: string;
+}
 
 /**
  * Implementation of the ShellCommand interface.
@@ -166,6 +183,8 @@ class ShellCommandImpl implements ShellCommand {
   #onTimeoutCallback?: (backgroundFn: (taskId: string) => boolean) => void;
   #timeout: number;
   #shouldAutoBackground: boolean;
+  readonly #shellType: ShellType;
+  readonly #terminate?: TerminateShell;
   #resultResolve!: (result: ExecResult) => void;
   #resultReject!: (error: unknown) => void;
   #isExited = false;
@@ -185,11 +204,16 @@ class ShellCommandImpl implements ShellCommand {
     childProcess: ChildProcess,
     abortSignal: AbortSignal,
     timeout: number,
-    shouldAutoBackground: boolean = false,
-    taskOutput?: TaskOutput,
-    private readonly shellType: ShellType = 'bash',
-    private readonly terminate?: TerminateShell,
+    {
+      shouldAutoBackground = false,
+      taskOutput,
+      shellType = 'bash',
+      terminate,
+      stdinInput,
+    }: WrapSpawnOptions = {},
   ) {
+    this.#shellType = shellType;
+    this.#terminate = terminate;
     this.#childProcess = childProcess;
     this.pid = childProcess.pid;
     this.#abortSignal = abortSignal;
@@ -218,9 +242,25 @@ class ShellCommandImpl implements ShellCommand {
       }
     }
 
-    // Write to stdin to close it immediately (stdin safety)
-    if (childProcess.stdin) {
-      childProcess.stdin.end();
+    // Close stdin even when there is no startup payload.
+    const { stdin } = childProcess;
+    if (stdin) {
+      stdin.on('error', (err: NodeJS.ErrnoException) => {
+        // Early child exit, spawn failure, or cancellation can close the read
+        // end before the startup payload finishes draining (EPIPE / EOF / etc.).
+        runLogger.debug(
+          `[ShellCommand] pid=${this.pid} stdin error: ${err.code ?? err.message}`,
+        );
+        this.#destroyStdin();
+      });
+      try {
+        stdin.end(stdinInput, 'utf8');
+      } catch (err) {
+        runLogger.debug(
+          `[ShellCommand] pid=${this.pid} stdin write failed: ${String(err)}`,
+        );
+        this.#destroyStdin();
+      }
     }
 
     // Set up result promise
@@ -324,6 +364,8 @@ class ShellCommandImpl implements ShellCommand {
     runLogger.debug(
       `[ShellCommand] pid=${this.pid} kill requested, status=${this.#status}`,
     );
+    // Abort any in-flight startup stdin write so a blocked reader exits early.
+    this.#destroyStdin();
     this.#killRequested = true;
     const previousStatus = this.#status;
     const markSignaled = () => {
@@ -332,40 +374,50 @@ class ShellCommandImpl implements ShellCommand {
     // A background shell may finish while its process tree is being enumerated.
     if (reason === 'kill') markSignaled();
     this.#terminationError = undefined;
-    this.#killPromise = this.#doKill(
-      markSignaled,
-      reason === 'user_shell_stop' ? () => this.#hasLeaderExited() : undefined,
-    ).catch((error: unknown) => {
-      // A rejected attempt is not a terminal state. Keep the command owned
-      // and allow TaskStop or shutdown to retry, without reviving an exited PID.
-      // A failed cleanup is still reported to the stop caller. A shell that
-      // exited before this user stop signaled it retains its own exit result.
-      const exitedBeforeSignal =
-        reason === 'user_shell_stop' &&
-        this.#hasLeaderExited() &&
-        this.#status !== 'killed';
-      if (!this.#isExited) {
-        this.#status = previousStatus;
-        this.#killedForTimeout = false;
-        this.#killedForOutputLimit = false;
-      }
-      this.#terminationError = { cause: error, exitedBeforeSignal };
-      this.#killPromise = undefined;
-      runLogger.warn(
-        `[ShellCommand] pid=${this.pid} termination failed: ${String(error)}`,
-      );
-      throw error;
-    });
+    this.#killPromise = trackKillBackstop(
+      this.#doKill(
+        markSignaled,
+        reason === 'user_shell_stop' ? () => this.#hasLeaderExited() : undefined,
+      ).catch((error: unknown) => {
+        // A rejected attempt is not a terminal state. Keep the command owned
+        // and allow TaskStop or shutdown to retry, without reviving an exited PID.
+        // A failed cleanup is still reported to the stop caller. A shell that
+        // exited before this user stop signaled it retains its own exit result.
+        const exitedBeforeSignal =
+          reason === 'user_shell_stop' &&
+          this.#hasLeaderExited() &&
+          this.#status !== 'killed';
+        if (!this.#isExited) {
+          this.#status = previousStatus;
+          this.#killedForTimeout = false;
+          this.#killedForOutputLimit = false;
+        }
+        this.#terminationError = { cause: error, exitedBeforeSignal };
+        this.#killPromise = undefined;
+        runLogger.warn(
+          `[ShellCommand] pid=${this.pid} termination failed: ${String(error)}`,
+        );
+        throw error;
+      }),
+    );
     return this.#killPromise;
   }
 
   cleanup(): void {
     this.#clearTimeout();
     this.#clearSizeWatchdog();
+    this.#destroyStdin();
     this.#stdoutWrapper.cleanup();
     this.#stderrWrapper.cleanup();
     this.taskOutput?.clear();
     this.#abortSignal.removeEventListener('abort', this.#boundAbortHandler);
+  }
+
+  #destroyStdin(): void {
+    const stdin = this.#childProcess.stdin;
+    if (stdin && !stdin.destroyed) {
+      stdin.destroy();
+    }
   }
 
   onTimeout = (
@@ -432,8 +484,8 @@ class ShellCommandImpl implements ShellCommand {
     onLeaderSignaled: () => void,
     userStopLeaderExited?: () => boolean,
   ): Promise<void> {
-    if (this.terminate) {
-      await this.terminate(onLeaderSignaled, userStopLeaderExited);
+    if (this.#terminate) {
+      await this.#terminate(onLeaderSignaled, userStopLeaderExited);
       return;
     }
     const pid = this.#childProcess.pid;
@@ -588,7 +640,7 @@ class ShellCommandImpl implements ShellCommand {
       stdout: this.#stdoutWrapper.getOutput(),
       stderr,
       code: exitCode,
-      ...(this.shellType === 'powershell' && error && this.pid === undefined
+      ...(this.#shellType === 'powershell' && error && this.pid === undefined
         ? {
             preSpawnError: error.message,
             preSpawnErrorCode: (error as NodeJS.ErrnoException).code,
@@ -647,26 +699,14 @@ class ShellCommandImpl implements ShellCommand {
  * @param childProcess - The spawned child process.
  * @param abortSignal - Signal to abort the command.
  * @param timeout - Timeout in milliseconds (0 = no timeout).
- * @param shouldAutoBackground - Whether to auto-background on timeout instead of killing.
  */
 export function wrapSpawn(
   childProcess: ChildProcess,
   abortSignal: AbortSignal,
   timeout: number,
-  shouldAutoBackground?: boolean,
-  taskOutput?: TaskOutput,
-  shellType: ShellType = 'bash',
-  terminate?: TerminateShell,
+  options?: WrapSpawnOptions,
 ): ShellCommand {
-  return new ShellCommandImpl(
-    childProcess,
-    abortSignal,
-    timeout,
-    shouldAutoBackground,
-    taskOutput,
-    shellType,
-    terminate,
-  );
+  return new ShellCommandImpl(childProcess, abortSignal, timeout, options);
 }
 
 /**

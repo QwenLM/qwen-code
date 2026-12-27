@@ -23,11 +23,15 @@ import {
   getAgentToolConstraintNames,
   type AgentToolConstraints,
 } from '../tools/agent-tool-constraints.js';
-import { constrainAgentPermissions } from '../permissions/agent-tool-constraints.js';
+import {
+  constrainAgentPermissions,
+  hasAgentBashCommandClamp,
+} from '../permissions/agent-tool-constraints.js';
 import type { LocalAgentDefinition, AgentDefinition } from './types.js';
 import { AgentTool } from './subagent-tool.js';
 import { SubagentForkContext } from './subagent-fork-context.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
+import { formatAgentDeclaredMcpLatchScope } from '../mcp/sessionMcpManager/sessionMcpManager.js';
 import { LAZY_MCP_META_TOOL_NAMES } from '../tools/mcp-lazy/index.js';
 import { type AnyDeclarativeTool } from '../tools/tools.js';
 import {
@@ -141,8 +145,21 @@ export async function buildSubagentRegistries<
     internalExecutionOwner?: InternalExecutionOwner;
   } = {},
 ): Promise<SubagentRegistries> {
-  // Create isolated registries for this agent instance.
-  const agentToolRegistry = new ToolRegistry(context.config);
+  // Forks preserve the caller's exact tool surface; fresh agents choose their
+  // search guidance from the tools declared for their own model.
+  const useExactTools = definition.toolConfig?.inheritAgentTool === true;
+  const latchScopeId = formatAgentDeclaredMcpLatchScope(
+    options.agentId ?? promptId,
+  );
+  const agentToolRegistry = new ToolRegistry(context.config, false, {
+    // A declared Bash with a command clamp cannot stand in for search tools.
+    // Keep existing search declarations without granting any denied capability.
+    useBashForSearch:
+      !useExactTools &&
+      !options.toolConstraints?.bashCommandClamp?.length &&
+      !hasAgentBashCommandClamp(context.permission),
+    latchScopeId,
+  });
 
   // ── MCP server discovery ──
   if (definition.mcpServers && definition.mcpServers.length > 0) {
@@ -191,11 +208,6 @@ export async function buildSubagentRegistries<
       ])
     : undefined;
   const childDepth = (context.agentDepth ?? 0) + 1;
-  // Only the fork definition reuses the caller's exact model-visible surface,
-  // so it bypasses the fresh-agent filters below to keep prompt-cache and
-  // execution-registry parity; recursion is rejected at call time instead.
-  const useExactTools = definition.toolConfig?.inheritAgentTool === true;
-
   // ── Shared fresh-agent tool policy ──
   // Applied at registration time so filtered tools are never cloned into the
   // child registry in the first place.
@@ -432,6 +444,7 @@ export async function buildSubagentRegistries<
     agentId: options.agentId,
     parentToolUseId: options.parentToolUseId,
     agentDepth: childDepth,
+    spawnedBySkill: context.spawnedBySkill ?? context.activeSkill,
     config: context.config,
     promptId,
     toolRegistry: agentToolRegistry,
@@ -490,8 +503,9 @@ export async function buildSubagentRegistries<
  * - Template substitution (`{{key}}` → input values)
  * - Skills SI injection (if Skill tool is available)
  * - Memory context
- * - Resolved invocation model (runtime environment is announced via attachments)
  * - Standard non-interactive rules suffix
+ *
+ * Runtime environment and the resolved model are announced via attachments.
  */
 export async function buildSubagentSystemPrompt<
   TOutput extends z.ZodTypeAny = z.ZodUnknown,
@@ -499,18 +513,22 @@ export async function buildSubagentSystemPrompt<
   definition: LocalAgentDefinition<TOutput>,
   toolRegistry: ToolRegistry,
   context: AgentLoopContext,
-  model: string,
+  model?: string,
 ): Promise<SystemPrompt> {
   const { promptConfig } = definition;
 
   // Dynamic system prompt: if the agent defines getSystemPrompt(), use it
   // instead of the static promptConfig.systemPrompt. Standard subagent context
-  // (memory, model, rules) is still appended below.
+  // (memory, rules) is still appended below.
   let finalPrompt: string;
   if (definition.getSystemPrompt) {
+    const declaredToolNames = new Set(
+      (await toolRegistry.getSchema(model)).map(({ name }) => name),
+    );
     finalPrompt = definition.getSystemPrompt({
       config: context.config,
       toolRegistry,
+      declaredToolNames,
     });
   } else {
     finalPrompt = promptConfig.systemPrompt ?? '';
@@ -551,8 +569,6 @@ Notes:
     finalPrompt += `
 - When done, provide your findings as a concise text response.`;
   }
-
-  finalPrompt += `\n\nModel: ${model}`;
 
   // Subagents receive the confidentiality requirement, but not the main-session
   // identity. The subagent's AgentDefinition.prompt naturally defines its own

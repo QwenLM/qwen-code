@@ -13,6 +13,7 @@ import {
   getSubagentTranscriptPath,
   readSubagentTranscript,
 } from '../services/subagent-transcript.js';
+import { ExecutionLifecycleService } from '../services/executionLifecycleService.js';
 import { registerAgentTask } from './agent-task-runtime.js';
 import { TaskRegistry } from '../tasks/task-registry.js';
 import { runLocalAgentInvocation } from './local-agent-runner.js';
@@ -250,6 +251,31 @@ describe('runLocalAgentInvocation transcript recovery', () => {
     });
 
     expect(taskRegistry.register).not.toHaveBeenCalled();
+  });
+
+  it('tags its execution with the session and task ids of the persisted record', async () => {
+    await runLocalAgentInvocation({
+      definition: definition(),
+      context: context(),
+      agentArgs: { query: 'inspect repository' },
+      signal: new AbortController().signal,
+      description: 'Inspect repository',
+      agentId: 'agent-1',
+    });
+
+    // Resume reconciliation (`isTaskExecutionActive`) matches a persisted task
+    // record to a live execution by (sessionId, taskId). An execution created
+    // without them looks orphaned and its running record gets interrupted.
+    const metadata = vi
+      .mocked(ExecutionLifecycleService.createExecution)
+      .mock.calls.at(-1)?.[6];
+    const record = vi.mocked(registerAgentTask).mock.calls.at(-1)?.[0];
+    expect(metadata).toMatchObject({ sessionId: 'session-1' });
+    expect(metadata?.taskId).toBeDefined();
+    expect(record).toMatchObject({
+      sessionId: 'session-1',
+      taskId: metadata?.taskId,
+    });
   });
 
   it('registers the persisted output path so live history can stay bounded', async () => {

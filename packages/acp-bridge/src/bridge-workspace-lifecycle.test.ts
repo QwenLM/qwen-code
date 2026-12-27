@@ -12,8 +12,8 @@ import {
   WorkspaceMismatchError,
   WorkspaceDrainingError,
 } from './bridgeErrors.js';
-import { MAX_WORKSPACE_PATH_LENGTH } from './workspacePaths.js';
-import type { ChannelFactory } from './channel.js';
+import { MAX_WORKSPACE_PATH_LENGTH } from './utils/workspacePaths.js';
+import type { ChannelFactory } from './channel/channel.js';
 import {
   type ChannelHandle,
   makeBridge,

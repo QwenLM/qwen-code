@@ -10,6 +10,7 @@ import {
   mockFollowup,
   testState,
   rawEnqueuePrompt,
+  settingsSetValue,
   editorClear,
   editorCommit,
   editorFocus,
@@ -2259,6 +2260,13 @@ describe('App session callbacks', () => {
   });
 
   it('releases the detached client after a shell command dispatched post-navigation', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
     mockConnection.sessionId = undefined;
     mockConnection.displayName = undefined;
     const create = deferred<{ sessionId: string }>();
@@ -3676,7 +3684,6 @@ describe('App session callbacks', () => {
       '/internal deploy',
       { hiddenSlashCommands: ['internal'] },
     ],
-    ['fast model command', '/model --fast qwen-max', {}],
     ['skill command', '/skills deployer', {}],
     ['delegated rename', '/rename --auto', {}],
   ])(
@@ -3702,6 +3709,32 @@ describe('App session callbacks', () => {
       );
     },
   );
+
+  it('persists /model --fast via REST without enqueueing a prompt while a Goal owns the session', async () => {
+    const onToast = vi.fn();
+    mockConnection.workspaceCwd = '/workspace';
+    mockConnection.goalState = activeGoalSnapshot('keep working');
+    renderApp({ onToast });
+    await flush();
+
+    let accepted: boolean | undefined;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit(
+        '/model --fast qwen-max',
+      );
+      await flush();
+    });
+
+    expect(accepted).toBe(true);
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'qwen-max',
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+  });
 
   it.each(['idle', 'responding'] as const)(
     'does not enqueue a forwarded command while Goal state is hydrating (%s)',
@@ -3769,6 +3802,10 @@ describe('App session callbacks', () => {
     testState.prompt = 'existing draft';
     const { container } = renderApp();
     await flush();
+    await act(async () => {
+      testState.latestChatEditorProps?.onInputTextChange?.('existing draft');
+      await flush();
+    });
 
     const chips = container.querySelectorAll<HTMLButtonElement>(
       '[data-web-shell-followup-chip]',
@@ -4226,6 +4263,13 @@ describe('App session callbacks', () => {
     );
 
     it('refuses App text while shell commands are draining', async () => {
+      mockWorkspace.capabilities = {
+        ...mockWorkspace.capabilities,
+        features: [
+          ...(mockWorkspace.capabilities?.features ?? []),
+          'session_shell_command',
+        ],
+      } as typeof mockWorkspace.capabilities;
       const running = deferred<void>();
       mockSessionActions.sendShellCommand.mockReturnValueOnce(running.promise);
       const { rerender } = renderApp();

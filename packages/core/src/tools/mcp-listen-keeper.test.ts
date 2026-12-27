@@ -225,6 +225,31 @@ describe('McpListenKeeper', () => {
     expect(host.lost).not.toHaveBeenCalled();
   });
 
+  it('ignores the original stream closing after stop()', async () => {
+    const { first, listen, keeper, host } = setup();
+    const connected = vi.spyOn(host, 'isConnected');
+    keeper.stop();
+    first.end('remote');
+    await vi.advanceTimersByTimeAsync(LISTEN_FIRST_WAIT_MS);
+
+    expect(connected).not.toHaveBeenCalled();
+    expect(listen).not.toHaveBeenCalled();
+  });
+
+  it('ignores a refusal arriving after stop() while still connected', async () => {
+    const { first, listen, keeper, host } = setup();
+    listen.mockImplementationOnce(async () => {
+      keeper.stop();
+      throw new ProtocolError(-32603, 'refused');
+    });
+    first.end('remote');
+    await vi.advanceTimersByTimeAsync(LISTEN_MAX_WAIT_MS);
+
+    expect(listen).toHaveBeenCalledOnce();
+    expect(host.refused).not.toHaveBeenCalled();
+    expect(host.lost).not.toHaveBeenCalled();
+  });
+
   it('stop() cancels a pending reopen', async () => {
     const { first, listen, keeper } = setup();
 

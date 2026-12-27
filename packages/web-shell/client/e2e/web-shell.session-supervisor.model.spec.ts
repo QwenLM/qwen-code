@@ -4,9 +4,7 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
-test('Supervisor restores only its exact route @smoke', async ({
-  page,
-}, testInfo) => {
+test('Supervisor restores only its exact route', async ({ page }, testInfo) => {
   const cwd = '/synthetic/r4';
   const scenario = createWebShellDaemonScenario({
     workspaceCwd: cwd,

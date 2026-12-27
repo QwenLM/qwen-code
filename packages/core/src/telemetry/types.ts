@@ -568,6 +568,8 @@ export enum LoopType {
   GLOBAL_TOOL_CALL_DUPLICATE = 'global_tool_call_duplicate',
   /** An explicit `model.maxToolCallsPerTurn` was exceeded. */
   TURN_TOOL_CALL_CAP = 'turn_tool_call_cap',
+  /** No progress after a scoped tool-loop recovery. */
+  STALLED_TOOL_CALLS = 'stalled_tool_calls',
   /** Repeated identical `task_list` calls returning an empty task list. */
   EMPTY_TASK_LIST_LOOP = 'empty_task_list_loop',
 }
@@ -1689,8 +1691,8 @@ export class WorkflowSizeWarningEvent implements BaseTelemetryEvent {
 export class MemoryExtractEvent implements BaseTelemetryEvent {
   'event.name': 'qwen-code.memory.extract';
   'event.timestamp': string;
-  /** 'auto' = triggered by session turn; 'manual' = user-initiated */
-  trigger: 'auto' | 'manual';
+  /** 'auto' = triggered by session turn; 'flush' = replaying skipped turns; 'manual' = user-initiated */
+  trigger: 'auto' | 'manual' | 'flush';
   status: 'completed' | 'skipped' | 'failed';
   skipped_reason?:
     | 'already_running'
@@ -1702,9 +1704,10 @@ export class MemoryExtractEvent implements BaseTelemetryEvent {
   patches_count: number;
   touched_topics: string;
   duration_ms: number;
+  pending_entries?: number;
 
   constructor(params: {
-    trigger: 'auto' | 'manual';
+    trigger: 'auto' | 'manual' | 'flush';
     status: 'completed' | 'skipped' | 'failed';
     skipped_reason?:
       | 'already_running'
@@ -1716,6 +1719,7 @@ export class MemoryExtractEvent implements BaseTelemetryEvent {
     patches_count: number;
     touched_topics: string[];
     duration_ms: number;
+    pending_entries?: number;
   }) {
     this['event.name'] = 'qwen-code.memory.extract';
     this['event.timestamp'] = new Date().toISOString();
@@ -1725,6 +1729,7 @@ export class MemoryExtractEvent implements BaseTelemetryEvent {
     this.patches_count = params.patches_count;
     this.touched_topics = params.touched_topics.join(',');
     this.duration_ms = params.duration_ms;
+    this.pending_entries = params.pending_entries;
   }
 }
 

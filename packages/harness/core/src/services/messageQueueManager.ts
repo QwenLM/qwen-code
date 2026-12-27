@@ -30,6 +30,22 @@ import type {
 // Re-export for convenience
 export type { QueuedCommand, CommandMode, QueuePriority };
 
+export type CommandQueueChangeReason =
+  | 'enqueued'
+  | 'edited'
+  | 'removed'
+  | 'consumed';
+
+export interface CommandQueueChangeEvent {
+  readonly reason: CommandQueueChangeReason;
+  readonly sessionId?: string;
+  readonly queueIds: readonly string[];
+}
+
+export interface SessionCommandQueueOptions {
+  readonly includeUnscoped?: boolean;
+}
+
 const PRIORITY_ORDER: Record<QueuePriority, number> = {
   now: 0,
   next: 1,
@@ -45,6 +61,7 @@ let commandQueueRevision = 0;
 /** Frozen snapshot -- recreated on every mutation for useSyncExternalStore. */
 let snapshot: readonly QueuedCommand[] = Object.freeze([]);
 const listeners = new Set<() => void>();
+const changeListeners = new Set<(event: CommandQueueChangeEvent) => void>();
 /**
  * Commands already selected for the next turn but not yet committed to
  * execution. The batch stays observable to cancellation even when an idle
@@ -61,6 +78,42 @@ let cancelEntireInFlightDrainBatch = false;
  * consumed as no-ops.
  */
 const cancelPendingUuids = new Set<string>();
+let childNoticeIndexRevision = -1;
+const childNoticeIndex = new Set<string>();
+
+export function isChildBackgroundShellNotification(
+  cmd: QueuedCommand,
+  sessionId?: string,
+): boolean {
+  return (
+    cmd.commandMode === 'task-notification' &&
+    (sessionId === undefined || cmd.sessionId === sessionId) &&
+    typeof cmd.sessionId === 'string' &&
+    typeof cmd.targetAgentId === 'string' &&
+    cmd.targetAgentId.length > 0 &&
+    cmd.origin?.kind === 'task-notification' &&
+    (cmd.origin.taskType === 'local_bash' ||
+      cmd.origin.taskType === 'monitor' ||
+      cmd.origin.taskType === 'monitor_ws')
+  );
+}
+
+export function hasQueuedChildBackgroundNotification(
+  sessionId: string,
+  agentId: string,
+): boolean {
+  if (commandQueue.length === 0) return false;
+  if (childNoticeIndexRevision !== commandQueueRevision) {
+    childNoticeIndex.clear();
+    for (const cmd of commandQueue) {
+      if (isChildBackgroundShellNotification(cmd)) {
+        childNoticeIndex.add(`${cmd.sessionId}\0${cmd.targetAgentId}`);
+      }
+    }
+    childNoticeIndexRevision = commandQueueRevision;
+  }
+  return childNoticeIndex.has(`${sessionId}\0${agentId}`);
+}
 
 export function consumeCommandContinuations(
   commands: readonly QueuedCommand[],
@@ -89,9 +142,50 @@ function notifySubscribers(): void {
   }
 }
 
-function notifyQueueMutation(): void {
+function emitQueueChanges(
+  reason: CommandQueueChangeReason,
+  commands: readonly QueuedCommand[],
+): void {
+  if (changeListeners.size === 0 || commands.length === 0) {
+    return;
+  }
+  const bySession = new Map<string | undefined, string[]>();
+  for (const cmd of commands) {
+    let queueIds = bySession.get(cmd.sessionId);
+    if (!queueIds) {
+      queueIds = [];
+      bySession.set(cmd.sessionId, queueIds);
+    }
+    if (cmd.queueId) {
+      queueIds.push(cmd.queueId);
+    }
+  }
+  const activeListeners = [...changeListeners];
+  for (const [sessionId, queueIds] of bySession) {
+    const event: CommandQueueChangeEvent = {
+      reason,
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      queueIds,
+    };
+    for (const listener of activeListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        runLogger.warn('[MessageQueue] change listener failed', error);
+      }
+    }
+  }
+}
+
+function notifyQueueMutation(change?: {
+  readonly reason: CommandQueueChangeReason;
+  readonly commands: readonly QueuedCommand[];
+}): void {
   commandQueueRevision += 1;
   notifySubscribers();
+  if (change) {
+    emitQueueChanges(change.reason, change.commands);
+  }
 }
 
 // ============================================================================
@@ -106,6 +200,19 @@ export function subscribeToCommandQueue(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+}
+
+/**
+ * Subscribe to typed command queue mutations with reason and session scope.
+ * Preserves the parameterless `subscribeToCommandQueue()` for React hooks.
+ */
+export function subscribeCommandQueueChanges(
+  listener: (event: CommandQueueChangeEvent) => void,
+): () => void {
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
   };
 }
 
@@ -127,6 +234,22 @@ export function getCommandQueueSnapshot(): readonly QueuedCommand[] {
  */
 export function getCommandQueue(): QueuedCommand[] {
   return [...commandQueue];
+}
+
+/**
+ * Return main-thread queued commands scoped to a single session in FIFO order.
+ */
+export function getSessionCommandQueue(
+  sessionId: string,
+  options?: SessionCommandQueueOptions,
+): readonly QueuedCommand[] {
+  const includeUnscoped = options?.includeUnscoped === true;
+  return commandQueue.filter(
+    (cmd) =>
+      cmd.targetAgentId === undefined &&
+      (cmd.sessionId === sessionId ||
+        (includeUnscoped && cmd.sessionId === undefined)),
+  );
 }
 
 /**
@@ -282,8 +405,12 @@ export function consumeInFlightBatchCancellation(
  * Defaults priority to 'next' (processed before task notifications).
  */
 export function enqueue(command: QueuedCommand): void {
-  commandQueue.push({ ...command, priority: command.priority ?? 'next' });
-  notifyQueueMutation();
+  const stored: QueuedCommand = {
+    ...command,
+    priority: command.priority ?? 'next',
+  };
+  commandQueue.push(stored);
+  notifyQueueMutation({ reason: 'enqueued', commands: [stored] });
   runLogger.debug(
     `[MessageQueue] enqueue: commandMode=${command.commandMode}, priority=${command.priority ?? 'next'}, ` +
       `queueLength=${commandQueue.length}`,
@@ -296,8 +423,12 @@ export function enqueue(command: QueuedCommand): void {
  * is never starved by system messages.
  */
 export function enqueuePendingNotification(command: QueuedCommand): void {
-  commandQueue.push({ ...command, priority: command.priority ?? 'later' });
-  notifyQueueMutation();
+  const stored: QueuedCommand = {
+    ...command,
+    priority: command.priority ?? 'later',
+  };
+  commandQueue.push(stored);
+  notifyQueueMutation({ reason: 'enqueued', commands: [stored] });
   runLogger.debug(
     `[MessageQueue] enqueue: commandMode=${command.commandMode}, priority=${command.priority ?? 'later'}, ` +
       `queueLength=${commandQueue.length}`,
@@ -341,7 +472,7 @@ export function dequeue(
   if (bestIdx === -1) return undefined;
 
   const [dequeued] = commandQueue.splice(bestIdx, 1);
-  notifyQueueMutation();
+  notifyQueueMutation({ reason: 'consumed', commands: [dequeued] });
   return dequeued;
 }
 
@@ -378,7 +509,7 @@ export function dequeueAllMatching(
   }
   commandQueue.length = 0;
   commandQueue.push(...remaining);
-  notifyQueueMutation();
+  notifyQueueMutation({ reason: 'consumed', commands: matched });
   return matched;
 }
 
@@ -401,24 +532,57 @@ export function getCommandsByMaxPriority(
 /**
  * Remove specific commands from the queue by reference identity.
  */
-export function remove(commandsToRemove: QueuedCommand[]): void {
+export function remove(
+  commandsToRemove: QueuedCommand[],
+  reason: 'removed' | 'consumed' = 'removed',
+): void {
   if (commandsToRemove.length === 0) {
     return;
   }
 
   const toRemove = new Set(commandsToRemove);
-  const before = commandQueue.length;
+  const removed: QueuedCommand[] = [];
   for (let i = commandQueue.length - 1; i >= 0; i--) {
     const cmd = commandQueue[i];
     if (cmd && toRemove.has(cmd)) {
-      discardCommandContinuations([cmd]);
-      commandQueue.splice(i, 1);
+      if (reason !== 'consumed') {
+        discardCommandContinuations([cmd]);
+      }
+      removed.unshift(commandQueue.splice(i, 1)[0]);
     }
   }
 
-  if (commandQueue.length !== before) {
-    notifyQueueMutation();
+  if (removed.length > 0) {
+    notifyQueueMutation({ reason, commands: removed });
   }
+}
+
+/**
+ * Update a queued command in place by its `queueId`.
+ * Returns the updated command, or `undefined` if no queued command matches.
+ */
+export function updateQueuedCommandById(
+  queueId: string,
+  updater: (cmd: QueuedCommand) => QueuedCommand,
+): QueuedCommand | undefined {
+  if (!queueId) {
+    return undefined;
+  }
+  const idx = commandQueue.findIndex((cmd) => cmd.queueId === queueId);
+  if (idx === -1) {
+    return undefined;
+  }
+  const current = commandQueue[idx]!;
+  const next = updater(current);
+  const updated: QueuedCommand = {
+    ...next,
+    queueId: current.queueId,
+    sessionId: current.sessionId,
+    priority: next.priority ?? current.priority ?? 'next',
+  };
+  commandQueue[idx] = updated;
+  notifyQueueMutation({ reason: 'edited', commands: [updated] });
+  return updated;
 }
 
 /**
@@ -438,7 +602,7 @@ export function removeByFilter(
 
   if (removed.length > 0) {
     discardCommandContinuations(removed);
-    notifyQueueMutation();
+    notifyQueueMutation({ reason: 'removed', commands: removed });
   }
 
   return removed;
@@ -449,12 +613,13 @@ export function removeByFilter(
  * Used by ESC cancellation to discard queued notifications.
  */
 export function clearCommandQueue(): void {
-  discardCommandContinuations(commandQueue);
   if (commandQueue.length === 0) {
     return;
   }
+  const cleared = [...commandQueue];
+  discardCommandContinuations(cleared);
   commandQueue.length = 0;
-  notifyQueueMutation();
+  notifyQueueMutation({ reason: 'removed', commands: cleared });
 }
 
 /**
@@ -521,7 +686,10 @@ export function _resetQueueForTest(): void {
   commandQueueRevision = 0;
   snapshot = Object.freeze([]);
   listeners.clear();
+  changeListeners.clear();
   inFlightDrainBatch = null;
   cancelPendingUuids.clear();
   cancelEntireInFlightDrainBatch = false;
+  childNoticeIndexRevision = -1;
+  childNoticeIndex.clear();
 }

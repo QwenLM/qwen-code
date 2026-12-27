@@ -146,6 +146,39 @@ describe('acquireSharedSkillWatcher', () => {
     okLease!.release();
     expect(recovered.close).toHaveBeenCalledTimes(1);
   });
+
+  it('canonicalizes symlink aliases so they share a single native watcher', () => {
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'shared-skill-watcher-symlink-'),
+    );
+    const realDir = path.join(dir, 'real');
+    const linkDir = path.join(dir, 'alias');
+    fs.mkdirSync(realDir, { recursive: true });
+    fs.symlinkSync(realDir, linkDir);
+    try {
+      const watcher = createFakeWatcher();
+      const factory = vi.fn(() => watcher);
+      const onReal = vi.fn();
+      const onAlias = vi.fn();
+
+      const lease1 = acquireSharedSkillWatcher(realDir, onReal, factory)!;
+      const lease2 = acquireSharedSkillWatcher(linkDir, onAlias, factory)!;
+      expect(factory).toHaveBeenCalledTimes(1);
+      expect(getSharedSkillWatcherCountForTesting()).toBe(1);
+
+      watcher.emit('all', 'change', path.join(realDir, 'a', 'SKILL.md'));
+      expect(onReal).toHaveBeenCalledTimes(1);
+      expect(onAlias).toHaveBeenCalledTimes(1);
+
+      lease1.release();
+      expect(watcher.close).not.toHaveBeenCalled();
+      lease2.release();
+      expect(watcher.close).toHaveBeenCalledTimes(1);
+      expect(getSharedSkillWatcherCountForTesting()).toBe(0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('SkillManager shared watcher integration', () => {
