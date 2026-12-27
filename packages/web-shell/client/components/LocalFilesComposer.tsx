@@ -24,21 +24,20 @@ import {
   escapeAtReferenceText,
   sanitizeInsertText,
 } from '../hooks/useAtMentionSources';
-import { useI18n } from '../i18n';
 import { hasStaleLocalFile } from '../utils/composerTag';
 
 export function useLocalFileReferenceGuard(
   pushToast: (tone: 'warning', message: string) => void,
+  translate: (key: string) => string,
 ) {
-  const { t } = useI18n();
   const grantRef = useRef<string | undefined>(undefined);
   const refuseStale = useCallback(
     (annotations?: readonly DaemonInputAnnotation[]) => {
       if (!hasStaleLocalFile(annotations, grantRef.current)) return false;
-      pushToast('warning', t('localFiles.staleReference'));
+      pushToast('warning', translate('localFiles.staleReference'));
       return true;
     },
-    [pushToast, t],
+    [pushToast, translate],
   );
   return { grantRef, refuseStale };
 }

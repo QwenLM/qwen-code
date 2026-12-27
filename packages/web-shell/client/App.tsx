@@ -14612,7 +14612,7 @@ export function App({
     ],
   );
   const { grantRef: localFilesGrantRef, refuseStale: refuseStaleLocalFile } =
-    useLocalFileReferenceGuard(pushToast);
+    useLocalFileReferenceGuard(pushToast, t);
   const refuseModelSetup = useCallback(
     (text: string) => {
       if (
