@@ -109,6 +109,8 @@ it('filters all five runtime states independently without changing counts or ret
   act(() => filters()[0].click());
   expect(badges()).toHaveLength(5);
   expect(filters()[0].getAttribute('aria-pressed')).toBe('true');
+  act(() => filters()[4].click());
+  expect(badges()).toEqual(['error']);
   render('/b');
   expect(badges()).toHaveLength(5);
   expect(events).toHaveBeenLastCalledWith(
@@ -135,6 +137,76 @@ it('filters all five runtime states independently without changing counts or ret
   expect(badges()).toHaveLength(5);
   expect(filters()[0].getAttribute('aria-pressed')).toBe('true');
   expect(filters()[1].getAttribute('aria-pressed')).toBe('false');
+});
+
+it('returns focus to the active filter when the focused card leaves that filter', async () => {
+  const start = vi.fn().mockResolvedValue(undefined);
+  const stop = vi.fn().mockResolvedValue(undefined);
+  const makeInstances = (aState: 'connected' | 'stopped') => ({
+    a: {
+      name: 'a',
+      runtime: { state: aState },
+      config: { type: 'github' },
+      startsWithServe: false,
+    },
+    b: {
+      name: 'b',
+      runtime: { state: 'connected' },
+      config: { type: 'github' },
+      startsWithServe: false,
+    },
+  });
+  channels.mockReturnValue({
+    channels: makeInstances('connected'),
+    catalog: [],
+    snapshot: { revision: '1' },
+    setStartup: startup,
+    start,
+    stop,
+  });
+  render();
+  act(() => {
+    host
+      .querySelectorAll<HTMLButtonElement>('button[aria-pressed]')[1]
+      ?.click();
+  });
+  expect(
+    host.querySelectorAll('[data-runtime-state="connected"]'),
+  ).toHaveLength(2);
+  const firstCard = host
+    .querySelectorAll('[data-runtime-state="connected"]')[0]!
+    .closest('[data-slot="card"]')!;
+  const stopButton = Array.from(
+    firstCard.querySelectorAll<HTMLButtonElement>('button'),
+  ).find((button) => button.textContent === 'Stop');
+  expect(stopButton).toBeDefined();
+  stopButton!.focus();
+  await act(async () => {
+    stopButton!.click();
+  });
+  expect(stop).toHaveBeenCalledWith('a');
+  channels.mockReturnValue({
+    channels: makeInstances('stopped'),
+    catalog: [],
+    snapshot: { revision: '1' },
+    setStartup: startup,
+    start,
+    stop,
+  });
+  render();
+  expect(
+    host.querySelectorAll('[data-runtime-state="connected"]'),
+  ).toHaveLength(1);
+  const filterButtons = Array.from(
+    host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'),
+  );
+  expect(filterButtons.map((button) => button.textContent)).toEqual([
+    'All 2',
+    'Connected 1',
+    'Stopped 1',
+  ]);
+  expect(document.activeElement).toBe(filterButtons[1]);
+  expect(filterButtons[1]?.getAttribute('aria-pressed')).toBe('true');
 });
 
 it('shares one bounded journal and displays only the newest qualifying times per instance', () => {

@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type Ref,
 } from 'react';
 import {
@@ -213,6 +214,9 @@ export function ChannelsManagerPage({
 }: ChannelsManagerPageProps) {
   const { t, language } = useI18n();
   const startupHintId = useId();
+  const cardsRef = useRef<HTMLDivElement>(null);
+  const filterGroupRef = useRef<HTMLDivElement>(null);
+  const focusWasInCardsRef = useRef(false);
   const [filter, setFilter] = useState<DaemonChannelRuntimeState['state']>();
   const connection = useConnection();
   const workspace = useWorkspace();
@@ -443,6 +447,20 @@ export function ChannelsManagerPage({
   }
   const activeFilter = filter && counts.has(filter) ? filter : undefined;
   if (filter && !activeFilter) setFilter(undefined);
+
+  useEffect(() => {
+    if (!focusWasInCardsRef.current) return;
+    if (document.activeElement && document.activeElement !== document.body) {
+      if (!cardsRef.current?.contains(document.activeElement)) {
+        focusWasInCardsRef.current = false;
+      }
+      return;
+    }
+    filterGroupRef.current
+      ?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
+      ?.focus();
+    focusWasInCardsRef.current = false;
+  }, [activeFilter, instances]);
 
   const showActivity =
     supportsManagement &&
@@ -816,8 +834,24 @@ export function ChannelsManagerPage({
             </Empty>
           ) : null}
           {instances.length > 0 ? (
-            <div className={styles.channelGrid}>
+            <div
+              className={styles.channelGrid}
+              ref={cardsRef}
+              onFocus={() => {
+                focusWasInCardsRef.current = true;
+              }}
+              onBlur={(event: FocusEvent<HTMLDivElement>) => {
+                if (
+                  !event.currentTarget.contains(
+                    event.relatedTarget as Node | null,
+                  )
+                ) {
+                  focusWasInCardsRef.current = false;
+                }
+              }}
+            >
               <div
+                ref={filterGroupRef}
                 role="group"
                 aria-label={t('channels.health.filter')}
                 className="flex flex-wrap gap-1 tabular-nums"
