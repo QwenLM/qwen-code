@@ -39,6 +39,8 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+/** The file that marks a staging directory as one of the script. */
+const MARKER = '.created-by-install-qwen-next';
 const sha256 = (file) =>
   createHash('sha256').update(readFileSync(file)).digest('hex');
 
@@ -394,13 +396,17 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     install(pack('1.0.0-beta.0'));
     install(pack('1.0.0-beta.1'));
     const stage = path.join(dir, '.qwen-next-stage.killed');
-    mkdirSync(stage);
+    const makeStage = () => {
+      mkdirSync(stage);
+      writeFileSync(path.join(stage, MARKER), '');
+    };
+    makeStage();
     renameSync(path.join(dir, 'previous'), path.join(stage, 'previous'));
     expect(run(['--rollback']).status).toBe(0);
     expect(installed()).toEqual(['1.0.0-beta.0', '1.0.0-beta.1']);
 
     // Killed between the two moves of a rollback to beta.1.
-    mkdirSync(stage);
+    makeStage();
     renameSync(path.join(dir, 'previous'), path.join(stage, 'previous'));
     renameSync(path.join(dir, 'current'), path.join(dir, 'previous'));
     expect(run(['--rollback']).status).toBe(0);
@@ -408,7 +414,8 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
 
     // Killed between the two moves of an upgrade: beta.1 was installed.
     const killUpgrade = () => {
-      mkdirSync(path.join(stage, 'incoming'), { recursive: true });
+      makeStage();
+      mkdirSync(path.join(stage, 'incoming'));
       renameSync(path.join(dir, 'previous'), path.join(stage, 'previous'));
       renameSync(path.join(dir, 'current'), path.join(dir, 'previous'));
     };
@@ -418,7 +425,58 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     killUpgrade();
     expect(install(pack('1.0.0-beta.2')).status).toBe(0);
     expect(installed()).toEqual(['1.0.0-beta.2', '1.0.0-beta.1']);
+    expect(existsSync(stage)).toBe(false);
   });
+
+  it('removes what a run that was really killed left behind', async () => {
+    install(pack('1.0.0-beta.1'));
+    const started = path.join(root, 'started');
+    const script = `#!/bin/sh\ntouch '${started}'\nexec sleep 5\n`;
+    const archive = pack('1.0.0-beta.2', { script });
+    const child = spawn(
+      'sh',
+      [installer, '--archive', archive, '--sha256', sha256(archive)],
+      { env: { PATH: process.env.PATH, HOME: home, TMPDIR: root } },
+    );
+    const exited = new Promise((resolve) => child.on('exit', resolve));
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true), 10_000);
+    child.kill('SIGKILL');
+    await exited;
+    expect(readdirSync(dir)).toHaveLength(3);
+    rmSync(path.join(dir, '.lock'), { recursive: true });
+    expect(install(pack('1.0.0-beta.2')).status).toBe(0);
+    expect(readdirSync(dir).sort()).toEqual(['current', 'previous']);
+  });
+
+  it('leaves a directory with the name of a staging directory alone', () => {
+    install(pack('1.0.0-beta.0'));
+    install(pack('1.0.0-beta.1'));
+    const notes = path.join(dir, '.qwen-next-stage.notes');
+    mkdirSync(path.join(notes, 'previous'), { recursive: true });
+    writeFileSync(path.join(notes, 'mine'), '');
+    expect(install(pack('1.0.0-beta.2')).status).toBe(0);
+    expect(run(['--rollback']).status).toBe(0);
+    expect(readdirSync(notes).sort()).toEqual(['mine', 'previous']);
+  });
+
+  it.each(['qwen', 'THIRD_PARTY_NOTICES.txt'])(
+    'refuses an installed version whose %s is a link',
+    (file) => {
+      install(pack('1.0.0-beta.0'));
+      install(pack('1.0.0-beta.1'));
+      const ran = path.join(root, 'ran');
+      const other = path.join(root, 'other');
+      writeFileSync(other, `#!/bin/sh\ntouch '${ran}'\necho 1.0.0-beta.0\n`, {
+        mode: 0o755,
+      });
+      rmSync(path.join(dir, 'previous', file));
+      symlinkSync(other, path.join(dir, 'previous', file));
+      const result = run(['--rollback']);
+      expect(result.output).toContain('was not created by this script');
+      expect(result.status).toBe(1);
+      expect(existsSync(ran)).toBe(false);
+    },
+  );
 
   it('recovers nothing from what a killed run cannot have left', () => {
     install(pack('1.0.0-beta.1'));
@@ -433,7 +491,10 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     }
     mkdirSync(path.join(dir, '.stage.notes'));
     symlinkSync(other, path.join(dir, '.qwen-next-stage.link'));
-    mkdirSync(path.join(dir, '.qwen-next-stage.dir'));
+    for (const target of [other, path.join(dir, '.qwen-next-stage.dir')]) {
+      mkdirSync(target, { recursive: true });
+      writeFileSync(path.join(target, MARKER), '');
+    }
     symlinkSync(other, path.join(dir, '.qwen-next-stage.dir', 'previous'));
 
     const result = run(['--rollback']);
@@ -441,6 +502,7 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     expect(result.status).toBe(1);
     expect(existsSync(ran)).toBe(false);
     expect(readdirSync(other).sort()).toEqual([
+      MARKER,
       'THIRD_PARTY_NOTICES.txt',
       'previous',
       'qwen',

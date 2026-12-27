@@ -220,7 +220,9 @@ fi
 lock="${dir}/.lock"
 exit_on_signals
 is_version() {
-    [ ! -L "$1" ] && [ -f "$1/qwen" ] && [ -f "$1/THIRD_PARTY_NOTICES.txt" ]
+    [ ! -L "$1" ] &&
+        [ -f "$1/qwen" ] && [ ! -L "$1/qwen" ] &&
+        [ -f "$1/THIRD_PARTY_NOTICES.txt" ] && [ ! -L "$1/THIRD_PARTY_NOTICES.txt" ]
 }
 for slot in current previous; do
     if [ -e "${dir}/${slot}" ] || [ -L "${dir}/${slot}" ]; then
@@ -231,7 +233,7 @@ done
 # What a killed run left behind. It may hold the only copy of `previous`.
 undone_install=""
 for stale in "${dir}"/.qwen-next-stage.*; do
-    [ -d "${stale}" ] && [ ! -L "${stale}" ] || continue
+    [ ! -L "${stale}" ] && [ -f "${stale}/.created-by-install-qwen-next" ] || continue
     if is_version "${stale}/previous"; then
         # Killed before the new version was in place: undo the move of the
         # installed one, so that repeating the command does what it was meant
@@ -252,6 +254,8 @@ if [ "${rollback}" -eq 1 ] && [ -n "${undone_install}" ]; then
     exit 0
 fi
 stage=$(mktemp -d "${dir}/.qwen-next-stage.XXXXXX")
+# Only a directory with this file is removed by a later run.
+: >"${stage}/.created-by-install-qwen-next"
 incoming="${stage}/incoming"
 
 if [ "${rollback}" -eq 1 ]; then
