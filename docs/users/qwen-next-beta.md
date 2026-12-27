@@ -17,6 +17,8 @@ Windows, Intel Macs and Linux with musl, such as Alpine, are not supported. Keep
 
 The beta uses the same `~/.qwen` directory as the stable CLI. Both read and write `~/.qwen/settings.json`, so a setting you change in one CLI also applies to the other. A value that the stable CLI does not know is stored under a key of its own, which only the beta reads. To keep them apart, set `QWEN_HOME` to another directory when you run the beta.
 
+The tools have new names, such as `Bash` for `run_shell_command`. If a permission rule, a `tools.core` or `tools.exclude` entry or the matcher of a tool hook still uses an old name, the beta does not start, because the rule would no longer apply. The error lists each place as "is a 0.28 tool name", with the new name if there is one. The stable CLI accepts the new names, too, in hooks since 0.23.4, except `ScheduleWakeup` and `CodeMode`. For those, and for tools that the beta does not have, set `QWEN_HOME` as above, so that the rules of the stable CLI stay as they are.
+
 Usage statistics are on by default, as in the stable CLI, but the beta sends them to another service. To turn them off, set `privacy.usageStatisticsEnabled` to `false` in the settings or `QWEN_USAGE_STATISTICS_ENABLED=false` in the environment. The [privacy notice](./support/tos-privacy.md#next-qwen-code-cli) lists what is sent and where.
 
 ## Install

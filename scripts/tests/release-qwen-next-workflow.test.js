@@ -438,7 +438,13 @@ esac`;
   describe('--mode release', () => {
     const TEAM = 'TEAM123456';
     const ACCEPTED = `echo '{"status":"Accepted","id":"42"}'`;
-    function signRelease({ team = TEAM, submit = ACCEPTED, args } = {}) {
+    const IDENTITY = '1) ABC "Developer ID Application: Test"';
+    function signRelease({
+      team = TEAM,
+      submit = ACCEPTED,
+      identity = IDENTITY,
+      args,
+    } = {}) {
       const qwen = path.join(root, 'qwen');
       writeFileSync(qwen, 'x');
       args ??= ['--executable', qwen];
@@ -449,10 +455,14 @@ esac`;
             '-dv) ',
             `-dv) printf 'Authority=Developer ID Application: Test\\nTeamIdentifier=${team}\\n' >&2; `,
           ),
-          security:
-            '[ "$1" != find-identity ] || echo \'1) ABC "Developer ID Application: Test"\'',
-          ditto: '',
-          xcrun: `printf '%s\\n' "$*" >> "$RUNNER_TEMP/signed"; [ "$2" != submit ] || { ${submit}; }`,
+          // Finds the identity once the certificate is imported.
+          security: `
+case "$1" in
+  import) [ -s "$2" ] && touch "$RUNNER_TEMP/imported" ;;
+  find-identity) [ ! -f "$RUNNER_TEMP/imported" ] || echo '${identity}' ;;
+esac`,
+          ditto: '[ -e "$4" ] && touch "$5"',
+          xcrun: `printf '%s\\n' "$*" >> "$RUNNER_TEMP/signed"; [ "$2" != submit ] || { [ -f "$3" ] && ${submit}; }`,
         },
         env: {
           MAC_CSC_LINK: 'Y2VydA==',
@@ -491,6 +501,13 @@ esac`;
       expect(result.status).toBe(0);
       expect(signed()).toHaveLength(3);
       expect(signed().at(-1)).toEqual(NOTARIZE);
+    });
+
+    it('fails when the certificate has no Developer ID', () => {
+      const result = signRelease({ identity: '0 valid identities found' });
+      expect(result.output).toContain('identity was not found');
+      expect(result.status).toBe(1);
+      expect(existsSync(path.join(root, 'signed'))).toBe(false);
     });
 
     it('fails when the signature is of another team', () => {

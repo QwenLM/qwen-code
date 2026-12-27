@@ -209,8 +209,9 @@ if [ "${rollback}" -eq 0 ]; then
         fail "${archive} contains something other than regular files"
 fi
 
-mkdir -p "${dir}"
-dir=$(cd "${dir}" && pwd)
+mkdir -p -- "${dir}"
+# With CDPATH set, cd may go elsewhere and prints where.
+dir=$(CDPATH='' cd -- "${dir}" && pwd)
 # A signal between the two would leave a lock that cleanup does not know of.
 trap '' HUP INT TERM
 if ! mkdir "${dir}/.lock" 2>/dev/null; then

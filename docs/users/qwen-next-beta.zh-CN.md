@@ -17,6 +17,8 @@ beta 以 prerelease 的形式发布在 [Releases 页面](https://github.com/Qwen
 
 beta 和稳定版共用 `~/.qwen` 目录。两者都读写 `~/.qwen/settings.json`，所以在其中一个 CLI 里改的设置，对另一个也生效。稳定版不认识的值会存到单独的键里，只有 beta 会读取。想分开使用，可以在运行 beta 时把 `QWEN_HOME` 设为另一个目录。
 
+工具换了新名字，比如 `run_shell_command` 改为 `Bash`。如果权限规则、`tools.core` 或 `tools.exclude` 的条目，或者工具 hook 的 matcher 还在用旧名字，beta 会拒绝启动，因为这些规则不会再生效。报错会列出每一处（“is a 0.28 tool name”），有新名字的也会写明。稳定版也接受新名字（hook 从 0.23.4 开始），`ScheduleWakeup` 和 `CodeMode` 除外。遇到这两个，或者 beta 没有的工具，请像上面那样设置 `QWEN_HOME`，稳定版的规则就不用改。
+
 和稳定版一样，beta 默认开启使用统计，但会发送到另一个服务。要关闭它，可以在设置里把 `privacy.usageStatisticsEnabled` 设为 `false`，或设置环境变量 `QWEN_USAGE_STATISTICS_ENABLED=false`。发送的内容和地址见[隐私说明](./support/tos-privacy.md#next-qwen-code-cli)。
 
 ## 安装

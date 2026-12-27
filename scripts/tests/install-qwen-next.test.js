@@ -545,6 +545,33 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     },
   );
 
+  it('installs to a relative directory whatever CDPATH is', () => {
+    const elsewhere = path.join(root, 'elsewhere');
+    mkdirSync(path.join(elsewhere, 'beta'), { recursive: true });
+    const archive = pack('1.0.0-beta.1');
+    const result = spawnSync(
+      'sh',
+      [
+        ...[installer, '--dir', 'beta'],
+        ...['--archive', archive, '--sha256', sha256(archive)],
+      ],
+      {
+        cwd: home,
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          HOME: home,
+          TMPDIR: root,
+          CDPATH: elsewhere,
+        },
+      },
+    );
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(readdirSync(path.join(home, 'beta'))).toEqual(['current']);
+    expect(readdirSync(path.join(elsewhere, 'beta'))).toEqual([]);
+  });
+
   it('leaves a running installation alone', () => {
     mkdirSync(path.join(dir, '.lock'), { recursive: true });
     expect(install(pack('1.0.0-beta.1')).output).toContain(
