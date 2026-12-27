@@ -414,7 +414,9 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
         );
         const button = play()!;
         button.focus();
-        button.click();
+        button.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 1 }),
+        );
         h.renderProps({ continueAction: { ...action, pending: true } });
         expect(play()).toBe(button);
         expect(play()?.disabled).toBe(false);
@@ -499,6 +501,28 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
       }
     },
   );
+
+  it('keeps Stop actionable for a quick second click after Send', () => {
+    composerCoreState.hasContent = true;
+    const h = setupHarness(400);
+    const cancel = vi.fn();
+    try {
+      h.renderProps();
+      const send = h.container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-composer-submit]',
+      )!;
+      send.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      composerCoreState.hasContent = false;
+      h.renderProps({ isRunning: true, onCancel: cancel });
+      const stop = h.container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-composer-submit]',
+      )!;
+      stop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      h.cleanup();
+    }
+  });
 
   it('keeps Continue enabled while draft submission is blocked', () => {
     const h = setupHarness(400);

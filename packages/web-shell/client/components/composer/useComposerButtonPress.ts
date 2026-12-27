@@ -6,11 +6,12 @@
 
 import { useRef, type MouseEvent, type PointerEvent } from 'react';
 
+const POINTER_DOUBLE_CLICK_WINDOW_MS = 1000;
 const TOUCH_DOUBLE_TAP_WINDOW_MS = 350;
 
 export function useComposerButtonPress() {
   const pressWasTouch = useRef(false);
-  const ignoreStopTapUntil = useRef(0);
+  const continuePress = useRef<{ at: number; touch: boolean } | null>(null);
 
   // A blur between touch-down and click can move the button out from under
   // the finger (#12462). Keep real mouse presses unprevented so the history
@@ -28,21 +29,23 @@ export function useComposerButtonPress() {
   };
 
   function recordContinuePress(event: MouseEvent<HTMLButtonElement>) {
-    ignoreStopTapUntil.current =
-      pressWasTouch.current && event.detail > 0
-        ? event.timeStamp + TOUCH_DOUBLE_TAP_WINDOW_MS
-        : 0;
+    continuePress.current =
+      event.detail > 0
+        ? { at: performance.now(), touch: pressWasTouch.current }
+        : null;
   }
 
   function isRepeatedStopPress(event: MouseEvent<HTMLButtonElement>) {
-    // WebKit reports detail 1 for both taps. Chromium can count a deliberate
-    // Stop as click 3, so consume only the second activation.
-    const repeatedTap =
-      pressWasTouch.current &&
-      event.detail > 0 &&
-      event.timeStamp < ignoreStopTapUntil.current;
-    ignoreStopTapUntil.current = 0;
-    return repeatedTap || event.detail === 2;
+    const previous = continuePress.current;
+    continuePress.current = null;
+    if (!previous || event.detail <= 0) return false;
+    const elapsed = performance.now() - previous.at;
+    return (
+      (event.detail > 1 && elapsed < POINTER_DOUBLE_CLICK_WINDOW_MS) ||
+      (previous.touch &&
+        pressWasTouch.current &&
+        elapsed < TOUCH_DOUBLE_TAP_WINDOW_MS)
+    );
   }
 
   return { touchDownGuard, recordContinuePress, isRepeatedStopPress };
