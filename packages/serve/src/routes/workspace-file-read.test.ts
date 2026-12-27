@@ -995,11 +995,12 @@ describe('qualified file-read routes with extra workspace directories', () => {
   function makeQualifiedApp(
     trusted = true,
     effectiveEnv: NodeJS.ProcessEnv = process.env,
+    events: BridgeEvent[] = [],
   ) {
     const factory = createWorkspaceFileSystemFactory({
       boundWorkspaces: [workspace],
       trusted,
-      emit: () => {},
+      emit: (event) => events.push(event),
     });
     const runtime = {
       workspaceId: 'ws-1',
@@ -1129,7 +1130,8 @@ describe('qualified file-read routes with extra workspace directories', () => {
 
   it('reads through a symlinked spelling into an extra directory', async () => {
     await fsp.symlink(extra, path.join(workspace, 'notes-link'), 'dir');
-    const app = makeQualifiedApp();
+    const events: BridgeEvent[] = [];
+    const app = makeQualifiedApp(true, process.env, events);
     const target = path.join(extra, 'plan.md');
 
     const absolute = await request(app)
@@ -1146,6 +1148,10 @@ describe('qualified file-read routes with extra workspace directories', () => {
       .query({ path: path.join('notes-link', 'plan.md') });
     expect(relative.status).toBe(200);
     expect(relative.body.content).toBe('extra plan\n');
+
+    // The discarded base attempt must not audit a denial for a read
+    // that the widened retry then serves.
+    expect(events.filter((event) => event.type === 'fs.denied')).toEqual([]);
   });
 
   it('keeps checkout metadata under extra roots off-limits', async () => {
@@ -1289,6 +1295,54 @@ describe('qualified file-read routes with extra workspace directories', () => {
       .query({ path: path.join(extra, 'plan.md') });
     expect(legacy.status).toBe(400);
     expect(legacy.body.errorKind).toBe('path_outside_workspace');
+  });
+
+  it('serves an extra directory that contains the primary root', async () => {
+    const shared = path.join(scratch, 'shared');
+    await fsp.mkdir(shared);
+    await fsp.writeFile(path.join(shared, 'plan.md'), 'shared plan\n');
+    await fsp.writeFile(path.join(workspace, 'a.txt'), 'a\n');
+    await fsp.writeFile(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ context: { includeDirectories: [scratch] } }),
+    );
+    const app = makeQualifiedApp();
+
+    const stat = await request(app)
+      .get('/workspaces/ws-1/stat')
+      .query({ path: path.join(shared, 'plan.md') });
+    expect(stat.status).toBe(200);
+    expect(stat.body.path).toBe(posix(path.join(shared, 'plan.md')));
+
+    const file = await request(app)
+      .get('/workspaces/ws-1/file')
+      .query({ path: path.join(shared, 'plan.md') });
+    expect(file.status).toBe(200);
+    expect(file.body.content).toBe('shared plan\n');
+
+    // Primary paths keep their relative response form.
+    const primary = await request(app)
+      .get('/workspaces/ws-1/file')
+      .query({ path: 'a.txt' });
+    expect(primary.status).toBe(200);
+    expect(primary.body.path).toBe('a.txt');
+
+    const glob = await request(app)
+      .get('/workspaces/ws-1/glob')
+      .query({ pattern: 'shared/*.md', cwd: scratch });
+    expect(glob.status).toBe(200);
+    expect(glob.body.matches).toContain(posix(path.join(shared, 'plan.md')));
+
+    // Writes stay primary-only even under an ancestor extra root.
+    const write = await request(app)
+      .post('/workspaces/ws-1/file/write')
+      .send({
+        path: path.join(shared, 'new.md'),
+        content: 'nope\n',
+        mode: 'create',
+      });
+    expect(write.status).toBe(400);
+    expect(write.body.errorKind).toBe('path_outside_workspace');
   });
 
   it('keeps write routes primary-only', async () => {

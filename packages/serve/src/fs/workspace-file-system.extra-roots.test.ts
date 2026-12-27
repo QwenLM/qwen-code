@@ -7,9 +7,14 @@
 import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorkspaceFileSystemFactory } from './workspace-file-system.js';
 import type { ResolvedPath } from './paths.js';
+import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+
+vi.mock('../support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: vi.fn(),
+}));
 
 describe('WorkspaceFileSystem - extra roots', () => {
   let scratch: string;
@@ -17,6 +22,7 @@ describe('WorkspaceFileSystem - extra roots', () => {
   let extra: string;
 
   beforeEach(async () => {
+    vi.mocked(writeStderrLine).mockClear();
     scratch = await fsp.realpath(
       await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-wfs-extra-')),
     );
@@ -61,7 +67,7 @@ describe('WorkspaceFileSystem - extra roots', () => {
     }
   });
 
-  it('skips stale, non-directory, and primary-overlapping entries', async () => {
+  it('skips stale, non-directory, and primary-contained entries', async () => {
     const fileEntry = path.join(scratch, 'a-file');
     await fsp.writeFile(fileEntry, 'x\n');
     const insidePrimary = path.join(workspace, 'inner');
@@ -73,7 +79,6 @@ describe('WorkspaceFileSystem - extra roots', () => {
     const fs = factory.forAdditionalRoots!([
       path.join(scratch, 'missing'),
       fileEntry,
-      scratch,
       insidePrimary,
       workspace,
       extra,
@@ -100,7 +105,7 @@ describe('WorkspaceFileSystem - extra roots', () => {
     expect(factory.forAdditionalRoots!([path.join(scratch, 'missing')])).toBe(
       factory,
     );
-    expect(factory.forAdditionalRoots!([scratch])).toBe(factory);
+    expect(factory.forAdditionalRoots!([workspace])).toBe(factory);
   });
 
   it('bounds the derived-factory cache', async () => {
@@ -116,9 +121,148 @@ describe('WorkspaceFileSystem - extra roots', () => {
 
     // The earliest scope was evicted and is re-created on demand;
     // the most recent scopes stay cached.
-    expect(factory.forFileScope!(workspace)).not.toBe(first);
     const recent = path.join(scratch, 'scope-39');
-    expect(factory.forFileScope!(recent)).toBe(factory.forFileScope!(recent));
+    const recentFactory = factory.forFileScope!(recent);
+    expect(factory.forFileScope!(workspace)).not.toBe(first);
+    expect(factory.forFileScope!(recent)).toBe(recentFactory);
+  });
+
+  it('refreshes LRU order when a cached scope is touched', async () => {
+    const factory = makeFactory();
+    const scopes: string[] = [];
+    for (let i = 0; i < 32; i++) {
+      const cwd = path.join(scratch, `lru-${i}`);
+      await fsp.mkdir(cwd);
+      scopes.push(cwd);
+    }
+    const oldest = factory.forFileScope!(scopes[0]!);
+    const secondOldest = factory.forFileScope!(scopes[1]!);
+    for (const cwd of scopes.slice(2)) factory.forFileScope!(cwd);
+
+    // Touching the oldest entry makes the second-oldest the eviction
+    // victim when one more scope overflows the cache.
+    expect(factory.forFileScope!(scopes[0]!)).toBe(oldest);
+    const overflow = path.join(scratch, 'lru-overflow');
+    await fsp.mkdir(overflow);
+    factory.forFileScope!(overflow);
+
+    expect(factory.forFileScope!(scopes[0]!)).toBe(oldest);
+    expect(factory.forFileScope!(scopes[1]!)).not.toBe(secondOldest);
+  });
+
+  it('caches additional-root factories and evicts the earliest root set', async () => {
+    const factory = makeFactory();
+    expect(factory.forAdditionalRoots!([extra])).toBe(
+      factory.forAdditionalRoots!([extra]),
+    );
+
+    const roots: string[] = [];
+    for (let i = 0; i < 33; i++) {
+      const root = path.join(scratch, `root-${i}`);
+      await fsp.mkdir(root);
+      roots.push(root);
+    }
+    const first = factory.forAdditionalRoots!([roots[0]!]);
+    for (const root of roots.slice(1)) factory.forAdditionalRoots!([root]);
+
+    const recentFactory = factory.forAdditionalRoots!([roots[32]!]);
+    expect(factory.forAdditionalRoots!([roots[0]!])).not.toBe(first);
+    expect(factory.forAdditionalRoots!([roots[32]!])).toBe(recentFactory);
+  });
+
+  it('logs nested and replaced extra roots once per entry', async () => {
+    const sub = path.join(extra, 'sub');
+    await fsp.mkdir(sub);
+    const lines = () =>
+      vi
+        .mocked(writeStderrLine)
+        .mock.calls.map((call) => String(call[0]))
+        .filter((line) => line.includes(sub));
+
+    const nestedFactory = makeFactory();
+    nestedFactory.forAdditionalRoots!([extra, sub]);
+    nestedFactory.forAdditionalRoots!([extra, sub]);
+    expect(lines()).toEqual([
+      expect.stringContaining(
+        'already inside a kept extra workspace directory',
+      ),
+    ]);
+
+    vi.mocked(writeStderrLine).mockClear();
+    makeFactory().forAdditionalRoots!([sub, extra]);
+    expect(lines()).toEqual([
+      expect.stringContaining(
+        'replaced by an enclosing extra workspace directory',
+      ),
+    ]);
+  });
+
+  it('admits an extra root that contains the primary root', async () => {
+    await fsp.writeFile(path.join(workspace, 'a.txt'), 'a\n');
+    await fsp.writeFile(path.join(extra, 'plan.md'), 'plan\n');
+    await fsp.mkdir(path.join(extra, '.git'), { recursive: true });
+    await fsp.writeFile(path.join(extra, '.git', 'config'), 'secret\n');
+    await fsp.mkdir(path.join(scratch, '.git'), { recursive: true });
+    await fsp.writeFile(path.join(scratch, '.git', 'config'), 'secret\n');
+    const factory = makeFactory();
+    const fs = factory.forAdditionalRoots!([scratch]).forRequest({
+      route: 'TEST /op',
+    });
+
+    // Sibling paths under the ancestor resolve; primary-relative
+    // spelling keeps resolving against the primary root.
+    await expect(fs.resolve(path.join(extra, 'plan.md'), 'read')).resolves.toBe(
+      path.join(extra, 'plan.md'),
+    );
+    await expect(fs.resolve('a.txt', 'read')).resolves.toBe(
+      path.join(workspace, 'a.txt'),
+    );
+    await expect(
+      fs.resolve(path.join(workspace, 'a.txt'), 'read'),
+    ).resolves.toBe(path.join(workspace, 'a.txt'));
+
+    // Checkout metadata outside the primary stays off-limits.
+    await expect(
+      fs.resolve(path.join(extra, '.git', 'config'), 'read'),
+    ).rejects.toMatchObject({ kind: 'path_outside_workspace' });
+    await expect(
+      fs.resolve(path.join(scratch, '.git', 'config'), 'read'),
+    ).rejects.toMatchObject({ kind: 'path_outside_workspace' });
+
+    const entries = await fs.list(scratch as ResolvedPath, {
+      includeIgnored: true,
+    });
+    const names = entries.map((entry) => entry.name);
+    expect(names).toContain('ws');
+    expect(names).toContain('notes');
+    expect(names).not.toContain('.git');
+
+    await expect(
+      fs.glob('notes/*.md', {
+        cwd: scratch as ResolvedPath,
+        includeIgnored: true,
+      }),
+    ).resolves.toContain(path.join(extra, 'plan.md'));
+    // A glob without cwd stays on the primary root.
+    await expect(fs.glob('*.txt', { includeIgnored: true })).resolves.toEqual([
+      path.join(workspace, 'a.txt'),
+    ]);
+
+    // The scoped shape keeps its strict primary rules with an
+    // ancestor extra root: absolute sibling paths in, absolute
+    // primary paths still out.
+    const scoped = factory.forFileScope!(workspace, [scratch]).forRequest({
+      route: 'TEST /op',
+    });
+    await expect(
+      scoped.resolve(path.join(extra, 'plan.md'), 'read'),
+    ).resolves.toBe(path.join(extra, 'plan.md'));
+    await expect(scoped.resolve('a.txt', 'read')).resolves.toBe(
+      path.join(workspace, 'a.txt'),
+    );
+    await expect(
+      scoped.resolve(path.join(workspace, 'a.txt'), 'read'),
+    ).rejects.toMatchObject({ kind: 'path_outside_workspace' });
   });
 
   it('keeps checkout metadata under extra roots off-limits unscoped', async () => {

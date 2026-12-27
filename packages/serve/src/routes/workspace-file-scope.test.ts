@@ -424,4 +424,19 @@ describe('scoped Files REST with extra workspace directories', () => {
     expect(worktree.body.errorKind).toBe('path_outside_workspace');
     expect(worktree.body.content).toBeUndefined();
   });
+
+  it('keeps symlink_escape for a relative symlinked spelling in the primary scope', async () => {
+    fs.symlinkSync(extra, path.join(h.workspaceCwd, 'notes-link'), 'junction');
+    const draftScope = {
+      cwd: h.workspaceCwd,
+      sessionId: 'draft',
+      workspaceGeneration: h.generationGuard.id,
+    };
+
+    const res = await h
+      .read('file', path.join('notes-link', 'plan.md'), draftScope)
+      .expect(400);
+    expect(res.body.errorKind).toBe('symlink_escape');
+    expect(res.body.content).toBeUndefined();
+  });
 });

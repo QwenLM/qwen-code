@@ -5,7 +5,7 @@
  */
 
 import { promises as fsp } from 'node:fs';
-import * as os from 'node:os';
+import os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
@@ -386,6 +386,103 @@ describe('readEffectiveWorkspaceDirectories', () => {
     // A changed stamp invalidates the cache.
     const later = new Date(before.mtimeMs + 60_000);
     await fsp.utimes(settingsFile, later, later);
+    expect(
+      readEffectiveWorkspaceDirectories(workspace, environment, true),
+    ).toEqual([second]);
+  });
+
+  function isolatedEnvironment(
+    overrides: Record<string, string> = {},
+  ): NodeJS.ProcessEnv {
+    return {
+      QWEN_HOME: path.join(scratch, 'qwen-home'),
+      QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(scratch, 'system.json'),
+      QWEN_CODE_SYSTEM_DEFAULTS_PATH: path.join(
+        scratch,
+        'system-defaults.json',
+      ),
+      ...overrides,
+    };
+  }
+
+  async function writeSettingsFile(
+    file: string,
+    directories: string[],
+  ): Promise<void> {
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(
+      file,
+      JSON.stringify({ context: { includeDirectories: directories } }),
+    );
+  }
+
+  it('invalidates when a system or system-defaults settings file changes', async () => {
+    const first = path.join(scratch, 'notes1');
+    const second = path.join(scratch, 'notes2');
+    const third = path.join(scratch, 'notes3');
+    const fourth = path.join(scratch, 'notes4');
+    for (const dir of [first, second, third, fourth]) {
+      await fsp.mkdir(dir);
+    }
+    const environment = isolatedEnvironment();
+    const systemFile = environment['QWEN_CODE_SYSTEM_SETTINGS_PATH']!;
+    const defaultsFile = environment['QWEN_CODE_SYSTEM_DEFAULTS_PATH']!;
+    await writeSettingsFile(defaultsFile, [first]);
+    await writeSettingsFile(systemFile, [second]);
+
+    expect(
+      readEffectiveWorkspaceDirectories(workspace, environment, true),
+    ).toEqual([first, second]);
+
+    await writeSettingsFile(systemFile, [second, third]);
+    expect(
+      readEffectiveWorkspaceDirectories(workspace, environment, true),
+    ).toEqual([first, second, third]);
+
+    await writeSettingsFile(defaultsFile, [first, fourth]);
+    expect(
+      readEffectiveWorkspaceDirectories(workspace, environment, true),
+    ).toEqual([first, fourth, second, third]);
+  });
+
+  it('invalidates when QWEN_HOME uses a home-relative spelling', async () => {
+    const first = path.join(scratch, 'notes1');
+    const second = path.join(scratch, 'notes2');
+    await fsp.mkdir(first);
+    await fsp.mkdir(second);
+    const fakeHome = path.join(scratch, 'home');
+    const userSettings = path.join(fakeHome, 'custom', 'settings.json');
+    await writeSettingsFile(userSettings, [first]);
+    const environment = isolatedEnvironment({ QWEN_HOME: '~/custom' });
+    vi.stubEnv('HOME', fakeHome);
+    vi.stubEnv('USERPROFILE', fakeHome);
+    try {
+      expect(
+        readEffectiveWorkspaceDirectories(workspace, environment, true),
+      ).toEqual([first]);
+
+      await writeSettingsFile(userSettings, [first, second]);
+      expect(
+        readEffectiveWorkspaceDirectories(workspace, environment, true),
+      ).toEqual([first, second]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('invalidates when the same environment object is mutated in place', async () => {
+    const first = path.join(scratch, 'notes1');
+    const second = path.join(scratch, 'notes2');
+    await fsp.mkdir(first);
+    await fsp.mkdir(second);
+    await writeWorkspaceSettings(['${EXTRA_DIR}']);
+    const environment = isolatedEnvironment({ EXTRA_DIR: first });
+
+    expect(
+      readEffectiveWorkspaceDirectories(workspace, environment, true),
+    ).toEqual([first]);
+
+    environment['EXTRA_DIR'] = second;
     expect(
       readEffectiveWorkspaceDirectories(workspace, environment, true),
     ).toEqual([second]);

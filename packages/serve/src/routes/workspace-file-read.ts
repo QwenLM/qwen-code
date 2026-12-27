@@ -367,8 +367,12 @@ function getFsFactory(
 /**
  * Resolve a read path, retrying once through the widened factory when
  * the base factory rejects a symlinked spelling with
- * `symlink_escape`. A target outside every configured root fails the
- * retry with the same error kind.
+ * `symlink_escape`. The probe and the retry run unaudited so a read
+ * the retry serves records no `fs.denied`; a final denial re-runs the
+ * deciding attempt audited, so it records exactly one, with the final
+ * error kind. A retry that fails only with `path_outside_workspace`
+ * (the scoped factory's strict shape rejecting a relative symlinked
+ * spelling) keeps the original `symlink_escape` as that final kind.
  */
 async function resolveReadPath(
   selection: FsFactorySelection,
@@ -381,23 +385,37 @@ async function resolveReadPath(
     originatorClientId: clientId,
     route,
   });
-  try {
+  if (!selection.widenOnSymlinkEscape) {
     return { fs, resolved: await fs.resolve(input, intent) };
+  }
+  try {
+    return { fs, resolved: await fs.resolve(input, intent, { audit: false }) };
   } catch (err) {
-    if (
-      !selection.widenOnSymlinkEscape ||
-      !isFsError(err) ||
-      err.kind !== 'symlink_escape'
-    ) {
-      throw err;
+    if (!isFsError(err) || err.kind !== 'symlink_escape') {
+      return { fs, resolved: await fs.resolve(input, intent) };
     }
     const widened = selection.widenOnSymlinkEscape();
-    if (!widened || widened === selection.factory) throw err;
+    if (!widened || widened === selection.factory) {
+      return { fs, resolved: await fs.resolve(input, intent) };
+    }
     const widenedFs = widened.forRequest({
       originatorClientId: clientId,
       route,
     });
-    return { fs: widenedFs, resolved: await widenedFs.resolve(input, intent) };
+    try {
+      return {
+        fs: widenedFs,
+        resolved: await widenedFs.resolve(input, intent, { audit: false }),
+      };
+    } catch (retryErr) {
+      if (isFsError(retryErr) && retryErr.kind === 'path_outside_workspace') {
+        return { fs, resolved: await fs.resolve(input, intent) };
+      }
+      return {
+        fs: widenedFs,
+        resolved: await widenedFs.resolve(input, intent),
+      };
+    }
   }
 }
 

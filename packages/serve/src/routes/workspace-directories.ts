@@ -5,11 +5,17 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import {
+  getGlobalQwenDirLite,
+  getSystemDefaultsPath,
+  getSystemSettingsPath,
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import {
@@ -91,30 +97,44 @@ export function readWorkspaceDirectories(
 }
 
 /**
- * Settings files whose change can alter the effective extra-directory
- * list. Used only as a cache stamp; the snapshot itself remains the
- * authority for which layers exist and how they merge.
+ * Stamp covering every input the merged snapshot reads: the four
+ * settings files (resolved with the same helpers `readSettingsSnapshot`
+ * uses, so system layers and home-relative `QWEN_HOME` spellings stamp
+ * the file actually read) plus a digest of the environment, whose
+ * values expand `${VAR}` placeholders and select those paths. The
+ * runtime mutates its effective environment in place on reload, so
+ * object identity cannot key this; the digest is hashed, never logged.
  */
 function settingsStamp(
   workspaceCwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
 ): string {
-  const userSettings = environment['QWEN_HOME']
-    ? path.join(environment['QWEN_HOME'], 'settings.json')
-    : environment['HOME']
-      ? path.join(environment['HOME'], '.qwen', 'settings.json')
-      : '';
-  return [path.join(workspaceCwd, '.qwen', 'settings.json'), userSettings]
-    .map((file) => {
-      if (!file) return 'none';
-      try {
-        const stat = fs.statSync(file);
-        return `${file}:${stat.mtimeMs}:${stat.size}`;
-      } catch {
-        return `${file}:missing`;
-      }
-    })
-    .join('|');
+  const files = [
+    getSystemDefaultsPath(environment),
+    path.join(getGlobalQwenDirLite(environment), 'settings.json'),
+    path.join(workspaceCwd, '.qwen', 'settings.json'),
+    getSystemSettingsPath(environment),
+  ];
+  const fileStamps = files.map((file) => {
+    try {
+      const stat = fs.statSync(file);
+      return `${file}:${stat.mtimeMs}:${stat.size}`;
+    } catch {
+      return `${file}:missing`;
+    }
+  });
+  const envHash = createHash('sha256');
+  const names: string[] = [];
+  for (const name in environment) names.push(name);
+  for (const name of names.sort()) {
+    const value = environment[name];
+    if (value === undefined) continue;
+    envHash.update(name);
+    envHash.update('\0');
+    envHash.update(String(value));
+    envHash.update('\0');
+  }
+  return [...fileStamps, envHash.digest('hex')].join('|');
 }
 
 const EFFECTIVE_DIRECTORIES_CACHE_LIMIT = 64;
@@ -126,14 +146,15 @@ const effectiveDirectoriesCache = new WeakMap<
 /**
  * Extra directories from the merged settings layers — the same
  * `context.includeDirectories` value agent tools use, where the key
- * merges with CONCAT across user and workspace scope. The directories
+ * merges with CONCAT across system defaults, user, workspace, and
+ * system scope. The directories
  * endpoint above deliberately stays workspace-scope only, because it
  * manages the persisted workspace entries.
  *
  * Read routes call this on requests that may leave the primary root,
  * and a file browser issues those in bursts, so the resolved list is
  * memoized per runtime environment and invalidated by the settings
- * files' mtime/size stamp. A retargeted symlink entry can therefore
+ * stamp above. A retargeted symlink entry can therefore
  * serve its previous canonical path until a settings file changes;
  * entries that appear, disappear, or stop being directories are still
  * re-checked when the roots are merged into a factory.

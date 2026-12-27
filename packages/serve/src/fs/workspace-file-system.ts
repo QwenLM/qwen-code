@@ -431,7 +431,11 @@ export interface WorkspaceFileSystem {
     input: string,
     expected: FileIdentity,
   ): Promise<ResolvedPath>;
-  resolve(input: string, intent: Intent): Promise<ResolvedPath>;
+  resolve(
+    input: string,
+    intent: Intent,
+    opts?: { audit?: boolean },
+  ): Promise<ResolvedPath>;
   stat(p: ResolvedPath): Promise<FsStat>;
   readText(
     p: ResolvedPath,
@@ -642,15 +646,18 @@ export function createWorkspaceFileSystemFactory(
       }),
   });
 
-  // Extra roots are user-configured directories, so a stale or nested
-  // entry must never break (or silently widen) the primary boundary:
-  // keep only existing directories that neither contain nor sit inside
-  // a base root. A root inside the primary is already readable; a root
-  // containing the primary would change what relative paths mean.
-  // Between extra roots the outermost wins regardless of configured
-  // order: a candidate containing already-kept extras replaces them,
-  // and one nested inside a kept extra is redundant. Skipped entries
-  // are logged once per distinct entry/reason, like the agent side's
+  // Extra roots are user-configured directories, so a stale entry must
+  // never break the primary boundary: keep only existing directories
+  // not already inside a base root (those are already readable). A
+  // root containing the primary is admitted, matching Settings and
+  // agent tools: the primary stays first, so relative paths still
+  // resolve against it, and longest-match root selection keeps
+  // primary paths under primary ignore/metadata rules while sibling
+  // paths under the ancestor are extra-directory paths. Between extra
+  // roots the outermost wins regardless of configured order: a
+  // candidate containing already-kept extras replaces them, and one
+  // nested inside a kept extra is redundant. Skipped entries are
+  // logged once per distinct entry/reason, like the agent side's
   // `Skipping unreadable directory`, so a configured root that does
   // not take effect is diagnosable instead of silent. The directories
   // endpoint still lists the persisted entries unchanged.
@@ -685,19 +692,20 @@ export function createWorkspaceFileSystemFactory(
         logSkippedRoot(entry, 'already inside a workspace root');
         continue;
       }
-      if (base.some((root) => isWithinRoot(root, canonical))) {
-        logSkippedRoot(
-          entry,
-          'contains a workspace root; relative paths would change meaning',
-        );
-        continue;
-      }
       const extras = kept.slice(base.length);
       if (extras.some((root) => isWithinRoot(canonical, root))) {
+        logSkippedRoot(
+          entry,
+          'already inside a kept extra workspace directory',
+        );
         continue;
       }
       const nested = extras.filter((root) => isWithinRoot(root, canonical));
       for (const root of nested) {
+        logSkippedRoot(
+          root,
+          'replaced by an enclosing extra workspace directory',
+        );
         kept.splice(kept.indexOf(root), 1);
       }
       kept.push(canonical);
@@ -708,11 +716,12 @@ export function createWorkspaceFileSystemFactory(
   const forRequest = (
     ctx: RequestContext,
     roots?: readonly WorkspaceRoot[],
+    scoped: boolean = Boolean(roots),
   ): WorkspaceFileSystem =>
     new WorkspaceFileSystemImpl({
       primaryWorkspace: roots?.[0]?.path ?? primaryWorkspace,
       workspaces: roots ?? getWorkspaces(),
-      scoped: Boolean(roots),
+      scoped,
       trusted: deps.trusted,
       audit,
       ctx,
@@ -779,11 +788,26 @@ export function createWorkspaceFileSystemFactory(
       const key = `roots\0${merged.join('\0')}`;
       let derived = getDerivedFactory(key);
       if (!derived) {
-        derived = createWorkspaceFileSystemFactory({
-          ...deps,
-          boundWorkspaces: merged,
-          pathLocks,
-        });
+        // Built directly rather than through
+        // `createWorkspaceFileSystemFactory`: an admitted ancestor
+        // root nests with the primary, which that constructor rejects
+        // for configured bound workspaces. The primary stays first
+        // and unscoped, so primary-relative semantics are unchanged;
+        // audit, locks, trust, and generation guard are shared.
+        const roots = merged.map(loadRoot);
+        derived = {
+          assertCanWrite: factory.assertCanWrite,
+          forRequest: (ctx) => forRequest(ctx, roots, false),
+          forFileScope: factory.forFileScope,
+          forAdditionalRoots: (more) =>
+            factory.forAdditionalRoots!([
+              ...merged.slice(boundWorkspaces.length),
+              ...more,
+            ]),
+          ...(factory.writeSameHostToolText
+            ? { writeSameHostToolText: factory.writeSameHostToolText }
+            : {}),
+        };
         setDerivedFactory(key, derived);
       }
       return derived;
@@ -1048,7 +1072,11 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
     return shouldIgnore(p, workspace.path, workspace.ignore, kind);
   }
 
-  async resolve(input: string, intent: Intent): Promise<ResolvedPath> {
+  async resolve(
+    input: string,
+    intent: Intent,
+    opts?: { audit?: boolean },
+  ): Promise<ResolvedPath> {
     try {
       this.deps.generationGuard?.assertOpen();
       const resolved = await resolveWithinWorkspace(
@@ -1087,7 +1115,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
       this.deps.generationGuard?.assertOpen();
       return resolved;
     } catch (err) {
-      throw this.recordAndWrap(err, intent, input);
+      throw this.recordAndWrap(err, intent, input, opts);
     }
   }
 
