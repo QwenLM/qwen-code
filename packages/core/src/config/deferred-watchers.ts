@@ -8,14 +8,16 @@ import * as fsPromises from 'node:fs/promises';
 import type { Config } from './config.js';
 import { cleanupStaleAgentWorktrees } from '../services/worktreeCleanup.js';
 import { maybeRunAutoSkillCurator } from '../skills/skill-curator.js';
-import { createDebugLogger } from '../utils/debugLogger.js';
+import { createDebugLogger, type DebugLogger } from '../utils/debugLogger.js';
 import { findGitRoot } from '../utils/gitUtils.js';
 import { resolveWorktreeRootPath } from '../utils/worktree-root.js';
 
-const debugLogger = createDebugLogger('CONFIG');
+const defaultDebugLogger = createDebugLogger('CONFIG');
+type DeferredWatcherLogger = Pick<DebugLogger, 'debug' | 'info' | 'warn'>;
 
 export async function runAutoSkillCuratorForConfig(
   config: Config,
+  logger: DeferredWatcherLogger = defaultDebugLogger,
 ): Promise<void> {
   if (
     config.isShutdownRequested?.() ||
@@ -30,18 +32,21 @@ export async function runAutoSkillCuratorForConfig(
       config.getProjectRoot(),
     );
     if (curatorResult.status === 'ran') {
-      debugLogger.debug(
+      logger.debug(
         `Auto-skill curator checked ${curatorResult.result.checked} skill(s) and archived ${curatorResult.result.archived.length}.`,
       );
     }
   } catch (error) {
-    debugLogger.warn(
+    logger.warn(
       `Auto-skill curator skipped: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }
 
-export function scheduleStaleAgentWorktreeSweep(config: Config): void {
+export function scheduleStaleAgentWorktreeSweep(
+  config: Config,
+  logger: DeferredWatcherLogger = defaultDebugLogger,
+): void {
   if (
     config.isShutdownRequested?.() ||
     config.getShellExecutionSandbox?.() ||
@@ -60,7 +65,7 @@ export function scheduleStaleAgentWorktreeSweep(config: Config): void {
       try {
         await fsPromises.access(worktreesDir);
       } catch {
-        debugLogger.debug(
+        logger.debug(
           `Stale worktree sweep skipped: ${worktreesDir} does not exist`,
         );
         return;
@@ -69,16 +74,16 @@ export function scheduleStaleAgentWorktreeSweep(config: Config): void {
         worktreeRoot,
       });
       if (removed > 0) {
-        debugLogger.info(
+        logger.info(
           `Stale worktree sweep removed ${removed} ephemeral worktree(s) under ${root}`,
         );
       } else {
-        debugLogger.debug(
+        logger.debug(
           `Stale worktree sweep ran under ${root}: nothing to remove`,
         );
       }
     } catch (error: unknown) {
-      debugLogger.warn(`Stale worktree sweep failed (non-fatal): ${error}`);
+      logger.warn(`Stale worktree sweep failed (non-fatal): ${error}`);
     }
   })();
 }
@@ -89,27 +94,28 @@ export function scheduleStaleAgentWorktreeSweep(config: Config): void {
  */
 export async function enableDeferredConfigWatchers(
   config: Config,
+  logger: DeferredWatcherLogger = defaultDebugLogger,
 ): Promise<void> {
   if (config.isShutdownRequested?.()) return;
   config.clearHooksSkipFileWatching?.();
   try {
     await config.getSkillManager()?.armWatchersIfCached?.();
   } catch (error: unknown) {
-    debugLogger.warn(`Deferred skill watcher startup failed: ${error}`);
+    logger.warn(`Deferred skill watcher startup failed: ${error}`);
   }
   if (config.isShutdownRequested?.()) return;
   try {
     await config.getHookSystem()?.enableFileWatching?.();
   } catch (error: unknown) {
-    debugLogger.warn(`Deferred hook watcher startup failed: ${error}`);
+    logger.warn(`Deferred hook watcher startup failed: ${error}`);
   }
   if (config.isShutdownRequested?.()) return;
   if (config.consumeDeferredBackgroundScans?.()) {
     if (config.getSkillManager()) {
-      await runAutoSkillCuratorForConfig(config);
+      await runAutoSkillCuratorForConfig(config, logger);
     }
     if (!config.isShutdownRequested?.()) {
-      scheduleStaleAgentWorktreeSweep(config);
+      scheduleStaleAgentWorktreeSweep(config, logger);
     }
   }
 }

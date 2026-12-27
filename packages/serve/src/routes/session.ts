@@ -3607,7 +3607,20 @@ export function registerSessionRoutes(
           session,
           wd,
           async () => {
-            await deleteCreatedSession(session.sessionId).catch(() => false);
+            const removed = await deleteCreatedSession(session.sessionId).catch(
+              () => false,
+            );
+            if (!removed) {
+              if (branchMeta) {
+                activeBranchSessions.set(workspaceCwd, session.sessionId);
+                inFlightBranchWorkspaces.delete(workspaceCwd);
+                daemonLog?.warn(
+                  'preserving branch after workingDir relocation failure',
+                  { sessionId: session.sessionId },
+                );
+              }
+              return;
+            }
             await rollbackBranch();
           },
           res,

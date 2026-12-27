@@ -13,6 +13,7 @@ import {
   createServeApp,
   fakeBridge,
   mockBranchOps,
+  mockWt,
   request,
 } from '../../__tests__/server-test-fixture.js';
 import {
@@ -44,7 +45,13 @@ describe('POST /session workingDir / initialCwd, 0-git-spawn, and fresh 0-turn t
   });
 
   afterEach(() => {
+    mockWt.impl = undefined;
+    mockBranchOps.branchExists = undefined;
+    mockBranchOps.isDirtyTree = undefined;
     mockBranchOps.getHeadCommit = undefined;
+    mockBranchOps.createBranch = undefined;
+    mockBranchOps.checkoutRef = undefined;
+    mockBranchOps.deleteBranch = undefined;
     vi.restoreAllMocks();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
@@ -139,6 +146,78 @@ describe('POST /session workingDir / initialCwd, 0-git-spawn, and fresh 0-turn t
     expect(failed.status).toBe(500);
     expect(failed.body.code).toBe('working_dir_relocate_failed');
     expect(killSession).toHaveBeenCalled();
+  });
+
+  it('preserves a newly created branch and clears inFlightBranchWorkspaces when relocation fails on a surviving attached session', async () => {
+    const createBranch = vi.fn().mockResolvedValue(undefined);
+    const checkoutRef = vi.fn().mockResolvedValue(undefined);
+    const deleteBranch = vi.fn().mockResolvedValue(undefined);
+    mockWt.impl = () => ({
+      isGitRepository: async () => true,
+      getCurrentBranch: async () => 'main',
+    });
+    mockBranchOps.branchExists = vi.fn().mockResolvedValue(false);
+    mockBranchOps.isDirtyTree = vi.fn().mockResolvedValue(false);
+    mockBranchOps.getHeadCommit = vi.fn().mockResolvedValue('a'.repeat(40));
+    mockBranchOps.createBranch = createBranch;
+    mockBranchOps.checkoutRef = checkoutRef;
+    mockBranchOps.deleteBranch = deleteBranch;
+
+    let survivingAlive = true;
+    const bridge = fakeBridge({
+      spawnImpl: async (req) => ({
+        sessionId: survivingAlive ? 'branch-surviving' : 'branch-next',
+        workspaceCwd: req.workspaceCwd,
+        currentCwd: survivingAlive ? undefined : req.initialCwd?.path,
+        attached: false,
+        clientId: 'client-1',
+      }),
+    });
+    bridge.changeSessionCwd = vi.fn().mockRejectedValue(new Error('cd boom'));
+    bridge.killSession = vi.fn().mockResolvedValue(false);
+    bridge.getSessionSummary = vi.fn((sid: string) => {
+      if (sid === 'branch-surviving' && !survivingAlive) {
+        throw new Error('session gone');
+      }
+      return {
+        sessionId: sid,
+        workspaceCwd: workspaceDir,
+        attachedClients: 1,
+      };
+    }) as unknown as typeof bridge.getSessionSummary;
+
+    const app = createServeApp(
+      { ...baseOpts, workspace: workspaceDir },
+      undefined,
+      { bridge },
+    );
+
+    const failed = await request(app)
+      .post('/session')
+      .set('Host', `127.0.0.1:${baseOpts.port}`)
+      .send({ branch: { name: 'feat/relocate' }, workingDir: subdir });
+
+    expect(failed.status).toBe(500);
+    expect(failed.body.code).toBe('working_dir_relocate_failed');
+    expect(createBranch).toHaveBeenCalledTimes(1);
+    expect(checkoutRef).not.toHaveBeenCalled();
+    expect(deleteBranch).not.toHaveBeenCalled();
+
+    // While the surviving session is still active, a second branch request sees the active conflict.
+    const conflict = await request(app)
+      .post('/session')
+      .set('Host', `127.0.0.1:${baseOpts.port}`)
+      .send({ branch: { name: 'feat/second' } });
+    expect(conflict.status).toBe(409);
+
+    // Once the surviving session ends, inFlightBranchWorkspaces is already clear and a new branch succeeds.
+    survivingAlive = false;
+    const recovered = await request(app)
+      .post('/session')
+      .set('Host', `127.0.0.1:${baseOpts.port}`)
+      .send({ branch: { name: 'feat/second' } });
+    expect(recovered.status).toBe(200);
+    expect(recovered.body.sessionId).toBe('branch-next');
   });
 
   it('rejects containment escapes, symlink escapes, missing dirs, worktree conflict, mismatches, and malformed inputs before spawn', async () => {
