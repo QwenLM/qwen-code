@@ -197,7 +197,36 @@ describe('SessionService.moveSessionToProject', () => {
     );
   });
 
-  it('finishes when mkdir reports the created directory in another spelling', async () => {
+  it('syncs no further than the parent of a directory mkdir reports as namespaced', async () => {
+    const sourcePath = writeTranscript();
+    // Windows mkdir returns a `\\?\` path. Elsewhere a second leading slash
+    // stands in for that prefix, since the path still names the same file.
+    if (process.platform !== 'win32') {
+      const mkdir = fs.mkdirSync;
+      vi.spyOn(path, 'toNamespacedPath').mockImplementation((file) =>
+        file.startsWith('//') ? file : `/${file}`,
+      );
+      vi.spyOn(fs, 'mkdirSync').mockImplementation((directory, options) => {
+        const created = mkdir(directory, options);
+        return created && path.toNamespacedPath(created);
+      });
+    }
+    const open = vi.spyOn(fs.promises, 'open');
+
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    const opened = open.mock.calls.map(([file]) => file);
+    const existingParent = path.resolve(
+      target.getSessionTranscriptPath(SESSION_ID),
+      '../../..',
+    );
+    expect(opened).toContain(existingParent);
+    expect(opened).not.toContain(path.dirname(existingParent));
+    expect(existsSync(sourcePath)).toBe(false);
+    expect(await listedIds(target)).toEqual([SESSION_ID]);
+  });
+
+  it('stops at the filesystem root when mkdir reports an unrelated directory', async () => {
     const sourcePath = writeTranscript();
     const mkdir = fs.mkdirSync;
     vi.spyOn(fs, 'mkdirSync').mockImplementation((directory, options) => {
