@@ -889,7 +889,7 @@ process.stdout.write(JSON.stringify({
   numFailedTests: failed ? files.length : 0,
   testResults: files.map((f) => ({
     name: path.resolve(f),
-    assertionResults: [{ status: failed ? 'failed' : 'passed', meta: { qwenBodyAssertion: failed }, failureMessages: failed ? ['AssertionError: expected probe to pass'] : [] }],
+    assertionResults: [{ status: failed ? 'failed' : 'passed', meta: { qwenBodyAssertion: failed === 1 }, failureMessages: failed ? ['AssertionError: expected probe to pass'] : [] }],
   })),
 }));
 `,
