@@ -576,7 +576,10 @@ export function mountManagedLocalWorkerManagement(
         optional = ['displayName'];
       } else if (req.method === 'POST' && req.path === '/device-codes/deny') {
         required = ['userCode'];
-      } else if (req.method === 'POST' && req.path === '/probe-directory') {
+      } else if (
+        req.method === 'POST' &&
+        (req.path === '/probe-directory' || req.path === '/list-directory')
+      ) {
         required = ['nodeId', 'path'];
       } else if (req.method === 'POST' && req.path === '/workspaces') {
         required = ['nodeId', 'path'];

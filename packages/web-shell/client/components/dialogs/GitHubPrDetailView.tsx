@@ -9,7 +9,6 @@ import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { WORKSPACE_GITHUB_PR_DECISION_CAPABILITY } from '@qwen-code/sdk/daemon';
 import {
   GitHubPrDetailViewContent,
-  type GitHubPrDetailAdapter,
   type GitHubPrDetailViewProps,
 } from './GitHubPrDetailViewContent';
 import { PrDecisionConsole } from './PrDecisionConsole';
@@ -19,40 +18,16 @@ import { PrDecisionConsole } from './PrDecisionConsole';
 // container: it wires `useWorkspace` and the PR decision console.
 export {
   GitHubPrDetailViewContent,
-  type GitHubPrDetailAdapter,
   type GitHubPrDetailViewProps,
   type PrDecisionConsoleRenderArgs,
 } from './GitHubPrDetailViewContent';
 
-type DaemonGitHubPrDetailViewProps = Omit<
-  GitHubPrDetailViewProps,
-  'adapter'
-> & {
-  /** Optional custom adapter; defaults to the Daemon workspace. */
-  adapter?: GitHubPrDetailAdapter;
-};
-
 /**
- * PR detail view for Daemon sessions. Without an explicit adapter it loads
- * files through the current Daemon workspace and renders the decision console
- * when the workspace advertises the capability. Managed callers import the
- * daemon-free `GitHubPrDetailView` from `./GitHubPrDetailViewContent`.
+ * PR detail view for Daemon sessions. Loads files through the current Daemon
+ * workspace and renders the decision console when the workspace advertises the
+ * capability. Managed callers render `GitHubPrDetailViewContent` directly.
  */
-export function GitHubPrDetailView(props: DaemonGitHubPrDetailViewProps) {
-  if (props.adapter) {
-    return (
-      <GitHubPrDetailViewContent
-        {...props}
-        listFiles={props.adapter.listFiles}
-        decisionSupported={false}
-        readOnly={props.adapter.readOnly ?? true}
-      />
-    );
-  }
-  return <DaemonGitHubPrDetailView {...props} />;
-}
-
-function DaemonGitHubPrDetailView(props: DaemonGitHubPrDetailViewProps) {
+export function GitHubPrDetailView(props: GitHubPrDetailViewProps) {
   const { client, capabilities } = useWorkspace();
   const decisionSupported =
     capabilities?.features?.includes(
