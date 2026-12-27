@@ -315,6 +315,121 @@ jobs:
   );
 });
 
+test('fails closed on the remaining rejected shapes and counts escapes faithfully', () => {
+  const matrixWorkflow = (body) => `on:
+  pull_request:
+jobs:
+  bad:
+    strategy:
+      matrix:
+        ${body}
+`;
+  for (const [body, message] of [
+    ['os: ubuntu-latest', /Unsupported matrix value/],
+    ['os: >-\n          ubuntu-latest', /Unsupported block scalar/],
+    ['os: [ubuntu-latest]\n        os: [macos-latest]', /Duplicate matrix key/],
+    [
+      'include:\n          - ubuntu-latest',
+      /Expected mapping in matrix include/,
+    ],
+    ['exclude:\n          - {}', /Empty mapping in matrix exclude/],
+    ['include:\n          - os: *shared', /node property/],
+    ['include:\n          - &leg {os: ubuntu-latest}', /node property/],
+    ['os: [ubuntu-latest, *shared]', /node property/],
+    ['os: ["a\\qb"]', /Unsupported YAML escape/],
+    ['os:\n\t- ubuntu-latest', /Tabs are not supported/],
+  ]) {
+    assert.throws(() => measureWorkflow(matrixWorkflow(body)), message);
+  }
+
+  // Shapes rejected before a matrix is reached.
+  assert.throws(
+    () =>
+      measureWorkflow('on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n'),
+    /block-style on\/jobs mapping/,
+  );
+  assert.throws(
+    () =>
+      measureWorkflow(
+        'on:\n  pull_request:\njobs:\n  a:\n    strategy: null\n',
+      ),
+    /block-style strategy/,
+  );
+
+  // The expansion guard covers the plain product as well as the loop that
+  // materialises combinations for include/exclude matching.
+  const oversized = (extra = '') =>
+    matrixWorkflow(
+      `os: [${Array.from({ length: 101 }, (_, i) => `'o${i}'`).join(', ')}]\n` +
+        `        mode: [${Array.from({ length: 100 }, (_, i) => `'m${i}'`).join(', ')}]${extra}`,
+    );
+  assert.throws(() => measureWorkflow(oversized()), /static expansion limit/);
+  assert.throws(
+    () =>
+      measureWorkflow(oversized('\n        exclude:\n          - os: nope')),
+    /static expansion limit/,
+  );
+
+  // A double-quoted escape decodes to the character it names, so `"a\nb"` stays
+  // distinct from `anb` and an entry matches only the leg GitHub runs.
+  assert.deepEqual(
+    measureWorkflow(
+      matrixWorkflow(
+        'os: ["anb", "a\\nb"]\n        exclude:\n          - os: anb',
+      ),
+    ),
+    [1, 0, 1, 1, 0],
+  );
+  assert.deepEqual(
+    measureWorkflow(
+      matrixWorkflow('os: ["a\\nb"]\n        include:\n          - os: anb'),
+    ),
+    [1, 0, 1, 2, 0],
+  );
+  // A single-quoted scalar stays literal, so `'a\nb'` is a different value from
+  // the double-quoted `"a\nb"` and does not match it.
+  assert.deepEqual(
+    measureWorkflow(
+      matrixWorkflow(
+        `os: ["a\\nb"]\n        exclude:\n          - os: 'a\\nb'`,
+      ),
+    ),
+    [1, 0, 1, 1, 0],
+  );
+
+  // An expression in an exclude entry leaves the matching to the runner.
+  assert.deepEqual(
+    measureWorkflow(
+      matrixWorkflow(
+        "os: [ubuntu-latest, macos-latest]\n        exclude:\n          - os: '\\${{ inputs.skip }}'",
+      ),
+    ),
+    [1, 0, 1, 0, 1],
+  );
+
+  // Every key of a job's mapping shares one indent, so a body indented away
+  // from the accepted subset must not certify one leg for a real matrix.
+  const jobBody = (indent) => {
+    const pad = ' '.repeat(indent);
+    return `on:
+  pull_request:
+jobs:
+  bad:
+${pad}timeout-minutes: 10
+${pad}strategy:
+${pad}  matrix:
+${pad}    shard: [1, 2, 3]
+`;
+  };
+  assert.deepEqual(measureWorkflow(jobBody(4)), [1, 10, 0, 3, 0]);
+  for (const indent of [3, 5, 6]) {
+    assert.throws(
+      () => measureWorkflow(jobBody(indent)),
+      /four-space indentation/,
+    );
+  }
+});
+
 test('requires a ledger entry and enforces each budget dimension', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ci-budget-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

@@ -73,13 +73,56 @@ function stripComment(value) {
   return (typeof cut === 'number' ? value.slice(0, cut) : value).trim();
 }
 
+// A double-quoted escape names the character it decodes to. Dropping the
+// backslash instead collapses `"a\nb"` onto `anb`, so an exclude entry matches a
+// leg GitHub still runs.
+const DOUBLE_QUOTE_ESCAPES = {
+  0: '\0',
+  a: '\x07',
+  b: '\b',
+  t: '\t',
+  n: '\n',
+  v: '\v',
+  f: '\f',
+  r: '\r',
+  e: '\x1b',
+  ' ': ' ',
+  '"': '"',
+  '/': '/',
+  '\\': '\\',
+  N: '\u0085',
+  _: '\u00a0',
+  L: '\u2028',
+  P: '\u2029',
+};
+
+function unescapeDoubleQuoted(body) {
+  return body.replace(
+    /\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)/g,
+    (escape, code) => {
+      if (/^[xuU]/.test(code)) {
+        return String.fromCodePoint(parseInt(code.slice(1), 16));
+      }
+      if (!Object.hasOwn(DOUBLE_QUOTE_ESCAPES, code)) {
+        throw new Error(`Unsupported YAML escape: ${escape}`);
+      }
+      return DOUBLE_QUOTE_ESCAPES[code];
+    },
+  );
+}
+
 function unquote(value) {
   const trimmed = value.trim();
+  // An anchor, alias or tag takes its value from elsewhere in the document, so
+  // the text here does not decide the leg count.
+  if (/^[&*!]/.test(trimmed)) {
+    throw new Error(`Unsupported YAML node property in matrix: ${trimmed}`);
+  }
   if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
     return trimmed.slice(1, -1).replace(/''/g, "'");
   }
   if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    return trimmed.slice(1, -1).replace(/\\(.)/g, '$1');
+    return unescapeDoubleQuoted(trimmed.slice(1, -1));
   }
   return trimmed;
 }
@@ -339,20 +382,26 @@ function countMatrixLegs(inlineRaw, bodyLines) {
   if (dimKeys.some((key) => entries.get(key).items.some(hasExpression))) {
     return null;
   }
+  // A guard on the parser's own expansion, not a GitHub limit: GitHub refuses a
+  // matrix this large long before it runs, so a count past it means the text was
+  // misread rather than budgeted.
+  const maxExpanded = 10000;
+  const capped = (legs) => {
+    if (legs > maxExpanded) {
+      throw new Error(`Matrix exceeds static expansion limit (${maxExpanded})`);
+    }
+    return legs;
+  };
   if (!excludeEntry && !includeEntry) {
-    return dimKeys.reduce(
-      (prod, key) => prod * entries.get(key).items.length,
-      1,
+    return capped(
+      dimKeys.reduce((prod, key) => prod * entries.get(key).items.length, 1),
     );
   }
 
-  const maxExpanded = 10000;
   let combos = dimKeys.length ? [Object.create(null)] : [];
   for (const key of dimKeys) {
     const values = entries.get(key).items;
-    if (combos.length * values.length > maxExpanded) {
-      throw new Error(`Matrix exceeds static expansion limit (${maxExpanded})`);
-    }
+    capped(combos.length * values.length);
     combos = combos.flatMap((combo) =>
       values.map((value) =>
         Object.assign(Object.create(null), combo, { [key]: value }),
@@ -398,7 +447,7 @@ function countMatrixLegs(inlineRaw, bodyLines) {
     }
   }
 
-  return combos.length + added;
+  return capped(combos.length + added);
 }
 
 function childBlock(lines, startIndex, parentIndent) {
@@ -411,6 +460,13 @@ function childBlock(lines, startIndex, parentIndent) {
 }
 
 function measureJobMatrix(jobLines) {
+  // Every key of a job's mapping shares one indent, so the first body line
+  // decides it. A body indented away from the accepted subset would leave
+  // `strategy:` unseen and certify one leg for a matrix the runner expands.
+  const firstBody = jobLines.findIndex((line) => !isIgnorable(line));
+  if (firstBody >= 0 && indentOf(jobLines[firstBody]) !== 4) {
+    throw new Error('Expected four-space indentation for job-level keys');
+  }
   const strategyKey = /^ {4}(['"]?)strategy\1\s*:\s*(.*)$/;
   const start = jobLines.findIndex((line) => strategyKey.test(line));
   if (start < 0) return 1;
