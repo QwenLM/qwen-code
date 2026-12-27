@@ -3829,6 +3829,8 @@ class ManagedAgentApiContractTest {
                 request.put("operation", op);
                 if ("diffFile".equals(op)) {
                     assertThat(CONTRACT.validate(pointer, request)).isNotEmpty();
+                    assertThat(CONTRACT.validate(pointer, request.put("path", "a\nb"))).isNotEmpty();
+                    assertThat(CONTRACT.validate(pointer, request.put("path", "x".repeat(1025)))).isNotEmpty();
                     request.put("path", "src/a.ts");
                 } else if ("log".equals(op)) {
                     request.put("skip", 0).put("limit", 50);

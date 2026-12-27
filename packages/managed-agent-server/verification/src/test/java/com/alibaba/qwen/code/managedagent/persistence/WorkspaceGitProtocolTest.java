@@ -24,9 +24,13 @@ class WorkspaceGitProtocolTest {
                 .containsEntry("path", "ſ:a");
         assertThat(WorkspaceGitProtocol.request(Map.of("operation", "diffFile", "path", "K:a")))
                 .containsEntry("path", "K:a");
-        for (String path : List.of("", "a/..", "C:a", "s:a", "/a", "a//b", "a\\b", "a\0b", ".git/index", ".qwen-managed-worktrees/x", "\uD800.txt", "\uDC00.txt")) {
+        String longest = "d/".repeat(511) + "ok";
+        assertThat(WorkspaceGitProtocol.request(Map.of("operation", "diffFile", "path", longest)))
+                .containsEntry("path", longest);
+        for (String path : List.of("", "a/..", "C:a", "s:a", "/a", "a//b", "a\\b", "a\0b", ".git/index",
+                ".qwen-managed-worktrees/x", "\uD800.txt", "\uDC00.txt", "a\nb", "a\u0085b", longest + "x")) {
             assertThatThrownBy(() -> WorkspaceGitProtocol.request(Map.of("operation", "diffFile", "path", path)))
-                    .isInstanceOf(ManagedAgentException.class);
+                    .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getCode()).isEqualTo("invalid_request"));
         }
     }
 

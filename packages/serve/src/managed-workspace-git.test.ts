@@ -133,6 +133,10 @@ describe.skipIf(process.platform === 'win32')(
         { ...request, operation: 'status', path: 'x' },
         ...[
           '../x',
+          '.',
+          'a\nb',
+          'a\u0085b',
+          'd/'.repeat(512) + 'x',
           'escape/file',
           'C:/x',
           'a//b',
@@ -147,6 +151,49 @@ describe.skipIf(process.platform === 'win32')(
           error: { code: 'invalid_request' },
         });
       }
+      expect(read).not.toHaveBeenCalled();
+    });
+    it.each([
+      'objects/ab',
+      'objects/ab/loose',
+      'objects/pack/pack-test.pack',
+      'objects/pack/pack-test.idx',
+      'refs/heads/main',
+      'refs/remotes/origin/main',
+    ])('rejects a symlink at %s before dispatch', async (relative) => {
+      const entry = path.join(root, '.git', relative);
+      await fs.mkdir(path.dirname(entry), { recursive: true });
+      const target = relative === 'objects/ab' ? 'src' : '.git/HEAD';
+      await fs.symlink(path.join(root, target), entry);
+      expect(await run()).toEqual({
+        protocolVersion: 1,
+        error: { code: 'workspace_git_scope_invalid' },
+      });
+      expect(read).not.toHaveBeenCalled();
+    });
+    it.each(['objects/ab/loose', 'objects/pack/test.idx', 'refs/heads/main'])(
+      'discards reads when %s changes in place',
+      async (relative) => {
+        const entry = path.join(root, '.git', relative);
+        await fs.mkdir(path.dirname(entry), { recursive: true });
+        await fs.writeFile(entry, 'before');
+        read.mockImplementationOnce(async () => {
+          await fs.writeFile(entry, 'changed');
+          return result;
+        });
+        expect(await run()).toMatchObject({
+          error: { code: 'workspace_git_scope_invalid' },
+        });
+        expect(read).toHaveBeenCalledTimes(1);
+      },
+    );
+    it('stops at the metadata depth limit before dispatch', async () => {
+      await fs.mkdir(path.join(root, '.git/refs', 'd/'.repeat(33)), {
+        recursive: true,
+      });
+      expect(await run()).toMatchObject({
+        error: { code: 'workspace_git_unavailable' },
+      });
       expect(read).not.toHaveBeenCalled();
     });
     it('rejects redirected metadata and object stores', async () => {
@@ -205,6 +252,11 @@ describe.skipIf(process.platform === 'win32')(
       });
       expect(read).toHaveBeenCalledWith(target, expect.anything());
       const invalid = { error: { code: 'workspace_git_scope_invalid' } };
+      const privateRefs = path.join(root, '.git/worktrees/one/refs/worktree');
+      await fs.mkdir(privateRefs, { recursive: true });
+      await fs.symlink(target, path.join(privateRefs, 'alias'));
+      expect(await run(request, scope)).toMatchObject(invalid);
+      await fs.unlink(path.join(privateRefs, 'alias'));
       expect(
         await run(request, {
           ...scope,
@@ -352,8 +404,8 @@ describe.skipIf(process.platform === 'win32')(
       ).toMatchObject(invalid);
       expect(custom).toHaveBeenCalledTimes(1);
     });
-    it('aligns drive-letter handling with Java without Unicode folding', async () => {
-      for (const pathValue of ['ſ:a', 'K:a']) {
+    it('accepts non-drive Unicode paths and the workspace length limit', async () => {
+      for (const pathValue of ['ſ:a', 'K:a', 'd/'.repeat(511) + 'ok']) {
         const reader = vi.fn(async () => ({
           operation: 'diffFile' as const,
           data: { v: 1 as const, available: true, path: pathValue, hunks: [] },

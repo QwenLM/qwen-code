@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import type {
@@ -13,6 +14,9 @@ import type {
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
 import {
+  isPrivateWorkspaceSegment,
+  isWorkspaceFilePath,
+  signature,
   workspaceFileDirectories,
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
@@ -30,7 +34,10 @@ type Result =
   | { operation: 'log'; data: Public<DaemonGitLog> };
 type GitReader = (repoRoot: string, query: Query) => Promise<Result>;
 
-const reserved = /^(?:\.git$|\.qwen-child-workspaces$|\.qwen-managed-)/i;
+const MAX_METADATA_ENTRIES = 20_000;
+const MAX_METADATA_DEPTH = 32;
+
+class MetadataLimitError extends Error {}
 
 function parseQuery(raw: unknown): Query | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
@@ -46,13 +53,8 @@ function parseQuery(raw: unknown): Query | undefined {
   if (
     operation === 'diffFile' &&
     keys.length === 1 &&
-    typeof file === 'string' &&
-    !/^[a-zA-Z]:|[\\\0\p{Cs}]/u.test(file) &&
-    file
-      .split('/')
-      .every(
-        (part) => part && part !== '.' && part !== '..' && !reserved.test(part),
-      )
+    isWorkspaceFilePath(file) &&
+    !/^[a-zA-Z]:/.test(file)
   )
     return { operation, path: file };
   if (
@@ -86,16 +88,6 @@ async function stat(file: string) {
 
 function requireScope(valid: unknown): asserts valid {
   if (!valid) throw new Error('Invalid checkout');
-}
-
-function signature(info: {
-  dev: bigint;
-  ino: bigint;
-  size: bigint;
-  mtimeNs: bigint;
-  ctimeNs: bigint;
-}): string {
-  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
 }
 
 async function validDiffPath(
@@ -132,6 +124,41 @@ async function pointer(file: string) {
   }
 }
 
+async function metadataIdentity(common: string, git: string) {
+  const hash = createHash('sha256');
+  const directories = new Set([
+    path.join(common, 'objects', 'info'),
+    path.join(common, 'objects', 'pack'),
+    path.join(common, 'refs', 'heads'),
+    path.join(common, 'refs', 'tags'),
+  ]);
+  const privateRefs = path.join(git, 'refs');
+  let count = 0;
+  async function visit(file: string, depth: number): Promise<void> {
+    const info = await stat(file);
+    if (!info && git !== common && file === privateRefs) return;
+    requireScope(info);
+    hash.update(JSON.stringify([file, signature(info)]));
+    if (info.isFile() && depth > 0 && !directories.has(file)) return;
+    requireScope(info.isDirectory() && (await fs.realpath(file)) === file);
+    if (depth > MAX_METADATA_DEPTH) throw new MetadataLimitError();
+    const names: string[] = [];
+    for await (const entry of await fs.opendir(file)) {
+      if (++count > MAX_METADATA_ENTRIES) throw new MetadataLimitError();
+      // A lossy UTF-8 name could make lstat inspect a different entry.
+      requireScope(!entry.name.includes('\uFFFD'));
+      names.push(entry.name);
+    }
+    for (const name of names.sort()) {
+      await visit(path.join(file, name), depth + 1);
+    }
+  }
+  await visit(path.join(common, 'objects'), 0);
+  await visit(path.join(common, 'refs'), 0);
+  if (git !== common) await visit(privateRefs, 0);
+  return hash.digest('hex');
+}
+
 async function checkout(
   root: string,
   base: string,
@@ -162,7 +189,7 @@ async function checkout(
       relative.at(-1) === '.git' &&
         relative
           .slice(0, -1)
-          .every((part) => part !== '..' && !reserved.test(part)) &&
+          .every((part) => part !== '..' && !isPrivateWorkspaceSegment(part)) &&
         path.dirname(git) === path.join(common, 'worktrees') &&
         (await fs.realpath(git)) === git,
     );
@@ -178,30 +205,14 @@ async function checkout(
     if (!markerStat?.isFile()) throw new Error('Invalid checkout');
     identity.push(signature(markerStat));
   }
-  for (const dir of new Set([
-    git,
-    common,
-    path.join(common, 'objects'),
-    path.join(common, 'refs'),
-  ])) {
+  for (const dir of new Set([git, common])) {
     const info = await stat(dir);
     requireScope(
       info && info.isDirectory() && (await fs.realpath(dir)) === dir,
     );
     identity.push(signature(info));
   }
-  for (const dir of [
-    path.join(common, 'objects', 'info'),
-    path.join(common, 'objects', 'pack'),
-    path.join(common, 'refs', 'heads'),
-    path.join(common, 'refs', 'tags'),
-  ]) {
-    const info = await stat(dir);
-    if (info) {
-      requireScope(info.isDirectory() && (await fs.realpath(dir)) === dir);
-      identity.push(signature(info));
-    }
-  }
+  identity.push(await metadataIdentity(common, git));
   const head = await stat(path.join(git, 'HEAD'));
   if (!head?.isFile()) throw new Error('Invalid checkout');
   identity.push(signature(head));
@@ -293,7 +304,9 @@ export async function runManagedWorkspaceGit(
     if (query.operation === 'diffFile')
       requireScope(await validDiffPath(before.repo, query.path));
     return response;
-  } catch {
+  } catch (error) {
+    if (error instanceof MetadataLimitError)
+      return failure('workspace_git_unavailable');
     return failure('workspace_git_scope_invalid');
   }
 }

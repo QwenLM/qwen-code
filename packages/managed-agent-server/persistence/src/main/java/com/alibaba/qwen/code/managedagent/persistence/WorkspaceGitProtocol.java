@@ -24,10 +24,11 @@ final class WorkspaceGitProtocol {
                 yield Map.of("protocolVersion", 1, "operation", operation);
             }
             case "diffFile" -> {
-                if (query.size() != 2 || !path(query.get("path"))) {
+                if (query.size() != 2 || !(query.get("path") instanceof String file) || file.length() > 1024
+                        || file.codePoints().anyMatch(Character::isISOControl) || !path(file)) {
                     throw invalid();
                 }
-                yield Map.of("protocolVersion", 1, "operation", operation, "path", query.get("path"));
+                yield Map.of("protocolVersion", 1, "operation", operation, "path", file);
             }
             case "log" -> {
                 var skip = BrokerValues.exactLong(query.getOrDefault("skip", 0));

@@ -46,6 +46,23 @@ class SshConnectionManagerTest {
             "/opt/qwen's cli/cli.js", "/var/tmp/qwen", List.of("/workspace"), 34561);
 
     @Test
+    void gitProbeTransportFailureIsRetryableAndStopsBeforeDispatch() {
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
+            if (input.length == 0) {
+                return success();
+            }
+            assertTrue(command.getLast().endsWith(" --help"));
+            return new HostCommandRunner.Result(255, new byte[0]);
+        })) {
+            var failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, Map.of("git", Map.of("protocolVersion", 1, "operation", "status"))));
+            assertEquals(502, failure.getStatusCode());
+            assertEquals("workspace_git_unavailable", failure.getCode());
+            assertTrue(failure.isRetryable());
+        }
+    }
+
+    @Test
     void gitRequiresItsOwnHandshakeAndBoundsTheRemoteExchange() {
         var enabled = new AtomicBoolean();
         var calls = new AtomicInteger();
@@ -75,8 +92,10 @@ class SshConnectionManagerTest {
             Map<String, Object> request = Map.of("git", Map.of("protocolVersion", 1, "operation", "status"));
             assertThrows(IllegalArgumentException.class, () -> manager.bootstrap(NODE,
                     Map.of("git", Map.of("protocolVersion", 1, "operation", "diffFile", "path", "a".repeat(65536)))));
-            assertEquals("workspace_files_unsupported", assertThrows(RuntimeBrokerException.class,
-                    () -> manager.bootstrap(NODE, request)).getCode());
+            var unsupported = assertThrows(RuntimeBrokerException.class, () -> manager.bootstrap(NODE, request));
+            assertEquals("workspace_files_unsupported", unsupported.getCode());
+            assertEquals(409, unsupported.getStatusCode());
+            assertFalse(unsupported.isRetryable());
             assertEquals(0, calls.get());
             enabled.set(true);
             assertEquals("workspace_git_unavailable", assertThrows(RuntimeBrokerException.class,

@@ -257,6 +257,7 @@ class SshSessionWorktreeTest {
         var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);
         var reads = (Semaphore) ReflectionTestUtils.getField(fileStore, "reads");
         int permits = reads.drainPermits();
+        assertThat(permits).isEqualTo(4);
         connections.operations.clear();
         assertThatThrownBy(() -> fileStore.git(TENANT, "other", locator, Map.of("operation", "log")))
                 .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(404));
@@ -287,6 +288,21 @@ class SshSessionWorktreeTest {
                     assertThat(e.getCode()).isEqualTo("workspace_git_unavailable");
                 });
         assertThat(connections.gitRequest != null).isEqualTo(afterRead);
+        var reads = (Semaphore) ReflectionTestUtils.getField(fileStore, "reads");
+        assertThat(reads.availablePermits()).isEqualTo(4);
+    }
+
+    @Test
+    void refusesGitReplyFromDifferentWorkerVersion() {
+        var fileStore = readySessionFiles();
+        var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);
+        connections.gitQwenVersion = "0.31.0";
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, Map.of("operation", "log")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(502);
+                    assertThat(e.getCode()).isEqualTo("workspace_git_unavailable");
+                });
+        assertThat(connections.gitRequest).isNotNull();
     }
 
     @Test
@@ -659,6 +675,7 @@ class SshSessionWorktreeTest {
         boolean verifyExists = true;
         String verifyBranch;
         String worktreeQwenVersion = "0.30.9";
+        String gitQwenVersion = worktreeQwenVersion;
         Runnable onVerify;
         RuntimeException failure;
         RuntimeException verifyFailure;
@@ -759,7 +776,7 @@ class SshSessionWorktreeTest {
             if (request.containsKey("git")) {
                 assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
                 gitRequest = request;
-                return Map.of("qwenVersion", worktreeQwenVersion, "git", Map.of("protocolVersion", 1, "operation", "log",
+                return Map.of("qwenVersion", gitQwenVersion, "git", Map.of("protocolVersion", 1, "operation", "log",
                         "data", Map.of("v", 1, "available", false, "entries", List.of(), "hasMore", false)));
             }
             if (request.containsKey("github")) {

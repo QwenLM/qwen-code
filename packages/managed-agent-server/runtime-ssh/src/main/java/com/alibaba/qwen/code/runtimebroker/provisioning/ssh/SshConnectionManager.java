@@ -155,8 +155,11 @@ public final class SshConnectionManager implements SshConnections {
             if (fields.containsKey("git")) {
                 List<String> help = new ArrayList<>(command);
                 help.set(help.size() - 1, help.getLast() + " --help");
-                WorkspaceFileProcess.requireCapability(runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT),
-                        "workspaceGit");
+                Result probe = runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT);
+                if (probe.exitCode() == 255) {
+                    throw new RuntimeBrokerException(502, "workspace_git_unavailable", "SSH Git capability probe failed.", true);
+                }
+                WorkspaceFileProcess.requireCapability(probe, "workspaceGit");
                 return WorkspaceFileProcess.gitResult(runner.run(List.copyOf(command), input,
                         Duration.ofSeconds(30), WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES));
             }
