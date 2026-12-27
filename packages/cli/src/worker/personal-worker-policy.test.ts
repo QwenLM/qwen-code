@@ -20,6 +20,7 @@ import {
   removePersonalWorkerRoots,
   resolvePersonalWorkerConfigPath,
   resolvePhysicalConfigPath,
+  resolveRawConfigPath,
   savePersonalWorkerConfig,
   verifyContainedDirectory,
   type PersonalWorkerConfig,
@@ -855,6 +856,35 @@ describe('personal-worker-policy', () => {
     );
     expect(() => resolvePersonalWorkerConfigPath('/tmp/a\nb')).toThrow(
       /--config path contains invalid control characters/,
+    );
+  });
+
+  it('composes the physical resolver from the shared raw explicit-or-default helper', async () => {
+    const base = await makeTempDir('qwen-pw-raw-resolve-');
+    const sub = path.join(base, 'sub');
+    await fs.mkdir(sub, { recursive: true });
+    await fs.symlink(sub, path.join(base, 'alias'), 'junction');
+    const linkDotDot = `${base}/alias/../worker.json`;
+    // The raw helper keeps the pre-physical spelling callers need for
+    // containment checks: trimmed explicit wins over env override/default.
+    expect(resolveRawConfigPath(`  ${linkDotDot}  `)).toBe(linkDotDot);
+    expect(resolveRawConfigPath(undefined, base, {})).toBe(
+      path.join(base, '.qwen', 'personal-worker.json'),
+    );
+    expect(
+      resolveRawConfigPath(undefined, base, {
+        QWEN_PERSONAL_WORKER_CONFIG: `${base}/alias/custom.json`,
+      }),
+    ).toBe(`${base}/alias/custom.json`);
+    expect(() => resolveRawConfigPath('   ')).toThrow(
+      /--config path must be non-empty/,
+    );
+    // Physical resolution is exactly the raw helper plus realpath semantics.
+    expect(resolvePersonalWorkerConfigPath(linkDotDot)).toBe(
+      resolvePhysicalConfigPath(resolveRawConfigPath(linkDotDot)),
+    );
+    expect(resolvePersonalWorkerConfigPath(linkDotDot)).toBe(
+      path.join(base, 'worker.json'),
     );
   });
 });
