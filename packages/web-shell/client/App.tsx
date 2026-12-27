@@ -107,6 +107,10 @@ import {
   type PendingAsyncUserQuestion,
 } from './components/messages/AsyncUserQuestions';
 import {
+  collectPendingDetailsRequestIds,
+  resolveReusableDetailsChild,
+} from './App-ask-user-details';
+import {
   createRef,
   useCallback,
   useContext,
@@ -24946,23 +24950,16 @@ export function App({
 
   getPendingDetailsRequestIdsRef.current = (parentSessionId) => {
     const current = connectionRef.current;
-    if (
-      current.sessionId !== parentSessionId ||
-      current.loadingTranscript ||
-      current.catchingUp
-    ) {
-      return null;
-    }
-    const ids = new Set(
-      collectPendingAsyncUserQuestions(
-        getLatestBlocks(),
-        queuedPromptsRef.current,
-      ).map((entry) => entry.id),
-    );
-    if (pendingAskUserApprovalRef.current?.id) {
-      ids.add(pendingAskUserApprovalRef.current.id);
-    }
-    return ids;
+    return collectPendingDetailsRequestIds({
+      parentSessionId,
+      activeSessionId: current.sessionId,
+      transcriptSettling: Boolean(
+        current.loadingTranscript || current.catchingUp,
+      ),
+      blocks: getLatestBlocks(),
+      queuedPrompts: queuedPromptsRef.current,
+      blockingRequestId: pendingAskUserApprovalRef.current?.id,
+    });
   };
 
   // Opens (or reopens) a details side task that explains a pending question
@@ -24982,45 +24979,17 @@ export function App({
         detailsChildrenRef.current[parentSessionId]?.[request.id];
       const questions = formatAskUserQuestions(request.rawInput);
       const prompt = t('askUser.detailsPrompt', { questions });
-      let childToReuse: string | undefined = existingChild;
-      if (existingChild && workspaceCwd) {
-        // A child can be archived from any surface (sidebar, overview, activity
-        // catalog) or another browser tab, none of which touch this binding.
-        // Confirm it is still active before attaching: an archived child's load
-        // 409s (session_archived), which would otherwise trap every later click.
-        // On a query failure fall back to the persisted binding (no worse than
-        // trusting it outright).
-        try {
-          const page = await loadSessionCatalogOnce(
-            workspace.client,
-            {
-              routeKind: resolveSessionCatalogRouteKind(
-                workspace.client,
-                workspace.capabilities,
-                workspaceCwd,
-              ),
+      const childToReuse =
+        existingChild && workspaceCwd
+          ? await resolveReusableDetailsChild({
+              existingChild,
+              parentSessionId,
               workspaceCwd,
-              options: {
-                pageSize: SESSION_LIST_PAGE_SIZE,
-                archiveState: 'active',
-                sourceType: WEB_SHELL_SIDE_TASK_SOURCE_TYPE,
-                sourceId: parentSessionId,
-              },
-            },
-            { fresh: true },
-          );
-          if (
-            !page.sessions.some(
-              (session) => session.sessionId === existingChild,
-            )
-          ) {
-            forgetDetailsChildren(new Set([existingChild]));
-            childToReuse = undefined;
-          }
-        } catch {
-          // Keep the persisted binding when the check cannot run.
-        }
-      }
+              client: workspace.client,
+              capabilities: workspace.capabilities,
+              forgetDetailsChildren,
+            })
+          : existingChild;
       // The catalog query is async: the question may have been answered, ignored
       // or cancelled, or the user may have switched sessions, during the
       // round-trip. Re-check before opening a tab so we do not add a details tab
