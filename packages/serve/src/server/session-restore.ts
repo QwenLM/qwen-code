@@ -1492,6 +1492,15 @@ export async function restoreSessionForFollowUp(options: {
   return result.session;
 }
 
+export class SessionRestoreUnavailableError extends Error {
+  constructor() {
+    super(
+      'Session restore is unavailable while the workspace runtime is starting. Retry the follow-up shortly.',
+    );
+    this.name = 'SessionRestoreUnavailableError';
+  }
+}
+
 export interface SubSessionWorktreeRestorerAppLocals {
   requestedSessionIdAdmission?: RequestedSessionIdAdmission;
   materializeLiveConversationDirectory?: (sessionId: string) => Promise<string>;
@@ -1512,9 +1521,7 @@ export function createSubSessionWorktreeRestorer(deps: {
     const locals = deps.getAppLocals();
     const admission = locals?.requestedSessionIdAdmission;
     if (!runtime || !archiveCoordinator || !admission) {
-      throw new Error(
-        'Session restore is unavailable while the workspace runtime is starting. Retry the follow-up shortly.',
-      );
+      throw new SessionRestoreUnavailableError();
     }
     if (runtime.workspaceCwd !== workspaceCwd) {
       throw new Error(

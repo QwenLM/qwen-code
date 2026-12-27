@@ -28,6 +28,27 @@ export const WORKSPACE_REGISTRATION_MESSAGES_EN: Record<string, string> = {
     'The machine has not confirmed this registration yet. It completes, or releases the directory, on its own once the machine answers; if it stays blocked, it needs administrator review. You can clear this browser draft to register another directory.',
   'managed.remoteWorkspaceUnconfirmed':
     'Registration is unconfirmed. Continue confirming the saved request.',
+  'managed.githubPrs.credential.checking': 'Checking credentials…',
+  'managed.githubPrs.credential.sourceWorkspace': 'Workspace GitHub token',
+  'managed.githubPrs.credential.sourceChannel': 'GitHub Channel token',
+  'managed.githubPrs.credential.sourceLocalGh': 'Host gh CLI login',
+  'managed.githubPrs.credential.sourceNone': 'No GitHub token configured',
+  'managed.githubPrs.credential.loadFailed':
+    'Failed to load GitHub credentials',
+  'managed.githubPrs.credential.saveFailed': 'Failed to save GitHub token',
+  'managed.githubPrs.credential.clearFailed': 'Failed to clear GitHub token',
+  'managed.githubPrs.credential.retry': 'Retry',
+  'managed.githubPrs.credential.clear': 'Clear token',
+  'managed.githubPrs.credential.hide': 'Hide',
+  'managed.githubPrs.credential.update': 'Update token',
+  'managed.githubPrs.credential.configure': 'Configure token',
+  'managed.githubPrs.credential.tokenPlaceholder':
+    'GitHub Personal Access Token (ghp_... / github_pat_...)',
+  'managed.githubPrs.credential.hostPlaceholder': 'Optional host (github.com)',
+  'managed.githubPrs.credential.tokenAria': 'GitHub token',
+  'managed.githubPrs.credential.hostAria': 'GitHub host',
+  'managed.githubPrs.credential.saving': 'Saving…',
+  'managed.githubPrs.credential.save': 'Save',
 };
 export const WORKSPACE_REGISTRATION_MESSAGES_JA: Record<string, string> = {
   'managed.remoteWorkspaceAdd': 'ワークスペースを追加',
@@ -53,6 +74,32 @@ export const WORKSPACE_REGISTRATION_MESSAGES_JA: Record<string, string> = {
     'マシンはまだこの登録を確認していません。マシンが応答すると、自動的に完了するかディレクトリを解放します。ブロックされたままの場合は、管理者による確認が必要です。このブラウザの下書きをクリアして、別のディレクトリを登録できます。',
   'managed.remoteWorkspaceUnconfirmed':
     '登録が未確認です。保存されたリクエストの確認を続けてください。',
+  'managed.githubPrs.credential.checking': '認証情報を確認中…',
+  'managed.githubPrs.credential.sourceWorkspace':
+    'ワークスペース GitHub トークン',
+  'managed.githubPrs.credential.sourceChannel': 'GitHub チャネルトークン',
+  'managed.githubPrs.credential.sourceLocalGh': 'ホスト gh CLI ログイン',
+  'managed.githubPrs.credential.sourceNone':
+    'GitHub トークンが設定されていません',
+  'managed.githubPrs.credential.loadFailed':
+    'GitHub 認証情報の読み込みに失敗しました',
+  'managed.githubPrs.credential.saveFailed':
+    'GitHub トークンの保存に失敗しました',
+  'managed.githubPrs.credential.clearFailed':
+    'GitHub トークンのクリアに失敗しました',
+  'managed.githubPrs.credential.retry': '再試行',
+  'managed.githubPrs.credential.clear': 'トークンをクリア',
+  'managed.githubPrs.credential.hide': '隠す',
+  'managed.githubPrs.credential.update': 'トークンを更新',
+  'managed.githubPrs.credential.configure': 'トークンを設定',
+  'managed.githubPrs.credential.tokenPlaceholder':
+    'GitHub Personal Access Token (ghp_... / github_pat_...)',
+  'managed.githubPrs.credential.hostPlaceholder':
+    'ホスト（任意、既定: github.com）',
+  'managed.githubPrs.credential.tokenAria': 'GitHub トークン',
+  'managed.githubPrs.credential.hostAria': 'GitHub ホスト',
+  'managed.githubPrs.credential.saving': '保存中…',
+  'managed.githubPrs.credential.save': '保存',
 };
 
 export const WORKSPACE_REGISTRATION_MESSAGES_ZH: Record<string, string> = {
@@ -77,6 +124,26 @@ export const WORKSPACE_REGISTRATION_MESSAGES_ZH: Record<string, string> = {
     '机器尚未确认此登记。机器给出结果后，它会自动完成或释放该目录；若一直保持阻塞，则需要管理员检查。可以清除此浏览器草稿并登记其他目录。',
   'managed.remoteWorkspaceUnconfirmed':
     '登记结果尚未确认，请继续确认已保存的请求。',
+  'managed.githubPrs.credential.checking': '检查凭据状态…',
+  'managed.githubPrs.credential.sourceWorkspace': '工作区 GitHub Token',
+  'managed.githubPrs.credential.sourceChannel': 'GitHub Channel Token',
+  'managed.githubPrs.credential.sourceLocalGh': '本机 gh 登录态',
+  'managed.githubPrs.credential.sourceNone': '未配置 GitHub Token',
+  'managed.githubPrs.credential.loadFailed': '加载 GitHub 凭据状态失败',
+  'managed.githubPrs.credential.saveFailed': '保存 GitHub Token 失败',
+  'managed.githubPrs.credential.clearFailed': '清除 GitHub Token 失败',
+  'managed.githubPrs.credential.retry': '重试',
+  'managed.githubPrs.credential.clear': '清除 Token',
+  'managed.githubPrs.credential.hide': '收起',
+  'managed.githubPrs.credential.update': '更新 Token',
+  'managed.githubPrs.credential.configure': '配置 Token',
+  'managed.githubPrs.credential.tokenPlaceholder':
+    'GitHub Personal Access Token (ghp_... / github_pat_...)',
+  'managed.githubPrs.credential.hostPlaceholder': '可选主机 (默认 github.com)',
+  'managed.githubPrs.credential.tokenAria': 'GitHub Token',
+  'managed.githubPrs.credential.hostAria': 'GitHub 主机',
+  'managed.githubPrs.credential.saving': '保存中…',
+  'managed.githubPrs.credential.save': '保存',
 };
 
 export const WORKSPACE_REGISTRATION_MESSAGES_RU: Record<string, string> = {
@@ -103,6 +170,31 @@ export const WORKSPACE_REGISTRATION_MESSAGES_RU: Record<string, string> = {
     'Машина ещё не подтвердила эту регистрацию. Она завершится или освободит каталог сама, как только машина ответит; если блокировка сохраняется, нужна проверка администратора. Можно очистить этот черновик браузера и зарегистрировать другой каталог.',
   'managed.remoteWorkspaceUnconfirmed':
     'Регистрация не подтверждена. Продолжите подтверждение сохранённого запроса.',
+  'managed.githubPrs.credential.checking': 'Проверка учётных данных…',
+  'managed.githubPrs.credential.sourceWorkspace':
+    'Токен GitHub рабочей области',
+  'managed.githubPrs.credential.sourceChannel': 'Токен канала GitHub',
+  'managed.githubPrs.credential.sourceLocalGh': 'Вход через локальный gh CLI',
+  'managed.githubPrs.credential.sourceNone': 'Токен GitHub не настроен',
+  'managed.githubPrs.credential.loadFailed':
+    'Не удалось загрузить учётные данные GitHub',
+  'managed.githubPrs.credential.saveFailed':
+    'Не удалось сохранить токен GitHub',
+  'managed.githubPrs.credential.clearFailed':
+    'Не удалось очистить токен GitHub',
+  'managed.githubPrs.credential.retry': 'Повторить',
+  'managed.githubPrs.credential.clear': 'Очистить токен',
+  'managed.githubPrs.credential.hide': 'Скрыть',
+  'managed.githubPrs.credential.update': 'Обновить токен',
+  'managed.githubPrs.credential.configure': 'Настроить токен',
+  'managed.githubPrs.credential.tokenPlaceholder':
+    'GitHub Personal Access Token (ghp_... / github_pat_...)',
+  'managed.githubPrs.credential.hostPlaceholder':
+    'Хост (необязательно, github.com)',
+  'managed.githubPrs.credential.tokenAria': 'Токен GitHub',
+  'managed.githubPrs.credential.hostAria': 'Хост GitHub',
+  'managed.githubPrs.credential.saving': 'Сохранение…',
+  'managed.githubPrs.credential.save': 'Сохранить',
 };
 
 export const WORKSPACE_REGISTRATION_MESSAGES_AR: Record<string, string> = {
@@ -129,4 +221,24 @@ export const WORKSPACE_REGISTRATION_MESSAGES_AR: Record<string, string> = {
     'لم يؤكد الجهاز هذا التسجيل بعد. سيكتمل أو يحرر المجلد تلقائياً فور استجابة الجهاز؛ وإذا بقي محجوباً فسيحتاج مراجعة المسؤول. يمكنك مسح مسودة المتصفح هذه لتسجيل مجلد آخر.',
   'managed.remoteWorkspaceUnconfirmed':
     'التسجيل غير مؤكد. تابع تأكيد الطلب المحفوظ.',
+  'managed.githubPrs.credential.checking': 'جارٍ التحقق من بيانات الاعتماد…',
+  'managed.githubPrs.credential.sourceWorkspace': 'رمز GitHub لمساحة العمل',
+  'managed.githubPrs.credential.sourceChannel': 'رمز قناة GitHub',
+  'managed.githubPrs.credential.sourceLocalGh': 'تسجيل دخول gh CLI المحلي',
+  'managed.githubPrs.credential.sourceNone': 'لم يتم إعداد رمز GitHub',
+  'managed.githubPrs.credential.loadFailed': 'تعذر تحميل بيانات اعتماد GitHub',
+  'managed.githubPrs.credential.saveFailed': 'تعذر حفظ رمز GitHub',
+  'managed.githubPrs.credential.clearFailed': 'تعذر مسح رمز GitHub',
+  'managed.githubPrs.credential.retry': 'إعادة المحاولة',
+  'managed.githubPrs.credential.clear': 'مسح الرمز',
+  'managed.githubPrs.credential.hide': 'إخفاء',
+  'managed.githubPrs.credential.update': 'تحديث الرمز',
+  'managed.githubPrs.credential.configure': 'إعداد الرمز',
+  'managed.githubPrs.credential.tokenPlaceholder':
+    'GitHub Personal Access Token (ghp_... / github_pat_...)',
+  'managed.githubPrs.credential.hostPlaceholder': 'مضيف اختياري (github.com)',
+  'managed.githubPrs.credential.tokenAria': 'رمز GitHub',
+  'managed.githubPrs.credential.hostAria': 'مضيف GitHub',
+  'managed.githubPrs.credential.saving': 'جارٍ الحفظ…',
+  'managed.githubPrs.credential.save': 'حفظ',
 };

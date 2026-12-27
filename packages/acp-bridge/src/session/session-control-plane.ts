@@ -4695,6 +4695,9 @@ export function createSessionControlPlane(
         ? { updatedAt: new Date(entry.lastTurnEndedAtMs).toISOString() }
         : {}),
       displayName: entry.displayName,
+      ...(entry.displayNameSource !== undefined
+        ? { titleSource: entry.displayNameSource }
+        : {}),
       ...(entry.parentSessionId
         ? { parentSessionId: entry.parentSessionId }
         : {}),

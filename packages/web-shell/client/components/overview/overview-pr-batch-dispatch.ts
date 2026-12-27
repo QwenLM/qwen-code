@@ -5,6 +5,13 @@
  */
 
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
+import type { WebShellLanguage } from '../../i18n-language';
+import type { PrConflictPreflightData } from '../status-actions/pr-conflict-preflight';
+import type { PromptLanguageSettingsInput } from '../status-actions/pr-prompt-language';
+import {
+  buildOverviewBatchConflictPrompt,
+  type OverviewBatchConflictPromptInput,
+} from './overview-pr-batch-conflict-prompt';
 import {
   getSessionIdentity,
   isLiveVoiceCard,
@@ -44,7 +51,7 @@ export const OVERVIEW_PR_BATCH_TEMPLATES: readonly OverviewPrBatchTemplate[] = [
   {
     id: 'conflict',
     prompt:
-      '拉取最新 origin/main 并解决当前 PR 的合并冲突，完成构建与受影响测试验证后推送更新',
+      '先确认当前 PR 的目标仓库、基线分支及对应 Git remote，不要假设 origin/main；拉取最新基线与当前分支并解决全部合并冲突。浅克隆缺少共同祖先时，按需同时加深基线和源分支历史，严禁使用 git merge --allow-unrelated-histories；用 git diff --name-only --diff-filter=U 核对未解冲突，完成构建与受影响测试验证后推送更新并回读 mergeable 状态，不要自动合并 PR。',
   },
   {
     id: 'ci_and_verify',
@@ -58,9 +65,23 @@ export const OVERVIEW_PR_BATCH_TEMPLATES: readonly OverviewPrBatchTemplate[] = [
   },
 ];
 
+export interface OverviewPrBatchTemplatePromptContext {
+  readonly pr?: OverviewBatchConflictPromptInput['pr'];
+  readonly preflight?: PrConflictPreflightData | null;
+  readonly language?: WebShellLanguage;
+}
+
 export function getOverviewPrBatchTemplatePrompt(
   templateId: OverviewPrBatchPresetTemplateId,
+  context?: OverviewPrBatchTemplatePromptContext,
 ): string {
+  if (templateId === 'conflict' && context?.pr) {
+    return buildOverviewBatchConflictPrompt({
+      pr: context.pr,
+      preflight: context.preflight,
+      language: context.language,
+    });
+  }
   return (
     OVERVIEW_PR_BATCH_TEMPLATES.find((entry) => entry.id === templateId)
       ?.prompt ?? OVERVIEW_PR_BATCH_TEMPLATES[0]!.prompt
@@ -70,6 +91,7 @@ export function getOverviewPrBatchTemplatePrompt(
 export type OverviewPrBatchSkipReason =
   | 'managed_only'
   | 'no_workspace'
+  | 'no_owned_pr'
   | 'busy';
 
 export interface OverviewPrBatchCandidate {
@@ -102,21 +124,49 @@ export interface OverviewPrBatchItemResult {
   readonly modelSwitched?: boolean;
 }
 
+export interface OverviewPrBatchWorkspaceClient {
+  readonly compactSession?: (
+    sessionId: string,
+    options?: { signal?: AbortSignal },
+  ) => Promise<unknown>;
+  readonly getGitConflictPreflight?: (options?: {
+    sessionId?: string;
+    baseRef?: string;
+    signal?: AbortSignal;
+  }) => Promise<PrConflictPreflightData>;
+  readonly workspaceGitRemotes?: (cwd?: string) => Promise<{
+    readonly available?: boolean;
+    readonly remotes?: readonly {
+      readonly name?: string;
+      readonly fetchUrl?: string;
+      readonly effectiveFetchUrl?: string;
+    }[];
+  }>;
+  readonly workspaceSettings?: () => Promise<PromptLanguageSettingsInput>;
+}
+
 export interface OverviewPrBatchDispatchClient {
   sessionContext?: DaemonClient['sessionContext'];
   setSessionModel?: DaemonClient['setSessionModel'];
   promptNonBlocking?: DaemonClient['promptNonBlocking'];
+  workspaceByCwd?: (workspaceCwd: string) => OverviewPrBatchWorkspaceClient;
 }
 
 export interface PrepareOverviewPrBatchOptions {
   readonly isManagedOnly?: boolean;
   readonly modelRows?: ReadonlyMap<string, ModelRow>;
   readonly isRestrictedCard?: (card: SessionCard) => boolean;
+  readonly requireOwnedPr?: boolean;
 }
 
 export interface RunOverviewPrBatchDispatchOptions {
   readonly candidates: readonly OverviewPrBatchCandidate[];
   readonly prompt: string;
+  /** Optional per-candidate prompt; returning empty/failing falls back to `prompt`. */
+  readonly promptForCandidate?: (
+    candidate: OverviewPrBatchCandidate,
+    signal?: AbortSignal,
+  ) => string | Promise<string | undefined> | undefined;
   readonly targetModelKey?: string;
   readonly client: OverviewPrBatchDispatchClient;
   readonly concurrency?: number;
@@ -141,7 +191,7 @@ export function getPrBatchSkipReason(
   card: SessionCard,
   options?: Pick<
     PrepareOverviewPrBatchOptions,
-    'isManagedOnly' | 'isRestrictedCard'
+    'isManagedOnly' | 'isRestrictedCard' | 'requireOwnedPr'
   >,
 ): OverviewPrBatchSkipReason | undefined {
   if (options?.isManagedOnly || options?.isRestrictedCard?.(card)) {
@@ -163,6 +213,17 @@ export function getPrBatchSkipReason(
     card.hasRunningBackgroundTasks
   ) {
     return 'busy';
+  }
+  if (options?.requireOwnedPr) {
+    const hasOpenOwnedPr = (card.prs ?? []).some(
+      (pr) =>
+        pr.state !== 'merged' &&
+        pr.state !== 'closed' &&
+        pr.source !== 'review' &&
+        pr.role !== 'review' &&
+        pr.role !== 'verify',
+    );
+    if (!hasOpenOwnedPr) return 'no_owned_pr';
   }
   return undefined;
 }
@@ -346,6 +407,7 @@ async function dispatchPromptText(
 export async function runOverviewPrBatchDispatch({
   candidates,
   prompt,
+  promptForCandidate,
   targetModelKey,
   client,
   concurrency = OVERVIEW_PR_BATCH_MAX_CONCURRENCY,
@@ -451,11 +513,27 @@ export async function runOverviewPrBatchDispatch({
           continue;
         }
 
+        let candidatePrompt = trimmedPrompt;
+        if (promptForCandidate) {
+          try {
+            const resolvedPrompt = (
+              await promptForCandidate(candidate, signal)
+            )?.trim();
+            if (resolvedPrompt) candidatePrompt = resolvedPrompt;
+          } catch {
+            // Fail open to the shared prompt when tailoring fails.
+          }
+        }
+        if (signal?.aborted) {
+          report({ ...base, status: 'aborted' });
+          continue;
+        }
+
         try {
           await dispatchPromptText(
             client,
             candidate.card.sessionId,
-            trimmedPrompt,
+            candidatePrompt,
             signal,
           );
           report({
