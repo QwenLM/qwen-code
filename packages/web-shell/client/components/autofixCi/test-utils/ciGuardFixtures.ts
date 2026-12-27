@@ -18,14 +18,12 @@ export const makeCiGuardStatus = (
   over: Partial<DaemonAutofixCiStatus> = {},
 ): DaemonAutofixCiStatus =>
   ({
-    v: 1,
     available: true,
     branch: 'main',
     health: 'healthy',
     config: makeCiGuardConfig(),
     lastProbe: null,
     openFixPrs: [],
-    recentAttempts: [],
     ...over,
   }) as DaemonAutofixCiStatus;
 export const makeCiGuardPr = (

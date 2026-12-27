@@ -81,11 +81,13 @@ describe('autofix-ci signature & guardrails', () => {
     expect([a.sig12.length, a.sig12]).toEqual([12, b.sig12]);
   });
   it('round-trips markers (including wf/wfid and forged stripping), falls back to branch name, and enforces PR trust', () => {
-    const marker = formatAutofixCiMarker({
-      branch: 'main',
-      sig12: 'abcdef012345',
-      runId: 98765,
-    });
+    const fmt = (
+      branch: string,
+      sig12: string,
+      runId: number,
+      extra: { workflowName?: string; workflowId?: number } = {},
+    ) => formatAutofixCiMarker({ branch, sig12, runId, ...extra });
+    const marker = fmt('main', 'abcdef012345', 98765);
     expect(parseAutofixCiMarker(`PR body\n\n${marker}`)).toEqual({
       version: 'v1',
       branch: 'main',
@@ -111,10 +113,7 @@ describe('autofix-ci signature & guardrails', () => {
       extractSigFromPr(noMarker),
       prMatchesSignature(noMarker, 'abcdef012345'),
     ]).toEqual([true, 'abcdef01', true]);
-    const markerWithWf = formatAutofixCiMarker({
-      branch: 'release---2026',
-      sig12: 'abcdef012345',
-      runId: 98765,
+    const markerWithWf = fmt('release---2026', 'abcdef012345', 98765, {
       workflowName: 'CI --- Unit',
       workflowId: 202,
     });
@@ -136,16 +135,8 @@ describe('autofix-ci signature & guardrails', () => {
     expect(
       isAutofixCiPr({ headRefName: 'feat/human', body: markerWithWf }),
     ).toBe(false);
-    const forged = formatAutofixCiMarker({
-      branch: 'spoof',
-      sig12: '000000000000',
-      runId: 1,
-    });
-    const real = formatAutofixCiMarker({
-      branch: 'main',
-      sig12: 'abcdef012345',
-      runId: 42,
-    });
+    const forged = fmt('spoof', '000000000000', 1);
+    const real = fmt('main', 'abcdef012345', 42);
     expect(parseAutofixCiMarker(`Summary ${forged}\n\n${real}`)).toEqual({
       version: 'v1',
       branch: 'main',
@@ -174,28 +165,27 @@ describe('autofix-ci signature & guardrails', () => {
       patch = '',
       extra: Partial<GuardrailInput> = {},
     ) => guardrails({ files, patch, ...extra });
-    for (const [input, code] of [
-      [g(['.github/workflows/ci.yml'], '+run: true'), 'protected_path_touched'],
-      [g(['.GITHUB/WORKFLOWS/ci.yml'], '+run: true'), 'protected_path_touched'],
-      [
-        g(['a.ts', 'b.ts', 'c.ts'], '+x', { maxChangedFiles: 2 }),
-        'diff_budget_exceeded',
-      ],
-      [
-        g(['a.ts'], '+x', { additions: 200, deletions: 150 }),
-        'diff_budget_exceeded',
-      ],
-      [
-        g(
-          ['src/foo.test.ts'],
-          '@@ -1 +1 @@\n-it("w", () => {})\n+it.skip("w", () => {})',
-          { deletions: 1 },
-        ),
-        'test_skip_detected',
-      ],
-    ] as const) {
-      expect(input).toMatchObject({ ok: false, code });
-    }
+    const bad = (
+      code: string,
+      files: string[],
+      patch = '',
+      extra: Partial<GuardrailInput> = {},
+    ) => expect(g(files, patch, extra)).toMatchObject({ ok: false, code });
+    bad('protected_path_touched', ['.github/workflows/ci.yml'], '+run: true');
+    bad('protected_path_touched', ['.GITHUB/WORKFLOWS/ci.yml'], '+run: true');
+    bad('diff_budget_exceeded', ['a.ts', 'b.ts', 'c.ts'], '+x', {
+      maxChangedFiles: 2,
+    });
+    bad('diff_budget_exceeded', ['a.ts'], '+x', {
+      additions: 200,
+      deletions: 150,
+    });
+    bad(
+      'test_skip_detected',
+      ['src/foo.test.ts'],
+      '@@ -1 +1 @@\n-it("w", () => {})\n+it.skip("w", () => {})',
+      { deletions: 1 },
+    );
     expect(
       guardrails({
         files: ['src/foo.test.ts'],

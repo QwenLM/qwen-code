@@ -112,16 +112,18 @@ function pane(options?: {
   onLiveSessionChange?: ReturnType<typeof vi.fn>;
   onTerminalArchived?: ReturnType<typeof vi.fn>;
   cardOverride?: SessionCard;
+  itemOverride?: EventInboxItem;
 }) {
   const activeCard = options?.cardOverride ?? card;
   const activeItem: EventInboxItem =
-    activeCard === card
+    options?.itemOverride ??
+    (activeCard === card
       ? item
       : {
           ...item,
           entityKey: `standalone\0${activeCard.sessionId}`,
           card: activeCard,
-        };
+        });
   const activeRelations =
     activeCard === card
       ? relations
@@ -303,5 +305,27 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     expect(onTerminalArchived).not.toHaveBeenCalled();
     expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
     lingeringSessionId.unmount();
+  });
+  it('renders CI guard detail links and the draft chip', () => {
+    const runUrl = 'https://github.com/acme/alpha/actions/runs/10';
+    const prUrl = 'https://github.com/acme/alpha/pull/91';
+    const ciItem = {
+      ...item,
+      kind: 'main_ci_guard',
+      card: undefined,
+      ciGuardAlert: {
+        repoLabel: 'acme/alpha',
+        branch: 'main',
+        runUrl,
+        prNumber: 91,
+        prUrl,
+      },
+    } as EventInboxItem;
+    const { getByTestId } = render(pane({ itemOverride: ciItem }));
+    const detail = getByTestId('event-inbox-ci-guard-detail');
+    expect(detail.textContent).toContain('acme/alpha@main');
+    const links = [...detail.querySelectorAll('a')];
+    expect(links.map((a) => a.getAttribute('href'))).toEqual([prUrl, runUrl]);
+    expect(detail.textContent).toContain('Done & Next');
   });
 });

@@ -705,8 +705,6 @@ describe('event-inbox-model', () => {
     expect(matchesSearchQuery(alertItem, 'deadbeef1234')).toBe(true);
     expect(matchesSearchQuery(alertItem, 'unit tests failed')).toBe(true);
     expect(matchesSearchQuery(alertItem, '#91')).toBe(true);
-
-    // Branch recovers -> alert auto-resolves into resolvedItems.
     const s1 = reconcileEventInbox(s0, {
       cards: [],
       ciGuardAlerts: [],

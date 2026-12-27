@@ -44,6 +44,10 @@ import {
 } from '../../packages/serve/src/support/commands/autofix-ci/state.js';
 import { registerAutofixCiRoutes } from '../../packages/serve/src/routes/autofix-ci.js';
 import { resolveDaemonTelemetryRoute } from '../../packages/serve/src/server/telemetry.js';
+import {
+  formatEventDetailChip,
+  formatEventHeadline,
+} from '../../packages/web-shell/client/components/event-inbox/event-inbox-presentation.js';
 
 const ADD = 'export const add = (a, b) => a + b;\n';
 const SUB = 'export const add = (a, b) => a - b;\n';
@@ -565,4 +569,46 @@ describe('autofix-ci publish and process hardening', () => {
       }
     },
   );
+});
+
+describe('autofix-ci inbox presentation', () => {
+  const t = (key: string, vars?: Record<string, string | number>) =>
+    vars ? `${key}:${JSON.stringify(vars)}` : key;
+  const alert = {
+    workspaceCwd: '/repo',
+    repoLabel: 'acme/app',
+    branch: 'main',
+    reason: 'failed',
+    prNumber: 9,
+  };
+  const item = {
+    id: 'ci',
+    entityKey: 'ci',
+    kind: 'main_ci_guard',
+    severity: 'p1',
+    inInbox: true,
+    ackable: true,
+    fingerprint: 'fp',
+    occurredAt: 1,
+    isLiveEdge: false,
+    occurrences: 1,
+    ciGuardAlert: alert,
+  } as never;
+  it('formats the CI guard headline fallback and draft PR chip', () => {
+    expect(formatEventHeadline(item, t)).toBe(
+      'eventInbox.kind.main_ci_guard · acme/app@main',
+    );
+    expect(
+      formatEventHeadline(
+        {
+          ...(item as object),
+          ciGuardAlert: { ...alert, branch: '' },
+        } as never,
+        t,
+      ),
+    ).toBe('eventInbox.kind.main_ci_guard');
+    expect(formatEventDetailChip(item, t)).toBe(
+      'eventInbox.side.draftPr:{"pr":9}',
+    );
+  });
 });

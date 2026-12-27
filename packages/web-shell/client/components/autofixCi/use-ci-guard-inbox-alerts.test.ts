@@ -20,22 +20,13 @@ const BASE_CONFIG = makeCiGuardConfig({ enabled: true });
 const makeStatus = (over: Partial<DaemonAutofixCiStatus> = {}) =>
   makeCiGuardStatus({ config: BASE_CONFIG, ...over });
 describe('mapCiGuardStatusToAlert', () => {
-  it('returns null for unavailable/disabled/healthy states and emits p0/p1 alerts on failures', () => {
+  it('returns null for unavailable/disabled/healthy states and emits p0/p1 alerts', () => {
+    const off = makeCiGuardConfig();
     for (const status of [
-      makeStatus({
-        available: false,
-        reason: 'not-a-repository',
-        health: 'unknown',
-      }),
-      makeStatus({ owner: 'acme', repo: 'demo', branch: 'main' }),
-      makeStatus({
-        owner: 'acme',
-        repo: 'demo',
-        branch: 'main',
-        health: 'failing',
-        config: { ...BASE_CONFIG, enabled: false },
-      }),
-    ]) {
+      { available: false, config: BASE_CONFIG },
+      { available: true, branch: 'main', config: BASE_CONFIG, openFixPrs: [] },
+      { available: true, branch: 'main', health: 'failing', config: off },
+    ] as DaemonAutofixCiStatus[]) {
       expect(mapCiGuardStatusToAlert('/repo', status)).toBeNull();
     }
     const base = {
@@ -44,30 +35,17 @@ describe('mapCiGuardStatusToAlert', () => {
       branch: 'main',
       health: 'failing' as const,
     };
-    const probeFailure = {
-      action: 'fix' as const,
-      actionable: true,
-      branch: 'main',
-      tipSha: 'abc123',
-      lastGreenSha: 'def456',
-      checkedAt: '2026-12-19T06:00:00Z',
-      reason: 'Unit tests failed',
-      failure: {
-        runId: 10,
-        runAttempt: 1,
-        runUrl: 'https://github.com/acme/app/actions/runs/10',
-        workflowName: 'CI',
-        headSha: 'abc123',
-        signatureKey: 'ci::unit::test:foo',
-        sig12: 'deadbeef1234',
-        allInfra: false,
-        failedJobs: [],
-      },
-    };
+    const runUrl = 'https://github.com/acme/app/actions/runs/10';
     expect(
       mapCiGuardStatusToAlert(
         '/repo/app',
-        makeStatus({ ...base, lastProbe: probeFailure }),
+        makeStatus({
+          ...base,
+          lastProbe: {
+            reason: 'Unit tests failed',
+            failure: { sig12: 'deadbeef1234', runUrl },
+          } as never,
+        }),
       ),
     ).toMatchObject({
       workspaceCwd: '/repo/app',
@@ -75,38 +53,38 @@ describe('mapCiGuardStatusToAlert', () => {
       branch: 'main',
       sig12: 'deadbeef1234',
       severity: 'p0',
-      runUrl: 'https://github.com/acme/app/actions/runs/10',
+      runUrl,
     });
-    const openPr = {
-      number: 77,
-      url: 'https://github.com/acme/app/pull/77',
-      headRefName: 'autofix-ci/main-deadbeef-abc1234',
-      sig12: 'deadbeef1234',
-      runId: 10,
-      baseSha: 'abc123',
-      createdAt: '2026-12-19T06:05:00Z',
-      strategy: 'fix' as const,
-    };
+    const prUrl = 'https://github.com/acme/app/pull/77';
     expect(
       mapCiGuardStatusToAlert(
         '/repo/app',
-        makeStatus({ ...base, openFixPrs: [openPr] }),
+        makeStatus({
+          ...base,
+          openFixPrs: [{ number: 77, url: prUrl } as never],
+        }),
       ),
-    ).toMatchObject({
-      severity: 'p1',
-      prNumber: 77,
-      prUrl: 'https://github.com/acme/app/pull/77',
-    });
+    ).toMatchObject({ severity: 'p1', prNumber: 77, prUrl });
   });
 });
 
 describe('useCiGuardInboxAlerts', () => {
-  it('refreshes on cadence, skips hidden ticks, and reloads on visibility and focus', async () => {
+  it('refreshes primary and encoded routes with bearer auth, filtering failures and aborting on unmount', async () => {
     vi.useFakeTimers();
-    const status = makeStatus({ health: 'failing' });
-    const restFetch = vi.fn(() =>
-      Promise.resolve({ ok: true, json: async () => status } as Response),
-    ) as unknown as typeof globalThis.fetch;
+    const restFetch = vi.fn(async (url: string) =>
+      url.endsWith('/prefix/autofix-ci/status')
+        ? ({
+            ok: true,
+            json: async () =>
+              makeStatus({
+                owner: 'acme',
+                repo: 'app',
+                branch: 'main',
+                health: 'failing',
+              }),
+          } as Response)
+        : ({ ok: false, json: async () => null } as Response),
+    );
     const tick = (ms = 0, fn?: () => void) =>
       act(async () => {
         fn?.();
@@ -115,8 +93,10 @@ describe('useCiGuardInboxAlerts', () => {
     const { result, unmount } = renderHook(() =>
       useCiGuardInboxAlerts({
         enabled: true,
-        targets: [{ id: 'ws-1', cwd: '/repo/alpha' }],
-        restFetch,
+        baseUrl: 'http://daemon/prefix/',
+        token: 'secret',
+        targets: [{ cwd: '/repo/alpha' }, { id: 'ws/b', cwd: '/repo/beta' }],
+        restFetch: restFetch as unknown as typeof globalThis.fetch,
       }),
     );
     let visibility: DocumentVisibilityState = 'visible';
@@ -125,19 +105,36 @@ describe('useCiGuardInboxAlerts', () => {
       get: () => visibility,
     });
     await tick();
-    expect(result.current.alerts).toHaveLength(1);
+    expect(restFetch.mock.calls.map(([url]) => url)).toEqual([
+      'http://daemon/prefix/autofix-ci/status',
+      'http://daemon/prefix/workspaces/ws%2Fb/autofix-ci/status',
+    ]);
+    expect(restFetch.mock.calls[0]?.[1]).toMatchObject({
+      headers: { Authorization: 'Bearer secret' },
+    });
+    expect(result.current.alerts.map((a) => a.workspaceCwd)).toEqual([
+      '/repo/alpha',
+    ]);
+    expect(result.current.loadedCwds).toEqual(['/repo/alpha']);
     await tick(CI_GUARD_ALERT_REFRESH_MS);
-    expect(restFetch).toHaveBeenCalledTimes(2);
+    expect(restFetch).toHaveBeenCalledTimes(4);
     visibility = 'hidden';
     await tick(CI_GUARD_ALERT_REFRESH_MS);
-    expect(restFetch).toHaveBeenCalledTimes(2);
+    expect(restFetch).toHaveBeenCalledTimes(4);
     visibility = 'visible';
     await tick(0, () => document.dispatchEvent(new Event('visibilitychange')));
     await tick(0, () => window.dispatchEvent(new Event('focus')));
-    expect(restFetch).toHaveBeenCalledTimes(4);
+    expect(restFetch).toHaveBeenCalledTimes(8);
+    let signal: AbortSignal | undefined;
+    restFetch.mockImplementationOnce(((_url: string, init?: RequestInit) => {
+      signal = init?.signal ?? undefined;
+      return new Promise<Response>(() => {});
+    }) as never);
+    await tick(0, () => window.dispatchEvent(new Event('focus')));
     unmount();
+    expect(signal?.aborted).toBe(true);
     await tick(CI_GUARD_ALERT_REFRESH_MS);
-    expect(restFetch).toHaveBeenCalledTimes(4);
+    expect(restFetch).toHaveBeenCalledTimes(10);
     vi.useRealTimers();
   });
 });
