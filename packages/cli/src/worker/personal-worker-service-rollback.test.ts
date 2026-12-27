@@ -5,17 +5,18 @@
  */
 
 import fs from 'node:fs/promises';
+import { promises as nodeFsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const spawnMocks = vi.hoisted(() => ({
-  spawnSync: vi.fn(),
+  execFile: vi.fn(),
   spawn: vi.fn(),
 }));
 
 vi.mock('node:child_process', () => ({
-  spawnSync: spawnMocks.spawnSync,
+  execFile: spawnMocks.execFile,
   spawn: spawnMocks.spawn,
 }));
 
@@ -60,25 +61,16 @@ async function makeHomeAndConfig(prefix: string) {
 }
 
 describe('personal worker service rollback and log buffer', () => {
-  it('passes a 32 MiB maxBuffer to default spawnSync for journalctl non-follow logs', async () => {
+  it('passes a 32 MiB maxBuffer to execFile for journalctl non-follow logs', async () => {
     const largeOutput = `${'worker log line\n'.repeat(140_000)}`;
     expect(largeOutput.length).toBeGreaterThan(2 * 1024 * 1024);
-    spawnMocks.spawnSync.mockImplementation(
+    spawnMocks.execFile.mockImplementation(
       (
         _cmd: string,
         _args: readonly string[],
-        opts?: { maxBuffer?: number },
-      ) =>
-        opts?.maxBuffer !== undefined && opts.maxBuffer >= largeOutput.length
-          ? { status: 0, stdout: largeOutput, stderr: '' }
-          : {
-              status: null,
-              stdout: '',
-              stderr: '',
-              error: Object.assign(new Error('spawnSync ENOBUFS'), {
-                code: 'ENOBUFS',
-              }),
-            },
+        _opts: unknown,
+        done: (error: null, stdout: string, stderr: string) => void,
+      ) => done(null, largeOutput, ''),
     );
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'pw-log-buf-'));
     tempDirs.push(home);
@@ -87,10 +79,11 @@ describe('personal worker service rollback and log buffer', () => {
       env: { platform: 'linux', homedir: home, env: {} },
     });
     expect(res.output.length).toBeGreaterThan(2 * 1024 * 1024);
-    expect(spawnMocks.spawnSync).toHaveBeenCalledWith(
+    expect(spawnMocks.execFile).toHaveBeenCalledWith(
       'journalctl',
       ['--user', '-u', SYSTEMD_UNIT_NAME, '-n', '10000', '--no-pager'],
       expect.objectContaining({ maxBuffer: 32 * 1024 * 1024 }),
+      expect.any(Function),
     );
   });
 
@@ -456,5 +449,53 @@ describe('personal worker service rollback and log buffer', () => {
       }),
     ).rejects.toThrow(/Timed out waiting for launchd to unload/);
     expect(await getInstalledWorkerConfigPath(env)).not.toBeUndefined();
+  });
+
+  it('reports both the original failure and a failed restore write on systemd rollback', async () => {
+    const { home, configPath } = await makeHomeAndConfig('pw-rb-eacces-');
+    const env: PersonalWorkerServiceEnv = {
+      platform: 'linux',
+      homedir: home,
+      execPath: '/usr/bin/node',
+      cliEntry: '/opt/qwen/dist/cli.js',
+      isCompiledBun: false,
+      env: {},
+      runCommand: (_cmd, args) => {
+        if (args[1] === 'show') {
+          return {
+            status: 0,
+            stdout: 'ActiveState=active\nUnitFileState=enabled\n',
+            stderr: '',
+          };
+        }
+        return args[1] === 'restart'
+          ? { status: 1, stdout: '', stderr: 'original restart boom' }
+          : { status: 0, stdout: '', stderr: '' };
+      },
+    };
+    const target = getPersonalWorkerServiceTarget(env);
+    await fs.mkdir(path.dirname(target.servicePath), { recursive: true });
+    await fs.writeFile(target.servicePath, 'OLD-UNIT', 'utf8');
+
+    const realRename = nodeFsPromises.rename;
+    let renames = 0;
+    const spy = vi
+      .spyOn(nodeFsPromises, 'rename')
+      .mockImplementation(async (src, dest) => {
+        renames += 1;
+        if (renames > 1) {
+          throw Object.assign(new Error('rollback restore denied'), {
+            code: 'EACCES',
+          });
+        }
+        return realRename(src, dest);
+      });
+    try {
+      await expect(
+        installPersonalWorkerService({ configPath, env }),
+      ).rejects.toThrow(/original restart boom.*rollback restore denied/s);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

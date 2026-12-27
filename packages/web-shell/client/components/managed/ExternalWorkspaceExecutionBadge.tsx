@@ -1,6 +1,6 @@
 import React, { type ReactNode } from 'react';
 import { cn } from '../../lib/utils';
-import { Badge, badgeVariants } from '../ui/badge';
+import { badgeVariants } from '../ui/badge';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import { getComputeNodesMessages } from './compute-nodes/compute-nodes-messages';
 
@@ -63,10 +63,9 @@ export const ExternalWorkspaceExecutionBadge = React.forwardRef<
 export function buildManagedSessionHeaderLocation(params: {
   readonly summary: ManagedAgentSessionSummary;
   readonly language: Parameters<typeof getComputeNodesMessages>[0];
-  readonly showManagedSessionHeader: boolean;
-  readonly phaseLabel: string;
+  readonly baseLocation: ReactNode;
 }): ReactNode {
-  const { summary, language, showManagedSessionHeader, phaseLabel } = params;
+  const { summary, language, baseLocation } = params;
   const hasExternalBadge = summary.workspace?.filesSupported === false;
   const externalBadge = hasExternalBadge ? (
     <ExternalWorkspaceExecutionBadge
@@ -75,24 +74,15 @@ export function buildManagedSessionHeaderLocation(params: {
       compact
     />
   ) : null;
-  if (!showManagedSessionHeader) {
-    return externalBadge ?? undefined;
-  }
-  const phaseBadge = (
-    <Badge
-      variant="secondary"
-      className="min-w-0 max-w-full shrink"
-      title={phaseLabel}
-    >
-      <span className="truncate">{phaseLabel}</span>
-    </Badge>
-  );
   if (!externalBadge) {
-    return phaseBadge;
+    return baseLocation;
+  }
+  if (!baseLocation) {
+    return externalBadge;
   }
   return (
     <span className="flex min-w-0 max-w-full items-center gap-1.5">
-      {phaseBadge}
+      {baseLocation}
       {externalBadge}
     </span>
   );

@@ -19,6 +19,7 @@ import {
   formatCountdownMmSs,
   isCandidateEligible,
   isPairingLoopbackHost,
+  isWorkerEnrollCommandError,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 
@@ -624,6 +625,31 @@ describe('worker-gateway-client', () => {
     expect(
       isCandidateEligible({ nodeId: 'b', ineligibleReason: 'draining' }),
     ).toBe(false);
+  });
+
+  it('tags enroll command failures as token vs argument errors', () => {
+    const cases: Array<[string, string, string, 'token' | 'arguments']> = [
+      ['', 'https://gw.example.com', '/srv/app', 'token'],
+      ['tok\nbad', 'https://gw.example.com', '/srv/app', 'token'],
+      ['tok\u2019bad', 'https://gw.example.com', 'C:\\ok', 'token'],
+      ['tok&calc', 'https://gw.example.com', 'C:\\ok', 'token'],
+      ['tok_123', 'https://gw.example.com/$gw', 'C:\\ok', 'arguments'],
+      ['tok_123', 'https://gw.example.com', 'C:\\$repo', 'arguments'],
+      ['tok_123', 'https://gw.example.com/\n', 'C:\\ok', 'arguments'],
+      ['tok_123', 'https://gw.example.com', '/srv/bad\nroot', 'arguments'],
+    ];
+    for (const [token, origin, root, expected] of cases) {
+      let caught: unknown;
+      try {
+        buildWorkerEnrollCommand(token, origin, root);
+      } catch (error) {
+        caught = error;
+      }
+      if (!isWorkerEnrollCommandError(caught)) {
+        throw new Error(`Expected WorkerEnrollCommandError for ${origin}`);
+      }
+      expect(caught.reason).toBe(expected);
+    }
   });
 
   it('builds SSH reverse-tunnel guidance only for loopback gateway URLs', () => {
