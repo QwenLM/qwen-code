@@ -30,10 +30,17 @@ existing behavior of disabling scratch creation if that default is unavailable.
 ## Lifetime and history
 
 Record the canonical path only for an explicit override. Before stopping a
-local daemon, `qwen daemon restart` checks the path against Conversations and
-the replayed startup workspaces and validates any existing directory. This check
-is read-only. The replacement process repeats validation and creates a missing
-directory. This applies to both ordinary and combined local deployments.
+local daemon, `qwen daemon restart` checks the directory and looks for conflicts
+with Conversations, explicit workspaces and registrations eligible for restore.
+When persistence is enabled, restart reads the current registration file. If
+the file is absent, it checks the additional workspaces in the daemon record.
+Both checks use the startup rules for skipping unavailable, reserved, redirected
+history-bound or nested registrations. Only explicit startup workspaces are
+replayed as `--workspace` arguments, so restored workspaces remain removable.
+
+The preflight is read-only. The replacement process repeats validation and
+creates a missing directory. This applies to ordinary and combined local
+deployments.
 A record without the optional field keeps the original default behavior.
 
 Check the accepted root's identity again before creating a scratch directory.
@@ -52,5 +59,8 @@ root and check that registration succeeds and new scratch directories are
 direct children of the selected root. Test both parsers, duplicate and
 relative flags, an unsafe directory, startup conflicts and a replaced root.
 Check that a restart preserves the selected path and retains files.
+Redirect a restored workspace without a history binding to an ancestor of
+the root and verify that restart refuses while the current daemon stays up.
+A registration that startup would skip must not block restart.
 Ordinary registration should find history at the original path. Moving a
 directory must not reassign the session.
