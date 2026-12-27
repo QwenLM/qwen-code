@@ -156,39 +156,62 @@ function execGit(
     let size = 0;
     let failure: ReadError | undefined;
     let settled = false;
-    const timer = setTimeout(() => {
-      failure ??= new ReadError('workspace_git_unavailable', 'timeout');
-      child.kill('SIGKILL');
-    }, options.timeout);
-    const finish = (complete: () => void) => {
+    let fallback: ReturnType<typeof setTimeout> | undefined;
+    const stopStreams = () => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+    function finish(complete: () => void) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      // Grandchildren may still hold the pipes open; do not wait for EOF.
-      child.stdout?.destroy();
-      child.stderr?.destroy();
+      if (fallback) clearTimeout(fallback);
       complete();
+    }
+    const fail = (reason: ReadError) => {
+      if (failure) return;
+      failure = reason;
+      chunks.length = 0;
+      child.kill('SIGKILL');
+      // Bound the wait in case 'exit' is delayed by an unkillable child state.
+      fallback = setTimeout(() => {
+        finish(() => {
+          stopStreams();
+          reject(reason);
+        });
+      }, 1000);
     };
+    const timer = setTimeout(
+      () => fail(new ReadError('workspace_git_unavailable', 'timeout')),
+      options.timeout,
+    );
     child.stdout?.on('data', (chunk: Buffer) => {
       if (failure) return;
       size += chunk.length;
       if (size > MAX_STDOUT_BYTES) {
-        failure = new ReadError('workspace_git_unavailable', 'output_limit');
-        chunks.length = 0;
-        child.kill('SIGKILL');
+        fail(new ReadError('workspace_git_unavailable', 'output_limit'));
         return;
       }
       chunks.push(chunk);
     });
     child.stderr?.on('data', () => {});
     child.on('error', () => {
-      finish(() =>
+      finish(() => {
+        stopStreams();
         reject(
           failure ?? new ReadError('workspace_git_unavailable', 'internal'),
-        ),
-      );
+        );
+      });
     });
-    child.on('exit', (code) => {
+    child.on('exit', () => {
+      const reason = failure;
+      if (!reason) return;
+      finish(() => {
+        stopStreams();
+        reject(reason);
+      });
+    });
+    child.on('close', (code) => {
       finish(() => {
         if (failure) reject(failure);
         else if (code !== 0)
@@ -634,6 +657,7 @@ async function history(
       cost = Buffer.byteLength(JSON.stringify(item)) + 1;
     }
     if (used + cost > RESULT_JSON_BUDGET) {
+      if (!page.length) throw new ReadError();
       cutByBudget = true;
       break;
     }
@@ -644,7 +668,7 @@ async function history(
     v: 1,
     available,
     entries: page,
-    hasMore: cutByBudget ? page.length > 0 : entries.length > limit,
+    hasMore: cutByBudget || entries.length > limit,
   };
 }
 
@@ -702,7 +726,18 @@ export const readWorkspaceGit: GitReader = async (
         ...statusScope,
       ),
     );
-    const branch = parseStatusBranchLine(header ?? '');
+    const parsedBranch = parseStatusBranchLine(header ?? '');
+    const unborn = /^## (?:No commits yet|Initial commit) on ([\s\S]+)$/.exec(
+      header ?? '',
+    );
+    const branch = unborn
+      ? {
+          ...parsedBranch,
+          branch: unborn[1] ?? null,
+          hasHead: false,
+          detached: false,
+        }
+      : parsedBranch;
     if (!branch.detached && !branch.branch) throw new ReadError();
     if (operation === 'status') {
       const name = branch.detached

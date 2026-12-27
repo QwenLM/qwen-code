@@ -246,6 +246,78 @@ exec "${REAL_GIT}" "$@"
       expect(Date.now() - started).toBeLessThan(12_000);
     }, 20_000);
 
+    it('reads unborn branches containing U+2028 with hasHead false and unavailable reads', async () => {
+      const u = join(root, 'unborn-u2028');
+      mkdirSync(u);
+      const branch = 'a\u2028b';
+      execFileSync(REAL_GIT, ['init', '-qb', branch], {
+        cwd: u,
+        env: { PATH: process.env['PATH'], HOME: u },
+      });
+      writeFileSync(join(u, 'u.txt'), 'x\n');
+      const st = await identity(u);
+      const probeGit = (q: Record<string, unknown>) =>
+        runManagedWorkspaceGit(
+          u,
+          '.',
+          { protocolVersion: 1, ...q },
+          st,
+          undefined,
+          readWorkspaceGit,
+        );
+      expect(await probeGit({ operation: 'status' })).toMatchObject({
+        data: { branch, hasHead: false },
+      });
+      for (const q of [
+        { operation: 'diff' },
+        { operation: 'log' },
+        { operation: 'diffFile', path: 'u.txt' },
+      ]) {
+        expect(await probeGit(q)).toMatchObject({
+          data: { available: false },
+        });
+      }
+    });
+
+    it('fails closed instead of returning a false terminal page when one entry cannot fit the log budget', async () => {
+      const tree = git('write-tree');
+      const mk = (parents: string[], authorName: string, subject: string) =>
+        execFileSync(
+          REAL_GIT,
+          ['hash-object', '-t', 'commit', '-w', '--stdin'],
+          {
+            cwd: root,
+            input: `tree ${tree}\n${parents.map((p) => 'parent ' + p).join('\n') + (parents.length ? '\n' : '')}author ${authorName} <a@b> 1700000000 +0000\ncommitter T <t@e> 1700000000 +0000\n\n${subject}\n`,
+            encoding: 'utf8',
+            env: { PATH: process.env['PATH'], HOME: root },
+          },
+        ).trim();
+      const tip = git('rev-parse', 'HEAD');
+      const huge = mk([tip], 'A'.repeat(2_200_000), 'huge-middle');
+      const top = mk([huge], 'T', 'newest-normal');
+      git('update-ref', 'refs/heads/main', top);
+      const p1 = await runManaged({
+        protocolVersion: 1,
+        operation: 'log',
+        limit: 10,
+        skip: 0,
+      });
+      expect(p1).toMatchObject({
+        operation: 'log',
+        data: { hasMore: true, entries: [{ subject: 'newest-normal' }] },
+      });
+      const p2 = await runManaged({
+        protocolVersion: 1,
+        operation: 'log',
+        limit: 10,
+        skip: 1,
+      });
+      expect(p2).toEqual({
+        protocolVersion: 1,
+        error: { code: 'workspace_git_unavailable' },
+      });
+    });
+
     it('passes a total deadline into the reader and fails budget overruns as unavailable', async () => {
       const seen: Array<number | undefined> = [];
       const reader = async (dir: string, q: Query, deadline?: number) => {
