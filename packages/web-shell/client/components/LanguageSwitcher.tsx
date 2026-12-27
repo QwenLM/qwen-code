@@ -23,6 +23,7 @@ export function LanguageSwitcher({
     <label
       className={`${className} relative focus-within:ring-2 focus-within:ring-ring`}
       title={label}
+      data-web-shell-language-switcher=""
     >
       <LanguagesIcon size={16} strokeWidth={1.5} aria-hidden />
       {showLabel && <span>{label}</span>}

@@ -206,6 +206,14 @@ describe('web-shell i18n catalog', () => {
       vi.unstubAllGlobals();
     }
   });
+  it('falls back to navigator.language without a languages list', () => {
+    try {
+      vi.stubGlobal('navigator', { language: 'zh-CN', languages: [] });
+      expect(browserLanguage()).toBe('zh-CN');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('counts operations in compact summaries without changing expanded labels', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');

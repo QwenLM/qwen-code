@@ -8,8 +8,8 @@ Settings is hard to find in an unfamiliar language. The connection screen preced
 
 ## Design
 
-- S1: Pair a native language selector with the sidebar theme control, including phone navigation. Use native names and the existing user UI language handler in App. Respect hidden settings and write restrictions.
-- S2: In i18n, main and App, try browser preferences in order before falling back to English. Detection is not a saved choice. Preserve URL, host, stored and daemon preferences.
+- S1: Pair a native language selector with the sidebar theme control, including phone navigation and a rail More menu available even with minimal footer items. Use native names and the existing user UI language handler in App. Respect hidden settings, write restrictions and a disabled or empty footer.
+- S2: In i18n, main, App and the public transcript, try browser preferences in order before falling back to English. Detection is not a saved choice. Preserve URL, host, stored and daemon preferences.
 - S3: Offer one command palette action per language using the same handler and visibility rules.
 - S4: Let StandaloneAuth change language before connection. Save an explicit browser preference without contacting the daemon or restarting authentication.
 

@@ -85,6 +85,11 @@ it('changes language during the boot probe and after rejection without restartin
   await act(async () => root.render(<Gate />));
   act(() => switchTo('zh-CN'));
   expect(container.textContent).toContain('正在连接…');
+  act(() => switchTo('ar'));
+  expect(
+    container.querySelector('[data-web-shell-root]')?.getAttribute('dir'),
+  ).toBe('rtl');
+  act(() => switchTo('zh-CN'));
   await act(async () => probe.resolve(new Response(null, { status: 401 })));
   expect(container.textContent).toContain('令牌无效或已过期');
   act(() => {

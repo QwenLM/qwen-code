@@ -1258,12 +1258,20 @@ export function WebShellSidebar({
           ),
     [footer, primaryNavCustomItems],
   );
+  const hasFooterRender = Boolean(
+    footer && typeof footer === 'object' && footer.render,
+  );
+  const showsLanguageControl =
+    footer !== false &&
+    (footerItems.size > 0 || footerCustomItems.length > 0 || hasFooterRender) &&
+    Boolean(commandPalette?.languageAction);
   const hasBaseMoreContent =
     footer !== false &&
     ([...footerItems].some(
       (item) => item !== 'collapse' && item !== 'settings',
     ) ||
-      footerCustomItems.length > 0);
+      footerCustomItems.length > 0 ||
+      showsLanguageControl);
   const showUpdate =
     footerItems.has('update') &&
     !isDesktopShell() &&
@@ -9021,18 +9029,19 @@ export function WebShellSidebar({
         },
       }
     : null;
-  const languageControl = themeControl && commandPalette?.languageAction && (
-    <LanguageSwitcher
-      language={language}
-      onChange={commandPalette.languageAction.change}
-      showLabel={railLayout && !phoneNav}
-      className={
-        phoneNav
-          ? 'grid size-11 shrink-0 place-items-center'
-          : styles.collapseButton
-      }
-    />
-  );
+  const languageControl = showsLanguageControl &&
+    commandPalette?.languageAction && (
+      <LanguageSwitcher
+        language={language}
+        onChange={commandPalette.languageAction.change}
+        showLabel={railLayout && !phoneNav}
+        className={
+          phoneNav
+            ? 'grid size-11 shrink-0 place-items-center'
+            : styles.collapseButton
+        }
+      />
+    );
   const settingsVersion =
     phoneNav && railSettingsVisible && footerItems.has('version')
       ? versionLabel

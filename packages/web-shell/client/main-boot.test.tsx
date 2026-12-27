@@ -84,6 +84,7 @@ describe('web shell boot', () => {
       'data-web-shell-unsupported-browser',
     );
     document.querySelector('meta[name="qwen-managed-app"]')?.remove();
+    window.localStorage.removeItem('qwen-code-web-shell-language');
     window.history.replaceState(null, '', '/');
     vi.unstubAllGlobals();
   });
@@ -282,6 +283,105 @@ describe('web shell boot', () => {
     expect(testState.containers[0]).toBe(root);
     expect(root.querySelector('[data-boot-fallback]')).toBeNull();
   }, 15_000);
+
+  it('re-renders the connection gate with a language picked before connecting', async () => {
+    window.localStorage.removeItem('qwen-code-web-shell-language');
+    window.history.replaceState(null, '', '/?language=zh-CN&lang=fr');
+    document.body.innerHTML = '<div id="root"></div>';
+    await import('./main');
+    await vi.waitFor(() =>
+      expect(testState.resolveToken).toBeTypeOf('function'),
+    );
+    testState.resolveToken!('token');
+    await vi.waitFor(() => expect(testState.rendered).toHaveLength(1));
+    const first = testState.rendered[0] as React.ReactElement<{
+      children: React.ReactElement<{
+        language: string;
+        onLanguageChange: (language: string) => void;
+      }>;
+    }>;
+    const gate = first.props.children;
+    expect(gate.props.language).toBe('zh-CN');
+    gate.props.onLanguageChange('ar');
+    expect(testState.containers).toHaveLength(1);
+    expect(testState.rendered).toHaveLength(2);
+    const second = testState.rendered[1] as React.ReactElement<{
+      children: React.ReactElement<{
+        language: string;
+        children: (
+          token: string,
+        ) => React.ReactElement<{ initialLanguage?: string }>;
+      }>;
+    }>;
+    expect(second.props.children.props.language).toBe('ar');
+    expect(
+      second.props.children.props.children('token').props.initialLanguage,
+    ).toBe('ar');
+    expect(new URL(window.location.href).searchParams.has('language')).toBe(
+      false,
+    );
+    expect(new URL(window.location.href).searchParams.has('lang')).toBe(false);
+    expect(window.localStorage.getItem('qwen-code-web-shell-language')).toBe(
+      'ar',
+    );
+  });
+
+  it('keeps the gate language for the managed app as well', async () => {
+    const marker = document.createElement('meta');
+    marker.name = 'qwen-managed-app';
+    marker.content = 'true';
+    document.head.appendChild(marker);
+    window.history.replaceState(null, '', '/?language=zh-CN');
+    testState.storedToken = 'browser-token';
+    document.body.innerHTML = '<div id="root"></div>';
+    await import('./main');
+    await vi.waitFor(() => expect(testState.rendered).toHaveLength(1));
+    const first = testState.rendered[0] as React.ReactElement<{
+      children: React.ReactElement<{
+        onLanguageChange: (language: string) => void;
+      }>;
+    }>;
+    first.props.children.props.onLanguageChange('ar');
+    const second = testState.rendered[1] as React.ReactElement<{
+      children: React.ReactElement<{
+        children: (token: string) => React.ReactElement<{
+          children: (
+            provider: ManagedAgentProvider,
+            enableDeploymentUpgrade: boolean,
+          ) => React.ReactElement<{ initialLanguage?: string }>;
+        }>;
+      }>;
+    }>;
+    const managed = second.props.children.props.children('browser-token');
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: window.location.origin,
+      productScope: 'local:installation-1',
+    });
+    expect(managed.props.children(provider, false).props.initialLanguage).toBe(
+      'ar',
+    );
+  });
+
+  it('keeps daemon language precedence when the gate only guesses a browser locale', async () => {
+    document.body.innerHTML = '<div id="root"></div>';
+    await import('./main');
+    await vi.waitFor(() =>
+      expect(testState.resolveToken).toBeTypeOf('function'),
+    );
+    testState.resolveToken!('token');
+    await vi.waitFor(() => expect(testState.rendered).toHaveLength(1));
+    const first = testState.rendered[0] as React.ReactElement<{
+      children: React.ReactElement<{
+        language: string;
+        children: (
+          token: string,
+        ) => React.ReactElement<{ initialLanguage?: string }>;
+      }>;
+    }>;
+    const gate = first.props.children;
+    expect(gate.props.language).toBe('en');
+    expect(gate.props.children('token').props.initialLanguage).toBeUndefined();
+  });
 
   it('mounts into #root on a normal boot', async () => {
     document.body.innerHTML = '<div id="root"></div>';

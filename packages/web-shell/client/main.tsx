@@ -255,19 +255,21 @@ export function StandaloneApp({
   managedAgentProvider: providedManagedAgentProvider,
   enableDeploymentUpgrade,
   canForkLocalToManaged,
+  initialLanguage,
 }: {
   enableDeploymentUpgrade?: boolean;
   canForkLocalToManaged?: boolean;
   daemonToken?: string;
   managedAgentProvider?: ManagedAgentProvider;
+  initialLanguage?: WebShellLanguage;
 }) {
   const macosOverlayTitlebar = hasMacOSOverlayTitlebar();
   const defaultFooterItems = useMemo(() => resolveDefaultFooterItems(), []);
   const browser = useBrowserAppearance();
   const { enabled: careMode } = useCareMode();
   const { theme, appearance, chooseMode: handleThemeChange } = browser;
-  const [language, setLanguage] = useState<WebShellLanguage | undefined>(() =>
-    getInitialLanguage(),
+  const [language, setLanguage] = useState<WebShellLanguage | undefined>(
+    () => initialLanguage ?? getInitialLanguage(),
   );
   const [documentLanguage, setDocumentLanguage] = useState<WebShellLanguage>(
     () => language ?? browserLanguage(),
@@ -488,10 +490,12 @@ export function LocalStandaloneApp({
   token,
   initialPromptLink,
   promptLinksEnabled,
+  initialLanguage,
 }: {
   token?: string;
   initialPromptLink?: ParsedPromptLink;
   promptLinksEnabled: boolean;
+  initialLanguage?: WebShellLanguage;
 }) {
   const [link, setLink] = useState(initialPromptLink);
   useEffect(
@@ -508,7 +512,7 @@ export function LocalStandaloneApp({
   );
   return (
     <PromptLinkContext.Provider value={pendingLink}>
-      <StandaloneApp daemonToken={token} />
+      <StandaloneApp daemonToken={token} initialLanguage={initialLanguage} />
     </PromptLinkContext.Provider>
   );
 }
@@ -546,7 +550,8 @@ async function main() {
     document.documentElement.hasAttribute('data-web-shell-unsupported-browser')
   )
     return;
-  const bootLanguage = getInitialLanguage() ?? browserLanguage();
+  let explicitLanguage = getInitialLanguage();
+  const bootLanguage = explicitLanguage ?? browserLanguage();
   const localeReady = loadLanguage(bootLanguage);
   const pairing = MANAGED_APP
     ? undefined
@@ -567,56 +572,58 @@ async function main() {
   // the recovered app renders below a full-viewport "failed to load" screen.
   container?.querySelector('[data-boot-fallback]')?.remove();
 
-  function Boot() {
-    const [language, setLanguage] = useState(bootLanguage);
-    return (
-      <StandaloneAuth
-        baseUrl={baseUrl}
-        initialToken={daemonToken}
-        pairingFailed={Boolean(pairing?.failed)}
-        language={language}
-        onLanguageChange={(next) => {
-          setLanguage(next);
-          storeLanguage(next);
-          const url = new URL(window.location.href);
-          url.searchParams.delete('language');
-          url.searchParams.delete('lang');
-          window.history.replaceState(window.history.state, '', url);
-        }}
-        initialAddress={REQUESTED_DAEMON_TARGET || baseUrl}
-        theme={resolveMode(readMode())}
-        appearance={readAppearance()}
-        invalidTarget={INVALID_DAEMON_TARGET}
-        unconfirmedTarget={UNCONFIRMED_DAEMON_TARGET}
-      >
-        {(token) =>
-          MANAGED_APP ? (
-            <ManagedStandaloneApp daemonToken={token} language={language}>
-              {(managedAgentProvider, enableDeploymentUpgrade) => (
-                <StandaloneApp
-                  enableDeploymentUpgrade={enableDeploymentUpgrade}
-                  canForkLocalToManaged
-                  daemonToken={token}
-                  managedAgentProvider={managedAgentProvider}
-                />
-              )}
-            </ManagedStandaloneApp>
-          ) : (
-            <LocalStandaloneApp
-              token={token}
-              initialPromptLink={promptLinkBoot.initialPromptLink}
-              promptLinksEnabled={promptLinkBoot.promptLinksEnabled}
-            />
-          )
-        }
-      </StandaloneAuth>
+  const root = ReactDOM.createRoot(container!);
+  function renderGate(language: WebShellLanguage) {
+    root.render(
+      <React.StrictMode>
+        <StandaloneAuth
+          baseUrl={baseUrl}
+          initialToken={daemonToken}
+          pairingFailed={Boolean(pairing?.failed)}
+          language={language}
+          onLanguageChange={(next) => {
+            explicitLanguage = next;
+            void loadLanguage(next);
+            storeLanguage(next);
+            const url = new URL(window.location.href);
+            url.searchParams.delete('language');
+            url.searchParams.delete('lang');
+            window.history.replaceState(window.history.state, '', url);
+            renderGate(next);
+          }}
+          initialAddress={REQUESTED_DAEMON_TARGET || baseUrl}
+          theme={resolveMode(readMode())}
+          appearance={readAppearance()}
+          invalidTarget={INVALID_DAEMON_TARGET}
+          unconfirmedTarget={UNCONFIRMED_DAEMON_TARGET}
+        >
+          {(token) =>
+            MANAGED_APP ? (
+              <ManagedStandaloneApp daemonToken={token} language={language}>
+                {(managedAgentProvider, enableDeploymentUpgrade) => (
+                  <StandaloneApp
+                    enableDeploymentUpgrade={enableDeploymentUpgrade}
+                    canForkLocalToManaged
+                    daemonToken={token}
+                    managedAgentProvider={managedAgentProvider}
+                    initialLanguage={explicitLanguage}
+                  />
+                )}
+              </ManagedStandaloneApp>
+            ) : (
+              <LocalStandaloneApp
+                token={token}
+                initialPromptLink={promptLinkBoot.initialPromptLink}
+                promptLinksEnabled={promptLinkBoot.promptLinksEnabled}
+                initialLanguage={explicitLanguage}
+              />
+            )
+          }
+        </StandaloneAuth>
+      </React.StrictMode>,
     );
   }
-  ReactDOM.createRoot(container!).render(
-    <React.StrictMode>
-      <Boot />
-    </React.StrictMode>,
-  );
+  renderGate(bootLanguage);
 }
 
 void main();
