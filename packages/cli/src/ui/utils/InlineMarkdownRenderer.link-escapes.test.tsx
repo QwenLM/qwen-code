@@ -295,6 +295,22 @@ describe('inline markdown link label escape handling', () => {
     expect(f2).not.toContain('[Fix [CLI] regression]');
   });
 
+  it.each([
+    '`test `` .\\_build.ps1`',
+    '``test ` .\\_build.ps1``',
+    '```test `` .\\_build.ps1```',
+  ])('keeps mixed backticks literal in a link label containing %s', (code) => {
+    const text = `[Run ${code} with \\_word\\_](./build.md)`;
+    const expected = `Run ${code} with _word_ (./build.md)`;
+    const inline = renderWithProviders(<RenderInline text={text} />);
+    const table = renderWithProviders(
+      <TableRenderer headers={['Link']} rows={[[text]]} contentWidth={100} />,
+    );
+    for (const { lastFrame } of [inline, table]) {
+      expect(stripAnsi(lastFrame() ?? '')).toContain(expected);
+    }
+  });
+
   it('keeps long prose links intact in both tokenization and capture', () => {
     const label = 'long caption '.repeat(20) + 'end';
     const text = `[${label}](./notes.md)`;

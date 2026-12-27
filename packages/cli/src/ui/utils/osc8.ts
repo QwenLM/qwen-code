@@ -179,16 +179,25 @@ export function trimTrailingUrlPunctuation(
 
 // ── Markdown link regex shared between the React and ANSI renderers ──────
 
-const MD_LINK_LABEL_PART = /(?:\\.|[^[\]\\`]|`[^`]*`)/.source;
+// Keep runs of one, two and three or more backticks distinct without
+// adding capture groups before the link destination.
+const MD_LINK_LABEL_PARTS = [
+  /\\.|[^[\]\\`]/,
+  /`(?!`)(?:[^`]|`{2,}(?!`))*`(?!`)/,
+  /``(?!`)(?:[^`]|`(?!`)|`{3,}(?!`))*``(?!`)/,
+  /`{3,}(?!`)(?:[^`]|`(?!``))*`{3,}(?!`)/,
+]
+  .map((part) => part.source)
+  .join('|');
 
 // Keep the alternatives disjoint. A bracket pair followed by "(" starts
 // an inner link, which takes precedence over the surrounding label.
 function withLabelBrackets(inner: string): string {
-  return String.raw`(?:${MD_LINK_LABEL_PART}|\[${inner}*\](?!\())`;
+  return String.raw`(?:${MD_LINK_LABEL_PARTS}|\[(?:${inner})*\](?!\())`;
 }
 
 const MD_LINK_LABEL_BODY = withLabelBrackets(
-  withLabelBrackets(MD_LINK_LABEL_PART),
+  withLabelBrackets(MD_LINK_LABEL_PARTS),
 );
 const MD_LINK_URL_BODY = String.raw`(?:[^()]|\([^()]*\))*`;
 
