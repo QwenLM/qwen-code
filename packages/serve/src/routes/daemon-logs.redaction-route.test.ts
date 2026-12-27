@@ -698,6 +698,7 @@ describe('daemon log route redaction matrix', () => {
       'client_secret=[REDACTED] routeSpacedMarkerProseSecret value',
       String.raw`{"password"\u003a"routeEscapedColonPasswordSecret"}`,
       'Cookie: theme=dark;;qwsso=routeEmptyAttrCookieSecret status=200',
+      String.raw`headers="authorization: Bearer\t routeEscapedTabSpaceSecret" status=401`,
     ];
     await fs.writeFile(
       logPath,
@@ -720,6 +721,7 @@ describe('daemon log route redaction matrix', () => {
       'routeSpacedMarkerProseSecret',
       'routeEscapedColonPasswordSecret',
       'routeEmptyAttrCookieSecret',
+      'routeEscapedTabSpaceSecret',
     ]) {
       expect(combined).not.toContain(secret);
       const probe = await fetch(

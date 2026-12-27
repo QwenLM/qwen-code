@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import type { DaemonLogsResponse } from '@qwen-code/sdk/daemon';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_DAEMON_LOG_TAIL_LINES,
   MAX_DAEMON_LOG_READ_BYTES,
   MAX_DAEMON_LOG_SEARCH_LENGTH,
   MAX_DAEMON_LOG_TAIL_LINES,
@@ -27,6 +28,12 @@ describe('registerDaemonLogsRoutes', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await harness.cleanup();
+  });
+
+  it('keeps the documented daemon log query limits pinned', () => {
+    expect(DEFAULT_DAEMON_LOG_TAIL_LINES).toBe(200);
+    expect(MAX_DAEMON_LOG_TAIL_LINES).toBe(500);
+    expect(MAX_DAEMON_LOG_SEARCH_LENGTH).toBe(200);
   });
 
   it('rejects non-primary listeners and missing/wrong runtime credentials with 403 logs_connection_unsupported', async () => {

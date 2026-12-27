@@ -1577,6 +1577,16 @@ describe('daemon log redaction escape boundaries', () => {
         'Cookie: theme=dark;;qwsso=emptyAttrCookieSecret status=200',
       ),
     ).toBe('Cookie: [REDACTED] status=200');
+    expect(
+      redactDaemonLogText(
+        String.raw`headers="authorization: Bearer\t escapedTabSpaceSecret" status=401`,
+      ),
+    ).toBe('headers="authorization: [REDACTED]" status=401');
+    expect(
+      redactDaemonLogText(
+        String.raw`headers="authorization: Bearer\\t doubleBackslashTabSpaceSecret" status=401`,
+      ),
+    ).toBe('headers="authorization: [REDACTED]" status=401');
   });
 
   it('keeps PEM body redacted after a header-shaped line inside an unterminated block', () => {

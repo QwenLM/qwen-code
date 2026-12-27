@@ -153,8 +153,9 @@ const DIGEST_AUTH_RE = new RegExp(
   `${AUTH_HEADER_PREFIX_SRC}Digest\\s+[^\\r\\n]*`,
   'gi',
 );
+const AUTH_SCHEME_SEP_SRC = '(?:[ \\t]|\\\\+[tnrf])+';
 const AUTH_HEADER_UNQUOTED_RE = new RegExp(
-  `${AUTH_HEADER_PREFIX_SRC}(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]|(?:Bearer|Basic|Token|Digest)\\s+(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)\\s+)?(?=\\S)`,
+  `${AUTH_HEADER_PREFIX_SRC}(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]|(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC}(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?(?=\\S)`,
   'gi',
 );
 // Unknown RFC 7235 auth schemes (`Negotiate`, `AWS4-HMAC-SHA256`, `OAuth`,
