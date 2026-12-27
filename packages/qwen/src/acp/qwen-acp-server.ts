@@ -878,7 +878,7 @@ export class QwenAcpServer extends AcpServer {
     );
     const modes = buildSessionModesData(config);
     const { models, activeModel } = await buildSessionModelsWithActive(config);
-    const configOptions = await buildSessionConfigOptions(
+    const configOptions = buildSessionConfigOptions(
       config,
       models,
       modes,
@@ -915,7 +915,7 @@ export class QwenAcpServer extends AcpServer {
         const { models, activeModel } =
           await buildSessionModelsWithActive(config);
         return {
-          configOptions: await buildSessionConfigOptions(
+          configOptions: buildSessionConfigOptions(
             config,
             models,
             modes,

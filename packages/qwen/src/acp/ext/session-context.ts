@@ -97,6 +97,7 @@ function buildReasoningOptionForModel(
       ? defaultEffort
       : undefined) ??
     (efforts.includes('medium') ? 'medium' : undefined) ??
+    efforts.find((effort) => effort !== 'none') ??
     efforts[0];
   return {
     type: 'select',
@@ -289,12 +290,12 @@ export function createQwenAcpModelAdapter(): AcpModelAdapter {
   };
 }
 
-export async function buildSessionConfigOptions(
+export function buildSessionConfigOptions(
   config: SessionContextConfig,
   models: SessionModelsData,
   modes: SessionModeState,
-  activeModel?: Model | null,
-): Promise<SessionConfigOption[]> {
+  activeModel: Model | null,
+): SessionConfigOption[] {
   const options: SessionConfigOption[] = [
     {
       type: 'select',
@@ -333,25 +334,15 @@ export async function buildSessionConfigOptions(
           (entry as { id?: unknown }).id === 'reasoning_effort',
       ) ?? null)
     : null;
-  let reasoningOption = embeddedReasoning;
-  if (!reasoningOption) {
-    if (activeModel !== undefined) {
-      if (activeModel) {
-        const configuredEffort = config
-          .getModelProviderManager?.()
-          ?.getModelConfig?.(activeModel)?.reasoning?.effort;
-        reasoningOption = buildReasoningOptionForModel(
+  const reasoningOption =
+    embeddedReasoning ??
+    (activeModel
+      ? buildReasoningOptionForModel(
           activeModel,
-          configuredEffort,
-        );
-      }
-    } else if (!activeEntry || activeEntry._meta?.['isRuntime'] === true) {
-      reasoningOption = await buildSessionReasoningEffortOption(
-        config,
-        models.currentModelId,
-      );
-    }
-  }
+          config.getModelProviderManager?.()?.getModelConfig?.(activeModel)
+            ?.reasoning?.effort,
+        )
+      : null);
   if (reasoningOption) {
     options.push(reasoningOption);
   }
@@ -397,7 +388,7 @@ export async function handleSessionContext(
   const config = host.getConfig(sessionId);
   const modes = buildSessionModesData(config);
   const { models, activeModel } = await buildSessionModelsWithActive(config);
-  const configOptions = await buildSessionConfigOptions(
+  const configOptions = buildSessionConfigOptions(
     config,
     models,
     modes,

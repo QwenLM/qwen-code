@@ -295,25 +295,24 @@ describe('buildSessionModelsData', () => {
         contextWindows: [],
       } as Model['capabilities'],
     });
-    expect(
-      await buildSessionReasoningEffortOption(
-        makeConfig({
-          getModelProviderManager: () =>
-            ({
-              getModel: async () => noDefaultWithMedium,
-              getModelConfig: () => undefined,
-            }) as unknown as ReturnType<
-              NonNullable<SessionContextConfig['getModelProviderManager']>
-            >,
-        }),
-      ),
-    ).toMatchObject({
+    const noDefaultOption = await buildSessionReasoningEffortOption(
+      makeConfig({
+        getModelProviderManager: () =>
+          ({
+            getModel: async () => noDefaultWithMedium,
+            getModelConfig: () => undefined,
+          }) as unknown as ReturnType<
+            NonNullable<SessionContextConfig['getModelProviderManager']>
+          >,
+      }),
+    );
+    expect(noDefaultOption).toMatchObject({
       id: 'reasoning_effort',
       currentValue: 'medium',
-      _meta: { 'qwenCode/reasoning': {} },
     });
+    expect(noDefaultOption?._meta).toEqual({ 'qwenCode/reasoning': {} });
 
-    // When 'medium' is not in supportedEfforts, falls back to efforts[0] without inventing 'medium'.
+    // When 'medium' is not in supportedEfforts, falls back to the first non-'none' tier.
     const noMedium = makeModel({
       defaultModelConfig: undefined,
       capabilities: {
@@ -339,7 +338,7 @@ describe('buildSessionModelsData', () => {
       ),
     ).toMatchObject({
       id: 'reasoning_effort',
-      currentValue: 'none',
+      currentValue: 'low',
     });
 
     // Out-of-range configured effort falls back to defaultEffort, and omitting 'none' sets thinkingMandatory.
@@ -454,31 +453,56 @@ describe('buildSessionModelsData', () => {
   });
 
   it('avoids re-fetching model catalog when building configOptions for listed or unlisted models', async () => {
-    const listModels = vi.fn(async () => [makeModel()]);
-    const getModel = vi.fn(async () => undefined);
-    const config = makeConfig({
-      getModel: () => 'custom/unlisted-model',
+    const listedListModels = vi.fn(async () => [makeModel()]);
+    const listedGetModel = vi.fn(async () => makeModel());
+    const listedConfig = makeConfig({
       getModelProviderManager: () =>
         ({
-          listModels,
-          getModel,
+          listModels: listedListModels,
+          getModel: listedGetModel,
           getModelConfig: () => ({ reasoning: { effort: 'high' } }),
         }) as unknown as ReturnType<
           NonNullable<SessionContextConfig['getModelProviderManager']>
         >,
     });
 
-    const result = await handleSessionContext(
+    const listedResult = await handleSessionContext(
       { sessionId: ID },
       {
         isLive: () => true,
-        getConfig: () => config,
+        getConfig: () => listedConfig,
         getWorkspaceCwd: () => '/work/repo',
       },
     );
-    expect(result['canAcceptBackgroundNotifications']).toBe(false);
-    expect(listModels).toHaveBeenCalledTimes(1);
-    expect(getModel).toHaveBeenCalledTimes(1);
+    expect(listedResult['canAcceptBackgroundNotifications']).toBe(false);
+    expect(listedListModels).toHaveBeenCalledTimes(1);
+    expect(listedGetModel).not.toHaveBeenCalled();
+
+    const unlistedListModels = vi.fn(async () => [makeModel()]);
+    const unlistedGetModel = vi.fn(async () => undefined);
+    const unlistedConfig = makeConfig({
+      getModel: () => 'custom/unlisted-model',
+      getModelProviderManager: () =>
+        ({
+          listModels: unlistedListModels,
+          getModel: unlistedGetModel,
+          getModelConfig: () => ({ reasoning: { effort: 'high' } }),
+        }) as unknown as ReturnType<
+          NonNullable<SessionContextConfig['getModelProviderManager']>
+        >,
+    });
+
+    const unlistedResult = await handleSessionContext(
+      { sessionId: ID },
+      {
+        isLive: () => true,
+        getConfig: () => unlistedConfig,
+        getWorkspaceCwd: () => '/work/repo',
+      },
+    );
+    expect(unlistedResult['canAcceptBackgroundNotifications']).toBe(false);
+    expect(unlistedListModels).toHaveBeenCalledTimes(1);
+    expect(unlistedGetModel).toHaveBeenCalledTimes(1);
   });
 });
 

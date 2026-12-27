@@ -462,6 +462,47 @@ describe('QwenAcpServer session context, modes, and model adapter', () => {
     );
   });
 
+  it('falls back to response.models.currentModelId to seed reportedModels when config.getModel() is empty', async () => {
+    const { server, live, manager, extNotification } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
+    const config = createFakeConfig({ model: '' });
+    live.add(ID);
+    manager['get'] = (id: string) =>
+      id === ID ? { requireConfig: () => config } : undefined;
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockResolvedValue({
+      models: {
+        currentModelId: MODEL_KEY,
+        availableModels: [{ modelId: MODEL_KEY, name: 'DeepSeek V4.1 Flash' }],
+      },
+    });
+
+    await server.loadSession({
+      sessionId: ID,
+      cwd: '/work/repo',
+      mcpServers: [],
+    } as LoadSessionRequest);
+
+    const onThreadEvent = (
+      server as unknown as {
+        onThreadEvent(id: string, event: Record<string, unknown>): void;
+      }
+    ).onThreadEvent.bind(server);
+
+    onThreadEvent(ID, {
+      kind: 'notice',
+      notice: { kind: 'availableModelsChanged', currentModel: 'qwen3.6-plus' },
+    });
+    expect(extNotification).toHaveBeenCalledWith(
+      CHILD_NOTIFICATIONS.modelUpdate,
+      {
+        v: 1,
+        sessionId: ID,
+        currentModelId: 'qwen3.6-plus',
+      },
+    );
+  });
+
   it('wires updateMeta.setConfigReader so proxied connection normalizes super.setSessionMode updates to plan mode', async () => {
     const rawUpdates: SessionNotification[] = [];
     const rawConnection = {
