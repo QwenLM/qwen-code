@@ -15938,13 +15938,10 @@ class QwenAgent implements Agent {
         // stays in sync. Writing directly to disk via SessionService here
         // would leave the live recording's cache stale; the next title
         // re-anchor (every 32KB of writes) or finalize() would re-emit the
-        // old title and silently revert the rename. The disk-only path
-        // remains for the dead-session case (e.g., another client renaming
-        // a session that isn't active in this process).
-        const liveRecording = this.sessions
-          .get(sessionId)
-          ?.getConfig()
-          .getChatRecordingService();
+        // old title and silently revert the rename. Sessions without a
+        // recorder and offline sessions both use SessionService.
+        const liveConfig = this.sessions.get(sessionId)?.getConfig();
+        const liveRecording = liveConfig?.getChatRecordingService();
         if (liveRecording) {
           const ok = await liveRecording.recordCustomTitle(title, 'manual');
           return { success: ok };
@@ -15961,6 +15958,15 @@ class QwenAgent implements Agent {
             return sessionService.renameSession(sessionId, title);
           },
         );
+        // The owner can close or switch conversations during the disk write.
+        if (
+          success &&
+          liveConfig &&
+          this.sessions.get(sessionId)?.getConfig() === liveConfig &&
+          liveConfig.getSessionId() === sessionId
+        ) {
+          liveConfig.updateSessionRegistryName(title, 'manual');
+        }
         return { success };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionMessagesDelete: {

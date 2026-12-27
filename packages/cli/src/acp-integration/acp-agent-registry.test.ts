@@ -28,6 +28,7 @@ import { ChatRecordingService } from '@qwen-code/qwen-code-core/services/chatRec
 import { manualSessionDisplayName } from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
 import {
   ApprovalMode,
+  SessionService,
   uiTelemetryService,
   type Config,
 } from '@qwen-code/qwen-code-core';
@@ -154,6 +155,52 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         rmSync(root, { force: true, recursive: true });
       }
     });
+
+    it.each(['saved', 'failed', 'rotated', 'closed'])(
+      'publishes a persisted rename without a recorder only to its live owner (%s)',
+      async (outcome) => {
+        const sessionId = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+        const config = await setupSessionMocks(sessionId);
+        vi.mocked(loadSettings).mockReturnValue(messagingOn());
+        const { agent, agentPromise } =
+          await bootInitializedAcpAgent(messagingOn());
+        try {
+          await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+          const publish = vi.fn();
+          Object.assign(config, { updateSessionRegistryName: publish });
+          config.getChatRecordingService.mockReturnValue(undefined);
+          const renameSession = vi.fn(async () => {
+            expect(publish).not.toHaveBeenCalled();
+            if (outcome === 'rotated')
+              config.getSessionId.mockReturnValue('next');
+            if (outcome === 'closed') {
+              await agent.extMethod('qwen/control/session/close', {
+                sessionId,
+                requireFlush: false,
+              });
+            }
+            return outcome !== 'failed';
+          });
+          vi.mocked(SessionService).mockImplementationOnce(
+            () => ({ renameSession }) as unknown as SessionService,
+          );
+          await expect(
+            agent.extMethod('renameSession', {
+              cwd: '/tmp',
+              sessionId,
+              title: 'renamed',
+            }),
+          ).resolves.toEqual({ success: outcome !== 'failed' });
+          expect(renameSession).toHaveBeenCalledWith(sessionId, 'renamed');
+          expect(publish.mock.calls).toEqual(
+            outcome === 'saved' ? [['renamed', 'manual']] : [],
+          );
+        } finally {
+          mockConnectionState.resolve();
+          await agentPromise;
+        }
+      },
+    );
 
     it('gives each hosted session a record of its own, and the shared inbox address', async () => {
       const innerConfig = await setupSessionMocks('hosted-a');

@@ -88,7 +88,6 @@ export class SessionRegistryName {
       (name) => {
         timeout.abort();
         if (revision !== this.revision || !name) return;
-        if (this.source === 'manual' && this.name === name) return;
         this.rename(name);
       },
       () => timeout.abort(),

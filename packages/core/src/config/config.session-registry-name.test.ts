@@ -380,23 +380,49 @@ describe('session registry name lifecycle', () => {
     },
   );
 
-  it('clears a manual handle once, then keeps the directory handle stable across /clear', async () => {
+  it.each([
+    ['manual', 'clear'],
+    ['auto', 'clear'],
+    ['manual', 'resume'],
+    ['auto', 'resume'],
+  ] as const)(
+    'resets the %s handle only on the first switch (/%s)',
+    async (source, action) => {
+      const config = await registeredConfig();
+      vi.spyOn(titles, 'manualSessionDisplayName').mockResolvedValue(undefined);
+      const patch = spyPatch().mockResolvedValue(true);
+      config.updateSessionRegistryName('alpha', source);
+      const target =
+        action === 'resume'
+          ? '550e8400-e29b-41d4-a716-446655440011'
+          : undefined;
+      const first = config.startNewSession(target);
+      const next = target ?? first;
+      const last = config.startNewSession();
+      await config.whenSessionRegistered();
+      const cwd = config.getTargetDir();
+      expect(patch.mock.calls.map(([p]) => p)).toEqual([
+        { name: 'alpha' },
+        {
+          cwd,
+          sessionId: next,
+          name: sessionRegistry.deriveSessionName(cwd, next),
+        },
+        { cwd, sessionId: last },
+      ]);
+    },
+  );
+
+  it('keeps the directory handle on /clear after /cd has dropped an auto title', async () => {
     const config = await registeredConfig();
     const patch = spyPatch().mockResolvedValue(true);
-    config.updateSessionRegistryName('alpha');
-    const next = config.startNewSession();
-    const last = config.startNewSession();
-    await config.whenSessionRegistered();
+    vi.spyOn(titles, 'manualSessionDisplayName').mockResolvedValue(undefined);
+    config.updateSessionRegistryName('live', 'auto');
     const cwd = config.getTargetDir();
-    expect(patch.mock.calls.map(([p]) => p)).toEqual([
-      { name: 'alpha' },
-      {
-        cwd,
-        sessionId: next,
-        name: sessionRegistry.deriveSessionName(cwd, next),
-      },
-      { cwd, sessionId: last },
-    ]);
+    await config['refreshCurrentRuntimeStatus'](cwd);
+    const sessionId = config.startNewSession();
+    await config.whenSessionRegistered();
+    expect(patch.mock.calls.at(-1)?.[0]).toEqual({ cwd, sessionId });
   });
 
   it('keeps the manual title seeded by /resume while the sidecar read stalls', async () => {
