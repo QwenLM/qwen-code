@@ -8,25 +8,10 @@ import { ALL_BUILTIN_TOOL_NAMES } from '@qwen-code/core';
 import { isRecord } from './legacy-settings-keys.js';
 import {
   LEGACY_TOOL_ENTRIES,
+  LEGACY_TOOL_HOOK_EVENTS,
+  LEGACY_TOOL_RULE_LISTS,
   describeLegacyToolName,
 } from './legacy-tool-names.js';
-
-// Settings that name tools by rule (`Name` or `Name(specifier)`).
-const RULE_LISTS = [
-  ['permissions', 'allow'],
-  ['permissions', 'ask'],
-  ['permissions', 'deny'],
-  ['tools', 'core'],
-  ['tools', 'exclude'],
-] as const;
-
-// Hook events whose matcher is tested against a tool name.
-const TOOL_HOOK_EVENTS = [
-  'PreToolUse',
-  'PostToolUse',
-  'PostToolUseFailure',
-  'PermissionRequest',
-] as const;
 
 // The kernel tests a matcher as an unanchored regular expression against tool
 // names, or by exact name when it is not one. A 0.28 name is reported when the
@@ -69,7 +54,7 @@ export function findLegacyToolNamesInSettings(settings: unknown): string[] {
   const problems: string[] = [];
   if (!isRecord(settings)) return problems;
 
-  for (const [section, key] of RULE_LISTS) {
+  for (const [section, key] of LEGACY_TOOL_RULE_LISTS) {
     const parent = settings[section];
     const rules = isRecord(parent) ? parent[key] : undefined;
     if (!Array.isArray(rules)) continue;
@@ -82,7 +67,7 @@ export function findLegacyToolNamesInSettings(settings: unknown): string[] {
 
   const hooks = settings['hooks'];
   if (!isRecord(hooks)) return problems;
-  for (const event of TOOL_HOOK_EVENTS) {
+  for (const event of LEGACY_TOOL_HOOK_EVENTS) {
     const entries = hooks[event];
     if (!Array.isArray(entries)) continue;
     entries.forEach((entry, index) => {
@@ -93,4 +78,19 @@ export function findLegacyToolNamesInSettings(settings: unknown): string[] {
     });
   }
   return problems;
+}
+
+export function labelLegacyToolNames(
+  label: string,
+  settings: unknown,
+): string[] {
+  return findLegacyToolNamesInSettings(settings).map(
+    (problem) => `  ${label}: ${problem}`,
+  );
+}
+
+export function legacyToolNamesMessage(problems: string[]): string | undefined {
+  return problems.length > 0
+    ? ['Settings name 0.28 tools:', ...problems].join('\n')
+    : undefined;
 }

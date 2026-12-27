@@ -170,6 +170,23 @@ const LEGACY_TOOL_NAMES: ReadonlyMap<string, string | undefined> = new Map([
   ['RecallMediaMemory', undefined],
 ]);
 
+/** Settings paths that name tools by rule (`Name` or `Name(specifier)`). */
+export const LEGACY_TOOL_RULE_LISTS = [
+  ['permissions', 'allow'],
+  ['permissions', 'ask'],
+  ['permissions', 'deny'],
+  ['tools', 'core'],
+  ['tools', 'exclude'],
+] as const;
+
+/** Hook events whose matcher is tested against a tool name. */
+export const LEGACY_TOOL_HOOK_EVENTS = [
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PermissionRequest',
+] as const;
+
 /** Each 0.28 name with its new name, if any. */
 export const LEGACY_TOOL_ENTRIES: ReadonlyArray<
   readonly [string, string | undefined]
