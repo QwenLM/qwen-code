@@ -7,6 +7,7 @@
 import {
   buildQwenSubscriptionProviderEntry,
   QWEN_SUBSCRIPTION_PROVIDER_ID,
+  QwenSubscriptionOAuthError,
   QwenSubscriptionSession,
   type Config,
 } from '@qwen-code/core';
@@ -69,39 +70,78 @@ async function applyRefreshedSubscriptionModels(
     return;
   }
   const merged = (config.getLoadedSettings?.()?.merged ??
-    config.getSettings?.()) as { providers?: unknown } | undefined;
+    config.getSettings?.()) as
+    | { providers?: unknown; model?: { name?: unknown } }
+    | undefined;
   const existingProviders = isRecord(merged?.providers) ? merged.providers : {};
   const entry = buildQwenSubscriptionProviderEntry(models);
   await config.replaceCustomProviderSettings({
     ...existingProviders,
     [entry.providerId]: entry.value,
   });
+
+  // If settings.model.name points to a model only present in the refreshed
+  // subscription catalog, adopt it now that the provider entry is live.
+  const savedModel = merged?.model?.name;
+  if (
+    typeof savedModel === 'string' &&
+    savedModel.startsWith(`${QWEN_SUBSCRIPTION_PROVIDER_ID}/`) &&
+    savedModel !== config.getModel?.() &&
+    typeof config.setModel === 'function'
+  ) {
+    const resolved = await config
+      .getModelProviderManager?.()
+      ?.getModel?.(savedModel)
+      .catch(() => undefined);
+    if (resolved?.key) {
+      await config.setModel(resolved.key, true);
+    }
+  }
 }
 
 export async function handleWorkspaceModelProvidersReload(
   params: Record<string, unknown>,
   host: WorkspaceModelProvidersReloadHost,
 ): Promise<WorkspaceModelProvidersReloadResult> {
-  const subscriptionSignedOut = params['subscriptionSignedOut'] === true;
+  let subscriptionSignedOut = params['subscriptionSignedOut'] === true;
   const refreshModels = params['refreshModels'] === true;
   let configsRefreshed = 0;
   let configsFailed = 0;
   let modelCatalogWarning: string | undefined;
-  let refreshedSubscriptionModels: readonly string[] | undefined;
+  let effectiveSubscriptionModels: readonly string[] | undefined;
 
-  if (!subscriptionSignedOut && refreshModels) {
+  if (!subscriptionSignedOut) {
     const subscriptionSession = new QwenSubscriptionSession();
     if (subscriptionSession.isSignedIn()) {
-      try {
-        const catalog = await subscriptionSession.getModels();
-        if (Array.isArray(catalog.models) && catalog.models.length > 0) {
-          refreshedSubscriptionModels = catalog.models;
+      if (refreshModels) {
+        try {
+          const catalog = await subscriptionSession.getModels();
+          if (Array.isArray(catalog.models) && catalog.models.length > 0) {
+            effectiveSubscriptionModels = catalog.models;
+          }
+          if (catalog.cached) {
+            modelCatalogWarning = SUBSCRIPTION_MODELS_CACHED;
+          }
+        } catch (error) {
+          if (
+            error instanceof QwenSubscriptionOAuthError &&
+            (error.status === undefined || error.status < 500)
+          ) {
+            modelCatalogWarning = error.description || error.message;
+            if (!subscriptionSession.isSignedIn()) {
+              subscriptionSignedOut = true;
+            }
+          } else {
+            modelCatalogWarning = SUBSCRIPTION_MODELS_UNAVAILABLE;
+          }
         }
-        if (catalog.cached) {
-          modelCatalogWarning = SUBSCRIPTION_MODELS_CACHED;
+      } else {
+        // Re-apply the last fetched account catalog stored in credentials so
+        // subsequent non-refresh reloads do not revert to stale settings.json.
+        const cached = subscriptionSession.getCachedModels();
+        if (cached.length > 0) {
+          effectiveSubscriptionModels = cached;
         }
-      } catch {
-        modelCatalogWarning = SUBSCRIPTION_MODELS_UNAVAILABLE;
       }
     }
   }
@@ -143,10 +183,10 @@ export async function handleWorkspaceModelProvidersReload(
     const previousModel = config.getModel?.();
     try {
       await config.reloadModelConfigFromDisk();
-      if (refreshedSubscriptionModels) {
+      if (effectiveSubscriptionModels) {
         await applyRefreshedSubscriptionModels(
           config,
-          refreshedSubscriptionModels,
+          effectiveSubscriptionModels,
         );
       }
       if (refreshModels) {

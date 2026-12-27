@@ -14,7 +14,7 @@ import {
   SERVE_CONTROL_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { AcpServer } from '@qwen-code/cli/acp';
-import { ConfigSource } from '@qwen-code/core';
+import { ConfigSource, CoreEvent, coreEvents } from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hashProjectHooksBlock,
@@ -26,6 +26,40 @@ import {
 } from './qwen-acp-server.test-helpers.js';
 
 const ID = '11111111-1111-4111-8111-11111111111a';
+
+function attachMockSessionState(
+  server: unknown,
+  sessionId: string,
+  state: {
+    active: boolean;
+    disposed?: boolean;
+    sendAvailableCommands: () => Promise<void>;
+  },
+): void {
+  const sessions = (
+    server as {
+      sessions?: Map<
+        string,
+        {
+          active: boolean;
+          disposed?: boolean;
+          host: {
+            sendAvailableCommands: () => Promise<void>;
+            dispose: () => Promise<void>;
+          };
+        }
+      >;
+    }
+  ).sessions;
+  sessions?.set(sessionId, {
+    active: state.active,
+    disposed: state.disposed ?? false,
+    host: {
+      sendAvailableCommands: state.sendAvailableCommands,
+      dispose: vi.fn(async () => {}),
+    },
+  });
+}
 
 afterEach(async () => {
   await disposeCreatedQwenAcpServers();
@@ -44,16 +78,19 @@ describe('QwenAcpServer workspace refresh control methods', () => {
           parentCapability: 'secret',
         });
       live.add(ID);
+      const sendAvailableCommands = vi.fn(async () => {});
+      attachMockSessionState(server, ID, {
+        active: false,
+        sendAvailableCommands,
+      });
       const reloadSkills = vi.fn(async () => ({ skills: [] }));
       const reloadPlugins = vi.fn(async () => ({
         plugins: [],
         commands: [
-          {
-            name: 'plugin-cmd',
-            description: 'From extension',
-            argumentHint: '<target>',
-          },
+          { name: 'help', description: 'CLI only' },
+          { name: 'plugin-cmd', description: 'From extension' },
         ],
+        error_count: 0,
       }));
       const reloadHooks = vi.fn(async () => {});
       const setAllHooksDisabled = vi.fn();
@@ -116,19 +153,10 @@ describe('QwenAcpServer workspace refresh control methods', () => {
         }),
       ).resolves.toEqual({ ok: true });
       expect(reloadPlugins).toHaveBeenCalledOnce();
-      expect(sessionUpdate).toHaveBeenCalledWith({
-        sessionId: ID,
-        update: {
-          sessionUpdate: 'available_commands_update',
-          availableCommands: [
-            {
-              name: 'plugin-cmd',
-              description: 'From extension',
-              input: { hint: '<target>' },
-            },
-          ],
-        },
-      });
+      // Uses AcpSessionHost.sendAvailableCommands() (ACP-filtered) instead of
+      // forwarding the unfiltered SDK snapshot directly to sessionUpdate.
+      expect(sendAvailableCommands).toHaveBeenCalledOnce();
+      expect(sessionUpdate).not.toHaveBeenCalled();
 
       await expect(
         server.extMethod(SERVE_CONTROL_EXT_METHODS.projectHooksApprove, {
@@ -184,7 +212,7 @@ describe('QwenAcpServer workspace refresh control methods', () => {
     }
   });
 
-  it('enforces persisted hook approvals on sessionOpened and emits available_commands_update on commandsChanged', async () => {
+  it('enforces persisted hook approvals on sessionOpened and HookDiagnosticsChanged, and routes pre-prompt commandsChanged through sendAvailableCommands', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-acp-hooks-open-'));
     const approvalsPath = path.join(dir, 'hookApprovals.json');
     const prevApprovalsPath = process.env['QWEN_CODE_HOOK_APPROVALS_PATH'];
@@ -206,9 +234,16 @@ describe('QwenAcpServer workspace refresh control methods', () => {
           parentCapability: 'secret',
         });
       live.add(ID);
+      const sendAvailableCommands = vi.fn(async () => {});
+      attachMockSessionState(server, ID, {
+        active: false,
+        sendAvailableCommands,
+      });
+
       const updateHookDefinitions = vi.fn();
       const initialize = vi.fn(async () => {});
       const registerHook = vi.fn();
+      const refreshFileWatcher = vi.fn();
       const mockConfig = {
         getSessionArtifactProjectRoot: () => dir,
         getTargetDir: () => dir,
@@ -216,6 +251,7 @@ describe('QwenAcpServer workspace refresh control methods', () => {
         updateHookDefinitions,
         getHookSystem: () => ({
           initialize,
+          refreshFileWatcher,
           getRegistry: () => ({
             getAllHooks: () => [],
             registerHook,
@@ -231,6 +267,7 @@ describe('QwenAcpServer workspace refresh control methods', () => {
       await Promise.resolve();
       expect(updateHookDefinitions).toHaveBeenCalledWith({ projectHooks: {} });
       expect(initialize).toHaveBeenCalledWith({ emitToFeed: false });
+      expect(registerHook).not.toHaveBeenCalled();
 
       // Approved hooks on an untrusted folder register with ConfigSource.Project.
       await persistHookApproval(dir, 'approved', hash, approvalsPath);
@@ -248,8 +285,15 @@ describe('QwenAcpServer workspace refresh control methods', () => {
         'PreToolUse',
         expect.objectContaining({ source: ConfigSource.Project }),
       );
+      expect(refreshFileWatcher).toHaveBeenCalledOnce();
 
-      // commandsChanged notices forward available_commands_update even before prompt.
+      // A background settings reload emits HookDiagnosticsChanged; approved hooks are re-registered.
+      registerHook.mockClear();
+      coreEvents.emit(CoreEvent.HookDiagnosticsChanged, { sessionId: ID });
+      await Promise.resolve();
+      expect(registerHook).toHaveBeenCalledOnce();
+
+      // Pre-prompt commandsChanged uses AcpSessionHost.sendAvailableCommands() (not raw sessionUpdate).
       (
         server as unknown as {
           onThreadEvent(id: string, event: Record<string, unknown>): void;
@@ -258,19 +302,32 @@ describe('QwenAcpServer workspace refresh control methods', () => {
         kind: 'notice',
         notice: {
           kind: 'commandsChanged',
-          commands: [{ name: 'live-skill', description: 'Added skill' }],
-        },
-      });
-      await Promise.resolve();
-      expect(sessionUpdate).toHaveBeenCalledWith({
-        sessionId: ID,
-        update: {
-          sessionUpdate: 'available_commands_update',
-          availableCommands: [
+          commands: [
+            { name: 'help', description: 'CLI only' },
             { name: 'live-skill', description: 'Added skill' },
           ],
         },
       });
+      await Promise.resolve();
+      expect(sendAvailableCommands).toHaveBeenCalledOnce();
+      expect(sessionUpdate).not.toHaveBeenCalled();
+
+      // Active sessions already emit via AcpSessionHost.handleNotice — no duplicate emit here.
+      sendAvailableCommands.mockClear();
+      attachMockSessionState(server, ID, {
+        active: true,
+        sendAvailableCommands,
+      });
+      (
+        server as unknown as {
+          onThreadEvent(id: string, event: Record<string, unknown>): void;
+        }
+      ).onThreadEvent(ID, {
+        kind: 'notice',
+        notice: { kind: 'commandsChanged', commands: [] },
+      });
+      await Promise.resolve();
+      expect(sendAvailableCommands).not.toHaveBeenCalled();
     } finally {
       if (prevApprovalsPath === undefined) {
         delete process.env['QWEN_CODE_HOOK_APPROVALS_PATH'];

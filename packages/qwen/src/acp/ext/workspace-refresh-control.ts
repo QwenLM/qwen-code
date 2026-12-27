@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { RequestError, type AvailableCommand } from '@agentclientprotocol/sdk';
+import { RequestError } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { Config } from '@qwen-code/core';
 import { normalizeSessionId } from '../session-id.js';
@@ -35,10 +35,7 @@ export interface WorkspaceRefreshControlHost {
   getSessionConfig(sessionId: string): Config | undefined;
   reloadSkills(sessionId: string): Promise<unknown>;
   reloadPlugins(sessionId: string): Promise<unknown>;
-  emitAvailableCommands?: (
-    sessionId: string,
-    commands: AvailableCommand[],
-  ) => Promise<void>;
+  refreshAvailableCommands?: (sessionId: string) => Promise<void>;
   cancelActiveTurn?: (sessionId: string) => Promise<void>;
   stopBackgroundTasks?: (sessionId: string) => Promise<void>;
   emitModelUpdate?: (
@@ -48,36 +45,6 @@ export interface WorkspaceRefreshControlHost {
   defaultCwd?: () => string;
   getApprovalsPath?: () => string;
   hookDecisionOverrides?: Map<string, HookDecisionOverride>;
-}
-
-export function extractAvailableCommandsFromSnapshot(
-  rawCommands: unknown,
-): AvailableCommand[] | undefined {
-  if (!Array.isArray(rawCommands)) return undefined;
-  const commands: AvailableCommand[] = [];
-  for (const item of rawCommands) {
-    if (typeof item !== 'object' || item === null) continue;
-    const record = item as Record<string, unknown>;
-    const name = record['name'];
-    if (typeof name !== 'string' || name.length === 0) continue;
-    const description =
-      typeof record['description'] === 'string' ? record['description'] : '';
-    const rawHint = record['argumentHint'];
-    const hint =
-      typeof rawHint === 'string' && rawHint.length > 0
-        ? rawHint
-        : Array.isArray(rawHint) &&
-            rawHint.every((entry) => typeof entry === 'string') &&
-            rawHint.length > 0
-          ? rawHint.map((entry) => `<${entry}>`).join(' ')
-          : undefined;
-    commands.push({
-      name,
-      description,
-      ...(hint ? { input: { hint } } : {}),
-    });
-  }
-  return commands;
 }
 
 export async function handleWorkspaceSkillsRefresh(
@@ -184,7 +151,7 @@ export async function handleWorkspaceExtensionsRefresh(
     | 'isLive'
     | 'reloadPlugins'
     | 'reloadSkills'
-    | 'emitAvailableCommands'
+    | 'refreshAvailableCommands'
   >,
 ): Promise<Record<string, unknown>> {
   const rawSessionId = params['sessionId'];
@@ -215,12 +182,14 @@ export async function handleWorkspaceExtensionsRefresh(
     const result = skillsOnly
       ? await host.reloadSkills(sessionId)
       : await host.reloadPlugins(sessionId);
-    if (!skillsOnly && typeof result === 'object' && result !== null) {
-      const commands = extractAvailableCommandsFromSnapshot(
-        (result as Record<string, unknown>)['commands'],
-      );
-      if (commands !== undefined) {
-        await host.emitAvailableCommands?.(sessionId, commands);
+    if (!skillsOnly) {
+      await host.refreshAvailableCommands?.(sessionId);
+      const errorCount =
+        typeof result === 'object' && result !== null
+          ? (result as Record<string, unknown>)['error_count']
+          : undefined;
+      if (typeof errorCount === 'number' && errorCount > 0) {
+        throw new Error(`Plugin reload reported ${errorCount} error(s)`);
       }
     }
   };

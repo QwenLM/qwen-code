@@ -54,22 +54,53 @@ export interface WorkspaceHooksControlHost {
 }
 
 interface ProjectHooksSubject {
-  readonly root: string;
   readonly hooks: Record<string, unknown>;
-  readonly env: {
-    readonly files: Record<string, Record<string, string> | null>;
-    readonly settings: unknown;
-  };
   readonly hash: string;
-  readonly fromRawWorkspaceFile: boolean;
 }
 
-const HOOK_EVENTS = new Set<string>(Object.values(HookEventName));
+// Canonical 23 event names from `packages/core/src/hooks/types.ts` used by
+// `packages/serve/src/support/config/hook-approvals.ts` when computing approval
+// hashes. Kept local so `packages/qwen/src/acp` stays free of legacy core/serve
+// imports while remaining byte-identical to the daemon's hash producer.
+const CANONICAL_HASH_HOOK_EVENTS = new Set<string>([
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PostToolBatch',
+  'Notification',
+  'UserPromptSubmit',
+  'UserPromptExpansion',
+  'SessionStart',
+  'Stop',
+  'MessageDisplay',
+  'SubagentStart',
+  'SubagentStop',
+  'PreCompact',
+  'PostCompact',
+  'SessionEnd',
+  'SessionDelete',
+  'PermissionRequest',
+  'PermissionDenied',
+  'StopFailure',
+  'TodoCreated',
+  'TodoCompleted',
+  'InstructionsLoaded',
+  'FileChanged',
+]);
+
+const RUNTIME_HOOK_EVENTS = new Set<string>(Object.values(HookEventName));
 
 const projectHooksRuntimeStates = new WeakMap<
   Config,
   ProjectHooksRuntimeState
 >();
+
+const configDecisionOverrides = new WeakMap<
+  Config,
+  Map<string, HookDecisionOverride>
+>();
+
+const syncingConfigs = new WeakSet<Config>();
 
 export function getProjectHooksRuntimeState(
   config: Config,
@@ -96,11 +127,15 @@ export function getHookApprovalsPath(): string {
   );
 }
 
+function stripUtf8Bom(raw: string): string {
+  return raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isNonBlankHookCommand(value: unknown): value is string {
+function isNonBlankString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
@@ -110,10 +145,37 @@ function isCommandHookArgs(value: unknown): value is string[] {
   );
 }
 
+function isRunnableHookEntry(hook: unknown): boolean {
+  if (!isRecord(hook) || typeof hook['type'] !== 'string') return false;
+  switch (hook['type']) {
+    case 'command':
+      if (!isNonBlankString(hook['command'])) return false;
+      if (hook['args'] !== undefined && !isCommandHookArgs(hook['args'])) {
+        return false;
+      }
+      return true;
+    case 'http':
+      return isNonBlankString(hook['url']);
+    case 'prompt':
+    case 'agent':
+      return isNonBlankString(hook['prompt']);
+    case 'runtime':
+      return isNonBlankString(hook['name']);
+    default:
+      // Allow env-var placeholder hook types such as `${HOOK_TYPE}` with a non-blank command/url/prompt.
+      return (
+        /\$(?:\w+|\{[^}]+\})/.test(hook['type']) &&
+        (isNonBlankString(hook['command']) ||
+          isNonBlankString(hook['url']) ||
+          isNonBlankString(hook['prompt']))
+      );
+  }
+}
+
 function hasExecFormHook(hooks: Record<string, unknown>): boolean {
   return Object.entries(hooks).some(
     ([event, definitions]) =>
-      HOOK_EVENTS.has(event) &&
+      CANONICAL_HASH_HOOK_EVENTS.has(event) &&
       Array.isArray(definitions) &&
       definitions.some(
         (definition) =>
@@ -122,7 +184,7 @@ function hasExecFormHook(hooks: Record<string, unknown>): boolean {
           definition['hooks'].some(
             (hook) =>
               isRecord(hook) &&
-              isNonBlankHookCommand(hook['command']) &&
+              isNonBlankString(hook['command']) &&
               isCommandHookArgs(hook['args']) &&
               typeof hook['type'] === 'string' &&
               (hook['type'] === 'command' ||
@@ -171,7 +233,7 @@ export function hashProjectHooksBlock(
   const reviewedHooks: Record<string, unknown> = Object.create(null);
   for (const [event, definition] of Object.entries(hooks)) {
     if (event === 'disabled') continue;
-    reviewedHooks[event] = HOOK_EVENTS.has(event)
+    reviewedHooks[event] = CANONICAL_HASH_HOOK_EVENTS.has(event)
       ? stripPerHookEnabledFlag(definition)
       : definition;
   }
@@ -199,7 +261,9 @@ export function hashProjectHooksBlock(
 
 function isWithinRoot(target: string, root: string): boolean {
   const rel = path.relative(root, target);
-  return !rel.startsWith('..') && !path.isAbsolute(rel);
+  return (
+    rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+  );
 }
 
 function readWorkspaceEnvFilesSync(
@@ -245,7 +309,8 @@ function hasAnyRunnableHook(hooks: Record<string, unknown>): boolean {
   for (const [event, definitions] of Object.entries(hooks)) {
     if (
       HOOKS_CONFIG_FIELDS.includes(event) ||
-      !HOOK_EVENTS.has(event) ||
+      (!CANONICAL_HASH_HOOK_EVENTS.has(event) &&
+        !RUNTIME_HOOK_EVENTS.has(event)) ||
       !Array.isArray(definitions)
     ) {
       continue;
@@ -254,7 +319,7 @@ function hasAnyRunnableHook(hooks: Record<string, unknown>): boolean {
       if (!isRecord(definition) || !Array.isArray(definition['hooks'])) {
         continue;
       }
-      if (definition['hooks'].some((hook) => isRecord(hook))) {
+      if (definition['hooks'].some((hook) => isRunnableHookEntry(hook))) {
         return true;
       }
     }
@@ -269,7 +334,7 @@ function readProjectHooksSubjectSync(
   const settingsPath = path.join(projectRoot, '.qwen', 'settings.json');
   let rawSettings: Record<string, unknown> | undefined;
   try {
-    const raw = readFileSync(settingsPath, 'utf8');
+    const raw = stripUtf8Bom(readFileSync(settingsPath, 'utf8'));
     const parsed: unknown = JSON.parse(stripJsonComments(raw));
     if (isRecord(parsed)) {
       rawSettings = parsed;
@@ -286,11 +351,8 @@ function readProjectHooksSubjectSync(
         settings: rawSettings['env'] ?? null,
       };
       return {
-        root: projectRoot,
         hooks,
-        env,
         hash: hashProjectHooksBlock(hooks, env),
-        fromRawWorkspaceFile: true,
       };
     }
   }
@@ -305,11 +367,8 @@ function readProjectHooksSubjectSync(
       settings: null,
     };
     return {
-      root: projectRoot,
       hooks: inMemoryProjectHooks,
-      env,
       hash: hashProjectHooksBlock(inMemoryProjectHooks, env),
-      fromRawWorkspaceFile: false,
     };
   }
 
@@ -317,7 +376,7 @@ function readProjectHooksSubjectSync(
 }
 
 function parseRawHookApprovalsObject(raw: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(stripJsonComments(raw));
+  const parsed: unknown = JSON.parse(stripJsonComments(stripUtf8Bom(raw)));
   if (!isRecord(parsed)) {
     throw new Error('hookApprovals.json must be a JSON object.');
   }
@@ -423,7 +482,9 @@ function serializeDiskRecord(record: HookApprovalRecord | undefined): string {
   return record ? `${record.status}:${record.hash}` : '';
 }
 
-function resolveSessionWorkspaceRoot(config: Config): string | undefined {
+export function resolveSessionWorkspaceRoot(
+  config: Config,
+): string | undefined {
   const root =
     config.getSessionArtifactProjectRoot?.() ??
     config.getTargetDir?.() ??
@@ -472,27 +533,43 @@ function syncAllHooksDisabled(config: Config): void {
   config.setAllHooksDisabled(disabled);
 }
 
-function resolveEnvPlaceholders(
-  value: unknown,
-  env: NodeJS.ProcessEnv,
-): unknown {
-  if (typeof value === 'string') {
-    return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, name) => {
-      const replacement = env[name as string];
-      return replacement !== undefined ? replacement : match;
-    });
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => resolveEnvPlaceholders(item, env));
-  }
-  if (isRecord(value)) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = resolveEnvPlaceholders(v, env);
+function computeCanonicalHookKey(
+  eventName: string,
+  matcher: string | undefined,
+  rawHook: Record<string, unknown>,
+): string {
+  let canonical: string;
+  switch (rawHook['type']) {
+    case 'command': {
+      const command = rawHook['commandForDisplay'] ?? rawHook['command'];
+      const args = rawHook['argsForDisplay'] ?? rawHook['args'];
+      canonical = JSON.stringify(
+        Array.isArray(rawHook['args'])
+          ? { type: 'command', command, args }
+          : { type: 'command', command },
+      );
+      break;
     }
-    return out;
+    case 'http':
+      canonical = JSON.stringify({ type: 'http', url: rawHook['url'] });
+      break;
+    case 'prompt':
+      canonical = JSON.stringify({ type: 'prompt', prompt: rawHook['prompt'] });
+      break;
+    case 'function':
+      canonical = JSON.stringify({
+        type: 'function',
+        id: rawHook['id'] ?? rawHook['name'] ?? 'unknown',
+      });
+      break;
+    default:
+      canonical = JSON.stringify({ type: rawHook['type'] });
   }
-  return value;
+  const digest = createHash('sha256')
+    .update(canonical)
+    .digest('hex')
+    .slice(0, 16);
+  return `v1:${eventName}:${matcher || '*'}:${digest}`;
 }
 
 function registerApprovedProjectHooks(
@@ -506,7 +583,8 @@ function registerApprovedProjectHooks(
   ) {
     return;
   }
-  const registry = config.getHookSystem?.()?.getRegistry?.();
+  const hookSystem = config.getHookSystem?.();
+  const registry = hookSystem?.getRegistry?.();
   if (!registry || typeof registry.registerHook !== 'function') return;
 
   const existingProjectHooks = registry
@@ -521,6 +599,8 @@ function registerApprovedProjectHooks(
         )
       : [],
   );
+
+  let registeredAny = false;
 
   for (const [eventName, definitions] of Object.entries(subject.hooks)) {
     if (
@@ -542,22 +622,35 @@ function registerApprovedProjectHooks(
         typeof definition['sequential'] === 'boolean'
           ? definition['sequential']
           : undefined;
+      const definitionAsync =
+        typeof definition['async'] === 'boolean'
+          ? definition['async']
+          : undefined;
       for (const rawHook of definition['hooks']) {
         if (!isRecord(rawHook)) continue;
         if (rawHook['enabled'] === false) continue;
-        const resolvedHook = resolveEnvPlaceholders(
-          structuredClone(rawHook),
-          process.env,
-        ) as Record<string, unknown>;
-        const command =
-          typeof resolvedHook['command'] === 'string'
-            ? resolvedHook['command']
+        const hookName =
+          typeof rawHook['name'] === 'string' ? rawHook['name'] : undefined;
+        const hookKey = computeCanonicalHookKey(eventName, matcher, rawHook);
+        if (
+          (hookName && disabledKeys.has(hookName)) ||
+          disabledKeys.has(hookKey)
+        ) {
+          continue;
+        }
+        // Keep placeholders untouched so HookRunner.interpolateEnvVars applies
+        // allowedEnvVars and internal-secret guards identically to trusted hooks.
+        const clonedHook = structuredClone(rawHook);
+        clonedHook['source'] = ConfigSource.Project;
+        const perHookAsync =
+          clonedHook['type'] === 'command' &&
+          typeof clonedHook['async'] === 'boolean'
+            ? clonedHook['async']
             : undefined;
-        if (command && disabledKeys.has(command)) continue;
-        resolvedHook['source'] = ConfigSource.Project;
+        const effectiveAsync = perHookAsync ?? definitionAsync;
         try {
           registry.registerHook(
-            resolvedHook as unknown as HookConfig,
+            clonedHook as unknown as HookConfig,
             eventName,
             {
               matcher,
@@ -565,11 +658,24 @@ function registerApprovedProjectHooks(
               source: ConfigSource.Project,
             },
           );
+          if (effectiveAsync !== undefined) {
+            const registeredEntry = registry
+              .getAllHooks?.()
+              .find((entry) => entry.config === (clonedHook as unknown));
+            if (registeredEntry) {
+              registeredEntry.async = effectiveAsync;
+            }
+          }
+          registeredAny = true;
         } catch {
           // Skip invalid hook entries, matching HookRegistry.processHookDefinition.
         }
       }
     }
+  }
+
+  if (registeredAny) {
+    hookSystem?.refreshFileWatcher?.();
   }
 }
 
@@ -581,22 +687,19 @@ function decideRuntimeStateForSubject(params: {
   readonly decisionOverrides?: Map<string, HookDecisionOverride>;
 }): ProjectHooksRuntimeState {
   const { config, rootKey, subject, approvals, decisionOverrides } = params;
-  // Fail closed when hookApprovals.json could not be read or parsed.
-  if (approvals === undefined) {
-    return 'suppressed';
-  }
-
-  const diskRecord = approvals[rootKey];
-  const diskSnapshot = serializeDiskRecord(diskRecord);
+  const trusted = config.isTrustedFolder?.() === true;
   const currentHash = subject?.hash;
+  const diskRecord = approvals?.[rootKey];
+  const diskSnapshot = serializeDiskRecord(diskRecord);
 
   const override = decisionOverrides?.get(rootKey);
   if (override !== undefined) {
-    const diskChanged = override.diskSnapshot !== diskSnapshot;
+    const diskChanged =
+      approvals === undefined || override.diskSnapshot !== diskSnapshot;
     const blockChanged =
-      override.blockHash !== undefined &&
-      currentHash !== undefined &&
-      override.blockHash !== currentHash;
+      override.blockHash === undefined
+        ? currentHash !== undefined
+        : currentHash !== undefined && override.blockHash !== currentHash;
     if (diskChanged || blockChanged) {
       decisionOverrides?.delete(rootKey);
     } else {
@@ -604,21 +707,31 @@ function decideRuntimeStateForSubject(params: {
     }
   }
 
-  if (diskRecord !== undefined) {
-    if (currentHash === undefined) {
-      // No disk/in-memory hooks subject to hash (e.g. minimal mock config):
-      // respect explicit rejections and suppress pending/unverified blocks.
-      return diskRecord.status === 'approved' ? 'approved' : 'suppressed';
-    }
-    if (diskRecord.hash === currentHash) {
-      return diskRecord.status === 'approved' ? 'approved' : 'suppressed';
-    }
-    // Hash mismatch: hooks changed since the last review → pending (fail closed).
+  // Explicit rejection of the current block always wins, even in a trusted folder.
+  if (
+    diskRecord?.status === 'rejected' &&
+    (currentHash === undefined || diskRecord.hash === currentHash)
+  ) {
     return 'suppressed';
   }
 
-  // No approval record on disk: trust only folders the runtime trusts.
-  return config.isTrustedFolder?.() === true ? 'default' : 'suppressed';
+  // Explicit folder trust is co-equal authority: stale/absent records or an
+  // unreadable approvals store never re-pend a trusted folder's hooks.
+  if (trusted) {
+    return 'default';
+  }
+
+  // Untrusted folder: fail closed on unreadable approvals store or hash mismatch.
+  if (approvals === undefined || diskRecord === undefined) {
+    return 'suppressed';
+  }
+  if (
+    diskRecord.status === 'approved' &&
+    (currentHash === undefined || diskRecord.hash === currentHash)
+  ) {
+    return 'approved';
+  }
+  return 'suppressed';
 }
 
 export function evaluateProjectHooksRuntimeStateSync(
@@ -637,14 +750,13 @@ export function evaluateProjectHooksRuntimeStateSync(
     approvals = undefined;
   }
   const subject = readProjectHooksSubjectSync(sessionRoot, config);
-  const state = decideRuntimeStateForSubject({
+  return decideRuntimeStateForSubject({
     config,
     rootKey,
     subject,
     approvals,
+    decisionOverrides: configDecisionOverrides.get(config),
   });
-  setProjectHooksRuntimeState(config, state);
-  return state;
 }
 
 async function applyProjectHooksStateToConfig(
@@ -653,18 +765,23 @@ async function applyProjectHooksStateToConfig(
   subject: ProjectHooksSubject | undefined,
   options: { readonly reloadFromSettings: boolean },
 ): Promise<void> {
-  if (options.reloadFromSettings) {
-    await config.reloadHooks?.('manual');
-    syncAllHooksDisabled(config);
-  }
-  setProjectHooksRuntimeState(config, state);
-  if (state === 'suppressed') {
-    config.updateHookDefinitions?.({ projectHooks: {} });
-    await config.getHookSystem?.()?.initialize({ emitToFeed: false });
-    return;
-  }
-  if (state === 'approved' && subject) {
-    registerApprovedProjectHooks(config, subject);
+  syncingConfigs.add(config);
+  try {
+    if (options.reloadFromSettings) {
+      await config.reloadHooks?.('manual');
+      syncAllHooksDisabled(config);
+    }
+    setProjectHooksRuntimeState(config, state);
+    if (state === 'suppressed') {
+      config.updateHookDefinitions?.({ projectHooks: {} });
+      await config.getHookSystem?.()?.initialize({ emitToFeed: false });
+      return;
+    }
+    if (state === 'approved' && subject) {
+      registerApprovedProjectHooks(config, subject);
+    }
+  } finally {
+    syncingConfigs.delete(config);
   }
 }
 
@@ -675,6 +792,10 @@ export async function syncSessionProjectHooks(
     readonly decisionOverrides?: Map<string, HookDecisionOverride>;
   } = {},
 ): Promise<void> {
+  if (syncingConfigs.has(config)) return;
+  if (options.decisionOverrides) {
+    configDecisionOverrides.set(config, options.decisionOverrides);
+  }
   const sessionRoot = resolveSessionWorkspaceRoot(config);
   if (!sessionRoot) return;
   const rootKey = normalizeProjectRoot(sessionRoot);
@@ -739,13 +860,14 @@ export async function handleProjectHooksApprove(
 
   const affectedRoots = new Set<string>([targetRoot]);
   for (const config of configs) {
+    if (decisionOverrides) {
+      configDecisionOverrides.set(config, decisionOverrides);
+    }
     const sessionRoot = resolveSessionWorkspaceRoot(config);
     if (sessionRoot) affectedRoots.add(normalizeProjectRoot(sessionRoot));
   }
 
   if (typeof decisionHash === 'string') {
-    // Persisted decision is now authoritative on disk; drop any stale
-    // in-memory hash-less override so external disk edits always win on reload.
     for (const root of affectedRoots) {
       decisionOverrides?.delete(root);
     }
@@ -774,13 +896,13 @@ export async function handleProjectHooksApprove(
     configs.map((config) => {
       const sessionRoot = resolveSessionWorkspaceRoot(config) ?? targetRoot;
       const subject = readProjectHooksSubjectSync(sessionRoot, config);
-      // A hash-bound decision applies only when the session's block matches
-      // that hash (or has no disk/in-memory subject to compare against).
       const effectiveState: ProjectHooksRuntimeState =
         typeof decisionHash === 'string' &&
         subject !== undefined &&
         subject.hash !== decisionHash
-          ? 'suppressed'
+          ? config.isTrustedFolder?.() === true
+            ? 'default'
+            : 'suppressed'
           : targetState;
       return applyProjectHooksStateToConfig(config, effectiveState, subject, {
         reloadFromSettings: true,
@@ -820,6 +942,9 @@ export async function handleWorkspaceHooksReload(
 
   const results = await Promise.allSettled(
     configs.map((config) => {
+      if (decisionOverrides) {
+        configDecisionOverrides.set(config, decisionOverrides);
+      }
       const sessionRoot = resolveSessionWorkspaceRoot(config);
       const rootKey = sessionRoot
         ? normalizeProjectRoot(sessionRoot)

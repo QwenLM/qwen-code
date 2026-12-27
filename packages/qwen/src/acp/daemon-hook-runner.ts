@@ -8,6 +8,7 @@ import { ConfigSource, HookRunner, type Config } from '@qwen-code/core';
 import {
   evaluateProjectHooksRuntimeStateSync,
   getProjectHooksRuntimeState,
+  resolveSessionWorkspaceRoot,
 } from './ext/workspace-hooks-control.js';
 
 type HookConfig = Parameters<HookRunner['executeHook']>[0];
@@ -46,9 +47,12 @@ export class DaemonHookRunner extends HookRunner {
       if (hookConfig.type === 'agent') {
         return super.executeHook(...args);
       }
-      const state =
-        getProjectHooksRuntimeState(this.session) ??
-        evaluateProjectHooksRuntimeStateSync(this.session);
+      // Re-evaluate against disk when the session has a workspace root so
+      // external hookApprovals.json edits (e.g. CLI /hooks reject) take effect
+      // on the next hook execution; fall back to injected state for mocks.
+      const state = resolveSessionWorkspaceRoot(this.session)
+        ? evaluateProjectHooksRuntimeStateSync(this.session)
+        : (getProjectHooksRuntimeState(this.session) ?? 'default');
       if (state === 'suppressed') {
         return Promise.resolve({
           hookConfig,

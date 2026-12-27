@@ -4,15 +4,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type { Config } from '@qwen-code/core';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DaemonHookRunner } from './daemon-hook-runner.js';
 import {
+  hashProjectHooksBlock,
+  persistHookApproval,
   setProjectHooksRuntimeState,
   type ProjectHooksRuntimeState,
 } from './ext/workspace-hooks-control.js';
 
 type Args = Parameters<DaemonHookRunner['executeHook']>;
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    await rm(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
 
 async function run(
   hook: Record<string, unknown>,
@@ -95,5 +108,63 @@ describe('DaemonHookRunner in an untrusted folder', () => {
     );
     expect(result.success).toBe(false);
     expect(action).not.toHaveBeenCalled();
+  });
+
+  it('re-evaluates hookApprovals.json on each execution so external rejections take effect immediately', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-runner-recheck-'));
+    tempDirs.push(dir);
+    const approvalsPath = path.join(dir, 'hookApprovals.json');
+    const prevPath = process.env['QWEN_CODE_HOOK_APPROVALS_PATH'];
+    process.env['QWEN_CODE_HOOK_APPROVALS_PATH'] = approvalsPath;
+    try {
+      const hooks = {
+        PreToolUse: [{ hooks: [{ type: 'command', command: 'echo ok' }] }],
+      };
+      await mkdir(path.join(dir, '.qwen'), { recursive: true });
+      await writeFile(
+        path.join(dir, '.qwen', 'settings.json'),
+        JSON.stringify({ hooks }),
+      );
+      const hash = hashProjectHooksBlock(hooks, { files: {}, settings: null });
+      await persistHookApproval(dir, 'approved', hash, approvalsPath);
+
+      const action = vi.fn(async () => undefined);
+      const hook = { type: 'runtime', name: 'disk-checked-hook', action };
+      const config = {
+        isInteractive: () => true,
+        isTrustedFolder: () => false,
+        getWorkingDir: () => dir,
+        getBuiltinSessionContext: () => ({}),
+        getSetting: () => undefined,
+        getHookSystem: () => ({
+          getAllHooks: () => [{ config: hook, source: 'project' }],
+        }),
+      } as unknown as Config;
+
+      const runner = new DaemonHookRunner(config);
+      const first = await runner.executeHook(
+        hook as unknown as Args[0],
+        'PreToolUse' as Args[1],
+        {} as Args[2],
+      );
+      expect(first.success).toBe(true);
+      expect(action).toHaveBeenCalledTimes(1);
+
+      // External process rewrites hookApprovals.json to rejected without reloading the child.
+      await persistHookApproval(dir, 'rejected', hash, approvalsPath);
+      const second = await runner.executeHook(
+        hook as unknown as Args[0],
+        'PreToolUse' as Args[1],
+        {} as Args[2],
+      );
+      expect(second.success).toBe(false);
+      expect(action).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevPath === undefined) {
+        delete process.env['QWEN_CODE_HOOK_APPROVALS_PATH'];
+      } else {
+        process.env['QWEN_CODE_HOOK_APPROVALS_PATH'] = prevPath;
+      }
+    }
   });
 });
