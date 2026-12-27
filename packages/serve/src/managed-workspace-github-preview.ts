@@ -414,20 +414,21 @@ export async function fetchManagedGitHubGraphQL(
       return async () => {
         while (!step.done) {
           const page = await query(single(row.number, step.value));
-          if (
-            detail &&
-            (page.id !== repositoryId ||
+          if (detail) {
+            if (
+              page.id !== repositoryId ||
               page.nameWithOwner !== repositoryName ||
-              page.visibility !== 'PUBLIC' ||
-              page.nameWithOwner.toLowerCase() !== slug)
-          ) {
-            throw new ScopeChanged();
+              page.visibility !== 'PUBLIC'
+            ) {
+              throw new ScopeChanged();
+            }
+          } else {
+            requireValid(
+              page.id === repositoryId &&
+                page.nameWithOwner === repositoryName &&
+                page.visibility === visibility,
+            );
           }
-          requireValid(
-            page.id === repositoryId &&
-              page.nameWithOwner === repositoryName &&
-              page.visibility === visibility,
-          );
           step = pages.next(pr.parse(page.pullRequest));
         }
         return step.value;
