@@ -47,6 +47,14 @@ const MAX_AT_SEARCH_DIRS = 30;
 const MAX_AT_SEARCH_RESULTS = 25;
 const SKIPPED_SUBDIRS = new Set(['.git', 'node_modules']);
 
+export function claimsLocalFilesTypedQuery(query: string): boolean {
+  return (
+    query.startsWith('local/') ||
+    query.startsWith('local-files/') ||
+    (query.startsWith('local-') && 'local-files/'.startsWith(query))
+  );
+}
+
 function escapeLocalFileAtPath(path: string): string {
   return path.replace(/([\\\s])/g, '\\$1');
 }
@@ -212,8 +220,7 @@ export function useLocalFilesComposer({
       label: titleLabel,
       description: descriptionLabel,
       order: 0,
-      claimsTypedQuery: (query) =>
-        query.startsWith('local/') || query.startsWith('local-files/'),
+      claimsTypedQuery: claimsLocalFilesTypedQuery,
       search: ({ query, signal }) =>
         searchLocalFilesForAtMention(api, query, signal, deviceLabel),
     };

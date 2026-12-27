@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+  claimsLocalFilesTypedQuery,
   createLocalFileComposerTag,
   searchLocalFilesForAtMention,
   type LocalFilesBridgeApi,
@@ -25,6 +26,20 @@ function createApi(
     readFile: vi.fn(),
   };
 }
+
+describe('claimsLocalFilesTypedQuery', () => {
+  it('claims partial and complete local-files prefixes but not workspace names', () => {
+    expect(claimsLocalFilesTypedQuery('local-')).toBe(true);
+    expect(claimsLocalFilesTypedQuery('local-f')).toBe(true);
+    expect(claimsLocalFilesTypedQuery('local-files/')).toBe(true);
+    expect(claimsLocalFilesTypedQuery('local-files/app')).toBe(true);
+    expect(claimsLocalFilesTypedQuery('local/')).toBe(true);
+    expect(claimsLocalFilesTypedQuery('local/app')).toBe(true);
+    expect(claimsLocalFilesTypedQuery('local-notes')).toBe(false);
+    expect(claimsLocalFilesTypedQuery('local-n')).toBe(false);
+    expect(claimsLocalFilesTypedQuery('src/app')).toBe(false);
+  });
+});
 
 describe('createLocalFileComposerTag', () => {
   it('builds a device-scoped tag and escapes whitespace in the serialized token', () => {

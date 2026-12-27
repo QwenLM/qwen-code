@@ -96,7 +96,7 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
     const srcDirHandle = {
       kind: 'directory',
       name: 'src',
-      async *values () {
+      async *values() {
         yield appHandle;
       },
       getFileHandle: async (name: string) => {
@@ -112,7 +112,7 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
       name: 'persisted-dir',
       queryPermission: async () => 'prompt',
       requestPermission: async () => 'granted',
-      async *values () {
+      async *values() {
         yield srcDirHandle;
         yield readmeHandle;
       },
@@ -223,7 +223,7 @@ test('local files needs-gesture grant raises a one-time toast on restore', async
 
   const editor = page.locator('[contenteditable=true]:visible').first();
   await editor.click();
-  await page.keyboard.type('@local/app');
+  await page.keyboard.type('@local-files/app');
   const localOption = page.getByText('persisted-dir/src/app.ts · On device');
   await expect(localOption).toBeVisible({ timeout: 10_000 });
   await localOption.click();
