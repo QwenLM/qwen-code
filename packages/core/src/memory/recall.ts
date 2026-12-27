@@ -9,6 +9,8 @@ import type { Config } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { ProjectMemoryOwner } from './paths.js';
 import {
+  MAX_MEMORY_DESCRIPTION_CHARS,
+  MAX_MEMORY_TITLE_CHARS,
   MAX_USAGE_SCENARIO_CHARS,
   rereadAutoMemoryDocument,
   sanitizeAutoMemoryPromptField,
@@ -43,6 +45,7 @@ const MAX_RELEVANT_DOCS = 5;
  */
 export const MAX_FAST_RECALL_DOCS = 2;
 const MAX_DOC_BODY_CHARS = 1_200;
+export const MAX_LEGACY_RECALL_PROMPT_CHARS = 12_000;
 const MAX_HEURISTIC_QUERY_TOKENS = 64;
 const MAX_MODEL_CANDIDATE_DOCS = 200;
 const RECENT_MODEL_CANDIDATE_RESERVE = 20;
@@ -468,33 +471,92 @@ function selectModelCandidateDocuments(
   };
 }
 
+const LEGACY_RECALL_PROMPT_HEADER = [
+  '## Relevant memory',
+  '',
+  'Use the following memories only when they are directly relevant to the current request. Verify file/function claims before relying on them.',
+  '',
+].join('\n');
+
+function formatLegacyOmittedNotice(omitted: number): string {
+  return `> NOTE: ${omitted} additional relevant ${omitted === 1 ? 'memory' : 'memories'} omitted for prompt budget.`;
+}
+
+function formatLegacyRelevantAutoMemoryDoc(
+  doc: ScannedAutoMemoryDocument,
+): string {
+  const title = sanitizeAutoMemoryPromptField(
+    doc.title,
+    MAX_MEMORY_TITLE_CHARS,
+  );
+  const description = sanitizeAutoMemoryPromptField(
+    doc.description,
+    MAX_MEMORY_DESCRIPTION_CHARS,
+  );
+  const normalized = normalizeBody(doc.body);
+  const body =
+    normalized.length <= MAX_DOC_BODY_CHARS
+      ? normalized
+      : `${normalized.slice(0, MAX_DOC_BODY_CHARS).trimEnd()}\n\n> NOTE: Relevant memory truncated for prompt budget.`;
+  const staleness = memoryFreshnessText(doc.mtimeMs);
+  return [
+    `### ${title} (${doc.relativePath || path.basename(doc.filePath)})`,
+    `Saved ${memoryAge(doc.mtimeMs)}.`,
+    description,
+    '',
+    body || '_No detailed entries yet._',
+    ...(staleness ? ['', `> NOTE: ${staleness}`] : []),
+    '',
+  ].join('\n');
+}
+
+function renderLegacyRelevantAutoMemoryPrompt(
+  docs: readonly ScannedAutoMemoryDocument[],
+  charBudget = MAX_LEGACY_RECALL_PROMPT_CHARS,
+): { prompt: string; displayed: number; omitted: number } {
+  if (docs.length === 0) {
+    return { prompt: '', displayed: 0, omitted: 0 };
+  }
+  const blocks = docs.map(formatLegacyRelevantAutoMemoryDoc);
+  const fullPrompt = [LEGACY_RECALL_PROMPT_HEADER, ...blocks].join('\n');
+  if (fullPrompt.length <= charBudget) {
+    return { prompt: fullPrompt, displayed: docs.length, omitted: 0 };
+  }
+
+  const included: string[] = [];
+  let totalLength = LEGACY_RECALL_PROMPT_HEADER.length;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]!;
+    const remaining = blocks.length - (i + 1);
+    const notice = formatLegacyOmittedNotice(remaining);
+    const nextLength = totalLength + 1 + block.length;
+    if (remaining === 0 || nextLength + 1 + notice.length > charBudget) {
+      break;
+    }
+    included.push(block);
+    totalLength = nextLength;
+  }
+
+  const omitted = docs.length - included.length;
+  if (included.length === 0) {
+    return { prompt: '', displayed: 0, omitted };
+  }
+  return {
+    prompt: [
+      LEGACY_RECALL_PROMPT_HEADER,
+      ...included,
+      formatLegacyOmittedNotice(omitted),
+    ].join('\n'),
+    displayed: included.length,
+    omitted,
+  };
+}
+
 export function buildLegacyRelevantAutoMemoryPrompt(
   docs: readonly ScannedAutoMemoryDocument[],
+  charBudget = MAX_LEGACY_RECALL_PROMPT_CHARS,
 ): string {
-  if (docs.length === 0) return '';
-  return [
-    '## Relevant memory',
-    '',
-    'Use the following memories only when they are directly relevant to the current request. Verify file/function claims before relying on them.',
-    '',
-    ...docs.flatMap((doc) => {
-      const normalized = normalizeBody(doc.body);
-      const body =
-        normalized.length <= MAX_DOC_BODY_CHARS
-          ? normalized
-          : `${normalized.slice(0, MAX_DOC_BODY_CHARS).trimEnd()}\n\n> NOTE: Relevant memory truncated for prompt budget.`;
-      const staleness = memoryFreshnessText(doc.mtimeMs);
-      return [
-        `### ${doc.title} (${doc.relativePath || path.basename(doc.filePath)})`,
-        `Saved ${memoryAge(doc.mtimeMs)}.`,
-        doc.description,
-        '',
-        body || '_No detailed entries yet._',
-        ...(staleness ? ['', `> NOTE: ${staleness}`] : []),
-        '',
-      ];
-    }),
-  ].join('\n');
+  return renderLegacyRelevantAutoMemoryPrompt(docs, charBudget).prompt;
 }
 
 export interface ResolveRelevantAutoMemoryPromptOptions {
@@ -551,8 +613,13 @@ function createRecallResult(
   legacy = false,
 ): RelevantAutoMemoryPromptResult {
   if (legacy) {
-    const focusedPrompt = buildLegacyRelevantAutoMemoryPrompt(selectedDocs);
-    return { focusedPrompt, prompt: focusedPrompt, selectedDocs, strategy };
+    const rendered = renderLegacyRelevantAutoMemoryPrompt(selectedDocs);
+    return {
+      focusedPrompt: rendered.prompt,
+      prompt: rendered.prompt,
+      selectedDocs: selectedDocs.slice(0, rendered.displayed),
+      strategy,
+    };
   }
   const rendered = renderAutoMemoryFocusedSubtree(selectedDocs, {
     bodyPresentVersions,

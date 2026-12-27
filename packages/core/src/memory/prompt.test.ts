@@ -1150,6 +1150,7 @@ describe('managed auto-memory prompt helpers', () => {
   it('states the per-item frontmatter bounds in the writer example', () => {
     const example = MEMORY_FRONTMATTER_EXAMPLE.join('\n');
 
+    expect(example).toContain('at most 512 characters');
     expect(example).toContain('at most 64 characters');
     expect(example).toContain('unique case-insensitively');
   });
@@ -1228,6 +1229,7 @@ describe('managed auto-memory prompt helpers', () => {
         'Keep the name, description, type, category, keywords, and usage_scenarios fields',
         'Update or remove memories that turn out to be wrong',
         'Keep each memory body near or below 1,200 characters.',
+        'Keep each memory description to a single concise line of at most 512 characters',
       ]) {
         expect(prompt).toContain(rule);
       }
@@ -1348,6 +1350,7 @@ describe("the main session's resident auto-memory policy", () => {
     ['the frontmatter template', 'the lists `keywords` and `usage_scenarios`'],
     ['the category list', 'Pick one category from basic_information'],
     ['metadata limits', 'keep it within 64 characters'],
+    ['description limit', 'one-line `description` (at most 512 characters)'],
     [
       'the generated indexes',
       'The runtime generates the PROJECT, USER, and TEAM `MEMORY.md` indexes from topic files.',
