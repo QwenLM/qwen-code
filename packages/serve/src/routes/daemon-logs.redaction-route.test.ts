@@ -606,12 +606,12 @@ describe('daemon log route redaction matrix', () => {
       'password_policy=strict',
       'passphrase_policy=strict',
       'secretSauce=recipe',
-      'secretValue=plain',
       'secret_key_base_count=7',
       'tokenizer=cl100k',
     ]) {
       expect(combined).toContain(benign);
     }
+    expect(combined).toContain('secretValue=[REDACTED]');
   });
 
   it('redacts review round-4 credential entrances before search', async () => {
@@ -728,6 +728,24 @@ describe('daemon log route redaction matrix', () => {
       String.raw`authorization: Basic\u0020 routeUnicodeSpaceHeaderSecret`,
       String.raw`Bearer\u000b routeStandaloneVtSecret status=200`,
       String.raw`Bearer\u00a0 routeStandaloneNbspSecret`,
+      String.raw`log: authorization:\u0020Bearer routeAuthEscWsSecret`,
+      String.raw`log: Bearer\x0b routeBearerHexSecret`,
+      'Set-Cookie: a=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; cf_clearance=routeSetCookieExpiresSecret',
+      String.raw`{\"authorization\":\"Bearer abc\",\"connectionString\":\"routeEscapedJsonSiblingSecret\"}`,
+      String.raw`authorization: Basic abc path="/cb?code=routePreservedPathSecret"`,
+      String.raw`Cookie: a=foo path=/routeCookiePathSecret`,
+      String.raw`Set-Cookie: sid=x; Path=/; HttpOnly status=200`,
+      'note=Bearer\u001crouteControlStandaloneSecret tail=1',
+      String.raw`authorization: Negotiate\x0b routeHexEscapeSepSecret status=401`,
+      String.raw`authorization: Negotiate\013 routeOctalEscapeSepSecret status=401`,
+      String.raw`authorization: Negotiate\u{000b} routeBraceEscapeSepSecret status=401`,
+      String.raw`authorization: Negotiate\b routeBackspaceLetterSepSecret status=401`,
+      'LTAI5tRouteAlibabaSecret123456789',
+      'AIzaSyRouteGcpApiKey123456789012345678901',
+      'xoxb-routeSlackTokenSecret-123456',
+      String.raw`https://example.com/object?X-Amz-Signature=routeAwsQuerySigSecret`,
+      String.raw`AccountKey=routeAccountKeySecret=`,
+      String.raw`payload={"secretValue":"routeSecretValueSecret"}`,
     ];
     await fs.writeFile(
       logPath,
@@ -780,6 +798,23 @@ describe('daemon log route redaction matrix', () => {
       'routeUnicodeSpaceHeaderSecret',
       'routeStandaloneVtSecret',
       'routeStandaloneNbspSecret',
+      'routeAuthEscWsSecret',
+      'routeBearerHexSecret',
+      'routeSetCookieExpiresSecret',
+      'routeEscapedJsonSiblingSecret',
+      'routePreservedPathSecret',
+      'routeCookiePathSecret',
+      'routeControlStandaloneSecret',
+      'routeHexEscapeSepSecret',
+      'routeOctalEscapeSepSecret',
+      'routeBraceEscapeSepSecret',
+      'routeBackspaceLetterSepSecret',
+      'LTAI5tRouteAlibabaSecret123456789',
+      'AIzaSyRouteGcpApiKey123456789012345678901',
+      'xoxb-routeSlackTokenSecret-123456',
+      'routeAwsQuerySigSecret',
+      'routeAccountKeySecret',
+      'routeSecretValueSecret',
     ]) {
       expect(combined).not.toContain(secret);
       const probe = await fetch(

@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as nodeFs from 'node:fs';
 import type {
   DaemonLogEntry,
   DaemonLogLevelFilter,
@@ -12,8 +11,10 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { Application, Request, RequestHandler } from 'express';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import { scanForSecrets } from '@qwen-code/qwen-code-core/memory/secret-scanner.js';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import { openNoFollowRegularFileForRead } from '../no-follow-open.js';
 
 export const DEFAULT_DAEMON_LOG_TAIL_LINES = 200;
 export const MAX_DAEMON_LOG_TAIL_LINES = 500;
@@ -60,11 +61,17 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+const AUTH_WS_TOKEN_SRC =
+  '(?:[\\s\\x00-\\x1f\\x7f-\\x9f]|\\\\+u\\{[0-9a-fA-F]{1,6}\\}|\\\\+x[0-9a-fA-F]{2}|\\\\+[0-7]{1,3}|\\\\+[tnrfvb]|\\\\+u[0-9a-fA-F]{4})';
+const AUTH_SCHEME_SEP_SRC = `(?:${AUTH_WS_TOKEN_SRC})+`;
+const AUTH_WS_OR_EMPTY_SRC = `(?:${AUTH_WS_TOKEN_SRC})*`;
+
 const BEARER_OR_BASIC_RE =
   /\b(Bearer|Basic)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9._~+/=:-]*:[A-Za-z0-9._~+/=:-]+)/gi;
-const STANDALONE_BEARER_QUOTED_PREFIX_RE =
-  // eslint-disable-next-line no-control-regex
-  /\b(?:Bearer|Basic)((?:[\s\x00-\x1f\x7f-\x9f]|\\+[tnrfvb]|\\+u[0-9a-fA-F]{4})*)/gi;
+const STANDALONE_BEARER_QUOTED_PREFIX_RE = new RegExp(
+  `\\b(?:Bearer|Basic)(${AUTH_WS_OR_EMPTY_SRC})`,
+  'gi',
+);
 const BEARER_UNQUOTED_TOKEN_RE = /[A-Za-z0-9._~+/=:-]+/y;
 // Bounded scheme length (RFC 3986 schemes are short) keeps worst-case matching
 // linear. The username charset excludes ':' while the greedy password charset
@@ -72,8 +79,10 @@ const BEARER_UNQUOTED_TOKEN_RE = /[A-Za-z0-9._~+/=:-]+/y;
 // password closes at the last '@' before the host path/whitespace, not the first.
 const URL_USERINFO_RE =
   /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}(?:\\*:|\\+u003a)(?:\\*\/|\\+u002f)(?:\\*\/|\\+u002f))((?:\\.|[^:/\\\s])*)(?::((?:\\.|[^/\\\s])*))?@/gi;
-const AUTH_HEADER_QUOTED_PREFIX_RE =
-  /["']?(?:proxy-)?authorization["']?\s*(?:\\*[:=]|\\+u003[ad])\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/gi;
+const AUTH_HEADER_QUOTED_PREFIX_RE = new RegExp(
+  `["']?(?:proxy-)?authorization["']?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad])${AUTH_WS_OR_EMPTY_SRC}(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?`,
+  'gi',
+);
 
 function escapedQuotedValueEnd(line: string, quoteIndex: number): number {
   const quote = line[quoteIndex]!;
@@ -159,36 +168,33 @@ function redactAuthorizationHeaderQuotedValue(line: string): string {
 // `proxy-authorization`): the literal `authorization` starts the match (fast
 // literal scan), and `_`/`-` before it is accepted as a prefixed-name
 // boundary; any prefix text stays outside the replaced span.
-const AUTH_HEADER_PREFIX_SRC =
-  '(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))((?:proxy-)?authorization["\']?\\s*(?:\\\\*[:=]|\\\\+u003[ad])\\s*)';
+const AUTH_HEADER_PREFIX_SRC = `(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))((?:proxy-)?authorization["']?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad])${AUTH_WS_OR_EMPTY_SRC})`;
 const DIGEST_AUTH_RE = new RegExp(
-  `${AUTH_HEADER_PREFIX_SRC}Digest\\s+[^\\r\\n]*`,
+  `${AUTH_HEADER_PREFIX_SRC}Digest${AUTH_SCHEME_SEP_SRC}[^\\r\\n]*`,
   'gi',
 );
-const AUTH_SCHEME_SEP_SRC =
-  '(?:[\\s\\x00-\\x1f\\x7f-\\x9f]|\\\\+[tnrfvb]|\\\\+u[0-9a-fA-F]{4})+';
 const AUTH_HEADER_UNQUOTED_RE = new RegExp(
-  `${AUTH_HEADER_PREFIX_SRC}(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]|(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC}(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?(?=\\S)`,
+  `${AUTH_HEADER_PREFIX_SRC}(?!\\[REDACTED\\](?![A-Za-z0-9_])|["']|\\\\+["']|\\\\+u002[27]|(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC}(?:\\[REDACTED\\](?![A-Za-z0-9_])|["']|\\\\+["']|\\\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?(?=\\S)`,
   'gi',
 );
 // Unknown RFC 7235 auth schemes (`Negotiate`, `AWS4-HMAC-SHA256`, `OAuth`,
 // `SCRAM-SHA-256`, …) carry credentials after the scheme word; the known
 // scheme branch above stops at whitespace, so consume through end of line.
 const AUTH_HEADER_UNKNOWN_SCHEME_RE = new RegExp(
-  `${AUTH_HEADER_PREFIX_SRC}(?!(?:Bearer|Basic|Token|Digest)\\b)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])([A-Za-z0-9!#$%&'*+.^_\`|~-]+${AUTH_SCHEME_SEP_SRC})([^\\r\\n]+?)`,
+  `${AUTH_HEADER_PREFIX_SRC}(?!(?:Bearer|Basic|Token|Digest)\\b)(?!\\[REDACTED\\](?![A-Za-z0-9_])|["']|\\\\+["']|\\\\+u002[27])([A-Za-z0-9!#$%&'*+.^_\`|~-]+${AUTH_SCHEME_SEP_SRC})([^\\r\\n]+?)`,
   'gi',
 );
 // Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)
 // without crossing into subsequent space-separated log fields. Space-containing
 // cookie pair names (`api key`, multi-word keys of any length) are handled
 // fail-closed by the Cookie pre-pass before this pattern runs.
-const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=(?:[^\\s,;"']|,(?=[^\\s]))*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
+const COOKIE_PAIR = `(?:\\[REDACTED\\][A-Za-z0-9_][A-Za-z0-9_.-]*|[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=(?:[^\\s,;"']|,(?=[^\\s]))*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
 const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
-  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie\\s*(?:\\\\*:|\\\\+u003a)\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:[ \\t]*;+[ \\t]*${COOKIE_PAIR})*`,
+  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*:|\\\\+u003a)${AUTH_WS_OR_EMPTY_SRC})(?!\\[REDACTED\\](?![A-Za-z0-9_]))${COOKIE_PAIR}(?:[ \\t]*;+[ \\t]*${COOKIE_PAIR})*`,
   'gi',
 );
 const SENSITIVE_KEY_ALT =
-  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|session|sid|password|passphrase|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie(?!\\s*:)|set-cookie(?!\\s*:)|x-api-key|x-auth-token)';
+  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|account[_-]?key|secret[_-]?value|connection[_-]?string|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|session|sid|password|passphrase|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie(?!\\s*:)|set-cookie(?!\\s*:)|x-api-key|x-auth-token)';
 // Keys separate their words with spaces as well as `_` or `-` (`api key`,
 // `x api key`), so both passes accept the same spellings.
 const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
@@ -230,6 +236,11 @@ const SK_TOKEN_RE = /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b/g;
 const GITHUB_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
 const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
+const ALIBABA_KEY_RE = /\bLTAI[A-Za-z0-9]{12,}\b/g;
+const GCP_API_KEY_RE = /\bAIza[\w-]{35,}/g;
+const SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
+const AWS_QUERY_SIGNATURE_RE =
+  /\b(X-Amz-(?:Signature|Credential|Security-Token)=)[^&\s"'<>]+/gi;
 const JWT_TOKEN_RE =
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const GLUED_AFTER_REDACTED_QUOTE_RE =
@@ -448,6 +459,19 @@ function collectEscapedQuoteTokens(line: string): EscapedQuoteToken[] {
   return tokens;
 }
 
+function isSafeEscapedValueFollowTail(line: string, end: number): boolean {
+  let cursor = end;
+  while (
+    cursor < line.length &&
+    (line[cursor] === ' ' || line[cursor] === '\t' || line[cursor] === '\r')
+  ) {
+    cursor += 1;
+  }
+  if (cursor >= line.length) return true;
+  if (',;)}])\'"'.includes(line[cursor]!)) return true;
+  return isSafeFieldTail(line, end);
+}
+
 function findEscapedValueEnd(
   line: string,
   tokens: EscapedQuoteToken[],
@@ -455,6 +479,7 @@ function findEscapedValueEnd(
   open: EscapedQuoteToken,
 ): { valueEnd: number; next: number } {
   let closing = openIndex + 1;
+  let deferredClose: number | null = null;
   while (closing < tokens.length) {
     const token = tokens[closing]!;
     const deeper = isDeeperToken(open, token);
@@ -469,6 +494,11 @@ function findEscapedValueEnd(
         line[token.end] !== undefined &&
         !/[,;}\])]/.test(line[token.end]!)
       ) {
+        closing += 1;
+        continue;
+      }
+      if (!isSafeEscapedValueFollowTail(line, token.end)) {
+        deferredClose = closing;
         closing += 1;
         continue;
       }
@@ -492,11 +522,19 @@ function findEscapedValueEnd(
     }
     return { valueEnd: line.length, next: tokens.length };
   }
-  const closingToken = tokens[closing];
-  return {
-    valueEnd: closingToken ? valueEndBefore(open, closingToken) : line.length,
-    next: closing + 1,
-  };
+  if (closing < tokens.length) {
+    return {
+      valueEnd: valueEndBefore(open, tokens[closing]!),
+      next: closing + 1,
+    };
+  }
+  if (deferredClose !== null) {
+    return {
+      valueEnd: valueEndBefore(open, tokens[deferredClose]!),
+      next: deferredClose + 1,
+    };
+  }
+  return { valueEnd: line.length, next: tokens.length };
 }
 
 function findEscapedContainerEnd(
@@ -930,7 +968,6 @@ const COOKIE_TRAILING_LOG_FIELDS = new Set([
   'marker',
   'host',
   'route',
-  'path',
   'state',
   'error',
   'code',
@@ -962,7 +999,7 @@ function findUnquotedCookieHeaderEnd(
   escapedTokens: EscapedQuoteToken[],
   lastSemicolon: number,
   enclosingEscaped: { run: number; unicode: boolean; char: string } | null,
-): { end: number; spacedKey: boolean } {
+): { end: number; spacedKey: boolean; commaWhitespace: boolean } {
   let inPlainQuote: string | null = null;
   let openEscaped: EscapedQuoteToken | null = null;
   let segmentHasEquals = false;
@@ -971,6 +1008,7 @@ function findUnquotedCookieHeaderEnd(
   let keyChars = 0;
   let keyPendingSpace = false;
   let spacedKey = false;
+  let commaWhitespace = false;
   const fieldAfter = /[ \t]+([A-Za-z_][A-Za-z0-9_.-]*)=/y;
   const spacedPairAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=/y;
   const nextCookieHeader = /(?:set-)?cookie\s*(?:\\*:|\\+u003a)/iy;
@@ -989,7 +1027,7 @@ function findUnquotedCookieHeaderEnd(
             ',}])'.includes(line[token.end]!) ||
             /\s/.test(line[token.end]!))
         ) {
-          return { end: token.start, spacedKey: true };
+          return { end: token.start, spacedKey: true, commaWhitespace };
         }
         openEscaped = token;
       } else if (
@@ -1039,6 +1077,7 @@ function findUnquotedCookieHeaderEnd(
                 ? i
                 : i - 1,
           spacedKey: true,
+          commaWhitespace,
         };
       }
     }
@@ -1061,6 +1100,13 @@ function findUnquotedCookieHeaderEnd(
       i += 1;
       continue;
     }
+    if (
+      ch === ',' &&
+      segmentHasEquals &&
+      (line[i + 1] === ' ' || line[i + 1] === '\t')
+    ) {
+      commaWhitespace = true;
+    }
     if (ch === ' ' || ch === '\t') {
       if (segmentHasEquals) {
         fieldAfter.lastIndex = i;
@@ -1077,7 +1123,7 @@ function findUnquotedCookieHeaderEnd(
           }
           const afterFieldEquals = line[fieldAfter.lastIndex];
           if (afterFieldEquals === undefined || !/\s/.test(afterFieldEquals)) {
-            return { end: i, spacedKey };
+            return { end: i, spacedKey, commaWhitespace };
           }
           spacedKey = true;
           i = fieldAfter.lastIndex;
@@ -1099,6 +1145,17 @@ function findUnquotedCookieHeaderEnd(
           spacedKey = true;
         }
       } else if (inKey && keyChars > 0) {
+        fieldAfter.lastIndex = i;
+        const valuelessField = fieldAfter.exec(line);
+        if (
+          valuelessField &&
+          COOKIE_TRAILING_LOG_FIELDS.has(valuelessField[1]!)
+        ) {
+          const afterFieldEquals = line[fieldAfter.lastIndex];
+          if (afterFieldEquals === undefined || !/\s/.test(afterFieldEquals)) {
+            return { end: i, spacedKey: true, commaWhitespace };
+          }
+        }
         keyPendingSpace = true;
       }
       while (
@@ -1118,7 +1175,7 @@ function findUnquotedCookieHeaderEnd(
     }
     i += 1;
   }
-  return { end: line.length, spacedKey };
+  return { end: line.length, spacedKey, commaWhitespace };
 }
 
 function hasCookieEscapedQuote(
@@ -1238,8 +1295,10 @@ function findLastCookieContinuationSemicolon(
 // field bounds redaction to that field, and a direct header is bounded to its
 // `;`-separated pairs so later note/status fields and the message survive;
 // any unknown boundary conservatively redacts through end of line.
-const COOKIE_HEADER_PREFIX_RE =
-  /((?:(?<![A-Za-z0-9])|(?<=\\u002[27])|(?<=\\n)|(?<=\\r)|(?<=\\t))(?:set-)?cookie\s*(?:\\*:|\\+u003a)\s*)/gi;
+const COOKIE_HEADER_PREFIX_RE = new RegExp(
+  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*:|\\\\+u003a)${AUTH_WS_OR_EMPTY_SRC})`,
+  'gi',
+);
 
 function redactEscapedCookieHeaders(line: string): string {
   let out = '';
@@ -1270,6 +1329,7 @@ function redactEscapedCookieHeaders(line: string): string {
     let hasRawQuote = false;
     let secondHeaderInSpan = false;
     let suspiciousQuotedChars = false;
+    let commaWhitespace = false;
     if (quotedEnd >= 0) {
       headerEnd = quotedEnd;
       spacedKey = hasSpacedCookieHeaderPair(line, end, headerEnd);
@@ -1304,6 +1364,7 @@ function redactEscapedCookieHeaders(line: string): string {
       );
       headerEnd = direct.end;
       spacedKey = direct.spacedKey;
+      commaWhitespace = direct.commaWhitespace;
       const rawValue = line.slice(end, headerEnd);
       hasRawQuote = rawValue.includes('"') || rawValue.includes("'");
     }
@@ -1315,6 +1376,7 @@ function redactEscapedCookieHeaders(line: string): string {
       suspiciousQuotedChars ||
       hasRawQuote ||
       endsWithEquals ||
+      commaWhitespace ||
       (hasBackslash && hasCookieEscapedQuote(line, end, headerEnd));
     if (!shouldRedact) {
       if (quotedEnd >= 0) {
@@ -1353,13 +1415,15 @@ function gluedChunkEnd(line: string, start: number): number {
   return end;
 }
 
-const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE =
-  /(?:proxy-)?authorization(\\*["']|\\+u002[27])?\s*(?:\\*[:=]|\\+u003[ad])\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/i;
+const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE = new RegExp(
+  `(?:proxy-)?authorization(\\\\*["']|\\\\+u002[27])?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad])${AUTH_WS_OR_EMPTY_SRC}(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?`,
+  'i',
+);
 
 // Diagnostic fields stay readable on a log line that also carries an
 // authorization header; only credential-looking quoted values redact.
 const PRESERVED_QUOTED_FIELD_KEY_RE =
-  /^(?:message|msg|note|error|errorMessage|error_message|reason|detail|details|status|statusCode|code|host|path|method|url|stack|user|username|userName|userId|user_id|sessionId|requestId|route|operation|component|action|result|level|event|tag|kind|name|file|line|duration|durationMs|count)$/i;
+  /^(?:message|msg|note|error|errorMessage|error_message|reason|detail|details|status|statusCode|code|host|method|url|stack|user|username|userName|userId|user_id|sessionId|requestId|route|operation|component|action|result|level|event|tag|kind|name|file|line|duration|durationMs|count)$/i;
 
 // A JSON diagnostic field key (`"note":`, `\"note\":`) is structural text, not
 // a credential; keep the key (and, for plain JSON objects, its preserved
@@ -1614,6 +1678,92 @@ function isEscapedCredentialSlot(
     if (spaces === 0 || i < segmentStart) return false;
     tokenEnd = i + 1;
   }
+}
+
+function redactAuthEscapedJsonSiblingValues(line: string): string {
+  if (!/(?:proxy-)?authorization/i.test(line)) return line;
+  const tokens = collectEscapedQuoteTokens(line);
+  if (tokens.length < 2) return line;
+  const kindOf = (token: EscapedQuoteToken): string =>
+    `${token.run}|${token.unicode ? 'u' : 's'}|${token.char}`;
+  const pairs = new Map<number, number>();
+  const openByKind = new Map<string, number>();
+  for (let index = 0; index < tokens.length; index += 1) {
+    const kind = kindOf(tokens[index]!);
+    const openIndex = openByKind.get(kind);
+    if (openIndex !== undefined) {
+      pairs.set(openIndex, index);
+      openByKind.delete(kind);
+    } else {
+      openByKind.set(kind, index);
+    }
+  }
+  let out = '';
+  let cursor = 0;
+  let changed = false;
+  let index = 0;
+  while (index < tokens.length) {
+    const keyOpen = tokens[index]!;
+    let p = keyOpen.start - 1;
+    while (p >= 0 && (line[p] === ' ' || line[p] === '\t')) p -= 1;
+    const prev = p >= 0 ? line[p]! : '';
+    if (prev !== '{' && prev !== ',') {
+      index += 1;
+      continue;
+    }
+    const keyCloseIndex = pairs.get(index);
+    if (keyCloseIndex === undefined) break;
+    const keyClose = tokens[keyCloseIndex]!;
+    let colon = keyClose.end;
+    while (
+      colon < line.length &&
+      (line[colon] === ' ' || line[colon] === '\t')
+    ) {
+      colon += 1;
+    }
+    if (line[colon] !== ':') {
+      index = keyCloseIndex + 1;
+      continue;
+    }
+    const key = line.slice(keyOpen.end, keyClose.start).replace(/\\+$/, '');
+    if (!key || key.includes(':') || key.includes('\\')) {
+      index = keyCloseIndex + 1;
+      continue;
+    }
+    let valueStart = colon + 1;
+    while (
+      valueStart < line.length &&
+      (line[valueStart] === ' ' || line[valueStart] === '\t')
+    ) {
+      valueStart += 1;
+    }
+    const valueOpenIndex = firstEscapedTokenAtOrAfter(tokens, valueStart);
+    const valueOpen = tokens[valueOpenIndex];
+    if (!valueOpen || valueOpen.start !== valueStart) {
+      index = keyCloseIndex + 1;
+      continue;
+    }
+    const valueCloseIndex = pairs.get(valueOpenIndex);
+    if (valueCloseIndex === undefined) {
+      index = valueOpenIndex + 1;
+      continue;
+    }
+    const valueClose = tokens[valueCloseIndex]!;
+    if (!PRESERVED_QUOTED_FIELD_KEY_RE.test(key)) {
+      const content = line.slice(valueOpen.end, valueClose.start);
+      const authSchemePrefixed =
+        /^\s*(?:Bearer|Basic|Token|Digest|OAuth|Negotiate|AWS4-HMAC-SHA256|SCRAM-SHA-256)\b/i.test(
+          content,
+        );
+      if (content !== '[REDACTED]' && !authSchemePrefixed) {
+        out += line.slice(cursor, valueOpen.end) + '[REDACTED]';
+        cursor = valueClose.start;
+        changed = true;
+      }
+    }
+    index = valueCloseIndex + 1;
+  }
+  return changed ? out + line.slice(cursor) : line;
 }
 
 function redactAuthorizationQuotedValues(line: string): string {
@@ -2758,17 +2908,24 @@ function redactStandaloneBearerQuotedCredentials(line: string): string {
 
 function redactSingleLogLine(line: string): string {
   const withAuth = redactAuthorizationQuotedValues(
-    redactAuthorizationHeaderQuotedValue(
-      redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
-        .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
-        .replace(
-          URL_USERINFO_RE,
-          (_match: string, scheme: string, _user: string, password?: string) =>
-            password === undefined
-              ? `${scheme}[REDACTED]@`
-              : `${scheme}[REDACTED]:[REDACTED]@`,
-        ),
-    ).replace(DIGEST_AUTH_RE, '$1[REDACTED]'),
+    redactAuthEscapedJsonSiblingValues(
+      redactAuthorizationHeaderQuotedValue(
+        redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
+          .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
+          .replace(
+            URL_USERINFO_RE,
+            (
+              _match: string,
+              scheme: string,
+              _user: string,
+              password?: string,
+            ) =>
+              password === undefined
+                ? `${scheme}[REDACTED]@`
+                : `${scheme}[REDACTED]:[REDACTED]@`,
+          ),
+      ).replace(DIGEST_AUTH_RE, '$1[REDACTED]'),
+    ),
   );
   let redacted = redactUnquotedTailAware(
     redactUnknownSchemeAuthHeaders(withAuth),
@@ -2785,13 +2942,18 @@ function redactSingleLogLine(line: string): string {
   redacted = redactEscapedQuotedSensitiveValues(redacted);
   redacted = redactRedactedMarkerTails(redacted);
   redacted = redactStandaloneBearerQuotedCredentials(redacted);
-  return redacted
+  const finished = redacted
     .replace(SK_TOKEN_RE, '[REDACTED]')
     .replace(GITHUB_TOKEN_RE, '[REDACTED]')
     .replace(GITHUB_PAT_RE, '[REDACTED]')
     .replace(AWS_KEY_RE, '[REDACTED]')
+    .replace(ALIBABA_KEY_RE, '[REDACTED]')
+    .replace(GCP_API_KEY_RE, '[REDACTED]')
+    .replace(SLACK_TOKEN_RE, '[REDACTED]')
+    .replace(AWS_QUERY_SIGNATURE_RE, '$1[REDACTED]')
     .replace(JWT_TOKEN_RE, '[REDACTED]')
     .replace(GLUED_AFTER_REDACTED_QUOTE_RE, '$1[REDACTED]');
+  return scanForSecrets(finished).length > 0 ? '[REDACTED]' : finished;
 }
 
 function redactPemAwareLine(
@@ -2952,55 +3114,28 @@ class UnsafeLogPathError extends Error {
   }
 }
 
-function isErrno(error: unknown, code: string): boolean {
-  return (
-    error instanceof Error &&
-    'code' in error &&
-    (error as NodeJS.ErrnoException).code === code
-  );
-}
-
 interface TailReadResult {
   text: string;
   fileSizeBytes: number;
   byteWindowTruncated: boolean;
 }
 
-async function readBoundedLogTail(
+export async function readBoundedLogTail(
   logPath: string,
   maxBytes: number,
 ): Promise<TailReadResult | null> {
-  let preStat: nodeFs.Stats;
-  try {
-    preStat = await nodeFs.promises.lstat(logPath);
-  } catch (error) {
-    if (isErrno(error, 'ENOENT')) return null;
-    throw error;
+  const opened = await openNoFollowRegularFileForRead(logPath);
+  if (!opened.ok) {
+    if (opened.kind === 'missing') return null;
+    throw new UnsafeLogPathError(
+      opened.kind === 'symlink'
+        ? 'Daemon log path is a symbolic link'
+        : 'Daemon log path is not a regular file',
+    );
   }
-  if (preStat.isSymbolicLink() || !preStat.isFile()) {
-    throw new UnsafeLogPathError('Daemon log path is not a regular file');
-  }
-
-  const openFlags =
-    nodeFs.constants.O_RDONLY | (nodeFs.constants.O_NOFOLLOW ?? 0);
-  let handle: nodeFs.promises.FileHandle;
+  const handle = opened.handle;
   try {
-    handle = await nodeFs.promises.open(logPath, openFlags);
-  } catch (error) {
-    if (isErrno(error, 'ENOENT')) return null;
-    if (isErrno(error, 'ELOOP')) {
-      throw new UnsafeLogPathError('Daemon log path is a symbolic link');
-    }
-    throw error;
-  }
-
-  try {
-    const fdStat = await handle.stat();
-    if (!fdStat.isFile()) {
-      throw new UnsafeLogPathError('Daemon log path is not a regular file');
-    }
-
-    const fileSizeBytes = fdStat.size;
+    const fileSizeBytes = opened.stat.size;
     if (fileSizeBytes === 0) {
       return { text: '', fileSizeBytes: 0, byteWindowTruncated: false };
     }

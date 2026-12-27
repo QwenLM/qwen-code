@@ -2070,4 +2070,81 @@ describe('daemon log redaction escape boundaries', () => {
     expect(output).not.toContain('aB');
     expect(output).toContain('note="authorization: [REDACTED]"');
   });
+
+  it('redacts round-82 review and verify entrance shapes', () => {
+    const redacted = redactDaemonLogText(
+      [
+        String.raw`log: authorization:\u0020Bearer authEscWsSecret`,
+        String.raw`log: authorization:\tBearer authEscTabSecret`,
+        String.raw`log: Bearer\x0b bearerHexSecret`,
+        'Set-Cookie: a=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; cf_clearance=setCookieExpiresSecret',
+        String.raw`{\"authorization\":\"Bearer abc\",\"connectionString\":\"escapedJsonSiblingSecret\"}`,
+        String.raw`{\"authorization\":\"Bearer abc\",\"note\":\"keepMe\"}`,
+        String.raw`authorization: Basic abc path="/cb?code=preservedPathSecret"`,
+        String.raw`Cookie: a=foo path=/cookiePathSecret`,
+        String.raw`Set-Cookie: sid=x; Path=/; HttpOnly status=200`,
+        String.raw`{\"password\":\"x\" innerQuoteTailSecret\"}`,
+        String.raw`authorization: [REDACTED]markerGluedAuthSecret`,
+        String.raw`Cookie: [REDACTED]markerGluedCookieSecret`,
+        String.raw`authorization: Negotiate\x0b hexEscapeSepSecret status=401`,
+        String.raw`authorization: Negotiate\013 octalEscapeSepSecret status=401`,
+        String.raw`authorization: Negotiate\u{000b} braceEscapeSepSecret status=401`,
+        String.raw`authorization: Negotiate\v verticalLetterSepSecret status=401`,
+        String.raw`authorization: Negotiate\b backspaceLetterSepSecret status=401`,
+        'LTAI5tQmZzYyXxWwVvUuTtRrSs',
+        'AIzaSyA123456789012345678901234567890123',
+        'xoxb-123456789012-123456789012-abcdefABCDEF',
+        String.raw`https://example.com/object?X-Amz-Signature=awsQuerySigSecret`,
+        String.raw`AccountKey=azureAccountKeySecret=`,
+        String.raw`payload={"secretValue":"secretValueMarker"}`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'authEscWsSecret',
+      'authEscTabSecret',
+      'bearerHexSecret',
+      'setCookieExpiresSecret',
+      'escapedJsonSiblingSecret',
+      'preservedPathSecret',
+      'cookiePathSecret',
+      'innerQuoteTailSecret',
+      'markerGluedAuthSecret',
+      'markerGluedCookieSecret',
+      'hexEscapeSepSecret',
+      'octalEscapeSepSecret',
+      'braceEscapeSepSecret',
+      'verticalLetterSepSecret',
+      'backspaceLetterSepSecret',
+      'LTAI5tQmZzYyXxWwVvUuTtRrSs',
+      'AIzaSyA123456789012345678901234567890123',
+      'xoxb-123456789012-123456789012-abcdefABCDEF',
+      'awsQuerySigSecret',
+      'azureAccountKeySecret',
+      'secretValueMarker',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain(String.raw`authorization:\u0020[REDACTED]`);
+    expect(redacted).toContain(String.raw`Bearer\x0b [REDACTED]`);
+    expect(redacted).toContain('Set-Cookie: [REDACTED]');
+    expect(redacted).toContain(String.raw`\"note\":\"keepMe\"`);
+    expect(redacted).toContain('path="[REDACTED]"');
+    expect(redacted).toContain('Set-Cookie: [REDACTED] status=200');
+    expect(redacted).toContain('X-Amz-Signature=[REDACTED]');
+    expect(redacted).toContain('AccountKey=[REDACTED]');
+    expect(redacted).toContain('"secretValue":"[REDACTED]"');
+    for (const ch of ['\u001c', '\u0001', '\u007f', '\u0085']) {
+      const out = redactDaemonLogText(
+        `note=Bearer${ch}controlStandaloneSecret tail=1`,
+      );
+      expect(out).not.toContain('controlStandaloneSecret');
+      expect(out).toContain(`note=Bearer${ch}[REDACTED] tail=1`);
+    }
+    for (let code = 0x20; code <= 0x7e; code += 1) {
+      const out = redactDaemonLogText(
+        `password=a${String.fromCharCode(code)}SECRET`,
+      );
+      expect(out).not.toContain('SECRET');
+    }
+  });
 });
