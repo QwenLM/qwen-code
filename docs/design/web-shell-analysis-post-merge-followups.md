@@ -71,7 +71,6 @@ Require the serialized table-preview marker to include its structural value pref
 - `packages/web-shell/client/utils/table-preview.test.ts`
 - `docs/design/web-shell-analysis-post-merge-followups.md`
 - `docs/design/web-shell-analysis-post-merge-followups.zh-CN.md`
-- `.qwen/e2e-tests/web-shell-analysis-post-merge-followups.md`
 
 ## Constraints and risks
 

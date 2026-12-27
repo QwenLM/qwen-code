@@ -71,7 +71,6 @@ A1–A12 数据分析切片已经合入 `main`。合入后的评审识别出若�
 - `packages/web-shell/client/utils/table-preview.test.ts`
 - `docs/design/web-shell-analysis-post-merge-followups.md`
 - `docs/design/web-shell-analysis-post-merge-followups.zh-CN.md`
-- `.qwen/e2e-tests/web-shell-analysis-post-merge-followups.md`
 
 ## 约束与风险
 
