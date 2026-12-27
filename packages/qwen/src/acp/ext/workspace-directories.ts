@@ -10,9 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
 import type {
+  WorkspaceChangeResult,
   WorkspaceDirectoriesParams,
   WorkspaceDirectoriesResult,
 } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import {
   deleteCommentJsonProperty,
   getCommentJsonProperty,
@@ -43,10 +45,12 @@ export interface WorkspaceDirectoriesHost {
   addDirectories(
     sessionId: string,
     directories: readonly string[],
+    options?: { persist?: boolean },
   ): Promise<SessionDirectoryMutationResult>;
   removeDirectories(
     sessionId: string,
     directories: readonly string[],
+    options?: { persist?: boolean },
   ): Promise<SessionDirectoryMutationResult>;
   isTrusted?(workspaceDir: string): boolean;
   env?: Readonly<NodeJS.ProcessEnv>;
@@ -57,6 +61,8 @@ function expandHomeDir(entry: string): string {
   if (entry.startsWith('~/') || entry.startsWith('~\\')) {
     return path.join(os.homedir(), entry.slice(2));
   }
+  const match = /^%userprofile%([\\/].*)?$/i.exec(entry);
+  if (match) return path.join(os.homedir(), (match[1] ?? '').slice(1));
   return entry;
 }
 
@@ -158,9 +164,11 @@ function readWorkspaceDirectorySettings(filePath: string): {
   if (!existsSync(filePath)) {
     return { includeDirectories: [], additionalDirectories: [] };
   }
-  const parsed: unknown = JSON.parse(
-    stripJsonc(readFileSync(filePath, 'utf8')),
-  );
+  const text = stripJsonc(readFileSync(filePath, 'utf8'));
+  if (!text.trim()) {
+    return { includeDirectories: [], additionalDirectories: [] };
+  }
+  const parsed: unknown = JSON.parse(text);
   if (!isRecord(parsed)) {
     throw new Error('Workspace settings file is not a JSON object');
   }
@@ -179,25 +187,60 @@ function readWorkspaceDirectorySettings(filePath: string): {
 function persistWorkspaceIncludeDirectories(
   filePath: string,
   next: readonly string[],
+  primaryDirectory: string,
+  env: Readonly<NodeJS.ProcessEnv>,
 ): void {
-  mutateSettingsFile(filePath, (latest) => {
-    let changed = false;
-    changed =
-      setCommentJsonProperty(
-        latest,
-        ['context', 'includeDirectories'],
-        [...next],
-      ) || changed;
-    const shadowKey = ['permissions', 'additionalDirectories'];
-    if (getCommentJsonProperty(latest, shadowKey) !== undefined) {
-      changed = deleteCommentJsonProperty(latest, shadowKey) || changed;
-      const permissions = getCommentJsonProperty(latest, ['permissions']);
-      if (isRecord(permissions) && Object.keys(permissions).length === 0) {
-        deleteCommentJsonProperty(latest, ['permissions']);
+  mutateSettingsFile(
+    filePath,
+    (latest) => {
+      let changed = false;
+      changed =
+        setCommentJsonProperty(
+          latest,
+          ['context', 'includeDirectories'],
+          [...next],
+        ) || changed;
+      const shadowKey = ['permissions', 'additionalDirectories'];
+      if (getCommentJsonProperty(latest, shadowKey) !== undefined) {
+        changed = deleteCommentJsonProperty(latest, shadowKey) || changed;
+        const permissions = getCommentJsonProperty(latest, ['permissions']);
+        if (isRecord(permissions) && Object.keys(permissions).length === 0) {
+          deleteCommentJsonProperty(latest, ['permissions']);
+        }
       }
+      return changed;
+    },
+    {
+      writeRoot: path.join(primaryDirectory, SETTINGS_DIRECTORY_NAME),
+      protectedPaths: [path.join(getGlobalQwenDirLite(env), 'settings.json')],
+    },
+  );
+}
+
+async function applyDirectoryChangeToLiveSessions(
+  host: WorkspaceDirectoriesHost,
+  action: 'add' | 'remove',
+  canonicalPath: string,
+  options?: { persist?: boolean },
+): Promise<string[]> {
+  const warnings: string[] = [];
+  for (const sessionId of host.getActiveSessionIds()) {
+    try {
+      const result =
+        action === 'add'
+          ? await host.addDirectories(sessionId, [canonicalPath], options)
+          : await host.removeDirectories(sessionId, [canonicalPath], options);
+      for (const failure of result.failed ?? []) {
+        warnings.push(failure.error);
+      }
+      for (const warning of result.warnings ?? []) {
+        warnings.push(warning);
+      }
+    } catch (error) {
+      warnings.push(error instanceof Error ? error.message : String(error));
     }
-    return changed;
-  });
+  }
+  return warnings;
 }
 
 export async function handleWorkspaceDirectories(
@@ -352,31 +395,105 @@ export async function handleWorkspaceDirectories(
   const listChanged = nextEntries.length !== entries.length;
 
   if (listChanged) {
-    persistWorkspaceIncludeDirectories(workspaceSettingsPath, next);
+    persistWorkspaceIncludeDirectories(
+      workspaceSettingsPath,
+      next,
+      primaryDirectory,
+      effectiveEnv,
+    );
   }
 
-  const warnings: string[] = [];
-  for (const sessionId of host.getActiveSessionIds()) {
-    try {
-      const result =
-        action === 'add'
-          ? await host.addDirectories(sessionId, [canonicalPath])
-          : await host.removeDirectories(sessionId, [canonicalPath]);
-      for (const failure of result.failed ?? []) {
-        warnings.push(failure.error);
-      }
-      for (const warning of result.warnings ?? []) {
-        warnings.push(warning);
-      }
-    } catch (error) {
-      warnings.push(error instanceof Error ? error.message : String(error));
-    }
-  }
+  const warnings = await applyDirectoryChangeToLiveSessions(
+    host,
+    action,
+    canonicalPath,
+    { persist: true },
+  );
 
   return {
     primaryDirectory,
     directories: nextEntries.map(({ canonical }) => canonical),
     changed: listChanged,
+    warnings,
+  };
+}
+
+const UNPORTED_WORKSPACE_CHANGE_KINDS = new Set([
+  'permissions',
+  'settings',
+  'sessionWorkflow',
+  'modelProviders',
+  'skills',
+  'mcpManage',
+]);
+
+/**
+ * Applies a directory change already persisted by the primary shard to this
+ * shard's live sessions without rewriting workspace settings.
+ */
+export async function handleWorkspaceDirectoryChange(
+  params: Record<string, unknown>,
+  host: WorkspaceDirectoriesHost,
+): Promise<WorkspaceChangeResult> {
+  const kind = params['kind'];
+  if (typeof kind === 'string' && UNPORTED_WORKSPACE_CHANGE_KINDS.has(kind)) {
+    throw RequestError.methodNotFound(
+      SERVE_CONTROL_EXT_METHODS.workspaceChange,
+    );
+  }
+  if (kind !== 'directories') {
+    throw RequestError.invalidParams(
+      undefined,
+      'Unsupported workspace change kind',
+    );
+  }
+  const revision = params['revision'];
+  if (
+    params['v'] !== 1 ||
+    typeof revision !== 'number' ||
+    !Number.isInteger(revision) ||
+    revision < 0 ||
+    typeof params['tightening'] !== 'boolean' ||
+    typeof params['cwd'] !== 'string' ||
+    params['cwd'].length === 0
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Invalid workspace change envelope',
+    );
+  }
+  const action = params['action'];
+  const rawPath = params['path'];
+  if (action !== 'add' && action !== 'remove') {
+    throw RequestError.invalidParams(
+      undefined,
+      "action must be 'add' or 'remove'",
+    );
+  }
+  if (
+    typeof rawPath !== 'string' ||
+    rawPath.length === 0 ||
+    rawPath.includes('\0')
+  ) {
+    throw RequestError.invalidParams(undefined, 'path is required');
+  }
+
+  const primaryDirectory = host.getPrimaryDirectory();
+  const customEnv = buildWorkspaceEnv(primaryDirectory, host.env);
+  const expanded = resolveEnvVarsInObject(rawPath, { customEnv });
+  const canonicalPath = await resolveDirectoryEntry(primaryDirectory, expanded);
+
+  const warnings = await applyDirectoryChangeToLiveSessions(
+    host,
+    action,
+    canonicalPath,
+    { persist: false },
+  );
+
+  return {
+    v: 1,
+    revision,
+    acknowledged: true,
     warnings,
   };
 }
@@ -396,5 +513,35 @@ export function createWorkspaceDirectoriesHandler(
       () => undefined,
     );
     return run as Promise<unknown> as Promise<Record<string, unknown>>;
+  };
+}
+
+/** Serializes workspace directory + sibling change calls on one ACP server. */
+export function createWorkspaceDirectoryHandlers(
+  host: WorkspaceDirectoriesHost,
+): {
+  workspaceDirectories: (
+    params: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>>;
+  workspaceChange: (
+    params: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>>;
+} {
+  let queue: Promise<unknown> = Promise.resolve();
+  const enqueue = <T>(
+    fn: () => Promise<T>,
+  ): Promise<Record<string, unknown>> => {
+    const run = queue.then(fn, fn);
+    queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run as Promise<unknown> as Promise<Record<string, unknown>>;
+  };
+  return {
+    workspaceDirectories: (params) =>
+      enqueue(() => handleWorkspaceDirectories(params, host)),
+    workspaceChange: (params) =>
+      enqueue(() => handleWorkspaceDirectoryChange(params, host)),
   };
 }

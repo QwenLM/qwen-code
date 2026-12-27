@@ -196,4 +196,72 @@ describe('QwenAcpServer W2 language and workspace directory control methods', ()
       { persist: true },
     );
   });
+
+  it('acknowledges qwen/control/workspace/change directories fan-out on sibling shards without persisting', async () => {
+    const { project, extra } = await makeSandbox();
+    const { server, live, addDirectories, removeDirectories } = setup({
+      primaryDirectory: project,
+    });
+    live.add(ID);
+
+    const addAck = await server.extMethod(
+      SERVE_CONTROL_EXT_METHODS.workspaceChange,
+      {
+        v: 1,
+        revision: 0,
+        kind: 'directories',
+        tightening: false,
+        cwd: project,
+        action: 'add',
+        path: extra,
+      },
+    );
+    expect(addAck).toEqual({
+      v: 1,
+      revision: 0,
+      acknowledged: true,
+      warnings: [],
+    });
+    expect(addDirectories).toHaveBeenCalledWith(
+      expect.anything(),
+      ID,
+      [extra],
+      { persist: false },
+    );
+
+    const removeAck = await server.extMethod(
+      SERVE_CONTROL_EXT_METHODS.workspaceChange,
+      {
+        v: 1,
+        revision: 0,
+        kind: 'directories',
+        tightening: false,
+        cwd: project,
+        action: 'remove',
+        path: extra,
+      },
+    );
+    expect(removeAck).toEqual({
+      v: 1,
+      revision: 0,
+      acknowledged: true,
+      warnings: [],
+    });
+    expect(removeDirectories).toHaveBeenCalledWith(
+      expect.anything(),
+      ID,
+      [extra],
+      { persist: false },
+    );
+
+    await expect(
+      server.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {
+        v: 1,
+        revision: 1,
+        kind: 'permissions',
+        tightening: false,
+        cwd: project,
+      }),
+    ).rejects.toMatchObject({ code: -32601 });
+  });
 });

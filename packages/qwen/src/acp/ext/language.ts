@@ -24,8 +24,6 @@ import {
 } from '@qwen-code/resource';
 import {
   getGlobalQwenDirLite,
-  getSystemDefaultsPath,
-  getSystemSettingsPath,
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { parse as parseEnvFile } from 'dotenv';
@@ -254,26 +252,30 @@ function defaultPersistUserSettings(updates: {
   outputLanguage?: string;
 }): void {
   const userSettingsPath = path.join(getGlobalQwenDirLite(), 'settings.json');
-  mutateSettingsFile(userSettingsPath, (latest) => {
-    let changed = false;
-    changed =
-      setCommentJsonProperty(
-        latest,
-        ['general', 'language'],
-        updates.language,
-      ) || changed;
-    changed = deleteAndPrune(latest, ['ui', 'language']) || changed;
-    if (updates.outputLanguage !== undefined) {
+  mutateSettingsFile(
+    userSettingsPath,
+    (latest) => {
+      let changed = false;
       changed =
         setCommentJsonProperty(
           latest,
-          ['general', 'outputLanguage'],
-          updates.outputLanguage,
+          ['general', 'language'],
+          updates.language,
         ) || changed;
-      changed = deleteAndPrune(latest, ['language']) || changed;
-    }
-    return changed;
-  });
+      changed = deleteAndPrune(latest, ['ui', 'language']) || changed;
+      if (updates.outputLanguage !== undefined) {
+        changed =
+          setCommentJsonProperty(
+            latest,
+            ['general', 'outputLanguage'],
+            updates.outputLanguage,
+          ) || changed;
+        changed = deleteAndPrune(latest, ['language']) || changed;
+      }
+      return changed;
+    },
+    { newFileMode: 0o600 },
+  );
 }
 
 function canonicalDirSync(dir: string): string {
@@ -344,9 +346,9 @@ function readOutputLanguageFromFile(
   customEnv: Record<string, string>,
 ): string | undefined {
   if (!existsSync(filePath)) return undefined;
-  const parsed: unknown = JSON.parse(
-    stripJsonc(readFileSync(filePath, 'utf8')),
-  );
+  const text = stripJsonc(readFileSync(filePath, 'utf8'));
+  if (!text.trim()) return undefined;
+  const parsed: unknown = JSON.parse(text);
   if (!isRecord(parsed)) {
     throw new Error(`Settings file ${filePath} is not a JSON object`);
   }
@@ -369,18 +371,13 @@ function defaultReadWorkspaceOutputLanguage(
   const userDotEnv = readEnvFile(userConfigDir);
   const userCustomEnv = buildCustomEnv(userDotEnv, hostEnv);
 
-  if (flagSettings) {
-    const flagRaw = extractOutputLanguage(flagSettings);
-    if (flagRaw !== undefined) {
-      return resolveEnvVarsInObject(flagRaw, { customEnv: userCustomEnv });
-    }
+  // Match QwenSettingsService: the flag layer (--settings) is not run through
+  // 0.28 key adaptation, so sessions only observe the kernel `language` key.
+  if (flagSettings && typeof flagSettings['language'] === 'string') {
+    return resolveEnvVarsInObject(flagSettings['language'], {
+      customEnv: userCustomEnv,
+    });
   }
-
-  const systemValue = readOutputLanguageFromFile(
-    getSystemSettingsPath(effectiveEnv),
-    userCustomEnv,
-  );
-  if (systemValue !== undefined) return systemValue;
 
   if (!trusted || !isWorkspaceSettingsActive(workspaceDir, effectiveEnv)) {
     return undefined;
@@ -422,14 +419,8 @@ function defaultReadEffectiveOutputLanguage(
     : process.env;
   const userConfigDir = getGlobalQwenDirLite(effectiveEnv);
   const userCustomEnv = buildCustomEnv(readEnvFile(userConfigDir), hostEnv);
-  const userValue = readOutputLanguageFromFile(
-    path.join(userConfigDir, 'settings.json'),
-    userCustomEnv,
-  );
-  if (userValue !== undefined) return userValue;
-
   return readOutputLanguageFromFile(
-    getSystemDefaultsPath(effectiveEnv),
+    path.join(userConfigDir, 'settings.json'),
     userCustomEnv,
   );
 }
@@ -520,6 +511,7 @@ export function createLanguageHandlers(host: LanguageHost): {
           ? host.isTrusted(primaryDirectory)
           : isLegacyFolderTrusted(primaryDirectory);
         let workspaceOverride: string | undefined;
+        let overrideUnreadable = false;
         try {
           workspaceOverride = host.readWorkspaceOutputLanguage
             ? host.readWorkspaceOutputLanguage(primaryDirectory)
@@ -530,9 +522,9 @@ export function createLanguageHandlers(host: LanguageHost): {
                 host.flagSettings,
               );
         } catch {
-          workspaceOverride = undefined;
+          overrideUnreadable = true;
         }
-        if (workspaceOverride === undefined) {
+        if (workspaceOverride === undefined && !overrideUnreadable) {
           try {
             const others = host.setLanguageForAllSessions(replyLanguage);
             const own = others.find(
@@ -592,6 +584,7 @@ export function createLanguageHandlers(host: LanguageHost): {
           replyLanguage = toReplyLanguage(configured);
         } else {
           let workspaceOverride: string | undefined;
+          let overrideUnreadable = false;
           try {
             workspaceOverride = host.readWorkspaceOutputLanguage
               ? host.readWorkspaceOutputLanguage(primaryDirectory)
@@ -602,7 +595,14 @@ export function createLanguageHandlers(host: LanguageHost): {
                   host.flagSettings,
                 );
           } catch {
-            workspaceOverride = undefined;
+            overrideUnreadable = true;
+          }
+          if (overrideUnreadable) {
+            return {
+              language: resolvedLanguage,
+              sessions: 0,
+              failed: 0,
+            };
           }
           replyLanguage = toReplyLanguage(
             workspaceOverride ?? resolveOutputLanguageSetting(language),

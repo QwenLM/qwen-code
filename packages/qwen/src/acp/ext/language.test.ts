@@ -4,11 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { I18nService } from '@qwen-code/core';
+import type { SettingsService } from '@qwen-code/resource';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { QwenSettingsService } from '../../settings-preparation.js';
 import { createLanguageHandlers, type LanguageHost } from './language.js';
 
 const SESSION_ID = '11111111-1111-4111-8111-11111111111a';
@@ -280,6 +283,65 @@ describe('qwen/control/session/language', () => {
     expect(saved['language']).toBeUndefined();
     expect(saved['ui']).toBeUndefined();
   });
+
+  it('creates a new user settings.json with 0600 permissions on first language switch', async () => {
+    const root = await makeTempDir('qwen-lang-mode-');
+    const qwenHome = path.join(root, '.qwen');
+    const workspace = path.join(root, 'project');
+    await mkdir(qwenHome, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    vi.stubEnv('QWEN_HOME', qwenHome);
+
+    const { handlers } = makeHost({
+      getPrimaryDirectory: () => workspace,
+      persistUserSettings: undefined,
+    });
+
+    await handlers.sessionLanguage({
+      sessionId: SESSION_ID,
+      language: 'zh',
+      syncOutputLanguage: true,
+    });
+
+    const settingsPath = path.join(qwenHome, 'settings.json');
+    if (process.platform !== 'win32') {
+      expect(statSync(settingsPath).mode & 0o077).toBe(0);
+    }
+  });
+
+  it('does not fan out to sibling sessions when workspace settings cannot be read', async () => {
+    const root = await makeTempDir('qwen-lang-corrupt-session-');
+    const qwenHome = path.join(root, '.qwen');
+    const workspace = path.join(root, 'project');
+    await mkdir(qwenHome, { recursive: true });
+    await mkdir(path.join(workspace, '.qwen'), { recursive: true });
+    await writeFile(
+      path.join(workspace, '.qwen', 'settings.json'),
+      '{ corrupt json',
+    );
+    vi.stubEnv('QWEN_HOME', qwenHome);
+
+    const setLanguageForAllSessions = vi.fn(() => [
+      { sessionId: SESSION_ID, ok: true },
+    ]);
+    const { handlers } = makeHost({
+      getPrimaryDirectory: () => workspace,
+      setLanguageForAllSessions,
+    });
+
+    const result = await handlers.sessionLanguage({
+      sessionId: SESSION_ID,
+      language: 'zh',
+      syncOutputLanguage: true,
+    });
+
+    expect(result).toEqual({
+      language: 'zh',
+      outputLanguage: 'Chinese',
+      refreshed: true,
+    });
+    expect(setLanguageForAllSessions).not.toHaveBeenCalled();
+  });
 });
 
 describe('qwen/control/user/language', () => {
@@ -484,8 +546,8 @@ describe('qwen/control/user/language', () => {
     expect(setLanguageForAllSessions).toHaveBeenLastCalledWith(null);
   });
 
-  it('honors flagSettings (--settings) and system settings overrides when reading outputLanguage', async () => {
-    const root = await makeTempDir('qwen-lang-flag-sys-');
+  it('matches QwenSettingsService layer resolution for system settings and --settings flag payloads', async () => {
+    const root = await makeTempDir('qwen-lang-parity-');
     const qwenHome = path.join(root, '.qwen');
     const workspace = path.join(root, 'project');
     const systemSettingsPath = path.join(root, 'system-settings.json');
@@ -502,32 +564,145 @@ describe('qwen/control/user/language', () => {
     vi.stubEnv('QWEN_HOME', qwenHome);
     vi.stubEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', systemSettingsPath);
 
+    const resolveSessionLanguage = (
+      flagSettings?: Record<string, unknown>,
+    ): string | null => {
+      const service = new QwenSettingsService();
+      service.configureDefaults(
+        {
+          schema: {},
+          validation: {
+            safeParse: (data: unknown) => ({ success: true, data }),
+          },
+        } as unknown as Parameters<SettingsService['configureDefaults']>[0],
+        { resolveTrust: () => true, recomputeTrust: false },
+      );
+      service.initialize({
+        userConfigDir: qwenHome,
+        projectConfigDirName: '.qwen',
+      });
+      const resolved = service.resolve({
+        projectPath: workspace,
+        ...(flagSettings ? { flagSettings } : {}),
+      });
+      return typeof resolved.merged.language === 'string'
+        ? resolved.merged.language
+        : null;
+    };
+
     const setLanguageForAllSessions = vi.fn(() => [
       { sessionId: SESSION_ID, ok: true },
     ]);
-    const sysHost = makeHost({
-      getPrimaryDirectory: () => workspace,
-      setLanguageForAllSessions,
-    });
-    await sysHost.handlers.userLanguage({
-      language: 'en',
-      syncOutputLanguage: true,
-      scope: 'workspace',
-      outputOnly: true,
-    });
-    expect(setLanguageForAllSessions).toHaveBeenLastCalledWith('Korean');
 
-    const flagHost = makeHost({
+    // System settings file is ignored by both QwenSettingsService and the handler.
+    const noFlagHost = makeHost({
       getPrimaryDirectory: () => workspace,
       setLanguageForAllSessions,
-      flagSettings: { language: 'Spanish' },
     });
-    await flagHost.handlers.userLanguage({
+    await noFlagHost.handlers.userLanguage({
       language: 'en',
       syncOutputLanguage: true,
       scope: 'workspace',
       outputOnly: true,
     });
+    expect(setLanguageForAllSessions).toHaveBeenLastCalledWith(
+      resolveSessionLanguage(),
+    );
+    expect(setLanguageForAllSessions).toHaveBeenLastCalledWith('French');
+
+    // Legacy 0.28 key inside --settings flagSettings is ignored by both.
+    const legacyFlag = { general: { outputLanguage: 'Spanish' } };
+    const legacyFlagHost = makeHost({
+      getPrimaryDirectory: () => workspace,
+      setLanguageForAllSessions,
+      flagSettings: legacyFlag,
+    });
+    await legacyFlagHost.handlers.userLanguage({
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+    expect(setLanguageForAllSessions).toHaveBeenLastCalledWith(
+      resolveSessionLanguage(legacyFlag),
+    );
+    expect(setLanguageForAllSessions).toHaveBeenLastCalledWith('French');
+
+    // Kernel key inside --settings flagSettings is honored by both.
+    const kernelFlag = { language: 'Spanish' };
+    const kernelFlagHost = makeHost({
+      getPrimaryDirectory: () => workspace,
+      setLanguageForAllSessions,
+      flagSettings: kernelFlag,
+    });
+    await kernelFlagHost.handlers.userLanguage({
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+    expect(setLanguageForAllSessions).toHaveBeenLastCalledWith(
+      resolveSessionLanguage(kernelFlag),
+    );
     expect(setLanguageForAllSessions).toHaveBeenLastCalledWith('Spanish');
+  });
+
+  it('treats a 0-byte settings.local.json as empty rather than failing outputOnly reload', async () => {
+    const root = await makeTempDir('qwen-lang-blank-local-');
+    const qwenHome = path.join(root, '.qwen');
+    const workspace = path.join(root, 'project');
+    await mkdir(qwenHome, { recursive: true });
+    await mkdir(path.join(workspace, '.qwen'), { recursive: true });
+    await writeFile(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ general: { outputLanguage: 'Japanese' } }),
+    );
+    await writeFile(path.join(workspace, '.qwen', 'settings.local.json'), '');
+    vi.stubEnv('QWEN_HOME', qwenHome);
+
+    const setLanguageForAllSessions = vi.fn(() => [
+      { sessionId: SESSION_ID, ok: true },
+    ]);
+    const { handlers } = makeHost({
+      getPrimaryDirectory: () => workspace,
+      setLanguageForAllSessions,
+    });
+
+    const result = await handlers.userLanguage({
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+    expect(result).toEqual({ language: 'en', sessions: 1, failed: 0 });
+    expect(setLanguageForAllSessions).toHaveBeenCalledWith('Japanese');
+  });
+
+  it('skips userLanguage fan-out when workspace settings cannot be read', async () => {
+    const root = await makeTempDir('qwen-lang-corrupt-user-');
+    const qwenHome = path.join(root, '.qwen');
+    const workspace = path.join(root, 'project');
+    await mkdir(qwenHome, { recursive: true });
+    await mkdir(path.join(workspace, '.qwen'), { recursive: true });
+    await writeFile(
+      path.join(workspace, '.qwen', 'settings.json'),
+      '{ corrupt json',
+    );
+    vi.stubEnv('QWEN_HOME', qwenHome);
+
+    const setLanguageForAllSessions = vi.fn(() => [
+      { sessionId: SESSION_ID, ok: true },
+    ]);
+    const { handlers } = makeHost({
+      getPrimaryDirectory: () => workspace,
+      setLanguageForAllSessions,
+    });
+
+    const result = await handlers.userLanguage({
+      language: 'zh',
+      syncOutputLanguage: true,
+    });
+    expect(result).toEqual({ language: 'zh', sessions: 0, failed: 0 });
+    expect(setLanguageForAllSessions).not.toHaveBeenCalled();
   });
 });

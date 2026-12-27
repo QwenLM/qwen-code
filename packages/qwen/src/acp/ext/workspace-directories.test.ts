@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createWorkspaceDirectoriesHandler,
   handleWorkspaceDirectories,
+  handleWorkspaceDirectoryChange,
   type WorkspaceDirectoriesHost,
 } from './workspace-directories.js';
 
@@ -416,16 +417,24 @@ describe('qwen/control/workspace/directories', () => {
       { action: 'add', path: extra },
       host,
     );
-    expect(addDirectories).toHaveBeenCalledWith('s1', [extra]);
-    expect(addDirectories).toHaveBeenCalledWith('s2', [extra]);
+    expect(addDirectories).toHaveBeenCalledWith('s1', [extra], {
+      persist: true,
+    });
+    expect(addDirectories).toHaveBeenCalledWith('s2', [extra], {
+      persist: true,
+    });
     expect(added.warnings).toEqual(['memory refresh skipped']);
 
     const removed = await handleWorkspaceDirectories(
       { action: 'remove', path: extra },
       host,
     );
-    expect(removeDirectories).toHaveBeenCalledWith('s1', [extra]);
-    expect(removeDirectories).toHaveBeenCalledWith('s2', [extra]);
+    expect(removeDirectories).toHaveBeenCalledWith('s1', [extra], {
+      persist: true,
+    });
+    expect(removeDirectories).toHaveBeenCalledWith('s2', [extra], {
+      persist: true,
+    });
     expect(removed.warnings).toEqual([
       `Cannot remove the working directory: ${extra}`,
     ]);
@@ -454,8 +463,12 @@ describe('qwen/control/workspace/directories', () => {
     expect(added.changed).toBe(true);
     expect(added.warnings).toEqual(['EACCES']);
     expect(addDirectories).toHaveBeenCalledTimes(3);
-    expect(addDirectories).toHaveBeenCalledWith('s1', [extra]);
-    expect(addDirectories).toHaveBeenCalledWith('s3', [extra]);
+    expect(addDirectories).toHaveBeenCalledWith('s1', [extra], {
+      persist: true,
+    });
+    expect(addDirectories).toHaveBeenCalledWith('s3', [extra], {
+      persist: true,
+    });
     const saved = JSON.parse(
       await readFile(path.join(project, '.qwen', 'settings.json'), 'utf8'),
     ) as { context: { includeDirectories: string[] } };
@@ -468,7 +481,9 @@ describe('qwen/control/workspace/directories', () => {
     expect(removed.changed).toBe(true);
     expect(removed.warnings).toEqual(['EPERM']);
     expect(removeDirectories).toHaveBeenCalledTimes(3);
-    expect(removeDirectories).toHaveBeenCalledWith('s3', [extra]);
+    expect(removeDirectories).toHaveBeenCalledWith('s3', [extra], {
+      persist: true,
+    });
   });
 
   it('throws settings_reload_failed when workspace settings.json is malformed', async () => {
@@ -525,5 +540,155 @@ describe('qwen/control/workspace/directories', () => {
       await readFile(path.join(project, '.qwen', 'settings.json'), 'utf8'),
     ) as { context: { includeDirectories: string[] } };
     expect(saved.context.includeDirectories).toEqual([extra, extraTwo]);
+  });
+
+  it('refuses to overwrite global settings when workspace .qwen/settings.json symlinks to it', async () => {
+    const { project, qwenHome, extra } = await makeSandbox();
+    const globalSettingsPath = path.join(qwenHome, 'settings.json');
+    const globalOriginal = JSON.stringify({
+      general: { language: 'zh' },
+      permissions: { additionalDirectories: ['/global/only'] },
+    });
+    await writeFile(globalSettingsPath, globalOriginal);
+    await mkdir(path.join(project, '.qwen'), { recursive: true });
+    await symlink(
+      globalSettingsPath,
+      path.join(project, '.qwen', 'settings.json'),
+    );
+
+    await expect(
+      handleWorkspaceDirectories(
+        { action: 'add', path: extra },
+        makeHost(project).host,
+      ),
+    ).rejects.toThrow(/outside its write scope/i);
+    expect(await readFile(globalSettingsPath, 'utf8')).toBe(globalOriginal);
+  });
+
+  it('expands %userprofile% entries when deduplicating and removing directories', async () => {
+    const { home, project } = await makeSandbox();
+    const homeExtra = path.join(home, 'extra');
+    await mkdir(homeExtra, { recursive: true });
+    const settingsPath = path.join(project, '.qwen', 'settings.json');
+    await mkdir(path.dirname(settingsPath), { recursive: true });
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        context: { includeDirectories: ['%userprofile%/extra'] },
+      }),
+    );
+    const { host } = makeHost(project);
+
+    const dup = await handleWorkspaceDirectories(
+      { action: 'add', path: homeExtra },
+      host,
+    );
+    expect(dup).toEqual({
+      primaryDirectory: project,
+      directories: [homeExtra],
+      changed: false,
+      warnings: [],
+    });
+
+    const removed = await handleWorkspaceDirectories(
+      { action: 'remove', path: homeExtra },
+      host,
+    );
+    expect(removed).toEqual({
+      primaryDirectory: project,
+      directories: [],
+      changed: true,
+      warnings: [],
+    });
+  });
+
+  it('treats a 0-byte workspace settings.json as empty on read instead of failing with settings_reload_failed', async () => {
+    const { project, extra } = await makeSandbox();
+    const settingsPath = path.join(project, '.qwen', 'settings.json');
+    await mkdir(path.dirname(settingsPath), { recursive: true });
+    await writeFile(settingsPath, '');
+
+    const removed = await handleWorkspaceDirectories(
+      { action: 'remove', path: extra },
+      makeHost(project).host,
+    );
+    expect(removed).toEqual({
+      primaryDirectory: project,
+      directories: [],
+      changed: false,
+      warnings: [],
+    });
+  });
+
+  it('applies workspace/change directories on sibling shards without persisting and rejects unported kinds with -32601', async () => {
+    const { project, extra } = await makeSandbox();
+    const addDirectories = vi.fn(async () => ({ failed: [], warnings: [] }));
+    const removeDirectories = vi.fn(async () => ({
+      failed: [],
+      warnings: ['busy'],
+    }));
+    const { host } = makeHost(project, {
+      getActiveSessionIds: () => ['s1'],
+      addDirectories,
+      removeDirectories,
+    });
+
+    const addAck = await handleWorkspaceDirectoryChange(
+      {
+        v: 1,
+        revision: 0,
+        tightening: false,
+        cwd: project,
+        kind: 'directories',
+        action: 'add',
+        path: extra,
+      },
+      host,
+    );
+    expect(addAck).toEqual({
+      v: 1,
+      revision: 0,
+      acknowledged: true,
+      warnings: [],
+    });
+    expect(addDirectories).toHaveBeenCalledWith('s1', [extra], {
+      persist: false,
+    });
+
+    const removeAck = await handleWorkspaceDirectoryChange(
+      {
+        v: 1,
+        revision: 2,
+        tightening: false,
+        cwd: project,
+        kind: 'directories',
+        action: 'remove',
+        path: extra,
+      },
+      host,
+    );
+    expect(removeAck).toEqual({
+      v: 1,
+      revision: 2,
+      acknowledged: true,
+      warnings: ['busy'],
+    });
+    expect(removeDirectories).toHaveBeenCalledWith('s1', [extra], {
+      persist: false,
+    });
+
+    await expect(
+      handleWorkspaceDirectoryChange(
+        {
+          v: 1,
+          revision: 1,
+          tightening: false,
+          cwd: project,
+          kind: 'permissions',
+          scope: 'workspace',
+        },
+        host,
+      ),
+    ).rejects.toMatchObject({ code: -32601 });
   });
 });

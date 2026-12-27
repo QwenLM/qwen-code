@@ -62,7 +62,7 @@ import {
   SessionTurnLedger,
   truncateTurnText,
 } from './ext/session-turn-status.js';
-import { createWorkspaceDirectoriesHandler } from './ext/workspace-directories.js';
+import { createWorkspaceDirectoryHandlers } from './ext/workspace-directories.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import {
@@ -193,6 +193,24 @@ export class QwenAcpServer extends AcpServer {
         this.manager.setLanguageForAllSessions(language),
       flagSettings: this.options.flagSettings,
     });
+    const workspaceDirectoryHandlers = createWorkspaceDirectoryHandlers({
+      getPrimaryDirectory,
+      getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+      addDirectories: (sessionId, directories, dirOptions) =>
+        this.manager.addDirectories(
+          this.getCallContext(sessionId),
+          sessionId,
+          directories,
+          { persist: dirOptions?.persist ?? true },
+        ),
+      removeDirectories: (sessionId, directories, dirOptions) =>
+        this.manager.removeDirectories(
+          this.getCallContext(sessionId),
+          sessionId,
+          directories,
+          { persist: dirOptions?.persist ?? true },
+        ),
+    });
     this.extHandlers = new Map<string, ExtHandler>([
       [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],
       [
@@ -208,25 +226,12 @@ export class QwenAcpServer extends AcpServer {
         (request) => languageHandlers.userLanguage(request),
       ],
       [
+        SERVE_CONTROL_EXT_METHODS.workspaceChange,
+        (request) => workspaceDirectoryHandlers.workspaceChange(request),
+      ],
+      [
         SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
-        createWorkspaceDirectoriesHandler({
-          getPrimaryDirectory,
-          getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
-          addDirectories: (sessionId, directories) =>
-            this.manager.addDirectories(
-              this.getCallContext(sessionId),
-              sessionId,
-              directories,
-              { persist: true },
-            ),
-          removeDirectories: (sessionId, directories) =>
-            this.manager.removeDirectories(
-              this.getCallContext(sessionId),
-              sessionId,
-              directories,
-              { persist: true },
-            ),
-        }),
+        (request) => workspaceDirectoryHandlers.workspaceDirectories(request),
       ],
       [
         SERVE_CONTROL_EXT_METHODS.sessionClose,
