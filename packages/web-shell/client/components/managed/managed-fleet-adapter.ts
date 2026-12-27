@@ -987,11 +987,18 @@ export async function fetchManagedFleetSnapshot(
   const optionKey = (workspaceId: string, cwdRelative: string) =>
     `${workspaceId}\0${cwdRelative}`;
 
-  const activeSessions = sessionPage.sessions.filter(
-    (session) =>
-      session.lifecycleStatus !== 'archived' &&
-      session.lifecycleStatus !== 'deleted',
-  );
+  const seenActiveSessionIds = new Set<string>();
+  const activeSessions = sessionPage.sessions.filter((session) => {
+    if (
+      session.lifecycleStatus === 'archived' ||
+      session.lifecycleStatus === 'deleted'
+    ) {
+      return false;
+    }
+    if (seenActiveSessionIds.has(session.sessionId)) return false;
+    seenActiveSessionIds.add(session.sessionId);
+    return true;
+  });
 
   // Prioritize running sessions first, then most recently updated active sessions.
   const rankedForEnrichment = [...activeSessions].sort((a, b) => {

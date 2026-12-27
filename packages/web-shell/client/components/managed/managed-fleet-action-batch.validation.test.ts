@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
+import { fetchManagedFleetSnapshot } from './managed-fleet-adapter';
 
 const request = { clientId: 'fleet' };
 const a = { sessionId: 'a' };
@@ -69,6 +70,11 @@ it.each([
   [
     'permission option blank label',
     { ...action, options: [{ id: 'allow', label: ' ' }] },
+  ],
+  ['empty permission options', { ...action, options: [] }],
+  [
+    'empty question options',
+    { ...action, kind: 'question', questions: [{ ...question, options: [] }] },
   ],
   ['numeric turnId', { ...action, turnId: 42 }],
   ['blank turnId', { ...action, turnId: ' ' }],
@@ -245,6 +251,29 @@ it.each(['decided', 'cancelled', 'expired'])(
     expect(result.has('b')).toBe(true);
   },
 );
+
+it('does not mark actions partial when all batch targets complete empty', async () => {
+  const data = [a, b].map((session) => ({
+    ...session,
+    status: 'active',
+    capabilities: { actions: true, actionQueryBatch: true },
+  }));
+  const { provider, calls } = setup(
+    { data, hasMore: false },
+    {
+      results: [
+        { ...a, page: { data: [], hasMore: false } },
+        { ...b, page: { data: [], hasMore: false } },
+      ],
+    },
+  );
+  const snapshot = await fetchManagedFleetSnapshot(provider, request);
+  expect(snapshot.partialWarnings).not.toContain('actions');
+  expect(snapshot.pendingQueue).toEqual([]);
+  expect(
+    calls().filter(([path]) => path === 'actions/query-batch'),
+  ).toHaveLength(1);
+});
 
 it('accepts valid option fields and continues single reads with cursor and includeChildren', async () => {
   const questionAction = {

@@ -2152,9 +2152,11 @@ function collectPendingPage(
               typeof question.multiple !== 'boolean' ||
               typeof question.allowText !== 'boolean' ||
               !Array.isArray(question.options) ||
+              question.options.length === 0 ||
               question.options.some((option) => !isValidActionOption(option)),
           )
         : !Array.isArray(action.options) ||
+          action.options.length === 0 ||
           action.options.some((option) => !isValidActionOption(option)) ||
           ('inputPreview' in action &&
             action.inputPreview !== undefined &&

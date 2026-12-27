@@ -18,7 +18,7 @@ const action = {
   source: { kind: 'tool_call', id: 'call-approve' },
   createdAt: 1,
   expiresAt: Date.now() + 60000,
-  options: [],
+  options: [{ id: 'allow', label: 'Allow' }],
 };
 const page = { data: [action], hasMore: false };
 const first = { ...page, hasMore: true, nextCursor: 'one' };
@@ -658,9 +658,12 @@ it('deduplicates duplicate sessions before batching', async () => {
       ],
     },
   );
-  await fetchManagedFleetSnapshot(provider, request);
+  const snapshot = await fetchManagedFleetSnapshot(provider, request);
   expect(calls().filter(([path]) => path === 'actions/query-batch')).toEqual([
     ['actions/query-batch', { targets: [a, b], limit: 20 }],
+  ]);
+  expect(snapshot.pendingQueue).toMatchObject([
+    { actionId: 'approve', actionSessionId: 'a' },
   ]);
 });
 
