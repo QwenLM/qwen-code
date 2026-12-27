@@ -37,6 +37,7 @@ import java.util.Set;
 public final class ExternalStorageRegistrationStore implements ExternalStorageRegistry {
     private static final ReceiptNamespace NAMESPACE = ReceiptNamespace.EXTERNAL_STORAGE;
     private static final int LOOKUP_BATCH = 500;
+    private static final int CAPABILITY_UPDATE_MAX_ATTEMPTS = 4;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     // Receipts can include optional alias keys written by newer builds.
@@ -144,65 +145,90 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                     "Invalid external storage capability update.", false);
         }
         WorkspaceStorageKindGuard.requireFreshTransaction();
-        // Answer a no-op without taking the tenant-wide placement lock, like
-        // registerExternalStorage's fast replay; the locked path re-validates.
-        if (registrationNeedingCapabilityUpdate(tenant, providerId, storageId, foregroundShellSupported) == null) {
-            return new CapabilityUpdateReceipt(storageId, providerId, foregroundShellSupported, false);
+        // Optimistic single-statement CAS on the exact prior registration_json:
+        // takes no tenant placement lock and opens no explicit transaction, while
+        // every returned receipt (including updated=false) is linearizable.
+        for (int attempt = 0; attempt < CAPABILITY_UPDATE_MAX_ATTEMPTS; attempt++) {
+            Map<String, Object> row = loadCapabilityRow(tenant, storageId);
+            String encoded = (String) row.get("registration_json");
+            RegisteredExternalStorage current = requireConsistentCapabilityRegistration(
+                    storageId, row);
+            if (!providerId.equals(current.providerId())) {
+                throw new RuntimeBrokerException(403, "external_storage_provider_mismatch",
+                        "External storage provider does not match.", false);
+            }
+            if (Boolean.valueOf(foregroundShellSupported).equals(current.foregroundShellSupported())) {
+                int matched = jdbc.update(
+                        "UPDATE ma_storage SET gmt_modified = gmt_modified"
+                                + " WHERE tenant_id = ? AND storage_id = ?"
+                                + " AND storage_kind = 'EXTERNAL' AND registration_state = 'REGISTERED'"
+                                + " AND registration_json = ?",
+                        tenant, storageId, encoded);
+                if (matched == 1) {
+                    return new CapabilityUpdateReceipt(storageId, providerId, foregroundShellSupported, false);
+                }
+            } else {
+                // Patch the read document so optional fields written by newer replicas survive.
+                JsonNode updated;
+                try {
+                    updated = json.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).readTree(encoded);
+                } catch (JsonProcessingException error) {
+                    throw WorkspaceExecutionStore.unavailable();
+                }
+                ((ObjectNode) updated.get("alias")).put("foregroundShellSupported", foregroundShellSupported);
+                long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+                int updatedRows = jdbc.update(
+                        "UPDATE ma_storage SET registration_json = ?, gmt_modified = ?"
+                                + " WHERE tenant_id = ? AND storage_id = ?"
+                                + " AND storage_kind = 'EXTERNAL' AND registration_state = 'REGISTERED'"
+                                + " AND registration_json = ?",
+                        encode(updated), now, tenant, storageId, encoded);
+                if (updatedRows == 1) {
+                    return new CapabilityUpdateReceipt(storageId, providerId, foregroundShellSupported, true);
+                }
+            }
         }
-        return transaction.execute(status -> {
-            WorkspaceStorageKindGuard.lockDomain(jdbc, tenant, 10);
-            String encoded = registrationNeedingCapabilityUpdate(tenant, providerId, storageId, foregroundShellSupported);
-            if (encoded == null) {
-                return new CapabilityUpdateReceipt(storageId, providerId, foregroundShellSupported, false);
-            }
-            // Patch the locked document so optional fields written by newer replicas survive.
-            JsonNode updated;
-            try {
-                updated = json.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).readTree(encoded);
-            } catch (JsonProcessingException error) {
-                throw WorkspaceExecutionStore.unavailable();
-            }
-            ((ObjectNode) updated.get("alias")).put("foregroundShellSupported", foregroundShellSupported);
-            long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
-            int affected = jdbc.update(
-                    "UPDATE ma_storage SET registration_json = ?, gmt_modified = ?"
-                            + " WHERE tenant_id = ? AND storage_id = ? AND storage_kind = 'EXTERNAL'"
-                            + " AND registration_state = 'REGISTERED'",
-                    encode(updated), now, tenant, storageId);
-            if (affected != 1) {
-                throw new RuntimeBrokerException(409, "external_storage_conflict",
-                        "External storage registration changed concurrently.", true);
-            }
-            return new CapabilityUpdateReceipt(storageId, providerId, foregroundShellSupported, true);
-        });
+        throw new RuntimeBrokerException(409, "external_storage_conflict",
+                "External storage registration changed concurrently.", true);
     }
 
-    private String registrationNeedingCapabilityUpdate(String tenant, String providerId, String storageId,
-            boolean foregroundShellSupported) {
-        List<String> rows = jdbc.query(
-                "SELECT registration_json FROM ma_storage WHERE tenant_id = ? AND storage_id = ?"
-                        + " AND storage_kind = 'EXTERNAL' AND registration_state = 'REGISTERED'",
-                (rs, rowNum) -> rs.getString("registration_json"),
+    private Map<String, Object> loadCapabilityRow(String tenant, String storageId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT s.registration_json, s.registration_revision, s.physical_id, s.storage_kind, o.mount_root"
+                        + " FROM ma_storage s LEFT JOIN ma_storage_owner o ON o.physical_id = s.physical_id"
+                        + " WHERE s.tenant_id = ? AND s.storage_id = ?"
+                        + " AND s.storage_kind = 'EXTERNAL' AND s.registration_state = 'REGISTERED'",
                 tenant, storageId);
-        if (rows.isEmpty() || rows.get(0) == null) {
+        if (rows.isEmpty()) {
             throw new RuntimeBrokerException(404, "external_storage_not_found",
                     "External storage registration was not found.", false);
         }
-        String encoded = rows.get(0);
-        RegisteredExternalStorage current;
+        if (rows.size() != 1) {
+            throw registrationMismatch();
+        }
+        return rows.get(0);
+    }
+
+    private static RegisteredExternalStorage requireConsistentCapabilityRegistration(
+            String storageId, Map<String, Object> row) {
+        RegisteredExternalStorage registration;
         try {
-            current = ExternalStorageRegistry.decodeRegistration(encoded);
+            registration = ExternalStorageRegistry.decodeRegistration((String) row.get("registration_json"));
         } catch (RuntimeException error) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        if (current.ephemeral() || !storageId.equals(current.tenantWorkspaceId())) {
-            throw WorkspaceExecutionStore.unavailable();
+        Object revision = row.get("registration_revision");
+        if (registration == null || !(revision instanceof Number number)
+                || registration.ephemeral()
+                || !registration.storageKind().equals(row.get("storage_kind"))
+                || !storageId.equals(registration.tenantWorkspaceId())
+                || !registration.ownerKey().equals(text(row.get("physical_id")))
+                || registration.registrationRevision() != number.longValue()
+                || row.get("mount_root") == null
+                || !registration.mountRoot().equals(text(row.get("mount_root")))) {
+            throw registrationMismatch();
         }
-        if (!providerId.equals(current.providerId())) {
-            throw new RuntimeBrokerException(403, "external_storage_provider_mismatch",
-                    "External storage provider does not match.", false);
-        }
-        return Boolean.valueOf(foregroundShellSupported).equals(current.foregroundShellSupported()) ? null : encoded;
+        return registration;
     }
 
     public void registerEphemeralWorkspace(String tenant, String idempotencyKey,

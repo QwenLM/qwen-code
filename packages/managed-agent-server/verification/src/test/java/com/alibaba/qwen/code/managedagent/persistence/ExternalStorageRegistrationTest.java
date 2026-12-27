@@ -536,7 +536,7 @@ public class ExternalStorageRegistrationTest {
                 .filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
                 .map(StoreLockTrace.Event::sql).toList();
         assertThat(firstSql).anyMatch(sql -> sql.startsWith("update ma_storage "))
-                .anyMatch(sql -> sql.contains("ma_tenant_guard"));
+                .noneMatch(sql -> sql.contains("ma_tenant_guard"));
 
         trace.clear();
         var noop = tracedStore.updateExternalStorageCapabilities("tenant", "provider", "workspace", true);
@@ -545,7 +545,8 @@ public class ExternalStorageRegistrationTest {
                 .filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
                 .map(StoreLockTrace.Event::sql).toList();
         assertThat(noopSql).isNotEmpty()
-                .allMatch(sql -> sql.startsWith("select ") && !sql.contains("ma_tenant_guard"));
+                .noneMatch(sql -> sql.contains("ma_tenant_guard"))
+                .noneMatch(sql -> sql.startsWith("update ma_storage set registration_json"));
         assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
 
         assertThatThrownBy(() -> tracedStore.updateExternalStorageCapabilities(
@@ -556,6 +557,78 @@ public class ExternalStorageRegistrationTest {
                 "tenant", "provider", "workspace-missing", true))
                 .isInstanceOfSatisfying(RuntimeBrokerException.class, error ->
                         assertThat(error.getStatusCode()).isEqualTo(404));
+    }
+
+    @Test
+    public void updateExternalStorageCapabilitiesNoOpIsLinearizableUnderConcurrentWriter() throws Exception {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        store.updateExternalStorageCapabilities("tenant", "provider", "workspace", false);
+
+        var selected = new CountDownLatch(1);
+        var proceed = new CountDownLatch(1);
+        var once = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var slowJdbc = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public List<java.util.Map<String, Object>> queryForList(String sql, Object... args) {
+                List<java.util.Map<String, Object>> rows = super.queryForList(sql, args);
+                if (sql.contains("FROM ma_storage s") && once.compareAndSet(false, true)) {
+                    selected.countDown();
+                    try {
+                        proceed.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return rows;
+            }
+        };
+        var slowStore = new ExternalStorageRegistrationStore(slowJdbc, manager);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var pending = executor.submit(() -> slowStore.updateExternalStorageCapabilities(
+                    "tenant", "provider", "workspace", false));
+            assertThat(selected.await(5, TimeUnit.SECONDS)).isTrue();
+            var concurrent = store.updateExternalStorageCapabilities(
+                    "tenant", "provider", "workspace", true);
+            assertThat(concurrent.updated()).isTrue();
+            proceed.countDown();
+            var second = pending.get(5, TimeUnit.SECONDS);
+            assertThat(second.updated()).isTrue();
+            assertThat(second.foregroundShellSupported()).isFalse();
+            assertThat(store.find("tenant", "workspace").orElseThrow().foregroundShellSupported())
+                    .isEqualTo(Boolean.FALSE);
+        } finally {
+            proceed.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void updateExternalStorageCapabilitiesRejectsRowDriftLikeFind() {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        String before = jdbc.queryForObject(
+                "SELECT registration_json FROM ma_storage WHERE storage_id = ?", String.class, "workspace");
+
+        jdbc.update("UPDATE ma_storage SET registration_revision = registration_revision + 1 WHERE storage_id = ?",
+                "workspace");
+        assertRowDriftRejected(before);
+
+        jdbc.update("UPDATE ma_storage SET registration_revision = registration_revision - 1 WHERE storage_id = ?",
+                "workspace");
+        jdbc.update("UPDATE ma_storage_owner SET mount_root = '/drifted'");
+        assertRowDriftRejected(before);
+    }
+
+    private void assertRowDriftRejected(String expectedJson) {
+        assertThatThrownBy(() -> store.updateExternalStorageCapabilities(
+                "tenant", "provider", "workspace", true))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(409));
+        assertThat(jdbc.queryForObject(
+                "SELECT registration_json FROM ma_storage WHERE storage_id = ?", String.class, "workspace"))
+                .isEqualTo(expectedJson);
     }
 
     private MockHttpServletRequestBuilder operator() {
