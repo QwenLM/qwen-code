@@ -159,10 +159,11 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
             }
             if (Boolean.valueOf(foregroundShellSupported).equals(current.foregroundShellSupported())) {
                 long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
-                // Touch gmt_modified so changed-rows is 1 even under JDBC useAffectedRows=true,
-                // where a value-preserving SET reports 0 changed rows and would look like a CAS miss.
+                // Strictly advance gmt_modified so changed-rows is always 1 even under JDBC
+                // useAffectedRows=true on sub-millisecond local round trips, where a value-preserving
+                // SET reports 0 changed rows and would look like a CAS miss.
                 int matched = jdbc.update(
-                        "UPDATE ma_storage SET gmt_modified = ?"
+                        "UPDATE ma_storage SET gmt_modified = GREATEST(gmt_modified + 1, ?)"
                                 + " WHERE tenant_id = ? AND storage_id = ?"
                                 + " AND storage_kind = 'EXTERNAL' AND registration_state = 'REGISTERED'"
                                 + " AND registration_json = ?",

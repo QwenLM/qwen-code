@@ -546,7 +546,7 @@ public class ExternalStorageRegistrationTest {
                 .map(StoreLockTrace.Event::sql).toList();
         assertThat(noopSql).isNotEmpty()
                 .noneMatch(sql -> sql.contains("ma_tenant_guard"))
-                .anyMatch(sql -> sql.startsWith("update ma_storage set gmt_modified = ?"))
+                .anyMatch(sql -> sql.startsWith("update ma_storage set gmt_modified = greatest(gmt_modified + 1, ?)"))
                 .noneMatch(sql -> sql.startsWith("update ma_storage set registration_json"));
         assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
 
