@@ -205,39 +205,6 @@ function makeHost(
 }
 
 describe('qwen/status/session/transcript', () => {
-  it('supports flushOnly fast path for live sessions', async () => {
-    const dir = await makeTempDir();
-    const { handlers, persistSessionCheckpoint } = makeHost(dir, {
-      isLive: (id) => id === SESSION_A,
-    });
-    const handler = handlers.get(SERVE_STATUS_EXT_METHODS.sessionTranscript)!;
-
-    const result = await handler({
-      sessionId: SESSION_A.toUpperCase(),
-      direction: 'backward',
-      limit: 1,
-      flushOnly: true,
-    });
-
-    expect(persistSessionCheckpoint).toHaveBeenCalledWith(SESSION_A);
-    expect(result).toEqual({
-      v: 1,
-      sessionId: SESSION_A,
-      events: [],
-      hasMore: false,
-    });
-
-    // Non-live flushOnly must not invoke persistSessionCheckpoint (R1-25)
-    persistSessionCheckpoint.mockClear();
-    expect(await handler({ sessionId: SESSION_B, flushOnly: true })).toEqual({
-      v: 1,
-      sessionId: SESSION_B,
-      events: [],
-      hasMore: false,
-    });
-    expect(persistSessionCheckpoint).not.toHaveBeenCalled();
-  });
-
   it('paginates forward, backward, beforeRecordId, and atRecordId + snapshot', async () => {
     const dir = await makeTempDir();
     const filePath = path.join(dir, `${SESSION_A}.jsonl`);
@@ -488,6 +455,23 @@ describe('qwen/status/session/transcript', () => {
     });
     await expect(
       transcript({ sessionId: SESSION_A, cursor: sameLenTampered }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_transcript_cursor' },
+    });
+    // Cross-kind tokens rejected (R2-16)
+    await expect(
+      transcript({ sessionId: SESSION_A, cursor: validIdx.snapshot }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      data: { errorKind: 'invalid_transcript_cursor' },
+    });
+    await expect(
+      transcript({
+        sessionId: SESSION_A,
+        snapshot: validPage.nextCursor,
+        atRecordId: 'prompt-1',
+      }),
     ).rejects.toMatchObject({
       code: -32602,
       data: { errorKind: 'invalid_transcript_cursor' },

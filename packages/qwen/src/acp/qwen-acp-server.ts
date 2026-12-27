@@ -358,6 +358,8 @@ export class QwenAcpServer extends AcpServer {
         hasActivePrompt: (sessionId) =>
           (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) >
           0,
+        isTurnRunning: (sessionId) =>
+          this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
         persistSessionCheckpoint: (sessionId) =>
           this.manager.requireSession(sessionId).persistSessionCheckpoint(),
         getLiveMessages: (sessionId) =>

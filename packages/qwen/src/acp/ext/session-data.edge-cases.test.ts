@@ -701,13 +701,16 @@ describe('QwenAcpServer Class-E wiring', () => {
     expect(manager.requireSession).toHaveBeenCalledWith(SESSION_A);
     expect(session.persistSessionCheckpoint).toHaveBeenCalledTimes(1);
 
-    // Emit sessionOpened + thread stream events to exercise server tracker wiring (R1-57)
+    // Emit sessionOpened + stream events with advancing Date.now to pin tracker state (R1-57/R2-10)
+    const nowSpy = vi.spyOn(Date, 'now');
+    nowSpy.mockReturnValue(1_000);
     managerObserver?.({ type: 'sessionOpened', sessionId: SESSION_A });
     const onThreadEvent = (
       server as unknown as {
         onThreadEvent: (sessionId: string, event: unknown) => void;
       }
     ).onThreadEvent.bind(server);
+    nowSpy.mockReturnValue(1_100);
     onThreadEvent(SESSION_A, {
       kind: 'threadMessage',
       message: {
@@ -715,12 +718,13 @@ describe('QwenAcpServer Class-E wiring', () => {
         event: { type: 'message_start', message: { model: 'qwen-3.5' } },
       },
     });
+    nowSpy.mockReturnValue(1_450);
     onThreadEvent(SESSION_A, {
       kind: 'threadMessage',
       message: { type: 'stream_event', event: { type: 'message_stop' } },
     });
 
-    // Late sessionClosed while session is still live must NOT wipe stats (R1-18)
+    // Late sessionClosed while session is still live must NOT wipe tracker stats (R1-18/R2-10)
     managerObserver?.({ type: 'sessionClosed', sessionId: SESSION_A });
     expect(
       await server.extMethod(SERVE_STATUS_EXT_METHODS.sessionStats, {
@@ -729,14 +733,22 @@ describe('QwenAcpServer Class-E wiring', () => {
     ).toMatchObject({
       v: 1,
       sessionId: SESSION_A,
-      promptCount: 2,
-      tools: { totalCalls: 1, totalSuccess: 1, totalFail: 0 },
+      sessionStartTimeMs: 1_000,
+      models: { 'qwen-3.5': { api: { totalLatencyMs: 350 } } },
     });
 
-    // Real close clears stats
+    // Real close clears tracker stats (R2-10)
     live = false;
     managerObserver?.({ type: 'sessionClosed', sessionId: SESSION_A });
     live = true;
+    expect(
+      await server.extMethod(SERVE_STATUS_EXT_METHODS.sessionStats, {
+        sessionId: SESSION_A,
+      }),
+    ).toMatchObject({
+      models: { 'qwen-3.5': { api: { totalLatencyMs: 0 } } },
+    });
+    nowSpy.mockRestore();
 
     expect(
       await server.extMethod(SERVE_STATUS_EXT_METHODS.sessionTurnIndex, {

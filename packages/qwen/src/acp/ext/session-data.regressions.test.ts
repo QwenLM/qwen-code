@@ -271,7 +271,7 @@ describe('SessionRuntimeStatsTracker regressions (R1-1, R1-2, R1-17, R1-41, R1-4
 
 describe('Projection & transcript regressions (R1-4, R1-5, R1-8, R1-44..R1-55)', () => {
   it('deduplicates colliding toolCallIds, classifies built-in kinds, bounds display text, gates image MIME, and projects errors/thoughts', () => {
-    const hugeOutput = 'z'.repeat(5 * 1024 * 1024);
+    const hugeOutput = '"\\\n\x01'.repeat(20_000);
     const updates = projectRecordsToSessionUpdates(
       [
         {
@@ -386,15 +386,15 @@ describe('Projection & transcript regressions (R1-4, R1-5, R1-8, R1-44..R1-55)',
     expect(calls[0]!['kind']).toBe('edit');
     expect(calls[1]!['kind']).toBe('delete');
 
-    // Bounded display text on 5 MiB tool result (R1-5) and error tool_result (R1-49)
+    // Bounded display text measured by JSON-encoded bytes (R1-5/R2-9) and error tool_result (R1-49)
     const toolUpdates = updates.filter(
       (u) => u['sessionUpdate'] === 'tool_call_update',
     );
     expect(toolUpdates[0]!['toolCallId']).toBe('call_0');
     const boundedText = toolUpdates[0]!['rawOutput'] as string;
-    expect(Buffer.byteLength(boundedText, 'utf8')).toBeLessThanOrEqual(
-      ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
-    );
+    expect(
+      Buffer.byteLength(JSON.stringify(boundedText), 'utf8'),
+    ).toBeLessThanOrEqual(ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET);
     expect(boundedText).toContain('truncated for ACP transport');
     expect(toolUpdates[1]).toMatchObject({
       toolCallId: 'call_0:2',
@@ -496,6 +496,18 @@ describe('Projection & transcript regressions (R1-4, R1-5, R1-8, R1-44..R1-55)',
     expect(capped.events).toHaveLength(1);
     expect(capped.hasMore).toBe(true);
     expect(capped.nextCursor).toBeTypeOf('string');
+    // Follow cursor to pin slice.end resume index (R2-17)
+    const capped2 = (await transcript({
+      sessionId: SESSION_A,
+      cursor: capped.nextCursor,
+      limit: 10,
+    })) as {
+      events: Array<{ data: Record<string, unknown> }>;
+      hasMore: boolean;
+    };
+    expect(capped2.events).toHaveLength(1);
+    expect(capped2.events[0]?.data['messageId']).toBe('u-2');
+    expect(capped2.hasMore).toBe(false);
   });
 
   it('unwraps XML command tags and truncates surrogate pairs safely in turn labels (R1-52, R1-53)', () => {

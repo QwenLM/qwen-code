@@ -5,8 +5,16 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { constants as fsConstants } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { lstat, open, type FileHandle } from 'node:fs/promises';
+import path from 'node:path';
 import {
   RequestError,
   type SessionUpdate,
@@ -49,6 +57,17 @@ const TURN_PREVIEW_MAX_CHARS = 160;
 const SKILL_TOOL_NAME = 'Skill';
 const MAX_PENDING_TOOL_STARTS = 512;
 const MAX_DISK_TRANSCRIPT_CACHE_ENTRIES = 8;
+export const MAX_DISK_TRANSCRIPT_CACHE_BYTES = 32 * 1024 * 1024;
+const MAX_DIFF_STATS_CONCURRENCY = 4;
+const CURSOR_HMAC_KEY_FILENAME = '.transcript-cursor-key';
+const CURSOR_HMAC_KEY_BYTES = 32;
+const PERMISSION_DENIAL_KINDS = new Set([
+  'user-rejected',
+  'permission-rule',
+  'automode-blocked',
+  'automode-unavailable',
+  'automode-parsing-error',
+]);
 const MISSING_TOOL_RESULT_MESSAGE =
   'Tool result missing from saved history; the previous run likely ended ' +
   'before this tool completed.';
@@ -76,12 +95,14 @@ export interface SessionRuntimeStatsSnapshot {
   readonly sessionStartTimeMs?: number;
   readonly apiLatencyMsByModel: ReadonlyMap<string, number>;
   readonly apiErrorsByModel: ReadonlyMap<string, number>;
+  readonly apiErrorModelById?: ReadonlyMap<string, string>;
   readonly toolDurationMsByName: ReadonlyMap<string, number>;
 }
 
 export interface SessionDataHost {
   isLive(sessionId: string): boolean;
   hasActivePrompt(sessionId: string): boolean;
+  isTurnRunning?(sessionId: string): boolean;
   persistSessionCheckpoint(sessionId: string): Promise<void>;
   getLiveMessages(sessionId: string): readonly unknown[];
   getSessionWorkspaceCwd(sessionId: string): string | undefined;
@@ -98,6 +119,7 @@ export interface SessionDataHost {
 
 interface ActiveStreamTiming {
   startedAt: number;
+  streamStartedAt?: number;
   model?: string;
 }
 
@@ -107,12 +129,12 @@ interface SessionRuntimeStatsState {
   activeCommandUuid?: string;
   lastMainModel?: string;
   readonly activeStreams: Map<string, ActiveStreamTiming>;
-  readonly recordedLatencyByStream: Map<string, number>;
+  readonly recordedApiWindowByStream: Map<string, number>;
   readonly apiLatencyMsByModel: Map<string, number>;
   readonly apiErrorsByModel: Map<string, number>;
+  readonly apiErrorModelById: Map<string, string>;
   readonly toolDurationMsByName: Map<string, number>;
   readonly pendingToolStarts: Map<string, { name: string; startedAt: number }>;
-  readonly seenErrorIds: Set<string>;
 }
 
 export interface SessionStatsThreadEvent {
@@ -158,7 +180,7 @@ export class SessionRuntimeStatsTracker {
           startedAt: now,
           model: state.lastMainModel,
         });
-        state.recordedLatencyByStream.set('', 0);
+        state.recordedApiWindowByStream.set('', 0);
       } else if (
         event.state === 'completed' ||
         event.state === 'cancelled' ||
@@ -173,7 +195,7 @@ export class SessionRuntimeStatsTracker {
         }
         state.activeCommandUuid = undefined;
         state.activeStreams.delete('');
-        state.recordedLatencyByStream.delete('');
+        state.recordedApiWindowByStream.delete('');
       }
       return;
     }
@@ -200,6 +222,7 @@ export class SessionRuntimeStatsTracker {
         if (streamKey === '' && model) state.lastMainModel = model;
         state.activeStreams.set(streamKey, {
           startedAt: existing?.startedAt ?? now,
+          streamStartedAt: now,
           model,
         });
       } else if (inner?.['type'] === 'message_stop') {
@@ -210,9 +233,17 @@ export class SessionRuntimeStatsTracker {
             active.model ??
             (streamKey === '' ? state.lastMainModel : undefined);
           if (model && model !== SYNTHETIC_MODEL) {
-            const delta = Math.max(0, now - active.startedAt);
-            addMapCount(state.apiLatencyMsByModel, model, delta);
-            addMapCount(state.recordedLatencyByStream, streamKey, delta);
+            const totalDelta = Math.max(0, now - active.startedAt);
+            const apiWindowDelta = Math.max(
+              0,
+              now - (active.streamStartedAt ?? active.startedAt),
+            );
+            addMapCount(state.apiLatencyMsByModel, model, totalDelta);
+            addMapCount(
+              state.recordedApiWindowByStream,
+              streamKey,
+              apiWindowDelta,
+            );
           }
         }
       }
@@ -240,8 +271,8 @@ export class SessionRuntimeStatsTracker {
       if (isApiError && model && model !== SYNTHETIC_MODEL) {
         const errorKey =
           nonEmptyString(inner?.['id']) ?? nonEmptyString(msg['uuid']);
-        if (!errorKey || !state.seenErrorIds.has(errorKey)) {
-          if (errorKey) state.seenErrorIds.add(errorKey);
+        if (!errorKey || !state.apiErrorModelById.has(errorKey)) {
+          if (errorKey) state.apiErrorModelById.set(errorKey, model);
           addMapCount(state.apiErrorsByModel, model, 1);
         }
       }
@@ -292,7 +323,7 @@ export class SessionRuntimeStatsTracker {
         finiteNonNegative(msg['duration_api_ms']) ??
         finiteNonNegative(msg['duration_ms']);
       const active = state.activeStreams.get(streamKey);
-      const recorded = state.recordedLatencyByStream.get(streamKey) ?? 0;
+      const recorded = state.recordedApiWindowByStream.get(streamKey) ?? 0;
       const model =
         active?.model ?? (streamKey === '' ? state.lastMainModel : undefined);
       if (
@@ -307,7 +338,7 @@ export class SessionRuntimeStatsTracker {
         }
         state.activeStreams.delete(streamKey);
       }
-      state.recordedLatencyByStream.delete(streamKey);
+      state.recordedApiWindowByStream.delete(streamKey);
     }
   }
 
@@ -317,6 +348,7 @@ export class SessionRuntimeStatsTracker {
       return {
         apiLatencyMsByModel: new Map(),
         apiErrorsByModel: new Map(),
+        apiErrorModelById: new Map(),
         toolDurationMsByName: new Map(),
       };
     }
@@ -324,6 +356,7 @@ export class SessionRuntimeStatsTracker {
       sessionStartTimeMs: state.sessionStartTimeMs,
       apiLatencyMsByModel: new Map(state.apiLatencyMsByModel),
       apiErrorsByModel: new Map(state.apiErrorsByModel),
+      apiErrorModelById: new Map(state.apiErrorModelById),
       toolDurationMsByName: new Map(state.toolDurationMsByName),
     };
   }
@@ -351,12 +384,12 @@ function createRuntimeStatsState(
     sessionStartTimeMs: now,
     ...(sessionRef !== undefined ? { sessionRef } : {}),
     activeStreams: new Map(),
-    recordedLatencyByStream: new Map(),
+    recordedApiWindowByStream: new Map(),
     apiLatencyMsByModel: new Map(),
     apiErrorsByModel: new Map(),
+    apiErrorModelById: new Map(),
     toolDurationMsByName: new Map(),
     pendingToolStarts: new Map(),
-    seenErrorIds: new Set(),
   };
 }
 
@@ -523,34 +556,155 @@ function parseRawJsonlEntries(text: string): unknown[] {
   return entries;
 }
 
-const diskTranscriptCache = new Map<string, LoadedProjectedTranscript>();
+const workspaceHmacKeys = new Map<string, Buffer>();
+
+function readWorkspaceHmacKey(keyPath: string): Buffer | undefined {
+  try {
+    const key = Buffer.from(readFileSync(keyPath, 'utf8').trim(), 'base64url');
+    return key.length === CURSOR_HMAC_KEY_BYTES ? key : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    return undefined;
+  }
+}
+
+function getOrCreateWorkspaceHmacKey(
+  dirPath: string,
+  fallbackSecret: Buffer,
+): Buffer {
+  const keyPath = path.join(dirPath, CURSOR_HMAC_KEY_FILENAME);
+  const cached = workspaceHmacKeys.get(keyPath);
+  if (cached) return cached;
+  const existing = readWorkspaceHmacKey(keyPath);
+  if (existing) {
+    workspaceHmacKeys.set(keyPath, existing);
+    return existing;
+  }
+  const fresh = randomBytes(CURSOR_HMAC_KEY_BYTES);
+  try {
+    mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+    const encoded = `${fresh.toString('base64url')}\n`;
+    try {
+      const fd = openSync(keyPath, 'wx', 0o600);
+      try {
+        writeFileSync(fd, encoded, 'utf8');
+      } finally {
+        closeSync(fd);
+      }
+      workspaceHmacKeys.set(keyPath, fresh);
+      return fresh;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        const raced = readWorkspaceHmacKey(keyPath);
+        if (raced) {
+          workspaceHmacKeys.set(keyPath, raced);
+          return raced;
+        }
+        writeFileSync(keyPath, encoded, { encoding: 'utf8', mode: 0o600 });
+        workspaceHmacKeys.set(keyPath, fresh);
+        return fresh;
+      }
+      return fallbackSecret;
+    }
+  } catch {
+    return fallbackSecret;
+  }
+}
+
+function resolveProjectRoot(
+  sessionId: string,
+  requestedCwd: string | undefined,
+  host: SessionDataHost,
+): string {
+  const isLive = host.isLive(sessionId);
+  return (
+    (isLive ? host.getSessionProjectRoot(sessionId) : undefined) ??
+    requestedCwd ??
+    (isLive ? host.getSessionWorkspaceCwd(sessionId) : undefined) ??
+    host.getDefaultWorkspaceCwd()
+  );
+}
+
+function resolveSigningSecret(
+  sessionId: string,
+  requestedCwd: string | undefined,
+  host: SessionDataHost,
+  fallbackSecret: Buffer,
+): Buffer {
+  if (host.tokenSecret) return host.tokenSecret;
+  const projectRoot = resolveProjectRoot(sessionId, requestedCwd, host);
+  const transcriptPath = host.getSessionTranscriptPath(projectRoot, sessionId);
+  return getOrCreateWorkspaceHmacKey(
+    path.dirname(transcriptPath),
+    fallbackSecret,
+  );
+}
+
+function isSessionBusy(host: SessionDataHost, sessionId: string): boolean {
+  return (
+    host.hasActivePrompt(sessionId) || host.isTurnRunning?.(sessionId) === true
+  );
+}
+
+interface CachedDiskTranscriptEntry {
+  readonly filePath: string;
+  readonly approxBytes: number;
+  readonly value: LoadedProjectedTranscript;
+}
+
+const diskTranscriptCache = new Map<string, CachedDiskTranscriptEntry>();
+let diskTranscriptCacheBytes = 0;
 
 function getCachedDiskTranscript(
   cacheKey: string,
 ): LoadedProjectedTranscript | undefined {
   const cached = diskTranscriptCache.get(cacheKey);
   if (!cached) return undefined;
-  // Refresh LRU recency.
   diskTranscriptCache.delete(cacheKey);
   diskTranscriptCache.set(cacheKey, cached);
-  return cached;
+  return cached.value;
 }
 
 function setCachedDiskTranscript(
   cacheKey: string,
-  entry: LoadedProjectedTranscript,
+  filePath: string,
+  approxBytes: number,
+  value: LoadedProjectedTranscript,
 ): void {
-  if (diskTranscriptCache.has(cacheKey)) {
-    diskTranscriptCache.delete(cacheKey);
-  } else if (diskTranscriptCache.size >= MAX_DISK_TRANSCRIPT_CACHE_ENTRIES) {
-    const oldest = diskTranscriptCache.keys().next().value;
-    if (oldest !== undefined) diskTranscriptCache.delete(oldest);
+  // Evict any older cached snapshot for the same filePath so appending a busy
+  // session never keeps multiple generations of the same transcript resident.
+  for (const [k, existing] of diskTranscriptCache) {
+    if (existing.filePath === filePath || k === cacheKey) {
+      diskTranscriptCacheBytes -= existing.approxBytes;
+      diskTranscriptCache.delete(k);
+    }
   }
-  diskTranscriptCache.set(cacheKey, entry);
+  if (approxBytes > MAX_DISK_TRANSCRIPT_CACHE_BYTES) {
+    return;
+  }
+  while (
+    diskTranscriptCache.size >= MAX_DISK_TRANSCRIPT_CACHE_ENTRIES ||
+    (diskTranscriptCache.size > 0 &&
+      diskTranscriptCacheBytes + approxBytes > MAX_DISK_TRANSCRIPT_CACHE_BYTES)
+  ) {
+    const oldestKey = diskTranscriptCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = diskTranscriptCache.get(oldestKey);
+    if (oldest) diskTranscriptCacheBytes -= oldest.approxBytes;
+    diskTranscriptCache.delete(oldestKey);
+  }
+  diskTranscriptCache.set(cacheKey, { filePath, approxBytes, value });
+  diskTranscriptCacheBytes += approxBytes;
 }
 
 export function clearDiskTranscriptCacheForTest(): void {
   diskTranscriptCache.clear();
+  diskTranscriptCacheBytes = 0;
+  workspaceHmacKeys.clear();
+}
+
+export function getDiskTranscriptCacheBytesForTest(): number {
+  return diskTranscriptCacheBytes;
 }
 
 function linkInMemoryMessages(
@@ -659,7 +813,7 @@ async function readDiskTranscript(
       lastUpdated,
       source: 'disk',
     };
-    setCachedDiskTranscript(cacheKey, loaded);
+    setCachedDiskTranscript(cacheKey, filePath, fileStats.size * 2, loaded);
     return loaded;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -690,11 +844,7 @@ async function loadProjectedTranscript(
     }
   }
 
-  const projectRoot =
-    (isLive ? host.getSessionProjectRoot(sessionId) : undefined) ??
-    requestedCwd ??
-    (isLive ? host.getSessionWorkspaceCwd(sessionId) : undefined) ??
-    host.getDefaultWorkspaceCwd();
+  const projectRoot = resolveProjectRoot(sessionId, requestedCwd, host);
   const fallbackCwd =
     (isLive ? host.getSessionWorkspaceCwd(sessionId) : undefined) ??
     requestedCwd ??
@@ -787,24 +937,38 @@ function inferToolKind(toolName: string): ToolKind {
   return BUILTIN_TOOL_KINDS[toolName] ?? 'other';
 }
 
+function jsonCharByteLength(cp: number): number {
+  if (cp === 0x22 || cp === 0x5c) return 2; // " or \
+  if (cp === 0x08 || cp === 0x09 || cp === 0x0a || cp === 0x0c || cp === 0x0d) {
+    return 2; // \b \t \n \f \r
+  }
+  if (cp < 0x20) return 6; // \u00xx
+  if (cp <= 0x7f) return 1;
+  if (cp <= 0x7ff) return 2;
+  if (cp <= 0xffff) return 3;
+  return 4;
+}
+
 function boundToolResultDisplayText(
   text: string,
   maxBytes = ACP_TOOL_RESULT_TEXT_JSON_BYTE_BUDGET,
 ): string {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
-  const markerBytes = Buffer.byteLength(
-    ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER,
-    'utf8',
-  );
-  const budget = Math.max(0, maxBytes - markerBytes);
+  if (Buffer.byteLength(JSON.stringify(text), 'utf8') <= maxBytes) return text;
+  const markerJsonPayloadBytes =
+    Buffer.byteLength(
+      JSON.stringify(ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER),
+      'utf8',
+    ) - 2;
+  // Reserve 2 bytes for surrounding JSON string quotes plus the marker payload.
+  const budget = Math.max(0, maxBytes - 2 - markerJsonPayloadBytes);
   let bytes = 0;
   let cut = 0;
   while (cut < text.length) {
     const cp = text.codePointAt(cut)!;
     const charLen = cp > 0xffff ? 2 : 1;
-    const utf8Len = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
-    if (bytes + utf8Len > budget) break;
-    bytes += utf8Len;
+    const jsonLen = jsonCharByteLength(cp);
+    if (bytes + jsonLen > budget) break;
+    bytes += jsonLen;
     cut += charLen;
   }
   return `${text.slice(0, cut)}${ACP_TOOL_RESULT_TEXT_TRUNCATION_MARKER}`;
@@ -825,6 +989,70 @@ function allocateUniqueToolCallId(
   const allocated = `${candidate}:${suffix}`;
   usedCallIds.add(allocated);
   return allocated;
+}
+
+export interface PrecomputedToolCallIds {
+  readonly callIdsByRecord: ReadonlyMap<
+    ProjectedChatRecord,
+    ReadonlyMap<number, string>
+  >;
+  readonly resultCallIdByRecord: ReadonlyMap<ProjectedChatRecord, string>;
+}
+
+/**
+ * Precomputes stable, transcript-wide unique `toolCallId` allocations across
+ * all records so paginated slices never re-issue an ID emitted on an earlier
+ * page when a provider reuses raw call IDs (e.g. `call_0`).
+ */
+export function allocateToolCallIdsForRecords(
+  records: readonly ProjectedChatRecord[],
+): PrecomputedToolCallIds {
+  const usedCallIds = new Set<string>();
+  const activeAllocatedByRawId = new Map<string, string[]>();
+  const callIdsByRecord = new Map<ProjectedChatRecord, Map<number, string>>();
+  const resultCallIdByRecord = new Map<ProjectedChatRecord, string>();
+
+  for (const record of records) {
+    if (record.type === 'assistant') {
+      const parts = record.message?.parts ?? [];
+      let byPart: Map<number, string> | undefined;
+      for (let partIdx = 0; partIdx < parts.length; partIdx++) {
+        const part = parts[partIdx]!;
+        if (!part.functionCall) continue;
+        const rawCallId = part.functionCall.id;
+        const candidate =
+          rawCallId ?? `${record.uuid}:${part.functionCall.name}:${partIdx}`;
+        const allocated = allocateUniqueToolCallId(candidate, usedCallIds);
+        if (rawCallId) {
+          const queue = activeAllocatedByRawId.get(rawCallId);
+          if (queue) queue.push(allocated);
+          else activeAllocatedByRawId.set(rawCallId, [allocated]);
+        }
+        if (!byPart) {
+          byPart = new Map();
+          callIdsByRecord.set(record, byPart);
+        }
+        byPart.set(partIdx, allocated);
+      }
+      continue;
+    }
+
+    if (record.type === 'tool_result') {
+      const fnResp = record.message?.parts.find(
+        (p) => p.functionResponse !== undefined,
+      )?.functionResponse;
+      const rawCallId = record.toolCallResult?.callId ?? fnResp?.id;
+      if (!rawCallId) continue;
+      const queue = activeAllocatedByRawId.get(rawCallId);
+      const allocated = queue?.shift() ?? rawCallId;
+      if (queue && queue.length === 0) {
+        activeAllocatedByRawId.delete(rawCallId);
+      }
+      resultCallIdByRecord.set(record, allocated);
+    }
+  }
+
+  return { callIdsByRecord, resultCallIdByRecord };
 }
 
 function buildUpdateEnvelope(
@@ -856,11 +1084,12 @@ export function projectRecordsToSessionUpdates(
   options: {
     readonly finalizeDangling: boolean;
     readonly resolvedCallIds?: ReadonlySet<string>;
+    readonly precomputedCallIds?: PrecomputedToolCallIds;
   },
 ): SessionUpdate[] {
   const updates: SessionUpdate[] = [];
-  const usedCallIds = new Set<string>();
-  const activeAllocatedByRawId = new Map<string, string[]>();
+  const precomputed =
+    options.precomputedCallIds ?? allocateToolCallIdsForRecords(records);
   const pendingTools = new Map<
     string,
     {
@@ -915,6 +1144,7 @@ export function projectRecordsToSessionUpdates(
 
     if (record.type === 'assistant') {
       const parts = record.message?.parts ?? [];
+      const recordCallIds = precomputed.callIdsByRecord.get(record);
       for (let partIdx = 0; partIdx < parts.length; partIdx++) {
         const part = parts[partIdx]!;
         if (part.thought && typeof part.text === 'string' && part.text.length) {
@@ -945,14 +1175,10 @@ export function projectRecordsToSessionUpdates(
           );
         } else if (part.functionCall) {
           const rawCallId = part.functionCall.id;
-          const candidate =
-            rawCallId ?? `${record.uuid}:${part.functionCall.name}:${partIdx}`;
-          const callId = allocateUniqueToolCallId(candidate, usedCallIds);
-          if (rawCallId) {
-            const queue = activeAllocatedByRawId.get(rawCallId);
-            if (queue) queue.push(callId);
-            else activeAllocatedByRawId.set(rawCallId, [callId]);
-          }
+          const callId =
+            recordCallIds?.get(partIdx) ??
+            rawCallId ??
+            `${record.uuid}:${part.functionCall.name}:${partIdx}`;
           const toolName = part.functionCall.name;
           pendingTools.set(callId, {
             ...(rawCallId ? { rawCallId } : {}),
@@ -1009,12 +1235,8 @@ export function projectRecordsToSessionUpdates(
         (p) => p.functionResponse !== undefined,
       )?.functionResponse;
       const rawCallId = record.toolCallResult?.callId ?? fnResp?.id;
-      if (!rawCallId) continue;
-      const queue = activeAllocatedByRawId.get(rawCallId);
-      const callId = queue?.shift() ?? rawCallId;
-      if (queue && queue.length === 0) {
-        activeAllocatedByRawId.delete(rawCallId);
-      }
+      const callId = precomputed.resultCallIdByRecord.get(record) ?? rawCallId;
+      if (!callId) continue;
       const pending = pendingTools.get(callId);
       const toolName = pending?.toolName ?? fnResp?.name ?? 'tool';
       pendingTools.delete(callId);
@@ -1054,7 +1276,9 @@ export function projectRecordsToSessionUpdates(
     for (const [callId, pending] of pendingTools) {
       if (
         options.resolvedCallIds?.has(callId) ||
-        (pending.rawCallId && options.resolvedCallIds?.has(pending.rawCallId))
+        (!options.precomputedCallIds &&
+          pending.rawCallId &&
+          options.resolvedCallIds?.has(pending.rawCallId))
       ) {
         continue;
       }
@@ -1352,9 +1576,16 @@ export async function handleSessionTranscript(
     return { v: STATUS_SCHEMA_VERSION, sessionId, events: [], hasMore: false };
   }
 
+  const signingSecret = resolveSigningSecret(
+    sessionId,
+    parsed.cwd,
+    host,
+    secret,
+  );
+
   let decodedCursor: CursorTokenPayload | undefined;
   if (parsed.cursor !== undefined) {
-    const token = decodeSignedToken(parsed.cursor, secret);
+    const token = decodeSignedToken(parsed.cursor, signingSecret);
     if (!token || token.k !== 'cursor' || token.s !== sessionId) {
       throw invalidCursorError('Invalid transcript cursor');
     }
@@ -1363,14 +1594,14 @@ export async function handleSessionTranscript(
 
   let decodedSnapshot: SnapshotTokenPayload | undefined;
   if (parsed.snapshot !== undefined) {
-    const token = decodeSignedToken(parsed.snapshot, secret);
+    const token = decodeSignedToken(parsed.snapshot, signingSecret);
     if (!token || token.k !== 'snapshot' || token.s !== sessionId) {
       throw invalidCursorError('Invalid transcript snapshot');
     }
     decodedSnapshot = token;
   }
 
-  const activePromptBeforeRead = host.hasActivePrompt(sessionId);
+  const busyBeforeRead = isSessionBusy(host, sessionId);
   const loaded = await loadProjectedTranscript(sessionId, parsed.cwd, host, {
     flushLive: parsed.direction === 'backward',
   });
@@ -1483,20 +1714,21 @@ export async function handleSessionTranscript(
     nextDirection = 'forward';
   }
 
+  const precomputedCallIds = allocateToolCallIdsForRecords(records);
   const pageRecords = records.slice(slice.start, slice.end);
   const rawHasMore =
     nextDirection === 'backward' ? slice.start > 0 : slice.end < records.length;
   const hasMore = loaded.projected.complete ? rawHasMore : false;
-  const finalizeDangling =
-    !activePromptBeforeRead && !host.hasActivePrompt(sessionId);
+  const finalizeDangling = !busyBeforeRead && !isSessionBusy(host, sessionId);
 
   const resolvedCallIds =
     finalizeDangling && slice.end < records.length
-      ? collectResolvedToolCallIds(records, slice.end)
+      ? collectResolvedToolCallIds(records, slice.end, precomputedCallIds)
       : undefined;
 
   const updates = projectRecordsToSessionUpdates(pageRecords, {
     finalizeDangling,
+    precomputedCallIds,
     ...(resolvedCallIds ? { resolvedCallIds } : {}),
   });
 
@@ -1529,7 +1761,7 @@ export async function handleSessionTranscript(
           d: nextDirection,
           i: nextDirection === 'backward' ? slice.start : slice.end,
         },
-        secret,
+        signingSecret,
       )
     : undefined;
 
@@ -1706,9 +1938,11 @@ export async function handleSessionTurnIndex(
       ? params['cwd'].trim()
       : undefined;
 
+  const signingSecret = resolveSigningSecret(sessionId, cwd, host, secret);
+
   let decodedSnapshot: SnapshotTokenPayload | undefined;
   if (rawSnapshot !== undefined) {
-    const token = decodeSignedToken(rawSnapshot, secret);
+    const token = decodeSignedToken(rawSnapshot, signingSecret);
     if (!token || token.k !== 'snapshot' || token.s !== sessionId) {
       throw invalidCursorError('Invalid transcript snapshot');
     }
@@ -1758,7 +1992,7 @@ export async function handleSessionTurnIndex(
         s: sessionId,
         g: loaded.snapshotSignature,
       },
-      secret,
+      signingSecret,
     );
 
   return {
@@ -1858,8 +2092,10 @@ export async function handleSessionRewindSnapshots(
   }
 
   const ordered = [...latestByMessageId.values()];
-  const snapshots = await Promise.all(
-    ordered.map(async (snapshot, idx) => {
+  const snapshots = await mapWithConcurrency(
+    ordered,
+    MAX_DIFF_STATS_CONCURRENCY,
+    async (snapshot, idx) => {
       const stats = await fileHistory.getDiffStats(snapshot.messageId);
       const turnIndex = userTurnIndexById.get(snapshot.messageId) ?? idx;
       const timestamp =
@@ -1878,7 +2114,7 @@ export async function handleSessionRewindSnapshots(
           deletions: stats?.deletions ?? 0,
         },
       };
-    }),
+    },
   );
 
   return { snapshots };
@@ -2074,6 +2310,8 @@ export function buildSessionStatsFromMessages(params: {
   }
 
   let lastRealModel: string | undefined;
+  const persistedErrorIds = new Set<string>();
+  const runtimeErrorModelById = params.runtimeStats.apiErrorModelById;
 
   for (let i = 0; i < params.messages.length; i++) {
     const raw = params.messages[i];
@@ -2098,11 +2336,18 @@ export function buildSessionStatsFromMessages(params: {
       totalLinesAdded += patchDelta.added;
       totalLinesRemoved += patchDelta.removed;
 
+      const rawDenialKind = raw['toolDenialKind'];
       if (Array.isArray(content)) {
+        let resultIdx = 0;
         for (const block of content) {
           if (!isPlainObject(block) || block['type'] !== 'tool_result') {
             continue;
           }
+          const denialKind = Array.isArray(rawDenialKind)
+            ? rawDenialKind[resultIdx]
+            : rawDenialKind;
+          resultIdx += 1;
+
           const callId = nonEmptyString(block['tool_use_id']);
           if (!callId) continue;
           const pending = pendingTools.get(callId);
@@ -2118,6 +2363,12 @@ export function buildSessionStatsFromMessages(params: {
             } else {
               totalToolSuccess += 1;
               toolEntry.success += 1;
+            }
+            if (
+              typeof denialKind === 'string' &&
+              PERMISSION_DENIAL_KINDS.has(denialKind)
+            ) {
+              toolEntry.decisions.reject += 1;
             }
           }
           if (pending.skillName) {
@@ -2149,8 +2400,16 @@ export function buildSessionStatsFromMessages(params: {
       if (rawModel && !isSynthetic) {
         lastRealModel = rawModel;
       }
+      const errorKey = isApiError
+        ? (nonEmptyString(inner['id']) ?? nonEmptyString(raw['uuid']))
+        : undefined;
+      if (errorKey) persistedErrorIds.add(errorKey);
+      const runtimeAttributedModel = errorKey
+        ? runtimeErrorModelById?.get(errorKey)
+        : undefined;
       const model =
         (!isSynthetic ? rawModel : undefined) ??
+        runtimeAttributedModel ??
         lastRealModel ??
         fallbackRealModel ??
         (isSynthetic ? undefined : 'unknown');
@@ -2259,23 +2518,56 @@ export function buildSessionStatsFromMessages(params: {
     }));
     m.api.totalLatencyMs += latencyMs;
   }
-  for (const [model, errCount] of params.runtimeStats.apiErrorsByModel) {
-    if (model === SYNTHETIC_MODEL || errCount <= 0) continue;
-    if (Object.hasOwn(models, model)) {
-      const unpersistedErrors = errCount - models[model]!.api.totalErrors;
-      if (unpersistedErrors > 0) {
-        models[model]!.api.totalErrors += unpersistedErrors;
-        models[model]!.api.totalRequests += unpersistedErrors;
-      }
-    } else {
-      defineOwnProp(models, model, {
-        api: {
-          totalRequests: errCount,
-          totalErrors: errCount,
-          totalLatencyMs: 0,
-        },
+  if (runtimeErrorModelById && runtimeErrorModelById.size > 0) {
+    const idAttributedByModel = new Map<string, number>();
+    for (const [errorId, model] of runtimeErrorModelById) {
+      if (model === SYNTHETIC_MODEL) continue;
+      addMapCount(idAttributedByModel, model, 1);
+      if (persistedErrorIds.has(errorId)) continue;
+      const m = getOrCreateOwn(models, model, () => ({
+        api: { totalRequests: 0, totalErrors: 0, totalLatencyMs: 0 },
         tokens: { prompt: 0, candidates: 0, total: 0, cached: 0, thoughts: 0 },
-      });
+      }));
+      m.api.totalErrors += 1;
+      m.api.totalRequests += 1;
+    }
+    // Also reconcile any keyless runtime errors not tracked in apiErrorModelById.
+    for (const [model, errCount] of params.runtimeStats.apiErrorsByModel) {
+      if (model === SYNTHETIC_MODEL || errCount <= 0) continue;
+      const keyless = errCount - (idAttributedByModel.get(model) ?? 0);
+      if (keyless <= 0) continue;
+      const m = getOrCreateOwn(models, model, () => ({
+        api: { totalRequests: 0, totalErrors: 0, totalLatencyMs: 0 },
+        tokens: { prompt: 0, candidates: 0, total: 0, cached: 0, thoughts: 0 },
+      }));
+      m.api.totalErrors += keyless;
+      m.api.totalRequests += keyless;
+    }
+  } else {
+    for (const [model, errCount] of params.runtimeStats.apiErrorsByModel) {
+      if (model === SYNTHETIC_MODEL || errCount <= 0) continue;
+      if (Object.hasOwn(models, model)) {
+        const unpersistedErrors = errCount - models[model]!.api.totalErrors;
+        if (unpersistedErrors > 0) {
+          models[model]!.api.totalErrors += unpersistedErrors;
+          models[model]!.api.totalRequests += unpersistedErrors;
+        }
+      } else {
+        defineOwnProp(models, model, {
+          api: {
+            totalRequests: errCount,
+            totalErrors: errCount,
+            totalLatencyMs: 0,
+          },
+          tokens: {
+            prompt: 0,
+            candidates: 0,
+            total: 0,
+            cached: 0,
+            thoughts: 0,
+          },
+        });
+      }
     }
   }
 
@@ -2294,8 +2586,11 @@ export function buildSessionStatsFromMessages(params: {
     totalToolDurationMs += durationMs;
   }
 
+  const runtimeStart = params.runtimeStats.sessionStartTimeMs;
   const sessionStartTimeMs =
-    params.runtimeStats.sessionStartTimeMs ?? earliestTimestampMs ?? now;
+    runtimeStart !== undefined && earliestTimestampMs !== undefined
+      ? Math.min(runtimeStart, earliestTimestampMs)
+      : (runtimeStart ?? earliestTimestampMs ?? now);
 
   return {
     v: STATUS_SCHEMA_VERSION,
@@ -2367,24 +2662,15 @@ export async function handleSessionStats(
 
   const workspaceCwd =
     host.getSessionWorkspaceCwd(sessionId) ?? host.getDefaultWorkspaceCwd();
-  const projectRoot =
-    host.getSessionProjectRoot(sessionId) ??
-    host.getSessionWorkspaceCwd(sessionId) ??
-    host.getDefaultWorkspaceCwd();
+  const projectRoot = resolveProjectRoot(sessionId, undefined, host);
   const filePath = host.getSessionTranscriptPath(projectRoot, sessionId);
-  let diskEntries: readonly unknown[] | undefined;
-  try {
-    const diskLoaded = await readDiskTranscript(
-      sessionId,
-      filePath,
-      workspaceCwd,
-    );
-    diskEntries = diskLoaded?.rawEntries;
-  } catch {
-    diskEntries = undefined;
-  }
+  const diskLoaded = await readDiskTranscript(
+    sessionId,
+    filePath,
+    workspaceCwd,
+  );
   const messages = mergeDiskAndLiveMessages(
-    diskEntries,
+    diskLoaded?.rawEntries,
     host.getLiveMessages(sessionId),
   );
   return buildSessionStatsFromMessages({
@@ -2413,7 +2699,7 @@ export async function handleSessionLoadUpdates(
       ? params['cwd'].trim()
       : undefined;
 
-  const activePromptBeforeRead = host.hasActivePrompt(sessionId);
+  const busyBeforeRead = isSessionBusy(host, sessionId);
   const loaded = await loadProjectedTranscript(sessionId, cwd, host, {
     flushLive: true,
   });
@@ -2421,8 +2707,7 @@ export async function handleSessionLoadUpdates(
     return { updates: [] };
   }
 
-  const finalizeDangling =
-    !activePromptBeforeRead && !host.hasActivePrompt(sessionId);
+  const finalizeDangling = !busyBeforeRead && !isSessionBusy(host, sessionId);
   const updates =
     loaded.projected.records.length > 0
       ? projectRecordsToSessionUpdates(loaded.projected.records, {
@@ -2503,9 +2788,30 @@ function addMapCount(
   map.set(key, (map.get(key) ?? 0) + delta);
 }
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const current = nextIndex;
+        nextIndex += 1;
+        results[current] = await fn(items[current]!, current);
+      }
+    }),
+  );
+  return results;
+}
+
 function collectResolvedToolCallIds(
   records: readonly ProjectedChatRecord[],
   fromIndex: number,
+  precomputed?: PrecomputedToolCallIds,
 ): Set<string> {
   const resolved = new Set<string>();
   for (let i = fromIndex; i < records.length; i++) {
@@ -2514,7 +2820,10 @@ function collectResolvedToolCallIds(
     const fnResp = record.message?.parts.find(
       (p) => p.functionResponse !== undefined,
     )?.functionResponse;
-    const callId = record.toolCallResult?.callId ?? fnResp?.id;
+    const callId =
+      precomputed?.resultCallIdByRecord.get(record) ??
+      record.toolCallResult?.callId ??
+      fnResp?.id;
     if (callId) resolved.add(callId);
   }
   return resolved;
