@@ -4825,6 +4825,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'stats.toolTime': 'Tool Time',
   'stats.total': 'Total',
   'stats.totalReviewed': 'Total Reviewed Suggestions:',
+  'stats.unavailable': 'Usage is unavailable for this session.',
   'contextUsage.refresh': 'Refresh',
   'contextUsage.remaining': 'Remaining',
   'contextUsage.advanced': 'Advanced · usage by category',

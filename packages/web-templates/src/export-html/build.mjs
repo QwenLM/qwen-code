@@ -981,13 +981,22 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // and macOS (Node 24.12.0), with component CSS unchanged at 2,062,472,
 // third-party inputs unchanged, and the forbidden-input guard passing.
 // Re-track with the same 713 / 1,713 margins.
-// Daemon log viewer copy reaches the eager EN/ZH-CN catalogs; the transcript
+// Main 51496322574c measures 2,163,524 injected JS bytes on macOS (Node
+// 24.12.0, component CSS 2,068,155), leaving 13 bytes below the previous
+// 2,163,537 ceiling. Moving StatsMessage's unavailable notice off
+// transcript-stubbed tokenUsage.unavailable onto stats.unavailable adds 209
+// injected JS bytes across the transcript-inlined EN/ZH-CN/AR catalogs,
+// measuring 2,163,733 bytes with component CSS unchanged at 2,068,155,
+// third-party inputs unchanged, and the forbidden-input guard passing.
+// Re-track with the same 713 / 1,713 margins.
+// Daemon log viewer copy reaches the eager EN/ZH-CN/AR catalogs; the transcript
 // build swaps the message module for an empty stub, so only the catalog
-// import/spread lands here (+28 bytes: merged main fc17f9f measures 2,163,528
-// injected JS bytes with component CSS 2,066,858, and this PR measures
-// 2,163,556, 19 bytes over the prior 2,163,537 ceiling). Re-track with the
-// same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_163_556;
+// import/spread lands here. On this workspace (Linux, Node 26.12.1) the merged
+// #22748 tree with the daemon log viewer measures 2,163,793 injected JS bytes
+// (+28 over the same tree without the viewer), with component CSS unchanged at
+// 2,068,155, the third-party input mix unchanged from merged main, and the
+// forbidden-input guard passing. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_163_793;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
