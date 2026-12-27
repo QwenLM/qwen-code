@@ -12,8 +12,9 @@ import java.util.concurrent.TimeUnit;
 public final class HostCommandRunner {
     private static final int RECORD_LIMIT = 64 * 1024;
 
-    // Worker listTimeout envelope is before(<=5s) + GraphQL(10s) + after(<=5s) plus startup; stay under the 29.75s request cap.
     static final Duration GITHUB_LIST_TIMEOUT = Duration.ofSeconds(26);
+    // Post-fetch identity probe + verify/publish budget reserved from the shared request deadline.
+    private static final long GITHUB_LIST_RESERVE_MS = 7_500;
 
     private static final Set<String> PREVIEW_NETWORK_KEYS = Set.of(
             "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
@@ -43,7 +44,13 @@ public final class HostCommandRunner {
                 Mode.GITHUB_PREVIEW);
     }
 
-    static Result runGitHubList(List<String> command, byte[] input, Duration timeout) {
+    static Duration listTimeoutForDeadline(long deadlineNanos) {
+        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+        return Duration.ofMillis(Math.max(1_000, Math.min(GITHUB_LIST_TIMEOUT.toMillis(), remainingMs - GITHUB_LIST_RESERVE_MS)));
+    }
+
+    static Result runGitHubList(List<String> command, byte[] input, Long deadlineNanos) {
+        Duration timeout = deadlineNanos != null ? listTimeoutForDeadline(deadlineNanos) : GITHUB_LIST_TIMEOUT;
         return run(command, input, timeout, true, WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES,
                 Mode.GITHUB_PREVIEW);
     }

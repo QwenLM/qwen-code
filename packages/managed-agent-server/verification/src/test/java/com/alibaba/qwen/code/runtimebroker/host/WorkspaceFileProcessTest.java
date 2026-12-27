@@ -27,13 +27,20 @@ class WorkspaceFileProcessTest {
     Path temp;
 
     @Test
-    void githubListChildUsesCallerProvidedTimeout() {
+    void githubListChildUsesRemainingRequestBudget() {
+        assertThat(HostCommandRunner.listTimeoutForDeadline(System.nanoTime() + Duration.ofSeconds(60).toNanos()).toMillis())
+                .isEqualTo(26_000L);
+        long near = HostCommandRunner.listTimeoutForDeadline(System.nanoTime() + Duration.ofSeconds(12).toNanos()).toMillis();
+        assertThat(near).isBetween(3_000L, 4_500L);
+        assertThat(HostCommandRunner.listTimeoutForDeadline(System.nanoTime() + Duration.ofSeconds(5).toNanos()).toMillis())
+                .isEqualTo(1_000L);
         var quick = HostCommandRunner.runGitHubList(List.of(nodePath(), "-e", "process.stdout.write('{}')"),
-                new byte[0], Duration.ofSeconds(5));
+                new byte[0], System.nanoTime() + Duration.ofSeconds(20).toNanos());
         assertThat(quick.exitCode()).isZero();
         long start = System.nanoTime();
         assertThatThrownBy(() -> HostCommandRunner.runGitHubList(List.of(nodePath(), "-e", "setTimeout(() => {}, 5000)"),
-                new byte[0], Duration.ofMillis(300))).isInstanceOf(RuntimeBrokerException.class);
+                new byte[0], System.nanoTime() + Duration.ofMillis(8_000).toNanos()))
+                .isInstanceOf(RuntimeBrokerException.class);
         assertThat(Duration.ofNanos(System.nanoTime() - start).toMillis()).isLessThan(3_000L);
     }
 

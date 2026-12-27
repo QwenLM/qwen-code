@@ -33,7 +33,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -416,7 +415,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             return lists.read(owner, options, before.revision(), credential.generation(),
                     () -> listIdentityKey(root, before), verify,
                     () -> localGitHub(root, before.binding(), null, Map.of("protocolVersion", 1, "operation", "listVerified",
-                            "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com")), WorkspaceGitHubListCache.listChildTimeout(deadline)),
+                            "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com")), deadline),
                     () -> GitHubListResult.live(live.get(), limit));
         });
     }
@@ -570,7 +569,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         }
     }
 
-    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> github, Duration timeout) {
+    private Map<String, Object> localGitHub(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> github, Long deadline) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("protocolVersion", 1);
         request.put("operation", "probe");
@@ -584,7 +583,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             request.put("sessionFileScope", sessionFileScope);
         }
         request.put("github", github);
-        return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request, timeout);
+        return localFiles.readGitHub(properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request, deadline);
     }
 
     private Map<String, Object> local(Map<String, String> root, ContextBinding binding,

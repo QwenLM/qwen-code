@@ -7,7 +7,6 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -29,7 +28,7 @@ import static com.alibaba.qwen.code.managedagent.persistence.GitHubListResult.un
 
 final class WorkspaceGitHubListCache implements AutoCloseable {
     static final long REQUEST_BUDGET_MS = 29_750;
-    private static final long POST_FETCH_RESERVE_MS = 5_500;
+    private static final long IDENTITY_RESERVE_MS = 6_500;
     record Owner(String tenant, String actor, WorkspaceSelection workspace) { }
     private record Key(Owner owner, PreviewScope scope) { }
     private record Entry(String id, GitHubListResult result, long start, int bytes, long generation) { }
@@ -62,11 +61,6 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
         this.clock = clock;
     }
 
-    static Duration listChildTimeout(long deadlineNanos) {
-        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-        return Duration.ofMillis(Math.max(1_000, Math.min(26_000, remainingMs - POST_FETCH_RESERVE_MS)));
-    }
-
     Map<String, Object> request(Supplier<Map<String, Object>> read) {
         Future<Map<String, Object>> task = tasks.submit(read::get);
         try {
@@ -83,20 +77,26 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
         }
     }
 
-    private String identity(Supplier<String> read) {
+    private String identity(Supplier<String> read, long deadline) {
         if (!queue.tryAcquire()) {
             throw busy();
         }
         try {
-            probe.acquire();
+            long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()) - IDENTITY_RESERVE_MS;
+            boolean locked = false;
+            try {
+                locked = waitMs > 0 && probe.tryAcquire(waitMs, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            if (!locked) {
+                throw busy();
+            }
             try {
                 return read.get();
             } finally {
                 probe.release();
             }
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw busy();
         } finally {
             queue.release();
         }
@@ -110,9 +110,10 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
     Map<String, Object> read(Owner owner, ListOptions options, String revision, String generation,
             Supplier<String> local, Runnable verify, Supplier<Map<String, Object>> fetch,
             Supplier<Map<String, Object>> live) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REQUEST_BUDGET_MS);
         String git = null;
         try {
-            git = identity(local);
+            git = identity(local, deadline);
             verify.run();
         } catch (RuntimeException failure) {
             if (invalidatesIdentity(failure)) {
@@ -140,7 +141,7 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
             flight = flights.get(key);
             leader = flight == null;
             if (leader) {
-                flight = start(key, options.revalidate(), local, verify, fetch);
+                flight = start(key, options.revalidate(), local, verify, fetch, deadline);
             } else if (flight.followers >= 8 || followers >= 32) {
                 throw busy();
             } else {
@@ -155,14 +156,14 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
                 if (!entry.result().reusable()) {
                     // Non-reusable rows belong only to the initiator; each waiter runs its own live read.
                     Map<String, Object> uncached = live.get();
-                    if (!git.equals(identity(local))) {
+                    if (!git.equals(identity(local, deadline))) {
                         throw unavailable();
                     }
                     verify.run();
                     return uncached;
                 }
                 try {
-                    if (!git.equals(identity(local))) {
+                    if (!git.equals(identity(local, deadline))) {
                         throw unavailable();
                     }
                     verify.run();
@@ -206,7 +207,7 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
         }
     }
 
-    private Flight start(Key key, boolean auto, Supplier<String> local, Runnable verify, Supplier<Map<String, Object>> fetch) {
+    private Flight start(Key key, boolean auto, Supplier<String> local, Runnable verify, Supplier<Map<String, Object>> fetch, long deadline) {
         Flight flight = new Flight();
         flights.put(key, flight);
         flight.task = tasks.submit(() -> {
@@ -236,7 +237,7 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
                         automatic.release();
                     }
                 }
-                if (!key.scope().gitIdentity().equals(identity(local))) {
+                if (!key.scope().gitIdentity().equals(identity(local, deadline))) {
                     throw unavailable();
                 }
                 verify.run();

@@ -58,16 +58,6 @@ class WorkspaceGitHubListCacheFailureRetentionTest {
     }
 
     @Test
-    void listChildTimeoutClampsToRemainingRequestBudget() {
-        assertThat(WorkspaceGitHubListCache.listChildTimeout(System.nanoTime() + TimeUnit.SECONDS.toNanos(60)).toMillis())
-                .isEqualTo(26_000L);
-        long near = WorkspaceGitHubListCache.listChildTimeout(System.nanoTime() + TimeUnit.SECONDS.toNanos(12)).toMillis();
-        assertThat(near).isBetween(4_000L, 6_500L);
-        assertThat(WorkspaceGitHubListCache.listChildTimeout(System.nanoTime() + TimeUnit.SECONDS.toNanos(4)).toMillis())
-                .isEqualTo(1_000L);
-    }
-
-    @Test
     void postFetchProbeQueueSaturationDoesNotEvictWarmEntry() throws Exception {
         String seedId = (String) read(OPEN, () -> GIT, () -> github()).get("entryId");
         assertThat(calls.get()).isOne();
