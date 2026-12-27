@@ -1243,6 +1243,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'approval.goal.hint':
     '設定後將繼續執行，並在每輪結束時檢查目標進展；遇到阻塞會說明原因。',
   'approval.goal.pending': '正在提交…',
+  'approval.closeSettingsToRespond': '有審批正在等待，請關閉設定以處理。',
   'approval.goal.failed': '提交失敗，請重試。',
   'approval.execQuestion': (v) => `允許執行：'${v?.tool ?? ''}'？`,
   'approval.changeQuestion': '是否繼續？',

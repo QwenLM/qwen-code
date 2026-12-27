@@ -12757,6 +12757,7 @@ export function App({
   const externalSplitControlled = externalSplitSessionIds !== undefined;
   const onSplitSessionIdsChangeRef = useRef(onSplitSessionIdsChange);
   onSplitSessionIdsChangeRef.current = onSplitSessionIdsChange;
+  const suppressSplitRevertGuardRef = useRef<string | undefined>(undefined);
   // The pane list a fresh split seeds with when the user picks no explicit
   // sessions: the current session, but only in a workspace context — a
   // standalone/live session is its own pane and must not be duplicated.
@@ -12795,9 +12796,14 @@ export function App({
     if (requested.length === 0) return;
     const onChange = onSplitSessionIdsChangeRef.current;
     if (!onChange) return;
-    const controlledIds = (externalSplitSessionIds ?? []).filter(Boolean);
-    if (areSessionIdsEqual(requested, controlledIds)) {
-      openSplitView(requested);
+    const controlledIds = Array.from(
+      new Set((externalSplitSessionIds ?? []).filter(Boolean)),
+    ).slice(0, MAX_SPLIT_PANES);
+    const normalizedRequested = Array.from(
+      new Set(requested.filter(Boolean)),
+    ).slice(0, MAX_SPLIT_PANES);
+    if (areSessionIdsEqual(normalizedRequested, controlledIds)) {
+      openSplitView(normalizedRequested);
       return;
     }
     guardLeave(() => onChange(requested));
@@ -12813,6 +12819,14 @@ export function App({
   ]);
   useEffect(() => {
     if (!externalSplitControlled) return;
+    if (suppressSplitRevertGuardRef.current !== undefined) {
+      if (externalSplitSignature === suppressSplitRevertGuardRef.current) {
+        suppressSplitRevertGuardRef.current = undefined;
+        setSplitViewSettled(true);
+        return;
+      }
+      suppressSplitRevertGuardRef.current = undefined;
+    }
     const requested = externalSplitSignature
       ? externalSplitSignature.split('\0')
       : [];
@@ -12885,11 +12899,17 @@ export function App({
           },
           () => {
             if (
-              !areSessionIdsEqual(requested, previousPaneIds) &&
-              onSplitSessionIdsChangeRef.current
+              areSessionIdsEqual(requested, previousPaneIds) ||
+              !onSplitSessionIdsChangeRef.current
             ) {
-              onSplitSessionIdsChangeRef.current(previousPaneIds);
+              return;
             }
+            suppressSplitRevertGuardRef.current = Array.from(
+              new Set(previousPaneIds.filter(Boolean)),
+            )
+              .slice(0, MAX_SPLIT_PANES)
+              .join('\0');
+            onSplitSessionIdsChangeRef.current(previousPaneIds);
           },
         );
       } else {

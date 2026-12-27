@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -251,6 +251,88 @@ it('does not create a workspace draft for an inherited stale user effort', async
   )!;
   expect(save.disabled).toBe(true);
   expect(writes).toEqual([]);
+});
+
+it('keeps a discarded stale layer dismissed after switching scope', async () => {
+  const limited = [{ modelId: 'a', label: 'Alpha', reasoningEfforts: ['low'] }];
+  const provider = createJavaManagedAgentProvider({
+    baseUrl: 'https://example.test',
+    productScope: 'actor-a',
+    enableWorkspaceBinding: true,
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/workspaces/query'))
+        return Response.json({
+          capabilities: { workspaceBinding: true },
+          data: [
+            {
+              workspaceId: 'w',
+              displayName: 'Project',
+              canCreateSession: true,
+            },
+          ],
+        });
+      if (String(url).endsWith('/model-preferences/query')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          workspaceId?: string;
+        };
+        return Response.json({
+          models: limited,
+          user: { modelId: 'a', reasoningEffort: 'max' },
+          ...(body.workspaceId ? { workspace: undefined } : {}),
+        });
+      }
+      return Response.json({ models: limited });
+    },
+  });
+  const guarded: Array<() => void> = [];
+  function Wrapper() {
+    const [resetToken, setResetToken] = useState(0);
+    return (
+      <I18nProvider language="en">
+        <ManagedSettingsDraftContext.Provider
+          value={{
+            dirty: false,
+            setDirty: () => undefined,
+            resetToken,
+            guardNavigation: (action) => {
+              guarded.push(() => {
+                setResetToken((value) => value + 1);
+                action();
+              });
+            },
+          }}
+        >
+          <ManagedModelPreferences provider={provider} query="" />
+        </ManagedSettingsDraftContext.Provider>
+      </I18nProvider>
+    );
+  }
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root.render(<Wrapper />));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const save = () =>
+    Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Save',
+    )!;
+  expect(save().disabled).toBe(false);
+  await choose(0, 'Workspace · Project');
+  expect(guarded).toHaveLength(1);
+  await act(async () => guarded[0]!());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(save().disabled).toBe(true);
+  await choose(0, 'User');
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(save().disabled).toBe(true);
 });
 
 it('offers a server-default option to clear a draft when no layer exists', async () => {

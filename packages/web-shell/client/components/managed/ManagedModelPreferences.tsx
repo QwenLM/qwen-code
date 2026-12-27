@@ -91,7 +91,8 @@ function Preferences({
   const setDraftDirty = draftController?.setDirty;
   const setSavingDraft = draftController?.setSaving;
   const resetToken = draftController?.resetToken;
-  const dismissedStaleKeyRef = useRef<string | undefined>(undefined);
+  const dismissedStaleKeysRef = useRef(new Set<string>());
+  const autoDraftStaleKeyRef = useRef<string | undefined>(undefined);
   const localForStale = workspaceId ? snapshot?.workspace : snapshot?.user;
   const staleLocalModel = localForStale?.reasoningEffort
     ? snapshot?.models.find((item) => item.modelId === localForStale.modelId)
@@ -102,15 +103,14 @@ function Preferences({
     !staleLocalModel.reasoningEfforts?.includes(localForStale.reasoningEffort)
       ? `${workspaceId}:${localForStale.modelId}:${localForStale.reasoningEffort}`
       : undefined;
-  const staleLocalKeyRef = useRef(staleLocalKey);
-  staleLocalKeyRef.current = staleLocalKey;
   useEffect(() => {
     setDraftDirty?.(Boolean(draft));
   }, [draft, setDraftDirty]);
   useEffect(() => {
     if (resetToken === undefined) return;
-    if (staleLocalKeyRef.current) {
-      dismissedStaleKeyRef.current = staleLocalKeyRef.current;
+    if (autoDraftStaleKeyRef.current) {
+      dismissedStaleKeysRef.current.add(autoDraftStaleKeyRef.current);
+      autoDraftStaleKeyRef.current = undefined;
     }
     setDraft(undefined);
     setStatus((current) => (current === 'error' ? 'ready' : current));
@@ -194,9 +194,10 @@ function Preferences({
   }, [api, workspaceId, retry]);
   useEffect(() => {
     if (!snapshot || draft !== undefined || !staleLocalKey) return;
-    if (dismissedStaleKeyRef.current === staleLocalKey) return;
+    if (dismissedStaleKeysRef.current.has(staleLocalKey)) return;
     const local = workspaceId ? snapshot.workspace : snapshot.user;
     if (!local) return;
+    autoDraftStaleKeyRef.current = staleLocalKey;
     setDraft({ modelId: local.modelId });
   }, [draft, snapshot, staleLocalKey, workspaceId]);
 
@@ -241,6 +242,7 @@ function Preferences({
         {},
       );
       setSnapshot(result);
+      autoDraftStaleKeyRef.current = undefined;
       setDraft(undefined);
       setStatus('saved');
     } catch {
