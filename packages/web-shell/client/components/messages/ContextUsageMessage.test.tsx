@@ -672,4 +672,38 @@ describe('ContextUsageMessage', () => {
       'SPAN',
     );
   });
+
+  it('renders only the unavailable notice for both overview and detail views when status.unavailable is true', () => {
+    for (const showDetails of [false, true]) {
+      const status = {
+        ...makeStatus(0, false),
+        unavailable: true,
+        usage: {
+          ...makeStatus(0, false).usage,
+          modelName: '',
+          totalTokens: 0,
+          contextWindowSize: 0,
+          showDetails,
+          breakdown: {
+            systemPrompt: 0,
+            builtinTools: 0,
+            mcpTools: 0,
+            memoryFiles: 0,
+            skills: 0,
+            messages: 0,
+            freeSpace: 0,
+            autocompactBuffer: 0,
+          },
+        },
+      };
+      const container = render(status, false, undefined, 'en');
+      expect(container.textContent).toContain(
+        'Context usage is unavailable for this session.',
+      );
+      expect(container.textContent).not.toContain('0.0%');
+      expect(container.textContent).not.toContain('System prompt');
+      expect(container.textContent).not.toContain('/context detail');
+      expect(container.textContent).not.toContain('Context window');
+    }
+  });
 });
