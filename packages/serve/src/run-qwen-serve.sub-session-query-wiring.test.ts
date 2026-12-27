@@ -219,6 +219,8 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
       for (const cwd of [primary, secondary, tertiary]) {
         const options = launcherOptions.get(canonicalizeWorkspace(cwd));
         expect(typeof options?.restoreColdWorktreeSession).toBe('function');
+        expect(typeof options?.isRecoveryReady).toBe('function');
+        expect(options?.isRecoveryReady?.()).toBe(true);
       }
       await expect(
         launcherOptions
