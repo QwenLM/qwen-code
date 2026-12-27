@@ -33,6 +33,32 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
+    @Test
+    void listIdentityRejectsSessionScopedAndNonLocalWorkspaces() {
+        var github = Map.<String, Object>of("protocolVersion", 1, "operation", "listIdentity");
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            assertThatThrownBy(() -> files.github("tenant", "actor", session("session"), github))
+                    .isInstanceOfSatisfying(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+
+            var remote = properties.getRuntimeBroker().getSsh();
+            remote.setEnabled(true);
+            remote.setNodes(List.of(new SshRuntimeSettings.Node("mac", "Mac", "mac", "/node", "/qwen.js", "/state",
+                    List.of("/work"), 33222, "0.25.1", List.of(new SshRuntimeSettings.Access("tenant", "actor")))));
+            registry.configureSsh(properties);
+            jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL', registration_json = ?", "{\"nodeId\":\"mac\"}");
+            try {
+                assertThatThrownBy(() -> files.github("tenant", "actor",
+                        new WorkspaceFileStore.Locator(null, workspace, "."), github))
+                        .isInstanceOfSatisfying(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException.class,
+                                error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+            } finally {
+                remote.setEnabled(false);
+            }
+            process.verifyNoInteractions();
+        }
+    }
+
     private WorkspaceFileStore.Locator session(String id) {
         var binding = files.scope("tenant", "actor", workspace, ".").binding();
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
@@ -41,6 +67,79 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
                 + " FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ?", id, "agent", binding.getContextConfigRef(),
                 ManagedWorkspaceRegistry.actorKey("tenant", "actor"), "tenant", workspace);
         return new WorkspaceFileStore.Locator(id, null, null);
+    }
+
+    @Test
+    void maintenanceBlockedWorktreeMapsToGitScopeInvalidBeforeDispatch() {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        var locator = session("sess-blocked-wt");
+        jdbc.update("UPDATE ma_session SET cwd_relative = '.qwen-managed-worktrees/wt-blocked' WHERE session_id = ?",
+                "sess-blocked-wt");
+        var binding = files.scope("tenant", "actor", locator).binding();
+        var plan = new com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan(
+                "tenant", binding.getWorkspaceId(), binding.getWorkspaceGeneration(), binding.getStorageId(), ".",
+                binding.getContextConfigRef(), 1, temp.resolve("root").toString(), "r", ".", ".",
+                temp.resolve("root/.git").toString(), "c", "HEAD", "0".repeat(40), "wt-blocked",
+                ".qwen-managed-worktrees/wt-blocked", ".qwen-managed-worktrees/wt-blocked", "b");
+        String opId = UUID.randomUUID().toString().replace("-", "");
+        jdbc.update("INSERT INTO ma_session_worktree (tenant_id, session_id, workspace_id, storage_id, physical_id,"
+                        + " worktree_id, owner_actor_key, state, revision, plan_json, operation_id, failure_code, gmt_create, gmt_modified)"
+                        + " VALUES ('tenant', 'sess-blocked-wt', ?, ?, 'phys', 'wt-blocked', 'actor', 'BLOCKED', 1, ?, ?, 'maintenance_stop_unverified', 1, 1)",
+                binding.getWorkspaceId(), binding.getStorageId(), new ObjectMapper().valueToTree(plan).toString(), opId);
+        new WorkspaceOperations(jdbc, "tenant").create(WorkspaceOperations.Kind.SESSION_WORKTREE, opId,
+                WorkspaceOperations.values("session_id", "sess-blocked-wt", "state", "BLOCKED", "phase", "BLOCKED"));
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, Map.of("operation", "status")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(409);
+                    assertThat(e.getCode()).isEqualTo("workspace_git_scope_invalid");
+                });
+        verifyNoInteractions(local);
+    }
+
+    @Test
+    void oversizedLocalGitProbeIsAnInvalidRequest() {
+        properties.getRuntimeBroker().setNodeExecutable("node");
+        properties.getRuntimeBroker().setWorkerEntry("unused.js");
+        var locator = new WorkspaceFileStore.Locator(null, workspace, ".");
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator,
+                Map.of("operation", "diffFile", "path", "a".repeat(65536))))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(400);
+                    assertThat(error.getCode()).isEqualTo("invalid_request");
+                });
+    }
+
+    @Test
+    void gitRechecksReaderScopeAndNeverDispatchesAnUnverifiedSession() {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        var personal = session("personal");
+        var locator = new WorkspaceFileStore.Locator(null, workspace, ".");
+        Map<String, Object> query = Map.of("operation", "log");
+        jdbc.update("UPDATE ma_session SET cwd_relative = ?", ".qwen-managed-worktrees/gone");
+        assertThatThrownBy(() -> files.git("tenant", "actor", personal, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        jdbc.update("UPDATE ma_workspace_access SET role = 'READER'");
+        assertThatThrownBy(() -> files.git("tenant", "actor", personal, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
+        assertThatThrownBy(() -> files.git("tenant", "other", locator, query)).isInstanceOf(ManagedAgentException.class);
+        verifyNoInteractions(local, ssh);
+        when(local.readGit(anyString(), anyString(), any())).thenAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            Map<String, Object> request = call.getArgument(2);
+            assertThat(request).containsEntry("operation", "probe").containsKey("localRootIdentity")
+                    .doesNotContainKeys("auth", "github", "files", "sessionFileScope")
+                    .containsEntry("git", Map.of("protocolVersion", 1, "operation", "log", "skip", 0, "limit", 50));
+            jdbc.update("UPDATE ma_workspace SET workspace_generation = workspace_generation + 1");
+            return Map.of("qwenVersion", "test", "git", Map.of("protocolVersion", 1, "operation", "log",
+                    "data", Map.of("v", 1, "available", true, "entries", List.of(), "hasMore", false)));
+        });
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_file_scope_changed"));
+        jdbc.update("UPDATE ma_storage SET storage_kind = 'CSI'");
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));
     }
 
     @Test

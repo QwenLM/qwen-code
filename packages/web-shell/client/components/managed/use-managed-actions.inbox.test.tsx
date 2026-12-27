@@ -707,3 +707,32 @@ it('does not hide a manual response failure behind a delayed selection', async (
   expect(state.action).toBe(approval);
   expect(state.answerError).toBe(failure);
 });
+
+it('reports a focused approval whose answer terminally failed as unavailable', async () => {
+  root = createRoot(document.createElement('div'));
+  const base = {
+    ...first,
+    kind: 'permission' as const,
+    toolName: 'edit',
+    options: [{ id: 'allow', label: 'Allow' }],
+  };
+  const expired = {
+    ...base,
+    responseFailureCode: 'action_response_decision_expired',
+  };
+  const sibling = { ...base, actionId: 'sibling' };
+  listPending.mockResolvedValue([expired, sibling]);
+  await render();
+  await act(async () => flush());
+  expect(state.action).toBe(sibling);
+  act(() =>
+    state.focusInboxAction({
+      ...target,
+      actionSessionId: first.sessionId,
+      actionId: first.actionId,
+    }),
+  );
+  await act(async () => flush());
+  expect(state.inboxStatus).toBe('unavailable');
+  expect(state.action).toBeUndefined();
+});

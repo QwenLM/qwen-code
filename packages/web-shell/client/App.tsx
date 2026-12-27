@@ -178,6 +178,7 @@ import type {
 
 import {
   CANCELLED_TURN_SETTLE_TIMEOUT_MS,
+  retryOwnerMatchesCurrent,
   settlesCancelledPrompt,
   type CancelledPromptTakeBack,
   type CancelledRetryOwner,
@@ -235,6 +236,11 @@ import {
 import { SessionPreview } from './components/SessionPreview';
 import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
+import {
+  LocalFilesComposer,
+  useLocalFileReferenceGuard,
+  useLocalFilesComposer,
+} from './components/LocalFilesComposer';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
 import { useMessageSenderContextValue } from './messageSenderContext';
@@ -361,6 +367,7 @@ import {
   type ComposerSubmitMetadata,
   type EditorHandle,
 } from './hooks/useComposerCore';
+import { resolveCodexShellInput } from './hooks/composer-codex-tags';
 import type { PromptFile, PromptImage } from './adapters/promptTypes';
 import {
   discardSubmittedPastedImages,
@@ -490,8 +497,14 @@ import {
   createRecordedMentionTextsKeySelector,
   useAgentChatEntry,
 } from './components/workspace-agents/useAgentChatEntry';
-import { createSessionAgentsHttpApi } from './components/workspace-agents/session-agents-api';
-import { useSessionAgentRuns } from './components/workspace-agents/use-session-agent-runs';
+import {
+  createSessionAgentsHttpApi,
+  sessionAgentErrorMessage,
+} from './components/workspace-agents/session-agents-api';
+import {
+  useSessionAgentRuns,
+  useSessionRunStream,
+} from './components/workspace-agents/use-session-agent-runs';
 import {
   StopAllAgentsButton,
   useSessionAgentSurfaces,
@@ -666,7 +679,12 @@ import {
 } from './utils/autofixPrWatches';
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
 import { parseWebShellGoalCommand } from './utils/goalCondition';
-import { buildGoalControlRequest } from './utils/goalControlRequest';
+import {
+  buildGoalControlRequest,
+  goalControlChangedSince,
+  type GoalControlExpectation,
+} from './utils/goalControlRequest';
+import { focusIfFocusLost, useGoalFocusFallback } from './utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
@@ -791,6 +809,7 @@ import {
 import {
   daemonWorkspacePresentation,
   isAgentCollaborationEnabledForWorkspace,
+  isLocalCodexEnabledForWorkspace,
   workspaceLabel,
   disambiguateWorkspaceLabels,
   workspaceLabelForCwd,
@@ -1141,22 +1160,6 @@ interface OptimisticUserMessage {
   identity: TranscriptUserMessageIdentity;
   previousIdentity?: TranscriptUserMessageIdentity;
   owner: CancelledRetryOwner;
-}
-
-function retryOwnerMatchesCurrent(
-  owner: CancelledRetryOwner,
-  sessionId: string | undefined,
-  workspaceCwd: string | undefined,
-  sourceVersion: number,
-): boolean {
-  const workspaceMatches =
-    (owner.workspaceCwd !== undefined && owner.workspaceCwd === workspaceCwd) ||
-    owner.snapshot.isCurrent();
-  return (
-    owner.sessionId === sessionId &&
-    owner.sourceVersion === sourceVersion &&
-    workspaceMatches
-  );
 }
 
 interface CancelledRetryEntry {
@@ -1736,6 +1739,7 @@ export interface WebShellProps extends ThemePresetOptions {
   fileUploadDirectory?: string;
   /** Additional @ mention categories shown alongside built-in files/extensions. */
   atProviders?: readonly WebShellAtProvider[];
+  assetProvider?: WebShellCustomization['assetProvider'];
   /** Icon URLs for custom composer tag kinds used by @ mention chips. */
   composerTagIcons?: WebShellComposerTagIconMap;
   /** Custom renderer for the tool-card header content after the status icon and tool name. */
@@ -3728,6 +3732,7 @@ export function App({
   onSlashCommand,
   builtinAtProviders,
   atProviders,
+  assetProvider,
   composerTagIcons,
   fileUploadEnabled,
   fileUploadDirectory,
@@ -4186,6 +4191,7 @@ export function App({
       composerGlowEnabled,
       builtinAtProviders,
       atProviders,
+      assetProvider,
       renderToolHeaderExtra,
       alignManagedChatWithHost,
       showManagedSessionHeader,
@@ -4233,6 +4239,7 @@ export function App({
       composerGlowEnabled,
       builtinAtProviders,
       atProviders,
+      assetProvider,
       renderToolHeaderExtra,
       alignManagedChatWithHost,
       showManagedSessionHeader,
@@ -9827,6 +9834,7 @@ export function App({
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
   const isTouchComposer = useIsTouchComposer();
   const composerTextRef = useRef('');
+  const suppressSessionSuggestionRef = useRef(false);
   const followupListSyncRef = useRef<(text: string) => void>(() => {});
   const [composerShellMode, setComposerShellMode] = useState(false);
   const [hasComposerText, setHasComposerText] = useState(false);
@@ -10545,6 +10553,11 @@ export function App({
       failedPromptRetryIsCurrent &&
       (!failedPromptRetry.admitted || failedPromptRetry.settled),
   );
+  const transcriptIsResponding =
+    Boolean(activePendingWelcomePrompt) ||
+    (streamingState !== 'idle' && !suppressFailedPromptRetryStreaming);
+  const transcriptIsRespondingRef = useRef(transcriptIsResponding);
+  transcriptIsRespondingRef.current = transcriptIsResponding;
   const streamingStateRef = useRef<DaemonStreamingState>(streamingState);
   streamingStateRef.current = streamingState;
   // Cleared in three places: the session-switch effect, the drain loop, and
@@ -11082,6 +11095,9 @@ export function App({
               return;
             if (status.sessionId !== sessionId)
               throw new Error('Skills belong to another session');
+            if (status.unavailable) {
+              return false as const;
+            }
             const sessionSkills = availableSessionSkillInfos(
               status.availableSkills,
               mapSupportedCommands(status).commands,
@@ -14255,6 +14271,8 @@ export function App({
     connectionRef,
     ensureComposerSessionRef,
   );
+  const assetProviderRef = useRef(assetProvider);
+  assetProviderRef.current = assetProvider;
   const onSubmitBeforeRef = useRef(onSubmitBefore);
   onSubmitBeforeRef.current = onSubmitBefore;
   const prepareSubmitRef = useRef(prepareSubmit);
@@ -14603,6 +14621,8 @@ export function App({
       workspace.client,
     ],
   );
+  const { grantRef: localFilesGrantRef, refuseStale: refuseStaleLocalFile } =
+    useLocalFileReferenceGuard(pushToast, t);
   const refuseModelSetup = useCallback(
     (text: string) => {
       if (
@@ -14632,6 +14652,7 @@ export function App({
         skipPrepareSubmit?: boolean;
         skipSubmitBefore?: boolean;
         submittedPrompt?: string;
+        assetReference?: boolean;
         suppressInputHistory?: boolean;
         extraBlocks?: readonly PromptContentBlock[];
         inputAnnotations?: DaemonInputAnnotation[];
@@ -14717,6 +14738,7 @@ export function App({
       );
       const admissionSource = {
         owner: sessionOwnerGuard.capture(),
+        assetProvider: assetProviderRef.current,
         sessionId: connectionRef.current.sessionId,
         workspaceCwd: getComposerWorkspaceCwd(),
         sourceVersion: composerSourceVersionRef.current,
@@ -14758,6 +14780,8 @@ export function App({
       };
       const admissionSourceIsCurrent = (allocatedSessionId?: string) =>
         admissionOwnerIsCurrent(allocatedSessionId) &&
+        (!opts?.assetReference ||
+          assetProviderRef.current === admissionSource.assetProvider) &&
         (opts?.isCurrent?.() ?? true) &&
         !sessionWriteBlockedRef.current &&
         sessionWriteBlockGenerationRef.current ===
@@ -14842,6 +14866,10 @@ export function App({
       if (refuseModelSetup(preparedPrompt)) {
         restoreCancelledSubmitState();
         return;
+      }
+      if (refuseStaleLocalFile(preparedInputAnnotations)) {
+        restoreCancelledSubmitState();
+        return false;
       }
       opts?.onPreparedSubmit?.({
         prompt: preparedPrompt,
@@ -15102,7 +15130,8 @@ export function App({
           !preserveComposer &&
           !opts?.retry &&
           opts?.optimisticUserMessage !== false &&
-          !isSlashPreparedSubmit
+          !isSlashPreparedSubmit &&
+          !opts?.assetReference
         ) {
           lastSubmittedPromptRef.current = preparedPrompt;
           lastSubmittedImagesRef.current = images;
@@ -15135,7 +15164,7 @@ export function App({
           !preserveComposer &&
           !opts?.retry &&
           opts?.optimisticUserMessage !== false &&
-          isSlashPreparedSubmit
+          (isSlashPreparedSubmit || opts?.assetReference)
         ) {
           // A slash submit is never retried; disarm the previous submit's
           // recorded retry state so a turn error on the slash turn cannot
@@ -15177,7 +15206,8 @@ export function App({
             inFlightPrompt ||
             opts?.retry ||
             opts?.optimisticUserMessage === false ||
-            isSlashPreparedSubmit
+            isSlashPreparedSubmit ||
+            opts?.assetReference
           ) {
             return;
           }
@@ -15356,6 +15386,7 @@ export function App({
       getComposerWorkspaceCwd,
       reportError,
       refuseModelSetup,
+      refuseStaleLocalFile,
       sessionCatalogController,
       sessionActions,
       sessionOwnerGuard,
@@ -15986,6 +16017,7 @@ export function App({
     editLastQueuedPrompt,
     clearQueuedPrompts,
   } = useQueuedPrompts({
+    localFilesGrantRef,
     getPromptDispatchError: (text) =>
       !modelManagementRef.current.allowAdd &&
       isModelSetupCommand(text, connectionRef.current.commands)
@@ -18418,6 +18450,7 @@ export function App({
       : null;
   const liveGoalSnapshot =
     goalSnapshot?.goal?.status === 'complete' ? null : goalSnapshot;
+  useGoalFocusFallback(liveGoalSnapshot?.goal, focusChatAfterNavigation);
 
   const autoRecapEnabled =
     connection.capabilities?.features.includes('session_recap') === true &&
@@ -19535,6 +19568,7 @@ export function App({
           origin: hostOrigin,
           workspaceCwd: cwd,
           draftText: composerTextRef.current.trim() || undefined,
+          suppressSessionSuggestion: suppressSessionSuggestionRef.current,
         },
       );
     },
@@ -19704,15 +19738,16 @@ export function App({
   });
 
   const handleComposerTextChange = useCallback(
-    (text: string) => {
+    (text: string, suppressSessionSuggestion = false) => {
       if (text !== composerTextRef.current) dismissAutoRecap();
       composerTextRef.current = text;
+      suppressSessionSuggestionRef.current = suppressSessionSuggestion;
       prFill.syncDraft(text);
       followupListSyncRef.current(text);
       if (effectiveComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
-      updateNewSessionSuggestionInput(text);
+      updateNewSessionSuggestionInput(text, suppressSessionSuggestion);
       trackSendCompletionTarget(text);
     },
     [
@@ -20459,8 +20494,13 @@ export function App({
     // carried draft text back into the composer.
     if (taken.draftText) {
       expandMobileComposerIfCollapsed();
-      handleComposerTextChange(taken.draftText);
-      editorRef.current?.insertText(taken.draftText);
+      handleComposerTextChange(
+        taken.draftText,
+        taken.suppressSessionSuggestion,
+      );
+      editorRef.current?.insertText(taken.draftText, {
+        suppressSessionSuggestion: taken.suppressSessionSuggestion,
+      });
     }
     if (taken.workspaceCwd) {
       handleSelectComposerWorkspace(taken.workspaceCwd);
@@ -22373,6 +22413,7 @@ export function App({
     async (
       action: 'create' | 'replace' | 'edit' | 'pause' | 'resume' | 'clear',
       objective?: string,
+      expected?: GoalControlExpectation,
     ) => {
       const busyOwner = sessionOwnerGuard.capture();
       const busySessionId = connectionRef.current.sessionId;
@@ -22381,8 +22422,16 @@ export function App({
       goalControlOwnerRef.current = { opId, sessionId: busySessionId };
       setGoalControlBusy(true);
       try {
-        const snapshot = await refreshGoal();
+        const goalResponse = await sessionActions.getGoal();
+        if (busyOwner.isCurrent()) setGoalSnapshot(goalResponse.snapshot);
+        if (goalResponse.readOnly) {
+          throw new Error(t('goals.error.goalUnavailable'));
+        }
+        const snapshot = goalResponse.snapshot;
         const goal = snapshot.goal;
+        if (expected && goalControlChangedSince(action, goal, expected)) {
+          throw new Error(t('goals.error.goalChanged'));
+        }
         if (
           (action === 'replace' || action === 'edit') &&
           goal?.goalId !== expectedGoalId
@@ -22898,12 +22947,25 @@ export function App({
   );
 
   const runGoalControl = useCallback(
-    (action: 'pause' | 'resume' | 'clear') => {
-      void controlCurrentGoal(action).catch((error: unknown) => {
-        reportError(error, t(`goals.error.${action}Failed`));
-      });
+    (
+      action: 'pause' | 'resume' | 'clear',
+      expected?: GoalControlExpectation,
+      source?: Element | null,
+    ) => {
+      const owner = sessionOwnerGuard.capture();
+      void controlCurrentGoal(action, undefined, expected)
+        .then(() => {
+          if (action === 'clear' && expected && owner.isCurrent()) {
+            focusIfFocusLost(() => {
+              if (!isCoarsePointerDevice()) editorRef.current?.focus();
+            }, source);
+          }
+        })
+        .catch((error: unknown) => {
+          reportError(error, t(`goals.error.${action}Failed`));
+        });
     },
-    [controlCurrentGoal, reportError, t],
+    [controlCurrentGoal, reportError, sessionOwnerGuard, t],
   );
 
   const goalStagesWorkflow = useGoalStagesWorkflow({
@@ -23111,14 +23173,18 @@ export function App({
       const sessionActive =
         streamingStateRef.current !== 'idle' ||
         sessionHasActivePromptRef.current;
+      if (metadata?.assetReference && sessionActive) return false;
       const commandBlocked = sessionActive || goalBlocked;
+      const shell = resolveCodexShellInput(submittedText, text, metadata);
       const hasCommandAttachments =
         (images?.length ?? 0) > 0 ||
         (files?.length ?? 0) > 0 ||
         (metadata?.inputAnnotations?.some(
-          ({ reference }) =>
-            !metadata?.continuationCommand ||
-            reference?.id !== metadata.continuationCommand.referenceId,
+          (annotation) =>
+            annotation !== shell.chip &&
+            (!metadata?.continuationCommand ||
+              annotation.reference?.id !==
+                metadata.continuationCommand.referenceId),
         ) ??
           false);
       const enqueueBlockedCommand = (commandText: string) => {
@@ -23143,6 +23209,7 @@ export function App({
           optimisticUserMessage?: boolean;
           retry?: boolean;
           trackSendFailure?: boolean;
+          suppressInputHistory?: boolean;
         },
       ) => {
         if (!daemonAvailableRef.current) return false;
@@ -23218,6 +23285,7 @@ export function App({
             promptFiles,
             {
               submittedPrompt: submittedText,
+              assetReference: metadata?.assetReference,
               ownerRef: admissionAttachment,
               ...sendOptions,
               inputAnnotations: submittedInputAnnotations,
@@ -23288,6 +23356,7 @@ export function App({
             }
             if (
               !recovering &&
+              !metadata?.assetReference &&
               !admissionStarted &&
               !admitted &&
               metadata?.isCurrentDraft &&
@@ -23610,7 +23679,16 @@ export function App({
           }
           if (cmd === 'copy') {
             const copyArg = text.slice(match[0].length).trim();
-            copyFromLastAssistantMessage(messagesRef.current, copyArg)
+            copyFromLastAssistantMessage(
+              messagesRef.current,
+              copyArg,
+              undefined,
+              {
+                isResponding: transcriptIsRespondingRef.current,
+                isMessageSettled: (message) =>
+                  messageListRef.current?.isMessageSettled?.(message.id),
+              },
+            )
               .then((result) => {
                 store.dispatch([
                   {
@@ -24621,7 +24699,7 @@ export function App({
         startsWithShellBang(text) &&
         (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
-        const cmd = text.slice(1).trim();
+        const cmd = shell.text.slice(1).trim();
         if (!cmd) return false;
         if (hasCommandAttachments) {
           pushToast('error', t('composerShell.attachmentsUnsupported'));
@@ -24732,7 +24810,8 @@ export function App({
           files,
           'Failed to send message',
           {
-            trackSendFailure: true,
+            trackSendFailure: !metadata?.assetReference,
+            ...(metadata?.assetReference ? { suppressInputHistory: true } : {}),
           },
         );
       }
@@ -26835,7 +26914,7 @@ export function App({
   // the session's workspace.
   const sessionAgentsApi = useMemo(
     () =>
-      collaborationAvailable && legacyWorkspaceContextCwd
+      !managedMode && legacyWorkspaceContextCwd
         ? createSessionAgentsHttpApi(
             workspace.baseUrl,
             workspace.token,
@@ -26844,7 +26923,7 @@ export function App({
           )
         : undefined,
     [
-      collaborationAvailable,
+      managedMode,
       legacyWorkspaceContextCwd,
       workspace.baseUrl,
       workspace.token,
@@ -26893,10 +26972,21 @@ export function App({
     () => new Set(settledAgentRunsKey ? settledAgentRunsKey.split('\n') : []),
     [settledAgentRunsKey],
   );
+  const localCodexAvailable = isLocalCodexEnabledForWorkspace(
+    workspace.capabilities,
+    legacyWorkspaceContextCwd,
+  );
+  const { streamApi, activate } = useSessionRunStream(
+    sessionAgentsApi,
+    connection.sessionId,
+    collaborationAvailable,
+    localCodexAvailable,
+  );
   const sessionAgentRuns = useSessionAgentRuns({
-    api: sessionAgentsApi,
+    api: streamApi,
     sessionId: connection.sessionId,
     settledRunIds: settledAgentRunIds,
+    collaboration: collaborationAvailable,
   });
   const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
     const remoteRuns = getRemoteRunChipTasks(sessionAgentRuns.runs);
@@ -26950,9 +27040,9 @@ export function App({
     (error: unknown) =>
       pushToast(
         'error',
-        error instanceof Error ? error.message : String(error),
+        sessionAgentErrorMessage(error, t('collab.codex.unavailable')),
       ),
-    [pushToast],
+    [pushToast, t],
   );
   const cancelSessionAgentRun = useCallback(
     async (runId: string) => {
@@ -27014,7 +27104,7 @@ export function App({
   const recordedMentionTextsKey = useSyncExternalStore(
     subscribeStore,
     () =>
-      collaborationAvailable
+      sessionAgentsApi
         ? mentionTextsKeySelector(store.getSnapshot().blocks)
         : '[]',
     () => '[]',
@@ -27026,10 +27116,11 @@ export function App({
   const handleAgentMentionAccepted = useCallback(
     (sessionId: string) => {
       if (connectionRef.current.sessionId !== sessionId) return;
+      activate(sessionId);
       clearFollowup();
       dismissAutoRecap();
     },
-    [clearFollowup, dismissAutoRecap],
+    [clearFollowup, dismissAutoRecap, activate],
   );
   const agentChatEntry = useAgentChatEntry({
     enabled: collaborationAvailable,
@@ -27045,6 +27136,7 @@ export function App({
     onError: handleAgentCollaborationError,
     sessionId: connection.sessionId,
     recordedMentionTexts,
+    localCodexAvailable,
     onCreateAgent: () => {
       setAgentsNav((current) => ({
         view: 'new-agent',
@@ -27059,15 +27151,19 @@ export function App({
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
       const [submittedText, , , , metadata] = args;
+      if (refuseStaleLocalFile(metadata?.inputAnnotations)) return false;
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
-      if (
-        !collaborationAvailable ||
+      const shellSubmission =
         metadata?.shellMode === true ||
-        (command ? startsWithShellBang(command.text) : false) ||
-        (/^\/send(?:\s|$)/i.test(text) &&
-          (sendCommandAvailable ||
-            getSendWorkspace(text.slice('/send'.length)) === null))
+        (command ? startsWithShellBang(command.text) : false);
+      if (
+        shellSubmission ||
+        (!metadata?.codexTags &&
+          (!collaborationAvailable ||
+            (/^\/send(?:\s|$)/i.test(text) &&
+              (sendCommandAvailable ||
+                getSendWorkspace(text.slice('/send'.length)) === null))))
       ) {
         return handleEditorSubmit(...args);
       }
@@ -27076,6 +27172,7 @@ export function App({
     [
       collaborationAvailable,
       handleEditorSubmit,
+      refuseStaleLocalFile,
       sendCommandAvailable,
       submitAgentChat,
     ],
@@ -27101,7 +27198,7 @@ export function App({
     isDisabled ||
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
-    (collaborationAvailable && agentChatEntry.pending);
+    agentChatEntry.pending;
   const tailDisabled =
     composerSubmitBlocked || interactionBlocked || composerUnavailable;
   const recoveryModels = buildRecoveryModels(
@@ -27258,7 +27355,7 @@ export function App({
   });
   visibleReminderRef.current = longSession?.dismiss;
   const composerDisabled =
-    (collaborationAvailable && agentChatEntry.pending) ||
+    agentChatEntry.pending ||
     composerInputDisabled ||
     isStartingNewSessionSuggestion ||
     interactionBlocked ||
@@ -27315,12 +27412,18 @@ export function App({
     customInputLabel: askUserFreeTextLabel,
     tail: followupTail,
   });
+  const assetWorkspace =
+    assetProvider && workspaceContextActive && !managedMode
+      ? ordinaryWorkspaces.find(
+          (entry) => entry.cwd === composerWorkspaceCwd && entry.trusted,
+        )
+      : undefined;
   const composerAtProviders = useMemo(
     () =>
-      collaborationAvailable
+      agentChatEntry.providers.length
         ? [...(atProviders ?? []), ...agentChatEntry.providers]
         : atProviders,
-    [atProviders, collaborationAvailable, agentChatEntry.providers],
+    [atProviders, agentChatEntry.providers],
   );
   const visibleComposerToolbarActions = useMemo<
     readonly ComposerToolbarAction[]
@@ -28050,6 +28153,17 @@ export function App({
     }
     expandMobileComposerIfCollapsed();
   };
+  const localFilesComposer = useLocalFilesComposer({
+    enabled: chatActive && !dialogOpen && !showMissingSessionState,
+    grantRef: localFilesGrantRef,
+    editorRef,
+    closeMobileDrawer,
+    revealComposer: revealPanelComposer,
+    titleLabel: t('localFiles.title'),
+    descriptionLabel: t('localFiles.browser.description'),
+    deviceLabel: t('localFiles.device'),
+    baseProviders: composerAtProviders,
+  });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -29118,6 +29232,7 @@ export function App({
               objective={goalSnapshot.goal.objective}
               saving={goalControlBusy}
               error={goalEditError}
+              goalFocusOwner={goalSnapshot.goal.goalId}
               onSave={handleGoalEditSave}
               onClose={() => {
                 if (goalControlBusy) return;
@@ -29436,6 +29551,7 @@ export function App({
                   onClick={closeMobileDrawer}
                   aria-hidden="true"
                 />
+                <LocalFilesComposer.Provider value={localFilesComposer.contextValue}>
                 <WebShellSidebar
                   creations={creations}
                   sessionHeader={
@@ -29899,6 +30015,7 @@ export function App({
                   footer={sidebarOptions.footer}
                   onSelectCustomItem={handleSelectCustomSidebarItem}
                 />
+                </LocalFilesComposer.Provider>
               </div>
             )}
             <div
@@ -31180,11 +31297,7 @@ export function App({
                                     ? reloadTranscript
                                     : undefined
                                 }
-                                isResponding={
-                                  Boolean(activePendingWelcomePrompt) ||
-                                  (streamingState !== 'idle' &&
-                                    !suppressFailedPromptRetryStreaming)
-                                }
+                                isResponding={transcriptIsResponding}
                                 transcriptReloadPaused={
                                   streamingState !== 'idle'
                                 }
@@ -31533,6 +31646,7 @@ export function App({
                         }
                         composerStatus={
                           <>
+                        <div className="flex min-w-0 empty:hidden" ref={localFilesComposer.setSlot} />
                         {connection.worktreeRestoreCode && (
                           <div
                             className={styles.composerActionTip}
@@ -31823,13 +31937,20 @@ export function App({
                                 ? {
                                     snapshot: liveGoalSnapshot,
                                     busy: goalControlBusy,
+                                    readOnly: connection.goalReadOnly,
                                     onEdit: () => {
                                       setGoalEditError(null);
                                       setGoalEditOpen(true);
                                     },
                                     onPause: () => runGoalControl('pause'),
-                                    onResume: () => runGoalControl('resume'),
-                                    onClear: () => runGoalControl('clear'),
+                                    onResume: (expected) =>
+                                      runGoalControl('resume', expected),
+                                    onClear: (expected, source) =>
+                                      runGoalControl(
+                                        'clear',
+                                        expected,
+                                        source,
+                                      ),
                                     onOpenGoals: projectFeaturesAvailable
                                       ? openGoals
                                       : undefined,
@@ -31963,7 +32084,11 @@ export function App({
                           builtinAtProviders: workspaceContextActive
                             ? builtinAtProviders
                             : false,
-                          atProviders: composerAtProviders,
+                          atProviders: localFilesComposer.atProviders,
+                          assetSource: assetProvider && assetWorkspace && !sessionHasActivePrompt && streamingState === 'idle'
+                            ? { catalog: assetProvider, owner: workspace.client, sessionId: connection.sessionId,
+                                workspaceCwd: assetWorkspace.cwd, workspaceId: assetWorkspace.id, revision: assetWorkspace.workspaceGeneration }
+                            : undefined,
                           composerTagIcons,
                           voiceTarget:
                             activePanel !== null || mainView !== 'chat'
