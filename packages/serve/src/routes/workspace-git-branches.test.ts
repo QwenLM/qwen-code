@@ -233,10 +233,8 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' });
 }
 
-function makeRepo(): string {
-  const dir = fs.realpathSync(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-gitbranch-route-')),
-  );
+function makeRepo(prefix = 'qwen-gitbranch-route-'): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   tmpRoots.push(dir);
   git(dir, 'init', '-q');
   git(dir, 'config', 'user.email', 'test@example.com');
@@ -312,6 +310,28 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
     expect(response.status).toBe(500);
     expect(JSON.stringify(response.body)).not.toContain(dir);
     expect(JSON.stringify(response.body)).toContain('<workspace>');
+  });
+
+  it('redacts a main checkout path containing a space from an unquoted Git error', async () => {
+    const dir = makeRepo('qwen gitbranch route-');
+    makeUpstream(dir);
+    const mainBranch = git(dir, 'branch', '--show-current').trim();
+    const worktree = path.join(dir, '.qwen', 'worktrees', 'linked');
+    fs.mkdirSync(path.dirname(worktree), { recursive: true });
+    git(dir, 'worktree', 'add', '-q', '-b', 'linked', worktree);
+    // A remote start point makes git write the tracking config, and the wedged
+    // lock makes it echo the main .git path without quotes.
+    fs.writeFileSync(path.join(dir, '.git', 'config.lock'), '');
+
+    const response = await request(appWithWorkspace(worktree))
+      .post('/workspace/git/branch')
+      .send({ name: 'topic', startPoint: `origin/${mainBranch}` });
+
+    expect(response.status).toBe(500);
+    expect(response.body.error).toContain(
+      'could not lock config file <workspace>/config',
+    );
+    expect(JSON.stringify(response.body)).not.toContain('gitbranch route-');
   });
 
   it('rejects a commit --all when write-tree cannot snapshot the index', async () => {
@@ -1391,6 +1411,20 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         const longMessage = String(outLong.body['message']);
         expect(longMessage).toContain('<workspace>');
         expect(longMessage).not.toContain('p'.repeat(100));
+
+        // On Windows git can echo the same target with forward slashes.
+        if (process.platform === 'win32') {
+          const nativeTarget = `C:\\${'p'.repeat(9 * 1024)}`;
+          fs.writeFileSync(
+            path.join(longWt, '.git'),
+            `gitdir: ${nativeTarget}\n`,
+          );
+          const outNative = await classifyAt(
+            longWt,
+            `fatal: not a git repository: ${nativeTarget.replace('\\', '/')}`,
+          );
+          expect(String(outNative.body['message'])).toContain('<workspace>');
+        }
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }

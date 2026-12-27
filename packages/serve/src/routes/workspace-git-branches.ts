@@ -87,7 +87,7 @@ async function redactGitPaths(detail: string, cwd: string): Promise<string> {
   // not lock config file /srv/main/.git/config`), a submodule's gitdir
   // lives under the superproject's .git/modules. Probe from the git root
   // (it holds the .git file; cwd may be a sub-directory).
-  for (const key of externals.truncatedKeys) {
+  for (const key of externals.truncatedKeys.flatMap(gitPathSpellings)) {
     // A target longer than the read head: git echoes it whole, so the
     // head is redacted as a PREFIX up to the end of its whitespace-
     // delimited token — an exact split would leave the tail of the
@@ -95,9 +95,9 @@ async function redactGitPaths(detail: string, cwd: string): Promise<string> {
     // /etc/gitconfig arm below.
     message = replaceTruncatedKey(message, key);
   }
-  for (const root of [...roots, ...externals.dirs].sort(
-    (a, b) => b.length - a.length,
-  )) {
+  for (const root of [...roots, ...externals.dirs]
+    .flatMap(gitPathSpellings)
+    .sort((a, b) => b.length - a.length)) {
     message = message.split(root).join('<workspace>');
   }
   // Inherited-scope config files git echoes by absolute path when one is
@@ -195,6 +195,13 @@ async function redactGitPaths(detail: string, cwd: string): Promise<string> {
     '$1<path>',
   );
   return message;
+}
+
+// git prints absolute paths with forward slashes on Windows too, so a native
+// path has to be redacted in both spellings there.
+function gitPathSpellings(nativePath: string): string[] {
+  const gitPath = nativePath.split(path.sep).join('/');
+  return gitPath === nativePath ? [nativePath] : [nativePath, gitPath];
 }
 
 // Same semantics as the old `new RegExp(escapeRegExp(key) + '\\S*', 'g')`
