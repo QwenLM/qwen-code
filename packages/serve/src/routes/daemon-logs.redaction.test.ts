@@ -1621,6 +1621,32 @@ describe('daemon log redaction escape boundaries', () => {
       ),
     ).toBe(String.raw`x\tauthorization: Bearer [REDACTED] status=200`);
     expect(
+      redactDaemonLogText(
+        String.raw`password\=escapedEqualsSepSecret status=200`,
+      ),
+    ).toBe(String.raw`password\=[REDACTED] status=200`);
+    expect(
+      redactDaemonLogText(String.raw`password\u003descapedUnicodeEqualsSecret`),
+    ).toBe(String.raw`password\u003d[REDACTED]`);
+    expect(
+      redactDaemonLogText(
+        String.raw`{"password"\=\\"escapedEqualsJsonSecret\\"}`,
+      ),
+    ).toBe(String.raw`{"password"\=\\"[REDACTED]\\"}`);
+    expect(
+      redactDaemonLogText(String.raw`api_key\: escapedColonSepSecret`),
+    ).toBe(String.raw`api_key\: [REDACTED]`);
+    expect(
+      redactDaemonLogText(
+        String.raw`Cookie\: sid=cookieEscapedColonSecret status=200`,
+      ),
+    ).toBe(String.raw`Cookie\: [REDACTED] status=200`);
+    expect(
+      redactDaemonLogText(
+        String.raw`x\nauthorization\= OAuth escapedHeaderEqSecret`,
+      ),
+    ).toBe(String.raw`x\nauthorization\= [REDACTED]`);
+    expect(
       redactDaemonLogText(String.raw`{"password\":\"mixedQuoteKeySecret\"}`),
     ).not.toContain('mixedQuoteKeySecret');
     expect(
