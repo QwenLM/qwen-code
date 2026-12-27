@@ -16,7 +16,9 @@ Collect warnings in `packages/settings/src/config/settings.ts` alongside the exi
 - Show at most ten detailed timeout warnings per file. On the next match, add one summary and stop scanning that file. A large hook list in an untrusted workspace cannot crowd out another file's diagnostics.
 - Write settings warnings to stderr as soon as the settings load, before any launch, extension listing or early exit. A child process may exit before it can load settings. Containers may also lack the host's managed files. The terminal UI still receives the complete set of warnings.
 - Pass up to 128 warning fingerprints to the sandbox, supervised child or replacement process, including on an in-place restart. Use the same private marker for each supervised relaunch. Never add it to the running session's environment. Environment files and `settings.env` cannot supply it.
-- Identify user and workspace files by scope so a different mount path does not repeat a warning. A new diagnostic, including a changed timeout, still appears. The launcher prints all warnings. Entries beyond the marker limit can repeat in another process.
+- Use a separate diagnostic key for each warning. The marker must work without the rendered message, resolved environment values or file paths. Identify all four settings files by scope, even when the path on screen has been sanitized.
+- Identify a hook by event and array positions. Include a literal timeout from the original settings so an edit still produces a new warning. A placeholder at the same position keeps its key across different expansions. The launcher prints all warnings. Entries beyond the marker limit can repeat in another process.
+- Identify migration notices by source and position within that source. An unknown `autofixPr` key can be arbitrary text. Print it locally and allow it to repeat after a handoff.
 - Describe what the value would mean if the hook ran. Startup cannot infer whether a hook will run from settings alone. Trust, safe mode and policy can all prevent execution.
 
 ## Scope and verification

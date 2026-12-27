@@ -5,25 +5,12 @@
  */
 
 import { createHash } from 'node:crypto';
-import {
-  getSettingsWarnings,
-  SettingScope,
-  type LoadedSettings,
-} from './settings.js';
+import { getSettingsDiagnostics, type LoadedSettings } from './settings.js';
 import { REPORTED_MIGRATIONS_ENV } from './shared-env-keys.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 
 // Never let an untrusted file grow the child environment without bound.
 const MAX_FORWARDED_WARNINGS = 128;
-
-function fingerprint(warning: string, settings: LoadedSettings): string {
-  // The same mounted settings file can have different absolute paths.
-  for (const scope of [SettingScope.User, SettingScope.Workspace]) {
-    const { path } = settings.forScope(scope);
-    if (path) warning = warning.replaceAll(path, `\0${scope}\0`);
-  }
-  return createHash('sha256').update(warning).digest('base64url');
-}
 
 /** One invocation, including the interval before the final CLI takes over. */
 export class StartupDiagnostics {
@@ -37,16 +24,19 @@ export class StartupDiagnostics {
     }
   }
 
-  // A child can exit before it loads settings. Report them here and pass
-  // only fingerprints, never paths or diagnostic text, across restarts.
+  // Hashing only bounds the marker size. Rendered warnings can contain
+  // host paths and resolved environment values, so never hash them.
   reportSettings(settings: LoadedSettings, reported: ReadonlySet<string>) {
-    const warnings = getSettingsWarnings(settings);
-    const ids = warnings.slice(0, MAX_FORWARDED_WARNINGS).map((warning) => {
-      const id = fingerprint(warning, settings);
+    const diagnostics = getSettingsDiagnostics(settings);
+    const ids: string[] = [];
+    for (const [warning, key] of diagnostics) {
+      if (ids.length === MAX_FORWARDED_WARNINGS) break;
+      if (key === undefined) continue;
+      const id = createHash('sha256').update(key).digest('base64url');
       if (reported.has(id)) this.emitted.add(warning);
-      return id;
-    });
-    this.write(warnings);
+      ids.push(id);
+    }
+    this.write([...diagnostics.keys()]);
     return ids.length
       ? { [REPORTED_MIGRATIONS_ENV]: ids.join(',') }
       : undefined;

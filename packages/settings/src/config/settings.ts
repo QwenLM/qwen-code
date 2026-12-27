@@ -282,16 +282,18 @@ const REMOVED_EXPERIMENTAL_SETTINGS = {
   todoStopGuard: 'the Todo Stop Guard no longer exists',
 };
 
+type AddSettingsWarning = (key: string | undefined, message: string) => void;
+
 function getSettingsFileKeyWarnings(
   settings: Record<string, unknown>,
   settingsFilePath: string,
-): string[] {
+  add: AddSettingsWarning,
+): void {
   const version = settings[SETTINGS_VERSION_KEY];
   if (typeof version !== 'number' || version < SETTINGS_VERSION) {
-    return [];
+    return;
   }
 
-  const warnings: string[] = [];
   const ignoredLegacyKeys = new Set<string>();
 
   // Ignored legacy keys (V1 top-level keys that moved to a nested V2 path).
@@ -317,7 +319,8 @@ function getSettingsFileKeyWarnings(
     }
 
     ignoredLegacyKeys.add(oldKey);
-    warnings.push(
+    add(
+      `legacy:${oldKey}`,
       REMOVED_MODEL_SETTINGS.some((key) => newPath === `model.${key}`)
         ? `Warning: Legacy setting '${oldKey}' was removed (loop detection no longer exists) and will be ignored in ${settingsFilePath}.`
         : `Warning: Legacy setting '${oldKey}' will be ignored in ${settingsFilePath}. Please use '${newPath}' instead.`,
@@ -327,7 +330,8 @@ function getSettingsFileKeyWarnings(
   const model = settings['model'];
   for (const key of REMOVED_MODEL_SETTINGS) {
     if (isPlainObject(model) && model[key] !== undefined) {
-      warnings.push(
+      add(
+        `model.${key}`,
         `Warning: Setting 'model.${key}' was removed (loop detection no longer exists) and will be ignored in ${settingsFilePath}.`,
       );
     }
@@ -336,7 +340,8 @@ function getSettingsFileKeyWarnings(
   const experimental = settings['experimental'];
   for (const [key, reason] of Object.entries(REMOVED_EXPERIMENTAL_SETTINGS)) {
     if (isPlainObject(experimental) && experimental[key] !== undefined) {
-      warnings.push(
+      add(
+        `experimental.${key}`,
         `Warning: Setting 'experimental.${key}' was removed (${reason}) and will be ignored in ${settingsFilePath}.`,
       );
     }
@@ -369,12 +374,11 @@ function getSettingsFileKeyWarnings(
       if (!allowed.has(key)) {
         const warning = `Warning: Unknown setting 'autofixPr.${key}' will be ignored in ${settingsFilePath}.`;
         debugLogger.warn(warning);
-        warnings.push(warning);
+        // An unknown key is arbitrary input with no stable public identifier.
+        add(undefined, warning);
       }
     }
   }
-
-  return warnings;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -432,14 +436,17 @@ function getModelProvidersOverrideWarnings(
   ];
 }
 
-function getHookTimeoutWarnings(file: SettingsFile): string[] {
-  const events:
-    | Partial<Record<HookEventName, readonly HookDefinition[]>>
-    | undefined = file.settings.hooks;
-  if (!events || file.rawJson === undefined) return [];
+function getHookTimeoutWarnings(
+  file: SettingsFile,
+  add: AddSettingsWarning,
+): void {
+  type HookEvents = Partial<Record<HookEventName, readonly HookDefinition[]>>;
+  const events: HookEvents | undefined = file.settings.hooks;
+  const originals: HookEvents | undefined = file.originalSettings.hooks;
+  if (!events || file.rawJson === undefined) return;
 
   const maxDetails = 10; // Untrusted workspaces can supply any number of hooks.
-  const warnings: string[] = [];
+  let count = 0;
   const cleanPath = stripAnsiAndControl(file.path);
   const filePath = cleanPath.replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, '');
   // Only print known event names and indices. A hook's name and command
@@ -469,20 +476,30 @@ function getHookTimeoutWarnings(file: SettingsFile): string[] {
         const seconds = legacyTimeoutRewriteSeconds(timeoutMs);
         if (seconds === null) continue;
 
-        if (warnings.length === maxDetails) {
-          warnings.push(
+        if (count === maxDetails) {
+          add(
+            'hook-timeout-summary',
             `Warning: Showing only the first ${maxDetails} legacy command hook timeouts in ${filePath}.`,
           );
-          return warnings;
+          return;
         }
-        warnings.push(
-          `Warning: hooks.${event}[${i}].hooks[${j}].timeout in ${filePath} would be read as ${timeoutMs} ms if this hook runs. ` +
+        count++;
+        const location = `hooks.${event}[${i}].hooks[${j}].timeout`;
+        // Only a literal edit should change the identifier. Neither the
+        // placeholder name nor its expansion belongs in a child environment.
+        const original: unknown = originals?.[event]?.[i]?.hooks?.[j]?.timeout;
+        const literal =
+          typeof original === 'number' || typeof original === 'string'
+            ? Number(original)
+            : NaN;
+        add(
+          `${location}:${Number.isFinite(literal) ? literal : 'dynamic'}`,
+          `Warning: ${location} in ${filePath} would be read as ${timeoutMs} ms if this hook runs. ` +
             `Use ${seconds} ${seconds === 1 ? 'second' : 'seconds'} to keep the same timeout.`,
         );
       }
     }
   }
-  return warnings;
 }
 
 /**
@@ -493,11 +510,27 @@ function getHookTimeoutWarnings(file: SettingsFile): string[] {
  * Instead, we surface actionable, de-duplicated warnings in the terminal UI.
  */
 export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
-  const warningSet = new Set<string>();
+  return [...getSettingsDiagnostics(loadedSettings).keys()];
+}
 
-  // Add migration warnings first
-  for (const warning of loadedSettings.migrationWarnings) {
-    warningSet.add(`Warning: ${warning}`);
+/** Map local display text to a path-independent key for startup deduplication. */
+export function getSettingsDiagnostics(
+  loadedSettings: LoadedSettings,
+): ReadonlyMap<string, string | undefined> {
+  const diagnostics = new Map<string, string | undefined>();
+  const add: AddSettingsWarning = (key, message) => {
+    if (!diagnostics.has(message)) diagnostics.set(message, key);
+  };
+  const inScope =
+    (scope: SettingScope): AddSettingsWarning =>
+    (key, message) =>
+      add(key === undefined ? undefined : `${scope}:${key}`, message);
+
+  // Migration messages can include private paths. Use their origin, so a
+  // host-only notice cannot mask a migration in a mounted file.
+  for (const [index, warning] of loadedSettings.migrationWarnings.entries()) {
+    const source = loadedSettings.migrationWarningKeys?.get(warning) ?? index;
+    add(`migration:${source}`, `Warning: ${warning}`);
   }
 
   for (const scope of [SettingScope.User, SettingScope.Workspace]) {
@@ -511,25 +544,22 @@ export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
       unknown
     >;
 
-    for (const warning of getSettingsFileKeyWarnings(
+    getSettingsFileKeyWarnings(
       settingsObject,
       settingsFile.path,
-    )) {
-      warningSet.add(warning);
-    }
+      inScope(scope),
+    );
   }
 
   // Managed hooks also run in untrusted folders. Keep key warnings above
   // limited to the user and workspace files.
   for (const scope of Object.values(SettingScope)) {
     const file = loadedSettings.forScope(scope);
-    for (const warning of getHookTimeoutWarnings(file)) {
-      warningSet.add(warning);
-    }
+    getHookTimeoutWarnings(file, inScope(scope));
   }
 
   for (const warning of getModelProvidersOverrideWarnings(loadedSettings)) {
-    warningSet.add(warning);
+    add('empty-model-providers', warning);
   }
 
   // Settings restricted to trusted scopes are stripped from Workspace during
@@ -540,7 +570,8 @@ export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
   if (workspaceFile.rawJson !== undefined) {
     for (const key of WORKSPACE_RESTRICTED_ROOT_SETTINGS) {
       if (workspaceFile.originalSettings[key] === undefined) continue;
-      warningSet.add(
+      add(
+        `restricted:${key}`,
         `Warning: ${key} in workspace settings (${workspaceFile.path}) is ignored. This setting is only honored from User, System, or SystemDefaults scope settings.`,
       );
     }
@@ -549,7 +580,8 @@ export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
         | Record<string, unknown>
         | undefined;
       if (sectionValue?.[key] === undefined) continue;
-      warningSet.add(
+      add(
+        `restricted:${section}.${key}`,
         `Warning: ${section}.${key} in workspace settings (${workspaceFile.path}) is ignored. This setting is only honored from User, System, or SystemDefaults scope settings.`,
       );
     }
@@ -563,7 +595,8 @@ export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
         isSettingDefined(loadedSettings.forScope(scope).originalSettings, ref),
       );
       if (definingScope === undefined) continue;
-      warningSet.add(
+      add(
+        `ignored:${ref.section}.${ref.key}:${definingScope}`,
         `Warning: ${ref.section}.${ref.key} in workspace settings (${workspaceFile.path}) is ignored because ${definingScope} scope settings also set it. A workspace value is honored only when no User, System, or SystemDefaults scope sets this setting.`,
       );
     }
@@ -580,11 +613,13 @@ export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
       if (verdict === undefined || verdict.kept) continue;
       const key = `${entry.section}.${entry.key}`;
       if (verdict.reason === 'system-sets') {
-        warningSet.add(
+        add(
+          `system-sets:${key}`,
           `Warning: ${key} in workspace settings (${workspaceFile.path}) is ignored because System scope settings also set it.`,
         );
       } else if (verdict.reason === 'looser') {
-        warningSet.add(
+        add(
+          `looser:${key}:${verdict.against}`,
           `Warning: ${key} in workspace settings (${workspaceFile.path}) is ignored because it would loosen the ${verdict.against} value. A workspace may only make this setting stricter.`,
         );
       }
@@ -598,11 +633,12 @@ export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
     advisorMaxUses !== null &&
     !isValidAdvisorMaxUses(advisorMaxUses)
   ) {
-    warningSet.add(
+    add(
+      'invalid-advisor-limit',
       `Warning: advisorMaxUses must be a non-negative integer (0 means unlimited); ignoring ${JSON.stringify(advisorMaxUses)}. Advisor consultations are not limited in this session.`,
     );
   }
-  return [...warningSet];
+  return diagnostics;
 }
 
 /**
@@ -947,6 +983,7 @@ export class LoadedSettings {
     corruptedPath: string | undefined = undefined,
     wasRecovered: boolean = false,
     workspaceSettingsActive: boolean = true,
+    readonly migrationWarningKeys?: ReadonlyMap<string, string>,
   ) {
     this.system = system;
     this.systemDefaults = systemDefaults;
@@ -2109,14 +2146,16 @@ function readSettingsLayers(
     );
   }
 
-  // Collect all migration warnings from all scopes
-  const allMigrationWarnings: string[] = [
-    ...(qwenHomeRedirectWarning ? [qwenHomeRedirectWarning] : []),
-    ...systemMigrationWarnings,
-    ...systemDefaultsMigrationWarnings,
-    ...userMigrationWarnings,
-    ...(workspaceResult.migrationWarnings ?? []),
-  ];
+  const migrations = [
+    ['home-redirect', qwenHomeRedirectWarning ? [qwenHomeRedirectWarning] : []],
+    [SettingScope.System, systemMigrationWarnings],
+    [SettingScope.SystemDefaults, systemDefaultsMigrationWarnings],
+    [SettingScope.User, userMigrationWarnings],
+    [SettingScope.Workspace, workspaceResult.migrationWarnings ?? []],
+  ] as const;
+  const migrationEntries = migrations.flatMap(([scope, warnings]) =>
+    warnings.map((text, index) => [text, `${scope}:${index}`] as const),
+  );
 
   return new LoadedSettings(
     {
@@ -2145,10 +2184,11 @@ function readSettingsLayers(
     },
     isTrusted,
     migratedInMemoryScopes,
-    allMigrationWarnings,
+    migrationEntries.map(([text]) => text),
     workspaceResult.corruptedPath,
     workspaceResult.wasRecovered ?? false,
     workspaceSettingsActive,
+    new Map(migrationEntries),
   );
 }
 

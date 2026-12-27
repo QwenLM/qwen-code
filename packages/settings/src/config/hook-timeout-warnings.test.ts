@@ -8,7 +8,11 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getSettingsWarnings, loadSettings } from './settings.js';
+import {
+  getSettingsDiagnostics,
+  getSettingsWarnings,
+  loadSettings,
+} from './settings.js';
 
 function command(timeout: unknown) {
   return { type: 'command', command: 'private-command', timeout };
@@ -129,6 +133,24 @@ describe('command hook timeout warnings', () => {
       expect.stringContaining('hideWindowTitle'),
       expect.stringContaining('1500 ms'),
     ]);
+  });
+
+  it('keeps migration identifiers scoped and independent of private values', () => {
+    function migration(file: string, value: string) {
+      write(user, []);
+      write(system, []);
+      write(file, [], { $version: 3, general: { gitCoAuthor: value } });
+      const entries = [...getSettingsDiagnostics(load())];
+      expect(entries).toHaveLength(1);
+      const [warning, id] = entries[0]!;
+      expect(warning).toContain(value);
+      expect(id).not.toContain(value);
+      return id;
+    }
+
+    const userId = migration(user, 'bad-user-value');
+    expect(migration(user, 'other-user-value')).toBe(userId);
+    expect(migration(system, 'bad-user-value')).not.toBe(userId);
   });
 
   it('uses the resolved timeout without changing the saved placeholder', () => {
