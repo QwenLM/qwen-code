@@ -627,7 +627,12 @@ export async function runAcpToolBatch(
       const lineEnd = error.indexOf('\n');
       const firstLine = lineEnd < 0 ? error : error.slice(0, lineEnd);
       let notice = error;
-      if (nested && firstLine.endsWith(completedNotice)) {
+      if (!nested && causeNotice && firstLine.endsWith(completedNotice)) {
+        notice = error.replace(
+          completedNotice,
+          `The tool had already completed; its output was discarded. ${causeNotice}`,
+        );
+      } else if (nested && firstLine.endsWith(completedNotice)) {
         notice = error.replace(
           completedNotice,
           causeNotice ?? interruptedNotice,

@@ -41,7 +41,28 @@ function setup(codeModeOnly = false) {
   return { config, registry };
 }
 
-it('preserves the completed sibling when the other Agent times out', async () => {
+it.each([
+  [
+    'timeout',
+    'Permission request timed out. Stop and await further instructions; do not retry.',
+  ],
+  [
+    'session_closed',
+    'The session closed during permission approval. Stop and do not retry.',
+  ],
+  [
+    undefined,
+    'User intentionally cancelled. Stop and await further instructions; do not retry.',
+  ],
+] as const)(
+  'preserves the completed sibling and cancellation cause (%s)',
+  checkCompletedSibling,
+);
+
+async function checkCompletedSibling(
+  cause: string | undefined,
+  expected: string,
+) {
   const { registry } = setup();
   const tool = new MockTool({ name: ToolNames.AGENT });
   const build = tool.build.bind(tool);
@@ -87,7 +108,7 @@ it('preserves the completed sibling when the other Agent times out', async () =>
   registry.registerTool(tool);
   requestPermission.mockResolvedValue({
     outcome: { outcome: 'cancelled' },
-    _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
+    _meta: cause ? { 'qwen.daemon.permissionCancelReason': cause } : {},
   });
   const calls = ['owner', 'sibling'].map((description) => ({
     ...read,
@@ -101,10 +122,11 @@ it('preserves the completed sibling when the other Agent times out', async () =>
   const sibling = result.parts.find(
     (p) => p.functionResponse?.id === 'sibling',
   );
-  expect(sibling?.functionResponse?.response?.['error']).toContain(
-    'already completed',
+  expect(sibling?.functionResponse?.response?.['error']).toBe(
+    '[Operation Cancelled] Reason: The tool had already completed; its output was discarded. ' +
+      expected,
   );
-});
+}
 
 it('keeps the nested refusal on the model-facing exec result', async () => {
   const { config, registry } = setup(true);
