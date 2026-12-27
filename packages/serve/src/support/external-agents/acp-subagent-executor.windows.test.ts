@@ -117,6 +117,40 @@ describe('Windows ACP spawn', () => {
     });
   });
 
+  it.each(['agent', bin + '\\agent.COM'])(
+    'launches %s as a native COM executable with literal arguments',
+    async (command) => {
+      vi.stubEnv('PATHEXT', '.COM;.EXE');
+      files.set('c:\\agent bin\\agent.com', '');
+      files.set('c:\\agent bin\\agent.exe', '');
+      expect(await windowsSpawn(command)).toEqual({
+        file: bin + '\\agent.COM',
+        argv: args,
+      });
+      expect(readFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'C:\\tools\\agent\\',
+    'C:/tools/agent/',
+    'C:\\tools\\agent\\.',
+    'C:/tools/agent/..',
+    '.',
+    '..',
+    '\\\\host\\share',
+  ])(
+    'rejects a directory reference %s before appending PATHEXT',
+    async (command) => {
+      vi.stubEnv('PATH', 'C:\\tools\\agent');
+      files.set('c:\\tools\\agent.exe', '');
+      files.set('c:\\tools.exe', '');
+      files.set('\\\\host\\share\\.exe', '');
+      await expect(create(command)).rejects.toThrow(/not found/i);
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
+
   it('skips a directory with an executable name', async () => {
     files.set('c:\\agent bin\\agent.exe', null);
     files.set('c:\\other\\agent.exe', '');

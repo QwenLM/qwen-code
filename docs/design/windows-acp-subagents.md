@@ -17,7 +17,9 @@ POSIX, including WSL, keeps its existing launch path.
 
 ## Command resolution
 
-Resolve an explicit path against the target workspace. For a bare name, search
+Resolve an explicit path against the target workspace. Reject roots, trailing
+separators and final `.` or `..` segments before looking up extensions so a
+directory cannot select a neighboring executable. For a bare name, search
 absolute directories on the sanitized child `PATH` in order. Never implicitly
 search the workspace. Honor the order of supported extensions in `PATHEXT`
 and skip extensionless shell scripts. Skip inaccessible directories and

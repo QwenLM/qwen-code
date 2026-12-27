@@ -122,9 +122,15 @@ export async function resolveWindowsAcpCommand(
       'A drive-relative ACP path is ambiguous. Use an absolute path or a path relative to the workspace.',
     );
   }
+  // resolve() strips trailing separators and dot segments. Appending
+  // PATHEXT afterwards could select an executable beside the directory.
+  const { base } = win32.parse(command);
+  if (!base || base === '.' || base === '..' || /[\\/]$/.test(command)) {
+    throw new Error('Windows ACP command not found: ' + command);
+  }
   // A bare name must never pick up an executable from the workspace
   // implicitly. A path like .\bin\agent explicitly opts into that directory.
-  const explicit = /[\\/]/.test(command);
+  const explicit = base !== command;
   const paths = explicit
     ? [win32.resolve(cwd, command)]
     : windowsPathDirs(windowsEnv(env, 'PATH') ?? '')
