@@ -8865,6 +8865,12 @@ class RuntimeBrokerServiceTest {
         }
 
         @Override
+        public ToolExecutionRecord adoptDispatch(String executionCallId,
+                String owner, Duration leaseDuration) {
+            return delegate.adoptDispatch(executionCallId, owner, leaseDuration);
+        }
+
+        @Override
         public ToolExecutionRecord renewDispatch(String executionCallId,
                 String owner, long dispatchGeneration,
                 Duration leaseDuration) {
