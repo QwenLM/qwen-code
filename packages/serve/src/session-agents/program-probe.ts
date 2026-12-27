@@ -22,6 +22,11 @@ import {
   MIN_PROGRAM_VERSIONS,
   type HostProgramProbe,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
+import {
+  windowsEnv,
+  windowsPathDirs,
+  windowsPathExtensions,
+} from '../windows-command-path.js';
 import { CLAUDE_PATH_ENV } from './adapters/claude-cli.js';
 import { CODEX_PATH_ENV } from './adapters/codex-app-server.js';
 
@@ -71,12 +76,7 @@ export function findOnPath(
   // be executed on Windows.
   const extensions =
     platform === 'win32'
-      ? [
-          ...(env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
-            .split(';')
-            .filter(Boolean),
-          '',
-        ]
+      ? [...windowsPathExtensions(windowsEnv(env, 'PATHEXT')), '']
       : [''];
   // Windows file names are case-insensitive, so PATHEXT's case is fine.
   const withExtensions = (base: string) => extensions.map((ext) => base + ext);
@@ -88,13 +88,11 @@ export function findOnPath(
         : resolve(name);
     return withExtensions(base).find(isExecutable);
   }
-  const pathKey =
+  const dirs =
     platform === 'win32'
-      ? (Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH')
-      : 'PATH';
-  for (const dir of (env[pathKey] ?? '').split(
-    platform === 'win32' ? ';' : delimiter,
-  )) {
+      ? windowsPathDirs(windowsEnv(env, 'PATH') ?? '')
+      : (env['PATH'] ?? '').split(delimiter);
+  for (const dir of dirs) {
     if (!dir) continue;
     const found = withExtensions(
       join(cwd ? resolve(cwd, dir) : dir, name),

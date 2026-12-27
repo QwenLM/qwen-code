@@ -39,6 +39,9 @@ export class ProcessExitError extends Error {}
  */
 export class ProcessTreeExitTimeoutError extends Error {}
 
+/** A Windows root exited before its owned tree could be inspected. */
+export class ProcessTreeUnverifiedError extends Error {}
+
 export interface ProcessAttachmentOptions {
   /**
    * The caller owns the complete process tree rooted at this child. POSIX
@@ -377,6 +380,18 @@ class TrackedChild implements TrackedChildProcess {
   }
 
   private async terminateTree(): Promise<void> {
+    if (
+      process.platform === 'win32' &&
+      this.exitInfo &&
+      !this.forceKillRequested
+    ) {
+      // The PID can already have been reused. A failed spawn has no exit
+      // info and owned no tree. An exit during taskkill is handled by the
+      // original terminate() promise.
+      throw new ProcessTreeUnverifiedError(
+        `ACP child pid=${this.rootPid ?? 'unknown'} exited before Windows process-tree cleanup started`,
+      );
+    }
     if (this.exitedSettled && (process.platform === 'win32' || this.released)) {
       return;
     }

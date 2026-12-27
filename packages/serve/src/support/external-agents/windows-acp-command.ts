@@ -7,16 +7,16 @@
 import { readFile, stat } from 'node:fs/promises';
 import { win32 } from 'node:path';
 import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import {
+  windowsEnv,
+  windowsPathDirs,
+  windowsPathExtensions,
+} from '../../windows-command-path.js';
 
 const EXECUTABLE = /\.(exe|com)$/i;
 const LAUNCHER = /\.(cmd|bat)$/i;
 
-function windowsEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const key = Object.keys(env)
-    .sort()
-    .find((key) => key.toUpperCase() === name);
-  return key ? env[key] : undefined;
-}
+const JAVASCRIPT = /\.[cm]?js$/i;
 
 async function fileInfo(path: string) {
   try {
@@ -29,35 +29,49 @@ async function fileInfo(path: string) {
   }
 }
 
-// Recognize the Node invocations emitted by npm and pnpm. Never interpret
-// batch commands or interpolate arguments into the launcher text.
+// The entire scaffold must match. Dropping an environment assignment,
+// a flag or an early exit would change the launcher's behavior.
+const NPM_SETUP = String.raw`@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+IF EXIST "%dp0%\node.exe" (
+SET "_prog=%dp0%\node.exe"
+) ELSE (
+SET "_prog=node"
+SET PATHEXT=%PATHEXT:;.JS;=;%
+)`;
+
 function nodeEntryPoint(source: string): string | undefined {
   const lines = source
-    .trimEnd()
     .split(/\r?\n/)
-    .map((line) => line.trim());
-  const last = lines.at(-1) ?? '';
-  const npm = /(?:^|& )"%_prog%"\s+"%dp0%\\([^"%]+)" %\*$/i.exec(last);
-  if (
-    npm &&
-    lines.includes('SET "_prog=node"') &&
-    lines.includes('SET "_prog=%dp0%\\node.exe"')
-  ) {
-    return npm[1];
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.slice(0, -1).join('\n') === NPM_SETUP) {
+    return /^endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & "%_prog%"\s+"%dp0%\\([^"%]+)" %\*$/i.exec(
+      lines.at(-1) ?? '',
+    )?.[1];
   }
 
-  // Both branches must run the same script, with or without a local node.exe.
-  const pnpm = /^node\s+("%~dp0\\([^"%]+)" %\*)$/i.exec(lines.at(-2) ?? '');
+  // pnpm emits both branches, with optional SETLOCAL and PATHEXT lines.
+  if (lines[0] === '@SETLOCAL') lines.shift();
+  if (lines[3] === '@SET PATHEXT=%PATHEXT:;.JS;=;%') lines.splice(3, 1);
   if (
-    pnpm &&
-    last === ')' &&
-    lines.some(
-      (line) => /^"%~dp0\\node\.exe"\s+(.+)$/i.exec(line)?.[1] === pnpm[1],
-    )
-  ) {
-    return pnpm[2];
-  }
-  return undefined;
+    lines.length !== 5 ||
+    lines[0] !== '@IF EXIST "%~dp0\\node.exe" (' ||
+    lines[2] !== ') ELSE (' ||
+    lines[4] !== ')'
+  )
+    return undefined;
+  const local = /^"%~dp0\\node\.exe"\s+("%~dp0\\([^"%]+)" %\*)$/i.exec(
+    lines[1],
+  );
+  const fallback = /^node\s+(.+)$/i.exec(lines[3]);
+  return local && local[1] === fallback?.[1] ? local[2] : undefined;
 }
 
 export async function resolveWindowsAcpCommand(
@@ -73,18 +87,23 @@ export async function resolveWindowsAcpCommand(
   }
   // A bare name must never pick up an executable from the workspace
   // implicitly. A path like .\bin\agent explicitly opts into that directory.
-  const paths = /[\\/]/.test(command)
+  const explicit = /[\\/]/.test(command);
+  const paths = explicit
     ? [win32.resolve(cwd, command)]
-    : (windowsEnv(env, 'PATH')?.match(/"[^"]*"|[^;]+/g) ?? [])
-        .map((dir) => dir.trim().replace(/^"(.*)"$/, '$1'))
+    : windowsPathDirs(windowsEnv(env, 'PATH') ?? '')
         .filter(win32.isAbsolute)
         .map((dir) => win32.resolve(cwd, dir, command));
+  if (explicit && JAVASCRIPT.test(command) && (await fileInfo(paths[0]))) {
+    throw new Error(
+      `Set executor.command to node.exe and put "${paths[0]}" first in executor.args.`,
+    );
+  }
   const extensions =
     EXECUTABLE.test(command) || LAUNCHER.test(command)
       ? ['']
-      : (windowsEnv(env, 'PATHEXT') || '.COM;.EXE;.BAT;.CMD')
-          .split(';')
-          .filter((ext) => /^\.(exe|com|cmd|bat)$/i.test(ext));
+      : windowsPathExtensions(windowsEnv(env, 'PATHEXT') || undefined).filter(
+          (ext) => /^\.(?:exe|com|cmd|bat)$/i.test(ext),
+        );
 
   for (const path of paths) {
     for (const ext of extensions) {
@@ -102,15 +121,18 @@ export async function resolveWindowsAcpCommand(
         entry &&
         !win32.isAbsolute(entry) &&
         !entry.includes(':') &&
-        /\.[cm]?js$/i.test(entry)
+        (!win32.extname(entry) || JAVASCRIPT.test(entry))
       ) {
         const script = win32.resolve(win32.dirname(file), entry);
-        if (await fileInfo(script)) {
-          return {
-            command: getJsInterpreterCommand(import.meta.url).command,
-            args: [script, ...(args ?? [])],
-          };
+        if (!(await fileInfo(script))) {
+          throw new Error(
+            `Windows ACP launcher "${file}" points to missing script "${script}".`,
+          );
         }
+        return {
+          command: getJsInterpreterCommand(import.meta.url).command,
+          args: [script, ...(args ?? [])],
+        };
       }
       throw new Error(
         'Unsupported Windows ACP launcher "' +

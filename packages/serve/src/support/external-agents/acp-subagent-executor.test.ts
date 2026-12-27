@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +18,8 @@ import {
   type SubagentExecutor,
 } from '@qwen-code/qwen-code-core/subagentRuntime';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { ProcessTreeUnverifiedError } from '@qwen-code/acp-bridge/processRegistry';
+import { npmLauncher, pnpmLauncher } from './__tests__/windows-launchers.js';
 import { InputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import {
   acpExternalAgentExecutor,
@@ -35,7 +37,7 @@ const fixture = String.raw`
 import { AgentSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
 import { Readable, Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
-const scenario = process.argv[1];
+const scenario = process.argv.at(-1);
 if (scenario === 'term-resistant' || scenario === 'late-after-timeout')
   process.on('SIGTERM', () => {});
 let mode;
@@ -83,6 +85,11 @@ connection = new AgentSideConnection(() => ({
       } catch (error) {
         await send({sessionUpdate:'agent_message_chunk',content:{type:'text',text:JSON.stringify({code:error.code,message:error.message})}});
       }
+      return {stopReason:'end_turn'};
+    }
+    if (scenario === 'launcher') {
+      const report = {pid: process.pid, args: process.argv.slice(2, -1), token: process.env.QWEN_SERVER_TOKEN ?? null};
+      await send({sessionUpdate:'agent_message_chunk',content:{type:'text',text:JSON.stringify(report)}});
       return {stopReason:'end_turn'};
     }
     if (scenario === 'tree') {
@@ -328,6 +335,9 @@ describe('cleanup-exit classification', () => {
     );
     expect(isExpectedExternalAgentCleanupExit(snapshot)).toBe(false);
     expect(isUnprovenExternalAgentTreeExit(snapshot)).toBe(true);
+    expect(
+      isUnprovenExternalAgentTreeExit(new ProcessTreeUnverifiedError()),
+    ).toBe(true);
   });
   it('propagates every genuine cleanup-proof failure', () => {
     const mustThrow = [
@@ -932,37 +942,32 @@ describe('real ACP subprocess', () => {
     );
     expect(tenMinute).toBeUndefined();
   });
-  it('reports an unproven process tree on disposal instead of swallowing it (R10-3)', async () => {
+  it.each([
+    new Error(
+      'ACP child pid=4242 exited before its initial process-tree snapshot completed',
+    ),
+    new ProcessTreeUnverifiedError('Windows process tree unverified'),
+  ])('reports an unproven process tree on disposal (%s)', async (failure) => {
     const options = params();
     const errors: string[] = [];
     options.eventEmitter!.on(AgentEventType.ERROR, (event) =>
       errors.push(String((event as { error?: unknown }).error)),
     );
     const executor = await create(options);
-    // Stub the tracked child so terminate() reaps the real peer first (no leaked
-    // subprocess) and then rejects with the snapshot-race proof error — the shape
-    // acp-bridge raises when the root exited before the tree was enumerated, so a
-    // detached descendant may survive. dispose() must report it (not swallow it
-    // silently) and must NOT rethrow: it is awaited between the turn's
-    // terminal-state classification and the return, so rethrowing would replace a
-    // classified TIMEOUT/CANCELLED with a thrown ERROR.
-    const real = (
-      executor as unknown as { child: { terminate: () => Promise<void> } }
-    ).child;
-    (
-      executor as unknown as { child: { terminate: () => Promise<void> } }
-    ).child = {
+    // Reap the real peer before simulating either registry error. Disposal
+    // must report a possible survivor without overriding the turn's outcome.
+    const tracked = executor as unknown as {
+      child: { terminate: () => Promise<void> };
+    };
+    const real = tracked.child;
+    tracked.child = {
       terminate: async () => {
         await real.terminate().catch(() => {});
-        throw new Error(
-          'ACP child pid=4242 exited before its initial process-tree snapshot completed',
-        );
+        throw failure;
       },
     };
     await expect(executor.dispose!()).resolves.toBeUndefined();
-    expect(errors.some((message) => message.includes('not proven gone'))).toBe(
-      true,
-    );
+    expect(errors).toEqual([expect.stringContaining('not proven gone')]);
   });
   it('refuses an unenforceable internal turn limit', async () => {
     const options = params();
@@ -1144,6 +1149,39 @@ describe('real ACP subprocess', () => {
     await executor.execute(context(), abort.signal);
     expect(executor.getTerminateMode()).toBe(AgentTerminateMode.CANCELLED);
   });
+  it.runIf(process.platform === 'win32').each([
+    ['npm', npmLauncher, 'peer'],
+    ['pnpm', pnpmLauncher, 'peer.mjs'],
+  ] as const)(
+    'runs the %s Windows launcher with literal arguments and disposes its peer',
+    async (_manager, launcher, entry) => {
+      // Keep Node's real module resolution for the ACP SDK.
+      const dir = await mkdtemp(join(process.cwd(), '.acp test 代理 '));
+      const args = ['', 'two words', 'a"b', '%PATH%', '& | < >', '尾部\\'];
+      const options = params();
+      vi.stubEnv('QWEN_SERVER_TOKEN', 'must-not-leak');
+      const error = vi.fn();
+      options.eventEmitter!.on(AgentEventType.ERROR, error);
+      try {
+        options.spec.command = join(dir, 'agent.cmd');
+        options.spec.args = [...args, 'launcher'];
+        await writeFile(join(dir, entry), '#!/usr/bin/env node\n' + fixture);
+        await writeFile(options.spec.command, launcher(entry));
+        const executor = await create(options);
+        await executor.execute(context());
+        const report = JSON.parse(executor.getFinalText());
+        expect(report).toEqual({ pid: expect.any(Number), args, token: null });
+        expect(report.pid).toBeGreaterThan(0);
+        process.kill(report.pid, 0);
+        await executor.dispose?.();
+        expect(() => process.kill(report.pid, 0)).toThrow();
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30000,
+  );
   it('scrubs all internal credentials in the real child environment', async () => {
     for (const name of [
       'QWEN_SERVER_TOKEN',

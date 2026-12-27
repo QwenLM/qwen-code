@@ -14,6 +14,7 @@
 
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import * as path from 'node:path';
+import { windowsPathDirs } from './windows-command-path.js';
 import { EXEC_FORM_PROJECT_DIR_PLACEHOLDER } from '@qwen-code/qwen-code-core/utils/exec-hook-config.js';
 import { inspectHookHealth } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
 import {
@@ -49,16 +50,7 @@ function isExecutableFile(candidate: string): boolean {
 }
 
 function pathDirs(searchPath: string): string[] {
-  if (process.platform === 'win32') {
-    const dirs: string[] = [];
-    for (const [, entry] of searchPath.matchAll(
-      /(?:^|;)((?:"[^"]*"|'[^']*')[^;]*|[^;]+)/g,
-    )) {
-      const dir = entry.replace(/^(['"])(.*)\1$/, '$2');
-      if (dir) dirs.push(dir);
-    }
-    return dirs;
-  }
+  if (process.platform === 'win32') return windowsPathDirs(searchPath);
   // POSIX treats empty PATH components as the current working directory.
   return searchPath.split(path.delimiter).map((dir) => dir || '.');
 }

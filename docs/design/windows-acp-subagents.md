@@ -30,18 +30,22 @@ compiled CLI cannot run arbitrary scripts. Append the original arguments
 unchanged to preserve empty arguments, quotes, spaces and shell
 metacharacters without starting a command interpreter. Reject unsupported
 batch launchers with guidance to configure `node.exe` and an explicit script.
+Check the full npm or pnpm wrapper. Extra commands, environment assignments
+and flags cannot be silently discarded. A recognized Node launcher may
+target an extensionless script. Report a missing target by path.
 
 ## Lifetime and verification
 
 The adapter owns the stdio pipes directly. The existing process registry
 tracks the live root and uses Windows `taskkill /T /F` to terminate its tree
 during disposal. A failed tree kill remains visible. If the root exits before
-disposal, the executor reports that it could not verify cleanup. A detached
+disposal, the registry reports an unverified tree without reusing the PID.
+The executor surfaces this as an error event. A failed spawn owns no tree. A detached
 descendant can outlive that root. Keep the adapter alive while it owns children.
 
 Check the Windows spawn arguments on every test platform. On Windows, run an
-ACP handshake and a prompt with both a native command and a generated npm
-launcher in a directory with spaces. Check that internal credentials are
+ACP handshake and a prompt with a native command and npm and pnpm
+launcher fixtures in a directory with spaces and non-ASCII characters. Check that internal credentials are
 absent, arguments arrive literally, and disposal stops a live peer and its
 descendant. A missing command or an unsupported launcher must fail before
 spawning. Verify the Codex platform error separately.

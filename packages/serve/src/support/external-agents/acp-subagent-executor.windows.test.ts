@@ -7,6 +7,7 @@
 import { spawn } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { npmLauncher, pnpmLauncher } from './__tests__/windows-launchers.js';
 import { acpExternalAgentExecutor } from './acp-subagent-executor.js';
 
 const files = vi.hoisted(() => new Map<string, string>());
@@ -119,11 +120,7 @@ describe('Windows ACP spawn', () => {
     files.set('c:\\agent bin\\agent', '#!/bin/sh');
     files.set(
       'c:\\agent bin\\agent.cmd',
-      [
-        'SET "_prog=%dp0%\\node.exe"',
-        'SET "_prog=node"',
-        'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\adapter\\index.js" %*',
-      ].join('\r\n'),
+      npmLauncher('node_modules\\adapter\\index.js'),
     );
     files.set('c:\\agent bin\\node_modules\\adapter\\index.js', '');
     files.set('c:\\other\\agent.exe', '');
@@ -134,16 +131,7 @@ describe('Windows ACP spawn', () => {
   });
 
   it('resolves an explicit pnpm Node launcher with parent segments', async () => {
-    files.set(
-      'c:\\agent bin\\agent.cmd',
-      [
-        '@IF EXIST "%~dp0\\node.exe" (',
-        '  "%~dp0\\node.exe"  "%~dp0\\..\\adapter\\cli.mjs" %*',
-        ') ELSE (',
-        '  node  "%~dp0\\..\\adapter\\cli.mjs" %*',
-        ')',
-      ].join('\r\n'),
-    );
+    files.set('c:\\agent bin\\agent.cmd', pnpmLauncher('..\\adapter\\cli.mjs'));
     files.set('c:\\adapter\\cli.mjs', '');
     expect(await windowsSpawn(bin + '\\agent.cmd')).toEqual({
       file: 'C:\\Qwen Code\\node.exe',
@@ -152,11 +140,43 @@ describe('Windows ACP spawn', () => {
   });
 
   it.each([
+    ['npm', npmLauncher],
+    ['pnpm', pnpmLauncher],
+  ] as const)(
+    'runs an extensionless Node entry from %s',
+    async (_name, launcher) => {
+      files.set('c:\\agent bin\\agent.cmd', launcher('..\\adapter\\bin\\cli'));
+      files.set('c:\\adapter\\bin\\cli', '#!/usr/bin/env node\n');
+      expect(await windowsSpawn('agent')).toEqual({
+        file: 'C:\\Qwen Code\\node.exe',
+        argv: ['C:\\adapter\\bin\\cli', ...args],
+      });
+    },
+  );
+
+  it('explains how to launch an explicit JavaScript file', async () => {
+    files.set('d:\\work tree\\bin\\agent.js', '');
+    await expect(create('.\\bin\\agent.js')).rejects.toThrow(
+      /node\.exe.*agent\.js/,
+    );
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    npmLauncher('script.js').replace(
+      'CALL :find_dp0',
+      'CALL :find_dp0\r\n@SET FOO=bar',
+    ),
+    npmLauncher('script.js').replace('endLocal', 'exit /b 0\r\nendLocal'),
+    pnpmLauncher('script.js').replace(') ELSE (', ') ELSE (\r\nset X=Y'),
+    pnpmLauncher('script.js').replace('node  "', 'node --inspect "'),
+    npmLauncher('D:\\script.js'),
+    npmLauncher('script.cmd'),
     'echo %*',
     'node "%~dp0\\script.js" %* & echo extra',
     '"%~dp0\\node.exe" "%~dp0\\other.js" %*\n) ELSE (\nnode "%~dp0\\script.js" %*\n)',
   ])(
-    'rejects unsupported launchers without falling through to a later match (%s)',
+    'rejects unsupported launchers without falling through to a later match (#%#)',
     async (contents) => {
       files.set('c:\\agent bin\\agent.cmd', contents);
       files.set('c:\\agent bin\\script.js', '');
@@ -171,13 +191,11 @@ describe('Windows ACP spawn', () => {
     files.set('c:\\agent bin\\agent.exe', '');
     files.set(
       'c:\\agent bin\\agent.cmd',
-      [
-        'SET "_prog=%dp0%\\node.exe"',
-        'SET "_prog=node"',
-        '"%_prog%" "%dp0%\\missing.cjs" %*',
-      ].join('\r\n'),
+      npmLauncher('node_modules\\adapter\\missing.cjs'),
     );
-    await expect(create('agent')).rejects.toThrow(/node\.exe/);
+    await expect(create('agent')).rejects.toThrow(
+      /missing.*node_modules\\adapter\\missing\.cjs/i,
+    );
     expect(spawn).not.toHaveBeenCalled();
   });
 

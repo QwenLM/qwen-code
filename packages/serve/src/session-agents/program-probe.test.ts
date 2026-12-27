@@ -79,7 +79,7 @@ describe('probeAgentPrograms', () => {
   });
 
   it('honours QWEN_AGENT_CLAUDE_PATH / QWEN_AGENT_CODEX_PATH', async () => {
-    const custom = join('/', 'custom', 'claude-dev');
+    const custom = '/custom/claude-dev'; // probeWith simulates Linux.
     const { result, calls } = probeWith(
       [custom],
       { [custom]: 'claude 2.0.0' },
@@ -140,6 +140,18 @@ describe('probeAgentPrograms', () => {
 });
 
 describe('findOnPath', () => {
+  it('honors quoted Windows PATH entries and case-insensitive environment keys', () => {
+    const expected = join('C:\\Program Files; tools', 'claude.CMD');
+    expect(
+      findOnPath(
+        'claude',
+        { pAtH: '"C:\\Program Files; tools";C:\\other', PathExt: '.CMD;.EXE' },
+        'win32',
+        (file) => file === expected,
+      ),
+    ).toBe(expected);
+  });
+
   it('uses PATHEXT on Windows', () => {
     const found = findOnPath(
       'claude',

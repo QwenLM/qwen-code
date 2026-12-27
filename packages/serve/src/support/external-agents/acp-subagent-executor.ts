@@ -43,6 +43,7 @@ import { sanitizeChildEnv } from '@qwen-code/qwen-code-core/utils/sanitize-child
 import { createStderrForwarder } from '@qwen-code/acp-bridge/spawnChannel';
 import {
   ProcessRegistry,
+  ProcessTreeUnverifiedError,
   type TrackedChildProcess,
 } from '@qwen-code/acp-bridge/processRegistry';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
@@ -260,23 +261,13 @@ export function isExpectedExternalAgentCleanupExit(error: unknown): boolean {
 }
 
 /**
- * acp-bridge raises `exited before its initial process-tree snapshot completed`
- * when the peer's root exited while the initial snapshot was in flight:
- * `mergeAsynchronousSnapshot` records this proof error and returns BEFORE
- * `collectOwnership`, so `knownGroups` holds only the root pgid and a detached
- * (`setsid`) descendant the peer started — an MCP or dev server in its own
- * process group — was never enumerated, signalled or reaped. The tree was
- * therefore NOT proven gone, and acp-bridge ranks this proof error above the
- * unclean-exit (process-registry.ts:416 before :417).
- *
- * It is not a hard cleanup failure (the root and its own group are settled), so
- * `dispose()` must not rethrow it — rethrowing would convert an already
- * classified TIMEOUT/CANCELLED turn into a thrown ERROR — but it must not be
- * swallowed silently either, or the parent is told a clean teardown happened
- * while a descendant may survive. `dispose()` reports it (debug log + an ERROR
- * event) and resolves.
+ * A POSIX peer can exit during its initial snapshot. A Windows peer can
+ * exit before taskkill starts. In either case the root has exited but its
+ * descendants may survive. Report that uncertainty without overwriting
+ * an already classified timeout or cancellation.
  */
 export function isUnprovenExternalAgentTreeExit(error: unknown): boolean {
+  if (error instanceof ProcessTreeUnverifiedError) return true;
   return (
     error instanceof Error &&
     /^ACP child pid=\d+ exited before its initial process-tree snapshot completed$/.test(
@@ -315,7 +306,6 @@ class AcpSubagentExecutor implements SubagentExecutor {
   private executing = false;
   private started = false;
   private disposed = false;
-  private exitedBeforeDisposal = false;
   private cancelled = false;
   private disposePromise?: Promise<void>;
   private provider?: () => AgentExternalInput[];
@@ -339,8 +329,7 @@ class AcpSubagentExecutor implements SubagentExecutor {
       },
     };
     void child.exited.then(
-      (exitInfo) => {
-        this.exitedBeforeDisposal = exitInfo !== undefined && !this.disposed;
+      () => {
         this.fail(new Error(`external agent "${params.name}" exited`));
       },
       (error: unknown) => this.fail(error),
@@ -875,10 +864,7 @@ class AcpSubagentExecutor implements SubagentExecutor {
     let detail: string;
     try {
       await this.child.terminate();
-      if (process.platform !== 'win32' || !this.exitedBeforeDisposal) return;
-      // The registry releases an exited Windows root. Running taskkill on
-      // its old PID would risk killing a different process.
-      detail = 'The Windows peer exited before tree cleanup could start.';
+      return;
     } catch (error) {
       if (isExpectedExternalAgentCleanupExit(error)) return;
       if (!isUnprovenExternalAgentTreeExit(error)) throw error;

@@ -978,6 +978,38 @@ describe('ProcessRegistry', () => {
     expect(killSpy).toHaveBeenCalledWith(-1234, 'SIGKILL');
   });
 
+  it('reports an owned Windows tree whose root already exited without reusing its PID', async () => {
+    setPlatform('win32');
+    const child = fakeChild(1234);
+    const tracked = new ProcessRegistry()
+      .reserve()
+      .attach(child, { ownsProcessTree: true });
+    child.emit('spawn');
+    child.emit('exit', 0, null);
+    // No microtask gap: the registry knows this synchronously.
+    await expect(tracked.terminate()).rejects.toThrow(
+      /exited before Windows process-tree cleanup/,
+    );
+    await tracked.registryReleased;
+    expect(mockExecFile).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it('does not report a Windows tree for a failed spawn', async () => {
+    setPlatform('win32');
+    const child = fakeChild(undefined);
+    const tracked = new ProcessRegistry()
+      .reserve()
+      .attach(child, { ownsProcessTree: true });
+    child.emit(
+      'error',
+      Object.assign(new Error('missing'), { code: 'ENOENT' }),
+    );
+    await expect(tracked.exited).resolves.toBeUndefined();
+    await expect(tracked.terminate()).resolves.toBeUndefined();
+    expect(mockExecFile).not.toHaveBeenCalled();
+  });
+
   it('uses the absolute Windows taskkill path for asynchronous teardown', async () => {
     setPlatform('win32');
     const child = fakeChild(1234);
