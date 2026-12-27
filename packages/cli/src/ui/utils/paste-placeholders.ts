@@ -60,6 +60,21 @@ export function collapsePastes(
   return { text: collapsed, pasteExpansions };
 }
 
+// A discarded label can linger in the map. Match the longest label first
+// so the unsuffixed one does not claim a surviving "#2" paste.
+export function submittedPastes(
+  typed: string,
+  pastes: ReadonlyMap<string, string> | undefined,
+): Map<string, string> {
+  if (!pastes?.size) return new Map();
+  const present = new Set(typed.match(placeholderPattern(pastes)));
+  return new Map(
+    Array.from(pastes).filter(
+      ([placeholder, body]) => body && present.has(placeholder),
+    ),
+  );
+}
+
 /**
  * A `prompt.submit` hook hears typed text with its pastes expanded. Its
  * rewrite collapses back to placeholders so the pastes are framed again on
@@ -72,16 +87,7 @@ export function collapseRewrite(
   rewritten: string,
   pastes: ReadonlyMap<string, string> | undefined,
 ): { text: string; pasteExpansions?: Map<string, string> } | undefined {
-  // Only the pastes whose placeholders are in the typed text were heard; a
-  // discarded paste can linger in the map without one.
-  const present = new Set(
-    pastes?.size ? typed.match(placeholderPattern(pastes)) : [],
-  );
-  const sent = new Map(
-    Array.from(pastes ?? []).filter(
-      ([placeholder, body]) => body && present.has(placeholder),
-    ),
-  );
+  const sent = submittedPastes(typed, pastes);
   if (sent.size === 0) return { text: rewritten };
   const collapsed = collapsePastes(rewritten, sent);
   return collapsed.pasteExpansions.size === sent.size ? collapsed : undefined;

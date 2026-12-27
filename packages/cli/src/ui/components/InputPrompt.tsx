@@ -20,6 +20,7 @@ import {
   expandPendingPastePlaceholders,
   framePasteExpansion,
   remapPasteCursor,
+  submittedPastes,
   visiblePasteLabels,
   unframeClipboardPastes,
 } from '../utils/paste-placeholders.js';
@@ -657,7 +658,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         recalledItem?.type === 'user' &&
         recalledItem.pasteExpansions instanceof Map &&
         recalledItem.pasteExpansions.size > 0
-          ? recalledItem.pasteExpansions
+          ? submittedPastes(recalledItem.text, recalledItem.pasteExpansions)
           : undefined;
       if (navigation === 'recall') {
         // Keep the draft's labels private until we return to that draft.

@@ -111,6 +111,50 @@ describe('InputPrompt paste recall', () => {
     unmount();
   });
 
+  it.each(['', ' #2'])(
+    'keeps the surviving paste framed after discarding its twin (%j)',
+    async (suffix) => {
+      const base = '[Pasted Content 1200 chars]';
+      const label = base + suffix;
+      const body = '/sample '.padEnd(1200, 'x');
+      mockedUseUIState.mockReturnValue({
+        isFeedbackDialogOpen: false,
+        messageQueue: [],
+        pendingLlmHistoryItems: [],
+        history: [
+          {
+            id: 1,
+            type: 'user',
+            text: label,
+            recallText: body,
+            pasteExpansions: new Map([
+              [base, body],
+              [base + ' #2', body],
+            ]),
+          },
+        ],
+      } as unknown as ReturnType<typeof useUIState>);
+      const { stdin, unmount } = renderWithProviders(
+        <InputPrompt {...props} />,
+      );
+      const history = mockedUseInputHistory.mock.calls.at(-1)?.[0];
+      if (!history) throw new Error('useInputHistory was not called');
+      act(() => history.onChange(body, 'recall'));
+      await flush();
+      expect(props.buffer.text).toBe(label);
+      act(() => stdin.write('\r'));
+      await flush();
+      expect(props.onSubmit).toHaveBeenCalledWith(
+        markedPaste(body),
+        expect.objectContaining({
+          humanInput: { text: body },
+          pasteExpansions: new Map([[label, body]]),
+        }),
+      );
+      unmount();
+    },
+  );
+
   it('skips a newer local-only item with the same recall text', () => {
     const body = 'a'.repeat(1200);
     const label = '[Pasted Content 1200 chars]';
