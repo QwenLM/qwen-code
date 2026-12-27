@@ -252,14 +252,12 @@ describe('page-local managed responses', () => {
     ]);
     const source = {
       ...provider,
-      listSessions: vi
-        .fn()
-        .mockResolvedValue({
-          sessions: [
-            makeManagedSessionSummary('s', { capabilities: { actions: true } }),
-          ],
-          hasMore: false,
-        }),
+      listSessions: vi.fn().mockResolvedValue({
+        sessions: [
+          makeManagedSessionSummary('s', { capabilities: { actions: true } }),
+        ],
+        hasMore: false,
+      }),
       actions: { ...provider.actions!, listPending },
     };
     const snapshot = await fetchManagedFleetSnapshot(source, {
