@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -48,6 +48,7 @@ function response(result: Result) {
 describe('Managed workspace Git', () => {
   let root: Root;
   let portal: HTMLDivElement;
+  let container: HTMLDivElement;
   const fetch = vi.fn<typeof globalThis.fetch>();
   const client = new JavaManagedAgentClient({
     baseUrl: 'https://managed.test',
@@ -60,10 +61,12 @@ describe('Managed workspace Git', () => {
     vi.stubGlobal('fetch', vi.fn());
     portal = document.createElement('div');
     document.body.append(portal);
-    root = createRoot(document.createElement('div'));
+    container = document.body.appendChild(document.createElement('div'));
+    root = createRoot(container);
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    container.remove();
     portal.remove();
     expect(globalThis.fetch).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
@@ -186,6 +189,12 @@ describe('Managed workspace Git', () => {
         }),
       )
       .mockResolvedValueOnce(
+        Response.json(
+          { error: { code: 'workspace_files_busy' } },
+          { status: 503 },
+        ),
+      )
+      .mockResolvedValueOnce(
         response({
           operation: 'log',
           data: {
@@ -201,6 +210,12 @@ describe('Managed workspace Git', () => {
     await click('History');
     await click('Load more');
     expect(portal.textContent).toContain('first');
+    expect(portal.querySelector('[role=alert]')?.textContent).toContain(
+      'Failed to load history',
+    );
+    await click('Try again');
+    expect(portal.querySelector('[role=alert]')).toBeNull();
+    expect(portal.textContent).toContain('first');
     expect(portal.textContent).toContain('second');
     expect(portal.querySelector('img')).toBeNull();
     expect(button('Load more')).toBeUndefined();
@@ -208,6 +223,7 @@ describe('Managed workspace Git', () => {
       { ...workspace, operation: 'status' },
       { ...workspace, operation: 'diff' },
       { ...workspace, operation: 'log', skip: 0, limit: 50 },
+      { ...workspace, operation: 'log', skip: 1, limit: 50 },
       { ...workspace, operation: 'log', skip: 1, limit: 50 },
     ]);
   });
@@ -304,6 +320,60 @@ describe('Managed workspace Git', () => {
       Array(2).fill({ ...session, operation: 'diffFile', path }),
     );
   });
+  it.each(['restore', 'removed', 'claimed'])(
+    'handles focus on Escape and host unmount: %s',
+    async (mode) => {
+      function Host() {
+        const [state, setState] = useState('initial');
+        return (
+          <>
+            {(mode !== 'removed' || state !== 'closed') && (
+              <button onClick={() => setState('open')}>Open Git</button>
+            )}
+            <button id="next">Next</button>
+            {state === 'open' && (
+              <ManagedWorkspaceGitDialog
+                client={client}
+                locator={session}
+                onClose={() => setState('closed')}
+              />
+            )}
+          </>
+        );
+      }
+      fetch.mockResolvedValueOnce(
+        response({ operation: 'status', data: { ...status, hasHead: false } }),
+      );
+      await act(async () =>
+        root.render(
+          <I18nProvider initialLanguage="en">
+            <WebShellPortalRootContext.Provider value={portal}>
+              <Host />
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        ),
+      );
+      const opener = container.querySelector('button')!;
+      opener.focus();
+      await act(async () => opener.click());
+      expect(portal.contains(document.activeElement)).toBe(true);
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(portal.querySelector('[role=dialog]')).toBeNull();
+      const next = container.querySelector<HTMLButtonElement>('#next')!;
+      if (mode === 'removed') expect(opener.isConnected).toBe(false);
+      if (mode === 'claimed') next.focus();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(document.activeElement).toBe(
+        mode === 'restore' ? opener : mode === 'claimed' ? next : document.body,
+      );
+    },
+  );
   it('closes by Escape and ignores a late status even before host unmount', async () => {
     const pending = Promise.withResolvers<Response>();
     fetch.mockReturnValueOnce(pending.promise);

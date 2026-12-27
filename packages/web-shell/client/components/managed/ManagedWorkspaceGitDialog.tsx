@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { GitDiffHunks } from '../changes/GitDiffHunks';
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
@@ -18,6 +19,7 @@ type ReadGit = (query: Query, signal: AbortSignal) => Promise<Result>;
 export function ManagedWorkspaceGitDialog({ client, locator, onClose }: Props) {
   const { t } = useI18n();
   const [open, setOpen] = useState(true);
+  const opener = useRef<Element | null>(null);
   const target =
     'sessionId' in locator
       ? { sessionId: locator.sessionId }
@@ -34,6 +36,21 @@ export function ManagedWorkspaceGitDialog({ client, locator, onClose }: Props) {
     >
       <DialogContent
         aria-describedby={undefined}
+        onOpenAutoFocus={(event) => {
+          opener.current = getShadowAwareActiveElement(event.target as Element);
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const target = opener.current;
+          if (
+            target instanceof HTMLElement &&
+            target.isConnected &&
+            !target.matches(':disabled') &&
+            isFocusUnclaimed(target.getRootNode())
+          ) {
+            target.focus({ preventScroll: true });
+          }
+        }}
         className="flex flex-col overflow-hidden sm:max-w-3xl"
       >
         <DialogTitle className="pe-8">{t('branchPicker.label')}</DialogTitle>
@@ -136,19 +153,24 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
 
 function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
   const { t } = useI18n();
-  const [skip, setSkip] = useState(0);
+  const [pageRequest, setPageRequest] = useState({ skip: 0 });
   const [result, setResult] = useState<Result>();
   const [failed, setFailed] = useState(false);
   const [path, setPath] = useState<string>();
   useEffect(() => {
     const controller = new AbortController();
     const query: Query = history
-      ? { operation: 'log', skip, limit: 50 }
+      ? { operation: 'log', skip: pageRequest.skip, limit: 50 }
       : { operation: 'diff' };
     read(query, controller.signal)
       .then((page) => {
         if (controller.signal.aborted) return;
-        if (page.operation !== query.operation) {
+        if (
+          page.operation !== query.operation ||
+          (pageRequest.skip > 0 &&
+            page.operation === 'log' &&
+            !page.data.available)
+        ) {
           setFailed(true);
           return;
         }
@@ -173,8 +195,8 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
         if (!controller.signal.aborted) setFailed(true);
       });
     return () => controller.abort();
-  }, [read, history, skip]);
-  if (failed)
+  }, [read, history, pageRequest]);
+  if (failed && !result)
     return <p role="alert">{t(history ? 'gitLog.error' : 'gitDiff.error')}</p>;
   if (!result)
     return (
@@ -182,6 +204,7 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
     );
   if (result.operation === 'log') {
     const { available, entries, hasMore } = result.data;
+    const loading = !failed && pageRequest.skip === entries.length;
     if (!available) return <p>{t('gitLog.unavailable')}</p>;
     if (!entries.length) return <p>{t('gitLog.empty')}</p>;
     return (
@@ -198,19 +221,25 @@ function GitPanel({ read, history }: { read: ReadGit; history: boolean }) {
             </li>
           ))}
         </ol>
+        {failed && <p role="alert">{t('gitLog.error')}</p>}
         {hasMore &&
           (entries.length > 10000 ? (
             <p role="note">{t('managed.truncated')}</p>
           ) : (
             <Button
               variant="outline"
-              disabled={skip === entries.length}
-              onClick={() => setSkip(entries.length)}
+              disabled={loading}
+              onClick={() => {
+                setFailed(false);
+                setPageRequest({ skip: entries.length });
+              }}
             >
               {t(
-                skip === entries.length
-                  ? 'gitLog.loadingMore'
-                  : 'gitLog.loadMore',
+                failed
+                  ? 'common.retry'
+                  : loading
+                    ? 'gitLog.loadingMore'
+                    : 'gitLog.loadMore',
               )}
             </Button>
           ))}
