@@ -2,7 +2,7 @@
 
 [English](2026-12-27-managed-platform-extension-packages.md) | [简体中文](2026-12-27-managed-platform-extension-packages.zh-CN.md)
 
-Status: proposal. Only the private network switch in [section 3](#3-http-hooks-on-an-internal-network) is implemented. Nothing here has been run on a real deployment yet.
+Status: [platform packages](#2-platform-packages) and the [private network switch](#3-http-hooks-on-an-internal-network) are implemented. [External mode in the chart](#1-external-worker-in-the-chart) is deferred. Nothing here has been run on a real deployment yet.
 
 ## Problem
 
@@ -35,11 +35,13 @@ Default selection exists for Skills only ([design](2026-11-18-managed-skill-defa
 
 ## Decision
 
-Deliver platform Hooks and MCP servers as extension packages, and run them on external Workers. This takes four changes. Each can ship on its own.
+Deliver platform Hooks and MCP servers as extension packages, and run them on external Workers. This takes four parts. Each can ship on its own.
 
 ### 1. External Worker in the chart
 
-Add `runtime.mode` with the values `local` (default, today's behavior) and `external`. In `external` mode the chart:
+Deferred until a standalone chart deployment needs it. A platform that embeds the server in its own Java application does not use the chart. It starts Workers through its own `ExternalRuntimeClient` bean, so it needs no provider URL.
+
+When it is needed, add `runtime.mode` with the values `local` (default, today's behavior) and `external`. In `external` mode the chart:
 
 - sets the `external-workspace` provisioner with the provider URL, provider ID and a token from a Secret;
 - enables Workspace files and Shell, extension packages, extension execution in `developer-process-group` mode and tool publication;
@@ -54,14 +56,15 @@ The deployment still has to supply three things:
 
 ### 2. Platform packages
 
-Add a deployment-level list of platform packages. Every new Session gets them.
+Implemented. A deployment-level list names the platform packages. Every new Session gets them.
 
-- **Source.** Each entry names a package archive and an exact revision in a read-only directory of the server. An embedding host can supply the same list from its own `ManagedExtensionSource`.
-- **Permission.** The import runs as the deployment, not as the caller. Session creation checks today that the caller may select every package in the list, so platform pins need their own check: the pin must match the configured list. The caller's rights are checked for the caller's own pins only. An ordinary user then gets the platform packages without the right to manage extensions.
-- **Settings.** Package settings, such as credentials, are stored encrypted per Workspace, and a pin names their revision. The deployment supplies the values from a Secret, and the import saves them in the Workspace before it pins them. A changed value makes a new settings revision, which reaches new Sessions.
+- **Source.** `qwen.managed-agent.extensions.platform-packages-file` names a JSON file that lists package archives and their exact revisions. The server reads it once, at startup, and an invalid list stops startup. An embedding host can supply the same list with a `ManagedPlatformPackageSource` bean, which replaces the file.
+- **Permission.** The import runs as the deployment, not as the caller. The caller's rights are checked for the caller's own pins only, so an ordinary user gets the platform packages without the right to manage extensions. A caller cannot import a platform package or change its settings.
+- **Settings.** Package settings, such as credentials, are stored encrypted per Workspace, and a pin names their revision. The deployment supplies the values in a file, for example from a Secret, and the import saves them in the Workspace before it pins them. A changed value makes a new settings revision, which reaches new Sessions.
 - **Selection.** Platform pins are added to whatever the caller selects, including an empty list. They count towards the existing limit of 32 pins. A caller's pin for the same extension ID is refused.
-- **Later changes.** A request that changes the Session's extensions and drops a platform pin is refused with 409.
+- **Later changes.** A request that changes the Session's extensions and drops or replaces a platform pin is refused with 409. A user can still disable a single MCP server in their own Session with the existing MCP settings. Hooks are not affected by that.
 - **Failure.** When a platform package cannot be imported, the Session is not created. When the tool profile cannot run extensions, the Session is not created either. A Session that silently lacks the platform's Hooks is the failure this design must prevent.
+- **Child agents.** A Session with platform packages has no child agents. On local and SSH Workers a built-in child agent starts without its parent's packages, so it would run tools without the platform's Hooks. This can be lifted once built-in child agents inherit their parent's packages.
 - **Upgrade.** A new revision reaches new Sessions. Existing Sessions keep the revision they started with, as with any package today.
 
 With no list configured, nothing changes.
@@ -76,7 +79,7 @@ The switch belongs to the Worker and not to a package, because a Workspace opera
 
 ### 4. Acceptance
 
-The external Worker design records a successful run for a Skill script, an MCP tool and `command` Hooks. `http` Hooks and failure recovery have no record. Before real traffic moves, run this matrix on external Workers with platform packages:
+The external Worker design records a successful run for a Skill script, an MCP tool and `command` Hooks. `http` Hooks and failure recovery have no record. Before real traffic moves, run this matrix on external Workers with platform packages. Run it where the traffic will be. For a platform that embeds the server, that is its own pre-production environment.
 
 | Case                                           | `command` Hook | `http` Hook | stdio MCP | HTTP MCP |
 | ---------------------------------------------- | -------------- | ----------- | --------- | -------- |
@@ -87,11 +90,18 @@ The external Worker design records a successful run for a Skill script, an MCP t
 | Worker restarts while idle, then the next Turn | required       | required    | required  | required |
 | Worker is killed while it runs                 | required       | required    | required  | required |
 
-For the last row the outcome may stay unknown by design. The run must show that the Turn can be cancelled and the Session used again.
+The last two rows mean that the Worker process restarts in place: in the same container, on its original boot document and endpoint, with the package cache kept. In the last row the outcome may stay unknown by design. The run must show that the Turn can be cancelled and the Session used again. That Session cannot be closed afterwards, which is a [known limit](managed-external-reattach.md).
+
+Losing the container is a different case. The server does not recover it by itself:
+
+- **The container is gone.** The server never starts a replacement on its own. An embedding host that has proved that the container is terminated can [settle the old binding](2026-11-21-external-binding-settlement.md). This needs an idle Workspace and storage registered as ephemeral. No run shows yet that a Session with platform packages can then use tools on a new Worker.
+- **The container is killed and restarted while a tool runs.** The result of that call stays unknown. Cancelling does not end the Turn, and the other Sessions on the same Worker cannot start tools.
+
+The run must record how often a container is lost, what the user sees, and how the platform cleans up. A container should be replaced only while no tool runs on its Worker.
 
 ## Scope
 
-Platform packages do not depend on the Worker type. Local and SSH Workers can run them too, but on Linux they need the delegated cgroup. External Workers are chosen here because a container from the chart does not have one.
+Platform packages do not depend on the Worker type. Local and SSH Workers can run them too, but on Linux they need the delegated cgroup. External Workers are chosen here because containers do not have one by default.
 
 Two limits are deliberate and can be lifted later with optional fields, without changing existing configurations:
 
@@ -103,9 +113,9 @@ The local CLI and `qwen serve` are out of scope.
 ## Order
 
 1. The private network switch. Done.
-2. Platform packages. This is testable without the chart, on the existing Compose example.
-3. External mode in the chart.
-4. The acceptance matrix, on a preview deployment with the platform's real packages.
+2. Platform packages. Done.
+3. The acceptance matrix, in the pre-production environment of the embedding platform and with its real packages.
+4. External mode in the chart, only when a standalone deployment needs it.
 
 ## Constraints and risks
 
@@ -121,9 +131,11 @@ The local CLI and `qwen serve` are out of scope.
 - The same holds with `extensionPins: []` and with the caller's own packages.
 - A request that drops a platform package is refused.
 - A Session is not created when a platform package is missing or its import fails.
-- Without a configured list and with `runtime.mode: local`, the chart renders the same manifests as before.
-- The matrix in section 4 has a recorded run.
+- Without a configured list, Session creation behaves as before.
+- The matrix in section 4 has a recorded run, and the two container cases have a recorded result.
+- When external mode is added to the chart: with `runtime.mode: local` the chart renders the same manifests as before.
 
 ## Open questions
 
-- Does the platform already run a service that can start Workers and implement the provider calls? Without one, external mode cannot be used, and a provider has to be built first.
+- How long does a platform's Worker container live, and who removes it? If containers expire while their Sessions are still in use, the settlement above has to be enough to continue on a new Worker, or this needs its own design.
+- Does the platform already select packages for its Sessions itself? If so, the list should replace that selection, because a caller's pin for a platform package is refused.
