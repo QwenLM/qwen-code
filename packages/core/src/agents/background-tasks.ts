@@ -21,7 +21,10 @@
  *   and don't participate in the headless holdback.
  */
 
-import { buildTranscriptMarker } from '../tools/agent/transcript-marker.js';
+import {
+  AGENT_TOOL_MAX_OUTPUT_CHARS,
+  buildTranscriptMarker,
+} from '../tools/agent/transcript-marker.js';
 import { ToolConfirmationOutcome } from '../tools/tools.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { parsePositiveIntegerEnv } from '../utils/env.js';
@@ -49,12 +52,6 @@ import type { TaskBase, TaskRegistration, TaskStatus } from './tasks/types.js';
 const debugLogger = createDebugLogger('BACKGROUND_TASKS');
 
 const MAX_DESCRIPTION_LENGTH = 40;
-/**
- * What a background agent's result may take up in its task notification,
- * counted after XML escaping the way a workflow run's result is: the agent
- * tool's own budget, which a foreground result is fitted into.
- */
-const MAX_NOTIFICATION_RESULT_CHARS = 32_000;
 /**
  * Cap on each agent's rolling `recentActivities` buffer. Exported so UI
  * consumers that render the buffer (e.g. the detail dialog's Progress
@@ -217,15 +214,38 @@ export function buildBackgroundEntryLabel(
  * the dropped start.
  */
 function notificationResultXml(text: string, outputFile: string): string {
-  const whole = escapeXmlWithinBudget(text, MAX_NOTIFICATION_RESULT_CHARS);
+  const whole = escapeXmlWithinBudget(text, AGENT_TOOL_MAX_OUTPUT_CHARS);
   if (!whole.truncated) return whole.text;
   if (!outputFile) return escapeXml(text);
   const marker = escapeXml(buildTranscriptMarker(outputFile));
   const tail = escapeXmlTailWithinBudget(
     text,
-    MAX_NOTIFICATION_RESULT_CHARS - marker.length,
+    AGENT_TOOL_MAX_OUTPUT_CHARS - marker.length,
   ).text;
   return marker + tail;
+}
+
+const ERROR_RESULT_PREFIX = 'Error: ';
+
+/** Sits between the kept start and end of a long error, inside the budget. */
+const ERROR_TRUNCATION_SEPARATOR = '\n...[truncated]...\n';
+
+/**
+ * An error as its `<result>` element carries it, prefix included in the
+ * budget: whole when it fits, otherwise its start and its end in the 1 : 4
+ * split the repository's other model-facing truncators use. An error is read
+ * by its start, where the reason is, and it can end with what a crashed
+ * agent left behind (a preserved worktree). No file holds a thrown error's
+ * text, so there is nothing to point to; the registry entry keeps it whole.
+ */
+function notificationErrorXml(text: string): string {
+  const budget = AGENT_TOOL_MAX_OUTPUT_CHARS - ERROR_RESULT_PREFIX.length;
+  const whole = escapeXmlWithinBudget(text, budget);
+  if (!whole.truncated) return ERROR_RESULT_PREFIX + whole.text;
+  const room = budget - ERROR_TRUNCATION_SEPARATOR.length;
+  const head = escapeXmlWithinBudget(text, Math.floor(room / 5)).text;
+  const tail = escapeXmlTailWithinBudget(text, room - head.length).text;
+  return ERROR_RESULT_PREFIX + head + ERROR_TRUNCATION_SEPARATOR + tail;
 }
 
 // Subagent-produced strings (description, result, error) can contain `<`,
@@ -2149,9 +2169,7 @@ export class BackgroundTaskRegistry {
       );
     }
     if (entry.error) {
-      xmlParts.push(
-        `<result>Error: ${notificationResultXml(entry.error, entry.outputFile)}</result>`,
-      );
+      xmlParts.push(`<result>${notificationErrorXml(entry.error)}</result>`);
     }
     if (entry.outputFile) {
       xmlParts.push(

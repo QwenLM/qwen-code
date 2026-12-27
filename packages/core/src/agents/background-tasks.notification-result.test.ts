@@ -95,6 +95,18 @@ describe('the result a task notification carries', () => {
     expect(carried.endsWith('&lt;&lt;&lt;&lt;')).toBe(true);
   });
 
+  it('counts escaped characters before the raw length reaches the budget', () => {
+    const callback = notify();
+    const result = '&'.repeat(10_000);
+
+    registry.complete('bg-1', result);
+
+    const carried = resultText(callback);
+    expect(carried.startsWith(MARKER)).toBe(true);
+    expect(carried.length).toBeLessThanOrEqual(BUDGET);
+    expect(carried.endsWith('&amp;')).toBe(true);
+  });
+
   it('keeps the whole result in the registry', () => {
     const callback = notify();
     const result = 'a'.repeat(40_000);
@@ -105,16 +117,39 @@ describe('the result a task notification carries', () => {
     expect(registry.get('bg-1')!.result).toBe(result);
   });
 
-  it('bounds an error the same way, after the Error line', () => {
+  it('carries an error within the budget whole, after the Error line', () => {
     const callback = notify();
-    const error = 'e'.repeat(40_000);
+    const error = 'e'.repeat(BUDGET - 'Error: '.length);
+
+    registry.fail('bg-1', error);
+
+    expect(resultText(callback)).toBe(`Error: ${error}`);
+    expect(registry.get('bg-1')!.error).toBe(error);
+  });
+
+  it('keeps the start and the end of a longer error, within the budget', () => {
+    const callback = notify();
+    const error = `${'a'.repeat(20_000)}${'m'.repeat(20_000)}${'b'.repeat(20_000)}`;
 
     registry.fail('bg-1', error);
 
     const carried = resultText(callback);
-    expect(carried.startsWith(`Error: ${MARKER}`)).toBe(true);
-    expect(carried.endsWith('e'.repeat(31_000))).toBe(true);
+    expect(carried.startsWith(`Error: ${'a'.repeat(100)}`)).toBe(true);
+    expect(carried.endsWith('b'.repeat(100))).toBe(true);
+    expect(carried).toContain('\n...[truncated]...\n');
+    // The middle of the message is what gives way: the kept end starts in it.
+    expect(carried).not.toContain('am');
+    expect(carried).toContain('\n...[truncated]...\nmmmm');
+    expect(carried.length).toBe(BUDGET);
     expect(registry.get('bg-1')!.error).toBe(error);
+  });
+
+  it('does not send an error to the transcript, which does not record it', () => {
+    const callback = notify();
+
+    registry.fail('bg-1', 'e'.repeat(40_000));
+
+    expect(resultText(callback)).not.toContain('The full output is in');
   });
 
   it('carries a longer result whole when the agent has no output file', () => {
