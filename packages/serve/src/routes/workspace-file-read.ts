@@ -12,6 +12,7 @@ import {
   MAX_READ_BYTES,
   MAX_TEXT_CURSOR_CHARS,
   canonicalizeBoundWorkspaceCached,
+  canonicalizeWorkspace,
   isFsError,
   type ResolvedPath,
   type WorkspaceFileSystem,
@@ -255,7 +256,22 @@ function makeWidening(
     if (extra.length === 0) return null;
     const candidate = source.widen(extra);
     if (!candidate || candidate === source.base) return null;
-    extraRootsByRequest.set(req, extra);
+    // Store the roots in the canonical form the factory admits, so
+    // `workspaceRelative` compares canonical against canonical even
+    // when a configured spelling differs by symlink, case, or
+    // Windows long-path prefix. A root that cannot canonicalize was
+    // skipped by the factory merge; keeping its spelling can only
+    // fail the relative check, never admit.
+    extraRootsByRequest.set(
+      req,
+      extra.map((root) => {
+        try {
+          return canonicalizeWorkspace(root);
+        } catch {
+          return root;
+        }
+      }),
+    );
     widened = candidate;
     return widened;
   };
@@ -266,6 +282,10 @@ function selectFsFactory(
   base: WorkspaceFileSystemFactory,
   primaryCwd: string,
   widening: (() => WorkspaceFileSystemFactory | null) | null,
+  // Glob patterns can reach an extra directory through a symlink
+  // under any syntax, so a glob selection offers widening even when
+  // no `cwd` hint was spelled; `widenGlob` decides when to take it.
+  offerWideningWithoutHint = false,
 ): FsFactorySelection {
   if (hint && widening && hintMayEscapePrimary(hint, primaryCwd)) {
     const widened = widening();
@@ -274,7 +294,9 @@ function selectFsFactory(
   }
   return {
     factory: base,
-    ...(hint && widening ? { widenOnSymlinkEscape: widening } : {}),
+    ...((hint || offerWideningWithoutHint) && widening
+      ? { widenOnSymlinkEscape: widening }
+      : {}),
   };
 }
 
@@ -282,6 +304,7 @@ function getFsFactory(
   req: Request,
   res: Response,
   hint?: string,
+  offerWideningWithoutHint = false,
 ): FsFactorySelection | null {
   const context = getWorkspaceRouteContext(req);
   if (context) {
@@ -322,7 +345,13 @@ function getFsFactory(
             )
           : runtime.routeFileSystemFactory.forAdditionalRoots?.(extra),
     });
-    return selectFsFactory(hint, base, runtime.workspaceCwd, widening);
+    return selectFsFactory(
+      hint,
+      base,
+      runtime.workspaceCwd,
+      widening,
+      offerWideningWithoutHint,
+    );
   }
   const locals = req.app.locals as {
     fsFactory?: WorkspaceFileSystemFactory;
@@ -361,7 +390,13 @@ function getFsFactory(
       typeof factory.forAdditionalRoots === 'function',
     widen: (extra) => factory.forAdditionalRoots?.(extra),
   });
-  return selectFsFactory(hint, factory, runtime.workspaceCwd, widening);
+  return selectFsFactory(
+    hint,
+    factory,
+    runtime.workspaceCwd,
+    widening,
+    offerWideningWithoutHint,
+  );
 }
 
 /**
@@ -420,71 +455,67 @@ async function resolveReadPath(
 }
 
 /**
- * The pattern's leading literal path segments, or `undefined` when it
- * starts with magic, `..`, or an absolute prefix. Only this prefix is
- * a real path the widening logic may judge; the pattern as a whole is
- * a glob expression, and escape-shaped patterns (`../**`) must reach
- * `fs.glob`'s parse error without first paying a settings read.
+ * Patterns `fs.glob` rejects before walking (`..` segments, absolute
+ * or Windows-device prefixes). Mirrored only so those keep reaching
+ * the canonical parse error without first paying a settings read;
+ * admission of a walkable pattern never depends on its syntax.
  */
-function globStaticPrefix(pattern: string): string | undefined {
-  const segments: string[] = [];
-  for (const segment of pattern.split(/[\\/]/)) {
-    if (
-      segment === '' ||
-      segment === '..' ||
-      /^[A-Za-z]:$/.test(segment) ||
-      /[*?[\]{}]/.test(segment) ||
-      /[!+@]\(/.test(segment)
-    ) {
-      break;
-    }
-    segments.push(segment);
-  }
-  return segments.length > 0 ? segments.join('/') : undefined;
+function globPatternRejectedUpFront(pattern: string): boolean {
+  return (
+    pattern.split(/[\\/]/).some((segment) => segment === '..') ||
+    path.isAbsolute(pattern) ||
+    /^[A-Za-z]:[\\/]/.test(pattern) ||
+    pattern.startsWith('\\\\') ||
+    pattern.startsWith('//')
+  );
 }
 
 /**
- * Pick the filesystem for a `cwd`-less glob whose pattern spells a
- * configured extra directory through a symlink in the primary root
- * (`notes-link/*.md`): probe the static prefix unaudited, and on
- * `symlink_escape` retry through the widened factory, mirroring
- * `resolveReadPath`. The walk stays pinned to the primary root —
- * a widened factory with no `cwd` would also search the extra roots,
- * changing what a `cwd`-less pattern means. Any other probe outcome
- * keeps the base factory, so `fs.glob` itself produces the canonical
- * result and the single audit record.
+ * Widen a glob to the configured extra directories whenever the
+ * workspace may widen. A pattern can reach an extra directory through
+ * a symlink anywhere in its syntax (`notes-link/*.md`,
+ * `{notes-link,api}/*.md`), with or without an explicit `cwd` naming
+ * the primary root, so no spelling of the pattern may gate widening;
+ * `fs.glob`'s per-hit containment check is the admission decision.
+ * The walk stays pinned to the resolved `cwd`, or to the primary
+ * root when `cwd` is omitted — a widened factory with no `cwd` would
+ * also search the extra roots, changing what a `cwd`-less pattern
+ * means. When widening is unavailable the base selection stands, so
+ * `fs.glob` itself produces the canonical result and audit record.
  */
-async function globFsForStaticPrefix(
+async function widenGlob(
   selection: FsFactorySelection,
   clientId: string | undefined,
   route: string,
-  prefix: string,
+  pattern: string,
+  cwd: { fs: WorkspaceFileSystem; resolved: ResolvedPath } | undefined,
 ): Promise<{ fs: WorkspaceFileSystem; cwd?: ResolvedPath }> {
-  const fs = selection.factory.forRequest({
+  const base = cwd ?? {
+    fs: selection.factory.forRequest({
+      originatorClientId: clientId,
+      route,
+    }),
+    resolved: undefined,
+  };
+  if (!selection.widenOnSymlinkEscape || globPatternRejectedUpFront(pattern)) {
+    return { fs: base.fs, cwd: base.resolved };
+  }
+  const widened = selection.widenOnSymlinkEscape();
+  if (!widened || widened === selection.factory) {
+    return { fs: base.fs, cwd: base.resolved };
+  }
+  const widenedFs = widened.forRequest({
     originatorClientId: clientId,
     route,
   });
-  if (!selection.widenOnSymlinkEscape) return { fs };
+  if (base.resolved) return { fs: widenedFs, cwd: base.resolved };
   try {
-    await fs.resolve(prefix, 'glob', { audit: false });
-    return { fs };
-  } catch (err) {
-    if (!isFsError(err) || err.kind !== 'symlink_escape') return { fs };
-    const widened = selection.widenOnSymlinkEscape();
-    if (!widened || widened === selection.factory) return { fs };
-    const widenedFs = widened.forRequest({
-      originatorClientId: clientId,
-      route,
-    });
-    try {
-      await widenedFs.resolve(prefix, 'glob', { audit: false });
-      return {
-        fs: widenedFs,
-        cwd: await widenedFs.resolve('.', 'list', { audit: false }),
-      };
-    } catch {
-      return { fs };
-    }
+    return {
+      fs: widenedFs,
+      cwd: await widenedFs.resolve('.', 'list', { audit: false }),
+    };
+  } catch {
+    return { fs: base.fs, cwd: undefined };
   }
 }
 
@@ -769,8 +800,7 @@ async function handleGetGlob(
   const cwdRaw = req.query['cwd'];
   const cwdString =
     typeof cwdRaw === 'string' && cwdRaw.length > 0 ? cwdRaw : undefined;
-  const staticPrefix = cwdString ? undefined : globStaticPrefix(pattern);
-  const selection = getFsFactory(req, res, cwdString ?? staticPrefix);
+  const selection = getFsFactory(req, res, cwdString, true);
   if (!selection) return;
   const start = performance.now();
   try {
@@ -793,23 +823,13 @@ async function handleGetGlob(
           'list',
         )
       : undefined;
-    const prefixSelection =
-      !cwdString && staticPrefix
-        ? await globFsForStaticPrefix(
-            selection,
-            clientId ?? undefined,
-            ROUTE,
-            staticPrefix,
-          )
-        : undefined;
-    const fs =
-      cwdSelection?.fs ??
-      prefixSelection?.fs ??
-      selection.factory.forRequest({
-        originatorClientId: clientId ?? undefined,
-        route: ROUTE,
-      });
-    const cwdResolved = cwdSelection?.resolved ?? prefixSelection?.cwd;
+    const { fs, cwd: cwdResolved } = await widenGlob(
+      selection,
+      clientId ?? undefined,
+      ROUTE,
+      pattern,
+      cwdSelection,
+    );
     // Probe with `cap + 1` so `truncated` reflects whether the
     // boundary actually had more results to give. Inferring
     // truncation purely from `length === cap` false-positives when

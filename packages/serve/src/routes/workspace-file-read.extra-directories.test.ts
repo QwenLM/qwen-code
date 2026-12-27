@@ -429,8 +429,10 @@ describe('qualified file-read routes with extra workspace directories', () => {
     await expect(fsp.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('globs through a symlinked spelling into an extra directory without cwd', async () => {
+  it('globs through a symlinked spelling into an extra directory', async () => {
     await fsp.symlink(extra, path.join(workspace, 'notes-link'), 'dir');
+    await fsp.mkdir(path.join(workspace, 'api'));
+    await fsp.writeFile(path.join(workspace, 'api', 'x.md'), 'api\n');
     const events: BridgeEvent[] = [];
     const app = makeQualifiedApp(true, process.env, events);
 
@@ -452,8 +454,48 @@ describe('qualified file-read routes with extra workspace directories', () => {
     expect(nested.status).toBe(200);
     expect(nested.body.matches).toEqual([posix(path.join(extra, 'plan.md'))]);
 
+    // Glob syntax before the symlink does not decide admission: the
+    // brace-expanded hit through the link is served like the plain
+    // spelling, alongside the primary-root hit.
+    const brace = await request(app)
+      .get('/workspaces/ws-1/glob')
+      .query({ pattern: '{notes-link,api}/*.md' });
+    expect(brace.status).toBe(200);
+    expect(brace.body.matches).toEqual(
+      expect.arrayContaining([posix(path.join(extra, 'plan.md')), 'api/x.md']),
+    );
+    expect(brace.body.matches).toHaveLength(2);
+
+    // An explicit cwd naming the primary root serves the same
+    // symlinked spelling as omitting cwd.
+    for (const cwd of ['.', workspace]) {
+      const explicit = await request(app)
+        .get('/workspaces/ws-1/glob')
+        .query({ pattern: 'notes-link/*.md', cwd });
+      expect(explicit.status).toBe(200);
+      expect(explicit.body.matches).toEqual([
+        posix(path.join(extra, 'plan.md')),
+      ]);
+    }
+
+    // Widening admission does not widen the walk: a cwd-less pattern
+    // still searches only the primary root, so the extra directory's
+    // own files are not matches unless spelled through the link.
+    const primaryOnly = await request(app)
+      .get('/workspaces/ws-1/glob')
+      .query({ pattern: '*.md' });
+    expect(primaryOnly.status).toBe(200);
+    expect(primaryOnly.body.matches).toEqual([]);
+
     // Served reads record no denial.
     expect(events.filter((event) => event.type === 'fs.denied')).toEqual([]);
+
+    // Escape-shaped patterns keep the canonical parse error.
+    const escape = await request(app)
+      .get('/workspaces/ws-1/glob')
+      .query({ pattern: '../**' });
+    expect(escape.status).toBe(400);
+    expect(escape.body.errorKind).toBe('parse_error');
   });
 
   it('records exactly one fs.denied for a denied read on a widened workspace', async () => {

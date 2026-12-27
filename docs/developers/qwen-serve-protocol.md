@@ -3129,10 +3129,13 @@ includes ignored paths, and `maxResults` is an integer from 1 to 50,000
 Matches are workspace-relative, except matches outside the primary
 workspace under an extra-directory `cwd`, which return absolute canonical
 POSIX paths; matches inside the primary stay workspace-relative even when
-`cwd` is an extra root that contains it. A pattern whose static leading
-directory spells a configured extra directory through a symlink in the
-primary workspace (for example `notes-link/*.md`) is likewise served, with
-those matches returning absolute canonical POSIX paths. Invalid query values return
+`cwd` is an extra root that contains it. A pattern that reaches a
+configured extra directory through a symlink in the primary workspace
+(for example `notes-link/*.md` or `{notes-link,api}/*.md`) is likewise
+served, with or without an explicit `cwd` naming the primary root, and
+those matches return absolute canonical POSIX paths. Omitting `cwd`
+still walks only the primary root; the extra directories themselves are
+searched only when named through `cwd`. Invalid query values return
 `400`; workspace
 trust, containment, missing-path, and unexpected failures use the common
 filesystem error envelope. The TypeScript SDK method is `glob()`.
