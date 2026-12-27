@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitHubListCache.Owner;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -517,5 +518,58 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
         jdbc.update("DELETE FROM ma_workspace_access");
         assertThatThrownBy(list::get).isInstanceOf(ManagedAgentException.class);
         assertThat(calls.get()).isEqualTo(3);
+    }
+
+    @Test
+    void failedInitialIdentityProbeFallsBackToLiveWithoutCaching() {
+        var local = mock(LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
+        var probes = new AtomicInteger();
+        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> request = call.getArgument(2);
+            Map<?, ?> github = (Map<?, ?>) request.get("github");
+            if ("listIdentity".equals(github.get("operation"))) {
+                probes.incrementAndGet();
+                throw new RuntimeBrokerException(409, "workspace_files_unsupported",
+                        "Workspace file access requires an updated CLI.", false);
+            }
+            throw new AssertionError("listVerified must not run when identity probe failed");
+        });
+        var selection = new WorkspaceSelection(workspace, ".");
+        Supplier<WorkspaceToken> credential = () -> new WorkspaceToken("test", "one");
+        Supplier<Map<String, Object>> live = () -> Map.of("protocolVersion", 1, "kind", "not_a_repo");
+        for (int i = 0; i < 2; i++) {
+            assertThat(files.list("tenant", "actor", selection, OPEN, true, 30, credential, live))
+                    .containsEntry("kind", "not_a_repo").doesNotContainKey("entryId");
+        }
+        assertThat(probes.get()).isEqualTo(2);
+        assertThat(calls.get()).isZero();
+    }
+
+    @Test
+    void remoteListFailureAfterSuccessfulProbeDoesNotFallBackToLive() {
+        var local = mock(LocalWorkspaceFiles.class);
+        files.configureLocalFiles(local);
+        when(local.supportsGitHubListCache(any(), any())).thenReturn(true);
+        when(local.readGitHub(any(), any(), any())).thenAnswer(call -> {
+            Map<String, Object> request = call.getArgument(2);
+            Map<?, ?> github = (Map<?, ?>) request.get("github");
+            if ("listIdentity".equals(github.get("operation"))) {
+                return Map.of("github", Map.of("protocolVersion", 1, "kind", "ok", "key", GIT));
+            }
+            throw new RuntimeBrokerException(502, "workspace_github_unavailable",
+                    "Workspace GitHub operation failed.", true);
+        });
+        var selection = new WorkspaceSelection(workspace, ".");
+        Supplier<WorkspaceToken> credential = () -> new WorkspaceToken("test", "one");
+        AtomicInteger liveCalls = new AtomicInteger();
+        Supplier<Map<String, Object>> live = () -> {
+            liveCalls.incrementAndGet();
+            return Map.of("protocolVersion", 1, "kind", "not_a_repo");
+        };
+        assertThatThrownBy(() -> files.list("tenant", "actor", selection, OPEN, true, 30, credential, live))
+                .isInstanceOf(RuntimeBrokerException.class);
+        assertThat(liveCalls.get()).isZero();
     }
 }

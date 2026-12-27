@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -403,16 +404,29 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
                 return GitHubListResult.live(live.get(), limit);
             }
             var root = guard.fileRoot(before.binding());
-            Supplier<String> probe = () -> previewIdentity(root, before);
+            var probed = new AtomicBoolean();
+            Supplier<String> local = () -> {
+                String git = previewIdentity(root, before);
+                probed.set(true);
+                return git;
+            };
             Runnable verify = () -> {
                 requirePreviewScope(tenant, actor, locator, before, root);
                 if (!credential.equals(credentials.get())) {
                     throw changed();
                 }
             };
-            return lists.read(owner, options, before.revision(), credential.generation(), probe, verify,
-                    () -> localGitHub(root, before.binding(), null, Map.of("protocolVersion", 1, "operation", "listVerified",
-                            "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com"))));
+            try {
+                return lists.read(owner, options, before.revision(), credential.generation(), local, verify,
+                        () -> localGitHub(root, before.binding(), null, Map.of("protocolVersion", 1, "operation", "listVerified",
+                                "auth", Map.of("mode", "token", "token", credential.token(), "host", "github.com"))));
+            } catch (RuntimeException failure) {
+                // Local identity probing is best-effort: non-git or non-GitHub directories keep live semantics.
+                if (!probed.get()) {
+                    return GitHubListResult.live(live.get(), limit);
+                }
+                throw failure;
+            }
         });
     }
 
