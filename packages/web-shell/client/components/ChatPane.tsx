@@ -147,7 +147,12 @@ import {
 } from '../utils/slash-command-action';
 import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
-import { buildGoalControlRequest } from '../utils/goalControlRequest';
+import {
+  buildGoalControlRequest,
+  goalControlChangedSince,
+  type GoalControlExpectation,
+} from '../utils/goalControlRequest';
+import { focusIfFocusLost, useGoalFocusFallback } from '../utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
@@ -841,6 +846,9 @@ export function ChatPane({
       SESSION_TRANSCRIPT_PAGINATION_FEATURE,
     ) === true;
   const editorRef = useRef<EditorHandle | null>(null);
+  useGoalFocusFallback(liveGoalSnapshot?.goal, () => {
+    if (!isCoarsePointerDevice()) editorRef.current?.focus();
+  });
   // A late cancel settlement must not report on an unmounted pane, mirroring
   // ChatSurface's mountedRef guard (the session owner alone stays current).
   const mountedRef = useRef(true);
@@ -1169,6 +1177,7 @@ export function ChatPane({
     async (
       action: 'replace' | 'edit' | 'pause' | 'resume' | 'clear',
       objective?: string,
+      expected?: GoalControlExpectation,
     ) => {
       const busyOwner = sessionOwnerGuard.capture();
       const busySessionId = connectionRef.current.sessionId;
@@ -1183,6 +1192,9 @@ export function ChatPane({
         }
         const snapshot = goalResponse.snapshot;
         const goal = snapshot.goal;
+        if (expected && goalControlChangedSince(action, goal, expected)) {
+          throw new Error(t('goals.error.goalChanged'));
+        }
         if (
           (action === 'replace' || action === 'edit') &&
           goal?.goalId !== expectedGoalId
@@ -1217,15 +1229,31 @@ export function ChatPane({
   );
 
   const runGoalControl = useCallback(
-    (action: 'pause' | 'resume' | 'clear') => {
+    (
+      action: 'pause' | 'resume' | 'clear',
+      expected?: GoalControlExpectation,
+      source?: Element | null,
+    ) => {
       const owner = sessionOwnerGuard.capture();
-      void controlGoal(action).catch((error: unknown) => {
-        // A control dropped because the pane moved to another session is not a
-        // failure the user needs to see — `handleGoalEditSave` and the main
-        // composer swallow the same race.
-        if (!owner.isCurrent()) return;
-        reportError(error, t(`goals.error.${action}Failed`));
-      });
+      void controlGoal(action, undefined, expected)
+        .then(() => {
+          if (
+            action !== 'clear' ||
+            !expected ||
+            !owner.isCurrent() ||
+            isCoarsePointerDevice()
+          ) {
+            return;
+          }
+          focusIfFocusLost(() => editorRef.current?.focus(), source);
+        })
+        .catch((error: unknown) => {
+          // A control dropped because the pane moved to another session is not a
+          // failure the user needs to see — `handleGoalEditSave` and the main
+          // composer swallow the same race.
+          if (!owner.isCurrent()) return;
+          reportError(error, t(`goals.error.${action}Failed`));
+        });
     },
     [controlGoal, reportError, sessionOwnerGuard, t],
   );
@@ -2761,6 +2789,7 @@ export function ChatPane({
           objective={connection.goalState.goal.objective}
           saving={goalControlBusy}
           error={goalEditError}
+          goalFocusOwner={connection.goalState.goal.goalId}
           onSave={handleGoalEditSave}
           onClose={() => {
             if (goalControlBusy) return;
@@ -3179,8 +3208,14 @@ export function ChatPane({
                                         setGoalEditOpen(true);
                                       },
                                       onPause: () => runGoalControl('pause'),
-                                      onResume: () => runGoalControl('resume'),
-                                      onClear: () => runGoalControl('clear'),
+                                      onResume: (expected) =>
+                                        runGoalControl('resume', expected),
+                                      onClear: (expected, source) =>
+                                        runGoalControl(
+                                          'clear',
+                                          expected,
+                                          source,
+                                        ),
                                       onOpenGoals,
                                     }
                                   : undefined

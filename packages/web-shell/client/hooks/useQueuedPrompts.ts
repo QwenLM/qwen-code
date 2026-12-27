@@ -45,6 +45,7 @@ import type { EditorHandle } from './useComposerCore';
 import type { PromptLinkSubmissionMeta } from './use-prompt-link-attribution';
 import { onceCallback, removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
+import { hasStaleLocalFile } from '../utils/composerTag';
 import { MAX_REPLY_QUOTES_PER_MESSAGE } from '../utils/reply-quote';
 import { canAdoptQueuedPromptQuotes } from '../utils/queued-prompt-quote-restore';
 import { restoreQueuedPromptsIntoEditor } from '../utils/queued-prompt-editor-restore';
@@ -71,6 +72,7 @@ interface UseQueuedPromptsArgs {
   /** Synchronous caller policy, checked again immediately before SDK dispatch.
    * Return a message to reject locally; undefined permits dispatch. */
   getPromptDispatchError?: (text: string) => string | undefined;
+  localFilesGrantRef?: RefBox<string | undefined>;
   connected: boolean;
   writeBlocked?: boolean;
   runtimeStopped?: boolean;
@@ -211,6 +213,11 @@ function annotatedFiles(
     const start = annotation.start - leadingWhitespace;
     const end = annotation.end - leadingWhitespace;
     const metadata = annotation.reference.metadata;
+    // Local references must keep their annotations on the next-turn path.
+    // Only workspace files can be converted to mid-turn attachments.
+    if (metadata && typeof metadata === 'object' && 'localFile' in metadata) {
+      return undefined;
+    }
     const fileKind =
       metadata && typeof metadata === 'object' && 'fileKind' in metadata
         ? metadata.fileKind
@@ -525,6 +532,7 @@ export interface UseQueuedPromptsResult {
 
 export function useQueuedPrompts({
   getPromptDispatchError,
+  localFilesGrantRef,
   connected,
   writeBlocked = false,
   runtimeStopped = false,
@@ -563,6 +571,14 @@ export function useQueuedPrompts({
         if (error !== undefined) {
           return Promise.reject(new PromptDispatchBlockedError(error));
         }
+        if (
+          hasStaleLocalFile(
+            options?.inputAnnotations,
+            localFilesGrantRef?.current,
+          )
+        ) {
+          return Promise.reject(new Error(t('localFiles.staleReference')));
+        }
         return unguardedSessionActions.submitPrompt(text, options);
       },
       enqueueMidTurnMessage: (text, options) => {
@@ -573,7 +589,7 @@ export function useQueuedPrompts({
         return unguardedSessionActions.enqueueMidTurnMessage(text, options);
       },
     }),
-    [unguardedSessionActions],
+    [localFilesGrantRef, t, unguardedSessionActions],
   );
   const writeBlockedRef = useRef(writeBlocked);
   writeBlockedRef.current = writeBlocked;
@@ -2345,6 +2361,14 @@ export function useQueuedPrompts({
               const error = dispatchPolicyRef.current?.(prompt.text);
               if (error !== undefined)
                 throw new PromptDispatchBlockedError(error);
+              if (
+                hasStaleLocalFile(
+                  prompt.inputAnnotations,
+                  localFilesGrantRef?.current,
+                )
+              ) {
+                throw new Error(t('localFiles.staleReference'));
+              }
             },
             onAdmissionStarted: () => {
               admissionStarted = true;
@@ -3090,6 +3114,7 @@ export function useQueuedPrompts({
     },
     [
       appendLocalQueuedPrompt,
+      localFilesGrantRef,
       refreshPendingPrompts,
       replayStartedDuringRemoval,
       reportError,

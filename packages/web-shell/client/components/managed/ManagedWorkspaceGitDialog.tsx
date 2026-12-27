@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type Ref,
+  type RefObject,
 } from 'react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
@@ -28,12 +29,18 @@ import type { Locator, Query, Result } from './managed-workspace-git';
 interface Props {
   client: Pick<JavaManagedAgentClient, 'readWorkspaceGit'>;
   locator: Locator;
+  modalRestoreFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
 }
 
 type ReadGit = (query: Query, signal: AbortSignal) => Promise<Result>;
 
-export function ManagedWorkspaceGitDialog({ client, locator, onClose }: Props) {
+export function ManagedWorkspaceGitDialog({
+  client,
+  locator,
+  modalRestoreFocusRef,
+  onClose,
+}: Props) {
   const { t } = useI18n();
   const [open, setOpen] = useState(true);
   const opener = useRef<Element | null>(null);
@@ -83,7 +90,7 @@ export function ManagedWorkspaceGitDialog({ client, locator, onClose }: Props) {
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          const target = opener.current;
+          const target = modalRestoreFocusRef?.current ?? opener.current;
           if (
             target instanceof HTMLElement &&
             target.isConnected &&
