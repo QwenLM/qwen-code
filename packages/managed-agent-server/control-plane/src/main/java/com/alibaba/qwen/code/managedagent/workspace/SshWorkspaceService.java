@@ -245,6 +245,13 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         } catch (RuntimeBrokerException failure) {
             throw new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace file scope changed.");
         }
+        if ("capabilities".equals(git.get("operation")) && Map.of("workspaceGit", 1).equals(result)) {
+            if (!target.qwenVersion().equals(configuredNode(runtimeStorage(binding).nodeId()).qwenVersion())) {
+                throw unavailable();
+            }
+            verify(binding);
+            return result;
+        }
         if (!target.qwenVersion().equals(result.get("qwenVersion"))) {
             throw new ManagedAgentException(502, "workspace_git_unavailable", "Workspace Git worker version mismatch.");
         }

@@ -466,35 +466,46 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
 
     public Map<String, Object> git(String tenant, String actor, Locator locator, Map<String, Object> query) {
         var git = WorkspaceGitProtocol.request(query);
-        Scope before = gitScope(tenant, actor, locator);
+        boolean discovery = "capabilities".equals(git.get("operation"));
+        Scope authorized = discovery ? null : gitScope(tenant, actor, locator);
         if (!reads.tryAcquire()) {
             throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
         }
         try {
+            Scope before = discovery ? gitScope(tenant, actor, locator) : authorized;
             Map<String, Object> result;
+            boolean inspect = false;
             if ("SSH_LOCAL".equals(before.kind())) {
                 verifySshGitWorktree(tenant, actor, locator, before);
                 result = ssh.git(before.binding(), before.sessionFileScope(), git);
             } else if ("LOCAL".equals(before.kind())) {
                 var root = guard.fileRoot(before.binding());
-                var request = localProbe(root, before.binding(), before.sessionFileScope());
-                request.put("git", git);
-                result = localFiles.readGit(properties.getRuntimeBroker().getNodeExecutable(),
-                        properties.getRuntimeBroker().getWorkerEntry(), request);
+                var broker = properties.getRuntimeBroker();
+                if (discovery) {
+                    var support = localFiles.gitSupport(broker.getNodeExecutable(), broker.getWorkerEntry());
+                    inspect = support == LocalWorkspaceFiles.GitSupport.READ_AND_INSPECT && before.sessionFileScope() != null;
+                    result = support == null ? Map.of() : Map.of("workspaceGit", 1);
+                } else {
+                    var request = localProbe(root, before.binding(), before.sessionFileScope());
+                    request.put("git", git);
+                    result = localFiles.readGit(broker.getNodeExecutable(), broker.getWorkerEntry(), request);
+                }
                 if (!root.equals(fileRootAfter(before.binding()))) {
                     throw changed();
                 }
             } else {
                 throw WorkspaceGitProtocol.unsupported();
             }
-            Scope after = gitScope(tenant, actor, locator);
+            var target = inspect ? inspectTarget(tenant, actor, locator) : null;
+            Scope after = target == null ? gitScope(tenant, actor, locator) : target.scope();
             if (!before.equals(after)) {
                 throw changed();
             }
             if ("SSH_LOCAL".equals(after.kind())) {
                 verifySshGitWorktree(tenant, actor, locator, after);
             }
-            return WorkspaceGitProtocol.result(git, result);
+            return discovery ? WorkspaceGitProtocol.capabilities(locator, after, result,
+                    target != null && WorkspaceGitInspect.oid(target.baseCommit())) : WorkspaceGitProtocol.result(git, result);
         } catch (RuntimeBrokerException failure) {
             if (failure.getStatusCode() == 400 && "invalid_request".equals(failure.getCode())) {
                 throw WorkspaceGitProtocol.invalid();
@@ -588,18 +599,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
 
     private Map<String, Object> local(Map<String, String> root, ContextBinding binding,
             Map<String, Object> sessionFileScope, Map<String, Object> files) {
-        Map<String, Object> request = new LinkedHashMap<>();
-        request.put("protocolVersion", 1);
-        request.put("operation", "probe");
-        request.put("nodeId", "local-files");
-        request.put("stateDirectory", properties.getRuntimeBroker().getStateDirectory());
-        request.put("root", root.get("root"));
-        request.put("allowedRoots", List.of(root.get("root")));
-        request.put("cwdRelative", binding.getCwdRelative());
-        request.put("localRootIdentity", Map.of("device", root.get("device"), "inode", root.get("inode")));
-        if (sessionFileScope != null) {
-            request.put("sessionFileScope", sessionFileScope);
-        }
+        var request = localProbe(root, binding, sessionFileScope);
         request.put("files", files);
         return localFiles.readFiles(properties.getRuntimeBroker().getNodeExecutable(),
                 properties.getRuntimeBroker().getWorkerEntry(), request);

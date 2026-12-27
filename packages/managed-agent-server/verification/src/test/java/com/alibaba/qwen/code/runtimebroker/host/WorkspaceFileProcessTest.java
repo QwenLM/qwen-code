@@ -83,6 +83,28 @@ class WorkspaceFileProcessTest {
     }
 
     @Test
+    void discoveryRequiresReadAndChecksInspectInTheSameHelpReply() {
+        var process = new WorkspaceFileProcess();
+        try (var runner = mockStatic(HostCommandRunner.class)) {
+            runner.when(() -> HostCommandRunner.probe(List.of("node", "entry", "managed-runtime-bootstrap", "--help"),
+                    Duration.ofSeconds(15))).thenReturn(
+                    gitHelp("\"workspaceGitInspect\":1"), gitHelp("\"workspaceGit\":1,\"workspaceGitInspect\":2"),
+                    gitHelp("\"workspaceGit\":1,\"workspaceGitInspect\":1"), gitHelp("\"workspaceGit\":1,\"workspaceGit\":1"));
+            assertThatThrownBy(() -> process.gitSupport("node", "entry")).isInstanceOf(RuntimeBrokerException.class);
+            assertThat(process.gitSupport("node", "entry")).isEqualTo(WorkspaceFileProcess.GitSupport.READ);
+            assertThat(process.gitSupport("node", "entry")).isEqualTo(WorkspaceFileProcess.GitSupport.READ_AND_INSPECT);
+            assertThatThrownBy(() -> process.gitSupport("node", "entry")).isInstanceOf(RuntimeBrokerException.class);
+            runner.verify(() -> HostCommandRunner.probe(any(), any()), times(4));
+            runner.verifyNoMoreInteractions();
+        }
+    }
+
+    private static HostCommandRunner.Result gitHelp(String fields) {
+        return new HostCommandRunner.Result(0, ("{\"protocolVersion\":1,\"capabilities\":{" + fields + "}}")
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
     void refusesLegacyHelpWithoutEverExecutingTheRequestedOperation() throws Exception {
         Path entry = temp.resolve("legacy.mjs");
         Files.writeString(entry, """

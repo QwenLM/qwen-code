@@ -252,6 +252,20 @@ class SshSessionWorktreeTest {
     }
 
     @Test
+    void discoveryChecksThePinnedRemoteAndNeverOffersInspect() {
+        var fileStore = readySessionFiles();
+        var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);
+        Map<String, Object> query = Map.of("operation", "capabilities");
+        var data = (Map<?, ?>) fileStore.git(TENANT, ACTOR, locator, query).get("data");
+        assertThat(data.get("gitRead")).isEqualTo(true);
+        assertThat(data.get("gitInspect")).isEqualTo(false);
+        assertThat(data.get("sessionId")).isEqualTo(SESSION_ID);
+        connections.gitQwenVersion = "0.31.0";
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("ssh_runtime_version_mismatch"));
+    }
+
+    @Test
     void busyGitReadsDoNotStartRemoteVerification() {
         var fileStore = readySessionFiles();
         var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);
@@ -266,6 +280,8 @@ class SshSessionWorktreeTest {
                     assertThat(e.getStatus()).isEqualTo(503);
                     assertThat(e.getCode()).isEqualTo("workspace_files_busy");
                 });
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, Map.of("operation", "capabilities")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(503));
         assertThat(connections.operations).isEmpty();
         reads.release(permits);
         assertThat(fileStore.git(TENANT, ACTOR, locator, Map.of("operation", "log"))).containsEntry("operation", "log");
@@ -781,8 +797,14 @@ class SshSessionWorktreeTest {
             if (request.containsKey("git")) {
                 assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
                 gitRequest = request;
+                if (Map.of("protocolVersion", 1, "operation", "capabilities").equals(request.get("git"))) {
+                    return Map.of("workspaceGit", 1);
+                }
                 return Map.of("qwenVersion", gitQwenVersion, "git", Map.of("protocolVersion", 1, "operation", "log",
                         "data", Map.of("v", 1, "available", false, "entries", List.of(), "hasMore", false)));
+            }
+            if ("probe".equals(op) && gitRequest != null && !request.containsKey("github")) {
+                return Map.of("qwenVersion", gitQwenVersion, "identity", gitRequest.get("identity"), "marker", gitRequest.get("marker"));
             }
             if (request.containsKey("github")) {
                 Map<String, Object> versioned = new LinkedHashMap<>(result);

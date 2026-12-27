@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.176.0",
+    "version": "1.177.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -983,16 +983,7 @@
               }
             }
           },
-          "503": {
-            "description": "Resource temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
         },
         "description": "Authorized artifacts, newest first by creation sequence and then artifact ID. Opaque cursors are bound to tenant, Session and the first page watermark; pages do not repeat or skip retained artifacts present at that watermark. next_cursor names the last artifact and is null on the last page. 400 invalid_limit rejects limits outside 1..100; 400 invalid_cursor rejects malformed cursors or cursors from another tenant or Session. Discard an invalid cursor and restart from the first page."
       }
@@ -1126,16 +1117,7 @@
               }
             }
           },
-          "503": {
-            "description": "Resource temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
+          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" },
           "410": {
             "description": "Reserved for future retention support; O3 does not expire retained representations.",
             "content": {
@@ -4444,16 +4426,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "Resource temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -4518,16 +4491,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "Resource temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -4592,16 +4556,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "Resource temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -4875,16 +4830,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "Resource temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
         },
         "requestBody": {
           "required": true,
@@ -4961,16 +4907,7 @@
               }
             }
           },
-          "503": {
-            "description": "Resource temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
         }
       }
     },
@@ -5030,16 +4967,7 @@
               }
             }
           },
-          "503": {
-            "description": "Resource temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          }
+          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" }
         }
       }
     },
@@ -6296,16 +6224,7 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "description": "Resource temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
+          "503": { "$ref": "#/components/responses/TemporarilyUnavailable" },
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
@@ -13157,6 +13076,16 @@
       },
       "TaskCursorExpired": {
         "description": "Task event cursor is strictly below the task's durable retention floor, which survives an empty retained set; equality is valid. The envelope's replay_floor_sequence and snapshot_through_sequence stay absent because task cursors are opaque.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "TemporarilyUnavailable": {
+        "description": "Resource temporarily unavailable.",
         "content": {
           "application/json": {
             "schema": {
@@ -22053,6 +21982,11 @@
               {
                 "type": "object",
                 "required": ["operation"],
+                "properties": { "operation": { "const": "capabilities" } }
+              },
+              {
+                "type": "object",
+                "required": ["operation"],
                 "properties": { "operation": { "const": "diff" } }
               },
               {
@@ -22094,6 +22028,46 @@
       },
       "WebShellWorkspaceGitReadResponse": {
         "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": { "const": "capabilities" },
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v",
+                  "gitRead",
+                  "gitInspect",
+                  "workspaceId",
+                  "cwdRelative"
+                ],
+                "properties": {
+                  "v": { "const": 1 },
+                  "gitRead": { "const": true },
+                  "gitInspect": {
+                    "type": "boolean",
+                    "description": "Only for a verified READY LOCAL Session worktree with independent inspect v1 support."
+                  },
+                  "workspaceId": { "type": "string" },
+                  "cwdRelative": { "type": "string" },
+                  "sessionId": { "type": "string" },
+                  "worktreeId": { "type": "string" },
+                  "worktreeRevision": { "type": "integer" }
+                },
+                "if": { "properties": { "gitInspect": { "const": true } } },
+                "then": {
+                  "required": ["sessionId", "worktreeId", "worktreeRevision"]
+                },
+                "dependentRequired": {
+                  "worktreeId": ["sessionId", "worktreeRevision"],
+                  "worktreeRevision": ["sessionId", "worktreeId"]
+                }
+              }
+            }
+          },
           {
             "type": "object",
             "additionalProperties": false,

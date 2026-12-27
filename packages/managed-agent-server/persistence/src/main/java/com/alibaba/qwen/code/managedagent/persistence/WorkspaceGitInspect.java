@@ -90,7 +90,7 @@ record WorkspaceGitInspect(String sessionId, String operation, String snapshot) 
         return value instanceof String text && text.matches("[a-f0-9]{64}");
     }
 
-    private static boolean oid(String value) {
+    static boolean oid(String value) {
         return value != null && value.matches("[a-f0-9]{40}|[a-f0-9]{64}") && !value.matches("0+");
     }
 

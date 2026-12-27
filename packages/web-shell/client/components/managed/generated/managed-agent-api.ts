@@ -3746,6 +3746,9 @@ export interface components {
             operation: "status";
         } | {
             /** @constant */
+            operation: "capabilities";
+        } | {
+            /** @constant */
             operation: "diff";
         } | {
             /** @constant */
@@ -3761,6 +3764,22 @@ export interface components {
             limit?: number;
         });
         WebShellWorkspaceGitReadResponse: {
+            /** @constant */
+            operation: "capabilities";
+            data: {
+                /** @constant */
+                v: 1;
+                /** @constant */
+                gitRead: true;
+                /** @description Only for a verified READY LOCAL Session worktree with independent inspect v1 support. */
+                gitInspect: boolean;
+                workspaceId: string;
+                cwdRelative: string;
+                sessionId?: string;
+                worktreeId?: string;
+                worktreeRevision?: number;
+            };
+        } | {
             /** @constant */
             operation: "status";
             data: components["schemas"]["WebShellGitStatus"];
@@ -6035,6 +6054,15 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"];
             };
         };
+        /** @description Resource temporarily unavailable. */
+        TemporarilyUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorEnvelope"];
+            };
+        };
         /** @description A dependency such as the Hosted Harness is unavailable; retry later. */
         Unavailable: {
             headers: {
@@ -7052,15 +7080,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
-            /** @description Resource temporarily unavailable. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["TemporarilyUnavailable"];
         };
     };
     getWebShellArtifact: {
@@ -7107,15 +7127,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
-            /** @description Resource temporarily unavailable. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["TemporarilyUnavailable"];
         };
     };
     queryWebShellArtifacts: {
@@ -7162,15 +7174,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
-            /** @description Resource temporarily unavailable. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["TemporarilyUnavailable"];
         };
     };
     queryWebShellDeliverables: {
@@ -7335,15 +7339,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
-            /** @description Resource temporarily unavailable. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["TemporarilyUnavailable"];
         };
     };
     unarchiveWebShellSession: {
@@ -8147,15 +8143,7 @@ export interface operations {
             };
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
-            /** @description Resource temporarily unavailable. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
+            503: components["responses"]["TemporarilyUnavailable"];
         };
     };
     webShellCompressContext: {

@@ -3860,10 +3860,31 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
+    void gitDiscoveryRequiresTheFullSessionWorktreeForInspection() throws Exception {
+        String pointer = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitRead"), 200)
+                + "/content/application~1json/schema";
+        var response = objectMapper.createObjectNode().put("operation", "capabilities");
+        var data = response.putObject("data").put("v", 1).put("workspaceId", "ws").put("cwdRelative", ".")
+                .put("gitRead", true).put("gitInspect", false);
+        assertThat(CONTRACT.validate(pointer, response)).isEmpty();
+        data.put("gitInspect", true);
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+        data.put("sessionId", "s").put("worktreeId", "wt").put("worktreeRevision", 2);
+        assertThat(CONTRACT.validate(pointer, response)).isEmpty();
+        for (String key : List.of("sessionId", "worktreeId", "worktreeRevision", "gitRead", "gitInspect")) {
+            var incomplete = response.deepCopy();
+            ((ObjectNode) incomplete.get("data")).remove(key);
+            assertThat(CONTRACT.validate(pointer, incomplete)).as(key).isNotEmpty();
+        }
+        data.put("gitInspect", false).remove("worktreeRevision");
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+    }
+
+    @Test
     void gitReadsRequireExactlyOneLocatorAndOnlyOperationFields() throws Exception {
         String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitRead"));
         for (var locator : List.of(Map.of("sessionId", "s"), Map.of("workspaceId", "ws", "cwdRelative", "."))) {
-            for (String op : List.of("status", "diff", "diffFile", "log")) {
+            for (String op : List.of("status", "diff", "diffFile", "log", "capabilities")) {
                 ObjectNode request = objectMapper.valueToTree(locator);
                 request.put("operation", op);
                 if ("diffFile".equals(op)) {
