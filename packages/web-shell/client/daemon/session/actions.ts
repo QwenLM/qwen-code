@@ -83,6 +83,7 @@ import {
 import {
   applyConfigOptions,
   applySessionConfigContext,
+  getCurrentModel,
   getPlanExecutionMode,
   mapProviderStatus,
   mapReasoningControls,
@@ -2937,8 +2938,7 @@ export function createDaemonSessionActions({
           sessionRef.current === session &&
           modelGeneration === modelMutationGeneration
         ) {
-          const confirmed =
-            context && mapSessionContextModels(context)?.currentModel;
+          const confirmed = context && getCurrentModel(context);
           setConnection((current) => {
             if (
               sessionRef.current !== session ||
