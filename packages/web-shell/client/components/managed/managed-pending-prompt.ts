@@ -1,14 +1,79 @@
 import type { WebShellComposerTag } from '../../customization';
 import type { InlineTagPlacement } from '../../utils/composerTag';
+import { TABLE_PREVIEW_PREFIX } from '../../utils/table-preview';
 import {
   parseReplyQuotesFromMessage,
   type ReplyQuote,
 } from '../../utils/reply-quote';
 import type { ManagedInputBlock } from './managed-agent-provider';
 import { isManagedInput } from './managed-input';
+import type { ComposerSubmitMetadata } from '../../hooks/composer-submission';
+import { hasManagedAsset } from './managed-turn-retry';
+
+export function pendingAsset(prompt?: PendingPrompt) {
+  return prompt && hasManagedAsset(prompt.text, prompt.assetReference);
+}
+
+export function pendingDraft(prompt: PendingPrompt) {
+  return pendingAsset(prompt) || prompt.snapshots?.length
+    ? (prompt.draftText ?? '')
+    : prompt.text;
+}
+
+interface ManagedSnapshot {
+  start: number;
+  end: number;
+  id: string;
+  value: string;
+}
+
+function isManagedSnapshot(
+  value: unknown,
+  text: string,
+): value is ManagedSnapshot {
+  if (!value || typeof value !== 'object') return false;
+  const { start, end, id, value: label } = value as ManagedSnapshot;
+  return (
+    Number.isInteger(start) &&
+    Number.isInteger(end) &&
+    start >= 0 &&
+    end > start &&
+    end <= text.length &&
+    typeof id === 'string' &&
+    id.startsWith('table-selection:') &&
+    typeof label === 'string' &&
+    !text.slice(start, end).includes('\n') &&
+    text.slice(start, end).startsWith(TABLE_PREVIEW_PREFIX)
+  );
+}
+
+export function managedSnapshots(
+  text: string,
+  metadata?: ComposerSubmitMetadata,
+) {
+  const snapshots = metadata?.inputAnnotations?.flatMap(
+    ({ start, end, reference }) => {
+      const { id, value, kind } = reference;
+      const snapshot = { start, end, id, value };
+      return kind === 'table-selection' &&
+        isManagedSnapshot(snapshot, text) &&
+        metadata.draftTags?.some(
+          (tag) =>
+            tag.id === id &&
+            tag.kind === kind &&
+            tag.serialized === text.slice(start, end),
+        )
+        ? [snapshot]
+        : [];
+    },
+  );
+  return snapshots?.length ? snapshots : undefined;
+}
 
 export interface PendingPrompt {
   idempotencyKey: string;
+  assetReference?: boolean;
+  snapshots?: ManagedSnapshot[];
   text: string;
   draftText?: string;
   draftTags?: readonly WebShellComposerTag[];
@@ -54,7 +119,9 @@ export function pendingDraftSnapshot(
   | 'draftFromComposer'
   | 'retryTurn'
 > {
-  const tags = metadataTags ?? current.draftTags;
+  const tags = (metadataTags ?? current.draftTags)?.filter(
+    (tag) => tag.kind !== 'data-asset' && tag.kind !== 'table-selection',
+  );
   const hasCurrentDraft =
     current.draftHasInput === true ||
     Boolean(current.draftText?.trim()) ||
@@ -136,6 +203,13 @@ export function readPending(
         typeof pending['draftFromComposer'] !== 'boolean') ||
       (pending['retryTurn'] !== undefined &&
         typeof pending['retryTurn'] !== 'boolean')
+    )
+      return undefined;
+    const text = pending['text'];
+    if (
+      pending['snapshots'] !== undefined &&
+      (!Array.isArray(pending['snapshots']) ||
+        !pending['snapshots'].every((item) => isManagedSnapshot(item, text)))
     )
       return undefined;
     return value as PendingPrompt;

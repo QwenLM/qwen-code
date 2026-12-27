@@ -440,7 +440,11 @@ import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { registerDesktopProjectTool } from './session/desktop-project-tool.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
 import * as toolCeiling from './session/tool-ceiling.js';
-import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
+import {
+  getSessionModelRouteIdentity,
+  restoredSessionModelMatches,
+  restoreSessionModelThenAuthenticate,
+} from './session-model-persistence.js';
 import {
   copyModelPreferences,
   getModelPreferenceKey,
@@ -499,7 +503,6 @@ import {
   applyHotReloadModelSwitch,
   resolveHotReloadModelSwitch,
   type ModelReasoningConfiguration,
-  type ReasoningSelection,
 } from './model-configuration.js';
 import { commitSessionReasoningPersistence } from './session/reasoning-preference-persistence.js';
 import {
@@ -8039,12 +8042,13 @@ class QwenAgent implements Agent {
                   : 'Reasoning effort cannot be applied while thinking is disabled',
               );
             }
-            const { persisted, _meta } = commitSessionReasoningPersistence({
-              session,
-              selected,
-              meta: params._meta as Record<string, unknown> | undefined,
-              tierSelected,
-            });
+            const { persisted, _meta } =
+              await commitSessionReasoningPersistence({
+                session,
+                selected,
+                meta: params._meta as Record<string, unknown> | undefined,
+                tierSelected,
+              });
             if (persisted && config.usesWorkspaceModelPreferences?.()) {
               this.reloadWorkspaceModelPreferences(sessionId);
             }
@@ -17152,6 +17156,7 @@ class QwenAgent implements Agent {
               return;
             }
             const authType = config.getAuthType();
+            const previousRoute = getSessionModelRouteIdentity(config);
 
             const sessionProvidersChanged =
               JSON.stringify(config.getModelProvidersConfig()) !==
@@ -17196,7 +17201,7 @@ class QwenAgent implements Agent {
             if (reloadSwitch) {
               try {
                 await applyHotReloadModelSwitch(config, reloadSwitch);
-                session.reloadReasoningSelection();
+                await session.reloadReasoningForModelChange(previousRoute);
                 session.notifyModelUpdated?.();
               } catch (err) {
                 debugLogger.warn(
@@ -17212,10 +17217,8 @@ class QwenAgent implements Agent {
                   config,
                   this.settings,
                   authType,
-                  undefined,
-                  session.getSessionReasoningSelection(),
                 );
-                session.reloadReasoningSelection();
+                await session.reloadReasoningForModelChange(previousRoute);
               } catch (err) {
                 debugLogger.warn(
                   `reload: refreshAuth failed for session ${id}: ${err}`,
@@ -18602,7 +18605,6 @@ class QwenAgent implements Agent {
     settings: LoadedSettings,
     authType: AuthType,
     isInitialAuth?: boolean,
-    sessionSelection?: ReasoningSelection,
     subscriptionFallbackModel?: string,
   ): Promise<void> {
     if (subscriptionFallbackModel === undefined) {
@@ -18614,11 +18616,9 @@ class QwenAgent implements Agent {
         subscriptionFallbackModel,
       );
     }
-    const selection =
-      sessionSelection ??
-      (config.hasWorkspaceModelReasoningPreference?.()
-        ? undefined
-        : parseReasoningSelection(settings.merged.model?.reasoningEffort));
+    const selection = config.hasWorkspaceModelReasoningPreference?.()
+      ? undefined
+      : parseReasoningSelection(settings.merged.model?.reasoningEffort);
     if (!selection || selection === REASONING_EFFORT_DEFAULT) {
       return;
     }
@@ -18636,8 +18636,7 @@ class QwenAgent implements Agent {
     ) {
       return;
     }
-    if (restoreFixedReasoningSelection(config, settings, sessionSelection))
-      return;
+    if (restoreFixedReasoningSelection(config, settings, undefined)) return;
     const resolved = generation && resolveReasoningForModel(config, generation);
     if (generation && modelReasoning && !modelReasoning.toggleOnly) {
       clearReasoningRequestOverrides(generation, config);
@@ -18764,7 +18763,6 @@ class QwenAgent implements Agent {
         settings,
         selectedType,
         true,
-        undefined,
         allowSubscriptionStartupFallback
           ? getSubscriptionStartupFallbackModel(settings, selectedType, config)
           : undefined,
@@ -19299,6 +19297,14 @@ class QwenAgent implements Agent {
         getModelPreferencesReloadRevision: () =>
           this.modelPreferencesReloadRevision,
       });
+      const sessionModel =
+        config.getSessionRestoreRuntime?.()?.recording?.sessionModel;
+      if (
+        sessionModel?.reasoningEffort !== undefined &&
+        restoredSessionModelMatches(config, sessionModel)
+      ) {
+        session.restoreSessionReasoningSelection(sessionModel.reasoningEffort);
+      }
       options.beforeSessionPublish?.();
       options.primeSession?.(session);
       if (options.deferWorkspaceActivation !== true) {
