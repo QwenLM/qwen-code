@@ -147,4 +147,98 @@ describe('useAtMentionMenu typed query claims', () => {
     });
     expect(listDirectory).not.toHaveBeenCalled();
   });
+
+  it('keeps a search-mode custom provider even when the query is not a typed claim', async () => {
+    vi.useFakeTimers();
+    const listDirectory = vi.fn().mockResolvedValue({
+      kind: 'list',
+      path: '.',
+      entries: [],
+      truncated: false,
+    });
+    const search = vi.fn().mockResolvedValue([]);
+    mount({
+      actions: { listDirectory },
+      providers: [
+        {
+          id: 'people',
+          label: 'People',
+          search,
+          claimsTypedQuery: (query) => 'reviewer'.startsWith(query),
+        },
+      ],
+    });
+
+    act(() => latest!.refreshForView(makeView('@')));
+    await runDebounce();
+    const peopleIndex = latest!.state!.providers.findIndex(
+      (provider) => provider.id === 'people',
+    );
+    expect(peopleIndex).toBeGreaterThanOrEqual(0);
+    act(() => {
+      latest!.enterCategory(peopleIndex);
+    });
+    await runDebounce();
+    expect(latest!.state).toMatchObject({
+      level: 'items',
+      selectedProviderId: 'people',
+      inputMode: 'search',
+    });
+
+    act(() => {
+      latest!.updateSearch('src');
+    });
+    await runDebounce();
+    expect(latest!.state).toMatchObject({
+      level: 'items',
+      selectedProviderId: 'people',
+      query: 'src',
+    });
+
+    act(() => latest!.refreshForView(makeView('@src')));
+    await runDebounce();
+    expect(latest!.state).toMatchObject({
+      level: 'items',
+      selectedProviderId: 'people',
+    });
+    expect(search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: 'src' }),
+    );
+  });
+
+  it('falls back safely when the selected custom provider disappears', async () => {
+    vi.useFakeTimers();
+    const listDirectory = vi.fn().mockResolvedValue({
+      kind: 'list',
+      path: '.',
+      entries: [],
+      truncated: false,
+    });
+    mount({
+      actions: { listDirectory },
+      providers: [
+        {
+          id: 'people',
+          label: 'People',
+          search: vi.fn().mockResolvedValue([]),
+          claimsTypedQuery: (query) => 'reviewer'.startsWith(query),
+        },
+      ],
+    });
+
+    act(() => latest!.refreshForView(makeView('@rev')));
+    await runDebounce();
+    expect(latest!.state).toMatchObject({
+      selectedProviderId: 'people',
+    });
+
+    act(() => {
+      root!.render(<Harness actions={{ listDirectory }} providers={[]} />);
+    });
+    expect(() => {
+      act(() => latest!.refreshForView(makeView('@rev')));
+    }).not.toThrow();
+    await runDebounce();
+    expect(latest!.state).toMatchObject({ selectedProviderId: 'files' });
+  });
 });

@@ -237,6 +237,42 @@ describe('LocalFilesBrowser', () => {
     expect(document.body.textContent).not.toContain('stale.ts');
   });
 
+  it('ignores stale directory errors when the same path reloads', async () => {
+    let rejectFirst!: (error: Error) => void;
+    const firstListDirectory = vi.fn(
+      () =>
+        new Promise<{
+          entries: Array<{
+            name: string;
+            path: string;
+            kind: 'file' | 'directory';
+          }>;
+          truncated: boolean;
+        }>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+    const props = render({ listDirectory: firstListDirectory });
+    const secondListDirectory = vi.fn(async () => ({
+      entries: [{ name: 'fresh.ts', path: 'fresh.ts', kind: 'file' as const }],
+      truncated: false,
+    }));
+    act(() => {
+      root!.render(
+        <LocalFilesBrowser {...props} listDirectory={secondListDirectory} />,
+      );
+    });
+    await flush();
+    expect(document.body.textContent).toContain('fresh.ts');
+
+    await act(async () => {
+      rejectFirst(new Error('stale failure'));
+    });
+    await flush();
+    expect(document.body.textContent).toContain('fresh.ts');
+    expect(document.body.textContent).not.toContain('Unable to load');
+  });
+
   it('ignores stale file reads when a newer file is selected', async () => {
     let resolveFirst!: (value: {
       content: string;
