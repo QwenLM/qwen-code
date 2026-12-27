@@ -44,7 +44,7 @@ export const inboxSettingsMessages = {
     addMember: 'Add member',
     removePool: 'Remove pool',
     addPool: 'Add pool',
-    noModels: 'No authorized models.',
+    noModels: 'No authorized session models.',
     invalidPool:
       'Give each pool a unique ID and a name. Select an authorized model for every member, enable at least one and avoid duplicate model/effort pairs within a pool.',
     choose: 'Not selected',
@@ -129,7 +129,7 @@ export const inboxSettingsMessages = {
     addMember: '添加成员',
     removePool: '移除模型池',
     addPool: '添加模型池',
-    noModels: '没有已授权的模型。',
+    noModels: '没有已授权的会话模型。',
     invalidPool:
       '请填写唯一的模型池 ID 和名称。为每位成员选择已授权的模型，每池至少启用一名成员，池内模型与推理档位组合不能重复。',
     choose: '未选择',
@@ -214,7 +214,7 @@ export const inboxSettingsMessages = {
     addMember: '新增成員',
     removePool: '移除模型池',
     addPool: '新增模型池',
-    noModels: '沒有已授權的模型。',
+    noModels: '沒有已授權的會話模型。',
     invalidPool:
       '請填寫唯一的模型池 ID 和名稱。為每位成員選擇已授權的模型，每池至少啟用一名成員，池內模型與推理等級組合不可重複。',
     choose: '未選取',
@@ -299,7 +299,7 @@ export const inboxSettingsMessages = {
     addMember: 'Добавить участника',
     removePool: 'Удалить пул',
     addPool: 'Добавить пул',
-    noModels: 'Нет разрешённых моделей.',
+    noModels: 'Нет разрешённых моделей сеанса.',
     invalidPool:
       'Укажите уникальный ID и имя пула. Выберите разрешённые модели для всех участников и включите хотя бы одного. Не повторяйте пары модели и уровня в пуле.',
     choose: 'Не выбрано',
@@ -385,7 +385,7 @@ export const inboxSettingsMessages = {
     addMember: 'إضافة عضو',
     removePool: 'إزالة المجموعة',
     addPool: 'إضافة مجموعة',
-    noModels: 'لا توجد نماذج مصرّح بها.',
+    noModels: 'لا توجد نماذج جلسة مصرّح بها.',
     invalidPool:
       'أدخل معرّفًا فريدًا واسمًا لكل مجموعة. اختر نموذجًا مصرّحًا به لكل عضو وفعّل عضوًا واحدًا على الأقل. لا تكرّر نفس النموذج والمستوى في المجموعة.',
     choose: 'غير محدد',
@@ -470,7 +470,7 @@ export const inboxSettingsMessages = {
     addMember: 'メンバーを追加',
     removePool: 'プールを削除',
     addPool: 'プールを追加',
-    noModels: '許可されたモデルがありません。',
+    noModels: '許可されたセッションモデルがありません。',
     invalidPool:
       '一意のプール ID と名前を入力してください。各メンバーに許可されたモデルを選び、少なくとも 1 つを有効にしてください。同じプール内でモデルと推論レベルの組み合わせは重複できません。',
     choose: '未選択',

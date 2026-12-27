@@ -488,6 +488,7 @@ describe('InboxSchedulerSettings', () => {
         settings: { ...view.settings, modelPools: [pool] },
       },
     });
+    expect(screen.getByText('No authorized session models.')).toBeTruthy();
     const summary = screen.getByText(/Model pools/);
     fireEvent.click(summary);
     fireEvent.click(
