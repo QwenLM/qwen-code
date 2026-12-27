@@ -304,7 +304,10 @@ function parseGhResolvedTarget(
 async function readLocalGitRemotes(
   gitRoot: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
-): Promise<Map<string, { url?: string; ghResolved?: string }> | undefined> {
+): Promise<
+  | Map<string, { url?: string; pushUrl?: string; ghResolved?: string }>
+  | undefined
+> {
   const runGit = async (args: string[]): Promise<string | undefined> => {
     try {
       const { stdout } = await execFileAsync('git', args, {
