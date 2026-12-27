@@ -42,7 +42,7 @@
 
 可选 Session 投影仅用于单 Session 读取；列表不逐个调用 Harness RPC。只有普通健康 Java 执行使用不显示面板的 `turn_active` 原因；恢复期间的原生忙碌转为 `harness_work_active`，避免隐藏准入限制。私有证据包含 `inputSettled`、`continuationReady` 与 `nextTurnAllowed`。检查点覆盖范围必须包含原终态前缀，且没有未结束的模型 attempt、工具、审批、子任务等待或其他待结算输入。工具调用与结果配对继续由既有 journal/checkpoint 权威机制保证。
 
-没有 Java Turn 的 Session 也可能因改名而已有原生 journal。attachment 为冷态时，使用受限的只读初始状态证明：核验完整、未压缩的 journal 及其完整性，只接受 genesis、Session 激活与 Session 元数据事实，且没有检查点或执行输入；复读 head 排除变化中的视图。同一初始例外允许此前在可能提交前就已取消的 Java Turn，但必须核验完整 Java Turn 历史均无可能提交，且原生日志不存在或可证明为初始状态。只有从未绑定 Harness boot/epoch 时，无 head 才能作为初始证据；已有绑定身份却缺持久 head 的会话保持受阻，即使 warm 缓存报告 ready 也不能放行。最新一次未提交取消不能掩盖更早已提交的 Turn 或缺失的证据。未知事件或损坏证据保持受阻。此证明不获取 writer token、不锁行、不加载 Harness，保留重启后合法首条消息的准入。
+没有 Java Turn 的 Session 也可能因改名而已有原生 journal。attachment 为冷态时，使用受限的只读初始状态证明：核验完整、未压缩的 journal 及其完整性，只接受 genesis、Session 激活与 Session 元数据事实，且没有检查点或执行输入；复读 head 排除变化中的视图。同一初始例外允许在可能提交前就已取消或失败（例如认领超时）的 Java Turn，但必须核验完整 Java Turn 历史均无可能提交，且原生日志不存在或可证明为初始状态。只有从未绑定 Harness boot/epoch 时，无 head 才能作为初始证据；已有绑定身份却缺持久 head 的会话保持受阻，即使 warm 缓存报告 ready 也不能放行。最新一次未提交的取消或失败不能掩盖更早已提交的 Turn 或缺失的证据。worktree 准备失败同样会让首个 Turn 在提交前失败，并拒绝之后的每个 Turn，因此只有 Session 没有 worktree 或 worktree 已就绪时，未提交的失败才算初始状态。失败的 Turn 及其错误保留在历史中，不做任何重放。未知事件或损坏证据保持受阻。此证明不获取 writer token、不锁行、不加载 Harness，保留重启后合法首条消息的准入。
 
 初始证明还需将白名单 managed-definition 正文解析为 JSON 对象，因为原生冷加载必读该正文。摘要匹配本身不能证明这一必要凭证可读；此处不引入通用资源正文校验器。
 

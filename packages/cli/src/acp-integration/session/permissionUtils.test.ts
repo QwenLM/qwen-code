@@ -373,7 +373,36 @@ describe('permissionUtils', () => {
     });
   });
 
-  it('places classifier fallback guidance before other content', () => {
+  it('tags only the AUTO guidance and keeps plain text for older clients', () => {
+    const message =
+      'Auto mode reached its session denial limit (reason). Review it manually.';
+    const content = buildPermissionRequestContent({
+      type: 'exec',
+      title: 'Run',
+      command: 'test',
+      rootCommand: 'test',
+      warnings: [message],
+      autoModeFallback: { reason: 'total_denial', message, detail: 'reason' },
+      onConfirm: async () => undefined,
+    });
+    expect(content).toEqual([
+      {
+        type: 'content',
+        content: {
+          type: 'text',
+          text: message,
+          _meta: {
+            autoModeFallback: { reason: 'total_denial', detail: 'reason' },
+          },
+        },
+      },
+      { type: 'content', content: { type: 'text', text: message } },
+    ]);
+  });
+
+  it('keeps legacy classifier guidance untagged before other content', () => {
+    const message =
+      'Auto mode reached its session denial limit (timeout). Review it manually.';
     const content = buildPermissionRequestContent({
       type: 'edit',
       title: 'Confirm edit',
@@ -383,10 +412,7 @@ describe('permissionUtils', () => {
       originalContent: 'a',
       newContent: 'b',
       warnings: ['Existing warning'],
-      autoModeFallback: {
-        reason: 'classifier_unavailable',
-        message: 'Classifier unavailable. Default Mode is recommended.',
-      },
+      autoModeFallback: { reason: 'total_denial', message },
       onConfirm: async () => undefined,
     });
 
@@ -395,10 +421,9 @@ describe('permissionUtils', () => {
       'content',
       'diff',
     ]);
-    expect(content[0]).toMatchObject({
-      content: {
-        text: 'Classifier unavailable. Default Mode is recommended.',
-      },
+    expect(content[0]).toEqual({
+      type: 'content',
+      content: { type: 'text', text: message },
     });
   });
 

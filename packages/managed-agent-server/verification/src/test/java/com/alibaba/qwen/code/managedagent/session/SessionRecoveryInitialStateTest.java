@@ -136,6 +136,28 @@ class SessionRecoveryInitialStateTest {
         assertThat(recovery(journals).query(TENANT, "actor", sessionId).nextTurnAllowed()).isTrue();
     }
 
+    // #22639: the claim deadline can pass more than once before a Harness has capacity again.
+    @ParameterizedTest
+    @ValueSource(strings = {"missing-journal", "pristine-journal"})
+    void claimTimeoutsBeforeAnySubmissionStillAllowTheNextTurn(String nativeHistory) throws Exception {
+        if ("pristine-journal".equals(nativeHistory)) {
+            genesis();
+            rename();
+        }
+        for (String key : List.of("first", "second")) {
+            String turnId = sessions.submitTurn(TENANT, "actor", key, sessionId,
+                    List.of(new InputBlock("input_text", "Never claimed"))).turnId();
+            assertThat(store.claimTurn(TENANT, sessionId, turnId, "owner", Duration.ofMinutes(1))).isPresent();
+            store.failTurn(TENANT, sessionId, turnId, "owner", "hosted_harness_capacity_unavailable", "Unclaimed.");
+            assertThat(recovery(journals).query(TENANT, "actor", sessionId).nextTurnAllowed()).isTrue();
+            var failed = store.findTurn(TENANT, sessionId, turnId).orElseThrow();
+            assertThat(failed.status()).isEqualTo("FAILED");
+            assertThat(failed.errorCode()).isEqualTo("hosted_harness_capacity_unavailable");
+        }
+        assertThat(sessions.submitTurn(TENANT, "actor", "next", sessionId,
+                List.of(new InputBlock("input_text", "Next"))).turnId()).isNotNull();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"missing-journal", "pristine-journal"})
     void aLaterUnsubmittedCancellationCannotHideAnEarlierPossibleSubmission(String nativeHistory) throws Exception {
