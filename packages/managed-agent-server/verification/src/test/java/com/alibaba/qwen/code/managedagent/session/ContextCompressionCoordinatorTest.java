@@ -604,6 +604,73 @@ class ContextCompressionCoordinatorTest {
     }
 
     @Test
+    void reclaimDoesNotOverwriteAnotherAttemptsSubmittedRow() {
+        Clock clock = Clock.fixed(Instant.ofEpochMilli(100_000L), ZoneOffset.UTC);
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setClaimDeadline(Duration.ofSeconds(30));
+
+        // 1. Before deadline: Replica B claimed gen 2 and left HARNESS_SUBMITTED; Replica A reclaims gen 3.
+        var retryCase = new Fixture("JAVA_DURABLE", clock, properties, 95_000L);
+        var gen3 = new OperationRecord("tenant", "session", "operation", OperationKind.CONTEXT_COMPRESSION,
+                "digest", "RUNNING", "HARNESS_SUBMITTED", "LEASED", "ACTIVE", null, "owner", 3, 3,
+                null, null, null, "context_compression_acceptance_unknown", 0, 0, null, null, null, 95_000L);
+        when(retryCase.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(retryCase.store.claimContextCompression(anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(Optional.of(retryCase.operation), Optional.of(gen3));
+        when(retryCase.store.markContextCompressionSubmitted(eq(retryCase.operation), anyString())).thenReturn(true);
+        when(retryCase.submission.submit()).thenThrow(new HarnessAttachmentLostFailure(new RuntimeException("404")));
+        when(retryCase.store.retryContextCompressionPreparation(eq(retryCase.operation), anyString(), anyLong()))
+                .thenReturn(false);
+
+        retryCase.coordinator.dispatch("tenant", "session", "operation");
+
+        verify(retryCase.store, never()).retryContextCompressionPreparation(eq(gen3), anyString(), anyLong());
+        verify(retryCase.store, never()).settleContextCompression(eq(gen3), anyString(), anyString(), any(), any());
+        verify(retryCase.store).awaitContextCompression(eq(gen3), anyString(), eq(false), eq(null), eq(101_000L));
+
+        // 2. Past deadline: Replica A must not settle Replica B's HARNESS_SUBMITTED row as FAILED.
+        var settleCase = new Fixture("JAVA_DURABLE", clock, properties, 60_000L);
+        var pastGen3 = new OperationRecord("tenant", "session", "operation", OperationKind.CONTEXT_COMPRESSION,
+                "digest", "RUNNING", "HARNESS_SUBMITTED", "LEASED", "ACTIVE", null, "owner", 3, 3,
+                null, null, null, "context_compression_acceptance_unknown", 0, 0, null, null, null, 60_000L);
+        when(settleCase.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(settleCase.store.claimContextCompression(anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(Optional.of(settleCase.operation), Optional.of(pastGen3));
+        when(settleCase.store.markContextCompressionSubmitted(eq(settleCase.operation), anyString())).thenReturn(true);
+        when(settleCase.submission.submit()).thenThrow(new HarnessAttachmentLostFailure(new RuntimeException("404")));
+        when(settleCase.store.settleContextCompression(eq(settleCase.operation), anyString(), anyString(), any(), any()))
+                .thenReturn(false);
+
+        settleCase.coordinator.dispatch("tenant", "session", "operation");
+
+        verify(settleCase.store, never()).retryContextCompressionPreparation(eq(pastGen3), anyString(), anyLong());
+        verify(settleCase.store, never()).settleContextCompression(eq(pastGen3), anyString(), anyString(), any(), any());
+        verify(settleCase.store).awaitContextCompression(eq(pastGen3), anyString(), eq(false), eq(null), eq(101_000L));
+
+        // 3. Acceptance-unknown failureCode on HARNESS_SUBMITTED is excluded even at gen N + 1.
+        var unknownCase = new Fixture("JAVA_DURABLE", clock, properties, 95_000L);
+        var unknownGen2 = new OperationRecord("tenant", "session", "operation", OperationKind.CONTEXT_COMPRESSION,
+                "digest", "RUNNING", "HARNESS_SUBMITTED", "LEASED", "ACTIVE", null, "owner", 2, 2,
+                null, null, null, "context_compression_acceptance_unknown", 0, 0, null, null, null, 95_000L);
+        when(unknownCase.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(unknownCase.store.claimContextCompression(anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(Optional.of(unknownCase.operation), Optional.of(unknownGen2));
+        when(unknownCase.store.markContextCompressionSubmitted(eq(unknownCase.operation), anyString())).thenReturn(true);
+        when(unknownCase.submission.submit()).thenThrow(new HarnessAttachmentLostFailure(new RuntimeException("404")));
+        when(unknownCase.store.retryContextCompressionPreparation(eq(unknownCase.operation), anyString(), anyLong()))
+                .thenReturn(false);
+
+        unknownCase.coordinator.dispatch("tenant", "session", "operation");
+
+        verify(unknownCase.store, never()).retryContextCompressionPreparation(eq(unknownGen2), anyString(), anyLong());
+        verify(unknownCase.store, never()).settleContextCompression(eq(unknownGen2), anyString(), anyString(), any(), any());
+        verify(unknownCase.store).awaitContextCompression(eq(unknownGen2), anyString(), eq(false), eq(null), eq(101_000L));
+    }
+
+    @Test
     void recoveryDeclineBeforeSubmitFailsImmediately() {
         var fixture = new Fixture("JAVA_DURABLE");
         when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))

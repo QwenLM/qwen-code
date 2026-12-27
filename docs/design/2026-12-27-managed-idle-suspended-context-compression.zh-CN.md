@@ -163,8 +163,10 @@ Harness，因此在两种 `wake-dispatch` 模式下均严格要求 `is_wake_pend
   `managed_session_writer_boot_lapsed`），在 `claimWaitLeft > 0` 时以有界延迟
   重试，超过截止时间后以 `FAILED` 终态失败（错误码
   `hosted_harness_capacity_unavailable`）。若慢速被动加载或提交期间派发租约过期，
-  协调器会在重置或失败结算返回未命中时重新认领一次（要求 `claim_generation` 递增
-  且复查 `evidence == null`），避免明确的执行前失败卡死在 `RECOVERY_BLOCKED`。
+  协调器会在重置或失败结算返回未命中时重新认领一次，仅当
+  `claim_generation == 原代次 + 1`（证明期间没有其他副本认领）、未标记
+  `context_compression_acceptance_unknown` 且 `evidence == null` 时才应用本次更新，
+  既避免慢速被动加载卡死在 `RECOVERY_BLOCKED`，又防止过期尝试覆盖其他副本已提交的行。
 - 提交前有明确错误码的本地拒绝（如 `harness_pool_unavailable`、`unsupported_feature`
   等 `ManagedAgentException`，以及 `HostedHarnessRecoveryDeclinedException`，含
   附着丢失后重新选择/准备阶段经 `HarnessSdkValues.runtime` 归一化并由

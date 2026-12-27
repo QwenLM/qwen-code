@@ -197,11 +197,18 @@ public class ContextCompressionCoordinator {
         if (evidence(current) != null) {
             return current;
         }
-        if ("JAVA_DURABLE".equals(current.admissionStage())
-                || "HARNESS_SUBMITTED".equals(current.admissionStage())) {
+        if (current.claimGeneration() == operation.claimGeneration() + 1
+                && !"context_compression_acceptance_unknown".equals(current.failureCode())
+                && ("JAVA_DURABLE".equals(current.admissionStage())
+                        || "HARNESS_SUBMITTED".equals(current.admissionStage()))) {
             action.test(current);
+            return null;
         }
-        return null;
+        if ("JAVA_DURABLE".equals(current.admissionStage())) {
+            store.retryContextCompressionPreparation(current, owner, clock.millis() + RETRY_DELAY_MILLIS);
+            return null;
+        }
+        return current;
     }
 
     private static boolean isPreExecutionWait(RuntimeException error) {

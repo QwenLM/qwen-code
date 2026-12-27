@@ -197,9 +197,11 @@ and wakes the Session. Therefore compression strictly requires
   with bounded delay while `claimWaitLeft > 0` and settle terminally as `FAILED`
   with `hosted_harness_capacity_unavailable` once the deadline elapses. If a
   dispatch lease expires before resetting or settling a proven pre-execution
-  failure, the coordinator re-claims once under a higher `claim_generation` and
-  re-verifies `evidence == null` before applying the update so slow passive
-  loads never strand in `RECOVERY_BLOCKED`.
+  failure, the coordinator re-claims once and applies the update only when
+  `claim_generation == previous + 1` (proving no intervening attempt claimed the
+  row), `failureCode != context_compression_acceptance_unknown`, and
+  `evidence == null`, so slow passive loads never strand in `RECOVERY_BLOCKED`
+  and a stale attempt can never overwrite another replica's submitted row.
 - Coded local refusals before submission (`ManagedAgentException` such as
   `harness_pool_unavailable` or `unsupported_feature`, and
   `HostedHarnessRecoveryDeclinedException`) — including failures during
