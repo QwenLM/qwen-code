@@ -9,7 +9,7 @@ import { constants } from 'node:fs';
 import fsPromises, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { globStream } from 'glob';
+import { Glob, Ignore, globStream } from 'glob';
 import { minimatch } from 'minimatch';
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
@@ -1107,14 +1107,19 @@ class GrepToolInvocation extends BaseToolInvocation<
         }
       }
 
-      const filesIterator = globStream(globPattern, {
+      const globOptions = {
         cwd: absolutePath,
         dot: true,
         ignore: ignorePatterns,
         absolute: true,
         nodir: true,
         signal: options.signal,
-      });
+      };
+      const rawGlob = rawFiles.length
+        ? new Glob(globPattern, globOptions)
+        : null;
+      const filesIterator =
+        rawGlob?.stream() ?? globStream(globPattern, globOptions);
 
       const regex = new RegExp(pattern, 'i');
       const allMatches: GrepMatch[] = [];
@@ -1178,26 +1183,41 @@ class GrepToolInvocation extends BaseToolInvocation<
         seenPaths?.add(filePath);
         await searchFile(filePath);
       }
-      for (const file of rawFiles) {
-        const name = decodeAnsiCBytes(Array.from(file));
-        if (
-          glob &&
-          !minimatch(name, glob.replace(/^\.\//, ''), {
-            dot: true,
-            nonegate: true,
-            nocomment: true,
-          })
-        ) {
-          continue;
+      if (rawGlob) {
+        const cwd = rawGlob.scurry.cwd;
+        const filePatterns = rawGlob.patterns
+          .map((pattern) => pattern.globString())
+          .filter((pattern) => !pattern.endsWith('/'));
+        // The walk can step through parents for patterns that still contain
+        // ".." after normalization. A matcher on one file cannot certify them.
+        const directPatterns = filePatterns.filter(
+          (pattern) => !pattern.split('/').includes('..'),
+        );
+        // Glob has already expanded braces. A remaining brace can be literal.
+        const include = new Ignore(
+          directPatterns,
+          { ...rawGlob, nobrace: true },
+          cwd,
+        );
+        const exclude = new Ignore(ignorePatterns, rawGlob, cwd);
+        const hasParentTraversal =
+          directPatterns.length !== filePatterns.length;
+        for (const file of rawFiles) {
+          const entry = cwd.resolve(decodeAnsiCBytes(Array.from(file)));
+          if (exclude.ignored(entry)) continue;
+          // Ignore also tests with a trailing slash. That match by itself
+          // cannot tell whether the walk would reach this regular file.
+          const matchesFile =
+            include.relative.some((pattern) =>
+              pattern.match(entry.relative()),
+            ) ||
+            include.absolute.some((pattern) => pattern.match(entry.fullpath()));
+          if (!matchesFile) {
+            incomplete ||= hasParentTraversal || include.ignored(entry);
+            continue;
+          }
+          await searchFile(file);
         }
-        if (
-          ignorePatterns.some((pattern) =>
-            minimatch(name, pattern, { dot: true }),
-          )
-        ) {
-          continue;
-        }
-        await searchFile(file);
       }
 
       return { matches: allMatches, incomplete };

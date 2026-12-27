@@ -20,7 +20,10 @@ import type { ToolResult } from './tools.js';
 import * as glob from 'glob';
 import { FileReadCache } from '../services/fileReadCache.js';
 
-vi.mock('glob', { spy: true });
+vi.mock('glob', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('glob')>();
+  return { ...actual, globStream: vi.fn(actual.globStream) };
+});
 
 // Mock the child_process module to control grep/git grep behavior
 vi.mock('child_process', async (importOriginal) => {
@@ -1219,6 +1222,41 @@ describe('GrepTool', () => {
           }
         },
       );
+
+      it('uses normalized JavaScript globs for raw and ordinary paths', async () => {
+        const dir = 'src/deep/{literal,braces}';
+        const nested = Buffer.concat([Buffer.from(dir + '/'), raw]);
+        const plain = dir + '/plain.txt';
+        await fs.mkdir(path.join(tempRootDir, dir), { recursive: true });
+        await fs.writeFile(absolute(nested), 'needle raw');
+        await fs.writeFile(path.join(tempRootDir, plain), 'needle plain');
+        stubGit([nested, plain], { grep: 'fail' });
+
+        for (const glob of [
+          'src/./**',
+          path.join(tempRootDir, 'src', '**'),
+          'src/**/../src/**',
+          'src/deep/\\{literal,braces\\}/**',
+        ]) {
+          const result = await run({ pattern: 'needle', glob });
+          expect(result.returnDisplay).toBe('Found 2 matches');
+          expectContent(result, 'L1: needle raw', 'L1: needle plain');
+        }
+
+        const uncertain = await run({
+          pattern: 'needle',
+          glob: 'src/**/../**',
+        });
+        expect(uncertain.returnDisplay).toBe('Found 1 match (incomplete)');
+        expectContent(uncertain, 'L1: needle plain');
+        const directories = await run({ pattern: 'needle', glob: 'src/**/' });
+        expect(directories.returnDisplay).toBe('No matches found');
+        const slashOnly = await run({
+          pattern: 'needle',
+          glob: 'src/**/*.txt/**',
+        });
+        expect(slashOnly.returnDisplay).toBe('Search incomplete');
+      });
 
       it('matches GNU grep suffix globs at every depth for raw paths', async () => {
         const entries = [
