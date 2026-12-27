@@ -1017,7 +1017,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // slice measures 2,162,284 injected JS bytes on Node 26.12.1 (component CSS
 // 2,062,472), +460 vs the 2,161,824 row above. Re-track with the same 713 /
 // 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_162_284;
+// Merging main c63d23454a01 with the model-scope slice measures 2,163,339
+// injected JS bytes on Node 26.12.1 (component CSS 2,064,847), +1,055 vs the
+// 2,162,284 row above. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_163_339;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
