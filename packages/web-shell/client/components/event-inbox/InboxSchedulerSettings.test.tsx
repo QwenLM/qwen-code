@@ -343,6 +343,51 @@ describe('InboxSchedulerSettings', () => {
     ).toStrictEqual(['medium', 'high', 'low']);
   });
 
+  it('moves keyboard focus to Move down when a member reaches the first position', () => {
+    const pool = {
+      id: 'p',
+      name: 'Pool',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'low' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'medium' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'high' as const,
+          enabled: true,
+        },
+      ],
+    };
+    const { onSave } = setup({
+      view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
+    });
+    fireEvent.click(screen.getByText(/Model pools/));
+    const second = within(screen.getByRole('group', { name: 'Member 2' }));
+    const moveUp = second.getByRole('button', { name: 'Move up' });
+    moveUp.focus();
+    fireEvent.click(moveUp);
+    const boundaryRow = within(screen.getByRole('group', { name: 'Member 1' }));
+    expect((moveUp as HTMLButtonElement).disabled).toBe(true);
+    expect(document.activeElement).toBe(
+      boundaryRow.getByRole('button', { name: 'Move down' }),
+    );
+    click('Save settings');
+    expect(
+      onSave.mock.calls[0][0].modelPools[0].members.map(
+        (member: { reasoningEffort?: string }) => member.reasoningEffort,
+      ),
+    ).toStrictEqual(['medium', 'low', 'high']);
+  });
+
   it('preserves custom purposes and blocks duplicate IDs and stale models even when disabled', () => {
     const pool = {
       id: 'one',

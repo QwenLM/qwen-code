@@ -117,6 +117,7 @@ function makeRuntime(workspaceId = 'ws-a', sshWorkspace = false) {
 function makeLearning(
   settings: InboxAgentSettings,
   caseStore?: DaemonInboxLearningDeps['caseStore'],
+  readEffectiveSettings?: () => InboxAgentSettings,
 ) {
   const feedback: Array<{ decisionId: string; feedback: string }> = [];
   replaceUserInboxAgentSettings(settings, () => {});
@@ -153,6 +154,7 @@ function makeLearning(
     inbox: { current: () => [] },
     gate: (_req, _res, next) => next(),
     models: () => [],
+    ...(readEffectiveSettings ? { readEffectiveSettings } : {}),
     resolveDefaultModelId: () => undefined,
     now: () => NOW,
   });
@@ -842,5 +844,24 @@ describe('daemon inbox learning regressions', () => {
       .expect(200);
     expect(mined.body.created).toHaveLength(1);
     expect(reads.mock.calls.length).toBeLessThan(20);
+  });
+
+  it('captures the normalized effective off mode when the configured route is revoked', () => {
+    const settings = makeSettings({ mode: 'assist' });
+    const feedback: Array<{ decisionId: string; feedback: string }> = [];
+    const h = makeLearning(
+      settings,
+      {
+        list: () => ({ items: [] }),
+        journal: () => ({ intents: [], feedback }),
+      } as unknown as DaemonInboxLearningDeps['caseStore'],
+      () => ({ ...settings, mode: 'off' }),
+    );
+    h.handle.recordDecision(
+      makeCase(),
+      { revision: 3, decisionId: 'dec-1', choice: 'accept' },
+      makeCase(),
+    );
+    expect(readEpisodes()[0]).toMatchObject({ proposedMode: 'off' });
   });
 });

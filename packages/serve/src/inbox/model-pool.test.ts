@@ -328,6 +328,30 @@ describe('resolveInboxModelPoolCandidate', () => {
     }
   });
 
+  it('selects a default-effort member without adding a reasoningEffort key', () => {
+    const pool: InboxAgentModelPool = {
+      ...flashPool,
+      members: [
+        { modelServiceId: 'm1', enabled: true },
+        { modelServiceId: 'm2', reasoningEffort: 'high', enabled: true },
+      ],
+    };
+    const result = resolveInboxModelPoolCandidate([pool], {
+      taskCategory: 'pr-review',
+      authorizedPoolId: 'flash',
+      authorizedModelServiceIds: ['m1', 'm2'],
+      allowFallback: true,
+    });
+    expect(result).toMatchObject({
+      outcome: 'selected',
+      modelServiceId: 'm1',
+      candidateIndex: 0,
+    });
+    if (result.outcome === 'selected') {
+      expect(result).not.toHaveProperty('reasoningEffort');
+    }
+  });
+
   it('selects the pool named by authorizedPoolId rather than the first pool', () => {
     const highPool: InboxAgentModelPool = {
       id: 'high',
