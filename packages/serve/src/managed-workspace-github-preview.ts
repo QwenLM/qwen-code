@@ -13,7 +13,14 @@ import {
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 
 const exec = promisify(execFile);
+export const previewScopeChanged = {
+  protocolVersion: 1,
+  kind: 'previewScopeChanged',
+} as const;
+
 const text = z.string().regex(/\S/);
+const repoId = z.string().regex(/^\S{1,256}$/);
+const repoName = z.string().regex(/^[\w-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/);
 const number = z.int().positive().max(999_999_999);
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const timestamp = z.iso.datetime({ offset: true });
@@ -32,8 +39,8 @@ const requestSchema = z.discriminatedUnion('operation', [
     operation: z.literal('previewChecks'),
     number,
     headSha: sha,
-    repositoryId: text,
-    repositoryName: text,
+    repositoryId: repoId,
+    repositoryName: repoName,
   }),
 ]);
 const statusState = z.enum([
@@ -143,9 +150,9 @@ const envelope = z.object({
   errors: z.array(z.never()).optional(),
   data: z.object({
     repository: z.object({
-      id: text,
-      nameWithOwner: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
-      visibility: z.literal('PUBLIC'),
+      id: repoId,
+      nameWithOwner: repoName,
+      visibility: z.enum(['PUBLIC', 'PRIVATE', 'INTERNAL']),
       pullRequests: z.unknown().optional(),
       pullRequest: z.unknown().optional(),
     }),
@@ -240,8 +247,8 @@ export async function fetchManagedGitHubPreview(
   const [, owner, name] = repo.split('/');
   const slug = `${owner}/${name}`;
   const detail = request.operation === 'previewChecks';
-  if (detail)
-    requireValid(request.repositoryName.toLowerCase() === slug.toLowerCase());
+  if (detail && request.repositoryName.toLowerCase() !== slug.toLowerCase())
+    return previewScopeChanged;
   const incomplete = { protocolVersion: 1, kind: 'previewIncomplete' };
   const deadline = performance.now() + 10_000;
   const entries: GitHubCheckRollupEntry[] = [];
@@ -294,7 +301,15 @@ export async function fetchManagedGitHubPreview(
       pullRequests,
       pullRequest,
     } = envelope.parse(JSON.parse(stdout)).data.repository;
-    requireValid(repositoryName.toLowerCase() === slug.toLowerCase());
+    if (
+      visibility !== 'PUBLIC' ||
+      repositoryName.toLowerCase() !== slug.toLowerCase() ||
+      (detail &&
+        (repositoryId !== request.repositoryId ||
+          repositoryName !== request.repositoryName))
+    ) {
+      return previewScopeChanged;
+    }
     const proof = {
       protocolVersion: 1,
       repositoryId,
@@ -306,10 +321,6 @@ export async function fetchManagedGitHubPreview(
       requireValid(performance.now() < deadline);
       return { ...proof, kind: 'preview', ...result };
     }
-    requireValid(
-      repositoryId === request.repositoryId &&
-        repositoryName === request.repositoryName,
-    );
     const row = pr.parse(pullRequest);
     requireValid(
       row.number === request.number && row.headRefOid === request.headSha,

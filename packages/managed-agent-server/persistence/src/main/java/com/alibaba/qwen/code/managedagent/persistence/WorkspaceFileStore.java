@@ -399,8 +399,15 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             githubReads.release();
         }
         if ((result.size() != 1 && !(result.size() == 2 && result.get("qwenVersion") instanceof String))
-                || !(result.get("github") instanceof Map<?, ?> contents)
-                || !(contents.get("gitIdentity") instanceof String observed) || !observed.matches("[0-9a-f]{64}")) {
+                || !(result.get("github") instanceof Map<?, ?> contents)) {
+            throw unavailable();
+        }
+        // A confirmed change has no stable identity to return. Only the exact signal revokes other tabs.
+        if ("previewScopeChanged".equals(contents.get("kind"))) {
+            throw contents.size() == 2 && Integer.valueOf(1).equals(contents.get("protocolVersion"))
+                    ? changed() : unavailable();
+        }
+        if (!(contents.get("gitIdentity") instanceof String observed) || !observed.matches("[0-9a-f]{64}")) {
             throw unavailable();
         }
         if (!key.equals(observed) || !key.equals(previewIdentity(root, before))

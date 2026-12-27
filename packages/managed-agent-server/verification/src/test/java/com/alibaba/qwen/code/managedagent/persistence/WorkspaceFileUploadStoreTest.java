@@ -855,8 +855,8 @@ class WorkspaceFileUploadStoreTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void previewIdentityChangeRevokesBothTabsEvenIfTheOriginalRepoReturns(boolean unstable) {
+    @ValueSource(strings = {"before", "unstable", "worker"})
+    void previewIdentityChangeRevokesBothTabsEvenIfTheOriginalRepoReturns(String change) {
         var local = mock(LocalWorkspaceFiles.class);
         files.configureLocalFiles(local);
         when(local.supportsGitHubPreview(anyString(), anyString())).thenReturn(true);
@@ -872,7 +872,10 @@ class WorkspaceFileUploadStoreTest {
             calls.incrementAndGet();
             Map<String, Object> envelope = call.getArgument(2);
             var op = ((Map<?, ?>) envelope.get("github")).get("operation");
-            if (unstable && "listIdentity".equals(op) && key.get().startsWith("b")) {
+            if ("worker".equals(change) && "previewChecks".equals(op)) {
+                return Map.of("qwenVersion", "test", "github", Map.of("protocolVersion", 1, "kind", "previewScopeChanged"));
+            }
+            if ("unstable".equals(change) && "listIdentity".equals(op) && key.get().startsWith("b")) {
                 throw new RuntimeBrokerException(503, "workspace_github_unavailable", "Unstable identity", true);
             }
             return Map.of("github", "listIdentity".equals(op) ? Map.of("kind", "ok", "key", key.get())
@@ -884,14 +887,18 @@ class WorkspaceFileUploadStoreTest {
         var a = preview.read("tenant", "actor", request, false);
         var b = preview.read("tenant", "actor", request, false);
         request.putAll(Map.of("previewId", a.get("previewId"), "number", 3, "headSha", sha));
-        key.set("b".repeat(64));
+        boolean duringQuery = "worker".equals(change);
+        if (!duringQuery) {
+            key.set("b".repeat(64));
+        }
         assertThatThrownBy(() -> preview.read("tenant", "actor", request, true))
                 .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(409));
-        assertThat(calls).hasValue(7);
+        int afterFailure = duringQuery ? 8 : 7;
+        assertThat(calls).hasValue(afterFailure);
         key.set("a".repeat(64));
         request.put("previewId", b.get("previewId"));
         assertThatThrownBy(() -> preview.read("tenant", "actor", request, true)).isInstanceOf(ManagedAgentException.class);
-        assertThat(calls).hasValue(7);
+        assertThat(calls).hasValue(afterFailure);
     }
 
     @Test
@@ -963,6 +970,17 @@ class WorkspaceFileUploadStoreTest {
             var result = files.preview("tenant", "reader", selection, null, request, () -> token);
             assertThat(result.github()).isEqualTo(expected);
             assertThat(result.scope().gitIdentity()).isEqualTo(key);
+        }
+        var request = Map.<String, Object>of("protocolVersion", 1, "operation", "preview");
+        for (var malformed : List.of(
+                Map.of("protocolVersion", 1, "kind", "previewUnavailable"),
+                Map.of("protocolVersion", 2, "kind", "previewScopeChanged"),
+                Map.of("protocolVersion", 1, "kind", "previewScopeChanged", "gitIdentity", "b".repeat(64)))) {
+            reply.clear();
+            reply.putAll(malformed);
+            assertThatThrownBy(() -> files.preview("tenant", "reader", selection, null, request, () -> token))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_file_unavailable"));
         }
     }
 

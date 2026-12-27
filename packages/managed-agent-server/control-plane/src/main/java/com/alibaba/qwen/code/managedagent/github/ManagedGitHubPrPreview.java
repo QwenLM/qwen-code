@@ -135,10 +135,14 @@ public final class ManagedGitHubPrPreview {
             if (scopeChanged) {
                 // Fence older summaries without invalidating a refresh started after this read.
                 handles.values().removeIf(h -> h.sequence() < generation && h.owner().equals(owner));
-                pending.entrySet().removeIf(e -> e.getKey() < generation && e.getValue().equals(owner));
+                discardEarlierSummaries(owner, generation);
             }
         }
         throw unavailable();
+    }
+
+    private void discardEarlierSummaries(Owner owner, long generation) {
+        pending.entrySet().removeIf(e -> e.getKey() < generation && e.getValue().equals(owner));
     }
 
     private Map<String, Object> summary(Owner owner, String id, PreviewResult result,
@@ -194,7 +198,10 @@ public final class ManagedGitHubPrPreview {
             if (handles.values().stream().anyMatch(h -> h.sequence() > generation && changed.test(h))) {
                 throw unavailable();
             }
-            handles.values().removeIf(changed);
+            if (handles.values().removeIf(changed)) {
+                // The replacement handle can itself fail before an old summary returns.
+                discardEarlierSummaries(owner, generation);
+            }
             if (handles.size() >= 128 || handles.putIfAbsent(id, handle) != null) {
                 throw unavailable();
             }

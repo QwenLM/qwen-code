@@ -232,6 +232,17 @@ class ManagedGitHubPrPreviewTest {
     }
 
     @Test
+    void successfulRepositoryChangeFencesAnEarlierSummaryEvenAfterTheNewHandleFails() {
+        read(false);
+        assertThatThrownBy(() -> overlap(false, false, () -> {
+            reply.put("repositoryId", "replacement");
+            open();
+            atCapacity = true;
+            assertThatThrownBy(() -> read(true)).isInstanceOf(ManagedAgentException.class);
+        })).hasCauseInstanceOf(ManagedAgentException.class);
+    }
+
+    @Test
     void revocationFencesInFlightSummaryButAllowsNewReads() {
         assertThatThrownBy(() -> overlap(false, false, () -> service.revoke("tenant", "actor", "ws")))
                 .hasCauseInstanceOf(ManagedAgentException.class);

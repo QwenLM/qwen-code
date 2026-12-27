@@ -56,6 +56,7 @@ const checks = {
   repositoryId: proof.repositoryId,
 };
 const unavailable = { protocolVersion: 1, kind: 'previewUnavailable' };
+const scopeChanged = { protocolVersion: 1, kind: 'previewScopeChanged' };
 const incomplete = {
   protocolVersion: 1,
   kind: 'previewIncomplete',
@@ -284,12 +285,34 @@ describe('managed GitHub preview v1', () => {
     { ...preview, protocolVersion: 2 },
     { ...checks, number: '7' },
     { ...checks, headSha: 'abc' },
-    { ...checks, repositoryName: 'other/repo' },
+    { ...checks, repositoryName: 'bad name' },
     { ...checks, cursor: 'next' },
   ])('rejects unsupported input before gh %#', async (input) => {
     expect(await run(input)).toEqual(unavailable);
     expect(gh).not.toHaveBeenCalled();
   });
+  it('reports a different repository already selected before dispatch', async () => {
+    expect(await run({ ...checks, repositoryName: 'other/repo' })).toEqual(
+      scopeChanged,
+    );
+    expect(gh).not.toHaveBeenCalled();
+  });
+  it.each(['PRIVATE', 'INTERNAL'])(
+    'reports a confirmed %s repository without returning its data',
+    async (visibility) => {
+      gh.mockResolvedValueOnce(
+        response({
+          visibility,
+          pullRequests: {
+            totalCount: 0,
+            nodes: [],
+            pageInfo: { hasNextPage: false },
+          },
+        }),
+      );
+      expect(await run()).toEqual(scopeChanged);
+    },
+  );
   it.each([
     list([row(null)], 2),
     list([row(null), row(null)]),
@@ -298,6 +321,9 @@ describe('managed GitHub preview v1', () => {
     list([row({ ...empty, totalCount: 1 })]),
     list([null]),
     response({}),
+    response({ visibility: 'UNKNOWN' }),
+    response({ visibility: 'PRIVATE' }, { errors: [{ message: 'partial' }] }),
+    response({ id: '', visibility: 'PRIVATE' }),
     response(
       {
         pullRequests: {
@@ -392,9 +418,6 @@ describe('managed GitHub preview v1', () => {
     'short-and-drifted',
     'extra',
     'cursor',
-    'identity',
-    'visibility',
-    'name',
     'head',
     'closed',
     'oid',
@@ -423,19 +446,20 @@ describe('managed GitHub preview v1', () => {
     if (change === 'number') pr.number++;
     gh.mockResolvedValueOnce(
       response({ pullRequest: row(first) }),
-    ).mockResolvedValueOnce(
-      response({
-        pullRequest: pr,
-        ...(change === 'identity'
-          ? { id: 'other' }
-          : change === 'visibility'
-            ? { visibility: 'PRIVATE' }
-            : change === 'name'
-              ? { nameWithOwner: 'Org/Other' }
-              : {}),
-      }),
-    );
+    ).mockResolvedValueOnce(response({ pullRequest: pr }));
     expect(await run(checks)).toEqual(unavailable);
+    expect(gh).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    { id: 'other' },
+    { visibility: 'PRIVATE' },
+    { nameWithOwner: 'Org/Other' },
+  ])('reports a scope change even on the final page %#', async (change) => {
+    const { first, last } = pages();
+    gh.mockResolvedValueOnce(
+      response({ pullRequest: row(first) }),
+    ).mockResolvedValueOnce(response({ pullRequest: row(last), ...change }));
+    expect(await run(checks)).toEqual(scopeChanged);
     expect(gh).toHaveBeenCalledTimes(2);
   });
   it.each(['preview', 'previewChecks'])(
@@ -483,17 +507,21 @@ describe('managed GitHub preview v1', () => {
       clock.mockRestore();
     }
   });
-  it('rechecks the remote before permitting incomplete detail', async () => {
-    gh.mockImplementationOnce(() => {
-      git('remote', 'set-url', 'origin', 'https://github.com/org/else.git');
-      return response({ pullRequest: row(null) });
-    });
-    try {
-      expect(await run(checks)).toEqual(unavailable);
-    } finally {
-      git('remote', 'set-url', 'origin', 'https://github.com/org/repo.git');
-    }
-  });
+  it.each(['incomplete', 'failed'])(
+    'reports a changed remote even on %s detail',
+    async (outcome) => {
+      gh.mockImplementationOnce(() => {
+        git('remote', 'set-url', 'origin', 'https://github.com/org/else.git');
+        if (outcome === 'failed') throw new Error('gh failed');
+        return response({ pullRequest: row(null) });
+      });
+      try {
+        expect(await run(checks)).toEqual(scopeChanged);
+      } finally {
+        git('remote', 'set-url', 'origin', 'https://github.com/org/repo.git');
+      }
+    },
+  );
   it('rechecks the remote before permitting a confirmed detail verdict', async () => {
     const { first, last } = pages();
     gh.mockImplementationOnce(() => {
@@ -501,7 +529,7 @@ describe('managed GitHub preview v1', () => {
       return response({ pullRequest: row(first) });
     }).mockResolvedValueOnce(response({ pullRequest: row(last) }));
     try {
-      expect(await run(checks)).toEqual(unavailable);
+      expect(await run(checks)).toEqual(scopeChanged);
       expect(gh).toHaveBeenCalledTimes(2);
     } finally {
       git('remote', 'set-url', 'origin', 'https://github.com/org/repo.git');
