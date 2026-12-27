@@ -394,7 +394,7 @@ function Editor({
         <p className="mt-1 text-muted-foreground">{label('modelTransport')}</p>
       </details>
       <details open={!!view.settings.modelPools}>
-        <summary className="cursor-pointer">
+        <summary className="cursor-pointer" ref={registerFocus('poolsSummary')}>
           {label('pools')} ({pools.length})
         </summary>
         <div className="mt-2 grid min-w-0 gap-2">
@@ -596,7 +596,7 @@ function Editor({
                             }`,
                             'addPool',
                           ]
-                        : ['addPool'];
+                        : ['addPool', 'poolsSummary'];
                       edit({ modelPools: nextPools });
                     }}
                   >

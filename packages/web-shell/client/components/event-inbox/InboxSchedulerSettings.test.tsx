@@ -473,6 +473,32 @@ describe('InboxSchedulerSettings', () => {
     );
   });
 
+  it('falls back to the pools summary when the last pool is removed without session models', () => {
+    const pool = {
+      id: 'one',
+      name: 'One',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [{ modelServiceId: 'model1', enabled: true }],
+    };
+    setup({
+      view: {
+        ...view,
+        modelServiceIds: [],
+        settings: { ...view.settings, modelPools: [pool] },
+      },
+    });
+    const summary = screen.getByText(/Model pools/);
+    fireEvent.click(summary);
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Pool 1' })).getByRole(
+        'button',
+        { name: 'Remove pool' },
+      ),
+    );
+    expect(document.activeElement).toBe(summary);
+  });
+
   it('preserves custom purposes and blocks duplicate IDs and stale models even when disabled', () => {
     const pool = {
       id: 'one',

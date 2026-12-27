@@ -134,7 +134,7 @@ function createHarness() {
         state.revision++;
         return structuredClone({
           revision: state.revision,
-          settings: state.settings,
+          ...resolveInboxAgentSettings(state.settings, state.modelServiceIds),
           workspaceIds: [...state.visible],
           modelServiceIds: [...state.modelServiceIds],
         });

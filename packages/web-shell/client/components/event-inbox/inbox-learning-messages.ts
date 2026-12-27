@@ -484,6 +484,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       '編集済みポリシーを承認',
     ],
     cancelEdit: ['Cancel', '取消', '取消', 'Отмена', 'إلغاء', 'キャンセル'],
+    repairPoolMembers: [
+      'Repair unavailable pool members in Settings before changing policies.',
+      '请先在设置中修复不可用的模型池成员，再修改策略。',
+      '請先在設定中修復不可用的模型池成員，再修改原則。',
+      'Исправьте недоступные участники пула в настройках, прежде чем изменять правила.',
+      'أصلح أعضاء المجموعة غير المتاحين في الإعدادات قبل تغيير السياسات.',
+      'ポリシーを変更する前に設定で利用できないプールメンバーを修復してください。',
+    ],
     dismiss: ['Dismiss', '忽略', '忽略', 'Отклонить', 'تجاهل', '却下'],
     snooze: ['Snooze', '延后', '延後', 'Отложить', 'تأجيل', '一時保留'],
     snoozeDays: [

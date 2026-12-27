@@ -1702,6 +1702,9 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       </I18nProvider>,
     );
     fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    expect(
+      (await screen.findByTestId('inbox-learning-pool-blocked')).textContent,
+    ).toContain('Repair unavailable pool members in Settings');
     const card = await screen.findByTestId('inbox-proposal-card-prop-1');
     expect(
       (
@@ -1726,6 +1729,10 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
   });
   it('allows paused policy confirmation and replays the saved execution model', async () => {
     const { client, inboxLearning } = createMockClient();
+    vi.mocked(inboxLearning.replayInboxPolicy).mockResolvedValue({
+      ...sampleReplay,
+      falsePositiveCount: 0,
+    });
     vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
       ...baseView,
       revision: 4,
@@ -1772,6 +1779,18 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
             executionModelServiceId: 'removed',
           }),
           workspaceIds: ['alpha'],
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+    await waitFor(() => {
+      expect(inboxLearning.decideInboxProposal).toHaveBeenCalledWith(
+        'prop-1',
+        expect.objectContaining({
+          settingsRevision: 4,
+          choice: 'accept',
+          expectedReplayId: sampleReplay.id,
+          editedPolicy: expect.objectContaining({ id: 'p1' }),
         }),
         expect.any(AbortSignal),
       );

@@ -221,14 +221,16 @@ export function InboxLearningPanel({
     : view.settings;
   const savedMode = view.unavailableModels?.mode ?? view.settings.mode;
   const availableModels = new Set(view.modelServiceIds);
-  const policyWriteBlocked =
+  const poolMemberWriteBlocked =
     savedMode !== 'off' &&
-    (Boolean(view.unavailableModels) ||
-      (view.settings.modelPools ?? []).some((pool) =>
-        pool.members.some(
-          (member) => !availableModels.has(member.modelServiceId),
-        ),
-      ));
+    (view.settings.modelPools ?? []).some((pool) =>
+      pool.members.some(
+        (member) => !availableModels.has(member.modelServiceId),
+      ),
+    );
+  const policyWriteBlocked =
+    (savedMode !== 'off' && Boolean(view.unavailableModels)) ||
+    poolMemberWriteBlocked;
 
   const [workspaceFilter, setWorkspaceFilter] = useState('');
   const [proposalStatus, setProposalStatus] = useState<
@@ -639,6 +641,15 @@ export function InboxLearningPanel({
 
       {/* Proposals section */}
       <section className="min-w-0 space-y-2">
+        {poolMemberWriteBlocked && (
+          <p
+            role="status"
+            className="rounded-md bg-muted p-2"
+            data-testid="inbox-learning-pool-blocked"
+          >
+            {label('repairPoolMembers')}
+          </p>
+        )}
         <div className={row}>
           <h3 className="font-semibold">{label('proposalsTitle')}</h3>
           <select
