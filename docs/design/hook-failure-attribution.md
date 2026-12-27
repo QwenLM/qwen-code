@@ -15,8 +15,8 @@ Command hooks keep their existing payload, including `success` and `exit_code` w
 
 | Value                   | Cause                                                     |
 | ----------------------- | --------------------------------------------------------- |
-| `url_validation`        | URL format or allowlist check failed                      |
-| `resolved_host_blocked` | Host or resolved address rejected by network policy       |
+| `url_validation`        | URL format, allowlist or URL-level SSRF check failed      |
+| `resolved_host_blocked` | Network policy blocked a DNS-resolved address             |
 | `http_status`           | HTTP response outside the 2xx range                       |
 | `invalid_response`      | Malformed HTTP JSON, or empty or truncated model response |
 | `transport_error`       | HTTP request or response body read failed                 |
@@ -26,6 +26,8 @@ Command hooks keep their existing payload, including `success` and `exit_code` w
 | `callback_error`        | Function hook callback failed                             |
 | `execution_error`       | Setup, serialization or other execution failure           |
 | `unknown`               | Invalid type or failure without a more specific cause     |
+
+The first check examines the URL itself. A blocklisted hostname, a cloud metadata endpoint or a prohibited private or link-local IP literal produces `url_validation`. If the URL passes but DNS returns a prohibited address, the hook reports `resolved_host_blocked`.
 
 Prompt hooks still allow the operation when model text fails JSON parsing or schema validation. That path reports success without an error type.
 

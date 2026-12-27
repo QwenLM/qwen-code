@@ -1758,7 +1758,6 @@ export class HookEventHandler {
       const hookName = this.getHookNameFromResult(result);
       const hookType = this.getHookTypeFromResult(result);
 
-      const isNonCommand = hookType !== 'command';
       const hookCallEvent = new HookCallEvent(
         eventName,
         hookType,
@@ -1771,8 +1770,8 @@ export class HookEventHandler {
         result.stdout,
         result.stderr,
         result.error?.message,
-        isNonCommand ? toProgressOutcome(eventName, result).outcome : undefined,
-        isNonCommand ? result.errorType : undefined,
+        toProgressOutcome(eventName, result).outcome,
+        result.errorType,
       );
 
       logHookCall(this.config, hookCallEvent);

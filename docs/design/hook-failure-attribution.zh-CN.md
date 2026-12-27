@@ -15,8 +15,8 @@ Command Hook 保留原有上报格式，包括 `success` 和可用时的 `exit_c
 
 | 取值                    | 原因                                              |
 | ----------------------- | ------------------------------------------------- |
-| `url_validation`        | URL 格式或白名单校验失败                          |
-| `resolved_host_blocked` | 网络策略禁止访问主机或解析出的地址                |
+| `url_validation`        | URL 格式、白名单或 URL 层的 SSRF 校验失败         |
+| `resolved_host_blocked` | 网络策略拦截了 DNS 解析出的地址                   |
 | `http_status`           | HTTP 响应状态码不在 2xx 范围内                    |
 | `invalid_response`      | HTTP 响应的 JSON 格式错误，或模型响应为空或被截断 |
 | `transport_error`       | HTTP 请求或响应体读取失败                         |
@@ -26,6 +26,8 @@ Command Hook 保留原有上报格式，包括 `success` 和可用时的 `exit_c
 | `callback_error`        | Function Hook 回调失败                            |
 | `execution_error`       | 初始化、序列化或其他执行错误                      |
 | `unknown`               | 类型非法或缺少更具体的失败原因                    |
+
+第一步直接检查 URL。主机名命中黑名单、目标为云元数据端点或 URL 直接使用受限的私有或链路本地 IP 时，上报 `url_validation`。如果 URL 通过校验，但 DNS 解析出了受限地址，则上报 `resolved_host_blocked`。
 
 当模型文本无法解析为 JSON 或未通过结构校验时，Prompt Hook 仍会放行操作。这条路径上报成功，省略错误类型。
 

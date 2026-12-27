@@ -123,28 +123,20 @@ describe('HookEventHandler usage telemetry', () => {
     },
   );
 
-  it.each([
-    ['exit 0', { success: true, outcome: 'success', exitCode: 0 }],
-    ['exit 1', { success: false, outcome: 'non_blocking_error', exitCode: 1 }],
-    ['exit 2', { success: false, outcome: 'blocking', exitCode: 2 }],
-    ['async launch', { success: true, outcome: 'success', isAsync: true }],
-    ['muted', { success: true, outcome: 'success' }],
-    ['legacy', { success: false }],
-    [
-      'typed cancellation',
-      { success: false, outcome: 'cancelled', errorType: 'cancelled' },
-    ],
-  ] as const)('omits command attribution for %s', async (_, fields) => {
+  it('forwards command outcome and error type to the logger', async () => {
     const event = await captureEvent({
-      hookConfig: 'isAsync' in fields ? { ...command, async: true } : command,
-      ...fields,
+      hookConfig: command,
+      success: false,
+      outcome: 'non_blocking_error',
+      errorType: 'execution_error',
+      exitCode: 1,
     });
     expect(event).toMatchObject({
       hook_type: 'command',
-      success: fields.success,
-      exit_code: 'exitCode' in fields ? fields.exitCode : undefined,
-      outcome: undefined,
-      error_type: undefined,
+      success: false,
+      exit_code: 1,
+      outcome: 'error',
+      error_type: 'execution_error',
     });
   });
 });
@@ -174,18 +166,21 @@ describe('HookRunner dispatch attribution', () => {
     });
   });
 
-  it('omits errorType when a command is already cancelled', async () => {
+  it('sets errorType when a command is already cancelled', async () => {
     const result = await new HookRunner().executeHook(
       command,
       eventName,
       input,
       AbortSignal.abort(),
     );
-    expect(result).toMatchObject({ success: false, outcome: 'cancelled' });
-    expect(result).not.toHaveProperty('errorType');
+    expect(result).toMatchObject({
+      success: false,
+      outcome: 'cancelled',
+      errorType: 'cancelled',
+    });
   });
 
-  it('omits errorType when async command dispatch throws', async () => {
+  it('sets errorType when async command dispatch throws', async () => {
     const runner = new HookRunner();
     const error = new Error('registry unavailable');
     vi.spyOn(runner.getAsyncRegistry(), 'canAcceptMore').mockImplementationOnce(
@@ -201,8 +196,8 @@ describe('HookRunner dispatch attribution', () => {
     expect(result).toMatchObject({
       success: false,
       outcome: 'non_blocking_error',
+      errorType: 'execution_error',
       error,
     });
-    expect(result).not.toHaveProperty('errorType');
   });
 });
