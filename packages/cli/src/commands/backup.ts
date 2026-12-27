@@ -263,7 +263,10 @@ async function run(options: Options) {
       step = 'validate absolute Managed data directory';
       if (action === 'create') {
         await outsideRoots(managed, [target]);
-        if (path.relative(await realpath(managed), managed)) throw new Error();
+        if (path.relative(await realpath(managed), managed))
+          throw new Error(
+            `Managed data directory must be a canonical path without symlinks: ${managed}`,
+          );
       }
       protectedRoots.push(managed);
       excluded.push(managed);
